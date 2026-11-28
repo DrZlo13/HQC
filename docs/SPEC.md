@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.273, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.274, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2680,9 +2680,14 @@ new tab, Add to (Remove from) favorites, Rename, Move to project… (not for a r
 session (not for an archived, a service, a VS Code-driven or a paused session, a room or one whose
 worker is offline), (since 0.160) Pause session while the agent works, as in the chat's header
 (below), or Resume session for a paused one, Archive, and Delete…, which asks in a second step of
-the menu with the focus on Cancel. A folder's rules are in the chat's "More" (below). A desktop
-row (not in Reorder) can also be dragged onto another project on the bar, whose tile or row is
-ringed while the row is over it: dropped there, the session moves
+the menu with the focus on Cancel. A phone's long press opens the menu with the finger still
+down: as in iOS's own menus, the finger slides onto an item, the item under it is lit, and its
+lift there presses it; the list under the menu does not scroll meanwhile. A lift that never slid
+past 10 px, a lift off the items, or on an item the finger did not light (the items moved under
+it) presses nothing and leaves the menu open; Open in new tab is left lit for a tap (iOS opens a
+tab only from a tap). A folder's rules are in the chat's "More" (below). A desktop row (not in
+Reorder) can also be dragged onto another project on the bar, whose tile or row is ringed while
+the row is over it: dropped there, the session moves
 (`POST /api/sessions/{id}/move`) into that project's one `ready` folder on the session's worker,
 or, with none or several, "Move to project…" opens over the list with that project chosen; a
 refusal is the list's notice. At the bottom of a desktop column: "Requests" while one is open (§10.1), then the
@@ -8855,6 +8860,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.273 → 0.274 (a phone's long-press menu follows the finger)
+§6: on a phone, a finger kept down after the long press that opened a session row's menu and
+slid over the items scrolled the list under the menu, and its lift pressed nothing. The finger
+now lights the item under it once it has slid past 10 px, and its lift on the lit item presses
+it; the list stays still. A lift without sliding, off the items, on an item the finger did not
+light, a second finger or a touchcancel presses nothing and leaves the menu open; Open in new tab
+stays lit for a tap. The row cancels the touch's moves only after its long press opened the menu:
+iOS lets a move be cancelled only by a listener that was there at the touch's start. Client only.
 
 ### 0.272 → 0.273 (a phone's image viewer zooms the image alone and closes on a swipe down)
 §12: on a phone the viewer of an image closed only on its 13 px cross: a swipe down did nothing,

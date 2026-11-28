@@ -6589,7 +6589,7 @@ fn a_subagents_request_names_it() {
 #[test]
 fn an_agent_calls_prompt_goes_last_in_its_preview() {
     let mut core = Core::new(Uuid::now_v7(), false);
-    let input = json!({"description": "Fix the nets", "prompt": "x".repeat(5000),
+    let input = json!({"description": "Fix the nets", "prompt": "x".repeat(70_000),
         "subagent_type": "general-purpose", "run_in_background": true});
     let line = json!({"type": "assistant", "parent_tool_use_id": null,
         "uuid": "6f1d0c3e-3c2f-4a55-9d0e-1a2b3c4d5e70",
@@ -6605,7 +6605,7 @@ fn an_agent_calls_prompt_goes_last_in_its_preview() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(preview.len(), super::engine::PREVIEW_LIMIT);
+    assert_eq!(preview.len(), super::engine::AGENT_PREVIEW_LIMIT);
     assert!(
         preview.starts_with(
             r#"{"run_in_background":true,"description":"Fix the nets","subagent_type":"general-purpose","prompt":"xxx"#
@@ -6613,6 +6613,10 @@ fn an_agent_calls_prompt_goes_last_in_its_preview() {
         "{}",
         &preview[..120]
     );
+    // A prompt of 10 KB comes whole, closing quote and brace included.
+    let whole = super::engine::args_preview("Agent", &json!({"prompt": "y".repeat(10_000)}));
+    assert_eq!(whole.len(), r#"{"prompt":""#.len() + 10_000 + 2);
+    assert!(whole.ends_with(r#"y"}"#));
 }
 
 /// A call's `args_preview` past the 4 KB cut keeps its short fields whole: they go before the

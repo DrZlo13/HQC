@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.270, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.271, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -721,7 +721,8 @@ Rules:
   files for another session go into `peer.message.artifact_ids[]` the same way, and the
   `attachment` events of a turn that answers an `hqc_ask` go back to the asker with the
   reply (§7.1).
-- `*_preview` fields are cut by the worker to 4 KB; the full tool result is not sent to the hub,
+- `*_preview` fields are cut by the worker to 4 KB (since 0.271 an `Agent` or `Task` call's
+  `args_preview` to 64 KiB, §8.1); the full tool result is not sent to the hub,
   except diffs and results saved as artifacts (since 0.180 a longer result of Claude Code and the
   images of a result, `tool.result.artifact_id` and `artifact_ids`, §8.1).
 - `agent.delta` goes to clients over WebSocket and is not saved; `agent.message` is saved. The
@@ -1283,7 +1284,7 @@ MCP calls (worker → hub → worker):
   question is written to the runtime, and the answer, or why there is none, comes as
   `side.answer` (§5.4).
 - `session.subagent_history` {request_id, session_id, task_id, after?, before?} → `result
-  {request_id, events[], truncated, continues?}` (since 0.181) — what subagent `task_id` of
+  {request_id, events[], truncated, continues?, task?}` (since 0.181) — what subagent `task_id` of
   `subagents.live` (§4) has done, for the history the client opens under its line (§6) and, since
   0.182, for `hqc_read` (§7); nothing is stored.
   `task_id` is 1 to 64 bytes of `[A-Za-z0-9_-]`, since the worker reads a file by it, else
@@ -1303,9 +1304,18 @@ MCP calls (worker → hub → worker):
   client takes in place of its own. `before` (since 0.182, `hqc_read` pages back with it) is the
   `event_id` of an event: the page is then the newest events before it, under the same caps, and
   `truncated` when older ones were left out; one that is not among the events read gives no
-  events and `truncated`. The hub never sends both. A session the worker has not started is
-  `error {unknown_session}`. As for `fs.stat`, `request_id` equals the frame's `id` and the hub
-  waits 10 s for the answer.
+  events and `truncated`. The hub never sends both. Since 0.271 a whole page (no `continues`) of a
+  request without `before` has `task`: the subagent's task, the text of the first record of its
+  transcript when that is a `user` record that is not `isMeta` (Claude Code writes the call's
+  `prompt` there), read from the file's first 1 MiB apart from the tail above, since that record
+  is the oldest one and a long run pushes it out of the tail; at most 64 KiB, cut at a character
+  boundary and then ending "\n…"; absent when there is no such record (the transcript of a
+  subagent forked with the agent's context starts with a `fork-context-ref` record, that of a
+  compacted one may start with a `system` `compact_boundary` record). A page with `continues` has
+  none, so the client's refreshes after the history's first step do not carry it again; with no
+  step shown yet each refresh is a whole page and carries it. A session the worker has
+  not started is `error {unknown_session}`. As for `fs.stat`, `request_id` equals the frame's
+  `id` and the hub waits 10 s for the answer.
 - `session.steer` {session_id, text} — intervene in a turn without interrupting it, if the
   runtime supports it (Hermes: `/steer`, §8.2.1); otherwise `error`.
 - `session.kill` {session_id} — terminate the agent process.
@@ -2279,8 +2289,8 @@ the rest is marked "later"):
   user's own. A `task_id` longer than 128 bytes or with U+0000: `400 bad_request`; service
   session: `409 system_session`
 - `GET /api/sessions/{id}/subagents/{task_id}/history[?after=<event_id>]` → `{events[],
-  truncated, continues?}` (since 0.181; `read` level, as `GET .../events`;
-  `api.subagent_history.json`): the worker's `session.subagent_history` result without
+  truncated, continues?, task?}` (since 0.181, `task` since 0.271; `read` level, as `GET
+  .../events`; `api.subagent_history.json`): the worker's `session.subagent_history` result without
   `request_id` (§5.3), `after` passed on to it, asked for each time and stored nowhere. A
   `task_id` that is not 1 to 64 bytes of `[A-Za-z0-9_-]`: `400 bad_request`, an `after` that is
   not a UUID: `400`, the worker not asked; worker offline `409 worker_offline`, no answer
@@ -3022,7 +3032,7 @@ ends the run before it and is a card of its own (tinted background and border), 
 it. Its first line is a small agent icon, "Agent started:" dimmed (since 0.141; before it only the
 card's label for a screen reader said "Subagent"), the call's `description`, the call's
 `subagent_type` dimmed (since 0.141 not on a phone screen 480 px wide or less, where the label
-leaves the task too little room; the type opens with the call's arguments) and a "background" chip
+leaves the task too little room; the type shows in the opened card) and a "background" chip
 when its `run_in_background` is true (since 0.205 on a phone the label is "Agent:" and the chip is
 left out, for the room of the task); its second the subagent's state: while the latest
 `subagents.live` (§4) has a row with the call's `call_id`, a pulsing dot, what it does now, alone,
@@ -3042,8 +3052,17 @@ no line, §8.1) is "Stopped", another error "Failed" with its `error_text`, a su
 to the background (`run_in_background`, or a result that starts "Async agent launched", the CLI's
 answer then) "In background", without an end seen, any other "Done · <run time>", from the call to
 the result (its `duration_ms` when the times say nothing); with none of them "Running" and the time
-since the call. "Done" has a check mark, "Failed" a cross. A click on the head opens the call's
-arguments and result as a call's row shows them. Its end, a lighter card of the same kind, stands
+since the call. "Done" has a check mark, "Failed" a cross. A click on the head opens, since 0.271,
+the call's `prompt` as Markdown, as the end card opens its text; above it a dimmed line of the
+call's other arguments, as a call's line writes the fields of an MCP tool (`model: "opus"`),
+without `description` and `prompt`, with `subagent_type` only on a phone screen 480 px wide or
+less and `run_in_background: true` only on a phone, where the head leaves them out; no line when
+nothing is left; under it
+"The prompt is cut: the rest is not shown." when the preview was cut (a call recorded before 0.271
+was cut at 4 KB). A call without a `prompt` opens its arguments and result as a call's row shows
+them, as every call did before 0.271: the arguments as JSON and the CLI's answer to the launch,
+"Async agent launched successfully …" with the subagent's id, or the result the end card shows
+anyway. Its end, a lighter card of the same kind, stands
 where the subagent ended: at a `system task_notification` with `status` `completed`, `failed` or
 `stopped` whose `call_id` is an `Agent` or `Task` call's, or whose `task_id` is the `agentId` of
 such a call's background launch, in place of the notification's "Background task ·" line (a
@@ -3375,7 +3394,14 @@ stop button, a button that opens under it what the subagent has done (`GET
 .../subagents/{task_id}/history`), drawn with the feed's own rows (thinking, tool calls with their
 results, text), newest at the bottom, in a box at most 40 % of the window's height that scrolls,
 opens at its bottom and stays there while the user has not scrolled up; "Earlier steps are not
-shown." above it when `truncated`. While it is open it is fetched again 2 s after each answer,
+shown." above it when `truncated`. Since 0.271 the reply's `task` (§5.3) stands at the top, above
+that line: "Prompt" dimmed and the task as Markdown, as the start card opens it, among the rows,
+so its text is quoted as theirs is (neither "Prompt" nor "Earlier steps are not shown." is); with
+no step yet the box shows it from its start, and one taller than the box lets go of the bottom,
+so the first steps do not move it while it is read (a scroll to the bottom follows them again);
+"Nothing yet." only with neither events nor a task (before 0.271 a subagent that had not answered yet
+showed only that). A reply with `continues`, which carries no `task`, keeps the one shown. While it is
+open it is fetched again 2 s after each answer,
 not while the page is hidden, and at once when it is shown again, each time with `after` the
 `event_id` of the last event it shows (the first time without): a reply with `continues` is
 appended to it (an event it shows already is not added again), of which the newest 200 stay, and
@@ -5162,7 +5188,9 @@ transcripts; since 0.155 any call's input has its fields from the shortest value
 values of 3 KB or more counted as equally long, fields of the same length in sorted order (an
 Edit of two long strings keeps `new_string` before `old_string`), an `Agent` or `Task` call's
 `prompt` still last, so the cut falls in the longest values and a Write's `file_path` or a Bash
-call's `description` comes whole; the mirror builds it the same way, §9.1); `tool_result` →
+call's `description` comes whole; since 0.271 the preview of an `Agent` or `Task` call is cut at
+64 KiB, not 4 KB, for its start card (§6) to open to the whole prompt; the mirror builds it the
+same way, §9.1); `tool_result` →
 `tool.result`; `result` → `usage` and `status idle`. Since 0.180: the `tool.result` of an `Agent`
 (`Task`) call whose subagent completed has the subagent's report as its text, the text blocks of the
 record's `tool_use_result.content` (`{status: completed, agentId, content, …}`, 2.1.312), not the
@@ -6497,7 +6525,8 @@ per §3 Event (`Event::id_from_claude_block`). Mapping: `user` with text → `us
 `agent.message`, `final: true` when `stop_reason: end_turn`, `in_reply_to` is the file's last
 prompt; `tool_use` → `tool.call` (since 0.135 an `Agent` or `Task` call's `args_preview` with
 its `prompt` last, since 0.155 any call's with its fields from the shortest value to the
-longest, as the adapter's, §8.1); non-empty `thinking` → `agent.thinking`. Since 0.69:
+longest, since 0.271 an `Agent` or `Task` call's cut at 64 KiB, as the adapter's, §8.1); non-empty
+`thinking` → `agent.thinking`. Since 0.69:
 `assistant` text with `message.model` `<synthetic>` → `agent.message` with `runtime: true`
 (§8.1), `final` by its `stop_reason` as any other, since 0.168 with `refusal: true` when that is
 `refusal`; since 0.180 an `assistant` text that is
@@ -8816,6 +8845,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.270 → 0.271 (a subagent's prompt in its start card and at the top of its history)
+§6: the opened start card of a subagent showed the call's raw arguments, its prompt cut at 4 KB,
+and the CLI's answer to the launch, "Async agent launched successfully …" with the subagent's id;
+the history under its line above the input said only "Nothing yet." until the subagent did
+something. The opened start card now shows the prompt as Markdown, as the end card shows the
+report, with a dimmed line of the call's other arguments; the history shows the prompt at its
+top. §4, §8.1, §9.1: an `Agent` or `Task` call's `args_preview` is cut at 64 KiB, not 4 KB. §5.3:
+`session.subagent_history` has `task`, the first record of the subagent's transcript, read apart
+from the 4 MiB tail, on a whole page only. A call recorded before shows its prompt cut at 4 KB,
+marked as cut; an older worker sends no `task`, and the history shows no prompt.
 
 ### 0.269 → 0.270 (a chat's header keeps its height)
 §6: a chat's header on a computer was two lines or three as the session changed state. The title

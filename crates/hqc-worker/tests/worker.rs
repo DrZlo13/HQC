@@ -6227,6 +6227,104 @@ async fn a_subagents_history_is_the_tail_of_a_regular_file() {
     w.stop().await;
 }
 
+// The `task` of a subagent's history is the text of the first record of its transcript, on a
+// whole page of a read without `before`: found at the start of a transcript longer than the tail
+// that is read, none when the first record is no prompt, cut at 64 KiB with "\n…".
+#[tokio::test]
+async fn a_subagents_history_carries_its_task() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let dir = env.dir.path().join("subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    adapters.set_subagents_dir(dir.clone());
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let record = |kind: &str, content: Value, meta: bool| {
+        json!({"parentUuid": Uuid::new_v4(), "isSidechain": true, "agentId": "t",
+            "type": kind, "uuid": Uuid::new_v4(), "timestamp": "2026-11-13T10:00:00.000Z",
+            "isMeta": meta, "message": {"role": kind, "content": content}})
+        .to_string()
+    };
+    let call = record(
+        "assistant",
+        json!([{"type": "tool_use", "id": "toolu_01", "name": "Bash",
+            "input": {"command": "ls"}}]),
+        false,
+    );
+    let write = |name: &str, lines: &[String]| {
+        std::fs::write(dir.join(format!("agent-{name}.jsonl")), lines.join("\n")).unwrap();
+    };
+    let prompt = json!([
+        {"type": "text", "text": "  # Task\n\n- first"},
+        {"type": "image", "source": {}},
+        {"type": "text", "text": "- second\n"}
+    ]);
+    write("whole", &[record("user", prompt, false), call.clone()]);
+    // The prompt, then more than the tail that is read of a transcript.
+    let filler = record("user", json!("x".repeat(4 * 1024 * 1024 + 10)), false);
+    write(
+        "long",
+        &[
+            record("user", json!("Fix the nets"), false),
+            filler,
+            call.clone(),
+        ],
+    );
+    write("assistant", std::slice::from_ref(&call));
+    write(
+        "meta",
+        &[record("user", json!("Caveat"), true), call.clone()],
+    );
+    // 80 001 bytes: 65 536 falls inside a char, the cut goes back to 65 535.
+    let big = format!("x{}", "é".repeat(40_000));
+    write("big", &[record("user", json!(big), false)]);
+
+    let ask = |task_id: &str| json!({"request_id": "r-1", "session_id": sid, "task_id": task_id});
+    let task_of = |f: &Value| f["payload"].get("task").cloned();
+
+    c.frame("session.subagent_history", ask("whole")).await;
+    let f = c.expect("result").await;
+    assert_eq!(
+        task_of(&f),
+        Some(json!("# Task\n\n- first\n\n- second")),
+        "{f}"
+    );
+    let event_id = f["payload"]["events"][0]["event_id"].clone();
+    // Not on a page that continues, nor on one of the events before an event.
+    let mut after = ask("whole");
+    after["after"] = event_id.clone();
+    c.frame("session.subagent_history", after).await;
+    let f = c.expect("result").await;
+    assert_eq!(f["payload"]["continues"], true, "{f}");
+    assert_eq!(task_of(&f), None, "{f}");
+    let mut before = ask("whole");
+    before["before"] = event_id;
+    c.frame("session.subagent_history", before).await;
+    let f = c.expect("result").await;
+    assert_eq!(task_of(&f), None, "{f}");
+
+    c.frame("session.subagent_history", ask("long")).await;
+    let f = c.expect("result").await;
+    assert_eq!(f["payload"]["truncated"], true, "{f}");
+    assert_eq!(task_of(&f), Some(json!("Fix the nets")), "{f}");
+
+    for none in ["assistant", "meta"] {
+        c.frame("session.subagent_history", ask(none)).await;
+        let f = c.expect("result").await;
+        assert_eq!(task_of(&f), None, "{none}: {f}");
+    }
+
+    c.frame("session.subagent_history", ask("big")).await;
+    let f = c.expect("result").await;
+    let want = format!("x{}\n…", "é".repeat(32_767));
+    assert_eq!(task_of(&f), Some(json!(want)), "{f}");
+    w.stop().await;
+}
+
 // The token rate goes as `tokens.rate` when it changes; one above 0 is sent again on the next
 // connect (the hub dropped it with the link), a 0 is not; the agent stopped, it sends 0.
 #[tokio::test]

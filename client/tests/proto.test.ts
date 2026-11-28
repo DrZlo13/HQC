@@ -312,6 +312,10 @@ describe('examples/wire', () => {
     ]);
     expect(h.truncated).toBe(false);
     expect(h.continues).toBe(true);
+    // A page that continues carries no task; a whole page does (worker.result.subagent_history).
+    expect(h.task).toBeUndefined();
+    const task = 'Check the power nets of the import.';
+    expect(parseSubagentHistory({ ...(load('api.subagent_history.json') as object), task }).task).toBe(task);
     const sp = parseSearchPage(load('api.search.json'));
     expect(sp.results.map((h) => [h.address, h.seq, h.archived])).toEqual([
       ['hqc/hqc-run-the-tests', 42, false],

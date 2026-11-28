@@ -4780,19 +4780,24 @@ fn compact(v: &Value) -> String {
 /// The length of a value in [`args_preview`] from which it counts as long: 3 KB.
 const LONG_FIELD: usize = PREVIEW_LIMIT * 3 / 4;
 
+/// The `args_preview` limit of an `Agent` (`Task`) call: its `prompt` is the text the client shows
+/// whole on the call's card and in the subagent's history.
+pub const AGENT_PREVIEW_LIMIT: usize = 64 * 1024;
+
 /// `args_preview` of a `tool_use` with `input` (SPEC §4): the input as JSON, cut to
-/// [`PREVIEW_LIMIT`]. An object's fields go from the shortest value to the longest: with the keys
-/// sorted, a cut at 4 KB took the fields after a long value with it (a Write's `file_path` after
-/// its `content`, a Bash call's `description` after its script), while now it falls in the longest
-/// values and the others come whole. Values of `LONG_FIELD` or more count as equally long and
+/// [`PREVIEW_LIMIT`], an `Agent` (`Task`) call's to [`AGENT_PREVIEW_LIMIT`]. An object's fields go
+/// from the shortest value to the longest: with the keys sorted, a cut at 4 KB took the fields
+/// after a long value with it (a Write's `file_path` after its `content`, a Bash call's
+/// `description` after its script), while now it falls in the longest values and the others come
+/// whole. Values of `LONG_FIELD` or more count as equally long and
 /// keep their sorted order: an Edit of two long strings still shows the start of its
 /// `new_string`, not only a cut `old_string` that took the whole preview. An `Agent` (`Task` in
 /// older Claude Code) input has its `prompt` last whatever its length: the client reads a cut one
 /// by it. The adapter and the mirror both use it.
 pub fn args_preview(tool: &str, input: &Value) -> String {
+    let agent = tool == "Agent" || tool == "Task";
     let json = match input.as_object() {
         Some(o) => {
-            let agent = tool == "Agent" || tool == "Task";
             let mut fields: Vec<(&String, String)> =
                 o.iter().map(|(k, v)| (k, compact(v))).collect();
             // A stable sort: fields of the same length keep their sorted order.
@@ -4805,7 +4810,14 @@ pub fn args_preview(tool: &str, input: &Value) -> String {
         }
         None => compact(input),
     };
-    preview(&json, PREVIEW_LIMIT)
+    preview(
+        &json,
+        if agent {
+            AGENT_PREVIEW_LIMIT
+        } else {
+            PREVIEW_LIMIT
+        },
+    )
 }
 
 /// `task_notification` `v` is the CLI's placeholder for a subagent that waits on its own

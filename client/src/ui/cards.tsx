@@ -25,9 +25,12 @@ import {
   callLine,
   callPeek,
   callRows,
+  cutJson,
+  fieldsLine,
   fileChange,
   groupDuration,
   groupState,
+  isRecord,
   relativePaths,
   resultLine,
   subagentEnd,
@@ -1566,14 +1569,22 @@ function withLinks(text: string): ComponentChildren {
   return out;
 }
 
+/** The arguments of an `Agent` call that the start card's head shows (or leaves out: the prompt
+ *  is opened below it): the line of the other arguments in its opened body has none of them but
+ *  where the head leaves them out, the type on a screen 480 px wide or less and the background
+ *  on a phone. */
+const HEAD_FIELDS = new Set(['description', 'prompt', 'subagent_type', 'run_in_background']);
+
 /** A subagent the agent started (its `Agent` call): a card of its own in the project's colour,
  *  not a row of a tool group, two lines that never wrap, a long text cut. The head: the agent
  *  icon, "Agent started:" ("Agent:" on a phone), the task, the subagent's type (not on a screen
  *  480 px wide or less) and whether it was sent to the background (not on a phone); under it the
  *  subagent's state: running ("Running", or what it does now) with its tokens (on a phone the
  *  count without the word), tool calls (not on a phone) and run time (ticking), in the
- *  background, done with its run time, failed with the error, stopped. The head opens the call's
- *  arguments and result. */
+ *  background, done with its run time, failed with the error, stopped. The head opens the
+ *  subagent's prompt as Markdown, as the end card opens its report, under a muted line of the
+ *  call's other arguments (and of what the head leaves out: its type on a screen 480 px wide or
+ *  less, its background on a phone); a call without a prompt opens its arguments and result. */
 function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subagent' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   const { call, result } = block;
@@ -1582,6 +1593,14 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
   const args = callArgs(call.payload.args_preview);
   const type = typeof args.subagent_type === 'string' ? args.subagent_type : '';
   const task = typeof args.description === 'string' ? args.description : '';
+  // The prompt comes last in the preview, so a cut one still gives the other fields whole.
+  const read = open ? cutJson(call.payload.args_preview) : undefined;
+  const fields = read && isRecord(read.value) ? read.value : undefined;
+  const prompt = typeof fields?.prompt === 'string' ? fields.prompt : undefined;
+  const other = fields
+    ? fieldsLine(Object.fromEntries(Object.entries(fields).filter(([k]) => !HEAD_FIELDS.has(k))))
+    : '';
+  const background = args.run_in_background === true;
   let status: ComponentChildren;
   switch (s.state) {
     case 'running': {
@@ -1645,8 +1664,46 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
         </span>
       </button>
       <div class="subagent-status">{status}</div>
-      {open && <ToolCallBody call={call} result={result} actions={actions} />}
+      {open &&
+        (prompt !== undefined ? (
+          <>
+            {/* What shows where (styles.css): the other fields everywhere, the background on a
+                phone, the type on a screen 480 px wide or less, which is a phone too; so the type
+                is followed by whatever else there is, the background by the other fields. */}
+            {(type || background || other) && (
+              <div class={`subagent-args${other ? '' : background ? ' subagent-args-phone' : ' subagent-args-lone'}`}>
+                {type && (
+                  <span class="subagent-args-type">
+                    {fieldsLine({ subagent_type: type })}
+                    {(background || other) && ', '}
+                  </span>
+                )}
+                {background && (
+                  <span class="subagent-args-bg">
+                    {fieldsLine({ run_in_background: true })}
+                    {other && ', '}
+                  </span>
+                )}
+                {other}
+              </div>
+            )}
+            <SubagentPrompt text={prompt} cut={read?.cut} />
+          </>
+        ) : (
+          <ToolCallBody call={call} result={result} actions={actions} />
+        ))}
     </section>
+  );
+}
+
+/** A subagent's prompt as Markdown, in the end card's text style; `cut`: the call's preview ended
+ *  inside it. Opened start card and the subagent's history panel show it. */
+export function SubagentPrompt({ text, cut }: { text: string; cut?: boolean }) {
+  return (
+    <>
+      <Markdown class="subagent-prompt" text={text} />
+      {cut && <div class="subagent-prompt-cut muted">The prompt is cut: the rest is not shown.</div>}
+    </>
   );
 }
 

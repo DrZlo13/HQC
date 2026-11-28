@@ -4343,7 +4343,10 @@ a.relay-peer {
 /* The second line, under the task. */
 .subagent-status,
 .subagent-end-peek,
-.subagent-end-text {
+.subagent-end-text,
+.subagent-prompt,
+.subagent-args,
+.subagent-prompt-cut {
   margin-left: 30px;
   min-width: 0;
   font-size: 12.5px;
@@ -4405,8 +4408,23 @@ a.relay-peer {
   font-style: italic;
   color: var(--muted);
 }
-.subagent-end-text {
+.subagent-end-text,
+.subagent-prompt {
   font-size: 13px;
+}
+/* The opened start card's line of the call's other arguments, and the note of a cut prompt. */
+.subagent-args,
+.subagent-prompt-cut {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+/* The type and the background are in the head, except on a screen 480 px wide or less and on a
+   phone (below); a line with nothing else is hidden with them. */
+.subagent-args-type,
+.subagent-args-lone,
+.subagent-args-bg,
+.subagent-args-phone {
+  display: none;
 }
 
 .layout-phone .subagent {
@@ -4414,14 +4432,20 @@ a.relay-peer {
   gap: 4px;
 }
 /* A phone: the second line from the card's edge, for the room. */
-.layout-phone :is(.subagent-status, .subagent-end-peek, .subagent-end-text) {
+.layout-phone :is(.subagent-status, .subagent-end-peek, .subagent-end-text, .subagent-prompt, .subagent-args, .subagent-prompt-cut) {
   margin-left: 0;
 }
 /* A screen 480 px wide or less: the label leaves the task too little room beside the type, so the
-   type goes (it opens with the call's arguments). */
+   type goes (it shows in the opened card, in the line of the call's other arguments). */
 @media (max-width: 480px) {
   .layout-phone .subagent-type {
     display: none;
+  }
+  .layout-phone .subagent-args-type {
+    display: inline;
+  }
+  .layout-phone .subagent-args-lone {
+    display: block;
   }
 }
 /* A phone: both cards say "Agent:", without "started" or "finished", the start card without the
@@ -4433,6 +4457,13 @@ a.relay-peer {
 .layout-phone .stats-word,
 .layout-phone .stats-tools {
   display: none;
+}
+/* Without the chip, the opened start card says the background in its line of arguments. */
+.layout-phone .subagent-args-bg {
+  display: inline;
+}
+.layout-phone .subagent-args-phone {
+  display: block;
 }
 
 .card-unknown {
@@ -5255,6 +5286,14 @@ a.relay-peer {
 .live-agents-history > .feed.live-agents-feed {
   max-width: none;
   --feed-gap: 12px;
+}
+/* The subagent's prompt at the top of its history (SPEC 0.271): from the box's edge, not under a
+   card's icon; the feed's gap parts it from the steps, as it parts a note in the feed. */
+.live-agents-history .subagent-prompt {
+  margin: 0;
+}
+.live-agents-feed > .live-agents-note {
+  margin: 0;
 }
 /* The goal's row (SPEC 0.218): a target in the dot's place, the condition cut at the line's end;
    the chevron opens it whole under the row with the reason of the last check. */

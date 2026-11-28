@@ -37,6 +37,7 @@
         "payload": { "text": "The import keeps the power nets now.", "final": false }
       }
     ],
-    "truncated": true
+    "truncated": true,
+    "task": "Check the power nets of the import.\n\n- list them\n- report"
   }
 }

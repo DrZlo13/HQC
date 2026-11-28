@@ -123,6 +123,13 @@ describe('layout widths', () => {
     ).toBe('none');
   });
 
+  it("an opened start card says on a phone the background its head leaves out there, and only there", () => {
+    // render.test.tsx checks what stands in these elements.
+    expect(rule('.subagent-args-type, .subagent-args-lone, .subagent-args-bg, .subagent-args-phone')['display']).toBe('none');
+    expect(rule('.layout-phone .subagent-args-bg')['display']).toBe('inline');
+    expect(rule('.layout-phone .subagent-args-phone')['display']).toBe('block');
+  });
+
   it("a phone's chat header: the buttons on the title's line, then the state's line and the pills' line with \"started by\", each as wide as the header", () => {
     // Checked in Chromium at 390 px in both looks: the state and the pills at their full text,
     // the title cut only at the first button, the address only at the header's edge.

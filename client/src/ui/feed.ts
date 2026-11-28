@@ -529,7 +529,7 @@ export function callLineText(args: Record<string, unknown>): string {
  *  input: `key: value, …`, the value as JSON (a string in quotes). In the order of the object:
  *  for `args_preview` the worker's, the shortest value first (SPEC §4), as the opened row shows
  *  them. */
-function fieldsLine(v: Record<string, unknown>): string {
+export function fieldsLine(v: Record<string, unknown>): string {
   return Object.entries(v)
     .map(([k, x]) => `${k}: ${JSON.stringify(x)}`)
     .join(', ');

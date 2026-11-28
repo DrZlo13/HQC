@@ -1,2 +1,4 @@
 node_modules/
 dist/
+# A failed browser test's screenshots (npm run test:browser).
+.vitest/

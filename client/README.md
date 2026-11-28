@@ -47,6 +47,7 @@ A 12-megapixel photo takes about a second. libheif is LGPL-3.0; its license is i
 | `npm run mock` | the mock hub only, without Vite |
 | `npm test` | all tests: the parser over all of `examples/wire`, rendering of cards and markdown, the scenario on the mock through the client transport and through the UI, the dev server proxy |
 | `npm run test:scenario` | only the scenario tests on the mock |
+| `npm run test:browser` | the layout tests (`tests/*.browser.test.tsx`, not in `npm test`) in headless Chromium and WebKit through Playwright: a chat's header keeps its height in every state; the browsers once with `npx playwright install chromium webkit` |
 | `npm run build` | `tsc --noEmit` and the build into `dist/` |
 | `npm run typecheck` | type checking only |
 | `npm run icons` | regenerate the PNG icons in `public/` |

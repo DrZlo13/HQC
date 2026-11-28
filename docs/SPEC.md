@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.269, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.270, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2695,9 +2695,14 @@ the session's, else the session's workspace path with its `cwd` (a worktree work
 path, T46), `~/` for the home folder; the copy button copies what is shown, and "Open in VS
 Code", an icon button, is a link to `vscode://file/<the folder>/`: it opens the folder when the
 browser runs on the session's worker (hqc knows no ssh host for a worker, so there is no remote
-link). On a phone the header is lines at even gaps, with even
-padding above and below: "‹", the title and the header's buttons, centred on the title's line,
-the title cut only at the first button; the state at its full text and "N agents" (a room's: the
+link). Since 0.270 the header keeps its height whatever the session does (its state, the
+buttons beside the title, the items of the meta row, a room's agents' states, a rename): the title
+is one line on a computer too, cut with an ellipsis, the whole of it on hover, with the rename
+pencil right after its text; on a computer the meta row is as tall as the folder's copy button
+(24 px), with the folder or without it; a room's agents' line is one line, each agent's name
+giving way to an ellipsis before its state, which keeps its words (the whole name on hover). On a
+phone the header is lines at even gaps, with even padding above and below: "‹", the title and the
+header's buttons, centred on the title's line, the title cut only at the first button; the state at its full text and "N agents" (a room's: the
 state and its mode); the two
 pills, each at its full text with its chevron, 22 px tall as on a computer (20 px in a phone's
 Compact look), then "started by <address>", whose address gives way to an ellipsis first and a pill's text (a
@@ -8811,6 +8816,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.269 → 0.270 (a chat's header keeps its height)
+§6: a chat's header on a computer was two lines or three as the session changed state. The title
+wrapped: Pause and Stop beside it took its width, so a title that fitted on one line in Idle took
+two while the agent worked; a title that just filled its line put the invisible rename pencil
+alone on a second line in every state; the meta row was 22 px before the project's workspaces came
+and 24 px with the folder's copy button; a room's agents' line wrapped as their states changed. The
+title is now one line cut with an ellipsis (its whole text in a tooltip), the pencil stays after
+it, the meta row is 24 px tall on a computer, and the room's agents are one line, each name giving
+way before its state. `npm run test:browser` checks it in Chromium and WebKit: the header's height
+in every state, before the folder is known, renamed and while renamed, at 900, 1000, 1280, 1600
+and 390 px in both looks. Client only.
 
 ### 0.268 → 0.269 (a thinking after a run's last call stands outside the run)
 §4, §6: a stored thinking after a call was a row of the folded run of tool calls before it, and a

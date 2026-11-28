@@ -240,10 +240,11 @@ describe('layout widths', () => {
     expect(CSS.indexOf('.attachments > .attachment-kind-image')).toBeGreaterThan(CSS.indexOf('.attachments > .attachment {'));
   });
 
-  it("a room's agents in its header wrap, and its agent's menu is the window's width less the gutter, up to 560px", () => {
-    // Not checked in a browser.
-    expect(rule('.chat-room-agents')['flex-wrap']).toBe('wrap');
-    expect(rule('.chat-room-agent')['overflow-wrap']).toBe('anywhere');
+  it("a room's agents in its header are one line, each name giving way to its state, and its agent's menu is the window's width less the gutter, up to 560px", () => {
+    // The line's height is checked in Chromium and WebKit by chat-head.browser.test.tsx; the menu
+    // is not checked in a browser.
+    expect([rule('.chat-room-agents')['flex-wrap'], rule('.chat-room-agents')['overflow']]).toEqual(['nowrap', 'clip']);
+    expect(rule('.chat-room-agent')['grid-template-columns']).toBe('minmax(0, auto) auto');
     expect([rule('.menu-agent')['width'], rule('.menu-agent')['max-width']]).toEqual(['calc(100vw - 32px)', '560px']);
     expect([rule('.room-prompt')['resize'], rule('.room-prompt')['max-height']]).toEqual(['vertical', '45vh']);
   });

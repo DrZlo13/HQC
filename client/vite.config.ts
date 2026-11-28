@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import preact from '@preact/preset-vite';
 
 // The real hub; `npm run dev:mock` starts the mock and points this at it.
@@ -21,6 +21,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.{ts,tsx}'],
+    // Those run in a real browser: `npm run test:browser` (vitest.browser.config.ts).
+    exclude: [...configDefaults.exclude, 'tests/**/*.browser.test.{ts,tsx}'],
     // Scenario tests wait on the mock's (sped up) turn.
     testTimeout: 20_000,
   },

@@ -1052,7 +1052,11 @@ export function Chat({
     <div class="chat-room-agents">
       {members.map((m) => (
         <a key={m.id} class="chat-room-agent" href={`#/s/${m.id}`}>
-          {m.title || m.slug} · {STATE_LABELS[atWorkAfterTurn(m) ? 'running' : m.state]}
+          {/* The name gives way on the room's one line; the state keeps its words. */}
+          <span class="chat-room-agent-name" title={m.title || m.slug}>
+            {m.title || m.slug}
+          </span>
+          <span class="chat-room-agent-state"> · {STATE_LABELS[atWorkAfterTurn(m) ? 'running' : m.state]}</span>
         </a>
       ))}
     </div>
@@ -1694,7 +1698,10 @@ function ChatTitle({ title, name, phone, onRename }: { title: string; name: stri
   }
   return (
     <h1 class={`chat-title ${phone && onRename ? 'is-renamable' : ''}`} onClick={phone && onRename ? start : undefined}>
-      {title}
+      {/* One line, cut with an ellipsis: the whole title on hover. */}
+      <span class="chat-title-text" title={title}>
+        {title}
+      </span>
       {!phone && onRename && (
         <button type="button" class="icon-btn btn-rename-title" aria-label="Rename" title="Rename" onClick={start}>
           <IconRename size={13} />

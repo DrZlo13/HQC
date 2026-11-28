@@ -18,6 +18,7 @@ import { claudeLine, signInHref } from '../src/ui/ClaudeSignIn';
 import { Settings } from '../src/ui/Settings';
 import { defaultKey } from '../src/keys';
 import { WEB_SEARCHES } from '../src/websearch';
+import { reloadIs } from './reload-probe';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 const CODE = 'abc123#state-XYZ';
@@ -155,6 +156,35 @@ describe('the sign-in', () => {
       for (let i = 0; i < st.length; i++) expect(st.getItem(st.key(i)!) ?? '').not.toContain(CODE);
     }
     expect(root.innerHTML).not.toContain(CODE);
+  });
+
+  it('holds the reload from the start of a sign-in until it is finished or cancelled', async () => {
+    const mocks = {
+      claudeAuth: vi.fn(async () => ({ logged_in: false })),
+      claudeLogin: vi.fn(async () => ({ login_id: 'L1', url })),
+      claudeLoginCode: vi.fn(async () => ({ ok: true, status: signedIn })),
+      claudeLoginCancel: vi.fn(async () => {}),
+    };
+    await mount(mocks);
+    await reloadIs(true);
+    await act(async () => buttonByText('Sign in')!.click());
+    await flush();
+    expect($('.worker-claude-form')).not.toBeNull();
+    await reloadIs(false);
+    // Cancelled: the page is free again.
+    await act(async () => buttonByText('Cancel')!.click());
+    await flush();
+    expect($('.worker-claude-form')).toBeNull();
+    await reloadIs(true);
+    // Started again and finished with the code.
+    await act(async () => buttonByText('Sign in')!.click());
+    await flush();
+    await reloadIs(false);
+    await typeInto($<HTMLInputElement>('input.claude-sign-in-code')!, CODE);
+    await act(async () => buttonByText('Send')!.click());
+    await flush();
+    expect($('.worker-claude-form')).toBeNull();
+    await reloadIs(true);
   });
 
   it('keeps the form on a wrong code, with the message and "Start again"', async () => {

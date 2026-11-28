@@ -1,4 +1,4 @@
-# Build context for Dockerfile: only Cargo.toml/Cargo.lock, crates/ and client/ are used.
+# Build context for Dockerfile: only Cargo.toml/Cargo.lock, crates/, client/ and docs/SPEC.md are used.
 .git
 .github
 **/target
@@ -8,6 +8,8 @@ node_modules
 tmp
 tools
 docs
+# The client build reads its version from the SPEC (client/version.config.ts).
+!docs/SPEC.md
 .env
 .env.*
 *.local.json

@@ -30,6 +30,7 @@ import { ProjectRail, RailRun, runSpeed, runningTitle } from '../src/ui/ProjectR
 import { ProjectSettings } from '../src/ui/ProjectSettings';
 import { LIST_WIDTH_MAX, LIST_WIDTH_MIN, LIST_WIDTH_STEP, SESSION_DRAG, SessionList, WidthGrip } from '../src/ui/SessionList';
 import { ALLOW_ALL_CONFIRM } from '../src/ui/labels';
+import { reloadIs } from './reload-probe';
 import {
   arrange,
   bucketOf,
@@ -3223,6 +3224,53 @@ describe('a new session', () => {
     windowWidth(1024);
   });
 
+  it('waits for a reload while text is typed in the window: the field is not kept', async () => {
+    const { app } = draftApp();
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    await reloadIs(true);
+    await typeMessage('half a message');
+    await reloadIs(false);
+    await typeMessage('  ');
+    await reloadIs(true);
+  });
+
+  it('holds the reload while the first message is being created, also when the window is left meanwhile, and lets it go once the session is made', async () => {
+    let made!: (s: SessionInfo) => void;
+    const { app } = draftApp(() => new Promise<SessionInfo>((r) => (made = r)));
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    await typeMessage('first one');
+    await sendMessage();
+    expect(input().value).toBe('');
+    await reloadIs(false);
+    // The window is left: the message is still on its way, nothing else holds it.
+    location.hash = '#/p/p1';
+    await settle();
+    expect(win()).toBeNull();
+    await reloadIs(false);
+    made(created());
+    await settle();
+    await settle();
+    await reloadIs(true);
+  });
+
+  it('lets go of the hold when the create is refused', async () => {
+    const { app } = draftApp(() => Promise.reject(new Error('no worker')));
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    await typeMessage('first one');
+    await sendMessage();
+    await settle();
+    // The text is back in the field, which is what holds the page now.
+    expect(input().value).toBe('first one');
+    await typeMessage('');
+    await reloadIs(true);
+  });
+
   it('one press of "+" opens its window: nothing on the hub, the caret in its input, the defaults on its chips, "Draft" on top of the list', async () => {
     const { app, api } = draftApp();
     location.hash = '#/p/p1';
@@ -4010,6 +4058,27 @@ describe('a room', () => {
     afterEach(() => {
       location.hash = '';
       windowWidth(1024);
+    });
+
+    it('lets the page reload while the form is open and empty, and waits while an agent menu holds a name or a prompt: they are fields, kept nowhere', async () => {
+      const { app } = roomApp();
+      location.hash = '#/p/p1/new-room';
+      await mount(<App app={app} />);
+      await settle();
+      expect(win()).not.toBeNull();
+      await reloadIs(true);
+      await openAgent(0);
+      await reloadIs(true);
+      await set(menuField('input[name=agent_name]'), 'Optimist');
+      await reloadIs(false);
+      await set(menuField('input[name=agent_name]'), '');
+      await reloadIs(true);
+      await set(menuField('textarea[name=system_prompt]'), 'Argue for it.');
+      await reloadIs(false);
+      // The menu closed, its fields are gone; the prompt lives on in the window's state only.
+      await pressKey('Escape');
+      expect(root.querySelector('.ctx-menu')).toBeNull();
+      await reloadIs(false);
     });
 
     it('"New room…" in the project menu opens a chat window with its chips; the first message creates the room with what they chose, then goes into it as its first message', async () => {

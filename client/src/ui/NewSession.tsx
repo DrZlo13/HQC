@@ -12,6 +12,7 @@ import { onBack, replaceHash } from '../nav';
 import { ROOM_MODES, type PermissionMode, type RoomMode, type SessionInfo } from '../proto';
 import type { OutgoingFile } from '../session';
 import { Timeline, type Item } from '../timeline';
+import { holdReload } from '../version';
 import { ModelName, isTypedModel, modelMenuItems } from './agentSettings';
 import { ChatItems, type ChatActions } from './cards';
 import { Composer, SessionsButton, toOutgoing, type SessionsToggle } from './Chat';
@@ -149,6 +150,9 @@ export function NewChatWindow({
   filesNow.current = files;
   // Files picked and not read yet: a message sent meanwhile would go without them.
   const [reading, setReading] = useState(0);
+  // Attached files are kept nowhere: a reload for a new client would drop them.
+  const filesAttached = files.length > 0 || reading > 0;
+  useEffect(() => (filesAttached ? holdReload() : undefined), [filesAttached]);
   // Their reading: the create waits for it before it hands the files over to the chat.
   const reads = useRef<Promise<unknown>>(Promise.resolve());
   const addFiles = (list: FileList | File[]) => {
@@ -235,7 +239,11 @@ export function NewChatWindow({
     setNotice(null);
     setWay(null);
     setFirst(m);
-    void start(m);
+    // The first message exists only in this page while the session is created, also when the
+    // window is left meanwhile (`left`): a reload before the chat has it would drop it. The
+    // hold is the create's, not the window's, so it outlives the window's unmount.
+    const release = holdReload();
+    void start(m).finally(release);
   };
 
   const shown = useMemo(() => new Timeline(), []);

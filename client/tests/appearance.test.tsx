@@ -12,8 +12,10 @@ import { Api } from '../src/api';
 import { AppState } from '../src/app';
 import { colorHex, themeVars } from '../src/theme';
 import { App } from '../src/ui/App';
+import { CLIENT_VERSION } from '../src/version';
 import { ProjectSettings } from '../src/ui/ProjectSettings';
 import { HubSocket } from '../src/ws';
+import { reloadIs } from './reload-probe';
 
 let mock: { url: string; close(): Promise<void> };
 let win: Window;
@@ -278,6 +280,15 @@ it("sends the hub's list with the one change: what another device added is kept,
   await app.refreshProject(pid);
 });
 
+it("shows the client's version in the Settings header", async () => {
+  const from = location.hash;
+  location.hash = '#/settings';
+  const line = await until('the version line', () => $<HTMLElement>('.bar .settings-version'));
+  expect(line.textContent?.trim()).toBe(`Client ${CLIENT_VERSION.spec} · ${CLIENT_VERSION.commit}`);
+  expect(line.title).toBe(`Built from SPEC ${CLIENT_VERSION.spec}, commit ${CLIENT_VERSION.commit}`);
+  location.hash = from;
+});
+
 it("Settings has the user's own quick messages: add, edit in place, delete; each save sends the hub's list with the one change, and a refusal shows", async () => {
   const from = location.hash;
   location.hash = '#/settings';
@@ -433,6 +444,32 @@ it('saves letters in upper case and uploads an image; a wrong file never leaves 
   expect($<HTMLImageElement>('.rail-project.is-current img')!.getAttribute('src')).toBe(url);
   const res = await fetch(mock.url + url);
   expect(res.headers.get('content-type')).toBe('image/png');
+});
+
+it('waits for a reload while the appearance dialog is open, and lets it go when it is closed', async () => {
+  await reloadIs(true);
+  button('Change icon and color')!.click();
+  await until('dialog', () => $('[role=dialog]'));
+  await reloadIs(false);
+  button('Cancel', '[role=dialog]')!.click();
+  await until('closed', () => !$('[role=dialog]'));
+  await reloadIs(true);
+});
+
+it('waits for a reload once a quick message is typed, and lets it go when the form is cancelled', async () => {
+  location.hash = `#/p/${app.me!.personal_project_id}/settings`;
+  await until('quick messages', () => $('.quick-messages'));
+  await reloadIs(true);
+  $<HTMLButtonElement>('.btn-quick-add')!.click();
+  const field = await until('the form', () => $<HTMLTextAreaElement>('.quick-form .quick-input'));
+  // An empty form loses nothing.
+  await reloadIs(true);
+  field.value = 'Merge it';
+  field.dispatchEvent(new win.Event('input', { bubbles: true }) as never);
+  await reloadIs(false);
+  $<HTMLButtonElement>('.btn-quick-cancel')!.click();
+  await until('the form closed', () => !$('.quick-form'));
+  await reloadIs(true);
 });
 
 it('picks the app theme on the Settings page: a light tile applies at once and goes to the hub', async () => {

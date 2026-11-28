@@ -3,6 +3,7 @@
 import { ApiError, eventPageOf, type Api, type EventPage } from './api';
 import { deviceHistoryCache, type HistoryCache, type HistoryRange } from './historycache';
 import type { ClarifyAction, ClarifyAnswer, HqcEvent } from './proto';
+import { holdReload } from './version';
 import { Timeline, type PendingAttachment } from './timeline';
 import type { HubSocket } from './ws';
 
@@ -37,6 +38,10 @@ export class ChatSession {
   readonly timeline = new Timeline();
   private unsubscribe: (() => void) | null = null;
   private readonly outgoing = new Map<string, Outgoing>();
+  /** The reload holds of the messages in `outgoing`, by op: a message the hub has not stored
+   *  (on its way, or "Not sent" with Retry) exists only here, and a hub update, when sends
+   *  fail, is exactly when a reload would take it. */
+  private readonly outgoingHolds = new Map<string, () => void>();
   private reportedRead = 0;
   /** Counts `open` and `close`: what an earlier one started stops at its next step. */
   private run = 0;
@@ -198,6 +203,7 @@ export class ChatSession {
           t.applyQuiet(ev);
           this.drawTimer ??= setTimeout(() => this.drawNow(), CATCH_UP_DRAW_MS);
         } else t.apply(ev);
+        this.stored([ev]);
         this.keep(raw, fresh);
         this.onEvent?.(ev);
       },
@@ -275,10 +281,19 @@ export class ChatSession {
    *  the subscription brought within `KEEP_AFTER_MS` and is not written yet. */
   forget(): void {
     this.forgotten = true;
+    this.dispose();
     clearTimeout(this.keepTimer);
     this.keepTimer = undefined;
     this.unkept = [];
     this.resent = [];
+  }
+
+  /** The chat leaves the app (deleted, or let go past the chats kept): its unstored messages
+   *  can never be sent or retried from here, so nothing is left for a reload to lose and none
+   *  of its holds may outlive it. */
+  dispose(): void {
+    for (const release of this.outgoingHolds.values()) release();
+    this.outgoingHolds.clear();
   }
 
   private async refresh(run: number): Promise<void> {
@@ -286,6 +301,7 @@ export class ChatSession {
       const page = await this.api.eventsBefore(this.id, undefined, TAIL);
       this.store(page.raw);
       if (run === this.run) this.timeline.refresh(page.events);
+      this.stored(page.events);
     } catch (e) {
       console.warn('history refresh failed', e);
     }
@@ -350,6 +366,7 @@ export class ChatSession {
   private applyPage(page: EventPage): void {
     const t = this.timeline;
     t.applyAll(page.events);
+    this.stored(page.events);
     for (const inv of page.invalid) t.addInvalid(inv.raw, inv.error);
     t.lastSeq = Math.max(t.lastSeq, page.maxSeq);
   }
@@ -371,7 +388,7 @@ export class ChatSession {
    *  (SPEC §12). */
   send(text: string, files: OutgoingFile[] = []): string {
     const op = newOpId();
-    this.outgoing.set(op, { text, files, ids: [] });
+    this.keepOutgoing(op, { text, files, ids: [] });
     this.timeline.addPending(op, text, pendingFiles(files));
     this.post(op);
     return op;
@@ -389,14 +406,33 @@ export class ChatSession {
     const p = this.timeline.dropPending(clientOpId);
     if (!p) return;
     const o = this.outgoing.get(clientOpId) ?? { text: p.text, files: [], ids: [] };
-    this.outgoing.set(clientOpId, o);
+    this.keepOutgoing(clientOpId, o);
     this.timeline.addPending(clientOpId, o.text, pendingFiles(o.files));
     this.post(clientOpId);
   }
 
   discard(clientOpId: string): void {
-    this.outgoing.delete(clientOpId);
+    this.dropOutgoing(clientOpId);
     this.timeline.dropPending(clientOpId);
+  }
+
+  private keepOutgoing(op: string, o: Outgoing): void {
+    this.outgoing.set(op, o);
+    if (!this.outgoingHolds.has(op)) this.outgoingHolds.set(op, holdReload());
+  }
+
+  /** The hub stored these messages of ours: one whose POST's answer was lost (the echo removes
+   *  its "Not sent" bubble, `Timeline.apply`) is not unsent any more, so its hold goes too. */
+  private stored(events: HqcEvent[]): void {
+    for (const ev of events) {
+      if (ev.type === 'user.message' && ev.client_op_id && this.outgoing.has(ev.client_op_id)) this.dropOutgoing(ev.client_op_id);
+    }
+  }
+
+  private dropOutgoing(op: string): void {
+    this.outgoing.delete(op);
+    this.outgoingHolds.get(op)?.();
+    this.outgoingHolds.delete(op);
   }
 
   /** The reply carries the stored event (also for a repeated `client_op_id`), so the
@@ -409,7 +445,7 @@ export class ChatSession {
       .then((ids) => this.api.input(this.id, o.text, op, ids))
       .then(
         (ev) => {
-          this.outgoing.delete(op);
+          this.dropOutgoing(op);
           this.timeline.applyReply(ev);
           this.onStored?.(o.text);
         },

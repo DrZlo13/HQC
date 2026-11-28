@@ -304,6 +304,15 @@ describe('notes and spinners', () => {
   });
 });
 
+describe('the image viewer on a phone', () => {
+  it('is moved by script alone: the page neither pans nor zooms on it', () => {
+    expect(rule('.modal-phone .viewer-image')['touch-action']).toBe('none');
+    // The used touch-action goes back to auto at a scroller: the block of the image has its own.
+    const body = rule('.modal-phone .viewer-image .viewer-body');
+    expect([body['touch-action'], body['overflow']]).toEqual(['none', 'hidden']);
+  });
+});
+
 describe('a message swiped to the left', () => {
   it('keeps the vertical scroll to the browser and the horizontal to the swipe, and goes back by a transition', () => {
     expect(rule('.feed-block.feed-swipe')['touch-action']).toBe('pan-y pinch-zoom');

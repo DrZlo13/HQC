@@ -272,6 +272,13 @@ export const IconOpenNew = ({ size = 16 }: { size?: number }) => (
   </Svg>
 );
 
+/** "Download": an arrow down onto a tray line. */
+export const IconDownload = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M10 3.5v9M6.5 9l3.5 3.5L13.5 9M4.5 16.5h11" />
+  </Svg>
+);
+
 /** "Move to project…": a folder with an arrow. */
 export const IconMove = ({ size = 16 }: { size?: number }) => (
   <Svg size={size}>

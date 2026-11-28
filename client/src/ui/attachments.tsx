@@ -11,8 +11,9 @@ import { formatSize, MAX_INLINE_TEXT, MAX_OPEN_TEXT, type ArtifactStore } from '
 import { HEIC_NAME } from '../heic';
 import type { Artifact, ArtifactKind } from '../proto';
 import type { PendingAttachment } from '../timeline';
-import { IconCross } from './icons';
+import { IconCross, IconDownload } from './icons';
 import { Loading } from './Loading';
+import { listenForImageGestures } from './viewergesture';
 import { CodeBlock, Markdown } from './Markdown';
 
 /** What the viewer over the chat shows: an image, or a text rendered as Markdown. */
@@ -293,8 +294,9 @@ function ImageView({ id, name, store, actions }: { id: string; name: string; sto
 
 /** The viewer over the chat (SPEC §12): an image fitted to the window, never enlarged past its own
  *  size, or a Markdown text rendered as the feed renders the agent's messages. It closes on
- *  its button, Escape and a click outside it; while it is open no key reaches the chat behind
- *  it (the request card takes Enter and Escape on `document`). */
+ *  its button, Escape and a click outside it; on a phone an image also closes on a swipe down and
+ *  a pinch zooms the image alone (viewergesture.ts). While it is open no key reaches the chat
+ *  behind it (the request card takes Enter and Escape on `document`). */
 export function ArtifactViewer({
   id,
   name,
@@ -305,6 +307,10 @@ export function ArtifactViewer({
   onDownload,
 }: ViewedArtifact & { store: ArtifactStore; phone?: boolean; onClose: () => void; onDownload: () => void }) {
   const body = useRef<HTMLDivElement>(null);
+  const scrim = useRef<HTMLDivElement>(null);
+  // The gesture listener closes with the callback of the latest render.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   // A click closes the viewer only if it also went down on the scrim: a selection of text
   // that ends past the panel is not a click outside it.
   const downOnScrim = useRef(false);
@@ -323,8 +329,13 @@ export function ArtifactViewer({
     addEventListener('keydown', key, true);
     return () => removeEventListener('keydown', key, true);
   }, []);
+  useEffect(() => {
+    if (!phone || kind !== 'image' || !scrim.current || !body.current) return;
+    return listenForImageGestures(scrim.current, body.current, () => onCloseRef.current());
+  }, [phone, kind]);
   return (
     <div
+      ref={scrim}
       class={`modal-scrim viewer-scrim ${phone ? 'modal-phone' : ''}`}
       onPointerDown={(e) => (downOnScrim.current = e.target === e.currentTarget)}
       onClick={(e) => downOnScrim.current && e.target === e.currentTarget && onClose()}
@@ -335,10 +346,12 @@ export function ArtifactViewer({
             {name}
           </span>
           <button type="button" class="btn btn-small btn-ghost" onClick={onDownload}>
+            <IconDownload size={12} />
             Download
           </button>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={onClose}>
-            <IconCross size={13} />
+          <button type="button" class="btn btn-small btn-ghost" onClick={onClose}>
+            <IconCross size={12} />
+            Close
           </button>
         </header>
         <div class="viewer-body" ref={body} tabIndex={-1}>

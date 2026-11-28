@@ -955,6 +955,49 @@ describe('the viewer over the chat (SPEC §12)', () => {
     expect(io).not.toHaveBeenCalled();
   });
 
+  it('on a phone an image closes on a pull down of 150 px; a Markdown text and a desktop image do not', async () => {
+    const pulled = async (el: HTMLElement) => {
+      const body = el.querySelector<HTMLElement>('.viewer-body')!;
+      const at = (type: string, y: number | null) => {
+        const fingers = y === null ? [] : [{ clientX: 200, clientY: y }];
+        body.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: fingers, changedTouches: fingers }));
+      };
+      await act(async () => {
+        at('touchstart', 100);
+        at('touchmove', 150);
+        at('touchmove', 250);
+        at('touchend', null);
+      });
+    };
+    const mountViewer = (kind: 'image' | 'markdown', phone: boolean, onClose: () => void) =>
+      mount(
+        <ArtifactViewer
+          id="a"
+          name="x"
+          kind={kind}
+          store={new ArtifactStore(fakeSource([]) as never, vi.fn(async () => (kind === 'image' ? png() : new Response('# T'))) as never)}
+          phone={phone}
+          onClose={onClose}
+          onDownload={vi.fn()}
+        />,
+      );
+    const closes = vi.fn();
+    const el = mountViewer('image', true, closes);
+    await settle();
+    await pulled(el);
+    expect(closes).toHaveBeenCalledTimes(1);
+    for (const [kind, phone] of [
+      ['markdown', true],
+      ['image', false],
+    ] as const) {
+      const other = vi.fn();
+      const view = mountViewer(kind, phone, other);
+      await settle();
+      await pulled(view);
+      expect(other, `${kind} ${phone}`).not.toHaveBeenCalled();
+    }
+  });
+
   it('a click outside it or on its close button closes it, a click inside or a selection ending outside does not', async () => {
     const onClose = vi.fn();
     const el = viewer('image', new ArtifactStore(fakeSource([]) as never, vi.fn(async () => png()) as never), onClose);
@@ -972,7 +1015,15 @@ describe('the viewer over the chat (SPEC §12)', () => {
     await down(scrim);
     await act(async () => scrim.click());
     expect(onClose).toHaveBeenCalledTimes(1);
-    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label=Close]')!.click());
+    // Two text buttons of one kind, each with its icon before the word (a small icon alone was too
+    // small to hit on a phone).
+    expect([...el.querySelectorAll('.viewer-head button')].map((b) => [b.textContent, b.className, b.querySelectorAll('svg.icon').length])).toEqual([
+      ['Download', 'btn btn-small btn-ghost', 1],
+      ['Close', 'btn btn-small btn-ghost', 1],
+    ]);
+    await act(async () =>
+      [...el.querySelectorAll<HTMLButtonElement>('.viewer-head button')].find((b) => b.textContent === 'Close')!.click(),
+    );
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

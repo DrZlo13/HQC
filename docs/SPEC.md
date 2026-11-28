@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.272, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.273, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7381,8 +7381,14 @@ downloading as before. They leave the device as the copies of the history do (§
 a chat a click on an image and
 "Open" of a Markdown text (a text named `.md` or `.markdown`, or typed `text/markdown`) show it
 in a viewer over the chat: the image fitted to the window, the Markdown rendered as the agent's
-messages; the viewer has "Download" and closes on its cross, Escape or a click outside it, and
-while it is open no key reaches the chat (a request card's Enter and Escape). Since 0.124 an
+messages; the viewer has "Download" and "Close" (since 0.273 each a word with its icon) and closes
+on "Close", Escape or a click outside it, and while it is open no key reaches the chat (a request
+card's Enter and Escape). Since 0.273 on a phone the page neither pans nor zooms over the viewer
+of an image: a pinch zooms the image alone, up to five times around the point between the
+fingers (a finger on the head joins it), one finger moves a zoomed image within its edges, and
+an image not zoomed in follows a finger pulled down below the head, the panel, its head and the
+scrim fading; let go past 100 px (unless the finger is going back up fast) or flicked down it closes
+the viewer, short of that it goes back. Since 0.124 an
 image named `.heic` or `.heif` that the browser does not show (one sent before 0.124 or as it
 is, one an agent attached) is decoded the same way when its `<img>` fails (Safari shows HEIC
 itself), and shown in the feed
@@ -8849,6 +8855,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.272 → 0.273 (a phone's image viewer zooms the image alone and closes on a swipe down)
+§12: on a phone the viewer of an image closed only on its 13 px cross: a swipe down did nothing,
+and a pinch zoomed the whole page, the viewer's head with it. The page now neither pans nor zooms
+over it, and the client moves the image itself: a pinch zooms it up to five times around the point
+between the fingers (a finger on the head joins it), one finger moves a zoomed image within its
+edges, and an image not zoomed in follows a finger pulled down below the head while the panel, its
+head and the scrim fade; let go past 100 px (unless the finger is going back up fast) or flicked
+down it closes, short of that it goes back. `touch-action: none` on the panel was not enough: the
+used touch-action goes back to `auto` at a scroller, and the image's block was one; it is now
+`overflow: hidden` with `touch-action: none` of its own. "Close" is a word with its cross and
+"Download" a word with a download icon. Safari's own pinch in to its tab overview is
+not the page's to stop: in Safari, not in a web app from the home screen, a pinch in over a zoomed
+image opens the tab overview. The viewer of a Markdown text and the viewer on a computer have no
+gestures. Client only.
 
 ### 0.271 → 0.272 (the button to the bottom goes there at once)
 §6: the button to the bottom was slow in WebKit (Safari, the macOS app, an iPhone). Pressed

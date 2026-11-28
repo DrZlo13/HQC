@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.276, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.277, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2718,15 +2718,17 @@ pencil right after its text; on a computer the meta row is as tall as the folder
 giving way to an ellipsis before its state, which keeps its words (the whole name on hover). On a
 phone the header is lines at even gaps, with even padding above and below: "‹", the title and the
 header's buttons, centred on the title's line, the title cut only at the first button; the state at its full text and "N agents" (a room's: the
-state and its mode); the two
+state and its mode), then, since 0.277, the cost, short — "$2.25 · 3.4M": no "this session" or
+"this room", and the tokens after a cost without the word, as a subagent's counts on a phone
+(0.205; alone they keep it) — and the context (below); the two
 pills, each at its full text with its chevron, 22 px tall as on a computer (20 px in a phone's
 Compact look), then "started by <address>", whose address gives way to an ellipsis first and a pill's text (a
 provider's long label) only past it. The lines under the first are as wide as the header past
 "‹". Without pills "started by" is that line alone, and without either there is no such line;
 a room has no pills, and its agents' line stays right under its state's, above "started by" of
 a room an agent made. "More" says where the session runs, "<worker> · <folder>" with the
-folder's copy button (no worker while VS Code holds the session: the state pill names it), and
-the cost with the tokens. The model pill names the provider (§3 Provider), else
+folder's copy button (no worker while VS Code holds the session: the state pill names it). The
+model pill names the provider (§3 Provider), else
 the model (the one chosen, or the last usage's when none is or it is the chosen one's full
 name), else "Default"; its menu is the model menu above, the session's model checked (a family
 for its alias and for each of its versions, the version after the family's name, "Opus 4.8"):
@@ -2750,8 +2752,9 @@ session go, the item shows the last hqc turn's numbers until hqc's next turn. A 
 with the total only leaves the item as it was (once the earlier `usage` is loaded, §6 below),
 and a cache end the date cannot hold leaves the cache part out. A `system
 conversation_cleared` after that `usage` empties it. On a phone the item is short, "34% · cache
-41:12", and stands in the state's line after "N agents". It does not give way in the one-line
-row, as the cost does not. The title is renamed in place:
+41:12", and stands last in the state's line, since 0.277 after the cost; where that line runs
+short ("Waiting for permission" with subagents) it gives way to an ellipsis and the cost keeps its
+words. On a computer it does not give way in the one-line row, as the cost does not. The title is renamed in place:
 on a computer a pencil after it, shown on hover, and on a phone a tap on the title turns it into
 a field; Enter or leaving the field sends `PATCH /api/sessions/{id} {title}` with the name
 trimmed (an empty or unchanged one sends nothing), Esc keeps the old one, a refusal is the
@@ -2764,7 +2767,7 @@ Stop has no turn to stop and spares the background work (§8.1) that a pause end
 agent's process; a paused session that is not archived has "Resume" in its place, before Stop
 while its turn still runs; their refusals are the chat's notice ("Not paused: …", "Not
 resumed: …").
-"More" (⋯) holds, as far as each applies: on a phone where the session runs and the cost (above),
+"More" (⋯) holds, as far as each applies: on a phone where the session runs (above),
 and "Retry" for a failed one; Schedules (not for a room, §16), Move to project… (not for
 an archived session or a room), "Folder rules" (a link to the rules screen of the session's
 folder, §6), Restart session (as in the row's menu; a refusal "Not restarted: …"); with none of
@@ -8872,6 +8875,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.276 → 0.277 (the cost in a phone's chat header)
+§6: on a phone the chat header showed no cost: it was in "More" only, with where the session
+runs, the state's line holding the state, "N agents", a room's mode and (0.222) the context. The
+cost now stands in that line after them and before the context, short: "$2.25 · 3.4M", without
+"this session", and the tokens after a cost without the word "tokens", as a subagent's counts on
+a phone (0.205); tokens alone (a session on a provider) keep it. A room's cost stands after its
+mode, without "this room". "More" no longer says the cost. Where the line runs short the context
+gives way to an ellipsis, the cost keeps its words. The header keeps its height when the cost
+comes with the first turn's usage (the browser test of 0.270 checks it at 390 px). Client only.
 
 ### 0.275 → 0.276 (a block opened at the feed's bottom keeps its head on screen)
 §6: a block opened while the feed followed its bottom (a thinking, a group of calls, a subagent's

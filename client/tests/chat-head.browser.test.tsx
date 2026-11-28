@@ -11,6 +11,7 @@ import { act } from 'preact/test-utils';
 import { parseEvent, type LookName, type SessionInfo } from '../src/proto';
 import type { AppState } from '../src/app';
 import { applyLook, applyTheme } from '../src/theme';
+import type { SessionSubscriber } from '../src/ws';
 import { renderChat, setupChat } from './chat-harness';
 import '../src/styles.css';
 
@@ -27,21 +28,24 @@ const event = (seq: number, type: string, payload: object, author: 'user' | 'age
     ...(author === 'user' ? { delivery: 'delivered', delivered_at: '2026-11-28T10:00:01Z' } : {}),
   });
 
-// A turn with its usage (model, cost, tokens, context and cache in the meta row) and a request
-// still open, so that "waiting" is the longer "Waiting for permission".
+// A turn's usage: the model, the cost, the tokens, the context and the cache in the meta row.
+const USAGE = {
+  input_tokens: 1200,
+  output_tokens: 340,
+  cost_usd: 390.12,
+  session_tokens: 953_000_000,
+  model: 'claude-opus-5-5',
+  context_tokens: 396_000,
+  context_limit: 967_000,
+  cache_ttl_s: 3600,
+};
+
+// A turn with its usage and a request still open, so that "waiting" is the longer "Waiting for
+// permission".
 const HISTORY = [
   event(1, 'user.message', { text: 'Run the tests', artifact_ids: [] }, 'user'),
   event(2, 'agent.message', { text: 'All tests pass.', final: true }),
-  event(3, 'usage', {
-    input_tokens: 1200,
-    output_tokens: 340,
-    cost_usd: 390.12,
-    session_tokens: 953_000_000,
-    model: 'claude-opus-5-5',
-    context_tokens: 396_000,
-    context_limit: 967_000,
-    cache_ttl_s: 3600,
-  }),
+  event(3, 'usage', USAGE),
   event(4, 'approval.request', {
     request_id: 'req-1',
     tool: 'Bash',
@@ -62,6 +66,8 @@ const STATES: [string, Partial<SessionInfo>][] = [
   ['queued', { state: 'queued' }],
   ['running', { state: 'running' }],
   ['waiting for permission', { state: 'waiting' }],
+  // On a phone the longest line: the context gives way to an ellipsis.
+  ['waiting for permission with subagents', { state: 'waiting', subagents: 2 }],
   ['paused', { state: 'paused', paused_at: PAUSED_AT }],
   ['pausing', { state: 'running', paused_at: PAUSED_AT }],
   ['error', { state: 'error' }],
@@ -141,6 +147,17 @@ const measure = (head: HTMLElement) => ({
   head: head.getBoundingClientRect().height,
   title: head.querySelector('.chat-title')!.getBoundingClientRect().height,
 });
+
+/** On a phone the cost item of the state's line, checked to show all its words: neither cut
+ *  inside it nor by the end of the line. */
+function phoneCost(head: HTMLElement, step: string) {
+  const cost = head.querySelector<HTMLElement>('.chat-meta .chat-cost');
+  expect(cost, `${step}: the cost is in the state's line`).not.toBeNull();
+  expect(cost!.textContent).toBe('$390 · 953M');
+  expect(cost!.scrollWidth, `${step}: the cost is cut`).toBeLessThanOrEqual(cost!.clientWidth);
+  const row = head.querySelector('.chat-meta')!.getBoundingClientRect();
+  expect(cost!.getBoundingClientRect().right, `${step}: the cost is past the line's end`).toBeLessThanOrEqual(row.right + 0.5);
+}
 
 /** A title as wide as the title's line at this width and look less a few pixels: the text fits,
  *  and on a computer the rename pencil after it (26 px) does not. Measured in a session left
@@ -245,6 +262,15 @@ for (const look of LOOKS)
             }
             if (state === 'paused') expect(head.querySelector('.btn-resume'), 'paused has Resume').not.toBeNull();
             take(state);
+            if (phone) phoneCost(head, state);
+            if (phone && state === 'waiting for permission with subagents') {
+              // The context, last in the line, gives way inside it rather than past its end.
+              const ctx = head.querySelector<HTMLElement>('.chat-meta .chat-context')!;
+              expect(ctx.getBoundingClientRect().right, 'the context is past the line\'s end').toBeLessThanOrEqual(
+                head.querySelector('.chat-meta')!.getBoundingClientRect().right + 0.5,
+              );
+              expect(ctx.scrollWidth, 'the context gave way').toBeGreaterThan(ctx.clientWidth);
+            }
             if (state === 'offline') {
               app.conn = 'open';
               await report(app, [base]);
@@ -269,6 +295,19 @@ for (const look of LOOKS)
           const first = heights['before the folder is known'];
           expect(heights).toEqual(Object.fromEntries(Object.keys(heights).map((k) => [k, first])));
           expect(titleLines).toEqual(Object.fromEntries(Object.keys(titleLines).map((k) => [k, 1])));
+        });
+
+      if (phone)
+        it("a session's cost comes with its first turn's usage: the header is as tall before it and after", async () => {
+          let sub: SessionSubscriber | undefined;
+          const s = setupChat('idle', { history: HISTORY.filter((e) => e.type !== 'usage'), effective_permission_mode: 'ask' }, (x) => (sub = x));
+          s.app.sessions.set('s1', { ...s.app.sessions.get('s1')!, title: LONG, command_info: [] });
+          const head = await open(s.app, width, look);
+          expect(head.querySelector('.chat-cost'), 'no cost before the usage').toBeNull();
+          const before = measure(head).head;
+          await act(async () => sub!.onEvent(event(5, 'usage', USAGE)));
+          phoneCost(head, 'after the usage');
+          expect(measure(head).head).toBe(before);
         });
 
       for (const name of TITLES)

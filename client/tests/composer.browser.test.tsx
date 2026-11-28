@@ -1,0 +1,214 @@
+// A phone's composer, measured in a real browser, Chromium and WebKit (the iPhone's Safari), with
+// the real styles: the field's font, the composer's height empty, with one line and with more,
+// the shape (a row of buttons, a column of them beside two lines and more) that never flips back
+// while typing or erasing, and where the buttons stand (`npm run test:browser`; happy-dom has no
+// layout).
+
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { Composer } from '../src/ui/Chat';
+import { applyTheme } from '../src/theme';
+import '../src/styles.css';
+
+let host: HTMLElement | undefined;
+
+beforeAll(async () => {
+  applyTheme(document.documentElement, 'teal', 'warm');
+  // The fonts load as text needs them: loaded up front, so the lines wrap in Inter from the start.
+  await Promise.all(['400', '500'].map((w) => document.fonts.load(`${w} 14px Inter`, 'Aя')));
+});
+
+afterEach(() => {
+  if (host) render(null, host);
+  host?.remove();
+  host = undefined;
+});
+
+interface Opts {
+  quick?: boolean;
+  key?: boolean;
+  quote?: boolean;
+}
+
+/** A phone's composer at `width` px, as the chat shows it. */
+async function open(width: number, { quick = true, key = false, quote = false }: Opts = {}) {
+  await page.viewport(width, 800);
+  const el = (host = document.createElement('div'));
+  el.className = 'chat-phone';
+  document.body.appendChild(el);
+  await act(async () =>
+    render(
+      <Composer
+        phone
+        onSend={() => {}}
+        giveSecret={key ? async () => ({ note: '' }) as never : undefined}
+        quoteSelection={quote ? { shown: true, text: () => 'q', press() {}, release() {} } : undefined}
+        quick={quick ? { messages: ['Continue'], send() {}, refresh() {}, settingsHref: '#/settings', projectSettingsHref: '#/p/p1/settings' } : undefined}
+      />,
+      el,
+    ),
+  );
+  return el;
+}
+
+const q = (sel: string) => host!.querySelector<HTMLElement>(sel)!;
+const rect = (sel: string) => q(sel).getBoundingClientRect();
+const area = () => q('.composer-input') as HTMLTextAreaElement;
+const height = () => q('.composer').getBoundingClientRect().height;
+const stack = () => host!.querySelector('.composer-stack');
+
+/** The text in the field, as typing it leaves it. */
+const type = (text: string) =>
+  act(() => {
+    area().value = text;
+    area().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+const PROSE =
+  'The probe came down on the board a little to the left of where it was expected, so the touch was ' +
+  'read as a miss, and the whole sequence had to be run again from the first point with the new offset.';
+
+for (const width of [390, 375])
+  describe(`a phone's composer at ${width} px`, () => {
+    it('has the field at 14 px, and is 50 px high empty and with one line', async () => {
+      await open(width);
+      expect(getComputedStyle(area()).fontSize).toBe('14px');
+      expect(height()).toBe(50);
+      await type('Continue');
+      expect(height()).toBe(50);
+      expect(stack()).toBeNull();
+    });
+
+    it('is 82 px high with two lines, 92 with three, and a column of buttons from two', async () => {
+      await open(width);
+      await type('one\ntwo');
+      expect(height()).toBe(82);
+      expect(stack()).not.toBeNull();
+      await type('one\ntwo\nthree');
+      expect(height()).toBe(92);
+      await type('one');
+      expect(height()).toBe(50);
+      expect(stack()).toBeNull();
+    });
+
+    it('grows while typing a long text and never shrinks, never going back to a row; erasing never grows it', async () => {
+      await open(width);
+      const heights: number[] = [];
+      let column = false;
+      for (let i = 1; i <= PROSE.length; i++) {
+        await type(PROSE.slice(0, i));
+        heights.push(height());
+        if (stack()) column = true;
+        expect(!!stack() || !column, `a row again at ${i} letters`).toBe(true);
+      }
+      expect(column, 'the text became a column').toBe(true);
+      expect(heights.slice(1).every((h, i) => h >= heights[i]), `heights while typing: ${heights}`).toBe(true);
+      const back: number[] = [];
+      for (let i = PROSE.length - 1; i >= 0; i--) {
+        await type(PROSE.slice(0, i));
+        back.push(height());
+      }
+      expect(back.slice(1).every((h, i) => h <= back[i]), `heights while erasing: ${back}`).toBe(true);
+      expect(back[back.length - 1]).toBe(50);
+    });
+
+    it('keeps attach and the start of the text where they were when the first letter is typed', async () => {
+      await open(width, { key: true });
+      const before = { attach: rect('.btn-attach'), key: rect('.btn-secret'), area: rect('.composer-input') };
+      await type('a');
+      for (const [name, sel] of [
+        ['attach', '.btn-attach'],
+        ['key', '.btn-secret'],
+        ['area', '.composer-input'],
+      ] as const) {
+        const now = rect(sel);
+        expect(now.left, `${name} left`).toBe(before[name].left);
+        expect(now.top, `${name} top`).toBe(before[name].top);
+      }
+    });
+
+    it('puts send where the bolt was, in a row and in a column alike', async () => {
+      await open(width);
+      const composer = () => rect('.composer');
+      const place = (sel: string) => {
+        const r = rect(sel);
+        return { right: composer().right - r.right, bottom: composer().bottom - r.bottom, width: r.width, height: r.height };
+      };
+      expect(host!.querySelector('.btn-send')).toBeNull();
+      const bolt = place('.btn-quick');
+      expect(bolt.width).toBe(40);
+      expect(bolt.height).toBe(36);
+      await type('a');
+      const one = place('.btn-send');
+      expect(one).toEqual(bolt);
+      await type('one\ntwo');
+      expect(place('.btn-send')).toEqual(bolt);
+      await type('one\ntwo\nthree\nfour');
+      expect(place('.btn-send')).toEqual(bolt);
+    });
+
+    it('has attach and the key 32 x 28', async () => {
+      await open(width, { key: true });
+      for (const sel of ['.btn-attach', '.btn-secret']) {
+        expect([rect(sel).width, rect(sel).height], sel).toEqual([32, 28]);
+      }
+    });
+
+    it('keeps the key at the left through three lines and moves it into the column at four', async () => {
+      await open(width, { key: true });
+      const field = () => rect('.composer-input');
+      await type('one\ntwo');
+      expect(stack()!.querySelector('.btn-secret')).toBeNull();
+      expect(rect('.btn-secret').right).toBeLessThanOrEqual(field().left);
+      await type('one\ntwo\nthree');
+      expect(stack()!.querySelector('.btn-secret')).toBeNull();
+      await type('one\ntwo\nthree\nfour');
+      expect(stack()!.querySelector('.btn-secret')).not.toBeNull();
+      expect(host!.querySelector('.composer-row > .btn-secret')).toBeNull();
+      expect(rect('.composer-stack').left).toBeGreaterThanOrEqual(field().right);
+    });
+
+    it('keeps Quote 4 px left of send, in a row and in a column', async () => {
+      await open(width, { quote: true });
+      for (const text of ['a', 'one\ntwo']) {
+        await type(text);
+        expect(rect('.btn-send').left - rect('.btn-quote').right, text).toBeCloseTo(4, 0);
+      }
+    });
+
+    it('keeps the field, and its focus, through every change of shape', async () => {
+      await open(width, { key: true });
+      const field = area();
+      field.focus();
+      for (const text of ['a', 'one\ntwo', 'one\ntwo\nthree\nfour', 'one', '']) {
+        await type(text);
+        expect(area() === field, `the same field at ${JSON.stringify(text)}`).toBe(true);
+        expect(document.activeElement === field, `the focus at ${JSON.stringify(text)}`).toBe(true);
+      }
+    });
+
+    it('stays a row, 71 px high, while a text wraps only beside attach, then becomes a column', async () => {
+      await open(width);
+      let i = 1;
+      while (height() === 50 && i < PROSE.length) await type(PROSE.slice(0, ++i));
+      expect(stack(), `a column at ${i} letters`).toBeNull();
+      expect(height()).toBe(71);
+      while (!stack() && i < PROSE.length) await type(PROSE.slice(0, ++i));
+      expect(height()).toBe(82);
+    });
+
+    it('stops the field at 200 px', async () => {
+      await open(width);
+      await type(`${PROSE} ${PROSE} ${PROSE}`);
+      expect(area().getBoundingClientRect().height).toBe(200);
+    });
+
+    it('keeps the hidden copy of the field out of sight and the page from scrolling sideways', async () => {
+      await open(width);
+      await type(PROSE);
+      expect(getComputedStyle(q('.composer-mirror')).visibility).toBe('hidden');
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+    });
+  });

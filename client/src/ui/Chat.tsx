@@ -62,6 +62,8 @@ const USAGE_DEPTH = 1000;
  *  scroll event that came while it went: a trackpad's momentum sends wheel events to its end, a
  *  finger's fling and a bounce at an edge move the feed with scroll events only. */
 const SCROLL_SETTLE_MS = 400;
+/** Where an opened block's head stops below the top of the feed's window. */
+const HEAD_GAP = 8;
 /** Keys that scroll the feed when the focus is not in a field. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 /** Of them, the ones that scroll up (and Shift with the space). */
@@ -496,7 +498,7 @@ export function Chat({
   // While it goes on, the chat does not follow the bottom: Chromium drops the rest of a smooth
   // wheel scroll the page set a position in, so an answer being written took each scroll up back
   // down before its scroll event came. In WebKit the chat sets no position at all (a press of the
-  // button to the bottom aside, `toBottom`): WebKit
+  // button to the bottom, `toBottom`, and of a block's head, `follow`, aside): WebKit
   // applies the scroll's next step to the position it had, so a position set in between is lost.
   // The older blocks rendered above a feed scrolled near its top then landed with their height
   // lost, thousands of pixels above where the user was. What the scroll held up (`more`; a
@@ -551,6 +553,45 @@ export function Chat({
     if (userScrolling()) goingDown.current = true;
     el.scrollTop = el.scrollHeight;
   };
+  // A block opened while the feed follows its bottom (a thinking, a group of calls or one call, a
+  // subagent's card, the fold of a line, a request's details) keeps its head on screen: where
+  // following the bottom would take the head above the top of the window, to the end of what it
+  // opened, the feed stops with the head at the top and lets go of the bottom. `opening` is the
+  // pressed head, for the first time the feed would follow its bottom after the press, in the frame
+  // that lays the opened block out.
+  const opening = useRef<Element | undefined>(undefined);
+  const pressOpens = (e: MouseEvent) => {
+    // A button in a summary (a message's own buttons) neither folds nor unfolds it.
+    const head = (e.target as Element).closest?.('button, a, summary');
+    if (!stick.current || !head) return;
+    const opens =
+      head.tagName === 'SUMMARY'
+        ? (head.parentElement as HTMLDetailsElement | null)?.open === false
+        : head.getAttribute('aria-expanded') === 'false';
+    if (!opens) return;
+    opening.current = head;
+    // A block that did not grow leaves nothing to follow: the press is forgotten after that frame.
+    requestAnimationFrame(() => requestAnimationFrame(() => (opening.current = undefined)));
+  };
+  /** Follows the bottom of a feed that holds it, leaves it for the user's scroll to settle, or,
+   *  where a block a press opened would leave the top, stops with its head at the top. */
+  const follow = (el: HTMLDivElement) => {
+    const head = opening.current;
+    opening.current = undefined;
+    if (head?.isConnected) {
+      const top = head.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      // Following the bottom moves everything up by what is below the window. The press sets the
+      // position even in the user's scroll (`holding`): a tap counts as one, but ends it.
+      if (top - (el.scrollHeight - el.clientHeight - el.scrollTop) < HEAD_GAP) {
+        el.scrollTop += Math.max(0, top - HEAD_GAP);
+        stick.current = false;
+        setAway.current(awayNow());
+        return;
+      }
+    }
+    if (userScrolling()) heldBack.current = true;
+    else el.scrollTop = el.scrollHeight;
+  };
   // Blocks added above keep what is on screen in place: the distance to the bottom stays.
   const keep = useRef<number | undefined>(undefined);
   const showMore = (seq: number | undefined) => {
@@ -572,10 +613,7 @@ export function Chat({
       heldBack.current = true;
       return;
     }
-    if (stick.current) {
-      if (userScrolling()) heldBack.current = true;
-      else el.scrollTop = el.scrollHeight;
-    }
+    if (stick.current) follow(el);
     const wanted = more.current;
     more.current = false;
     // A feed shorter than its window cannot be scrolled to the top, so the scroll below never
@@ -692,9 +730,7 @@ export function Chat({
     const o = new ResizeObserver(() => {
       // Grown while scrolled up, the feed may put its bottom past two screens: the button shows.
       setAway.current(awayNow());
-      if (!stick.current) return;
-      if (userScrolling()) heldBack.current = true;
-      else el.scrollTop = el.scrollHeight;
+      if (stick.current) follow(el);
     });
     o.observe(feed.current);
     o.observe(el);
@@ -1298,6 +1334,7 @@ export function Chat({
           <div
             class="feed"
             ref={feed}
+            onClickCapture={pressOpens}
             onClick={(e) => {
               const quote = quoteClick(e, e.currentTarget);
               if (quote) void followQuote(quote);

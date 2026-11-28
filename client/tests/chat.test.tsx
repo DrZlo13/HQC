@@ -4,7 +4,7 @@
 // request's hotkeys through the chat, and the phone's bottom sheet with the text answer.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'preact';
+import { options, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,6 +25,7 @@ import { limitNotice } from '../src/ui/limits';
 import { Timeline } from '../src/timeline';
 import type { SessionSubscriber } from '../src/ws';
 import { Chat, matchCommands, withQuote } from '../src/ui/Chat';
+import { FeedBlocks } from '../src/ui/cards';
 import { firstSentences } from '../src/ui/selection';
 import { LiveSubagents } from '../src/ui/LiveSubagents';
 import { WEB_SEARCHES } from '../src/websearch';
@@ -4057,7 +4058,7 @@ describe('history', () => {
       }
     });
 
-    it('in WebKit the button to the bottom pressed in a fling is not undone by the rest of it; the feed goes down as it settles', async () => {
+    it('in WebKit the button to the bottom pressed in a fling goes there at once, and again as the rest of the fling settles', async () => {
       const scroller = await feedOf(() => 5000);
       await scrollTo(scroller, 4400);
       const button = () => root.querySelector<HTMLButtonElement>('.btn-to-bottom');
@@ -4071,8 +4072,9 @@ describe('history', () => {
         expect(button()).not.toBeNull();
         await act(async () => button()!.click());
         expect(button()).toBeNull();
-        expect(scroller.scrollTop).toBe(2000);
-        // The fling coasts on up under the button: WebKit would drop a position set now.
+        expect(scroller.scrollTop).toBe(5000);
+        // The fling coasts on up under the button: WebKit drops that position and goes on from
+        // where the fling was.
         await tick(50);
         await scrollTo(scroller, 1500);
         await tick(50);
@@ -4083,6 +4085,65 @@ describe('history', () => {
         expect(scroller.scrollTop).toBe(5000);
         expect(button()).toBeNull();
       } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('in WebKit the button to the bottom pressed right after a wheel goes there at once, and the feed stays there', async () => {
+      const scroller = await feedOf(() => 5000);
+      await scrollTo(scroller, 4400);
+      const button = () => root.querySelector<HTMLButtonElement>('.btn-to-bottom');
+      clock();
+      try {
+        await on(scroller, new WheelEvent('wheel', { deltaY: -100 }));
+        await scrollTo(scroller, 2000);
+        await tick(100);
+        expect(button()).not.toBeNull();
+        await act(async () => button()!.click());
+        expect(scroller.scrollTop).toBe(5000);
+        expect(button()).toBeNull();
+        // The browser's scroll event for the press; the wheel has stopped.
+        await scrollTo(scroller, 5000);
+        await tick(450);
+        expect(scroller.scrollTop).toBe(5000);
+        expect(button()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the button to the bottom shows, hides and is pressed without the feed rendered again', async () => {
+      vi.spyOn(Object.getPrototypeOf(navigator), 'userAgent', 'get').mockReturnValue(CHROMIUM);
+      const scroller = await feedOf(() => 5000);
+      await scrollTo(scroller, 4400);
+      const button = () => root.querySelector<HTMLButtonElement>('.btn-to-bottom');
+      let feeds = 0;
+      const before = options.diffed;
+      options.diffed = (vnode) => {
+        if (vnode.type === FeedBlocks) feeds++;
+        before?.(vnode);
+      };
+      // The renders the mount left, done before the scroll: one during it, while the feed follows
+      // its bottom, would hold that back to the scroll's end.
+      await act(async () => {});
+      feeds = 0;
+      clock();
+      try {
+        await on(scroller, new WheelEvent('wheel', { deltaY: -100 }));
+        await scrollTo(scroller, 2000);
+        expect(button()).not.toBeNull();
+        // Pressed while the wheel's scroll still goes on.
+        await act(async () => button()!.click());
+        expect(scroller.scrollTop).toBe(5000);
+        expect(button()).toBeNull();
+        // The browser's scroll event for the press, then the scroll settles: the feed is set at
+        // its bottom again, still with no render.
+        await scrollTo(scroller, 5000);
+        await tick(450);
+        expect(scroller.scrollTop).toBe(5000);
+        expect(feeds).toBe(0);
+      } finally {
+        options.diffed = before;
         vi.useRealTimers();
       }
     });

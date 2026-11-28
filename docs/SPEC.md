@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.271, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.272, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3274,7 +3274,8 @@ of them (momentum, a bounce at an edge); it goes up or down as its last input di
 sign, the finger's way, the key; the pressed button counts as up). While it goes on the chat does
 not follow the bottom (since 0.198: Chromium drops the rest of a smooth wheel scroll when the page
 sets a position). In WebKit outside Chromium (Safari, the macOS app, every browser on an iPhone),
-while it goes on, the chat sets no scroll position of its own: it neither follows the bottom nor
+while it goes on, the chat sets no scroll position of its own (the button to the bottom aside,
+below): it neither follows the bottom nor
 renders older blocks, so a scroll up stops at the top of the rendered blocks until the scroll
 settles (since 0.136 for a wheel, since 0.198 for the rest). Once it settles, the chat follows the
 bottom if the feed still holds it and something moved it meanwhile, and renders the 60 older
@@ -3283,9 +3284,12 @@ its bottom (a move up that left it 80 px or more above its bottom, or a jump to 
 it) and the bottom is more than two of the feed's windows down, a button with a chevron down stands
 in the middle of the feed's bottom edge, over the feed: the send button's corners, 56 × 28 px (48 ×
 24 in Compact on a computer). Its press puts the feed at its bottom and the feed follows it again,
-and keeps the focus in the input. Pressed while the user's scroll goes on (a fling coasting under
-it), the rest of that scroll does not let go of the bottom, and in WebKit the feed goes there once
-the scroll settles; a new input up after the press is a scroll of its own.
+and keeps the focus in the input. The press puts it there at once, in WebKit too (since 0.272); on
+an iPhone that also stops a fling coasting under the button. Pressed while the user's scroll goes
+on, the rest of that scroll does not let go of the bottom, and the feed goes there again once the
+scroll settles (a gesture still going may drop the position set in it, as a trackpad's in WebKit,
+since 0.136); a new input up after the press is a scroll of its own.
+Showing, hiding and pressing the button do not render the feed again.
 
 Messages between sessions in the feed (since 0.54, T51; mockups `Session`, `AskingSession`,
 `MSession2`): violet blocks (`--relay`) with an arrow, ↗ for what left this session and ↙
@@ -8845,6 +8849,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.271 → 0.272 (the button to the bottom goes there at once)
+§6: the button to the bottom was slow in WebKit (Safari, the macOS app, an iPhone). Pressed
+within 400 ms of the user's last wheel or scroll event, it set no position until the scroll
+settled, and then the whole chat was rendered again: up to 0.6 s after a wheel, also when nothing
+moved the feed any more, and on an iPhone, pressed while a fling coasted, about 3 s, to the
+fling's end. Showing or hiding it rendered the whole chat again too, every block of the feed (0.3 s
+in WebKit with 500 blocks drawn). The press now sets the bottom at once in every browser, which on
+an iPhone stops the fling, and once more, with no render, when a scroll still going settles; the
+button keeps its shown state to itself: neither it nor its press renders the feed. Client only.
 
 ### 0.270 → 0.271 (a subagent's prompt in its start card and at the top of its history)
 §6: the opened start card of a subagent showed the call's raw arguments, its prompt cut at 4 KB,

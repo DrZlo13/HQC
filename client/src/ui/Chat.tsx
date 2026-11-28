@@ -438,8 +438,9 @@ export function Chat({
   const stick = useRef(true);
   // The button to the bottom: shown while the feed does not follow its bottom (a scroll up or a
   // jump to an event let go of it) and the bottom is more than two screens down; a press goes to
-  // the bottom and follows it again.
-  const [away, setAway] = useState(false);
+  // the bottom and follows it again. Its state is the button's own (ToBottom): shown or hidden, it
+  // does not render the chat again, whose feed with 500 blocks drawn took WebKit 0.2–0.3 s.
+  const setAway = useRef<(away: boolean) => void>(() => {});
   const awayNow = () => {
     const el = scroller.current;
     return !!el && !stick.current && el.scrollHeight - el.scrollTop - el.clientHeight > 2 * el.clientHeight;
@@ -469,7 +470,8 @@ export function Chat({
     touching.current || barHeld.current !== undefined || performance.now() - userAt.current < SCROLL_SETTLE_MS;
   // While it goes on, the chat does not follow the bottom: Chromium drops the rest of a smooth
   // wheel scroll the page set a position in, so an answer being written took each scroll up back
-  // down before its scroll event came. In WebKit the chat sets no position at all: WebKit
+  // down before its scroll event came. In WebKit the chat sets no position at all (a press of the
+  // button to the bottom aside, `toBottom`): WebKit
   // applies the scroll's next step to the position it had, so a position set in between is lost.
   // The older blocks rendered above a feed scrolled near its top then landed with their height
   // lost, thousands of pixels above where the user was. What the scroll held up (`more`; a
@@ -498,6 +500,10 @@ export function Chat({
       userAt.current = -Infinity;
       // The next scroll gives its own direction with its first input.
       upward.current = false;
+      // The button to the bottom was pressed in this scroll and no input up came after it: the
+      // scroll may have dropped the position the press set; set it again, with no render.
+      const el = scroller.current;
+      if (goingDown.current && stick.current && el) el.scrollTop = el.scrollHeight;
       goingDown.current = false;
       // A render with nothing held would pull a feed scrolled a little up, still counted at
       // its bottom, back down.
@@ -508,18 +514,17 @@ export function Chat({
   };
   // The button to the bottom pressed while the user's scroll still goes on (a fling coasting
   // under it): the rest of that scroll does not let go of the bottom, and the feed goes there
-  // once it settles. In WebKit, where a position set in the scroll is dropped, only then.
+  // again once it settles. It goes there at once too, in WebKit as well: on an iPhone the position
+  // set stops a fling coasting under the button (held back to the fling's end, a press took 3 s),
+  // and only a gesture still going that drops it (a trackpad's, 0.136) needs the second jump.
   const goingDown = useRef(false);
   const toBottom = () => {
     const el = scroller.current;
     if (!el) return;
     stick.current = true;
-    setAway(false);
-    if (userScrolling()) {
-      goingDown.current = true;
-      heldBack.current = true;
-    }
-    if (!holding()) el.scrollTop = el.scrollHeight;
+    setAway.current(false);
+    if (userScrolling()) goingDown.current = true;
+    el.scrollTop = el.scrollHeight;
   };
   // Blocks added above keep what is on screen in place: the distance to the bottom stays.
   const keep = useRef<number | undefined>(undefined);
@@ -661,7 +666,7 @@ export function Chat({
     if (!el || !feed.current || typeof ResizeObserver === 'undefined') return;
     const o = new ResizeObserver(() => {
       // Grown while scrolled up, the feed may put its bottom past two screens: the button shows.
-      setAway(awayNow());
+      setAway.current(awayNow());
       if (!stick.current) return;
       if (userScrolling()) heldBack.current = true;
       else el.scrollTop = el.scrollHeight;
@@ -1253,7 +1258,7 @@ export function Chat({
             const range = el.scrollHeight - el.clientHeight;
             if (!goingDown.current && (near || (el.scrollTop < lastTop.current && ((user && upward.current) || range === lastRange.current))))
               stick.current = near;
-            setAway(awayNow());
+            setAway.current(awayNow());
             lastTop.current = el.scrollTop;
             lastRange.current = range;
             if (el.scrollTop < 400 && start > 0) {
@@ -1292,19 +1297,7 @@ export function Chat({
             {!system && <WaitedRequests app={app} sessionId={sessionId} />}
           </div>
         </div>
-        {away && (
-          <button
-            type="button"
-            class="icon-btn btn-to-bottom"
-            aria-label="To the bottom of the chat"
-            title="To the bottom"
-            // A press does not take the focus from the input (on a phone, the keyboard stays).
-            onPointerDown={(e) => e.preventDefault()}
-            onClick={toBottom}
-          >
-            <IconChevronDown size={16} />
-          </button>
-        )}
+        <ToBottom show={setAway} onPress={toBottom} />
       </div>
       {notice && (
         <div class="notice" role="alert" onClick={() => setNotice(null)}>
@@ -1465,6 +1458,27 @@ export interface SessionsToggle {
   open: boolean;
   waiting: number;
   toggle: () => void;
+}
+
+/** The button to the bottom of the chat. The chat shows and hides it through `show`, which this
+ *  component points at its own state: the chat is not rendered again for it. */
+function ToBottom({ show, onPress }: { show: { current: (away: boolean) => void }; onPress: () => void }) {
+  const [away, setAway] = useState(false);
+  show.current = setAway;
+  if (!away) return null;
+  return (
+    <button
+      type="button"
+      class="icon-btn btn-to-bottom"
+      aria-label="To the bottom of the chat"
+      title="To the bottom"
+      // A press does not take the focus from the input (on a phone, the keyboard stays).
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={onPress}
+    >
+      <IconChevronDown size={16} />
+    </button>
+  );
 }
 
 /** "Sessions" at the left of a header in a window 900–1079 px wide: slides the session column

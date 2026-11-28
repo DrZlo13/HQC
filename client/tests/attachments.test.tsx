@@ -663,6 +663,9 @@ describe('rendering attachments', () => {
     await flush();
     expect(onHub.el.querySelector('iframe')).toBeNull();
     expect(onHub.el.querySelector('.card-attachment button')!.textContent).toBe('Open');
+    // The hub serves it as an attachment there: "Open" downloads it (SPEC 0.275).
+    await act(async () => onHub.el.querySelector<HTMLButtonElement>('.card-attachment button')!.click());
+    expect(onHub.actions.openArtifact).toHaveBeenLastCalledWith('h', true);
     render(null, root!);
 
     const separate = new ArtifactStore(fakeSource([html], 'https://artifacts.example.com') as never, undefined, undefined, 'https://hqc.example.com');
@@ -671,6 +674,15 @@ describe('rendering attachments', () => {
     const frame = el.querySelector('iframe')!;
     expect(frame.getAttribute('src')).toBe('https://artifacts.example.com/artifacts/h?exp=1&sig=s1');
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+
+  it('"Open" of an attachment of an unknown kind downloads it: the hub serves it as one', async () => {
+    const store = new ArtifactStore(fakeSource([meta('u', 'unknown', 'thing.dat')]) as never);
+    const { el, actions } = chatWith([ev('event.attachment', (e) => (e.payload = { artifact_id: 'u', kind: 'unknown', name: 'thing.dat' }))], store);
+    await flush();
+    const open = [...el.querySelectorAll<HTMLButtonElement>('.card-attachment button')].find((b) => b.textContent === 'Open')!;
+    await act(async () => open.click());
+    expect(actions.openArtifact).toHaveBeenLastCalledWith('u', true);
   });
 
   it("the agent's hqc_attach (T31): the files render as a user's do, after the tool call", async () => {
@@ -816,7 +828,7 @@ describe('rendering attachments', () => {
     }
     expect(actions.openArtifact).not.toHaveBeenCalled();
     await act(async () => open('notes.txt').click());
-    expect(actions.openArtifact).toHaveBeenLastCalledWith('txt');
+    expect(actions.openArtifact).toHaveBeenLastCalledWith('txt', false);
     expect(viewArtifact).toHaveBeenCalledTimes(4);
   });
 

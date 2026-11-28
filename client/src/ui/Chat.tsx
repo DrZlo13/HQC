@@ -4,6 +4,7 @@ import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type 
 import type { AppState } from '../app';
 import { ArtifactStore, formatSize, type LinkCache } from '../artifacts';
 import { copyText } from '../clipboard';
+import { homeScreenApp, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
 import { keyMatches, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
@@ -105,6 +106,13 @@ export function Chat({
 }) {
   const chat = useMemo(() => app.chat(sessionId), [app, sessionId]);
   const [notice, setNotice] = useState<string | null>(null);
+  // Downloads in a home-screen web app, one line each by attachment id: loading (no file yet), or
+  // loaded when the share sheet could not open (too late after the press, or another file's sheet
+  // on screen), whose Save button is then the press that opens it.
+  const [saving, setSaving] = useState<{ id: string; name: string; file?: File }[]>([]);
+  const putSaving = (s: { id: string; name: string; file?: File }) =>
+    setSaving((all) => [...all.filter((x) => x.id !== s.id), s]);
+  const dropSaving = (id: string) => setSaving((all) => all.filter((x) => x.id !== id));
   const [requestsOnly, setRequestsOnly] = useState(false);
   const [schedules, setSchedules] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -375,6 +383,23 @@ export function Chat({
           }
         : undefined,
     openArtifact: (id, download) => {
+      if (download && homeScreenApp()) {
+        // A Download is not kept on the device (SPEC §12). While it loads, a line says so: the
+        // press shows nothing else until the share sheet.
+        const meta = artifacts.meta(id);
+        meta.then((m) => putSaving({ id, name: m.name }), () => undefined);
+        Promise.all([meta, artifacts.blob(id, false)])
+          .then(async ([m, blob]) => {
+            const file = new File([blob], m.name, { type: m.mime || blob.type });
+            if ((await shareFile(file)) === 'late') putSaving({ id, name: m.name, file });
+            else dropSaving(id);
+          })
+          .catch((e: Error) => {
+            dropSaving(id);
+            setNotice(`Attachment unavailable: ${e.message}`);
+          });
+        return;
+      }
       // Open the window synchronously, or mobile browsers block it as a popup.
       const w = window.open('about:blank', '_blank');
       (download ? artifacts.downloadUrl(id) : artifacts.url(id))
@@ -1304,6 +1329,31 @@ export function Chat({
           {notice}
         </div>
       )}
+      {saving.map((s) => (
+        <div key={s.id} class="notice notice-ready" role="status" onClick={() => dropSaving(s.id)}>
+          {!s.file ? (
+            `Downloading ${s.name}…`
+          ) : (
+            <>
+              {s.name} is downloaded{' '}
+              <button
+                type="button"
+                class="btn btn-small notice-action"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const file = s.file!;
+                  dropSaving(s.id);
+                  shareFile(file)
+                    .then((r) => r === 'late' && putSaving({ id: s.id, name: s.name, file }))
+                    .catch((err: Error) => setNotice(`Attachment unavailable: ${err.message}`));
+                }}
+              >
+                Save
+              </button>
+            </>
+          )}
+        </div>
+      ))}
       {/* A session on a provider does not run on the subscription the limits are of; a hub with
           HQC_LIMIT_NOTICE_PERCENT=0 shows no bar. */}
       {!system && info?.worker_id && !info.provider && limitPercent > 0 && (

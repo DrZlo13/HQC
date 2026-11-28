@@ -5754,3 +5754,156 @@ describe('a message that waits for the agent', () => {
     expect(area().value).toBe('');
   });
 });
+
+// A Download in an iOS home-screen web app goes through the share sheet: a window with an attachment
+// response stays on about:blank there.
+describe('Download of an attachment', () => {
+  const FILE = '0199f3a2-7c10-7000-8000-0000000000f1';
+  const card = (kind: 'file' | 'text') => ev('event.attachment', 4, (e) => (e.payload = { artifact_id: FILE, kind, name: 'notes.txt' }));
+  const download = () => button('Download')!;
+  const press = (b: HTMLButtonElement) => act(async () => void b.click());
+  const withNavigator = (standalone: boolean, share: ReturnType<typeof vi.fn>) => {
+    Object.defineProperty(navigator, 'share', { value: share, configurable: true });
+    if (standalone) Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
+  };
+  const open = vi.fn();
+
+  /** `body`: the file's bytes come once it resolves. */
+  const start = async (standalone: boolean, share: ReturnType<typeof vi.fn>, body?: Promise<void>, kind: 'file' | 'text' = 'file') => {
+    const { app, api } = setup('idle', { history: [...HISTORY.slice(0, 3), card(kind)] });
+    Object.assign(api, {
+      artifact: vi.fn(async () => ({ id: FILE, kind, name: 'notes.txt', mime: 'text/plain', size: 5, sha256: '', created_at: '' })),
+      artifactLink: vi.fn(async () => ({ url: 'https://hub.test/a/notes', expires_at: new Date(Date.now() + 600_000).toISOString() })),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await body;
+        return new Response('hello', { status: 200 });
+      }),
+    );
+    vi.stubGlobal('open', open);
+    withNavigator(standalone, share);
+    await mount(app);
+    return app;
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    open.mockReset();
+    // @ts-expect-error: removes what the test defined
+    delete navigator.standalone;
+    // @ts-expect-error: removes what the test defined
+    delete navigator.share;
+  });
+
+  it('shares the file from the home-screen app, with no window, saying meanwhile that it loads', async () => {
+    const share = vi.fn(async (_: { files: File[] }) => {});
+    let release!: () => void;
+    const app = await start(true, share, new Promise<void>((r) => (release = r)));
+    const kept = vi.spyOn(app.artifactCache, 'putBlob');
+    await press(download());
+    await vi.waitFor(() => expect($('.notice-ready')?.textContent).toBe('Downloading notes.txt…'));
+    expect(share).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    const { files } = share.mock.calls[0][0];
+    expect(files).toHaveLength(1);
+    expect([files[0].name, files[0].type, await files[0].text()]).toEqual(['notes.txt', 'text/plain', 'hello']);
+    expect(open).not.toHaveBeenCalled();
+    expect($('.notice')).toBeNull();
+    // A Download is not kept on the device (SPEC §12).
+    expect(kept).not.toHaveBeenCalled();
+  });
+
+  describe('two files', () => {
+    const OTHER = '0199f3a2-7c10-7000-8000-0000000000f2';
+    const names: Record<string, string> = { [FILE]: 'a.txt', [OTHER]: 'b.zip' };
+    const lines = () => [...root.querySelectorAll('.notice-ready')].map((n) => n.textContent);
+    const downloads = () => [...root.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === 'Download');
+
+    /** `bodies`: each file's bytes come once its promise resolves. */
+    const startTwo = async (share: ReturnType<typeof vi.fn>, bodies: Record<string, Promise<void>>) => {
+      const att = (seq: number, id: string) =>
+        ev('event.attachment', seq, (e) => (e.payload = { artifact_id: id, kind: 'file', name: names[id] }));
+      const { app, api } = setup('idle', { history: [...HISTORY.slice(0, 3), att(4, FILE), att(5, OTHER)] });
+      Object.assign(api, {
+        artifact: vi.fn(async (id: string) => ({ id, kind: 'file', name: names[id], mime: 'text/plain', size: 5, sha256: '', created_at: '' })),
+        artifactLink: vi.fn(async (id: string) => ({ url: `https://hub.test/a/${id}`, expires_at: new Date(Date.now() + 600_000).toISOString() })),
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          await bodies[String(url).split('/a/')[1].split('?')[0]];
+          return new Response('hello', { status: 200 });
+        }),
+      );
+      vi.stubGlobal('open', open);
+      withNavigator(true, share);
+      await mount(app);
+    };
+
+    it('a file that comes while the sheet of another is open gets its Save', async () => {
+      let releaseA!: () => void;
+      let releaseB!: () => void;
+      const share = vi
+        .fn<(_: { files: File[] }) => Promise<void>>()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new DOMException('share() is already in progress', 'InvalidStateError'))
+        .mockResolvedValue(undefined);
+      await startTwo(share, { [FILE]: new Promise((r) => (releaseA = r)), [OTHER]: new Promise((r) => (releaseB = r)) });
+      await press(downloads()[0]);
+      await press(downloads()[1]);
+      await vi.waitFor(() => expect(lines()).toEqual(['Downloading a.txt…', 'Downloading b.zip…']));
+      releaseA();
+      await vi.waitFor(() => expect(lines()).toEqual(['Downloading b.zip…']));
+      releaseB();
+      await vi.waitFor(() => expect(lines()).toEqual(['b.zip is downloaded Save']));
+      expect($('.notice:not(.notice-ready)')).toBeNull();
+      await press(button('Save')!);
+      expect(share.mock.calls.map((c) => c[0].files[0].name)).toEqual(['a.txt', 'b.zip', 'b.zip']);
+      expect(lines()).toEqual([]);
+    });
+
+    it('a Save waiting for its press stays while another file loads and is shared', async () => {
+      let releaseB!: () => void;
+      const share = vi.fn<(_: { files: File[] }) => Promise<void>>().mockRejectedValueOnce(new DOMException('', 'NotAllowedError')).mockResolvedValue(undefined);
+      await startTwo(share, { [OTHER]: new Promise((r) => (releaseB = r)) });
+      await press(downloads()[0]);
+      await vi.waitFor(() => expect(lines()).toEqual(['a.txt is downloaded Save']));
+      await press(downloads()[1]);
+      await vi.waitFor(() => expect(lines()).toEqual(['a.txt is downloaded Save', 'Downloading b.zip…']));
+      releaseB();
+      await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(2));
+      await act(async () => {});
+      expect(lines()).toEqual(['a.txt is downloaded Save']);
+    });
+  });
+
+  it('opens a window for "Open" in the home-screen app: only a download goes to the sheet', async () => {
+    const share = vi.fn(async () => {});
+    await start(true, share, undefined, 'text');
+    await press(button('Open')!);
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('asks for a press of Save when the sheet came too late, and shares the same file then', async () => {
+    const share = vi.fn<(_: { files: File[] }) => Promise<void>>().mockRejectedValueOnce(new DOMException('', 'NotAllowedError')).mockResolvedValue(undefined);
+    await start(true, share);
+    await press(download());
+    await vi.waitFor(() => expect($('.notice-ready')?.textContent).toContain('notes.txt is downloaded'));
+    await press(button('Save')!);
+    expect(share).toHaveBeenCalledTimes(2);
+    expect(share.mock.calls[1][0].files[0]).toBe(share.mock.calls[0][0].files[0]);
+    expect($('.notice-ready')).toBeNull();
+  });
+
+  it('opens a window in a browser tab, as before', async () => {
+    const share = vi.fn(async () => {});
+    await start(false, share);
+    await press(download());
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(share).not.toHaveBeenCalled();
+  });
+});

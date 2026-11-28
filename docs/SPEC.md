@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.275, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.276, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3271,7 +3271,12 @@ focus, or a menu or the slid-out column is open; on a phone only when the chat r
 session's window whose input held it (since 0.264). An open chat stays at its bottom while its
 images load: only a scroll up lets go of the bottom, and a move up while the feed's scroll range
 changed is the browser's, not a scroll up (since 0.164), unless it comes in the user's own scroll
-up (since 0.198). The user's own
+up (since 0.198). A block the user opens while the feed follows its bottom (a thinking, a group of
+calls or one of its calls, a subagent's card, the fold of a line: a background task, a compaction's
+summary; a request's details) keeps its head on screen: where following the bottom would take the
+head above the window's top, the feed stops with the head 8 px below it and lets go of the bottom,
+as a scroll up does; else it follows the bottom still. It sets that position also within 400 ms of
+a tap, which counts as the user's scroll but ends it (since 0.276). The user's own
 scroll of the feed is a wheel or trackpad, a finger, or the main button pressed on the feed's own
 element (its scrollbar, its padding and the margins beside the column) while they are down, or a
 scrolling key outside a field, and it goes on while scroll events follow within 400 ms of the last
@@ -3279,8 +3284,8 @@ of them (momentum, a bounce at an edge); it goes up or down as its last input di
 sign, the finger's way, the key; the pressed button counts as up). While it goes on the chat does
 not follow the bottom (since 0.198: Chromium drops the rest of a smooth wheel scroll when the page
 sets a position). In WebKit outside Chromium (Safari, the macOS app, every browser on an iPhone),
-while it goes on, the chat sets no scroll position of its own (the button to the bottom aside,
-below): it neither follows the bottom nor
+while it goes on, the chat sets no scroll position of its own (the button to the bottom, below, and
+a block opened by a press, above, aside): it neither follows the bottom nor
 renders older blocks, so a scroll up stops at the top of the rendered blocks until the scroll
 settles (since 0.136 for a wheel, since 0.198 for the rest). Once it settles, the chat follows the
 bottom if the feed still holds it and something moved it meanwhile, and renders the 60 older
@@ -8867,6 +8872,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.275 → 0.276 (a block opened at the feed's bottom keeps its head on screen)
+§6: a block opened while the feed followed its bottom (a thinking, a group of calls, a subagent's
+start or end card, a background task's line, a compaction's summary, a request's details) grew
+upward: the feed went on following its bottom, so the opened block's head left the top of the
+window and the user had to scroll up to the start of what they opened. Where following the bottom
+would take the head above the window's top, the feed now stops with the head at the top and lets go
+of the bottom; else it follows the bottom as before, also when an answer is written in the same
+frame. `npm run test:browser` checks it in Chromium and WebKit at 1280 and 390 px. Client only.
 
 ### 0.274 → 0.275 (Download in a web app from an iPhone's home screen)
 §12: in a web app started from an iPhone's home screen "Download" opened a sheet that stayed on

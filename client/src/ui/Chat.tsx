@@ -1043,6 +1043,19 @@ export function Chat({
       onRename={info && !archived && !system ? rename : undefined}
     />
   );
+  // The session's or the room's spending, in the meta row; on a phone short, "$2.25 · 3.4M".
+  const spend = (cost !== undefined || tokens !== undefined) && (
+    <span
+      class="chat-cost"
+      title={
+        tokens !== undefined
+          ? `${tokens.toLocaleString('en-US')} tokens: input, output, cache reads and cache writes, as Claude Code counts them for the cost`
+          : undefined
+      }
+    >
+      {spendLabel(cost, tokens, phone ? 'short' : room ? 'room' : 'session')}
+    </span>
+  );
   const meta = (
     <div class="chat-meta">
       {pill}
@@ -1053,14 +1066,17 @@ export function Chat({
           {agents}
         </span>
       )}
-      {phone && context && <ContextMeta key={String(cached)} context={context} cached={cached} phone />}
       {!phone && pills}
       {system && <span class="chat-system-note">the worker's service session</span>}
       {!phone && spawned}
       {phone ? (
-        // On a phone the row is the state, its subagents and a room's mode; the worker and the
-        // folder are in "More".
-        room && <span class="chat-room">Room · {ROOM_MODE_LABELS[room]}</span>
+        // On a phone the row is the state, its subagents, a room's mode, the spending and the
+        // context; the worker and the folder are in "More".
+        <>
+          {room && <span class="chat-room">Room · {ROOM_MODE_LABELS[room]}</span>}
+          {spend}
+          {context && <ContextMeta key={String(cached)} context={context} cached={cached} phone />}
+        </>
       ) : (
         <>
           {/* "on": after "started by <address>" the machine reads as where it runs. */}
@@ -1094,19 +1110,10 @@ export function Chat({
               <span class="chat-room">Room · {ROOM_MODE_LABELS[room]}</span>
             </>
           )}
-          {(cost !== undefined || tokens !== undefined) && (
+          {spend && (
             <>
               <span class="sep">/</span>
-              <span
-                class="chat-cost"
-                title={
-                  tokens !== undefined
-                    ? `${tokens.toLocaleString('en-US')} tokens: input, output, cache reads and cache writes, as Claude Code counts them for the cost`
-                    : undefined
-                }
-              >
-                {spendLabel(cost, tokens, !!room)}
-              </span>
+              {spend}
             </>
           )}
           {context && <ContextMeta key={String(cached)} context={context} cached={cached} phone={false} />}
@@ -1193,8 +1200,6 @@ export function Chat({
           // Held elsewhere, the machine is in the state pill already.
           worker={locked ? undefined : worker}
           path={path}
-          cost={cost}
-          tokens={tokens}
           onRetry={showRetry && phone ? () => void act(() => chat.retry(), 'Retry failed') : undefined}
           onSchedules={() => setSchedules(true)}
           onMove={() => setMoving(true)}
@@ -2007,7 +2012,7 @@ export function vscodeHref(path: string): string {
 }
 
 /** "More": on a phone first where the session runs, "<worker> · <folder>" (the folder with its
- *  copy button; no worker while VS Code holds it, the state pill names it), and the cost, then
+ *  copy button; no worker while VS Code holds it, the state pill names it), then
  *  Retry; Schedules
  *  and Move to project… (neither for a room: it has no worker or folder; no move for an
  *  archived session), Folder rules (`rules`, T48) and Restart session. The title is renamed in
@@ -2018,8 +2023,6 @@ function MoreMenu({
   phone,
   worker,
   path,
-  cost,
-  tokens,
   onRetry,
   onSchedules,
   onMove,
@@ -2031,8 +2034,6 @@ function MoreMenu({
   /** On a phone, with the folder, where the session runs: the meta row has no room for them. */
   worker?: string;
   path?: string;
-  cost?: number;
-  tokens?: number;
   /** On a phone "Retry" lives here, not in the crowded header. */
   onRetry?: () => void;
   onSchedules: () => void;
@@ -2061,7 +2062,7 @@ function MoreMenu({
       doc.removeEventListener('keydown', esc);
     };
   }, [open]);
-  const facts = phone && (worker || path || cost !== undefined || tokens !== undefined);
+  const facts = phone && (worker || path);
   const schedules = !info.room_mode;
   const move = !info.archived && !info.room_mode;
   if (!facts && !onRetry && !schedules && !move && !rules && !onRestart) return null;
@@ -2095,13 +2096,10 @@ function MoreMenu({
         <div class="menu" role="menu">
           {facts && (
             <div class="menu-info">
-              {(worker || path) && (
-                <div class="menu-info-row menu-place">
-                  <span class="mono">{[worker, path && homePath(path)].filter(Boolean).join(' · ')}</span>
-                  {path && <CopyButton text={path} label="Copy path" />}
-                </div>
-              )}
-              {(cost !== undefined || tokens !== undefined) && <div class="menu-info-row">{spendLabel(cost, tokens, !!info.room_mode)}</div>}
+              <div class="menu-info-row menu-place">
+                <span class="mono">{[worker, path && homePath(path)].filter(Boolean).join(' · ')}</span>
+                {path && <CopyButton text={path} label="Copy path" />}
+              </div>
             </div>
           )}
           {onRetry && item('btn-retry', 'Retry', onRetry)}

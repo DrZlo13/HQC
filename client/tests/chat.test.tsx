@@ -1382,7 +1382,7 @@ describe('header', () => {
     expect($('.chat-title input')).toBeNull();
   });
 
-  it("a room's header shows the sum of its agents' costs as \"this room\", not an agent on a provider's; the phone's \"More\" too", async () => {
+  it("a room's header shows the sum of its agents' costs as \"this room\", not an agent on a provider's; a phone's state line too, after the room's mode", async () => {
     const { app, api } = setup('idle', { room_mode: 'council', commands: [], history: [HISTORY[0]] });
     const room = app.sessions.get('s1')!;
     const member = (id: string, more: Partial<SessionInfo> = {}) =>
@@ -1406,9 +1406,11 @@ describe('header', () => {
     expect($('.chat-cost')!.textContent).toBe('$0.50 this room');
     render(null, root);
     await mount(app, true);
-    await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
+    await waitCost();
+    expect($('.chat-meta .chat-cost')!.textContent).toBe('$0.50');
+    expect([...$('.chat-meta')!.children].map((c) => c.classList[0])).toEqual(['state', 'chat-room', 'chat-cost']);
     await act(async () => $('.btn-more')!.click());
-    expect($('.menu-info')!.textContent).toContain('$0.50 this room');
+    expect($('.menu')!.textContent).not.toContain('$0.50');
   });
 
   it('pulses while a turn is on, no "Stop" when idle', async () => {
@@ -1548,8 +1550,9 @@ describe('header', () => {
       'Stop the agent',
       'menu-box',
     ]);
-    // The state's line: the state at its full text and the subagents; no worker or folder.
-    expect([...$('.chat-meta')!.children].map((c) => c.classList[0])).toEqual(['state', 'chat-agents']);
+    // The state's line: the state at its full text, the subagents and the cost; no worker or
+    // folder.
+    expect([...$('.chat-meta')!.children].map((c) => c.classList[0])).toEqual(['state', 'chat-agents', 'chat-cost']);
     expect($('.chat-meta .state')!.textContent).toBe('Running');
     expect($('.chat-meta')!.textContent).not.toContain('drzlo-mac');
     // The pills' line: the mode, then the model, each with its chevron.
@@ -1565,7 +1568,7 @@ describe('header', () => {
     expect(place.querySelector('button')!.getAttribute('aria-label')).toBe('Copy path');
     // Not on a phone: VS Code is a computer's.
     expect($('.btn-vscode')).toBeNull();
-    expect($('.menu-info')!.firstElementChild).toBe(place);
+    expect([...$('.menu-info')!.children]).toEqual([place]);
   });
 
   it("on a phone the mode and model pills are on their own line, as pills of their own and not the state's", async () => {
@@ -3179,11 +3182,19 @@ describe('the session\'s tokens in the header (SPEC 0.229)', () => {
     expect($('.chat-cost')!.textContent).toBe('$0.30 · 1.5M tokens this room');
   });
 
-  it('says the same in the phone\'s "More" menu', async () => {
+  it('stands in a phone\'s state line, without "this session" and the word after a cost, and not in "More" (SPEC 0.277)', async () => {
     const { app } = setup('idle', { history, commands: [] });
     await mount(app, true);
+    expect($('.chat-meta .chat-cost')!.textContent).toBe('$2.25 · 3.4M');
     await act(async () => $('.btn-more')!.click());
-    expect($('.menu-info')!.textContent).toContain('$2.25 · 3.4M tokens this session');
+    expect($('.menu')).not.toBeNull();
+    expect($('.menu')!.textContent).not.toContain('$2.25');
+  });
+
+  it('keeps the word on a phone where the tokens stand alone (a session on a provider)', async () => {
+    const { app } = setup('idle', { history, commands: [], provider: { id: 'pr1', label: 'Qwen' } });
+    await mount(app, true);
+    expect($('.chat-meta .chat-cost')!.textContent).toBe('3.4M tokens');
   });
 
   it('drops the cents from $100 up and counts billions as B', async () => {
@@ -3307,7 +3318,7 @@ describe('context and cache in the header (SPEC 0.222)', () => {
       const { app } = setup('idle', { history: history(), commands: [] });
       await show(app, true);
       expect(row()!.textContent).toBe('34% · cache 40:00');
-      expect([...$('.chat-meta')!.children].map((c) => c.classList[0])).toEqual(['state', 'chat-context']);
+      expect([...$('.chat-meta')!.children].map((c) => c.classList[0])).toEqual(['state', 'chat-cost', 'chat-context']);
     });
   });
 

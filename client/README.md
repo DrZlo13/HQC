@@ -110,8 +110,8 @@ A 12-megapixel photo takes about a second. libheif is LGPL-3.0; its license is i
   - `Chat.tsx` — the header (the title renamed in place; the state, the permission mode and the
     model as pills, their menus switching them, the model's with the usage limits; worker, path
     and cost from `usage`; "Pause" or "Resume" before "Stop"; the "More" menu; on a phone the
-    buttons on the title's line, the pills and "started by" on a line of their own, and worker,
-    path and cost in "More"), the feed, a bar in place of the input field while VS Code holds the
+    buttons on the title's line, the pills and "started by" on a line of their own, the cost,
+    short, in the state's line, and worker and path in "More"), the feed, a bar in place of the input field while VS Code holds the
     session, the live subagents and background commands over the input (`LiveSubagents.tsx`),
     the input field; on a phone an open request is a bottom sheet in place of the input field;
   - `feed.ts` — pure feed logic: tool call groups captioned by the intermediate

@@ -280,10 +280,14 @@ export function formatCost(usd: number, precise = false): string {
 }
 
 /** The header's spending item (SPEC 0.229): `$2.25 · 3.4M tokens this session`, with only
- *  the one of the two that is known; `this room` for a room. */
-export function spendLabel(cost: number | undefined, tokens: number | undefined, room: boolean): string {
-  const parts = [cost !== undefined && formatCost(cost), tokens !== undefined && `${formatTokens(tokens)} tokens`];
-  return `${parts.filter(Boolean).join(' · ')} this ${room ? 'room' : 'session'}`;
+ *  the one of the two that is known; `this room` for a room. `short`, on a phone (SPEC 0.277):
+ *  `$2.25 · 3.4M`, no last words, and the tokens after a cost without the word, as a subagent's
+ *  there (0.205); alone they keep it. */
+export function spendLabel(cost: number | undefined, tokens: number | undefined, as: 'session' | 'room' | 'short'): string {
+  const word = as !== 'short' || cost === undefined ? ' tokens' : '';
+  const parts = [cost !== undefined && formatCost(cost), tokens !== undefined && `${formatTokens(tokens)}${word}`];
+  const spend = parts.filter(Boolean).join(' · ');
+  return as === 'short' ? spend : `${spend} this ${as}`;
 }
 
 const MODEL_ID = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?$/;

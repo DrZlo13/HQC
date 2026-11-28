@@ -2735,7 +2735,8 @@ select.input {
   min-width: 5em;
 }
 
-/* Neither gives way in the one-line row, and the countdown's digits do not move it. */
+/* Neither gives way in a computer's one-line row (a phone's context does, below), and the
+   countdown's digits do not move it. */
 .chat-cost,
 .chat-context {
   flex: none;
@@ -5791,6 +5792,15 @@ a.relay-peer {
   flex-wrap: nowrap;
   gap: 6px;
   min-width: 0;
+}
+/* The context comes last in a phone's row, after the cost: where the row runs short ("Waiting
+   for permission" with the cache's countdown), it gives way to an ellipsis and the cost keeps
+   its words. */
+.chat-phone .chat-meta .chat-context {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: clip;
+  text-overflow: ellipsis;
 }
 
 .chat-phone .pill {

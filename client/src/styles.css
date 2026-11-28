@@ -1435,6 +1435,12 @@ select.input {
   outline: none;
   background: var(--row-hover);
 }
+/* The item under the finger that slides over a phone's menu after the long press which opened
+   it (ContextMenu's `held`), and a link to a new tab that finger was lifted on: lit as an item
+   under the mouse. */
+.ctx-menu .menu-item.is-held {
+  background: var(--row-hover);
+}
 .ctx-menu .menu-item:disabled {
   opacity: 0.5;
   cursor: default;

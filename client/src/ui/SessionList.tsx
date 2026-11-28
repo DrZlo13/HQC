@@ -189,8 +189,8 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
   // Reorder mode: the order being arranged; Done stores it, Cancel drops it.
   const [reorder, setReorder] = useState<string[] | null>(null);
   // A row's menu (a right click; a long press on a phone): the session, where it was opened,
-  // and whether it shows the delete step.
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number; confirm: boolean } | null>(null);
+  // whether it shows the delete step, and for a long press the node its finger is still down on.
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; confirm: boolean; held?: Element } | null>(null);
   // The archive and favorites buttons of the row the mouse is on (desktop), past the column's
   // edge: the row's session and element.
   const [rowHover, setRowHover] = useState<{ id: string; row: HTMLElement } | null>(null);
@@ -330,9 +330,9 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
     b.style.left = `${colRight(row) + ROW_BUTTONS_GAP}px`;
     b.style.top = `${r.top + r.height / 2 - ROW_BUTTON_SIZE / 2}px`;
   });
-  const openMenu = (id: string, x: number, y: number) => {
+  const openMenu = (id: string, x: number, y: number, held?: Element) => {
     hideRowButtons();
-    setMenu({ id, x, y, confirm: false });
+    setMenu({ id, x, y, confirm: false, held });
   };
 
   // Dragging by the handle (pointer events: mouse and finger alike), ↑/↓ on a focused one.
@@ -428,7 +428,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
       onDragStart={phone || reorder || s.room_mode ? undefined : hideRowButtons}
       room={roomTip(app, s)}
       onPrefetch={() => app.prefetchChat(s.id)}
-      onMenu={(x, y) => openMenu(s.id, x, y)}
+      onMenu={(x, y, held) => openMenu(s.id, x, y, held)}
     />
   );
   // A group of the list, the first but for a new session's Draft, scrolling with the others: a
@@ -560,6 +560,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
             onAskDelete: () => setMenu({ ...menu, confirm: true }),
           })}
           backdrop={phone}
+          held={menu.held}
           onClose={() => setMenu(null)}
         >
           {menu.confirm && (
@@ -917,7 +918,9 @@ export function SessionRow({
   room?: string;
   /** Loads the newest page of the chat before it is opened. */
   onPrefetch: () => void;
-  onMenu?: (x: number, y: number) => void;
+  /** Opens the row's menu at (`x`, `y`); after a long press, `held` is the node its finger is
+   *  still down on (`ContextMenu`). */
+  onMenu?: (x: number, y: number, held?: Element) => void;
 }) {
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   const fired = useRef(false);
@@ -971,15 +974,26 @@ export function SessionRow({
             cancelPress();
             const x = e.clientX;
             const y = e.clientY;
+            // The node the finger is on: the touch's events go there to its end, and the menu
+            // follows the finger there.
+            const held = e.target instanceof Element ? e.target : undefined;
             press.current = {
               x,
               y,
               timer: setTimeout(() => {
                 fired.current = true;
                 press.current = null;
-                onMenu(x, y);
+                onMenu(x, y, held);
               }, LONG_PRESS_MS),
             };
+          },
+          // The list stays still under the menu this press opened while its finger slides over
+          // the items. iOS lets a touchmove be cancelled only where a listener that may cancel it
+          // was there at the touch's start: one added with the menu got moves it could not cancel,
+          // and the list or the page moved under the finger. So it is here from the start; in the
+          // iOS simulator a drag on the rows started no later with it, also with the page busy.
+          onTouchMove: (e: TouchEvent) => {
+            if (fired.current) e.preventDefault();
           },
           onPointerMove: (e: PointerEvent) => {
             // A scroll is not a press.

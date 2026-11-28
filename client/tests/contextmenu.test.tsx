@@ -2,7 +2,8 @@
 // The context menu's second level (a model family's versions): on a computer a flyout beside its
 // item, opened by hover or →, closed by ← or Esc alone and a moment after the mouse left; on a
 // phone unfolded under the item by a chevron of its own. And what stands over and under the
-// items (the mode pill's switch, the model pill's limits).
+// items (the mode pill's switch, the model pill's limits). And a phone's menu opened by a long
+// press whose finger is still down: the item under it lit as it slides, pressed by its lift.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
@@ -243,5 +244,219 @@ describe('over and under the items', () => {
     expect(menu.querySelector('.menu-top .switch')!.textContent).toBe('Ask | Auto');
     expect(menu.lastElementChild!.matches('.menu-bottom')).toBe(true);
     expect(menu.querySelector('.menu-bottom .limits')!.textContent).toBe('5h 40%');
+  });
+});
+
+describe('a phone menu opened by a long press, its finger still down', () => {
+  /** What `document.elementFromPoint` finds at a point, by its `y`; elsewhere the page. */
+  let at: Map<number, Element>;
+  afterEach(() => {
+    delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+    for (const r of document.querySelectorAll('.held-row')) r.remove();
+  });
+
+  /** The session row's menu with the finger's node `held` (a row's title, outside the menu),
+   *  opened at (100, 50). */
+  async function mountHeld(onClose = vi.fn()) {
+    const row = document.createElement('span');
+    row.className = 'held-row';
+    document.body.appendChild(row);
+    const items: MenuEntry[] = [
+      { label: 'Open in new tab', cls: 'btn-open-tab', href: '#/s/s1', newTab: true },
+      { label: 'Rename', cls: 'btn-rename', onSelect: () => picked.push('rename') },
+      { label: 'Restart session', cls: 'btn-restart', disabled: true, onSelect: () => picked.push('restart') },
+      'sep',
+      { label: 'Delete…', cls: 'btn-delete', keepOpen: true, onSelect: () => picked.push('delete') },
+      { label: 'Settings…', cls: 'btn-settings', href: '#/settings' },
+    ];
+    await mount(<ContextMenu x={100} y={50} label="Session" items={items} backdrop held={row} onClose={onClose} />);
+    at = new Map<number, Element>([
+      [60, $('.btn-open-tab')!],
+      // The label inside the item: the item is what it stands in.
+      [100, $('.btn-rename .menu-label')!],
+      [140, $('.btn-restart')!],
+      [180, $('.btn-delete')!],
+      [220, $('.btn-settings')!],
+      [400, $('.menu-scrim')!],
+    ]);
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (_x: number, y: number) => at.get(y) ?? document.body,
+    });
+    return { row, onClose };
+  }
+
+  /** A touch event on `target` (cancelable, as iOS's touchend after a page's non-passive
+   *  listener) with the fingers at `fingers` ([x, y]), none for a lift. */
+  function touch(target: EventTarget, type: string, ...fingers: [number, number][]) {
+    const points = fingers.map(([x, y]) => ({ clientX: x, clientY: y }));
+    const lift = type === 'touchend' || type === 'touchcancel';
+    const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches: lift ? [] : points, changedTouches: points });
+    target.dispatchEvent(e);
+    return e;
+  }
+  const lit = () => [...root.querySelectorAll('.menu-item.is-held')].map((b) => b.textContent);
+  const slide = (row: Element, y: number) => act(async () => void touch(row, 'touchmove', [100, y]));
+
+  it('lights the enabled item under the finger once it slides, and its lift there presses that item once, the click of the lift cancelled', async () => {
+    const { row, onClose } = await mountHeld();
+    // Within 10 px of where the menu opened the finger only rests: over the first item, none lit.
+    await act(async () => void touch(row, 'touchmove', [104, 58]));
+    expect(lit()).toEqual([]);
+    const menu = $('.ctx-menu')!;
+    expect(document.activeElement).toBe($('.btn-open-tab'));
+    await slide(row, 100);
+    expect(lit()).toEqual(['Rename']);
+    // The item focused on opening, drawn lit, is lit no more: only the one under the finger is.
+    expect(menu.contains(document.activeElement)).toBe(false);
+    await slide(row, 60);
+    expect(lit()).toEqual(['Open in new tab']);
+    // A disabled item and the page beside the menu light none.
+    await slide(row, 140);
+    expect(lit()).toEqual([]);
+    await slide(row, 400);
+    expect(lit()).toEqual([]);
+    await slide(row, 100);
+    expect(lit()).toEqual(['Rename']);
+    let lift!: Event;
+    await act(async () => void (lift = touch(row, 'touchend', [100, 100])));
+    expect(picked).toEqual(['rename']);
+    expect(lift.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(lit()).toEqual([]);
+    // The touch is over: the node's later events do nothing.
+    await slide(row, 180);
+    await act(async () => void touch(row, 'touchend', [100, 180]));
+    expect(picked).toEqual(['rename']);
+  });
+
+  it('a lift on an item that keeps the menu open shows its next step; a lift on a link follows it, unless it opens a new tab', async () => {
+    const { row, onClose } = await mountHeld();
+    await slide(row, 180);
+    await act(async () => void touch(row, 'touchend', [100, 180]));
+    expect(picked).toEqual(['delete']);
+    expect(onClose).not.toHaveBeenCalled();
+    render(null, root);
+    root.remove();
+
+    const link = await mountHeld();
+    const clicks: Event[] = [];
+    const count = (sel: string) =>
+      $(sel)!.addEventListener('click', (e) => {
+        clicks.push(e);
+        // happy-dom would follow it: the link's own handler has run by now.
+        e.preventDefault();
+      });
+    count('.btn-settings');
+    count('.btn-open-tab');
+    await slide(link.row, 220);
+    await act(async () => void touch(link.row, 'touchend', [100, 220]));
+    expect(clicks.map((e) => (e.target as Element).textContent)).toEqual(['Settings…']);
+    expect(link.onClose).toHaveBeenCalledTimes(1);
+    render(null, root);
+    root.remove();
+
+    // A new tab opens only from a tap's press on iOS: the lift leaves that link lit and focused,
+    // the menu open, for a tap.
+    const tab = await mountHeld();
+    clicks.length = 0;
+    count('.btn-open-tab');
+    // Past the slop first: the link stands within 10 px of where the menu opened.
+    await slide(tab.row, 100);
+    await slide(tab.row, 60);
+    let lift!: Event;
+    await act(async () => void (lift = touch(tab.row, 'touchend', [100, 60])));
+    expect(clicks).toEqual([]);
+    expect(lift.defaultPrevented).toBe(true);
+    expect(tab.onClose).not.toHaveBeenCalled();
+    expect(lit()).toEqual(['Open in new tab']);
+    expect(document.activeElement).toBe($('.btn-open-tab'));
+  });
+
+  it('a lift that never slid, off the items, or on an item the finger did not light presses nothing and leaves the menu open', async () => {
+    const { row, onClose } = await mountHeld();
+    await act(async () => void touch(row, 'touchmove', [103, 56]));
+    let lift!: Event;
+    await act(async () => void (lift = touch(row, 'touchend', [100, 60])));
+    expect(picked).toEqual([]);
+    expect(lift.defaultPrevented).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    expect($('.ctx-menu')).not.toBeNull();
+    render(null, root);
+    root.remove();
+
+    const off = await mountHeld();
+    await slide(off.row, 100);
+    expect(lit()).toEqual(['Rename']);
+    await slide(off.row, 400);
+    await act(async () => void (lift = touch(off.row, 'touchend', [100, 400])));
+    expect(picked).toEqual([]);
+    expect(lift.defaultPrevented).toBe(false);
+    expect(off.onClose).not.toHaveBeenCalled();
+    expect($('.ctx-menu')).not.toBeNull();
+    render(null, root);
+    root.remove();
+
+    // The items move under a resting finger (Pause comes or goes with the session's state):
+    // Rename is lit, Delete… now stands under the finger, and the lift presses neither.
+    const moved = await mountHeld();
+    await slide(moved.row, 100);
+    expect(lit()).toEqual(['Rename']);
+    at.set(100, $('.btn-delete')!);
+    await act(async () => void (lift = touch(moved.row, 'touchend', [100, 100])));
+    expect(picked).toEqual([]);
+    expect(lift.defaultPrevented).toBe(false);
+    expect(moved.onClose).not.toHaveBeenCalled();
+    expect($('.ctx-menu')).not.toBeNull();
+  });
+
+  it('a touchcancel or a second finger presses nothing and lights nothing', async () => {
+    const { row, onClose } = await mountHeld();
+    await slide(row, 100);
+    expect(lit()).toEqual(['Rename']);
+    await act(async () => void touch(row, 'touchcancel', [100, 100]));
+    expect(lit()).toEqual([]);
+    expect(picked).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+    render(null, root);
+    root.remove();
+
+    // A second finger comes down elsewhere: its touchstart goes to its own node.
+    const two = await mountHeld();
+    await slide(two.row, 100);
+    expect(lit()).toEqual(['Rename']);
+    const thumb = document.createElement('button');
+    document.body.append(thumb);
+    await act(async () => void touch(thumb, 'touchstart', [100, 100], [300, 700]));
+    expect(lit()).toEqual([]);
+    // Lifted again, it leaves the rest of this touch nothing.
+    await act(async () => void touch(thumb, 'touchend', [300, 700]));
+    await slide(two.row, 100);
+    expect(lit()).toEqual([]);
+    await act(async () => void touch(two.row, 'touchend', [100, 100]));
+    expect(picked).toEqual([]);
+    thumb.remove();
+    render(null, root);
+    root.remove();
+
+    // Two fingers on the move, seen on this touch's node.
+    const both = await mountHeld();
+    await slide(both.row, 100);
+    expect(lit()).toEqual(['Rename']);
+    await act(async () => void touch(both.row, 'touchmove', [100, 100], [300, 700]));
+    expect(lit()).toEqual([]);
+    await act(async () => void touch(both.row, 'touchend', [100, 100]));
+    expect(picked).toEqual([]);
+    expect(both.onClose).not.toHaveBeenCalled();
+  });
+
+  it('stops listening when it closes', async () => {
+    const { row } = await mountHeld();
+    await slide(row, 100);
+    expect(lit()).toEqual(['Rename']);
+    render(null, root);
+    await slide(row, 100);
+    await act(async () => void touch(row, 'touchend', [100, 100]));
+    expect(picked).toEqual([]);
   });
 });

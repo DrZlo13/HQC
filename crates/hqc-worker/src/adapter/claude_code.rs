@@ -488,7 +488,14 @@ impl Io {
         for a in actions {
             match a {
                 Action::Emit(ev @ AdapterEvent::TurnEnded { .. }) => {
-                    self.report_title(None).await;
+                    if let Some(text) = self.read_transcript(None).await {
+                        self.title_from(&text).await;
+                        // Where the process works now (SPEC 0.267): a `cd` or `EnterWorktree`
+                        // of the turn moved it.
+                        if let Some(cwd) = hqc_claude_jsonl::last_cwd(&text) {
+                            let _ = self.events.send(AdapterEvent::Cwd(cwd)).await;
+                        }
+                    }
                     let _ = self.events.send(ev).await;
                 }
                 // A person's title (`/rename`): the transcript gives the same one later.
@@ -518,25 +525,34 @@ impl Io {
     /// prompt; a missing file or title is not an error. `max`: a transcript larger than this
     /// many bytes is not read.
     async fn report_title(&self, max: Option<u64>) {
-        let Some(path) = self.transcript() else {
-            return;
-        };
+        if let Some(text) = self.read_transcript(max).await {
+            self.title_from(&text).await;
+        }
+    }
+
+    /// The transcript's text, unless it is missing or larger than `max` bytes.
+    async fn read_transcript(&self, max: Option<u64>) -> Option<String> {
+        let path = self.transcript()?;
         if let Some(max) = max {
             if tokio::fs::metadata(&path)
                 .await
                 .is_ok_and(|m| m.len() > max)
             {
-                return;
+                return None;
             }
         }
-        let text = match tokio::fs::read_to_string(&path).await {
-            Ok(t) => t,
+        match tokio::fs::read_to_string(&path).await {
+            Ok(t) => Some(t),
             Err(e) => {
                 tracing::debug!(session_id = %self.session_id, "no transcript for ai-title: {e}");
-                return;
+                None
             }
-        };
-        let Some(title) = hqc_claude_jsonl::last_title(&text) else {
+        }
+    }
+
+    /// [`Io::report_title`] of a transcript already read.
+    async fn title_from(&self, text: &str) {
+        let Some(title) = hqc_claude_jsonl::last_title(text) else {
             return;
         };
         self.title_changed(hqc_proto::replace_nul(&title).into_owned())

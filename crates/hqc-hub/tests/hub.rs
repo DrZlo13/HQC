@@ -4940,6 +4940,69 @@ async fn the_activity_lasts_until_the_turn_ends() {
     hub.finish().await;
 }
 
+/// SPEC 0.267 (§5.4, §6): `session.state.agent_cwd` is kept on the session, in the session
+/// object and its summary, past the end of a turn; a report without it, a relative one, the
+/// agent's stop and the worker's new `hello` drop it.
+#[tokio::test]
+async fn the_agent_cwd_lasts_while_the_agent_runs() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Agent cwd").await;
+    ack_start(&mut w, &sid).await;
+    assert!(hub.session(&sid).await.get("agent_cwd").is_none());
+    let mut c = FakeClient::connect(&hub).await;
+    c.send(json!({"type": "subscribe_summary"})).await;
+    c.until("summary").await;
+
+    let tree = format!("{WS_PATH}/.claude/worktrees/fix");
+    let with = |cwd: &str| json!({"session_id": sid, "process_state": "running", "locked_by": "hqc", "agent_cwd": cwd});
+    w.send("session.state", with(&tree)).await;
+    w.expect("ack").await;
+    assert_eq!(hub.session(&sid).await["agent_cwd"], tree.as_str());
+    loop {
+        let u = c.until("session.summary").await;
+        if u["session"]["agent_cwd"] == tree.as_str() {
+            break;
+        }
+    }
+    // The end of the turn keeps it.
+    w.event(agent_event(&sid, "status", json!({"state": "idle"})))
+        .await;
+    assert_eq!(hub.session(&sid).await["agent_cwd"], tree.as_str());
+    // A report without it, and a relative one.
+    w.send(
+        "session.state",
+        json!({"session_id": sid, "process_state": "running", "locked_by": "hqc"}),
+    )
+    .await;
+    w.expect("ack").await;
+    assert!(hub.session(&sid).await.get("agent_cwd").is_none());
+    w.send("session.state", with("sub")).await;
+    w.expect("ack").await;
+    assert!(hub.session(&sid).await.get("agent_cwd").is_none());
+
+    // The agent's stop.
+    w.send("session.state", with(&tree)).await;
+    w.expect("ack").await;
+    w.send(
+        "session.state",
+        json!({"session_id": sid, "process_state": "stopped", "locked_by": "none",
+            "agent_cwd": tree}),
+    )
+    .await;
+    w.expect("ack").await;
+    assert!(hub.session(&sid).await.get("agent_cwd").is_none());
+
+    // A new `hello` of the worker: it reports it again.
+    w.send("session.state", with(&tree)).await;
+    w.expect("ack").await;
+    assert_eq!(hub.session(&sid).await["agent_cwd"], tree.as_str());
+    let (_w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    assert!(hub.session(&sid).await.get("agent_cwd").is_none());
+    hub.finish().await;
+}
+
 /// SPEC §17.3: a long call that prints nothing keeps its turn past the watchdog's limit while
 /// the worker sends the session's `tokens.rate` again, unchanged, on each beat of the call
 /// (§8.1).

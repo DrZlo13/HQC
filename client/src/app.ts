@@ -629,6 +629,7 @@ export class AppState {
         output_per_s: s.output_per_s,
         foreground_calls: s.foreground_calls,
         activity: s.activity,
+        agent_cwd: s.agent_cwd,
         favorite_at: s.favorite_at,
         paused_at: s.paused_at,
       });

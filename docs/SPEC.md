@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.266, 2026-11-27. Status: the architecture agreed after six reviews and a survey of
+Version 0.267, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1650,6 +1650,13 @@ MCP calls (worker → hub → worker):
   The hub keeps it in memory, not in the database, as the session's `activity` (§6), and drops
   it when an event ends the turn, the turn times out or is lost (§17.3), the agent stops, its
   worker disconnects or says `hello` again, and when the session or its project is deleted.
+  `agent_cwd` (since 0.267) — the absolute folder the agent's process works in now when it is
+  not the session's work directory (Claude Code: a `cd` of its shell or `EnterWorktree` moved
+  it, §8.1); absent — the work directory or not known, always when the agent is stopped (the next
+  process starts in the work directory), and like `subagents` every report says it. The hub
+  keeps it in memory, not in the database, as the session's `agent_cwd` (§6), drops a relative
+  one, and drops it when the agent stops, its worker disconnects or says `hello` again, and
+  when the session is deleted.
 - `mirror.event` {workspace_path, runtime_session_id, cwd, event, title?, recent, held_by?} — events
   from the mirror (§9.1, §9.2), through the outbox; the answer is `ack {event_id, seq}` as for
   `event` (a duplicate — the `seq` of the stored one; a folder not mirrored by this worker, a `cwd`
@@ -2678,11 +2685,17 @@ the same column with one head row after "‹" back to the projects and no button
 The chat header (since 0.206): the title, then the meta row — the state, the permission mode and
 the model as round pills beside it (below and §6 `permission_mode`; none for a room or the
 service session, and an archived session's are the names alone, without a menu), then, on a
-computer, "started by <address>", "on <worker>", the folder with its copy button, "Browser", the
+computer, "started by <address>", "on <worker>", the folder with its copy button and (since
+0.267) "Open in VS Code", "Browser", the
 cost and, since 0.222, the context. Since 0.229 the cost item names the session's tokens after
 the cost ("$2.25 · 3.4M tokens this session"; a room's "this room" sums its agents'; the tokens
 show also for a session on a provider, which has no cost shown; the hover gives the exact
-number). On a phone the header is lines at even gaps, with even
+number). Since 0.267 the folder is where the agent works now (`agent_cwd`, §6) when it is not
+the session's, else the session's workspace path with its `cwd` (a worktree workspace's own
+path, T46), `~/` for the home folder; the copy button copies what is shown, and "Open in VS
+Code", an icon button, is a link to `vscode://file/<the folder>/`: it opens the folder when the
+browser runs on the session's worker (hqc knows no ssh host for a worker, so there is no remote
+link). On a phone the header is lines at even gaps, with even
 padding above and below: "‹", the title and the header's buttons, centred on the title's line,
 the title cut only at the first button; the state at its full text and "N agents" (a room's: the
 state and its mode); the two
@@ -3378,6 +3391,9 @@ of the state.
 from `session.state` (§5.4), kept in the hub's memory; absent — none. The chat's main agent
 row (§17.1) shows it in place of "Working" and (since 0.233) of "Input queued"; a client ignores a
 `kind` it does not know.
+`agent_cwd` (since 0.267): where the agent works now when it is not the session's work
+directory, from `session.state` (§5.4), kept in the hub's memory; absent — the work directory.
+The chat header above shows it as the session's folder.
 `permission_mode` and `effective_permission_mode` (since 0.42, T38): §3 Session; absent —
 null. The client shows the mode in the chat header as a round pill beside the state:
 `effective_permission_mode`, else `permission_mode`; "Auto" and (since 0.129) "Allow all" in
@@ -3643,10 +3659,11 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   `{type: session.summary, session}`: one session changed; an element is `{session_id,
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
   permission_mode?, effective_permission_mode?, permission_capped_by?, subagents?,
-  background_tasks?, output_per_s?, foreground_calls?, activity?, paused_at?}` (the same as in
+  background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, paused_at?}` (the same as in
   the session object; the modes since 0.42, so the header follows a switch the worker confirms,
   the cap since 0.43, `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
-  since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `paused_at` since 0.160);
+  since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
+  `paused_at` since 0.160);
   a summary of a session the client does not have is a session created elsewhere: since 0.230,
   when a `session.summary` names it and the client knows its project (on the bar or archived), it
   fetches that session alone
@@ -5550,6 +5567,14 @@ begins: a retry went through), `content_block_start` or `content_block_stop` (a 
 another block begins), at its `assistant` line and at `result`; the deltas of a block and `ping`
 leave it, as do a subagent's lines. A later `api_retry`, `compacting` or `thinking_tokens` replaces
 it. These lines were read in the CLI's code, not checked live.
+Since 0.267 the worker reports where the agent's process works as `session.state.agent_cwd`
+(§5.4): at the end of each turn the adapter reads the transcript, as it does for the title, and
+takes the `cwd` of its last record that has one (2.1.312 writes `process.cwd()` into every
+record; a `cd` of the Bash tool that stays inside the allowed folders and `EnterWorktree`, which
+moves the process into `<repo>/.claude/worktrees/<name>`, change it). It is sent while it is not
+the session's work directory (as given or with its symlinks resolved) and dropped when the
+process stops. A `cd` the CLI resets (out of the allowed folders, as `git worktree add ../x && cd
+../x` in one command) leaves the process where it was, so the header shows that folder.
 `tool_progress` (2.1.312, read in the CLI's code): while a tool call of the main agent runs, the
 CLI sends one every 30 s with `heartbeat: true`, `tool_use_id` `<call id>-heartbeat-<n>` and
 the call's id as `parent_tool_use_id`, none while the call waits on the user; at each the
@@ -8773,6 +8798,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.266 → 0.267 (the folder where the agent works, and Open in VS Code)
+§5.4: `session.state.agent_cwd`, the absolute folder the agent works in when it is not the
+session's work directory; §8.1: Claude Code's adapter takes it from the `cwd` of the transcript's
+last record at the end of each turn (a `cd` or `EnterWorktree`); §6: the session object's and the
+summary's `agent_cwd`, in the hub's memory only, and the chat header's folder is `agent_cwd`,
+else the session's workspace path with its `cwd`, and on a computer an "Open in VS Code" button
+beside its copy button links to `vscode://file/<folder>/`. No migration; an older hub ignores the
+field, an older client shows the session's folder.
 
 ### 0.265 → 0.266 (iteration 10 planned: Google's and OpenAI's agents)
 §19: item 10 is now two adapters: the generic ACP adapter with Antigravity CLI (`agy acp`) as

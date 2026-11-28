@@ -71,7 +71,7 @@ pub enum ServerFrame {
     Summary { sessions: Vec<SessionSummary> },
     /// One session changed.
     #[serde(rename = "session.summary")]
-    SessionSummary { session: SessionSummary },
+    SessionSummary { session: Box<SessionSummary> },
     /// Every open request of the user (SPEC §6, §10.1): after `summary`, and again, whole,
     /// whenever a request opens or closes or an `hqc_ask` that waits on one does.
     #[serde(rename = "requests")]
@@ -133,6 +133,10 @@ pub struct SessionSummary {
     /// As in the session object (SPEC 0.179): what the agent waits on now; absent — none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<crate::frame::Activity>,
+    /// As in the session object (SPEC 0.267): where the agent works now when it is not the
+    /// session's work directory; absent — the work directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_cwd: Option<String>,
     /// As in the session object: the user's, so the list of favorites follows other devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite_at: Option<DateTime<Utc>>,

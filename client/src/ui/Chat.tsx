@@ -187,7 +187,9 @@ export function Chat({
   useEffect(() => {
     if (info && !system && !app.workspaces.has(info.project_id)) app.loadWorkspaces(info.project_id).catch(() => {});
   }, [app, info?.project_id, system]);
-  const path = info && !system ? app.sessionPath(info) : undefined;
+  // Where the agent works: the folder it moved to (a `cd`, a worktree it entered, SPEC 0.267),
+  // else the session's own, a worktree workspace's own path included.
+  const path = info && !system ? (info.agent_cwd ?? app.sessionPath(info)) : undefined;
   // The rules of the session's folder (T48).
   const workspace = info && !system ? app.workspaces.get(info.project_id)?.find((w) => w.id === info.workspace_id) : undefined;
   const rulesHref = workspace && `#/p/${workspace.project_id}/rules/${workspace.id}?session=${encodeURIComponent(sessionId)}`;
@@ -1006,6 +1008,9 @@ export function Chat({
                   {homePath(path)}
                 </span>
                 <CopyButton text={path} label="Copy path" />
+                <a class="btn-copy btn-copy-idle btn-vscode" href={vscodeHref(path)} title="Open in VS Code" aria-label="Open in VS Code">
+                  <IconCode size={13} />
+                </a>
               </span>
             </>
           )}
@@ -1885,6 +1890,12 @@ type AgentPatch = Pick<SessionPatch, 'model' | 'provider_id'>;
 function agentPatch(info: SessionInfo, c: ModelChoice): AgentPatch {
   if ('provider' in c) return { provider_id: c.provider };
   return info.provider ? { provider_id: null, model: c.model ?? null } : { model: c.model ?? null };
+}
+
+/** VS Code's link that opens folder `path` (absolute) on this machine: the folder shown is on the
+ *  session's worker, so it opens what is meant when the browser runs there. */
+export function vscodeHref(path: string): string {
+  return `vscode://file${path.replace(/\/+$/, '').split('/').map(encodeURIComponent).join('/')}/`;
 }
 
 /** "More": on a phone first where the session runs, "<worker> · <folder>" (the folder with its

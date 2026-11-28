@@ -194,6 +194,13 @@ pub enum WorkerFrame {
         /// the agent is stopped. Absent — none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<Activity>,
+        /// The absolute directory the session's agent works in now, when it is not the
+        /// session's work directory (since SPEC 0.267; Claude Code: the `cwd` of the
+        /// transcript's last record at the end of a turn, after a `cd` or `EnterWorktree`,
+        /// SPEC §8.1). Repeated in every following `session.state`; absent — the work
+        /// directory, or not known, and always when the agent is stopped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_cwd: Option<String>,
     },
     /// Reply to a hub request (`fs.stat`, `fs.list_dirs`, `title.request`, ...): same `id` as
     /// the request.
@@ -3195,6 +3202,12 @@ mod tests {
             }))
         );
         assert_eq!(activity(&held), None);
+        // `agent_cwd` (SPEC 0.267): absent is the work directory.
+        let agent_cwd = |f: &Envelope<WorkerFrame>| match &f.body {
+            WorkerFrame::SessionState { agent_cwd, .. } => agent_cwd.clone(),
+            other => panic!("not session.state: {other:?}"),
+        };
+        assert_eq!(agent_cwd(&held), None);
         assert_eq!(
             of(&held),
             Some(Some(HeldBy {

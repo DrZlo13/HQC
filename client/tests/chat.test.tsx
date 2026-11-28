@@ -1169,6 +1169,10 @@ describe('header', () => {
     // The row is one line and the path may end in an ellipsis: the whole of it on hover.
     expect($('.chat-path .mono')!.getAttribute('title')).toBe('~/work/hqc');
     expect($('.chat-path button')!.getAttribute('aria-label')).toBe('Copy path');
+    // SPEC 0.267: VS Code opens the folder shown.
+    const code = $('.chat-path a.btn-vscode')!;
+    expect(code.getAttribute('title')).toBe('Open in VS Code');
+    expect(code.getAttribute('href')).toBe('vscode://file/Users/me/work/hqc/');
     // The model of the last usage that names one, in its pill; the sum of cost_usd.
     expect($('.btn-mode-pill')!.textContent).toBe('Ask');
     expect($('.btn-model-pill')!.textContent).toBe('Opus 5.5');
@@ -1183,6 +1187,38 @@ describe('header', () => {
       'Folder rules',
       'Restart session',
     ]);
+  });
+
+  it("shows a worktree workspace's own path, then where the agent moved to, and copies and opens what it shows", async () => {
+    const { api, app } = setup('running');
+    // A session in a worktree workspace of hqc (T46): that workspace's path and the session's cwd.
+    const own = await api.workspaces();
+    api.workspaces.mockImplementation(async () => [
+      ...own,
+      {
+        ...own[0],
+        id: 'w2',
+        path: '/Users/me/work/hqc-review',
+        kind: 'worktree',
+      },
+    ]);
+    const s = app.sessions.get('s1')!;
+    app.sessions.set('s1', { ...s, workspace_id: 'w2', cwd: 'client' });
+    await mount(app);
+    expect($('.chat-path .mono')!.textContent).toBe('~/work/hqc-review/client');
+    // SPEC 0.267: the agent entered a worktree of its own; the summary says where it works now.
+    const summary = { session_id: 's1', project_id: 'p1', title: s.title, state: 'running' as const, queue_len: 0, unread: 0, last_seq: 7, last_read_seq: 7 };
+    const tree = '/Users/me/work/hqc-review/.claude/worktrees/fix #1';
+    await act(async () => app.mergeSummary([{ ...summary, agent_cwd: tree }]));
+    expect($('.chat-path .mono')!.textContent).toBe('~/work/hqc-review/.claude/worktrees/fix #1');
+    expect($('.chat-path a.btn-vscode')!.getAttribute('href')).toBe('vscode://file/Users/me/work/hqc-review/.claude/worktrees/fix%20%231/');
+    const write = vi.fn(async (_: string) => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: write }, configurable: true });
+    await act(async () => $('.chat-path button')!.click());
+    expect(write).toHaveBeenCalledWith(tree);
+    // Back in the session's folder: a summary without it.
+    await act(async () => app.mergeSummary([summary]));
+    expect($('.chat-path .mono')!.textContent).toBe('~/work/hqc-review/client');
   });
 
   it('shows an archived session read-only: the chip, the band with the time, a dimmed feed, no input (T50)', async () => {
@@ -1673,6 +1709,8 @@ describe('header', () => {
     const place = $('.menu-info .menu-place')!;
     expect(place.querySelector('.mono')!.textContent).toBe('drzlo-mac · ~/work/hqc');
     expect(place.querySelector('button')!.getAttribute('aria-label')).toBe('Copy path');
+    // Not on a phone: VS Code is a computer's.
+    expect($('.btn-vscode')).toBeNull();
     expect($('.menu-info')!.firstElementChild).toBe(place);
   });
 

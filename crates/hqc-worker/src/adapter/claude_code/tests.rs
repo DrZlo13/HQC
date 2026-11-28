@@ -299,6 +299,7 @@ fn shape(events: &[AdapterEvent]) -> Vec<String> {
             AdapterEvent::Exited { .. } => "exited".into(),
             AdapterEvent::RuntimeSessionId(_) => "runtime_session_id".into(),
             AdapterEvent::Title(_) => "title".into(),
+            AdapterEvent::Cwd(_) => "cwd".into(),
             AdapterEvent::Commands(_) => "commands".into(),
             AdapterEvent::Wakeup(at) => format!("wakeup:{}", at.is_some()),
             // Every `system/init` carries it; the T38 tests look at it on their own.

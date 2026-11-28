@@ -107,6 +107,11 @@ pub struct Session {
     /// ends. Absent — none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<crate::frame::Activity>,
+    /// The absolute directory the session's agent works in now when it is not the session's
+    /// work directory, as its worker last reported it (`session.state.agent_cwd`, since SPEC
+    /// 0.267), kept in the hub's memory while the agent runs. Absent — the work directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_cwd: Option<String>,
     /// When the requesting user made the session a favorite (`PUT .../favorite`); favorites
     /// are per user. Absent — not a favorite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,6 +186,7 @@ impl Session {
             output_per_s: self.output_per_s,
             foreground_calls: self.foreground_calls.clone(),
             activity: self.activity.clone(),
+            agent_cwd: self.agent_cwd.clone(),
             favorite_at: self.favorite_at,
             paused_at: self.paused_at,
         }

@@ -2666,12 +2666,13 @@ select.input {
   color: var(--border);
 }
 
-/* At its narrowest the folder still holds its copy button (24px) and the gap before it. */
+/* At its narrowest the folder still holds its copy and VS Code buttons (24px each) and the gaps
+   before them. */
 .chat-path {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-width: 28px;
+  min-width: 56px;
 }
 .chat-path .mono {
   color: var(--text2);
@@ -2683,6 +2684,9 @@ select.input {
 .chat-path .btn-copy {
   flex: none;
   height: 24px;
+}
+.chat-path .btn-vscode {
+  text-decoration: none;
 }
 /* The row clips: a focus ring drawn outside a box would be cut off. */
 .chat-spawned a:focus-visible,

@@ -143,6 +143,10 @@ pub enum AdapterEvent {
     /// `/clear` while this process has sent no title, and at the end of each turn, SPEC §8.1);
     /// sent as `session.state.title`. Reported when it changes.
     Title(String),
+    /// The absolute directory the runtime's process works in now (Claude Code: the `cwd` of
+    /// the transcript's last record, read at the end of each turn, SPEC §8.1); sent as
+    /// `session.state.agent_cwd` while it is not the session's work directory.
+    Cwd(String),
     /// The runtime's slash commands, without `/`, with what it says of each (Claude Code: the
     /// answer to `initialize`, `system/commands_changed`, `system/init`, SPEC §8.1); sent as
     /// `session.state.commands` and `command_info`. Reported when the list changes.

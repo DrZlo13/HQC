@@ -323,6 +323,22 @@ pub fn last_title(s: &str) -> Option<String> {
         .or_else(|| last_ai_title(s))
 }
 
+/// The `cwd` of a transcript's last record that has one: the directory the CLI's process works
+/// in (`process.cwd()`), which a `cd` of its shell inside the work directory or `EnterWorktree`
+/// changes (2.1.312, SPEC §8.1). Only lines that mention `cwd` are parsed.
+pub fn last_cwd(s: &str) -> Option<String> {
+    s.lines()
+        .rev()
+        .filter(|l| l.contains("\"cwd\""))
+        .find_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            v["cwd"]
+                .as_str()
+                .filter(|c| c.starts_with('/'))
+                .map(str::to_owned)
+        })
+}
+
 /// The last non-empty `ai-title` of a transcript, trimmed. Lines that do not mention
 /// `ai-title` are not parsed, so this is cheap on long transcripts.
 pub fn last_ai_title(s: &str) -> Option<String> {
@@ -470,6 +486,24 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../fixtures/tool-call-2.1.307.jsonl");
+
+    /// SPEC 0.267: the directory of the last record that names one.
+    #[test]
+    fn last_cwd_of_transcript() {
+        let text = [
+            r#"{"type":"user","cwd":"/w/repo","uuid":"a"}"#,
+            r#"{"type":"assistant","cwd":"/w/repo/.claude/worktrees/x","uuid":"b"}"#,
+            r#"{"type":"ai-title","aiTitle":"T"}"#,
+            "not json \"cwd\"",
+        ]
+        .join("\n");
+        assert_eq!(
+            last_cwd(&text).as_deref(),
+            Some("/w/repo/.claude/worktrees/x")
+        );
+        assert_eq!(last_cwd(r#"{"type":"user","cwd":"rel"}"#), None);
+        assert_eq!(last_cwd(""), None);
+    }
 
     /// SPEC 0.218: every shape of the `goal_status` attachment (2.1.312) maps to its state.
     #[test]

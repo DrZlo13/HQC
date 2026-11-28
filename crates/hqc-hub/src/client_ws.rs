@@ -379,7 +379,7 @@ impl Client {
                 {
                     Ok(Some(v)) => {
                         self.send(ServerFrame::SessionSummary {
-                            session: v.summary(),
+                            session: Box::new(v.summary()),
                         })
                         .await
                     }

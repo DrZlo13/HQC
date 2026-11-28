@@ -1114,6 +1114,36 @@ async fn runtime_title_goes_in_session_state() {
     }
 }
 
+// SPEC 0.267: where the agent works goes in `session.state` while it is not the session's work
+// directory, and goes when it is again.
+#[tokio::test]
+async fn agent_cwd_goes_in_session_state() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let tree = env.workspace().join(".claude/worktrees/x");
+    let tree = tree.display().to_string();
+    adapters.emit(sid, AdapterEvent::Cwd(tree.clone())).await;
+    loop {
+        let st = c.expect("session.state").await;
+        if st["payload"]["agent_cwd"] == tree.as_str() {
+            break;
+        }
+    }
+    let home = env.workspace().canonicalize().unwrap();
+    adapters
+        .emit(sid, AdapterEvent::Cwd(home.display().to_string()))
+        .await;
+    let st = c.expect("session.state").await;
+    assert!(st["payload"].get("agent_cwd").is_none(), "{st}");
+    w.stop().await;
+}
+
 // T27 (SPEC §5.4): the runtime's slash commands go in `session.state`, once per change, and
 // stay in the later ones like the title; since SPEC 0.162 with what the runtime says of each
 // in `command_info`.

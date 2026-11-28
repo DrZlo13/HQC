@@ -9,29 +9,26 @@ import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Api, ApiError, type SessionPatch } from '../src/api';
-import { AppState } from '../src/app';
+import type { AppState } from '../src/app';
 import {
   parseEvent,
-  type HeldBy,
   type HqcEvent,
   type OpenRequest,
-  type PermissionMode,
   type EventOf,
-  type RoomMode,
   type SessionInfo,
   type SessionState,
   type SlashCommand,
-  type SpawnedBy,
   type SubagentHistory,
 } from '../src/proto';
 import { ALLOW_ALL_CONFIRM, AUTO_CONFIRM, formatCost, formatTokens, modelName, shownModel } from '../src/ui/labels';
 import { limitNotice } from '../src/ui/limits';
 import { Timeline } from '../src/timeline';
-import type { HubSocket, SessionSubscriber } from '../src/ws';
+import type { SessionSubscriber } from '../src/ws';
 import { Chat, matchCommands, withQuote } from '../src/ui/Chat';
 import { firstSentences } from '../src/ui/selection';
 import { LiveSubagents } from '../src/ui/LiveSubagents';
 import { WEB_SEARCHES } from '../src/websearch';
+import { renderChat, setupChat, type ChatSetupOptions } from './chat-harness';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 const ev = (name: string, seq: number, patch: (e: any) => void = () => {}): HqcEvent => {
@@ -70,159 +67,15 @@ const HISTORY = [
 /** The open chat's subscription: what the hub sends it over the socket. */
 let subscriber: SessionSubscriber | undefined;
 
-function setup(
-  state: SessionState,
-  opts: {
-    held_by?: HeldBy;
-    history?: HqcEvent[];
-    commands?: string[];
-    fetched?: string[];
-    fetched_info?: SlashCommand[];
-    spawned_by?: SpawnedBy;
-    permission_mode?: PermissionMode;
-    effective_permission_mode?: PermissionMode;
-    permission_capped_by?: string;
-    subagents?: number;
-    background_tasks?: number;
-    foreground_calls?: string[];
-    model?: string;
-    paused_at?: string;
-    room_mode?: RoomMode;
-    provider?: SessionInfo['provider'];
-  } = {},
-) {
-  const history = opts.history ?? HISTORY;
-  const api = {
-    // GET /api/sessions/{id}: the session object with the commands the hub has by now, and
-    // what the runtime says of each, which a list does not carry.
-    session: vi.fn(async (): Promise<SessionInfo> => ({ ...info, commands: opts.fetched ?? opts.commands, command_info: opts.fetched_info })),
-    events: vi.fn(async (_id: string, after: number) => {
-      const events = history.filter((e) => e.seq! > after);
-      return { events, invalid: [], maxSeq: Math.max(after, ...events.map((e) => e.seq!)), count: events.length };
-    }),
-    eventsBefore: vi.fn(async (_id: string, before = Number.MAX_SAFE_INTEGER, limit = 200) => {
-      const found = history.filter((e) => e.seq! < before).slice(-limit);
-      const seqs = found.map((e) => e.seq!);
-      return { events: found, invalid: [], maxSeq: Math.max(0, ...seqs), minSeq: seqs[0], count: found.length };
-    }),
-    readCursor: vi.fn(async () => {}),
-    // GET /api/schedules?session_id=
-    schedules: vi.fn(async () => []),
-    approve: vi.fn(async () => {}),
-    takeover: vi.fn(async () => ({})),
-    // PATCH /api/sessions/{id}: the hub stores the mode, the worker confirms it at once; the
-    // model is stored as sent (`null`: the runtime's default).
-    patchSession: vi.fn(async (_id: string, patch: SessionPatch) => ({
-      ...info,
-      permission_mode: patch.permission_mode,
-      effective_permission_mode: patch.permission_mode,
-      model: patch.model === undefined ? info.model : (patch.model ?? undefined),
-      // SPEC 0.144: the provider as the hub names it.
-      provider:
-        patch.provider_id === undefined
-          ? info.provider
-          : patch.provider_id
-            ? { id: patch.provider_id, label: app.providers.find((p) => p.id === patch.provider_id)?.label ?? '' }
-            : undefined,
-      // SPEC 0.148: the browser as stored.
-      browser: patch.browser === undefined ? info.browser : patch.browser || undefined,
-    })),
-    // POST /api/sessions/{id}/fork: the new session.
-    forkSession: vi.fn(async () => ({ ...info, id: 's2', title: 'test 12 (fork)', last_seq: 4, last_read_seq: 4 })),
-    // POST /api/sessions/{id}/background.
-    background: vi.fn(async () => {}),
-    // POST /api/sessions/{id}/tasks/{task_id}/stop.
-    stopTask: vi.fn(async () => {}),
-    // POST /api/sessions/{id}/inputs/{event_id}/withdraw and /now.
-    withdrawInput: vi.fn(async () => {}),
-    inputNow: vi.fn(async () => true),
-    // POST /api/sessions/{id}/stop, /pause, /resume, /restart.
-    stop: vi.fn(async () => {}),
-    pauseSession: vi.fn(async () => {}),
-    resumeSession: vi.fn(async () => {}),
-    restartSession: vi.fn(async () => {}),
-    // GET /api/sessions/{id}/subagents/{task_id}/history: nothing done yet unless a test says.
-    subagentHistory: vi.fn(
-      async (_id: string, _task: string, _after?: string): Promise<SubagentHistory> => ({ events: [], truncated: false }),
-    ),
-    sessions: vi.fn(async () => []),
-    projects: vi.fn(async () => []),
-    workspaces: vi.fn(async () => [
-      {
-        id: 'w1',
-        project_id: 'p1',
-        worker_id: 'wk1',
-        path: '/Users/me/work/hqc',
-        label: '',
-        kind: 'dir',
-        mirror_enabled: true,
-        created_at: '2026-10-20T10:00:00Z',
-      },
-    ]),
-  };
-  const socket = {
-    onState: () => () => {},
-    subscribe: (_id: string, sub: SessionSubscriber) => {
-      subscriber = sub;
-      // The hub has no backfill to send: the events a test sends are live ones.
-      sub.onSubscribed?.();
-      return () => {};
-    },
-  } as unknown as HubSocket;
-  const app = new AppState(api as unknown as Api, socket);
-  app.conn = 'open';
-  const info: SessionInfo = {
-    id: 's1',
-    project_id: 'p1',
-    workspace_id: 'w1',
-    worker_id: 'wk1',
-    cwd: '.',
-    title: 'test 12',
-    slug: 'test-12',
-    state,
-    queue_len: 0,
-    unread: 0,
-    last_seq: 7,
-    last_read_seq: 7,
-    archived: false,
-    updated_at: '2026-10-24T19:47:00Z',
-    system: false,
-    held_by: opts.held_by,
-    provider: opts.provider,
-    commands: opts.commands,
-    spawned_by: opts.spawned_by,
-    permission_mode: opts.permission_mode,
-    effective_permission_mode: opts.effective_permission_mode,
-    permission_capped_by: opts.permission_capped_by,
-    subagents: opts.subagents,
-    background_tasks: opts.background_tasks,
-    foreground_calls: opts.foreground_calls,
-    model: opts.model,
-    paused_at: opts.paused_at,
-    room_mode: opts.room_mode,
-  };
-  app.sessions.set('s1', info);
-  app.sessions.set('sys', { ...info, id: 'sys', title: 'drzlo-mac', system: true, workspace_id: undefined, held_by: undefined, state: 'idle' });
-  return { api, app };
+/** The chat harness with this file's history by default, its subscription kept in `subscriber`. */
+function setup(state: SessionState, opts: ChatSetupOptions = {}) {
+  return setupChat(state, { ...opts, history: opts.history ?? HISTORY }, (sub) => (subscriber = sub));
 }
 
 async function mount(app: AppState, phone = false) {
   root = document.createElement('div');
   document.body.appendChild(root);
-  // History over REST and the workspaces load inside act, so the effects of the renders
-  // they cause run before the test looks.
-  await act(async () => {
-    render(<Chat app={app} sessionId="s1" phone={phone} />, root);
-    await new Promise((r) => setTimeout(r, 50));
-  });
-  // On a loaded machine the effect that opens the chat now and then runs only as the act ends,
-  // and the first page then lands after it: it is waited for here, and drawn (a page that never
-  // comes, a little longer).
-  if (!app.chat('s1').loaded)
-    for (let i = 0; i < 20; i++) {
-      await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
-      if (app.chat('s1').loaded) break;
-    }
+  await renderChat(app, root, { phone });
 }
 
 const $ = (sel: string) => root.querySelector<HTMLElement>(sel);

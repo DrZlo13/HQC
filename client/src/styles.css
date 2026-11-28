@@ -2613,14 +2613,29 @@ select.input {
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
-/* Rename in place: on a computer a pencil after the title while the mouse is on it, aligned to
-   the line's top so the line keeps its height; on a phone the title itself takes the tap. */
+/* A chat's title is one line, on a computer as on a phone, so the header keeps its height
+   whatever stands beside it: Pause and Stop come and go with the state and take its width, and
+   a title that wrapped grew a line with them. A longer title gives way to an ellipsis (the whole
+   of it on hover). */
+.chat-title:has(> .chat-title-text) {
+  display: flex;
+}
+.chat-title-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Rename in place: on a computer a pencil right after the title's text while the mouse is on
+   it, never on a line of its own (a title that just filled its line pushed it onto a second,
+   empty one), lower than the line so the line keeps its height; on a phone the title itself
+   takes the tap. */
 .btn-rename-title {
+  flex: none;
   width: 22px;
   height: 20px;
   margin-left: 4px;
   border-radius: 5px;
-  vertical-align: top;
   opacity: 0;
 }
 .chat-title:hover .btn-rename-title,
@@ -2660,6 +2675,14 @@ select.input {
   gap: 8px;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* On a computer as tall as its tallest item, the folder's copy button (24px), whether it is
+   there or not: the folder comes only with the project's workspaces, and the pills (22px) are
+   not in a room nor in the worker's service session. Not the Requests screen's row, one line of
+   text that comes and goes with nothing. */
+.chat:not(.chat-phone):not(.requests-screen) .chat-meta {
+  height: 24px;
 }
 
 .chat-meta .sep {
@@ -2729,21 +2752,40 @@ select.input {
 }
 
 /* A room: no pills, its mode in the meta row after the folder (on a phone after the state), and
-   its agents' sessions on a line of their own, each with its state. */
+   its agents' sessions on a line of their own, each with its state. The line is one line, as the
+   meta row: the agents' states change through a discussion, and a line that wrapped grew and
+   shrank the header with them. `clip`, as the meta row's. */
 .chat-room {
   color: var(--text2);
   white-space: nowrap;
 }
 .chat-room-agents {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: clip;
+  gap: 12px;
   font-size: 12px;
 }
+/* The name gives way to an ellipsis (its column's minimum is 0), the state keeps its words: an
+   agent is never narrower than its state, and only a line too narrow even for the states is cut
+   at its end. */
 .chat-room-agent {
-  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto;
   color: var(--text2);
-  overflow-wrap: anywhere;
+}
+/* The line clips: a focus ring drawn outside the link would be cut off. */
+.chat-room-agent:focus-visible {
+  outline-offset: -2px;
+}
+.chat-room-agent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* `pre` keeps the space before "·" at the start of its box. */
+.chat-room-agent-state {
+  white-space: pre;
 }
 
 .conn-lost {

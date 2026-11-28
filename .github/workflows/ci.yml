@@ -71,4 +71,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # The layout tests in Chromium and WebKit (the macOS app's and Safari's engine).
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run test:browser
       - run: npm run build

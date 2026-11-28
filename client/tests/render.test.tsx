@@ -2912,7 +2912,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     expect(background.querySelector(".subagent-chip")!.textContent).toBe("background");
   });
 
-  it("done: a check and its run time; the head opens the call's arguments and result", async () => {
+  it("done: a check and its run time; the head opens the prompt", async () => {
     const t = new Timeline();
     t.apply(call(1, "ag", "Agent", AGENT));
     t.apply(result(254, "ag"));
@@ -2926,8 +2926,77 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     const head = card.querySelector<HTMLButtonElement>(".subagent-head")!;
     await act(async () => head.click());
     expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(card.querySelector(".tool-row-body")).toBeNull();
+    expect(card.querySelector(".subagent-prompt")!.textContent).toBe("Fix the nets.");
+  });
+
+  it("opens the prompt as Markdown, not the arguments and the result", async () => {
+    const t = new Timeline();
+    const prompt = "## Plan\n\n- fix the **nets**\n- run the tests";
+    t.apply(call(1, "ag", "Agent", { ...AGENT, prompt, model: "opus", run_in_background: true }));
+    t.apply(answer(2, "ag", "Async agent launched successfully.\nagentId: a1"));
+    show(t);
+    const card = root.querySelector(".subagent")!;
+    expect(card.querySelector(".subagent-prompt")).toBeNull();
+    await act(async () => card.querySelector<HTMLButtonElement>(".subagent-head")!.click());
+    const text = card.querySelector(".subagent-prompt")!;
+    expect(text.querySelector("h2")!.textContent).toBe("Plan");
+    expect([...text.querySelectorAll("li")].map((l) => l.textContent)).toEqual(["fix the nets", "run the tests"]);
+    expect(text.querySelector("strong")!.textContent).toBe("nets");
+    expect(card.querySelector(".label")).toBeNull();
+    expect(card.querySelector(".tool-row-body")).toBeNull();
+    expect(card.textContent).not.toContain("agentId");
+    // The other arguments in a muted line; the type and the background there too, for the screens
+    // the head leaves them out on (styles.css).
+    expect(card.querySelector(".subagent-args")!.className).toBe("subagent-args");
+    expect(card.querySelector(".subagent-args")!.textContent).toBe(
+      'subagent_type: "general-purpose", run_in_background: true, model: "opus"',
+    );
+    expect(card.querySelector(".subagent-args-type")!.textContent).toBe('subagent_type: "general-purpose", ');
+    expect(card.querySelector(".subagent-args-bg")!.textContent).toBe("run_in_background: true, ");
+    expect(card.querySelector(".subagent-prompt-cut")).toBeNull();
+  });
+
+  it("opens a background call with no other arguments to a line of its type and background, shown on a phone only", async () => {
+    const t = new Timeline();
+    t.apply(call(1, "ag", "Agent", { ...AGENT, run_in_background: true }));
+    show(t);
+    const card = root.querySelector(".subagent")!;
+    await act(async () => card.querySelector<HTMLButtonElement>(".subagent-head")!.click());
+    const line = card.querySelector(".subagent-args")!;
+    expect(line.className).toBe("subagent-args subagent-args-phone");
+    expect(line.textContent).toBe('subagent_type: "general-purpose", run_in_background: true');
+    expect(card.querySelector(".subagent-args-bg")!.textContent).toBe("run_in_background: true");
+  });
+
+  it("opens a prompt that is cut with a note, and one with only its type in a line shown on a narrow screen alone", async () => {
+    const t = new Timeline();
+    const preview = '{"description":"Fix","subagent_type":"general-purpose","prompt":"# Start\\n\\nthe tex';
+    t.apply(
+      ev("event.tool.call", (e) => {
+        e.seq = 1;
+        e.ts = at(1);
+        e.payload = { call_id: "ag", tool: "Agent", args_preview: preview };
+      }),
+    );
+    show(t);
+    const card = root.querySelector(".subagent")!;
+    await act(async () => card.querySelector<HTMLButtonElement>(".subagent-head")!.click());
+    expect(card.querySelector(".subagent-prompt h1")!.textContent).toBe("Start");
+    expect(card.querySelector(".subagent-prompt")!.textContent).toContain("the tex");
+    expect(card.querySelector(".subagent-prompt-cut")!.textContent).toBe("The prompt is cut: the rest is not shown.");
+    expect(card.querySelector(".subagent-args-lone")!.textContent).toBe('subagent_type: "general-purpose"');
+  });
+
+  it("opens the arguments and the result of a call without a prompt", async () => {
+    const t = new Timeline();
+    t.apply(call(1, "ag", "Agent", { description: "Fix", subagent_type: "general-purpose" }));
+    t.apply(result(254, "ag"));
+    show(t);
+    const card = root.querySelector(".subagent")!;
+    await act(async () => card.querySelector<HTMLButtonElement>(".subagent-head")!.click());
     expect([...card.querySelectorAll(".label")].map((l) => l.textContent)).toEqual(["Arguments", "Result"]);
-    expect(card.querySelector(".tool-row-body")!.textContent).toContain("out ag");
+    expect(card.querySelector(".subagent-prompt")).toBeNull();
   });
 
   it("ends with a card at its notification, by its call or by the agentId of its launch, not at the launch's result", async () => {

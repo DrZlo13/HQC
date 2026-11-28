@@ -2109,6 +2109,7 @@ describe('live subagents', () => {
         }),
       ],
       truncated: false,
+      task: 'Check the power nets.',
     }));
     await act(async () => subscriber!.onEvent(live((e) => (e.payload.agents = [{ task_id: 'a52af2b436ded4cea', description: 'Fix the nets', duration_ms: 1000, call_id: 'toolu_ag' }]))));
     await act(async () => void root.querySelector<HTMLButtonElement>('button.live-agents-opens')!.click());
@@ -2130,6 +2131,21 @@ describe('live subagents', () => {
     expect([...panel.querySelectorAll('.msg-agent .msg-buttons button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Copy']);
     await act(async () => void $('.composer-row .btn-quote')!.click());
     expect(($('.composer-input') as HTMLTextAreaElement).value).toBe('> import\n\n');
+    // The prompt at the history's top is quoted as its steps are, without its "Prompt" label.
+    const label = panel.querySelector('.live-agents-prompt > .live-agents-note')!;
+    const prompt = panel.querySelector('.subagent-prompt p')!;
+    await act(async () => {
+      const r = document.createRange();
+      r.setStart(label.firstChild!, 0);
+      r.setEnd(prompt.firstChild!, prompt.firstChild!.textContent!.length);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await act(async () => void $('.composer-row .btn-quote')!.click());
+    const value = ($('.composer-input') as HTMLTextAreaElement).value;
+    expect(value).toContain('> Check the power nets.');
+    expect(value).not.toContain('Prompt');
   });
 
   it('fetches an open history again after its last event, appends what came since, and takes a whole page in its place', async () => {
@@ -2177,6 +2193,155 @@ describe('live subagents', () => {
       expect(panel().querySelector('.live-agents-note')!.textContent).toBe('Earlier steps are not shown.');
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('opens a history with the subagent\'s prompt first, and keeps it when a page that continues comes', async () => {
+    const { api, app } = setup('running', { subagents: 1 });
+    await mount(app);
+    const said = (id: string, text: string) =>
+      ev('event.agent.message', 0, (e) => {
+        delete e.seq;
+        e.event_id = `0199f3a2-7c10-7000-8000-0000000002${id}`;
+        e.payload = { text, final: false };
+      });
+    const replies: SubagentHistory[] = [
+      // A task and no event yet: no "Nothing yet.".
+      { events: [], truncated: false, task: '## Plan\n\n- fix the nets' },
+      { events: [said('e1', 'One.')], truncated: false, continues: true },
+      { events: [said('e2', 'Two.')], truncated: false, continues: true },
+    ];
+    api.subagentHistory.mockImplementation(async () => replies.shift() ?? { events: [], truncated: false, continues: true });
+    // The box shows 300 px of the 900 its prompt and steps take.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('live-agents-history') ? 900 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('live-agents-history') ? 300 : 0;
+    });
+    const subagent = { task_id: 'a52af2b436ded4cea', description: 'Fix the nets', duration_ms: 1000 };
+    await act(async () => subscriber!.onEvent(live((e) => (e.payload.agents = [subagent]))));
+    const panel = () => $('.live-agents li .live-agents-history')!;
+    const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => root.querySelector<HTMLButtonElement>('button.live-agents-opens')!.click());
+      await tick(0);
+      // In the feed, as the steps, so that it is quoted as they are.
+      expect(panel().querySelector('.live-agents-feed > .live-agents-prompt > .live-agents-note')!.textContent).toBe('Prompt');
+      expect(panel().querySelector('.subagent-prompt h2')!.textContent).toBe('Plan');
+      expect(panel().querySelector('.subagent-prompt-cut')).toBeNull();
+      expect(panel().textContent).not.toContain('Nothing yet.');
+      // No step yet: the prompt shows from its start, not from its end.
+      expect(panel().scrollTop).toBe(0);
+      await tick(2000);
+      expect(panel().querySelector('.msg-agent > .text')!.textContent!.trim()).toBe('One.');
+      expect(panel().querySelector('.subagent-prompt li')!.textContent).toBe('fix the nets');
+      expect(panel().textContent).not.toContain('Nothing yet.');
+      // The first step does not take a prompt taller than the box away while it is read.
+      expect(panel().scrollTop).toBe(0);
+      // Scrolled to the bottom, the box follows the steps again.
+      await act(async () => {
+        panel().scrollTop = 600;
+        panel().dispatchEvent(new Event('scroll'));
+      });
+      await tick(2000);
+      expect([...panel().querySelectorAll('.msg-agent > .text')].map((t) => t.textContent!.trim())).toEqual(['One.', 'Two.']);
+      expect(panel().scrollTop).toBe(900);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("goes to a history's bottom with the first step when its prompt fits in the box", async () => {
+    const { api, app } = setup('running', { subagents: 1 });
+    await mount(app);
+    const replies: SubagentHistory[] = [
+      { events: [], truncated: false, task: 'Fix the nets.' },
+      {
+        events: [
+          ev('event.agent.message', 0, (e) => {
+            delete e.seq;
+            e.event_id = '0199f3a2-7c10-7000-8000-0000000002e1';
+            e.payload = { text: 'One.', final: false };
+          }),
+        ],
+        truncated: false,
+        continues: true,
+      },
+    ];
+    api.subagentHistory.mockImplementation(async () => replies.shift() ?? { events: [], truncated: false, continues: true });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('live-agents-history') ? (this.querySelector('.msg-agent') ? 400 : 200) : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('live-agents-history') ? 300 : 0;
+    });
+    const subagent = { task_id: 'a52af2b436ded4cea', description: 'Fix the nets', duration_ms: 1000 };
+    await act(async () => subscriber!.onEvent(live((e) => (e.payload.agents = [subagent]))));
+    const panel = () => $('.live-agents li .live-agents-history')!;
+    const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => root.querySelector<HTMLButtonElement>('button.live-agents-opens')!.click());
+      await tick(0);
+      expect(panel().scrollTop).toBe(0);
+      await tick(2000);
+      expect(panel().scrollTop).toBe(400);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("follows the first steps when its prompt was read to the bottom before them", async () => {
+    const { api, app } = setup('running', { subagents: 1 });
+    await mount(app);
+    const replies: SubagentHistory[] = [
+      { events: [], truncated: false, task: '## Plan\n\n- fix the nets' },
+      // Polls with no step yet are whole pages again.
+      { events: [], truncated: false, task: '## Plan\n\n- fix the nets' },
+      {
+        events: [
+          ev('event.agent.message', 0, (e) => {
+            delete e.seq;
+            e.event_id = '0199f3a2-7c10-7000-8000-0000000002e1';
+            e.payload = { text: 'One.', final: false };
+          }),
+        ],
+        truncated: false,
+        task: '## Plan\n\n- fix the nets',
+      },
+    ];
+    api.subagentHistory.mockImplementation(async () => replies.shift() ?? { events: [], truncated: false, continues: true });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('live-agents-history') ? 900 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('live-agents-history') ? 300 : 0;
+    });
+    const subagent = { task_id: 'a52af2b436ded4cea', description: 'Fix the nets', duration_ms: 1000 };
+    await act(async () => subscriber!.onEvent(live((e) => (e.payload.agents = [subagent]))));
+    const panel = () => $('.live-agents li .live-agents-history')!;
+    const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => root.querySelector<HTMLButtonElement>('button.live-agents-opens')!.click());
+      await tick(0);
+      expect(panel().scrollTop).toBe(0);
+      await act(async () => {
+        panel().scrollTop = 600;
+        panel().dispatchEvent(new Event('scroll'));
+      });
+      await tick(2000);
+      expect(panel().querySelector('.msg-agent')).toBeNull();
+      await tick(2000);
+      expect(panel().querySelector('.msg-agent > .text')!.textContent!.trim()).toBe('One.');
+      expect(panel().scrollTop).toBe(900);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
     }
   });
 

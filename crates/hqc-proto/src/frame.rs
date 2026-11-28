@@ -1815,10 +1815,17 @@ pub struct SubagentHistoryResult {
     /// append to the page it shows; `truncated` is then false. Absent: the whole page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continues: bool,
+    /// The subagent's task: the text of the first record of its transcript, a `user` record that
+    /// is not `isMeta`, at most [`MAX_SUBAGENT_TASK`] bytes cut at a char boundary and then ending
+    /// "\n…". Present only on a whole page (not `continues`) of a request without `before`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 /// Most events of a [`SubagentHistoryResult`].
 pub const MAX_SUBAGENT_HISTORY: usize = 200;
+/// Most bytes of the `task` of a [`SubagentHistoryResult`] before the "\n…" that marks it cut.
+pub const MAX_SUBAGENT_TASK: usize = 64 * 1024;
 /// Most bytes the events of a [`SubagentHistoryResult`] take as JSON together: the reply stays
 /// well under the hub's limit of 1 MiB for a message from a worker, past which it drops the link.
 pub const MAX_SUBAGENT_HISTORY_BYTES: usize = 512 * 1024;

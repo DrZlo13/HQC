@@ -133,7 +133,7 @@ use hqc_proto::frame::{
     PermissionMode, ProcessState, RequestResult, ResultBody, Runtime, SecretOutcome, SecretPut,
     SecretPutResult, SessionInput, SessionStart, StartMode, SubagentHistoryResult,
     SubagentLeftovers, TitleRequest, TitleResult, WireError, WorkerApprovalRequest, WorkerFrame,
-    WorkspaceKeyDeleteResult, WorkspaceKeysResult,
+    WorkspaceKeyDeleteResult, WorkspaceKeysResult, MAX_SUBAGENT_TASK,
 };
 
 /// Why `secret.put` and the workspace keys are refused on a worker without them (SPEC 0.147).
@@ -144,6 +144,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::adapter::claude_code::engine::{preview, text};
 use crate::adapter::{Adapter, AdapterEvent, AdapterFactory, ResultFiles};
 use crate::config::{Config, StartSpec};
 use crate::inbox::{self, ArtifactClient, InboxFile};
@@ -1360,6 +1361,52 @@ fn id_of(c: &Cmd) -> String {
 /// to 100 MB, and the client asks every 2 s while the history is open.
 const SUBAGENT_TRANSCRIPT_TAIL: u64 = 4 * 1024 * 1024;
 
+/// The most of a subagent's transcript read for its task, from its start: the task is the first
+/// line of the file, which the tail read of [`SUBAGENT_TRANSCRIPT_TAIL`] does not reach.
+const SUBAGENT_TASK_HEAD: u64 = 1024 * 1024;
+
+/// The task of the subagent whose transcript is at `path` (`SubagentHistoryResult.task`): the
+/// text blocks of the transcript's first line, when that is a `user` record that is not
+/// `isMeta`, joined by a blank line and trimmed, cut at [`MAX_SUBAGENT_TASK`] bytes and then
+/// ending "\n…". The file is opened as [`subagent_history`] opens it and read up to the end of
+/// its first line, at most [`SUBAGENT_TASK_HEAD`] bytes; a first line that does not end within
+/// them is none.
+fn subagent_task(path: &Path) -> Option<String> {
+    use hqc_claude_jsonl::Record;
+    use std::io::{BufRead, BufReader, Read};
+    let (f, size) = crate::mcp::attach::open_regular(path, u64::MAX).ok()?;
+    let mut head = Vec::new();
+    BufReader::new(f.take(SUBAGENT_TASK_HEAD))
+        .read_until(b'\n', &mut head)
+        .ok()?;
+    let end = match head.last() {
+        Some(b'\n') => head.len() - 1,
+        _ if size <= SUBAGENT_TASK_HEAD => head.len(),
+        _ => return None,
+    };
+    let Ok(Record::User(m)) = hqc_claude_jsonl::parse_line(&String::from_utf8_lossy(&head[..end]))
+    else {
+        return None;
+    };
+    if m.is_meta {
+        return None;
+    }
+    let blocks = m.blocks();
+    let parts: Vec<&str> = blocks
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect();
+    let task = text(parts.join("\n\n").trim());
+    if task.is_empty() {
+        return None;
+    }
+    if task.len() <= MAX_SUBAGENT_TASK {
+        return Some(task);
+    }
+    Some(format!("{}\n…", preview(&task, MAX_SUBAGENT_TASK)))
+}
+
 /// The answer to `session.subagent_history` from the subagent's transcript at `path`, its
 /// events in session `session` ([`crate::mirror::map::subagent_events`]). The file is opened as
 /// `hqc_attach` opens one (no symlink in its last component, a regular file: a FIFO would hang
@@ -1367,7 +1414,8 @@ const SUBAGENT_TRANSCRIPT_TAIL: u64 = 4 * 1024 * 1024;
 /// line cut at their start left out and `truncated` set. No such file, no events. Only the events
 /// before event `before` are taken, none and `truncated` when it is not among them. When event
 /// `after` is among the events taken, only the ones after it, with `continues` and not
-/// `truncated`.
+/// `truncated`. A whole page of a read without `before` carries the subagent's `task`
+/// ([`subagent_task`]).
 fn subagent_history(
     path: Option<PathBuf>,
     session: Uuid,
@@ -1377,7 +1425,10 @@ fn subagent_history(
     use std::io::{Read, Seek, SeekFrom};
     let mut bytes = Vec::new();
     let mut cut = false;
-    if let Some(Ok((mut f, size))) = path.map(|p| crate::mcp::attach::open_regular(&p, u64::MAX)) {
+    if let Some(Ok((mut f, size))) = path
+        .as_deref()
+        .map(|p| crate::mcp::attach::open_regular(p, u64::MAX))
+    {
         cut = size > SUBAGENT_TRANSCRIPT_TAIL;
         let read = f
             .seek(SeekFrom::Start(
@@ -1406,10 +1457,16 @@ fn subagent_history(
         e.session_id = session;
         e.author = hqc_proto::event::Author::Agent { id: session };
     }
+    let task = if at.is_none() && before.is_none() {
+        path.as_deref().and_then(subagent_task)
+    } else {
+        None
+    };
     SubagentHistoryResult {
         events,
         truncated: at.is_none() && (truncated || cut),
         continues: at.is_some(),
+        task,
     }
 }
 
@@ -1805,6 +1862,7 @@ impl Session {
                         events: vec![],
                         truncated: false,
                         continues: false,
+                        task: None,
                     });
                     link.reply(
                         &id,

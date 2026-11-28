@@ -2245,6 +2245,8 @@ export interface SubagentHistory {
   events: HqcEvent[];
   truncated: boolean;
   continues?: boolean;
+  /** The subagent's task, its prompt: on a whole page only (`continues` has none). */
+  task?: string;
 }
 
 export function parseSubagentHistory(v: unknown): SubagentHistory {
@@ -2253,6 +2255,7 @@ export function parseSubagentHistory(v: unknown): SubagentHistory {
     events: arr(o, 'events').map(parseEvent),
     truncated: bool(o, 'truncated'),
     continues: optBool(o, 'continues'),
+    task: optStr(o, 'task'),
   };
 }
 

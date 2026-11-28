@@ -20,7 +20,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SubagentHistory } from '../proto';
 import { Timeline, type Item } from '../timeline';
-import { FeedBlocks, type ChatActions } from './cards';
+import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
 import { buildFeed } from './feed';
 import { useNow } from './hooks';
 import { IconChevronDown, IconChevronUp, IconStop, IconTarget, IconTrash } from './icons';
@@ -455,7 +455,15 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
   const lastTop = useRef(0);
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el || !page) return;
+    // With no step yet it shows the prompt from its start, and a prompt taller than the box lets
+    // go of the bottom while the box is not at it: the first steps come while it is read. A
+    // scroll to the bottom, before them or after, follows them (the margin is `onScroll`'s).
+    if (!page.events.length) {
+      if (el.scrollHeight - el.scrollTop - el.clientHeight >= 24) stick.current = false;
+      return;
+    }
+    if (stick.current) el.scrollTop = el.scrollHeight;
   });
   return (
     <div
@@ -471,8 +479,7 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
         lastTop.current = el.scrollTop;
       }}
     >
-      {page?.truncated && <div class="live-agents-note">Earlier steps are not shown.</div>}
-      {page && !page.events.length && <div class="live-agents-note">Nothing yet.</div>}
+      {page && !page.events.length && !page.task && <div class="live-agents-note">Nothing yet.</div>}
       {!page && !error && (
         <div class="live-agents-note">
           <Loading />
@@ -480,22 +487,32 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
       )}
       {error && <div class="live-agents-note">{error}</div>}
       <div class="feed live-agents-feed">
+        {/* In the feed, as the steps: its text is quoted as theirs is (selection.ts), the notes
+            are not. */}
+        {page?.task && (
+          <div class="live-agents-prompt">
+            <div class="live-agents-note">Prompt</div>
+            <SubagentPrompt text={page.task} />
+          </div>
+        )}
+        {page?.truncated && <div class="live-agents-note">Earlier steps are not shown.</div>}
         <FeedBlocks blocks={feed.blocks} actions={{ ...history.actions, timeline: feed.timeline }} />
       </div>
     </div>
   );
 }
 
-/** `page` with the events of `more`, a reply with `continues`, after it: an event it already
- *  shows is not added again, only the newest `MAX_SUBAGENT_HISTORY` stay, and it is `truncated`
- *  when it dropped any or already was. Nothing new: `page` itself. */
+/** `page` with the events of `more`, a reply with `continues` (it has no task: `page` keeps its
+ *  own), after it: an event it already shows is not added again, only the newest
+ *  `MAX_SUBAGENT_HISTORY` stay, and it is `truncated` when it dropped any or already was. Nothing
+ *  new: `page` itself. */
 function appended(page: SubagentHistory, more: SubagentHistory): SubagentHistory {
   const shown = new Set(page.events.map((e) => e.event_id));
   const added = more.events.filter((e) => !shown.has(e.event_id));
   if (!added.length) return page;
   const events = [...page.events, ...added];
   const drop = Math.max(0, events.length - MAX_SUBAGENT_HISTORY);
-  return { events: events.slice(drop), truncated: page.truncated || drop > 0 };
+  return { events: events.slice(drop), truncated: page.truncated || drop > 0, task: page.task };
 }
 
 /** What the subagent does now, none when it says nothing past its task: after a call of a tool

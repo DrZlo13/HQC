@@ -983,7 +983,7 @@ mod tests {
             "type": "assistant", "uuid": Uuid::new_v4(), "timestamp": "2026-11-13T10:00:00.000Z",
             "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01A",
                 "name": "Agent", "input": {"description": "Fix the nets",
-                    "prompt": "x".repeat(5000), "subagent_type": "general-purpose",
+                    "prompt": "x".repeat(70_000), "subagent_type": "general-purpose",
                     "run_in_background": true}}]}});
         let rec = hqc_claude_jsonl::parse_line(&line.to_string()).unwrap();
         let evs = record_events(&rec, None);
@@ -994,7 +994,10 @@ mod tests {
         else {
             panic!("{evs:?}")
         };
-        assert_eq!(args_preview.len(), PREVIEW_LIMIT);
+        assert_eq!(
+            args_preview.len(),
+            crate::adapter::claude_code::engine::AGENT_PREVIEW_LIMIT
+        );
         assert!(
             args_preview.starts_with(
                 "{\"run_in_background\":true,\"description\":\"Fix the nets\",\

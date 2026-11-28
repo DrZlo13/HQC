@@ -1351,6 +1351,9 @@ export interface SessionSummary {
   foreground_calls?: string[];
   /** What the agent waits on now; absent: none. */
   activity?: Activity;
+  /** The absolute folder the agent works in now when it is not the session's own (a `cd` or a
+   *  worktree it entered, SPEC 0.267); absent: the session's folder. */
+  agent_cwd?: string;
   /** When the user made it a favorite; absent: not one. */
   favorite_at?: string;
   /** When it was paused, then when the hub stopped its agent for the pause; absent: not paused. */
@@ -1462,6 +1465,7 @@ export function parseSummary(v: unknown): SessionSummary {
     output_per_s: optNum(s, 'output_per_s'),
     foreground_calls: optStrArr(s, 'foreground_calls'),
     activity: optActivity(s),
+    agent_cwd: optStr(s, 'agent_cwd'),
     favorite_at: optStr(s, 'favorite_at'),
     paused_at: optStr(s, 'paused_at'),
   };
@@ -1607,6 +1611,9 @@ export interface SessionInfo {
   /** What the agent waits on now ("Retrying 3/10 (529), next in 8 s" in the activity line), as
    *  its worker last reported; absent: none. */
   activity?: Activity;
+  /** Where the agent works now when it is not the session's folder (SPEC 0.267), as its worker
+   *  last reported; absent: the session's folder. */
+  agent_cwd?: string;
   /** When the user made it a favorite (favorites are per user); absent: not one. */
   favorite_at?: string;
   /** When it was paused (SPEC §17.3), then, once the hub itself stopped its agent for the
@@ -1891,6 +1898,7 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     output_per_s: optNum(o, 'output_per_s'),
     foreground_calls: optStrArr(o, 'foreground_calls'),
     activity: optActivity(o),
+    agent_cwd: optStr(o, 'agent_cwd'),
     favorite_at: optStr(o, 'favorite_at'),
     paused_at: optStr(o, 'paused_at'),
     model: optStr(agent, 'model'),

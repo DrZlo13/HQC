@@ -243,6 +243,7 @@ async fn build(
                 output_per_s: app.token_rate(s.id),
                 foreground_calls: app.foreground_calls(s.id),
                 activity: app.activity(s.id),
+                agent_cwd: app.agent_cwd(s.id),
                 spawned_by: s.spawned_by.zip(a.spawned_by_address.clone()).map(
                     |(session_id, address)| SpawnedBy {
                         session_id,

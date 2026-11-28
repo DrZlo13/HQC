@@ -368,6 +368,7 @@ async fn run(app: AppState, worker_id: Uuid, owner_id: Uuid, socket: WebSocket) 
                 app.end_live_text(id);
                 app.token_rate_changed(id, 0);
                 app.drop_activity(id);
+                app.set_agent_cwd(id, None);
                 app.session_changed(id);
             }
         }
@@ -512,6 +513,7 @@ async fn handle_text(
             background_tasks,
             foreground_calls,
             activity,
+            agent_cwd,
         } => {
             let st = StateFrame {
                 session_id,
@@ -528,6 +530,7 @@ async fn handle_text(
                 background_tasks,
                 foreground_calls,
                 activity,
+                agent_cwd,
             };
             on_session_state(app, conn, &id, st).await
         }
@@ -711,7 +714,8 @@ async fn on_hello(
     for sid in db::sessions_of_worker(&app.db, conn.worker_id).await? {
         let rate = app.token_rate_changed(sid, 0);
         let activity = app.drop_activity(sid);
-        if rate || activity {
+        let cwd = app.set_agent_cwd(sid, None);
+        if rate || activity || cwd {
             app.session_changed(sid);
         }
     }
@@ -821,6 +825,7 @@ struct StateFrame {
     background_tasks: u32,
     foreground_calls: Vec<String>,
     activity: Option<hqc_proto::frame::Activity>,
+    agent_cwd: Option<String>,
 }
 
 async fn on_session_state(
@@ -844,6 +849,7 @@ async fn on_session_state(
         background_tasks,
         foreground_calls,
         activity,
+        agent_cwd,
     } = st;
     if session_id.is_nil() {
         // A holder report (SPEC §5.4, §9.3): only `held_by` counts.
@@ -926,9 +932,12 @@ async fn on_session_state(
     if process_state == ProcessState::Stopped {
         app.drop_foreground_calls(session_id);
         app.drop_activity(session_id);
+        app.set_agent_cwd(session_id, None);
     } else {
         app.set_foreground_calls(session_id, runtime_calls(foreground_calls));
         app.set_activity(session_id, activity);
+        // Where the agent works (SPEC 0.267): an absolute path, or none.
+        app.set_agent_cwd(session_id, agent_cwd.filter(|c| c.starts_with('/')));
     }
     conn.reply(id, HubFrame::Ack(Ack::default()));
 

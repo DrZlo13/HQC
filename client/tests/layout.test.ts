@@ -104,8 +104,9 @@ describe('layout widths', () => {
     for (const sel of ['.chat-spawned', '.chat-path .mono']) {
       expect([rule(sel)['min-width'], rule(sel)['overflow'], rule(sel)['text-overflow']], sel).toEqual(['0', 'clip', 'ellipsis']);
     }
-    // At its narrowest the folder holds its copy button: it does not run onto the "/" after it.
-    expect(rule('.chat-path')['min-width']).toBe('28px');
+    // At its narrowest the folder holds its copy and VS Code buttons: it does not run onto the "/"
+    // after it.
+    expect(rule('.chat-path')['min-width']).toBe('56px');
     // The copy button neither gives way nor grows with "Copied"; a capped mode keeps its name.
     expect([rule('.chat-path .btn-copy')['flex'], rule('.chat-path .btn-copy')['height']]).toEqual(['none', '24px']);
     expect(rule('.chat:not(.chat-phone) .chat-meta .perm-capped')['min-width']).toBe('5em');

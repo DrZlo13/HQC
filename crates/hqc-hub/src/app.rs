@@ -79,6 +79,10 @@ pub struct Inner {
     /// Session -> what its agent waits on, as its worker last reported it
     /// (`session.state.activity`), until the turn ends ([`AppState::activity`]).
     activity: Mutex<HashMap<Uuid, hqc_proto::frame::Activity>>,
+    /// Session -> where its agent works when that is not the session's work directory, as its
+    /// worker last reported it (`session.state.agent_cwd`), while the agent runs
+    /// ([`AppState::agent_cwd`]).
+    agent_cwd: Mutex<HashMap<Uuid, String>>,
     /// The MCP sessions open to the owners' remote MCP servers and the relay requests in
     /// flight (SPEC 0.235).
     pub mcp_upstream: crate::mcp_servers::Upstreams,
@@ -190,6 +194,7 @@ impl AppState {
             token_rates: Mutex::default(),
             foreground_calls: Mutex::default(),
             activity: Mutex::default(),
+            agent_cwd: Mutex::default(),
             mcp_upstream: Default::default(),
             config,
         }))
@@ -432,6 +437,21 @@ impl AppState {
     /// its worker went or said `hello` again, or the session was deleted. Whether it did.
     pub fn drop_activity(&self, session_id: Uuid) -> bool {
         self.activity.lock().unwrap().remove(&session_id).is_some()
+    }
+
+    /// Where the session's agent works as its worker reported it in `session.state`; none
+    /// drops it. In memory: a worker that comes back reports it again. Whether it changed.
+    pub fn set_agent_cwd(&self, session_id: Uuid, cwd: Option<String>) -> bool {
+        let mut all = self.agent_cwd.lock().unwrap();
+        match cwd {
+            Some(c) => all.insert(session_id, c.clone()).as_ref() != Some(&c),
+            None => all.remove(&session_id).is_some(),
+        }
+    }
+
+    /// Where the session's agent works now, when that is not the session's work directory.
+    pub fn agent_cwd(&self, session_id: Uuid) -> Option<String> {
+        self.agent_cwd.lock().unwrap().get(&session_id).cloned()
     }
 
     /// What the session's agent waits on now.

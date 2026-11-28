@@ -1318,6 +1318,7 @@ impl Supervisor {
             token_rate: 0,
             foreground_calls: Vec::new(),
             activity: None,
+            agent_cwd: None,
             stop_asked: false,
             stopped_by_move: 0,
             quiet_out: Vec::new(),
@@ -1543,6 +1544,9 @@ struct Session {
     foreground_calls: Vec<String>,
     /// What the agent waits on ([`AdapterEvent::Activity`]), repeated in every `session.state`.
     activity: Option<hqc_proto::frame::Activity>,
+    /// Where the process works when that is not the session's work directory
+    /// ([`AdapterEvent::Cwd`]), repeated in every `session.state`.
+    agent_cwd: Option<String>,
     /// A `session.stop` came since the last end of a turn: an input the runtime drops then
     /// was cancelled by the person, not lost ([`Session::end_turn`]).
     stop_asked: bool,
@@ -3215,6 +3219,16 @@ impl Session {
                     self.send_state();
                 }
             }
+            AdapterEvent::Cwd(c) => {
+                let w = &self.spec.workdir;
+                let home = std::path::Path::new(&c) == w.as_path()
+                    || std::fs::canonicalize(w).is_ok_and(|w| std::path::Path::new(&c) == w);
+                let c = (!home).then_some(c);
+                if self.agent_cwd != c {
+                    self.agent_cwd = c;
+                    self.send_state();
+                }
+            }
             AdapterEvent::Commands(c) => {
                 if self.commands.as_ref() != Some(&c) {
                     self.commands = Some(c);
@@ -3678,6 +3692,8 @@ impl Session {
             }
             self.foreground_calls.clear();
             self.activity = None;
+            // The next process starts in the work directory.
+            self.agent_cwd = None;
             for q in std::mem::take(&mut self.side_pending) {
                 self.side_answer(q, None, Some(SIDE_PROCESS_ENDED));
             }
@@ -3713,6 +3729,7 @@ impl Session {
             background_tasks: self.background_tasks,
             foreground_calls: self.foreground_calls.clone(),
             activity: self.activity.clone(),
+            agent_cwd: self.agent_cwd.clone(),
         });
     }
 

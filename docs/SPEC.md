@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.274, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.275, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7382,8 +7382,15 @@ artifact's bytes never change (the hub keeps one row per owner, sha256 and name)
 downloaded again, whatever link the next view gets; its record may take another kind (§3), and an
 event naming another kind makes the client ask the hub again, as before. A file's "Download" and a
 text opened in a new tab are not kept; a failure of the browser's storage leaves the client
-downloading as before. They leave the device as the copies of the history do (§6, since 0.240). In
-a chat a click on an image and
+downloading as before. They leave the device as the copies of the history do (§6, since 0.240).
+Since 0.275, in a web app started from an iPhone's home screen (`navigator.standalone`), which
+downloads nothing (the page a download opens stays blank), "Download" on a card and in the viewer
+loads the file, with "Downloading <name>…" under the feed meanwhile, and hands it to the system's
+share sheet (Save Image, Save to Files); so does "Open" of what the hub serves as an attachment
+(HTML on the hub's own domain, an unknown kind). iOS opens the sheet only within a few seconds of
+the press and one at a time, so a file that took longer to come, or came while the sheet of
+another was open, shows "<name> is downloaded" with a "Save" button that opens it; each file has a
+line of its own. In a chat a click on an image and
 "Open" of a Markdown text (a text named `.md` or `.markdown`, or typed `text/markdown`) show it
 in a viewer over the chat: the image fitted to the window, the Markdown rendered as the agent's
 messages; the viewer has "Download" and "Close" (since 0.273 each a word with its icon) and closes
@@ -8860,6 +8867,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.274 → 0.275 (Download in a web app from an iPhone's home screen)
+§12: in a web app started from an iPhone's home screen "Download" opened a sheet that stayed on
+about:blank: the client opened an empty window and sent it to the signed link, and iOS drops an
+attachment there, as it drops one by a link in the same window and an `<a download>` of a blob.
+There "Download" now loads the file (not kept on the device), saying "Downloading <name>…" under
+the feed meanwhile, and hands it to the system's share sheet. The sheet opens only within a few
+seconds of the press (WebKit's user activation) and one at a time; a file that took longer, or
+came while the sheet of another was open, shows "<name> is downloaded" with "Save", whose press
+opens the sheet, a line for each file. "Open" of an HTML file on a hub without an
+artifact domain and of an attachment of an unknown kind, which the hub serves as attachments,
+goes the same way. A browser tab downloads as before. Client only.
 
 ### 0.273 → 0.274 (a phone's long-press menu follows the finger)
 §6: on a phone, a finger kept down after the long press that opened a session row's menu and

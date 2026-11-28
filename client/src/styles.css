@@ -390,6 +390,12 @@ select.input {
   font-size: 13px;
 }
 
+/* A notice that is no error: the file is ready, one press saves it. */
+.notice-ready {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
 .error-text {
   margin-top: 6px;
   color: var(--danger);

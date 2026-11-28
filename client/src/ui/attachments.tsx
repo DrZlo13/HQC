@@ -116,9 +116,15 @@ function FileCard({
     kind === 'file'
       ? !!actions.viewArtifact && !!meta && meta.size <= MAX_OPEN_TEXT && isMarkdown(kind, name, meta)
       : !((kind === 'text' || kind === 'diff') && meta && meta.size > MAX_OPEN_TEXT);
+  // HTML here is on the hub's own domain and an unknown kind is application/octet-stream: the hub
+  // serves both as attachments, so their "Open" is a download (in a home-screen web app the share
+  // sheet, SPEC §12).
+  const asAttachment = kind === 'html' || kind === 'unknown';
   const open = () =>
     // Only with its size known: the 2 MB cap of "Open" holds before the text is read.
-    actions.viewArtifact && meta && isMarkdown(kind, name, meta) ? actions.viewArtifact({ id, name, kind: 'markdown' }) : actions.openArtifact(id);
+    actions.viewArtifact && meta && isMarkdown(kind, name, meta)
+      ? actions.viewArtifact({ id, name, kind: 'markdown' })
+      : actions.openArtifact(id, asAttachment);
   return (
     <div class="card card-attachment">
       <div class="card-title">

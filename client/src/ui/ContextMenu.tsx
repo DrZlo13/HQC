@@ -3,7 +3,9 @@
 // menus, a project's right click on the bar, the header's mode and model pills, a right click on
 // text selected in the chat. It stands at the point it was opened
 // from, kept inside the window. An item may hold a second level (a model family's versions): on a
-// computer a flyout beside the item, on a phone unfolded under it.
+// computer a flyout beside the item, on a phone unfolded under it. A phone's long press opens it
+// with the finger still down: as in iOS's own menus, that finger slides onto an item and its lift
+// there presses it.
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -43,6 +45,10 @@ const MARGIN = 8;
 /** How long a flyout stays after the mouse left its item and itself, ms: a path from the item
  *  to the flyout that crosses a corner of the next item does not lose it. */
 const FLYOUT_LEAVE_MS = 250;
+/** A finger held down after a long press goes farther than this from where the menu opened
+ *  before it slides over the items: one that only rests there, or trembles, lights none and its
+ *  lift presses none. */
+const SLIDE_SLOP_PX = 10;
 
 /** Moves fixed box `box`, placed at (`x`, `y`), left and up as far as it overflows the window;
  *  with `above` (its bottom stands at `y`, see below) left only. */
@@ -71,6 +77,7 @@ export function ContextMenu({
   items = [],
   anchor,
   backdrop,
+  held,
   onClose,
   top,
   bottom,
@@ -89,6 +96,10 @@ export function ContextMenu({
    *  menu does nothing else (opens no session, presses no button); a submenu unfolds under its
    *  item instead of a flyout. */
   backdrop?: boolean;
+  /** A phone's long press opened the menu while its finger is still down: the node that finger
+   *  went down on. Once it slides, the enabled item under it is lit, and its lift on one presses
+   *  that item. */
+  held?: Element;
   onClose: () => void;
   /** Over the items (the header's mode pill: Ask | Auto | Allow all). */
   top?: ComponentChildren;
@@ -213,6 +224,96 @@ export function ContextMenu({
       doc.removeEventListener('keydown', keys);
     };
   }, [anchor]);
+  // The finger of the long press that opened the menu, still down on `held`. The rest of its
+  // touch's events go to that node, also after it was removed from the page, and then bubble
+  // nowhere: they are listened to there, until that touch ends. (What keeps the list under the
+  // menu still is the caller's: iOS lets only a listener there since the touch's start cancel
+  // its moves.)
+  useEffect(() => {
+    const el = box.current;
+    const doc = el?.ownerDocument;
+    if (!held || !el || !doc) return;
+    // The item lit under the finger; whether the finger has gone past the slop, and whether a
+    // second finger made the rest of the touch nothing.
+    let lit: Element | null = null;
+    let moved = false;
+    let dead = false;
+    const light = (item: Element | null) => {
+      if (item === lit) return;
+      lit?.classList.remove('is-held');
+      lit = item;
+      lit?.classList.add('is-held');
+    };
+    /** The enabled item of this menu under a finger at (`cx`, `cy`). */
+    const under = (cx: number, cy: number): HTMLElement | null => {
+      const item = doc.elementFromPoint(cx, cy)?.closest<HTMLElement>('.menu-item');
+      return item && el.contains(item) && !item.matches(':disabled') ? item : null;
+    };
+    const move = (ev: Event) => {
+      const e = ev as TouchEvent;
+      if (dead) return;
+      const t = e.touches[0];
+      if (e.touches.length !== 1 || !t) {
+        dead = true;
+        light(null);
+        return;
+      }
+      if (!moved) {
+        if (Math.hypot(t.clientX - x, t.clientY - y) <= SLIDE_SLOP_PX) return;
+        // The item the menu focused as it opened looks lit too (iOS draws its focus): the focus
+        // leaves it, and only the item under the finger stands out.
+        const active = doc.activeElement;
+        if (active instanceof HTMLElement && el.contains(active)) active.blur();
+        moved = true;
+      }
+      light(under(t.clientX, t.clientY));
+    };
+    const end = (ev: Event) => {
+      const e = ev as TouchEvent;
+      const t = e.changedTouches[0];
+      // Pressed by the lift of the lone finger only: one lifted while another stays, a second one
+      // seen before, a touchcancel, a lift that never slid press nothing. And only the item lit
+      // under the finger: one that a change of the items (Pause comes and goes with the session's
+      // state) moved under a resting finger, or that the lift crossed into, presses nothing.
+      const at = e.type === 'touchend' && !dead && moved && e.touches.length === 0 && t ? under(t.clientX, t.clientY) : null;
+      const item = at && at === lit ? at : null;
+      done();
+      if (!item) return;
+      // The click iOS would make of the lift (or not) is cancelled, and the press of a tap on its
+      // lift (taps.ts) sees it taken: the item is pressed once, here.
+      e.preventDefault();
+      // A link to a new tab is left to a tap: iOS opens a tab only from a tap's press, so this
+      // lift would close the menu and open nothing (seen in the iOS simulator). It stays lit and
+      // takes the focus, and the menu stays open.
+      if (item instanceof HTMLAnchorElement && item.target === '_blank') {
+        item.classList.add('is-held');
+        item.focus({ preventScroll: true });
+        return;
+      }
+      item.click();
+    };
+    // Another finger goes down on a node of its own: its touchstart is seen on the way there. With
+    // this finger still down it is a second one; alone, this touch has ended unseen (lifted before
+    // the menu listened).
+    const second = (ev: Event) => {
+      if ((ev as TouchEvent).touches.length < 2) return done();
+      dead = true;
+      light(null);
+    };
+    const done = () => {
+      light(null);
+      held.removeEventListener('touchmove', move);
+      held.removeEventListener('touchend', end);
+      held.removeEventListener('touchcancel', end);
+      doc.removeEventListener('touchstart', second, true);
+    };
+    held.addEventListener('touchmove', move, { passive: true });
+    // Not passive: its preventDefault cancels the lift's click.
+    held.addEventListener('touchend', end, { passive: false });
+    held.addEventListener('touchcancel', end, { passive: true });
+    doc.addEventListener('touchstart', second, { capture: true, passive: true });
+    return done;
+  }, []);
 
   // A computer's flyout: up beside item `i` (`from`), down a moment after the mouse left both.
   // `focus` (→): its first entry takes the focus, also when the mouse opened it already and no

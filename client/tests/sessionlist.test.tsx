@@ -2370,6 +2370,64 @@ describe('SessionList (phone)', () => {
     expect(api.archive).not.toHaveBeenCalled();
   });
 
+  it('the finger of the long press slides onto an item and presses it on its lift; meanwhile its moves do not scroll the list', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    await mount(<SessionList app={makeApp(LIST, hubApi())} phone />);
+    // What lies under a finger, by its `y`: Archive in the menu at 300, the page elsewhere.
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (_x: number, y: number) => (y === 300 ? root.querySelector('.menu .btn-archive') : document.body),
+    });
+    /** A touch event of the one finger at (`x`, `y`) on `el`, cancelable as iOS's are where a
+     *  listener that may cancel them was there at the touch's start. */
+    const touch = (el: Element, type: string, x: number, y: number) => {
+      const finger = { clientX: x, clientY: y };
+      const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches: type === 'touchend' ? [] : [finger], changedTouches: [finger] });
+      el.dispatchEvent(e);
+      return e;
+    };
+    try {
+      const title = rowOf('Network sync').querySelector('.session-title')!;
+      await act(async () => {
+        title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 30, clientY: 200 }));
+      });
+      // Before the menu the finger's moves are the list's (a scroll).
+      expect(touch(title, 'touchmove', 32, 203).defaultPrevented).toBe(false);
+      await act(async () => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(root.querySelector('.ctx-menu')).not.toBeNull();
+      let move!: Event;
+      await act(async () => void (move = touch(title, 'touchmove', 40, 300)));
+      expect(move.defaultPrevented).toBe(true);
+      expect(root.querySelector('.menu .btn-archive')!.classList.contains('is-held')).toBe(true);
+      let lift!: Event;
+      await act(async () => void (lift = touch(title, 'touchend', 40, 300)));
+      expect(lift.defaultPrevented).toBe(true);
+      expect(root.querySelector('.ctx-menu')).toBeNull();
+      expect(root.querySelector('.toast-text')!.textContent).toBe('Archived «Network sync»');
+      await click(root.querySelector('.btn-undo'));
+
+      // The next press scrolls as before; so does one after the menu a right click opened, which
+      // follows no finger.
+      const again = rowOf('Network sync').querySelector('.session-title')!;
+      await act(async () => {
+        again.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 30, clientY: 200 }));
+      });
+      expect(touch(again, 'touchmove', 30, 260).defaultPrevented).toBe(false);
+      await act(async () => {
+        again.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        again.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 200 }));
+      });
+      expect(root.querySelector('.ctx-menu')).not.toBeNull();
+      await act(async () => void (move = touch(again, 'touchmove', 40, 300)));
+      expect(move.defaultPrevented).toBe(false);
+      expect(root.querySelector('.menu-item.is-held')).toBeNull();
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+    }
+  });
+
   it('a tap beside the menu closes it and does nothing else: a clear layer under the menu takes it', async () => {
     const api = hubApi();
     await mount(<SessionList app={makeApp(LIST, api)} phone />);

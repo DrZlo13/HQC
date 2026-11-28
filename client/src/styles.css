@@ -7085,7 +7085,8 @@ button.ps-look {
   max-width: 836px;
 }
 
-/* Wide enough for the name and the buttons over a small image. */
+/* Wide enough for the buttons and the start of the name over a small image (no minimum width
+   reaches 300px, layout.test.ts). */
 .viewer-image {
   min-width: min(280px, 100%);
 }
@@ -7152,6 +7153,8 @@ button.ps-look {
 /* The phone: full screen, as the Appearance dialog. */
 .modal-scrim.viewer-scrim.modal-phone {
   padding: 0;
+  background: rgba(8, 7, 6, calc(0.62 * (1 - var(--pull, 0))));
+  transition: background 0.2s ease;
 }
 
 .modal-phone .viewer {
@@ -7172,13 +7175,51 @@ button.ps-look {
   padding: 18px 16px calc(24px + env(safe-area-inset-bottom));
 }
 
+/* `touch-action: none` on the panel is not enough: measured on iOS 26.1 (Safari and a home-screen
+   app), a pinch over the image still zoomed the page, because the used touch-action goes back to
+   `auto` at a scroller, and `.viewer-body` (overflow: auto) is one. So the block the image is in
+   has `touch-action: none` itself; `overflow: hidden` makes it no scroller, and keeps the zoomed
+   image, which is larger than the block, from making it scrollable. */
 .modal-phone .viewer-image .viewer-body {
   padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+  overflow: hidden;
+  touch-action: none;
 }
 
 .modal-phone .viewer-image .viewer-body img {
   max-width: 100%;
   max-height: 100%;
+}
+
+/* On a phone the image viewer is moved by script (viewergesture.ts), so the page neither pans nor
+   zooms on it, the head included: a pinch zooms the image alone, a swipe down closes the viewer.
+   Taps on Download and the close button still work. While pulled, the scrim, the panel and the
+   head fade by `--pull` (0 to 1) and the image's block and the image go back by a transition; no
+   transition while a finger is on them, or they would trail it. */
+.modal-phone .viewer-image {
+  touch-action: none;
+  background: color-mix(in srgb, var(--bg) calc(100% * (1 - var(--pull, 0))), transparent);
+  transition: background 0.2s ease;
+}
+
+.modal-phone .viewer-image .viewer-head {
+  opacity: calc(1 - var(--pull, 0));
+  transition: opacity 0.2s ease;
+}
+
+.modal-phone .viewer-image .viewer-body,
+.modal-phone .viewer-image .viewer-body img {
+  transition: transform 0.2s ease;
+}
+
+/* As specific as the phone's scrim rule above, and after it: the scrim's own fade does not trail
+   the finger either. */
+.modal-scrim.viewer-scrim.is-touching,
+.viewer-scrim.is-touching .viewer,
+.viewer-scrim.is-touching .viewer-head,
+.viewer-scrim.is-touching .viewer-body,
+.viewer-scrim.is-touching .viewer-body img {
+  transition: none;
 }
 
 /* ---- the app theme on the Settings page (T49): a row of dark and a row of light tiles,

@@ -182,6 +182,7 @@ impl Spawner for FakeCodex {
 fn spec(workdir: &std::path::Path) -> StartSpec {
     let workdir = workdir.canonicalize().unwrap();
     StartSpec {
+        agent_config: Default::default(),
         session_id: Uuid::now_v7(),
         runtime: Runtime::Codex,
         model: Some("gpt-5.6".into()),

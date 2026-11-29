@@ -112,6 +112,11 @@ pub struct Session {
     /// 0.267), kept in the hub's memory while the agent runs. Absent — the work directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_cwd: Option<String>,
+    /// The choices the session's agent offers for its model and thinking level, as its worker
+    /// last reported them (`session.state.agent_options`, since SPEC 0.281), kept in the hub's
+    /// memory while the agent runs. Absent — none (no ACP agent runs, or it offers none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_options: Vec<crate::frame::AgentOption>,
     /// When the requesting user made the session a favorite (`PUT .../favorite`); favorites
     /// are per user. Absent — not a favorite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +192,7 @@ impl Session {
             foreground_calls: self.foreground_calls.clone(),
             activity: self.activity.clone(),
             agent_cwd: self.agent_cwd.clone(),
+            agent_options: self.agent_options.clone(),
             favorite_at: self.favorite_at,
             paused_at: self.paused_at,
         }
@@ -201,6 +207,11 @@ pub struct Agent {
     pub acp_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Settings of the agent other than its model the user chose, category -> value (since SPEC
+    /// 0.281, `PATCH .../sessions/{id} {agent_config}`; ACP: `thought_level`). Absent when
+    /// empty: the agent's defaults.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub agent_config: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_session_id: Option<String>,
     pub process_state: ProcessState,

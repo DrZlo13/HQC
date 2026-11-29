@@ -1,16 +1,20 @@
 // Markdown of message texts (T11): marked's lexer gives tokens, this file turns them into
 // Preact elements. Nothing is ever parsed as HTML: raw HTML in the source is shown as
-// text, links are made only for http, https and mailto, images are not loaded.
+// text, links are made only for http, https and mailto, images are not loaded; a link of
+// another scheme is its text.
 // Paths of files in the working copy (a relative link, or inline code like
-// `src/main.rs:42`) are buttons that copy the path (T16; opening the file comes later).
+// `src/main.rs:42`) are buttons that copy the path (T16); an absolute one (also `~/…` when the
+// session's home is known, and a `file://` link) opens in VS Code with ⌘/Ctrl (SPEC 0.281).
 // Code blocks marked `diff` or `patch` colour added and removed lines.
 // TeX between `$$…$$`, `\[…\]` (display) or `$…$`, `\(…\)` (inline) becomes MathML by
 // Temml, loaded on the first formula; until then, and if it fails, the source is shown.
 
 import { Marked, type MarkedToken, type Token, type TokenizerExtension, type Tokens } from 'marked';
-import { Fragment, type ComponentChildren } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { Fragment, createContext, type ComponentChildren } from 'preact';
+import { useContext, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { copyText } from '../clipboard';
+import { onMac } from '../keys';
+import { fileUrlPath, vscodeFileHref } from './vscode';
 import { IconCheck, IconCopy, IconCross } from './icons';
 
 interface MathToken {
@@ -330,7 +334,7 @@ function inlineToken(t: MarkedToken, key: number): ComponentChildren {
       const path = filePath(t.text);
       if (path) {
         return (
-          <FilePath key={key} path={path}>
+          <FilePath key={key} path={path} code>
             <code>{t.text}</code>
           </FilePath>
         );
@@ -344,13 +348,26 @@ function inlineToken(t: MarkedToken, key: number): ComponentChildren {
     case 'link': {
       const href = safeHref(t.href);
       if (!href) {
+        // A file the agent names (SPEC 0.281): its text, the path copied or opened.
+        const file = fileUrlPath(t.href);
+        if (file) {
+          return (
+            <FilePath key={key} path={file}>
+              {inline(t.tokens)}
+            </FilePath>
+          );
+        }
         const path = filePath(t.href, true);
-        if (!path) return t.raw;
-        return (
-          <FilePath key={key} path={path}>
-            {inline(t.tokens)}
-          </FilePath>
-        );
+        if (path) {
+          return (
+            <FilePath key={key} path={path}>
+              {inline(t.tokens)}
+            </FilePath>
+          );
+        }
+        // Another scheme: the text alone, never its URL.
+        if (/^\s*[a-z][a-z0-9+.-]*:/i.test(t.href)) return <span key={key}>{inline(t.tokens)}</span>;
+        return t.raw;
       }
       return (
         <a key={key} href={href} title={t.title ?? undefined} target="_blank" rel="noopener noreferrer">
@@ -479,9 +496,15 @@ export function filePath(s: string, relative = false): string | null {
   return FILE_EXT.test(path) && !path.startsWith('.') ? t : null;
 }
 
-/** A path in a message: a click copies it and says so. */
-function FilePath({ path, children }: { path: string; children: ComponentChildren }) {
+/** The home folder of the machine the shown session's paths are on (`homeOf` of its folder):
+ *  a `~/…` path opens in VS Code only with it. */
+export const PathHome = createContext<string | undefined>(undefined);
+
+/** A path in a message: a click copies it and says so; ⌘-click (Ctrl elsewhere) opens an
+ *  absolute one in VS Code, at its line. `code`: inline code, which keeps its look. */
+function FilePath({ path, code, children }: { path: string; code?: boolean; children: ComponentChildren }) {
   const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
+  const open = vscodeFileHref(path, useContext(PathHome));
   useEffect(() => {
     if (state === 'idle') return;
     const t = setTimeout(() => setState('idle'), 1500);
@@ -490,23 +513,38 @@ function FilePath({ path, children }: { path: string; children: ComponentChildre
   return (
     <button
       type="button"
-      class="md-path"
-      title={`Copy path ${path}`}
-      onClick={(e) =>
-        copyText(path, (e.currentTarget as HTMLElement).ownerDocument).then(
+      class={code ? 'md-path md-path-code' : 'md-path'}
+      title={open ? `${path} · click to copy, ${onMac() ? '⌘' : 'Ctrl'}-click to open in VS Code` : `${path} · click to copy`}
+      data-open={open ?? undefined}
+      onClick={(e) => {
+        const doc = (e.currentTarget as HTMLElement).ownerDocument;
+        if (open && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          openExternal(open, doc);
+          return;
+        }
+        copyText(path, doc).then(
           () => setState('done'),
           () => setState('failed'),
-        )
-      }
+        );
+      }}
     >
       {children}
       {state !== 'idle' && (
         <span class="md-path-note" role="status">
-          {state === 'done' ? 'path copied' : 'copy failed'}
+          {state === 'done' ? 'Copied' : 'Copy failed'}
         </span>
       )}
     </button>
   );
+}
+
+/** Opens `href` (a `vscode:` link) as the header's "Open in VS Code" does: the system hands it
+ *  to the app, the page stays. */
+function openExternal(href: string, doc: Document): void {
+  const a = doc.createElement('a');
+  a.href = href;
+  a.click();
 }
 
 /** Puts `text` into the clipboard as is and says so for a moment; a function gives the text

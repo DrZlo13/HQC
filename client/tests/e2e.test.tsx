@@ -164,7 +164,9 @@ it('renders a markdown answer, streamed and final', async () => {
   expect(final.querySelector('a[href="https://example.com/ci/42"]')).not.toBeNull();
   expect(final.querySelector('img, script')).toBeNull();
   expect(final.textContent).toContain('<img src=x onerror=alert(1)>');
-  expect(final.textContent).toContain('[javascript:](javascript:alert(1))');
+  // SPEC 0.281: a link of another scheme is its text alone, never its URL.
+  expect(final.querySelector('[href^="javascript"]')).toBeNull();
+  expect(final.textContent).not.toContain('javascript:alert');
 });
 
 it('revokes a worker from the settings screen', async () => {

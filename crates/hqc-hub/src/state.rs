@@ -203,6 +203,7 @@ async fn build(
                     runtime: stored_enum(&s.runtime, Runtime::ClaudeCode),
                     acp_agent: s.acp_agent,
                     model: s.model,
+                    agent_config: serde_json::from_value(s.agent_config).unwrap_or_default(),
                     runtime_session_id: s.runtime_session_id,
                     process_state: stored_enum(&s.process_state, ProcessState::Stopped),
                     system_prompt: s.system_prompt,
@@ -244,6 +245,7 @@ async fn build(
                 foreground_calls: app.foreground_calls(s.id),
                 activity: app.activity(s.id),
                 agent_cwd: app.agent_cwd(s.id),
+                agent_options: app.agent_options(s.id),
                 spawned_by: s.spawned_by.zip(a.spawned_by_address.clone()).map(
                     |(session_id, address)| SpawnedBy {
                         session_id,

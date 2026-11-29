@@ -2,6 +2,7 @@
 // client sends cookies along and never handles tokens itself.
 
 import {
+  type AgentOption,
   parseArtifact,
   parseArtifactUrl,
   parseCandidateList,
@@ -175,6 +176,9 @@ export interface SessionPatch {
   provider_id?: string | null;
   /** The owner's Chrome for the agent (SPEC 0.148); a change restarts a running agent. */
   browser?: boolean;
+  /** The agent's settings other than its model, merged into the session's (SPEC 0.281):
+   *  `thought_level`; `null` drops one (the agent's default from its next start). */
+  agent_config?: Record<string, string | null>;
 }
 
 /** The fields of `POST /api/providers` and `PATCH /api/providers/{id}` (all of them). */
@@ -280,6 +284,9 @@ export interface AcpAgentInfo {
   version?: string;
   /** The environments whose folders may run it. */
   environments?: string[];
+  /** What it offered for its model and thinking level in its last session on the worker,
+   *  without what was set there (SPEC 0.281); absent: no session of it ran there yet. */
+  config?: AgentOption[];
 }
 
 /** How a worker's own Claude Code is signed in (SPEC 0.185, `claude auth status`). */

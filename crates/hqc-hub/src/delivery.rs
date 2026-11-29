@@ -235,6 +235,7 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
             .unwrap_or(Runtime::ClaudeCode),
         acp_agent: s.acp_agent.clone(),
         model: s.model.clone(),
+        agent_config: serde_json::from_value(s.agent_config.clone()).unwrap_or_default(),
         workspace_path: ws.as_ref().map(|w| w.path.clone()),
         cwd: s.cwd.clone(),
         runtime_session_id: s.runtime_session_id.clone(),

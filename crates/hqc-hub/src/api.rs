@@ -425,6 +425,7 @@ pub async fn delete_project(
         app.drop_foreground_calls(*session_id);
         app.drop_activity(*session_id);
         app.set_agent_cwd(*session_id, None);
+        app.set_agent_options(*session_id, vec![]);
         // As for one session deleted: its text or thinking being written goes with it.
         app.end_live_text(*session_id);
         app.session_changed(*session_id);
@@ -1648,6 +1649,11 @@ pub struct PatchSession {
     /// restarts a running agent.
     #[serde(default)]
     pub browser: Option<bool>,
+    /// Settings of the agent other than its model (SPEC 0.281), category -> value merged into
+    /// the session's; `null` drops a category (the agent's default from its next start). Only
+    /// a category of the agents' menus other than `model`: `thought_level`.
+    #[serde(default)]
+    pub agent_config: Option<std::collections::BTreeMap<String, Option<String>>>,
 }
 
 pub async fn patch_session(
@@ -1658,14 +1664,22 @@ pub async fn patch_session(
 ) -> ApiResult<Json<Value>> {
     let s = session_for(&app, &user, id, Action::Manage).await?;
     if s.room_mode.is_some()
-        && (b.model.is_some() || b.permission_mode.is_some() || b.browser.is_some())
+        && (b.model.is_some()
+            || b.permission_mode.is_some()
+            || b.browser.is_some()
+            || b.agent_config.is_some())
     {
         return Err(ApiError::Conflict(
             "room",
             "a room has no agent of its own: its agents' sessions have the model, the permission mode and the browser".into(),
         ));
     }
-    if s.system && (b.model.is_some() || b.provider_id.is_some() || b.browser.is_some()) {
+    if s.system
+        && (b.model.is_some()
+            || b.provider_id.is_some()
+            || b.browser.is_some()
+            || b.agent_config.is_some())
+    {
         return Err(ApiError::Conflict(
             "system_session",
             "the worker's service session has no agent".into(),
@@ -1673,6 +1687,9 @@ pub async fn patch_session(
     }
     if let Some(Some(m)) = &b.model {
         check_model(m)?;
+    }
+    if let Some(c) = &b.agent_config {
+        check_agent_config(c)?;
     }
     if let Some(t) = b.title.as_deref().map(str::trim) {
         if t.is_empty() {
@@ -1798,9 +1815,49 @@ pub async fn patch_session(
             },
         );
     }
+    if let Some(c) = b.agent_config {
+        let mut config: std::collections::BTreeMap<String, String> =
+            serde_json::from_value(s.agent_config.clone()).unwrap_or_default();
+        for (k, v) in c {
+            match v {
+                Some(v) => config.insert(k, v),
+                None => config.remove(&k),
+            };
+        }
+        db::set_agent_config(&app.db, id, &config).await?;
+        // A stopped agent starts with it; an offline worker gets it with `session.start`.
+        send_to_worker(
+            &app,
+            &s,
+            HubFrame::SessionAgentConfig {
+                session_id: id,
+                agent_config: config,
+            },
+        );
+    }
     app.session_changed(id);
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     Ok(Json(json!(state::view(&app, user.id, s).await?)))
+}
+
+/// `agent_config` of a `PATCH` (SPEC 0.281): a category of the agents' menus other than the
+/// model, a value of at most 256 characters without control characters.
+fn check_agent_config(c: &std::collections::BTreeMap<String, Option<String>>) -> ApiResult<()> {
+    for (k, v) in c {
+        if k == "model" || !hqc_proto::frame::AGENT_OPTION_CATEGORIES.contains(&k.as_str()) {
+            return Err(ApiError::BadRequest(format!(
+                "agent_config has no category {k:?} (the model is `model`)"
+            )));
+        }
+        if let Some(v) = v {
+            if v.is_empty() || v.chars().count() > 256 || v.chars().any(char::is_control) {
+                return Err(ApiError::BadRequest(format!(
+                    "agent_config.{k} is not a value"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Deleting a session drops its events, cursors and requests; the worker's jsonl files are
@@ -1843,6 +1900,7 @@ async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     app.drop_foreground_calls(id);
     app.drop_activity(id);
     app.set_agent_cwd(id, None);
+    app.set_agent_options(id, vec![]);
     // A text or thinking it was writing would otherwise stay in memory.
     app.end_live_text(id);
     app.session_changed(id);

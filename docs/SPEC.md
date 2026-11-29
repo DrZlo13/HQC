@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.280, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
+Version 0.281, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -219,8 +219,11 @@ and the two differ.
 ### Worker
 `owner_id`, `name`, `os`, `token_hash`, `status` (online/offline), `last_seen`,
 `protocol_version`, `boot_id` (from the last `hello`, §5.2), `capabilities` (`claude_code: {version, sessions_registry?, moves?, login?}`, `codex?: {version, signed_in, models[], environments}` (since 0.266, §8.6), `acp_agents[{name,
-version, environments, load_session, resume, image}]` (since 0.266) — the result of each agent's `initialize`
-when the worker starts), `local_models[]`, `share_local_models`, `allowed_roots[]`,
+version, environments, load_session, resume, image, config?}]` (since 0.266) — the result of each agent's `initialize`
+when the worker starts; `config` (since 0.281) is not the worker's: the hub keeps there what the
+agent offered for its model and thinking level in its last session on this worker
+(`session.state.agent_options` without `current`, §5.4), and a later `hello` that does not name
+it keeps it), `local_models[]`, `share_local_models`, `allowed_roots[]`,
 `environments[]` (since 0.56 `{name, allow_local_mcp?, mcp_servers? (0.262), permissions {unblock?, allow?, deny?, remote_unblock? (0.246)}}`,
 never the values of `env`; `default` is implied), `env_bindings[]` (`{path, environment}`; the
 Hermes profile in iteration 10),
@@ -450,7 +453,9 @@ place there). Its `runtime_session_id` stays: the worker moves the transcript to
 `runtime` (claude_code / acp / codex (since 0.266, §8.6) / bare / none; `none` — only for the worker's service session
 and, since 0.172, a room: there is no agent and no process starts, §10.2, §7.1.1), `acp_agent`
 (the agent's name from the worker's local config, for `acp`), `model` (since 0.74 also switched
-with `PATCH`, §6),
+with `PATCH`, §6), `agent_config` (since 0.281: the agent's settings other than its model the
+user chose, category → value; only `thought_level`, an ACP agent's thinking level; absent when
+empty — the agent's defaults; switched with `PATCH`, §6),
 `runtime_session_id` (a string: the jsonl uuid for
 Claude Code, an arbitrary id for ACP agents), `process_state`
 (stopped/starting/running/stopping), `system_prompt` (since 0.172 set on creation for a room's
@@ -1099,11 +1104,14 @@ MCP calls (worker → hub → worker):
   it only acks (T30).
 
 ### 5.3 Hub → worker frames
-- `session.start` {session_id, mode, runtime, acp_agent?, model?, workspace_path | null,
-  cwd, runtime_session_id?, system_prompt?, disallowed_tools[], restricted,
-  auto_approve, session_token, owner_is_worker_owner, ask_timeout_s, requested_by_owner?,
-  permission_mode?, allow_rules?[], fork?, has_history?, provider?, browser?}
-  — `mode`: `new` | `resume` (§5.2); `fork` (since 0.80) — {runtime_session_id, at_event_ids[]}
+- `session.start` {session_id, mode, runtime, acp_agent?, model?, agent_config?,
+  workspace_path | null, cwd, runtime_session_id?, system_prompt?, disallowed_tools[],
+  restricted, auto_approve, session_token, owner_is_worker_owner, ask_timeout_s,
+  requested_by_owner?, permission_mode?, allow_rules?[], fork?, has_history?, provider?, browser?}
+  — `mode`: `new` | `resume` (§5.2); `agent_config` (since 0.281) — the session's
+  `agent.agent_config` (§3), absent when empty: the ACP adapter sets each through the agent's
+  config option of that category after the model (§8.2), the worker drops a category that is
+  not `thought_level` and a value longer than 256 characters or with a control character; `fork` (since 0.80) — {runtime_session_id, at_event_ids[]}
   of a session forked before a message of its user (§6): the Claude Code adapter, while the
   session has no transcript yet, reads transcript `runtime_session_id` in the session's own
   folder, finds the record holding the first of `at_event_ids` (by the event ids of §3, newest
@@ -1333,6 +1341,12 @@ MCP calls (worker → hub → worker):
   start. A session the worker has not started is only acked; an invalid name is
   `error {invalid_frame}`. A `session.start` for a running agent with another model switches it
   too.
+- `session.agent_config` {session_id, agent_config} → `ack` (since 0.281) — the user changed the
+  session's other agent settings (§6); `agent_config` is the whole map, category → value. A
+  running ACP agent takes each changed value at once (`session/set_config_option`, §8.2); a
+  category dropped from the map reaches the agent at its next start (its own default). A session
+  the worker has not started is only acked; a `session.start` for a running agent with another
+  map switches it too. Another runtime has no such settings: the switch is only logged.
 - `session.cleanup` {session_id, workspace_path | null, cwd, event_ids[]} → `ack` (since 0.23) —
   after `session.kill` when a session or its project is archived or deleted: remove the inbox
   folders of the inputs `event_ids` (for a session without a workspace — its scratch folder;
@@ -1667,6 +1681,20 @@ MCP calls (worker → hub → worker):
   keeps it in memory, not in the database, as the session's `agent_cwd` (§6), drops a relative
   one, and drops it when the agent stops, its worker disconnects or says `hello` again, and
   when the session is deleted.
+  `agent_options` (since 0.281) — what the agent offers for its model and its thinking level:
+  `[{id, category, name?, current?, values[{value, name?, description?}]}]`, `category` being
+  `model` or `thought_level`, `current` the value set now, `values` in the agent's order (ACP:
+  its select config options of those categories, groups flattened, a description cut to its
+  first line, §8.2); absent — none (Claude Code and Codex, an agent that offers neither), always
+  when the agent is stopped, and like `subagents` every report says it. The hub keeps at most 4
+  options of those categories, 100 values each and 200 characters of each string, in memory, not
+  in the database, as the session's `agent_options` (§6), drops them when the agent stops, its
+  worker disconnects or says `hello` again, and when the session is deleted; for an ACP agent's
+  session it also writes them, without `current`, as that agent's `config` in the worker's
+  `capabilities` (§3), so the new session window can offer its models before a session of it
+  runs. The worker does not start an agent at its own start to learn them: `initialize` does
+  not tell them, and a `session/new` only for that would leave a session in the agent's own
+  history at every start of the worker.
 - `mirror.event` {workspace_path, runtime_session_id, cwd, event, title?, recent, held_by?} — events
   from the mirror (§9.1, §9.2), through the outbox; the answer is `ack {event_id, seq}` as for
   `event` (a duplicate — the `seq` of the stored one; a folder not mirrored by this worker, a `cwd`
@@ -2139,7 +2167,12 @@ the rest is marked "later"):
   `model` (since 0.74) — absent: unchanged, `null`: the runtime's default; it is checked as on
   creation before anything is written, the service session answers `409 system_session`, and
   the hub sends the worker `session.model` (§5.3). It is not in `session.summary`: another
-  device sees the change when it fetches the session object. A message typed as
+  device sees the change when it fetches the session object. `agent_config` (since 0.281) —
+  `{category: value | null}` merged into the session's `agent.agent_config` (§3), `null`
+  dropping a category; only `thought_level` (`model` is its own field, the mode is hqc's,
+  anything else `400`), a value of 1–256 characters without control characters (`400`); a room
+  and the service session answer `409` as for `model`. The hub sends the worker
+  `session.agent_config` with the whole map (§5.3). A message typed as
   `/model <name>` (since 0.77; `POST /input`, the text being that command alone) does the same
   once stored: `default` stores `null`, a name outside the field limits (§20) is not stored and
   goes to the runtime only; the client fetches the session object after sending one, and (since
@@ -3512,6 +3545,31 @@ row (§17.1) shows it in place of "Working" and (since 0.233) of "Input queued";
 `agent_cwd` (since 0.267): where the agent works now when it is not the session's work
 directory, from `session.state` (§5.4), kept in the hub's memory; absent — the work directory.
 The chat header above shows it as the session's folder.
+`agent_options` (since 0.281): what the running agent offers for its model and its thinking
+level, from `session.state` (§5.4), kept in the hub's memory; absent — none. An ACP agent's
+session has in the header, in place of Claude's model pill, a pill with the agent's name and the
+name of the model it runs ("agy · Gemini 4 Neon"). Pressed, it opens a menu of the agent's
+models, the current one checked, and a "Thinking" item with the current level beside it whose
+submenu lists the levels; a pick switches the session at once (`PATCH {model}` or `PATCH
+{agent_config: {thought_level}}`). While the agent is stopped the menu lists what the agent
+offered in its last session on the worker (`acp_agents[].config`, §3), the session's own choice
+checked; an agent that offers neither, and an archived session, have the pill without a menu.
+The agent's mode option (category `mode`) is never a menu: hqc's modes drive it (§8.2). In the
+new session window the Model chip of an ACP agent lists "Default" and the models of its
+`config`, and the session is created with the one picked; with no `config` yet there is no Model
+chip.
+Paths in the agent's text (since 0.281): a link to a `file://` URL (`file:///…`,
+`file://localhost/…`, a `#L<line>` after it read as `:<line>`) is its text, the path as its
+tooltip; inline code whose whole text is a path (no spaces, one line; absolute,
+`~/…` or relative, with `:line`, `:line:col` or `#L<line>` after it) keeps its look as code. A
+click on either copies the path as written (with its line) and says "Copied" for a moment; on an
+absolute path, and on `~/…` when the client knows the home folder of the session's machine
+(`/Users/<name>`, `/home/<name>` or `/root` at the start of the session's folder), ⌘-click
+(Ctrl-click elsewhere) opens `vscode://file/<path>[:line[:col]]` instead, as the header's Open in
+VS Code does, and the tooltip says "<path> · click to copy, ⌘-click to open in VS Code". A
+relative path is only copied. Paths in prose and in code blocks stay text. A link of any other
+scheme than http, https and mailto (`javascript:`, `data:`, …) is its text alone, never its URL
+and never an `href`.
 `permission_mode` and `effective_permission_mode` (since 0.42, T38): §3 Session; absent —
 null. The client shows the mode in the chat header as a round pill beside the state:
 `effective_permission_mode`, else `permission_mode`; "Auto" and (since 0.129) "Allow all" in
@@ -3778,10 +3836,12 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   `{type: session.summary, session}`: one session changed; an element is `{session_id,
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
   permission_mode?, effective_permission_mode?, permission_capped_by?, subagents?,
-  background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, paused_at?}` (the same as in
+  background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, agent_options?,
+  paused_at?}` (the same as in
   the session object; the modes since 0.42, so the header follows a switch the worker confirms,
   the cap since 0.43, `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
   since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
+  `agent_options` since 0.281,
   `paused_at` since 0.160);
   a summary of a session the client does not have is a session created elsewhere: since 0.230,
   when a `session.summary` names it and the client knows its project (on the bar or archived), it
@@ -6357,7 +6417,16 @@ restarts it in the mode asked for (at once when idle, else before the next turn)
 without `modes` is assumed to run Ask: hqc sees no mode of it, so its own sandbox and settings
 are the boundary for any mode it moves to by itself. A permission request that names no `kind`
 is ACP's `other`: a card. The model (`session.model`) goes through a config option of category
-`model` offering it; the client shows the agent's name instead of Claude's model menu.
+`model` offering it, and (since 0.281) the thinking level (`agent_config.thought_level`,
+`session.agent_config`) through one of category `thought_level`, both after the mode at the
+start, flat or grouped values alike; a value the agent does not offer is not sent (logged). The
+answer to `session/set_config_option` carries all the agent's options again (one's values may
+follow another, a thinking level the model): the adapter keeps them, else marks the value it
+set. Its select options of categories `model` and `thought_level` with at least one value go to
+the hub as `session.state.agent_options` (§5.4): after the session's setup, on
+`config_option_update` and after each set. An older `models.availableModels` list
+(`session/set_model`) is not read: an agent without config options has no menus. The option of
+category `mode` stays hqc's: the modes table drives it and the client never offers it.
 
 Turns: `session/prompt` per input (the worker runs the queue, §17.2; `ack` right after sending);
 the reply with its `stopReason` ends the turn: the held text becomes the final `agent.message`
@@ -8945,6 +9014,28 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.280 → 0.281 (an ACP agent's models and thinking levels; paths in the agent's text)
+§3, §5.3, §5.4, §6, §8.2: an ACP agent's session showed only the agent's name in the header, and
+the new session window had no Model chip for it. The worker now reports what the agent offers for
+its model and thinking level, from its select config options of categories `model` and
+`thought_level` (`session.state.agent_options`: values, names, the current one); the hub keeps
+them in memory as the session's `agent_options` (also in its summary) and, without the current
+value, as the agent's `config` in the worker's `capabilities`, which a new `hello` keeps. The
+worker learns them from a session, not from a probe at its start: a throwaway `session/new` would
+leave a session in the agent's history at every start. The header's pill becomes a menu of the
+agent's models and a "Thinking" submenu of its levels; a pick is `PATCH {model}` or the new
+`PATCH {agent_config: {thought_level}}`, stored as the session's `agent.agent_config`, carried in
+`session.start.agent_config` and the new frame `session.agent_config`, which the ACP adapter sets
+through `session/set_config_option`. The new session window's Model chip lists the agent's models
+of `config`. The agent's mode option stays driven by hqc's modes table. Hub migration `0064`.
+§6: Markdown showed a link of a scheme other than http, https and mailto as its source, so an
+agent's `[main.rs](file:///…)` stood as raw text. A `file://` link is now its text with the path
+as tooltip, and it and inline code that is a path copy the path on a click ("Copied") and open it
+in VS Code on ⌘/Ctrl-click (`vscode://file/<path>:<line>:<col>`; `~/…` only when the home is
+known from the session's folder); any other scheme is the link's text alone. RUNBOOK §2.6.1: agy
+1.5.20 has an `auto` mode again (`modes = {ask = "default", auto = "auto", ask_also =
+["plan"]}`), `accept-edits` is not mapped, and agy reports no account limits over ACP.
 
 ### 0.279 → 0.280 (sections of a project's session list)
 §6: a long session list (PR reviews, hardware topics, emulators…) can be grouped into sections,

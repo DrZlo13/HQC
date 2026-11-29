@@ -50,6 +50,7 @@ fn label(ev: &AdapterEvent) -> String {
         AdapterEvent::RuntimeSessionId(s) => format!("runtime_session_id:{s}"),
         AdapterEvent::Title(t) => format!("title:{t}"),
         AdapterEvent::Cwd(c) => format!("cwd:{c}"),
+        AdapterEvent::AgentOptions(o) => format!("agent_options:{}", o.len()),
         AdapterEvent::Commands(c) => format!("commands:{}", c.len()),
         AdapterEvent::Wakeup(at) => format!("wakeup:{at:?}"),
         AdapterEvent::PermissionMode(m) => format!("permission_mode:{}", m.as_str()),
@@ -130,6 +131,7 @@ async fn live_repo_settings_ignored() {
     let factory = ClaudeCodeAdapters::new(opts, spawner.clone());
     let session_id = Uuid::now_v7();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -274,6 +276,7 @@ async fn live_environment_ssh() {
             let work = root.join(dir);
             let session_id = Uuid::now_v7();
             let spec = StartSpec {
+                agent_config: Default::default(),
                 session_id,
                 runtime: Runtime::ClaudeCode,
                 model: Some("claude-haiku-5-5".into()),
@@ -509,6 +512,7 @@ async fn live_environment_ssh_keys() {
             let work = root.join(dir);
             let session_id = Uuid::now_v7();
             let spec = StartSpec {
+                agent_config: Default::default(),
                 session_id,
                 runtime: Runtime::ClaudeCode,
                 model: Some("claude-haiku-5-5".into()),
@@ -664,6 +668,7 @@ async fn live_folder_rules() {
     rules.set(&["Bash(touch *)".into()]);
     let session_id = Uuid::now_v7();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -776,6 +781,7 @@ async fn live_permission_mode_switch() {
     let factory = ClaudeCodeAdapters::new(opts, Arc::new(Recording::default()));
     let session_id = Uuid::now_v7();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -937,6 +943,7 @@ async fn live_bash_turn_with_approval() {
     let session_id = Uuid::now_v7();
     let claude_session = Uuid::new_v4();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -1181,6 +1188,7 @@ async fn live_permission_policy() {
     let factory = ClaudeCodeAdapters::new(opts, spawner.clone());
     let session_id = Uuid::now_v7();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -1329,6 +1337,7 @@ async fn live_ai_title() {
     let session_id = Uuid::now_v7();
     let claude_session = Uuid::new_v4();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -1520,6 +1529,7 @@ async fn live_input_joins_turn() {
     let factory = ClaudeCodeAdapters::new(opts, Arc::new(Recording::default()));
     let session_id = Uuid::now_v7();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -1679,6 +1689,7 @@ async fn live_move_resumes_in_the_new_folder() {
     let session_id = Uuid::now_v7();
     let claude_session = Uuid::new_v4();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -1751,6 +1762,7 @@ async fn live_move_resumes_in_the_new_folder() {
     assert!(!from.exists());
 
     let moved = StartSpec {
+        agent_config: Default::default(),
         workspace: b.clone(),
         workdir: b.clone(),
         ..spec.clone()
@@ -1816,6 +1828,7 @@ async fn live_hub_skill() {
     let factory = ClaudeCodeAdapters::new(opts, Arc::new(Recording::default()));
     let session_id = Uuid::now_v7();
     let spec = StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),

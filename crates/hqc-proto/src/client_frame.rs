@@ -137,6 +137,10 @@ pub struct SessionSummary {
     /// session's work directory; absent — the work directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_cwd: Option<String>,
+    /// As in the session object (SPEC 0.281): the choices the agent offers for its model and
+    /// thinking level; absent — none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_options: Vec<crate::frame::AgentOption>,
     /// As in the session object: the user's, so the list of favorites follows other devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite_at: Option<DateTime<Utc>>,

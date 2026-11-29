@@ -159,6 +159,12 @@ pub enum AdapterEvent {
     /// `system/init` and `system/status`); sent as `session.state.permission_mode`.
     /// Reported when it changes.
     PermissionMode(PermissionMode),
+    /// The choices the agent offers for its model and its thinking level, the current ones
+    /// marked (ACP: its select config options of category `model` and `thought_level`, from
+    /// the session's setup, `config_option_update` and the answers to
+    /// `session/set_config_option`, SPEC §8.2); sent as `session.state.agent_options`.
+    /// Reported when they change.
+    AgentOptions(Vec<hqc_proto::frame::AgentOption>),
     /// The process ended by itself. Not required after `kill`.
     Exited { error: Option<String> },
 }
@@ -325,6 +331,13 @@ pub trait Adapter: Send {
     async fn set_model(&mut self, model: &str) -> anyhow::Result<()> {
         let _ = model;
         anyhow::bail!("this runtime cannot switch its model while it runs")
+    }
+    /// Set the running process's setting `category` (other than the model; ACP:
+    /// `thought_level`) to `value`; with no process, nothing to do: the next start takes it from
+    /// its [`StartSpec`].
+    async fn set_agent_config(&mut self, category: &str, value: &str) -> anyhow::Result<()> {
+        let _ = (category, value);
+        anyhow::bail!("this runtime has no setting {category}")
     }
     /// Move the running call `call_id`, one of [`AdapterEvent::ForegroundCalls`], to the
     /// background; the agent goes on. With no process, nothing to do. What the runtime answers

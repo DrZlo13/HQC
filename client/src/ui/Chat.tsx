@@ -8,7 +8,7 @@ import { homeScreenApp, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
 import { keyMatches, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
-import { PERMISSION_MODES, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand } from '../proto';
+import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
 import { duringText, type Timeline } from '../timeline';
 import { holdReload } from '../version';
@@ -20,6 +20,7 @@ import { peerMessages } from './relay';
 import { buildFeed } from './feed';
 import { useNow, useSubscription } from './hooks';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
+import { homeOf, vscodeHref } from './vscode';
 import { ComposerSecret } from './secrets';
 import {
   IconArchive,
@@ -44,7 +45,7 @@ import {
 import { AUTO_NEEDS_ANTHROPIC, MODE_LABELS, ROOM_MODE_LABELS, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modelName, shownModel, spendLabel } from './labels';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
-import { CopyButton, markdownText } from './Markdown';
+import { CopyButton, PathHome, markdownText } from './Markdown';
 import { findQuoteAfter, findQuoteSource, quoteClick, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
 import { listenForSwipeQuote } from './swipequote';
 import { feedSelectionText, firstSentences, selectedText, useQuoteSelection, withoutQuoteLines, type QuoteSelection } from './selection';
@@ -1024,10 +1025,14 @@ export function Chat({
           <span class="pill-text">{info.model ? `Codex · ${info.model}` : 'Codex'}</span>
         </span>
       ) : !claude ? (
-        // SPEC §8.2: an ACP agent picks its model itself; its name stands here.
-        <span class="btn-model-pill" title={`ACP agent ${info.acp_agent ?? ''} of the worker`}>
-          <span class="pill-text">{info.acp_agent ?? 'ACP agent'}</span>
-        </span>
+        // SPEC §8.2, 0.281: an ACP agent's name, with the menus of its models and thinking levels.
+        <AcpAgentPill
+          info={info}
+          phone={phone}
+          frozen={archived}
+          config={app.acpAgentsFor(info.worker_id).find((a) => a.name === info.acp_agent)?.config}
+          onAgent={setAgent}
+        />
       ) : (
       <ModelPill
         info={info}
@@ -1219,6 +1224,8 @@ export function Chat({
     </>
   );
   return (
+    // `~/…` paths in its messages open in VS Code with its home (SPEC 0.281).
+    <PathHome.Provider value={homeOf(path ?? workspace?.path)}>
     <section
       ref={section}
       // On a Mac a right click outside the selection selects the word or link under the pointer
@@ -1554,6 +1561,7 @@ export function Chat({
         />
       )}
     </section>
+    </PathHome.Provider>
   );
 }
 
@@ -2009,7 +2017,121 @@ function ModelPill({
   );
 }
 
-type AgentPatch = Pick<SessionPatch, 'model' | 'provider_id'>;
+type AgentPatch = Pick<SessionPatch, 'model' | 'provider_id' | 'agent_config'>;
+
+/** An ACP agent's options of `category` (SPEC 0.281): what its process offers now, else what it
+ *  offered in its last session on the worker (`config`) with the session's own choice current. */
+export function acpOption(info: SessionInfo, config: AgentOption[] | undefined, category: string): AgentOption | undefined {
+  const live = info.agent_options?.find((o) => o.category === category);
+  if (live) return live;
+  const kept = config?.find((o) => o.category === category);
+  if (!kept) return undefined;
+  const chosen = category === 'model' ? info.model : info.agent_config?.[category];
+  return { ...kept, current: chosen };
+}
+
+/** The name an agent gives a value of option `o`, else the value. */
+function valueName(o: AgentOption, value: string): string {
+  return o.values.find((v) => v.value === value)?.name || value;
+}
+
+/** An ACP agent's session's pill (SPEC §8.2, 0.281): the agent's name and the model it runs.
+ *  Pressed, a menu of the models the agent offers (the current one checked) and a "Thinking"
+ *  item whose submenu has its thinking levels; a pick switches the session at once. An agent that
+ *  offers neither, or an archived session: the pill alone. */
+function AcpAgentPill({
+  info,
+  phone,
+  frozen,
+  config,
+  onAgent,
+}: {
+  info: SessionInfo;
+  phone: boolean;
+  frozen: boolean;
+  /** What the agent offered in its last session on the worker. */
+  config?: AgentOption[];
+  onAgent: (patch: AgentPatch) => Promise<boolean>;
+}) {
+  const btn = useRef<HTMLButtonElement>(null);
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const name = info.acp_agent ?? 'ACP agent';
+  const model = acpOption(info, config, 'model');
+  const thought = acpOption(info, config, 'thought_level');
+  const modelNow = model?.current ?? info.model;
+  const label = modelNow ? `${name} · ${model ? valueName(model, modelNow) : modelNow}` : name;
+  const title = `ACP agent ${name} of the worker${modelNow ? `, ${modelNow}` : ''}`;
+  if (frozen || (!model && !thought)) {
+    return (
+      <span class="btn-model-pill" title={title}>
+        <span class="pill-text">{label}</span>
+      </span>
+    );
+  }
+  const items: MenuEntry[] = [];
+  if (model) {
+    for (const v of model.values) {
+      items.push({
+        label: v.name || v.value,
+        title: v.description,
+        cls: 'btn-acp-model',
+        checked: v.value === modelNow,
+        onSelect: () => {
+          if (v.value !== modelNow) void onAgent({ model: v.value });
+        },
+      });
+    }
+  }
+  if (thought) {
+    if (items.length) items.push('sep');
+    const now = thought.current ?? info.agent_config?.thought_level;
+    items.push({
+      label: 'Thinking',
+      cls: 'btn-acp-thinking',
+      detail: now ? valueName(thought, now) : 'default',
+      keepOpen: true,
+      submenu: thought.values.map(
+        (v): MenuEntry => ({
+          label: v.name || v.value,
+          title: v.description,
+          cls: 'btn-acp-thought',
+          checked: v.value === now,
+          onSelect: () => {
+            if (v.value !== now) void onAgent({ agent_config: { thought_level: v.value } });
+          },
+        }),
+      ),
+    });
+  }
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        class="btn-model-pill"
+        title={title}
+        aria-label={`Model: ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        onClick={() => setAt(at ? null : underPill(btn.current))}
+      >
+        <span class="pill-text">{label}</span>
+        <IconChevronDown size={10} />
+      </button>
+      {at && (
+        <ContextMenu
+          x={at.x}
+          y={at.y}
+          label="Model"
+          anchor={btn.current}
+          backdrop={phone}
+          onClose={() => setAt(null)}
+          items={items}
+        />
+      )}
+    </>
+  );
+}
 
 /** The `PATCH` of a model menu's choice: a Claude model leaves the provider the session runs on
  *  in the same `PATCH`. */
@@ -2018,11 +2140,7 @@ function agentPatch(info: SessionInfo, c: ModelChoice): AgentPatch {
   return info.provider ? { provider_id: null, model: c.model ?? null } : { model: c.model ?? null };
 }
 
-/** VS Code's link that opens folder `path` (absolute) on this machine: the folder shown is on the
- *  session's worker, so it opens what is meant when the browser runs there. */
-export function vscodeHref(path: string): string {
-  return `vscode://file${path.replace(/\/+$/, '').split('/').map(encodeURIComponent).join('/')}/`;
-}
+export { vscodeHref } from './vscode';
 
 /** "More": on a phone first where the session runs, "<worker> · <folder>" (the folder with its
  *  copy button; no worker while VS Code holds it, the state pill names it), then

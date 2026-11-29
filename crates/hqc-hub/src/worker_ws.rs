@@ -369,6 +369,7 @@ async fn run(app: AppState, worker_id: Uuid, owner_id: Uuid, socket: WebSocket) 
                 app.token_rate_changed(id, 0);
                 app.drop_activity(id);
                 app.set_agent_cwd(id, None);
+                app.set_agent_options(id, vec![]);
                 app.session_changed(id);
             }
         }
@@ -514,6 +515,7 @@ async fn handle_text(
             foreground_calls,
             activity,
             agent_cwd,
+            agent_options,
         } => {
             let st = StateFrame {
                 session_id,
@@ -531,6 +533,7 @@ async fn handle_text(
                 foreground_calls,
                 activity,
                 agent_cwd,
+                agent_options,
             };
             on_session_state(app, conn, &id, st).await
         }
@@ -692,6 +695,12 @@ async fn on_hello(
     // Only the exact version is accepted until there is a second one to negotiate with;
     // other versions are refused in `handle_text` before parsing.
     debug_assert_eq!(h.protocol_version, PROTOCOL_VERSION);
+    // What an ACP agent offered in its last session here stays until one tells it again
+    // (SPEC 0.281): `initialize` does not tell it.
+    let mut h = h;
+    if let Some(old) = db::worker(&app.db, conn.worker_id).await? {
+        keep_acp_config(&old.capabilities, &mut h.capabilities);
+    }
     let Some(previous_boot) = db::worker_hello(&app.db, conn.worker_id, &h).await? else {
         // Revoked between the token check and `hello` (SPEC §5.1).
         tracing::info!(worker_id = %conn.worker_id, "hello from a revoked worker refused");
@@ -715,7 +724,8 @@ async fn on_hello(
         let rate = app.token_rate_changed(sid, 0);
         let activity = app.drop_activity(sid);
         let cwd = app.set_agent_cwd(sid, None);
-        if rate || activity || cwd {
+        let options = app.set_agent_options(sid, vec![]);
+        if rate || activity || cwd || options {
             app.session_changed(sid);
         }
     }
@@ -826,6 +836,7 @@ struct StateFrame {
     foreground_calls: Vec<String>,
     activity: Option<hqc_proto::frame::Activity>,
     agent_cwd: Option<String>,
+    agent_options: Vec<hqc_proto::frame::AgentOption>,
 }
 
 async fn on_session_state(
@@ -850,6 +861,7 @@ async fn on_session_state(
         foreground_calls,
         activity,
         agent_cwd,
+        agent_options,
     } = st;
     if session_id.is_nil() {
         // A holder report (SPEC §5.4, §9.3): only `held_by` counts.
@@ -933,11 +945,21 @@ async fn on_session_state(
         app.drop_foreground_calls(session_id);
         app.drop_activity(session_id);
         app.set_agent_cwd(session_id, None);
+        app.set_agent_options(session_id, vec![]);
     } else {
         app.set_foreground_calls(session_id, runtime_calls(foreground_calls));
         app.set_activity(session_id, activity);
         // Where the agent works (SPEC 0.267): an absolute path, or none.
         app.set_agent_cwd(session_id, agent_cwd.filter(|c| c.starts_with('/')));
+        // What the agent offers for its model and thinking level (SPEC 0.281); an ACP agent's
+        // is its worker's per agent too, for the new session window.
+        let options = bounded_options(agent_options);
+        let agent = s.acp_agent.as_deref().filter(|_| !options.is_empty());
+        if app.set_agent_options(session_id, options.clone()) {
+            if let Some(agent) = agent {
+                set_acp_config(app, conn.worker_id, agent, &options).await?;
+            }
+        }
     }
     conn.reply(id, HubFrame::Ack(Ack::default()));
 
@@ -1112,6 +1134,96 @@ async fn on_error(
         Some(Reply::Other) | None => {
             tracing::warn!(worker_id = %conn.worker_id, frame = id, code = %e.code, message = %e.message, "worker error");
             Ok(())
+        }
+    }
+}
+
+/// The most options of `session.state.agent_options` kept, values of one, characters of a
+/// string (SPEC 0.281): what the client lists stays a menu.
+const MAX_AGENT_OPTIONS: usize = 4;
+const MAX_AGENT_OPTION_VALUES: usize = 100;
+const MAX_AGENT_OPTION_TEXT: usize = 200;
+
+/// `agent_options` as the hub keeps them: the categories hqc offers, bounded.
+fn bounded_options(
+    options: Vec<hqc_proto::frame::AgentOption>,
+) -> Vec<hqc_proto::frame::AgentOption> {
+    let text = |t: String| t.chars().take(MAX_AGENT_OPTION_TEXT).collect::<String>();
+    options
+        .into_iter()
+        .filter(|o| hqc_proto::frame::AGENT_OPTION_CATEGORIES.contains(&o.category.as_str()))
+        .take(MAX_AGENT_OPTIONS)
+        .map(|o| hqc_proto::frame::AgentOption {
+            id: text(o.id),
+            category: o.category,
+            name: o.name.map(text),
+            current: o.current.map(text),
+            values: o
+                .values
+                .into_iter()
+                .take(MAX_AGENT_OPTION_VALUES)
+                .map(|v| hqc_proto::frame::AgentOptionValue {
+                    value: text(v.value),
+                    name: v.name.map(text),
+                    description: v.description.map(text),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// `options` of a session of ACP agent `agent` become the agent's `config` in the worker's
+/// capabilities (SPEC 0.281), without what is set now: a new session starts with the agent's
+/// defaults.
+async fn set_acp_config(
+    app: &AppState,
+    worker_id: Uuid,
+    agent: &str,
+    options: &[hqc_proto::frame::AgentOption],
+) -> anyhow::Result<()> {
+    let Some(w) = db::worker(&app.db, worker_id).await? else {
+        return Ok(());
+    };
+    let config: Vec<_> = options
+        .iter()
+        .map(|o| hqc_proto::frame::AgentOption {
+            current: None,
+            ..o.clone()
+        })
+        .collect();
+    let mut caps = w.capabilities;
+    let Some(entry) = caps["acp_agents"]
+        .as_array_mut()
+        .and_then(|l| l.iter_mut().find(|a| a["name"] == agent))
+    else {
+        return Ok(());
+    };
+    let config = serde_json::to_value(config)?;
+    if entry["config"] == config {
+        return Ok(());
+    }
+    entry["config"] = config;
+    db::set_worker_capabilities(&app.db, worker_id, &caps).await?;
+    Ok(())
+}
+
+/// The `config` an ACP agent had in the worker's capabilities, kept in those of a new `hello`
+/// that does not tell it (SPEC 0.281).
+fn keep_acp_config(old: &Value, new: &mut Value) {
+    let Some(list) = new["acp_agents"].as_array_mut() else {
+        return;
+    };
+    for a in list {
+        if !a["config"].is_null() {
+            continue;
+        }
+        let kept = old["acp_agents"]
+            .as_array()
+            .and_then(|l| l.iter().find(|o| o["name"] == a["name"]))
+            .map(|o| o["config"].clone())
+            .filter(|c| c.is_array());
+        if let Some(c) = kept {
+            a["config"] = c;
         }
     }
 }

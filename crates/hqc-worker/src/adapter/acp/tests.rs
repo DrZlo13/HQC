@@ -39,6 +39,23 @@ impl FakeAgent {
     }
 }
 
+/// The fake agent's config options with `model` and `thought` current: a model, a thinking
+/// level whose values come in groups, and one of a category hqc does not offer.
+fn config_options(model: &str, thought: &str) -> Value {
+    json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": model,
+            "options": [{"value": "m1", "name": "M1"},
+                {"value": "m2", "name": "M2", "description": "Faster\nand cheaper"}]},
+        {"id": "effort", "name": "Thinking", "category": "thought_level", "type": "select",
+            "currentValue": thought,
+            "options": [{"group": "g", "name": "Levels",
+                "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]}]},
+        {"id": "verbose", "name": "Verbose", "category": "_other", "type": "boolean",
+            "currentValue": true},
+    ])
+}
+
 async fn send(out: &mut tokio::io::DuplexStream, v: Value) {
     out.write_all(format!("{v}\n").as_bytes()).await.unwrap();
 }
@@ -60,6 +77,8 @@ impl Spawner for FakeAgent {
             let mut lines = BufReader::new(agent_in).lines();
             // The prompt waiting for its answer, and what it waits for.
             let mut prompt: Option<(Value, &str)> = None;
+            // The model and thinking level set now.
+            let mut current = ("m1".to_string(), "medium".to_string());
             let play = async {
                 while let Ok(Some(line)) = lines.next_line().await {
                     let v: Value = serde_json::from_str(&line).unwrap();
@@ -98,10 +117,7 @@ impl Spawner for FakeAgent {
                                     {"id": "default", "name": "Default"},
                                     {"id": "accept-edits", "name": "Accept edits"},
                                     {"id": "broken", "name": "Broken"}]},
-                                "configOptions": [{"id": "model", "name": "Model",
-                                    "category": "model", "type": "select", "currentValue": "m1",
-                                    "options": [{"value": "m1", "name": "M1"},
-                                        {"value": "m2", "name": "M2"}]}]})),
+                                "configOptions": config_options(&current.0, &current.1)})),
                                 )
                                 .await
                             }
@@ -114,11 +130,22 @@ impl Spawner for FakeAgent {
                             )
                             .await
                         }
+                        Some("session/set_config_option") => {
+                            let value = v["params"]["value"].as_str().unwrap_or("").to_string();
+                            match v["params"]["configId"].as_str() {
+                                Some("model") => current.0 = value,
+                                Some("effort") => current.1 = value,
+                                _ => {}
+                            }
+                            send(
+                                &mut out,
+                                reply(json!({"configOptions":
+                                    config_options(&current.0, &current.1)})),
+                            )
+                            .await
+                        }
                         Some(
-                            "session/resume"
-                            | "session/load"
-                            | "session/set_mode"
-                            | "session/set_config_option"
+                            "session/resume" | "session/load" | "session/set_mode"
                             | "session/close",
                         ) => send(&mut out, reply(json!({}))).await,
                         Some("session/prompt") => {
@@ -274,6 +301,7 @@ fn agent(modes: AcpModes) -> Arc<AcpAgent> {
 fn spec(workdir: &std::path::Path, agent: Arc<AcpAgent>) -> StartSpec {
     let workdir = workdir.canonicalize().unwrap();
     StartSpec {
+        agent_config: Default::default(),
         session_id: Uuid::now_v7(),
         runtime: Runtime::Acp,
         model: None,
@@ -838,4 +866,120 @@ async fn an_unknown_mode_the_agent_moved_to_is_allow_all() {
     })
     .await;
     ad.kill().await.unwrap();
+}
+
+/// The options the agent offers for its model and thinking level after the setup, from the
+/// answer to `session/set_config_option`.
+fn options_of(model: &str, thought: &str) -> Vec<AgentOption> {
+    let v = |value: &str, name: Option<&str>, description: Option<&str>| AgentOptionValue {
+        value: value.into(),
+        name: name.map(Into::into),
+        description: description.map(Into::into),
+    };
+    vec![
+        AgentOption {
+            id: "model".into(),
+            category: "model".into(),
+            name: Some("Model".into()),
+            current: Some(model.into()),
+            values: vec![
+                v("m1", Some("M1"), None),
+                v("m2", Some("M2"), Some("Faster")),
+            ],
+        },
+        AgentOption {
+            id: "effort".into(),
+            category: "thought_level".into(),
+            name: Some("Thinking".into()),
+            current: Some(thought.into()),
+            values: vec![
+                v("low", None, None),
+                v("medium", None, None),
+                v("high", None, None),
+            ],
+        },
+    ]
+}
+
+#[test]
+fn only_select_options_of_the_model_and_thinking_level_are_offered() {
+    let mut options = config_options("m1", "medium").as_array().unwrap().clone();
+    options.push(json!({"id": "mode", "category": "mode", "type": "select",
+        "currentValue": "default", "options": [{"value": "default"}, {"value": "plan"}]}));
+    options.push(json!({"id": "empty", "category": "model", "type": "select", "options": []}));
+    assert_eq!(agent_options(&options), options_of("m1", "medium"));
+}
+
+#[tokio::test]
+async fn the_thinking_level_is_set_at_the_start_and_switched_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let a = agent(AcpModes {
+        ask: Some("default".into()),
+        ..Default::default()
+    });
+    let mut s = spec(dir.path(), a);
+    s.model = Some("m2".into());
+    s.agent_config.insert("thought_level".into(), "high".into());
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    let want = AdapterEvent::AgentOptions(options_of("m2", "high"));
+    until(&mut rx, |e| *e == want).await;
+    let sets: Vec<(Value, Value)> = fake
+        .got()
+        .iter()
+        .filter(|v| v["method"] == "session/set_config_option")
+        .map(|v| {
+            (
+                v["params"]["configId"].clone(),
+                v["params"]["value"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sets,
+        vec![
+            (json!("model"), json!("m2")),
+            (json!("effort"), json!("high"))
+        ]
+    );
+    // Switched while the agent runs: the options as the agent answers them.
+    ad.set_agent_config("thought_level", "low").await.unwrap();
+    let want = AdapterEvent::AgentOptions(options_of("m2", "low"));
+    until(&mut rx, |e| *e == want).await;
+    // A value the agent does not offer is not sent.
+    assert!(ad.set_agent_config("thought_level", "xhigh").await.is_err());
+    ad.set_model("m1").await.unwrap();
+    let want = AdapterEvent::AgentOptions(options_of("m1", "low"));
+    until(&mut rx, |e| *e == want).await;
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn options_the_agent_tells_later_are_reported() {
+    let mut sh = Shared {
+        session_id: Uuid::now_v7(),
+        agent: agent(AcpModes::default()),
+        events: mpsc::channel(1).0,
+        policy: Policy::new(&crate::permissions::Permissions::default()),
+        folder_rules: None,
+        workspace: std::env::temp_dir(),
+        acp_session: Some("s1".into()),
+        replaying: false,
+        turn: None,
+        asked: BTreeMap::new(),
+        mode_ids: vec![],
+        config_options: vec![],
+        mode: PermissionMode::Ask,
+        confirmed: true,
+        context: None,
+        cost: None,
+    };
+    let out = sh.update(&json!({"sessionUpdate": "config_option_update",
+        "configOptions": config_options("m2", "low")}));
+    assert_eq!(
+        out,
+        vec![AdapterEvent::AgentOptions(options_of("m2", "low"))]
+    );
 }

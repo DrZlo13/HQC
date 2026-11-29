@@ -1012,6 +1012,9 @@ pub struct StartSpec {
     pub runtime: Runtime,
     /// `session.start.model`; a later `session.model` changes it.
     pub model: Option<String>,
+    /// `session.start.agent_config` (SPEC 0.281), the entries [`valid_agent_config`] keeps; a
+    /// later `session.agent_config` changes it.
+    pub agent_config: BTreeMap<String, String>,
     /// The workspace (canonical, inside `allowed_roots`), not the hub's string; for a
     /// session without workspace its scratch folder.
     pub workspace: PathBuf,
@@ -1439,6 +1442,7 @@ impl Config {
             session_id: s.session_id,
             runtime: s.runtime,
             model: s.model.clone(),
+            agent_config: valid_agent_config(&s.agent_config),
             workspace: ws,
             workdir,
             environment,
@@ -1633,6 +1637,26 @@ pub(crate) fn valid_model(m: &str) -> bool {
         && !m.starts_with('-')
         && m.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
+}
+
+/// The entries of an `agent_config` (SPEC 0.281) the worker sets: a category the agent's menus
+/// offer other than the model (`model` has its own field, the mode is hqc's), a value of at most
+/// 256 characters without control characters; others are dropped and logged.
+pub(crate) fn valid_agent_config(c: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    c.iter()
+        .filter(|(k, v)| {
+            let ok = k.as_str() != "model"
+                && hqc_proto::frame::AGENT_OPTION_CATEGORIES.contains(&k.as_str())
+                && !v.is_empty()
+                && v.len() <= 256
+                && !v.chars().any(char::is_control);
+            if !ok {
+                tracing::warn!(category = %k, "agent_config entry ignored");
+            }
+            ok
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// A tool name or rule such as `Bash(git push:*)`: one argv entry that is not a flag.

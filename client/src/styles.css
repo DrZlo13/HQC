@@ -5769,6 +5769,12 @@ a.relay-peer {
 .chat-phone .new-chips {
   padding: 10px 12px 0;
 }
+/* An agent the folder's environment may not run gave way to Claude Code (SPEC 0.283). */
+.new-chip-note {
+  flex-basis: 100%;
+  color: var(--text2);
+  font: 12px var(--sans);
+}
 
 .new-chip {
   flex: none;

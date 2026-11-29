@@ -1357,7 +1357,10 @@ pub(crate) async fn session_place<'b>(
         Some(w) if w.owner_id == owner && w.revoked_at.is_none() => w,
         _ => return Err(ApiError::BadRequest("unknown worker".into())),
     };
-    check_runtime(&worker, b)?;
+    // A new worktree's environment is its own folder's, which the hub knows only once the
+    // worktree is made: the worker checks it at the start.
+    let environment = b.isolation.is_none().then_some(ws.environment.as_str());
+    check_runtime(&worker, environment, b)?;
     if let Some(p) = b.provider_id {
         crate::providers::check(app, owner, &worker, p).await?;
     }
@@ -1377,9 +1380,31 @@ pub(crate) async fn session_place<'b>(
 
 /// `runtime` and `acp_agent` of a new session (SPEC §8.2, §8.6): Claude Code by default, an ACP
 /// agent the worker named in `hello`, or Codex when the worker named it, without a model
-/// provider. The worker checks again that the folder's environment may run it (SPEC §2.1).
-fn check_runtime(worker: &db::WorkerRow, b: &CreateSessionRequest) -> ApiResult<()> {
+/// provider. One whose `environments` leave out `environment`, the workspace's as the worker's
+/// bindings give it, is refused early (SPEC 0.283); the worker checks again (SPEC §2.1).
+fn check_runtime(
+    worker: &db::WorkerRow,
+    environment: Option<&str>,
+    b: &CreateSessionRequest,
+) -> ApiResult<()> {
     use hqc_proto::frame::Runtime;
+    // An agent's `environments` from `hello`; an older worker without them is not checked.
+    let allowed = |agent: &Value| {
+        let (Some(env), Some(l)) = (environment, agent["environments"].as_array()) else {
+            return true;
+        };
+        l.iter().any(|e| e == env)
+    };
+    let refuse = |code: &'static str, agent: &str| {
+        ApiError::Unprocessable(
+            code,
+            format!(
+                "{agent} is not allowed in the environment {} on {}",
+                environment.unwrap_or_default(),
+                worker.name
+            ),
+        )
+    };
     match (b.runtime, b.acp_agent.as_deref()) {
         (None | Some(Runtime::ClaudeCode), None) => Ok(()),
         (Some(Runtime::Acp), Some(name)) => {
@@ -1390,14 +1415,14 @@ fn check_runtime(worker: &db::WorkerRow, b: &CreateSessionRequest) -> ApiResult<
             }
             let offered = worker.capabilities["acp_agents"]
                 .as_array()
-                .is_some_and(|l| l.iter().any(|a| a["name"] == name));
-            if offered {
-                Ok(())
-            } else {
-                Err(ApiError::Unprocessable(
+                .and_then(|l| l.iter().find(|a| a["name"] == name));
+            match offered {
+                Some(a) if allowed(a) => Ok(()),
+                Some(_) => Err(refuse("acp_agent_not_allowed_here", name)),
+                None => Err(ApiError::Unprocessable(
                     "acp_agent_unavailable",
                     format!("the worker {} has no ACP agent {name}", worker.name),
-                ))
+                )),
             }
         }
         (Some(Runtime::Acp), None) => {
@@ -1409,13 +1434,16 @@ fn check_runtime(worker: &db::WorkerRow, b: &CreateSessionRequest) -> ApiResult<
                     "a model provider is for Claude Code sessions only".into(),
                 ));
             }
-            if worker.capabilities["codex"].is_object() {
-                Ok(())
-            } else {
+            let codex = &worker.capabilities["codex"];
+            if !codex.is_object() {
                 Err(ApiError::Unprocessable(
                     "codex_unavailable",
                     format!("the worker {} has no Codex", worker.name),
                 ))
+            } else if allowed(codex) {
+                Ok(())
+            } else {
+                Err(refuse("codex_not_allowed_here", "Codex"))
             }
         }
         (_, Some(_)) => Err(ApiError::BadRequest(

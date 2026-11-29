@@ -4,6 +4,11 @@
 //! `workspace.rules` whenever the list changes and after every `hello`; the worker applies
 //! them itself in `can_use_tool`, after its `deny`. `GET .../permissions` passes the
 //! worker's `permissions.inspect` through for the rules screen.
+//!
+//! The answer to `workspace.rules` also tells whether the folder is there (SPEC 0.282): an
+//! `error` `workspace_missing` marks the workspace `missing`, an `ack` clears the mark. A
+//! missing workspace gets no `workspace.rules` but the one after each `hello`, so a worker
+//! reports a gone folder at most once per connection.
 
 use axum::{
     extract::{Path, Query, State},
@@ -24,7 +29,7 @@ use crate::{
     auth::CurrentUser,
     db,
     error::{ApiError, ApiResult},
-    worker_ws::WorkerConn,
+    worker_ws::{Reply, WorkerConn},
 };
 
 /// Longest command or tool name `GET .../permissions` checks.
@@ -158,8 +163,12 @@ pub async fn inspect(
     }
 }
 
-/// `workspace.rules` with the folder's current list, if its worker is connected.
+/// `workspace.rules` with the folder's current list, if its worker is connected and has not
+/// reported the folder missing (the next `hello` asks again).
 pub async fn send(app: &AppState, ws: &db::WorkspaceRow) -> anyhow::Result<()> {
+    if ws.missing {
+        return Ok(());
+    }
     if let Some(conn) = app.workers.get(ws.worker_id) {
         send_to(app, &conn, ws).await?;
     }
@@ -171,18 +180,46 @@ pub(crate) async fn send_to(
     conn: &WorkerConn,
     ws: &db::WorkspaceRow,
 ) -> anyhow::Result<()> {
-    conn.send(HubFrame::WorkspaceRules(WorkspaceRules {
+    let allow_rules = db::workspace_rule_texts(&app.db, ws.id).await?;
+    // Noted before the frame goes, so its answer finds it.
+    let mut st = conn.st.lock().await;
+    let id = conn.send(HubFrame::WorkspaceRules(WorkspaceRules {
         workspace_path: ws.path.clone(),
-        allow_rules: db::workspace_rule_texts(&app.db, ws.id).await?,
+        allow_rules,
     }));
+    st.replies.insert(
+        id,
+        Reply::Rules {
+            workspace_id: ws.id,
+        },
+    );
     Ok(())
 }
 
 /// After `hello`: every workspace of the worker, also one without rules, so a list emptied
-/// while the worker was away is emptied there too.
+/// while the worker was away is emptied there too, and one marked missing, so a folder that
+/// came back is seen again.
 pub async fn after_hello(app: &AppState, conn: &WorkerConn) -> anyhow::Result<()> {
     for ws in db::workspaces_of_worker(&app.db, conn.worker_id).await? {
         send_to(app, conn, &ws).await?;
+    }
+    Ok(())
+}
+
+/// Why no session starts in a workspace marked missing (SPEC 0.282).
+pub async fn missing_message(app: &AppState, ws: &db::WorkspaceRow) -> anyhow::Result<String> {
+    let worker = db::worker(&app.db, ws.worker_id)
+        .await?
+        .map(|w| w.name)
+        .unwrap_or_else(|| "its worker".into());
+    Ok(format!("the folder {} is gone from {worker}", ws.path))
+}
+
+/// The worker's answer to `workspace.rules`: `missing` when it is `error` `workspace_missing`,
+/// else the folder is there (SPEC 0.282); another `error` changes nothing.
+pub async fn answered(app: &AppState, workspace_id: Uuid, missing: bool) -> anyhow::Result<()> {
+    if db::set_workspace_missing(&app.db, workspace_id, missing).await? {
+        tracing::info!(%workspace_id, missing, "workspace folder presence changed");
     }
     Ok(())
 }

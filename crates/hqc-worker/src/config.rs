@@ -1626,6 +1626,18 @@ impl Config {
         self.allowed_roots.iter().any(|r| path.starts_with(r))
     }
 
+    /// `path` would lie inside `allowed_roots` but is not a directory there: absent, or no
+    /// longer a directory (SPEC 0.282). Only for an absolute path without `.`/`..`, compared
+    /// as written: the hub learns nothing of the disk outside the roots.
+    pub fn gone_inside_roots(&self, path: &str) -> bool {
+        let p = Path::new(path);
+        p.is_absolute()
+            && p.components()
+                .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+            && self.inside_roots(p)
+            && !p.is_dir()
+    }
+
     pub fn path_strings(paths: &[PathBuf]) -> Vec<String> {
         paths.iter().map(|p| p.display().to_string()).collect()
     }

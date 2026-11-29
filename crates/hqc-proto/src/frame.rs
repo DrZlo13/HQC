@@ -152,6 +152,10 @@ pub mod error_code {
     /// `mirror.event` of a new transcript over the worker's daily limit of imported sessions
     /// (SPEC §9.1, §20); retryable: the worker reads the transcript again later.
     pub const MIRROR_QUOTA: &str = "mirror_quota";
+    /// `workspace.rules` of a folder inside `allowed_roots` that is gone from the disk or is
+    /// no longer a directory (SPEC 0.282): the hub marks the workspace `missing` and sends it
+    /// no rules until the worker acknowledges them again.
+    pub const WORKSPACE_MISSING: &str = "workspace_missing";
 }
 
 /// Frames sent by the worker (SPEC §5.4).
@@ -1818,7 +1822,9 @@ pub struct ForkFrom {
 /// `workspace.rules {workspace_path, allow_rules[]}` -> `ack` (since SPEC 0.52, T48): the
 /// whole current list of hqc's allow rules of a workspace. The hub sends it when the list
 /// changes and, for every workspace of the worker, after `hello`; running sessions in the
-/// folder use it at their next permission check.
+/// folder use it at their next permission check. A folder inside `allowed_roots` that does not
+/// exist (or is not a directory) is answered with `error` `workspace_missing` (SPEC 0.282);
+/// another refused path with `invalid_frame`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceRules {
     pub workspace_path: String,

@@ -901,6 +901,19 @@ impl Supervisor {
                         self.folders.entry(path).or_default().set(&w.allow_rules);
                         self.link.reply(&id, ack(None));
                     }
+                    // A folder removed outside hqc: the hub marks the workspace missing and stops
+                    // sending it rules (SPEC 0.282); not the owner's concern, so not a warning.
+                    None if self.cfg.gone_inside_roots(&w.workspace_path) => {
+                        tracing::info!(path = %w.workspace_path, "workspace.rules: the folder is missing");
+                        self.link.reply(
+                            &id,
+                            wire_error(
+                                error_code::WORKSPACE_MISSING,
+                                "the folder does not exist on this worker",
+                                false,
+                            ),
+                        );
+                    }
                     None => {
                         tracing::warn!(path = %w.workspace_path, "workspace.rules refused: not a folder inside allowed_roots");
                         self.link.reply(

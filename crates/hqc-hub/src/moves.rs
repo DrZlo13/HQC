@@ -626,6 +626,10 @@ pub async fn move_session(
                 )));
             }
             ready(&w)?;
+            // The worker has just found the folder there (SPEC 0.282).
+            if w.missing {
+                crate::rules::answered(app, w.id, false).await?;
+            }
             w
         }
         Some(x) => return Err(api::workspace_conflict(app, &path, &x).await?),

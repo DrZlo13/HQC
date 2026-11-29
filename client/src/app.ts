@@ -1468,7 +1468,10 @@ export class AppState {
   /** The workspace a new session starts in: the one its chip picked, else the project's
    *  default (SPEC §13.4), else the project's first. */
   newSessionWorkspace(d: NewSessionDraft): string | undefined {
-    return d.workspace_id || this.project(d.projectId)?.default_workspace_id || this.workspaces.get(d.projectId)?.[0]?.id;
+    const list = this.workspaces.get(d.projectId);
+    // A folder gone from its worker (SPEC 0.282) is never taken: no session starts there.
+    const usable = (id?: string) => !!id && !list?.find((w) => w.id === id)?.missing;
+    return [d.workspace_id, this.project(d.projectId)?.default_workspace_id].find(usable) ?? list?.find((w) => !w.missing)?.id;
   }
 
   /** The first message of the open new session: the session is created on the hub with the

@@ -412,7 +412,9 @@ describe('examples/wire', () => {
       ephemeral: true,
       marked_for_deletion: true,
     });
-    expect(w).toMatchObject({ ephemeral: false, marked_for_deletion: false });
+    expect(w).toMatchObject({ ephemeral: false, marked_for_deletion: false, missing: false });
+    // SPEC 0.282: a folder gone from its worker.
+    expect(parseWorkspace(load('api.workspace.missing.json'))).toMatchObject({ kind: 'worktree', created_by_hqc: true, missing: true });
     const { state: _, ...old } = load('api.workspace.json') as Record<string, unknown>;
     expect(parseWorkspace(old).state).toBe('ready');
     expect(parseWorkspace({ ...old, state: 'moving' }).state).toBe('unknown');

@@ -1030,6 +1030,8 @@ pub struct WorkspaceRow {
     pub new_branch: bool,
     /// What the new `branch` starts from instead of the origin's `HEAD` (SPEC 0.265).
     pub base: Option<String>,
+    /// The worker reported the folder gone (SPEC 0.282).
+    pub missing: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1039,7 +1041,8 @@ const WORKSPACE_COLS: &str = "id, project_id, owner_id, worker_id, path, label, 
     (ephemeral AND state = 'ready' AND NOT EXISTS (SELECT 1 FROM sessions s \
         WHERE s.workspace_id = workspaces.id AND NOT s.archived)) AS marked_for_deletion, \
     (SELECT count(*)::int FROM workspace_rules r WHERE r.workspace_id = workspaces.id) AS hqc_rules, \
-    state, error, clone_url, branch, origin_workspace_id, new_branch, base, created_at, updated_at";
+    state, error, clone_url, branch, origin_workspace_id, new_branch, base, missing, created_at, \
+    updated_at";
 
 impl WorkspaceRow {
     pub fn state(&self) -> WorkspaceState {
@@ -1064,6 +1067,7 @@ impl WorkspaceRow {
             hqc_rules: self.hqc_rules.max(0) as u32,
             state: self.state(),
             error: self.error.clone(),
+            missing: self.missing,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -1079,6 +1083,19 @@ pub async fn workspaces_of_worker(db: &PgPool, worker_id: Uuid) -> sqlx::Result<
     .bind(worker_id)
     .fetch_all(db)
     .await
+}
+
+/// Mark the workspace's folder missing or present again (SPEC 0.282); `true` if the flag
+/// changed.
+pub async fn set_workspace_missing(db: &PgPool, id: Uuid, missing: bool) -> sqlx::Result<bool> {
+    let r = sqlx::query(
+        "UPDATE workspaces SET missing = $2, updated_at = now() WHERE id = $1 AND missing <> $2",
+    )
+    .bind(id)
+    .bind(missing)
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected() > 0)
 }
 
 /// The worker's clones that wait for `workspace.created` (T45).

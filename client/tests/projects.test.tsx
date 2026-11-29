@@ -19,6 +19,7 @@ let mock: {
   hideHolder(id: string, hidden: boolean): void;
   finishCreating(): void;
   spawnWorktree(originId: string, title: string): string;
+  markMissing(id: string): void;
   removedWorkspaces: { path: string; folder_removed?: boolean; forced?: boolean }[];
 };
 let win: Window;
@@ -685,6 +686,51 @@ it('starts a new session in a new worktree from the workspace chip (SPEC 0.265)'
   expect(wt).toMatchObject({ kind: 'worktree', ephemeral: true, origin_workspace_id: origin.id, branch: 'fix/exists-one' });
   expect(wt.path).toBe(`${origin.path}-fix-exists-one`);
   await until('its turn ended', () => app.sessions.get(s.id)?.state === 'idle');
+});
+
+it('shows a workspace whose folder is gone, does not offer it, and removes only its record (SPEC 0.282)', async () => {
+  const pid = app.sortedProjects().find((p) => p.name === 'Worktrees')!.id;
+  const origin = app.workspaces.get(pid)!.find((w) => w.path.endsWith('/work/hold-wt'))!;
+  // A worktree hqc made, with a session, removed from the disk outside hqc.
+  mock.spawnWorktree(origin.id, 'Gone');
+  await app.loadWorkspaces(pid);
+  const gone = app.workspaces.get(pid)!.find((w) => w.path.endsWith('/work/hold-wt-hqc-gone'))!;
+  mock.markMissing(gone.id);
+  await app.loadWorkspaces(pid);
+  expect(app.workspaces.get(pid)!.find((w) => w.id === gone.id)?.missing).toBe(true);
+
+  // The new session window: not in the workspace menu, never the one taken.
+  location.hash = `#/p/${pid}/new`;
+  await until('new session window', () => app.newSession?.projectId === pid && $('.chat-new .btn-chip-workspace'));
+  expect(app.newSessionWorkspace({ ...app.newSession!, workspace_id: gone.id })).not.toBe(gone.id);
+  $<HTMLButtonElement>('.btn-chip-workspace')!.click();
+  await until('workspace menu', () => $$('.ctx-menu .btn-pick-workspace').length > 0);
+  const picks = $$('.ctx-menu .btn-pick-workspace').map((b) => b.textContent ?? '');
+  expect(picks.some((t) => t.endsWith('/work/hold-wt'))).toBe(true);
+  expect(picks.some((t) => t.includes('hold-wt-hqc-gone'))).toBe(false);
+  $<HTMLButtonElement>('.btn-chip-workspace')!.click();
+  await settle();
+
+  // Its row in the project's settings: the mark and Remove, nothing else.
+  location.hash = `#/p/${pid}/settings`;
+  const row = () => $$('.workspace-row').find((r) => r.querySelector('.workspace-path')?.textContent?.endsWith('/work/hold-wt-hqc-gone'));
+  await until('missing row', () => row()?.querySelector('.workspace-missing'));
+  expect(row()!.classList.contains('is-missing')).toBe(true);
+  expect(row()!.querySelector('.workspace-missing')!.textContent).toBe(`Folder missing on ${app.workerName(gone.worker_id)}`);
+  expect(row()!.querySelector('.btn-rules')).toBeNull();
+  expect(row()!.querySelector('.mirror-toggle')).toBeNull();
+  expect(row()!.querySelector('.btn-remove-workspace')!.textContent).toBe('Remove');
+
+  // Remove: its session goes to the archive; the worker is asked to delete nothing.
+  row()!.querySelector<HTMLButtonElement>('.btn-remove-workspace')!.click();
+  await until('dialog', () => $('.delete-folder'));
+  expect($('.delete-what')!.textContent).toContain('already gone from the worker');
+  expect(button('Delete folder', '.delete-folder')).toBeUndefined();
+  button('Remove from project', '.delete-folder')!.click();
+  await until('removed', () => !row() && !$('.delete-folder'));
+  const removed = mock.removedWorkspaces.find((w) => w.path.endsWith('/work/hold-wt-hqc-gone'));
+  expect(removed).toBeDefined();
+  expect(removed?.folder_removed).toBeUndefined();
 });
 
 it('starts a session of an ACP agent of the worker from the agent chip (SPEC §8.2)', async () => {

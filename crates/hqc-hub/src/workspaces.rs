@@ -119,6 +119,9 @@ pub async fn create_worktree(
     if origin.state() != WorkspaceState::Ready {
         return Err(invalid("the origin's folder is not ready"));
     }
+    if origin.missing {
+        return Err(invalid(&crate::rules::missing_message(app, &origin).await?));
+    }
     let branch = b.branch.as_deref().map(str::trim).unwrap_or("");
     check_branch(branch).map_err(|e| ApiError::Invalid("invalid_branch", e))?;
     let base = b.base.as_deref().map(str::trim).filter(|s| !s.is_empty());

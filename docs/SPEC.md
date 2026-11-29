@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.281, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
+Version 0.282, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -306,7 +306,8 @@ the workspace is created and on every `hello`, by the rule of §14; the worker n
 (dir/clone/worktree), `origin_workspace_id` and `branch` (since 0.60, T46; hub migration `0029`),
 `mirror_enabled` (since 0.23 `true` by default: the
 Claude Code session mirror is on for every workspace; the switch is `PATCH`, §6, §9.2), hqc's allow
-rules, `state` and `error` (since 0.58, T45; hub migration `0028`).
+rules, `state` and `error` (since 0.58, T45; hub migration `0028`), `missing` (since 0.282, hub
+migration `0065`).
 
 `state` — `ready` (the folder exists; every workspace before 0.58), or for a folder hqc makes
 (`kind: clone` or `worktree`, `created_by_hqc: true`) `creating` while the worker clones or adds
@@ -314,6 +315,18 @@ the worktree and `failed` when it
 could not, with the worker's reason in `error`; only the record is left then (the worker removed
 what it had created). Only a `ready` workspace takes sessions (`409 workspace_not_ready`) and gets
 `mirror.set` and `workspace.rules`; a `creating` one is not deleted (`409 workspace_creating`).
+
+`missing` (since 0.282) — the worker reported the folder of a `ready` workspace gone from its disk
+(removed outside hqc, say a worktree removed with `git worktree remove`, or no longer a
+directory): it answered `workspace.rules` with `error {workspace_missing}` (§5.3). An `ack` to a
+later `workspace.rules` clears it, as does a move of a session into the folder, whose `fs.stat`
+found it (§6). While it is set the hub sends the folder `workspace.rules` only after each `hello`
+(so a worker reports a gone folder at most once per connection and a folder that came back is
+seen again), takes no new session in it (`409 workspace_missing`, "the folder <path> is gone from
+<worker>"), makes no worktree of it (`400 invalid_origin`), and a start of one of its sessions
+fails on the hub with the same reason (`system agent_start_failed`, §5.2) instead of going to the
+worker. Removing such a workspace deletes only its record: there is nothing left to delete on the
+worker (§13.2). The state stays `ready`: the folder may come back.
 
 `origin_workspace_id` (since 0.60, T46) — for `kind: worktree`, the workspace it is a git worktree
 of: a `ready` workspace of the same project and worker that is not a worktree itself (decided for
@@ -1540,7 +1553,14 @@ MCP calls (worker → hub → worker):
   worker, an empty list included, so a list emptied while the worker was away is emptied there.
   The worker accepts only a folder inside `allowed_roots` (after resolving symlinks), otherwise
   `error {invalid_frame}`; it replaces the list it keeps for the folder in memory, which running
-  sessions use at their next permission request.
+  sessions use at their next permission request. Since 0.282 an absolute path without `.`/`..`
+  that lies inside `allowed_roots` as written but is not a directory (gone, or a file now) is
+  answered `error {workspace_missing}` (not retryable) and logged at info, so it does not reach
+  the worker's service session (§10.2); a path outside `allowed_roots` stays `invalid_frame` with a
+  warning, a configuration problem the owner should see. Judging the path as written tells the
+  hub nothing of the disk outside the roots. The hub marks the workspace `missing` on
+  `workspace_missing` and clears the mark on an `ack` (§3 Workspace); a hub before 0.282 logs the
+  error as any other.
 - `permissions.inspect` {request_id, path, command?, tool?} → `result {request_id, mode,
   allow_auto, sources[{source, allow[], deny[], ask[], error?}], hqc[], check?{verdict, rule?,
   source?, parts, uncovered, suggestions[]}}` (since 0.52, T48) — the rules screen (§6). `path` must
@@ -1926,7 +1946,8 @@ the rest is marked "later"):
   workspace_creating`; while worktree records name it as their origin (since 0.60, any state):
   `409 workspace_in_use` ("N worktree(s) of this workspace exist; delete them first"), checked
   before the worker is asked. `remove_folder=true` (since 0.58, T45) only for a `ready` workspace with
-  `created_by_hqc` (else `400`): after the session check the hub sends `workspace.delete` (§5.3)
+  `created_by_hqc` (else `400`); for one marked `missing` (since 0.282) it is ignored and only the
+  record goes, the worker is not asked: after the session check the hub sends `workspace.delete` (§5.3)
   and deletes the record once the worker answered; worker offline `409 worker_offline`, no
   answer in 60 s `504 worker_timeout`, refused by the worker `400 invalid_path` (also a worktree
   with uncommitted files without `force`) — the record stays in all three. `force=true` (since
@@ -1936,8 +1957,9 @@ the rest is marked "later"):
   workspace with `created_by_hqc` (else `400`); offline `409 worker_offline`, no answer `504
   worker_timeout`. The workspace object is `{id, project_id, worker_id, path, label,
   environment, kind, origin_workspace_id?, branch?, ephemeral, marked_for_deletion,
-  created_by_hqc, mirror_enabled, hqc_rules, state, error?, created_at, updated_at}`
-  (`api.workspace.json`, `api.workspace.worktree.json`, `api.workspace.ephemeral.json`;
+  created_by_hqc, mirror_enabled, hqc_rules, state, error?, missing?, created_at, updated_at}`
+  (`api.workspace.json`, `api.workspace.worktree.json`, `api.workspace.ephemeral.json`,
+  `api.workspace.missing.json`; `missing` since 0.282, only when `true`, §3 Workspace;
   `hqc_rules` since 0.52 — how many hqc rules
   the folder has; `state`, `error` since 0.58, §3 Workspace; a client reads a missing `state`
   as `ready`; `origin_workspace_id`, `branch` since 0.60; `marked_for_deletion` since 0.61, §3
@@ -1945,7 +1967,11 @@ the rest is marked "later"):
   next to "Add a workspace" — the worker, the URL, the parent folder from the same folder tree
   (or typed), the folder name (the repository's by default) and an optional branch; a clone's
   row shows "Cloning…" (the list is read again every second meanwhile), then the workspace, or
-  "Clone failed" with the worker's error and "Remove" (the record only). "Remove" on a ready
+  "Clone failed" with the worker's error and "Remove" (the record only). Since 0.282 a
+  workspace marked `missing` shows "Folder missing on <worker>" on its row and only "Remove":
+  the record goes, never the folder (the dialog, when sessions or worktrees open it, says the
+  folder is already gone and offers only "Remove from project"); the new session window does not
+  offer it in the workspace chip, nor takes it as the default. "Remove" on a ready
   folder hqc created opens a dialog with the worker's inspection — the uncommitted files ("and N
   more"), the branches with their commits on no remote, "not a git repository", or that nothing
   would be lost — and "Delete folder", "Remove from project only", "Cancel"; with the worker
@@ -3888,6 +3914,7 @@ is open in VS Code: close it there and take it over again", §9.3), `vscode_acti
 before 30 s of silence without registry data, §9.3), `system_session` (the worker's service
 session, §10.2), `request_closed`, `no_workspace`, `worker_offline`, `workspace_conflict`,
 `workspace_in_use`, `workspace_creating` and `workspace_not_ready` (since 0.58, §3 Workspace),
+`workspace_missing` (since 0.282, §3 Workspace),
 `personal_project`, `push_limit`, `schedule_limit` (§20), `conflict`, `worker_online` (replacing a
 connected worker, §5.1), `worker_not_revoked` and `worker_has_sessions` (deleting a worker; the
 latter with `sessions_count`); `400`: `bad_request`,
@@ -7683,7 +7710,8 @@ own branch. An origin is not deleted, record or folder, while worktree records o
 session is archived; it is marked "for deletion" and shows a button;
 deletion is always confirmed. Since 0.61 (T47): the mark is `marked_for_deletion`, computed by
 the hub (§3 Workspace), and the button is "Delete" on the workspace's row in the project
-settings, which opens the dialog above; the folder goes only through it.
+settings, which opens the dialog above; the folder goes only through it. Since 0.282 a workspace
+marked `missing` (§3 Workspace) is only a record: removing it never sends `workspace.delete`.
 
 ### 13.3 Project session template (backlog since 0.50)
 An optional project setting: `{workspace_id, cwd_pattern: "<slug>", prompt}`.
@@ -9014,6 +9042,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.281 → 0.282 (a workspace whose folder is gone)
+§3 Workspace, §5.3, §6, §13.2: a folder deleted outside hqc (a worktree removed with `git worktree
+remove`) kept its record, and after every `hello` the hub sent it `workspace.rules`, which the
+worker refused with a warning in its service session, one per such folder on each reconnect. The
+worker now answers `workspace.rules` of a path inside `allowed_roots` that is not a directory with
+the new `error {workspace_missing}`, logged at info; a path outside the roots stays
+`invalid_frame` with a warning. The hub marks the workspace `missing` (hub migration `0065`,
+`missing?` in the workspace object, `api.workspace.missing.json`), sends it `workspace.rules` only
+after each `hello`, clears the mark on an `ack` (or a move of a session into the folder), refuses
+a new session there with `409 workspace_missing` ("the folder <path> is gone from <worker>"), a
+worktree of it with `400 invalid_origin`, and fails a start of one of its sessions on the hub with
+that reason. Removing it deletes only the record, also with `remove_folder`. The client shows
+"Folder missing on <worker>" with "Remove" on its row in the project settings, and the new session
+window does not offer it.
 
 ### 0.280 → 0.281 (an ACP agent's models and thinking levels; paths in the agent's text)
 §3, §5.3, §5.4, §6, §8.2: an ACP agent's session showed only the agent's name in the header, and

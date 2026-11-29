@@ -2138,6 +2138,9 @@ export interface Workspace {
   /** `creating` while the worker clones, `failed` with `error` when it could not (T45). */
   state: WorkspaceState | Unknown;
   error?: string;
+  /** The worker reported the folder gone from its disk (SPEC 0.282): no session starts in it,
+   *  and removing it deletes only the record. */
+  missing: boolean;
   created_at: string;
 }
 
@@ -2164,6 +2167,7 @@ export function parseWorkspace(v: unknown): Workspace {
     // A hub before T45 sends none: every folder it knows exists.
     state: present(o, 'state') ? tolerantEnum(o, 'state', WORKSPACE_STATES) : 'ready',
     error: optStr(o, 'error'),
+    missing: o.missing === true,
     created_at: str(o, 'created_at'),
   };
 }

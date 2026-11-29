@@ -542,7 +542,8 @@ export function NewSessionChips({
       }));
       menu = <ContextMenu {...at} label="Mode" items={items} />;
     } else if (open.chip === 'workspace') {
-      const items: MenuEntry[] = (list ?? []).map((w) => ({
+      // A folder gone from its worker is not offered (SPEC 0.282).
+      const items: MenuEntry[] = (list ?? []).filter((w) => !w.missing).map((w) => ({
         label: `${workspaceName(w)}${w.id === project?.default_workspace_id ? ' (default)' : ''}`,
         detail: [app.workerName(w.worker_id), homePath(w.path)].filter(Boolean).join(':'),
         cls: 'btn-pick-workspace',

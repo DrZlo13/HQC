@@ -845,6 +845,8 @@ pub async fn delete_workspace(
         }
     }
     match ws.state() {
+        // A folder the worker reported gone has nothing left to delete there (SPEC 0.282).
+        WorkspaceState::Ready if q.remove_folder && ws.missing => {}
         WorkspaceState::Ready if q.remove_folder && ws.created_by_hqc => {
             let n = db::live_sessions_in_workspace(&app.db, ws.id).await?;
             if n > 0 {
@@ -1236,6 +1238,13 @@ async fn session_workspace(
         )
     };
     let w = picked_workspace(app, project, b).await?.ok_or_else(none)?;
+    // Nor has a folder the worker reported gone (SPEC 0.282).
+    if w.missing {
+        return Err(ApiError::Conflict(
+            "workspace_missing",
+            crate::rules::missing_message(app, &w).await?,
+        ));
+    }
     // A clone that runs or failed has no folder to start in (T45).
     match w.state() {
         WorkspaceState::Ready => Ok(w),

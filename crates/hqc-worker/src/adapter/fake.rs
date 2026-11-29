@@ -61,6 +61,8 @@ pub enum FakeCall {
     PermissionMode(Uuid, PermissionMode),
     /// A model switch of the running process.
     Model(Uuid, String),
+    /// A switch of another setting of the running process (SPEC 0.281): category, value.
+    AgentConfig(Uuid, String, String),
     /// A side question asked the running process.
     SideQuestion {
         session_id: Uuid,
@@ -339,6 +341,15 @@ impl Adapter for FakeAdapter {
 
     async fn set_model(&mut self, model: &str) -> anyhow::Result<()> {
         self.record(FakeCall::Model(self.session_id, model.into()));
+        Ok(())
+    }
+
+    async fn set_agent_config(&mut self, category: &str, value: &str) -> anyhow::Result<()> {
+        self.record(FakeCall::AgentConfig(
+            self.session_id,
+            category.into(),
+            value.into(),
+        ));
         Ok(())
     }
 

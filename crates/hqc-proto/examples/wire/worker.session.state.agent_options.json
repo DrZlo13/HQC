@@ -1,0 +1,30 @@
+{
+  "id": "w-3d",
+  "type": "session.state",
+  "payload": {
+    "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+    "process_state": "running",
+    "runtime_session_id": "9b0c6f0e-3a51-4f7e-9d1c-2a8e5d4b7c10",
+    "locked_by": "hqc",
+    "permission_mode": "ask",
+    "agent_options": [
+      {
+        "id": "model",
+        "category": "model",
+        "name": "Model",
+        "current": "model-a",
+        "values": [
+          { "value": "model-a", "name": "Model A" },
+          { "value": "model-b", "name": "Model B", "description": "Faster" }
+        ]
+      },
+      {
+        "id": "thought_level",
+        "category": "thought_level",
+        "name": "Thinking",
+        "current": "medium",
+        "values": [{ "value": "low" }, { "value": "medium" }, { "value": "high" }]
+      }
+    ]
+  }
+}

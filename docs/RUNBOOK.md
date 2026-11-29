@@ -1274,10 +1274,17 @@ headless Linux box the keyring needs a D-Bus session (`export $(dbus-launch)`). 
 command = "/usr/local/bin/agy"          # absolute: `command -v agy`
 args = ["acp"]
 environments = ["default"]              # the environments whose folders may run it
-modes = { ask = "default", ask_also = ["plan"] }   # agy's mode for Ask; `plan` (read-only) counts as Ask too [verify]; no auto mode since 1.5.18
+modes = { ask = "default", auto = "auto", ask_also = ["plan"] }   # agy's modes for Ask and Auto; `plan` (read-only) counts as Ask too
 allow_all_args = ["--dangerously-skip-permissions"]   # Allow all, only with [permissions] allow_all
 warning = "Google's consumer terms lean against third-party clients of Antigravity; accounts were suspended for it in Feb 2026. Use at your own risk; a spare Google account is safer."
 ```
+
+agy 1.5.20 has the modes `default`, `accept-edits`, `auto` and `plan`. `accept-edits` is not
+mapped: hqc never sets it, and if the agent moves there by itself hqc takes it as Allow all, as
+any mode the table does not name. agy offers its models and thinking levels as config options:
+the chat's header lists them once a session of it has started, and the new session window offers
+the models agy offered in its last session on the worker (none before the first). agy reports no
+account limits over ACP, so the client shows none for it.
 
 **The terms.** Running `agy` from hqc on a Google AI Pro, Ultra or free account is at the owner's
 risk: Antigravity's Additional Terms §6 forbid "using third party software, tools, or services

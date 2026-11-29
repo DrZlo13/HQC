@@ -865,6 +865,7 @@ async fn the_answer_goes_before_the_stop_at_shutdown() {
             foreground_calls: vec![],
             activity: None,
             agent_cwd: None,
+            agent_options: vec![],
         });
         stop.cancel();
         let mut answered = false;
@@ -1055,6 +1056,7 @@ async fn a_sessions_state_goes_after_the_holder_report_of_its_transcript() {
         foreground_calls: vec![],
         activity: None,
         agent_cwd: None,
+        agent_options: vec![],
     });
     let mut order = vec![];
     while order.len() < 2 {

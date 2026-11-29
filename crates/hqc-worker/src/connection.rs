@@ -696,6 +696,7 @@ fn frame_type(f: &HubFrame) -> &'static str {
         HubFrame::SessionKill { .. } => "session.kill",
         HubFrame::SessionPermissionMode { .. } => "session.permission_mode",
         HubFrame::SessionModel { .. } => "session.model",
+        HubFrame::SessionAgentConfig { .. } => "session.agent_config",
         HubFrame::ApprovalResponse { .. } => "approval.response",
         HubFrame::ClarifyResponse { .. } => "clarify.response",
         HubFrame::FsStat(_) => "fs.stat",

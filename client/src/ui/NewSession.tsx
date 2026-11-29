@@ -511,6 +511,9 @@ export function NewSessionChips({
   // SPEC §8.6: Codex on the workspace's worker.
   const codex = withModel ? app.codexFor(workspace?.worker_id) : undefined;
   const chosenCodex = !chosenAgent && !!values.codex && !!codex;
+  // SPEC 0.281: the models the chosen ACP agent offered in its last session on the worker.
+  const agentModels = chosenAgent?.config?.find((o) => o.category === 'model');
+  const agentModel = agentModels && values.model ? agentModels.values.find((v) => v.value === values.model) : undefined;
   const close = () => setOpen(null);
   // Enter in a menu's field closes it: the field has set its value already.
   const enterCloses = (e: KeyboardEvent) => {
@@ -698,6 +701,20 @@ export function NewSessionChips({
         },
       }));
       menu = <ContextMenu {...at} label="Permissions" items={items} />;
+    } else if (open.chip === 'model' && agentModels) {
+      const items: MenuEntry[] = [
+        { label: 'Default', cls: 'btn-acp-model', checked: !agentModel, onSelect: () => onChange({ model: undefined }) },
+        ...agentModels.values.map(
+          (v): MenuEntry => ({
+            label: v.name || v.value,
+            title: v.description,
+            cls: 'btn-acp-model',
+            checked: agentModel?.value === v.value,
+            onSelect: () => onChange({ model: v.value }),
+          }),
+        ),
+      ];
+      menu = <ContextMenu {...at} label="Model" items={items} />;
     } else if (open.chip === 'model' && chosenCodex) {
       // SPEC §8.6: the models Codex named for its account.
       const items: MenuEntry[] = [
@@ -792,6 +809,16 @@ export function NewSessionChips({
           <IconModel />,
           <span class="new-chip-text">
             Agent: <b>{chosenAgent ? chosenAgent.name : chosenCodex ? 'Codex' : 'Claude Code'}</b>
+          </span>,
+        )}
+      {withModel &&
+        chosenAgent &&
+        agentModels &&
+        chip(
+          'model',
+          <IconModel />,
+          <span class="new-chip-text">
+            Model: <b>{agentModel ? agentModel.name || agentModel.value : 'default'}</b>
           </span>,
         )}
       {withModel &&

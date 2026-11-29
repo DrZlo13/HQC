@@ -7912,7 +7912,18 @@ button.ps-look {
   font: inherit;
   text-align: inherit;
   text-decoration: underline dotted;
-  cursor: copy;
+  cursor: pointer;
+}
+
+/* Inline code that is a path keeps its look (SPEC 0.281). */
+.md-path-code {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.md-path-code:hover > code {
+  text-decoration: underline dotted;
 }
 
 .md-path-note {

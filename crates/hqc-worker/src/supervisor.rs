@@ -100,6 +100,8 @@
 //!   model does the same. A switch the runtime refuses leaves the model it kept
 //!   ([`AdapterEvent::ModelKept`]). A session on a provider (SPEC 0.144) keeps the provider's
 //!   model: the hub changes a provider with a restart.
+//! - Agent settings (SPEC 0.281): `session.agent_config` likewise, each changed category through
+//!   [`Adapter::set_agent_config`]; one dropped reaches the agent at its next start.
 //! - `idle_timeout` (SPEC §17.3): an idle process (no turn, the runtime's own included:
 //!   [`Adapter::runs_own_turn`]; no subagent running, no background task the runtime lists:
 //!   [`AdapterEvent::BackgroundTasks`]) is killed, the next input resumes it; one whose agent
@@ -119,7 +121,7 @@
 //!   connect; a session whose agent runs that transcript stops after its turn, as for
 //!   another writer.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -392,6 +394,11 @@ enum Cmd {
     Model {
         id: String,
         model: Option<String>,
+    },
+    /// The session's other agent settings from now on (SPEC 0.281), already checked.
+    AgentConfig {
+        id: String,
+        config: BTreeMap<String, String>,
     },
     Approval {
         id: String,
@@ -789,6 +796,18 @@ impl Supervisor {
                     return;
                 }
                 (session_id, Cmd::Model { id, model })
+            }
+            HubFrame::SessionAgentConfig {
+                session_id,
+                agent_config,
+            } => {
+                if !self.sessions.contains_key(&session_id) {
+                    // Nothing runs: the next `session.start` carries it.
+                    self.link.reply(&id, ack(None));
+                    return;
+                }
+                let config = crate::config::valid_agent_config(&agent_config);
+                (session_id, Cmd::AgentConfig { id, config })
             }
             HubFrame::ApprovalResponse {
                 session_id,
@@ -1320,6 +1339,7 @@ impl Supervisor {
             foreground_calls: Vec::new(),
             activity: None,
             agent_cwd: None,
+            agent_options: Vec::new(),
             stop_asked: false,
             stopped_by_move: 0,
             quiet_out: Vec::new(),
@@ -1350,6 +1370,7 @@ fn id_of(c: &Cmd) -> String {
         | Cmd::Kill { id }
         | Cmd::PermissionMode { id, .. }
         | Cmd::Model { id, .. }
+        | Cmd::AgentConfig { id, .. }
         | Cmd::Approval { id, .. }
         | Cmd::Clarify { id, .. }
         | Cmd::Secret { id, .. } => id.clone(),
@@ -1604,6 +1625,9 @@ struct Session {
     /// Where the process works when that is not the session's work directory
     /// ([`AdapterEvent::Cwd`]), repeated in every `session.state`.
     agent_cwd: Option<String>,
+    /// What the agent offers for its model and thinking level ([`AdapterEvent::AgentOptions`]),
+    /// repeated in every `session.state`.
+    agent_options: Vec<hqc_proto::frame::AgentOption>,
     /// A `session.stop` came since the last end of a turn: an input the runtime drops then
     /// was cancelled by the person, not lost ([`Session::end_turn`]).
     stop_asked: bool,
@@ -1727,6 +1751,7 @@ impl Session {
                     // Switches the worker missed while it was offline (T38).
                     self.switch_mode(spec.permission_mode).await;
                     self.switch_model(spec.model.clone()).await;
+                    self.switch_agent_config(spec.agent_config.clone()).await;
                     // Another folder is a move (SPEC §5.3): the agent goes there once no turn
                     // and no subagent runs; the same folder again cancels a move still waiting.
                     let moving = spec.workdir != self.spec.workdir;
@@ -1935,6 +1960,10 @@ impl Session {
             }
             Cmd::Model { id, model } => {
                 self.switch_model(model).await;
+                self.link.reply(&id, ack(None));
+            }
+            Cmd::AgentConfig { id, config } => {
+                self.switch_agent_config(config).await;
                 self.link.reply(&id, ack(None));
             }
             Cmd::Approval {
@@ -2215,6 +2244,29 @@ impl Session {
         }
     }
 
+    /// The agent's other settings (SPEC 0.281): a running agent takes each changed value at once;
+    /// a category dropped goes back to the agent's default at its next start.
+    async fn switch_agent_config(&mut self, config: BTreeMap<String, String>) {
+        if self.spec.agent_config == config {
+            return;
+        }
+        tracing::info!(session_id = %self.id, ?config, "agent settings switched");
+        let changed: Vec<(String, String)> = config
+            .iter()
+            .filter(|(k, v)| self.spec.agent_config.get(*k) != Some(*v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        self.spec.agent_config = config;
+        if self.state == ProcessState::Stopped {
+            return;
+        }
+        for (k, v) in changed {
+            if let Err(e) = self.adapter.set_agent_config(&k, &v).await {
+                tracing::warn!(session_id = %self.id, category = %k, value = %v, "agent setting not switched until the next start: {e:#}");
+            }
+        }
+    }
+
     async fn switch_model(&mut self, model: Option<String>) {
         if self.spec.model == model {
             return;
@@ -2276,7 +2328,7 @@ impl Session {
     }
 
     /// The spec of a waiting move becomes the session's, with what changed since that start
-    /// (token, mode, model) kept.
+    /// (token, mode, model, agent settings) kept.
     fn take_move(&mut self) {
         let Some(next) = self.moving.take() else {
             return;
@@ -2285,6 +2337,7 @@ impl Session {
             session_token: self.spec.session_token.clone(),
             permission_mode: self.spec.permission_mode,
             model: self.spec.model.clone(),
+            agent_config: self.spec.agent_config.clone(),
             ..*next
         };
     }
@@ -3287,6 +3340,12 @@ impl Session {
                     self.send_state();
                 }
             }
+            AdapterEvent::AgentOptions(o) => {
+                if self.agent_options != o {
+                    self.agent_options = o;
+                    self.send_state();
+                }
+            }
             AdapterEvent::Commands(c) => {
                 if self.commands.as_ref() != Some(&c) {
                     self.commands = Some(c);
@@ -3752,6 +3811,7 @@ impl Session {
             self.activity = None;
             // The next process starts in the work directory.
             self.agent_cwd = None;
+            self.agent_options.clear();
             for q in std::mem::take(&mut self.side_pending) {
                 self.side_answer(q, None, Some(SIDE_PROCESS_ENDED));
             }
@@ -3788,6 +3848,7 @@ impl Session {
             foreground_calls: self.foreground_calls.clone(),
             activity: self.activity.clone(),
             agent_cwd: self.agent_cwd.clone(),
+            agent_options: self.agent_options.clone(),
         });
     }
 

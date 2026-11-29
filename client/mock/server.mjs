@@ -224,7 +224,20 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       last_read_seq: s.read_seq,
       ...(s.held_by && !s.holder_hidden ? { held_by: s.held_by } : {}),
       ...modes(s),
+      ...agentOptions(s),
     };
+  }
+
+  // SPEC 0.281: what agy offers for its model and thinking level; its session reports them, the
+  // set ones current, as if its process ran.
+  const AGY_CONFIG = [
+    { id: 'model', category: 'model', name: 'Model', values: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-4-flash', name: 'Gemini 4 Flash', description: 'Faster' }] },
+    { id: 'thought_level', category: 'thought_level', name: 'Thinking', values: ['low', 'medium', 'high', 'xhigh'].map((v) => ({ value: v, name: v[0].toUpperCase() + v.slice(1) })) },
+  ];
+  function agentOptions(s) {
+    if (!s.acp_agent) return {};
+    const current = { model: s.model ?? 'gemini-4-neon', thought_level: s.agent_config?.thought_level ?? 'medium' };
+    return { agent_options: AGY_CONFIG.map((o) => ({ ...o, current: current[o.category] })) };
   }
 
   // T38: the mode hqc asks for and the one the mock worker runs (it allows auto).
@@ -257,6 +270,15 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
         throw fail(400, 'bad_request', 'model must be 1..64 characters of A-Z a-z 0-9 . _ : -');
       }
       s.model = body.model ?? undefined;
+    }
+    // SPEC 0.281: the thinking level, merged; `null` drops it.
+    if (body?.agent_config !== undefined) {
+      for (const [k, v] of Object.entries(body.agent_config ?? {})) {
+        if (k !== 'thought_level') throw fail(400, 'bad_request', `agent_config has no category ${k}`);
+        s.agent_config = { ...s.agent_config };
+        if (v === null) delete s.agent_config[k];
+        else s.agent_config[k] = String(v);
+      }
     }
     // SPEC 0.148: only on a worker whose worker.toml has `browser = true`.
     if (body?.browser !== undefined) {
@@ -291,6 +313,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
         runtime: s.acp_agent ? 'acp' : s.codex ? 'codex' : 'claude_code',
         ...(s.acp_agent ? { acp_agent: s.acp_agent } : {}),
         ...(s.model ? { model: s.model } : {}),
+        ...(s.agent_config && Object.keys(s.agent_config).length ? { agent_config: s.agent_config } : {}),
         runtime_session_id: s.id,
         process_state: s.turn ? 'running' : 'stopped',
         disallowed_tools: [],
@@ -314,6 +337,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       // As if a process of the session had reported them (T27): `/` completes them.
       commands: MOCK_COMMANDS,
       ...modes(s),
+      ...agentOptions(s),
     };
   }
 
@@ -1676,7 +1700,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   route('GET', '/api/mock/artifacts/:id', (p) => ({ artifact_id: p.id, note: 'mock artifact' }));
   // Workers as the hub lists them (SPEC §6): `revoked` only with `include_revoked=1`.
   const allWorkers = () =>
-    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.18', environments: ['default'] }], codex: { version: '0.172.0', signed_in: true, environments: ['default'], models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
+    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', environments: ['default'], config: AGY_CONFIG }], codex: { version: '0.172.0', signed_in: true, environments: ['default'], models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
       revoked.has(w.id) ? { ...w, status: 'revoked', revoked_at: new Date().toISOString() } : w,
     );
   route('GET', '/api/workers', (_, __, q) => ({

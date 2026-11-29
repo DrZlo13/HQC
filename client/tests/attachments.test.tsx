@@ -1065,7 +1065,7 @@ describe('paths of the working copy', () => {
     await act(async () => paths[0].click());
     await flush();
     expect(writeText).toHaveBeenLastCalledWith('src/main.rs:42');
-    expect(paths[0].querySelector('.md-path-note')!.textContent).toBe('path copied');
+    expect(paths[0].querySelector('.md-path-note')!.textContent).toBe('Copied');
     await act(async () => paths[1].click());
     expect(writeText).toHaveBeenLastCalledWith('docs/SPEC.md');
     // No link to the hub is made of it.

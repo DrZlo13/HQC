@@ -168,6 +168,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
     // As `Config::check_start` gives it: canonical (/var -> /private/var on macOS).
     let workdir = &workdir.canonicalize().unwrap();
     StartSpec {
+        agent_config: Default::default(),
         session_id,
         runtime: Runtime::ClaudeCode,
         model: Some("claude-haiku-5-5".into()),
@@ -300,6 +301,7 @@ fn shape(events: &[AdapterEvent]) -> Vec<String> {
             AdapterEvent::RuntimeSessionId(_) => "runtime_session_id".into(),
             AdapterEvent::Title(_) => "title".into(),
             AdapterEvent::Cwd(_) => "cwd".into(),
+            AdapterEvent::AgentOptions(_) => "agent_options".into(),
             AdapterEvent::Commands(_) => "commands".into(),
             AdapterEvent::Wakeup(at) => format!("wakeup:{}", at.is_some()),
             // Every `system/init` carries it; the T38 tests look at it on their own.

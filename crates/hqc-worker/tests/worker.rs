@@ -6491,6 +6491,83 @@ async fn model_is_started_and_switched() {
     w.stop().await;
 }
 
+// SPEC 0.281: the agent's settings other than its model come with `session.start` and are
+// switched by `session.agent_config`, each changed category at once; an unknown category is
+// dropped; what the agent offers goes in `session.state.agent_options` until it stops.
+#[tokio::test]
+async fn agent_config_is_started_and_switched() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let mut start = env.start_payload(sid);
+    start["agent_config"] = json!({"thought_level": "high", "mode": "plan"});
+    let f = c.frame("session.start", start.clone()).await;
+    ack_of(&mut c, &f).await;
+    let configs: Vec<_> = adapters
+        .start_specs()
+        .into_iter()
+        .map(|s| s.agent_config)
+        .collect();
+    assert_eq!(
+        configs,
+        [std::collections::BTreeMap::from([(
+            "thought_level".to_string(),
+            "high".to_string()
+        )])]
+    );
+
+    let options = vec![hqc_proto::frame::AgentOption {
+        id: "effort".into(),
+        category: "thought_level".into(),
+        name: None,
+        current: Some("high".into()),
+        values: vec![hqc_proto::frame::AgentOptionValue {
+            value: "high".into(),
+            name: Some("High".into()),
+            description: None,
+        }],
+    }];
+    adapters
+        .emit(sid, AdapterEvent::AgentOptions(options.clone()))
+        .await;
+    loop {
+        let st = c.expect("session.state").await;
+        if st["payload"]["agent_options"] == json!(options) {
+            break;
+        }
+    }
+
+    let f = c
+        .frame(
+            "session.agent_config",
+            json!({"session_id": sid, "agent_config": {"thought_level": "low"}}),
+        )
+        .await;
+    assert_eq!(reply_to(&mut c, &f).await["type"], "ack");
+    adapters
+        .wait_for(
+            "the switch",
+            has_call(FakeCall::AgentConfig(
+                sid,
+                "thought_level".into(),
+                "low".into(),
+            )),
+        )
+        .await;
+    w.shutdown.cancel();
+    loop {
+        let st = c.expect("session.state").await;
+        if st["payload"]["process_state"] == "stopped" {
+            assert!(st["payload"].get("agent_options").is_none(), "{st}");
+            break;
+        }
+    }
+}
+
 // SPEC §8.1, 0.180: a tool result's whole text and images are uploaded for its session before
 // the event goes, which names them, and the adapter's next event comes after it; a refused
 // upload leaves its field out and the event goes as it was.

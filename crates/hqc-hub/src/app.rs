@@ -83,6 +83,10 @@ pub struct Inner {
     /// worker last reported it (`session.state.agent_cwd`), while the agent runs
     /// ([`AppState::agent_cwd`]).
     agent_cwd: Mutex<HashMap<Uuid, String>>,
+    /// Session -> what its agent offers for its model and thinking level, as its worker last
+    /// reported it (`session.state.agent_options`, SPEC 0.281), while the agent runs
+    /// ([`AppState::agent_options`]).
+    agent_options: Mutex<HashMap<Uuid, Vec<hqc_proto::frame::AgentOption>>>,
     /// The MCP sessions open to the owners' remote MCP servers and the relay requests in
     /// flight (SPEC 0.235).
     pub mcp_upstream: crate::mcp_servers::Upstreams,
@@ -195,6 +199,7 @@ impl AppState {
             foreground_calls: Mutex::default(),
             activity: Mutex::default(),
             agent_cwd: Mutex::default(),
+            agent_options: Mutex::default(),
             mcp_upstream: Default::default(),
             config,
         }))
@@ -447,6 +452,31 @@ impl AppState {
             Some(c) => all.insert(session_id, c.clone()).as_ref() != Some(&c),
             None => all.remove(&session_id).is_some(),
         }
+    }
+
+    /// What the session's agent offers for its model and thinking level as its worker reported
+    /// it in `session.state`; empty drops it. In memory, like [`AppState::set_agent_cwd`].
+    /// Whether it changed.
+    pub fn set_agent_options(
+        &self,
+        session_id: Uuid,
+        options: Vec<hqc_proto::frame::AgentOption>,
+    ) -> bool {
+        let mut all = self.agent_options.lock().unwrap();
+        if options.is_empty() {
+            return all.remove(&session_id).is_some();
+        }
+        all.insert(session_id, options.clone()).as_ref() != Some(&options)
+    }
+
+    /// What the session's agent offers for its model and thinking level now.
+    pub fn agent_options(&self, session_id: Uuid) -> Vec<hqc_proto::frame::AgentOption> {
+        self.agent_options
+            .lock()
+            .unwrap()
+            .get(&session_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Where the session's agent works now, when that is not the session's work directory.

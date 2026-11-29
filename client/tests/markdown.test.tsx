@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { parseEvent, type HqcEvent } from '../src/proto';
 import { Timeline } from '../src/timeline';
 import { ChatItems, StreamingMessage, type ChatActions } from '../src/ui/cards';
-import { Markdown, decodeEntities, markdownLine, markdownText, parseMarkdown, safeHref } from '../src/ui/Markdown';
+import { Markdown, PathHome, decodeEntities, markdownLine, markdownText, parseMarkdown, safeHref } from '../src/ui/Markdown';
+import { fileUrlPath, homeOf, vscodeFileHref, vscodeHref } from '../src/ui/vscode';
 import { copyText } from '../src/clipboard';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
@@ -179,11 +180,11 @@ describe('elements', () => {
   });
 
   it('javascript:, data: and relative links render as text', () => {
-    const el = md('[click](javascript:alert(1)) [d](data:text/html,x) [r](/api/me) [JS](JAVASCRIPT:alert(2))');
+    const el = md('[click](javascript:alert(1)) [d](data:text/html,x) [r](/api/me) [JS](JAVASCRIPT:alert(2)) [v](vbscript:x)');
     expect(el.querySelector('a')).toBeNull();
-    expect(el.textContent).toContain('[click](javascript:alert(1))');
-    expect(el.textContent).toContain('[JS](JAVASCRIPT:alert(2))');
-    expect(el.textContent).toContain('[r](/api/me)');
+    expect(el.querySelector('[href]')).toBeNull();
+    // SPEC 0.281: a link of another scheme is its text, without the brackets or the URL.
+    expect(el.textContent).toBe('click d [r](/api/me) JS v');
   });
 
   it('blockquotes, also nested and with markdown inside', () => {
@@ -530,5 +531,96 @@ describe('formulas', () => {
       '$\\href{https://e.com}{x}$',
     ]);
     expect(el.querySelector('math, a')).toBeNull();
+  });
+});
+
+// SPEC 0.281: files the agent names, as `file://` links or as absolute paths in inline code: a
+// click copies the path, ⌘/Ctrl-click opens it in VS Code.
+describe('paths of the worker', () => {
+  function mountIn(text: string, home?: string): HTMLElement {
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    act(() =>
+      render(
+        <PathHome.Provider value={home}>
+          <Markdown text={text} />
+        </PathHome.Provider>,
+        root!,
+      ),
+    );
+    return root.querySelector('.md')!;
+  }
+
+  function clipboard() {
+    const writeText = vi.fn(async (_: string) => {});
+    vi.stubGlobal('isSecureContext', true);
+    Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
+    return writeText;
+  }
+
+  it('reads file URLs and makes VS Code links', () => {
+    expect(fileUrlPath('file:///Users/me/a%20b/x.rs')).toBe('/Users/me/a b/x.rs');
+    expect(fileUrlPath('file://localhost/etc/hosts')).toBe('/etc/hosts');
+    expect(fileUrlPath('file:///a/b.rs#L42')).toBe('/a/b.rs:42');
+    for (const bad of ['file://host/a', 'https://x.y/a', 'javascript:x', '/a/b']) expect(fileUrlPath(bad), bad).toBeNull();
+    expect(vscodeFileHref('/a/b c.rs')).toBe('vscode://file/a/b%20c.rs');
+    expect(vscodeFileHref('/a/b.rs:42')).toBe('vscode://file/a/b.rs:42');
+    expect(vscodeFileHref('/a/b.rs:42:7')).toBe('vscode://file/a/b.rs:42:7');
+    expect(vscodeFileHref('/a/b.rs#L9')).toBe('vscode://file/a/b.rs:9');
+    expect(vscodeFileHref('~/x/y.ts', '/Users/me')).toBe('vscode://file/Users/me/x/y.ts');
+    expect(vscodeFileHref('~/x/y.ts')).toBeNull();
+    expect(vscodeFileHref('src/a.rs')).toBeNull();
+    expect(vscodeFileHref('//host/a')).toBeNull();
+    expect(vscodeHref('/a/b/')).toBe('vscode://file/a/b/');
+    expect(homeOf('/Users/me/work/x')).toBe('/Users/me');
+    expect(homeOf('/home/me')).toBe('/home/me');
+    expect(homeOf('/srv/x')).toBeUndefined();
+  });
+
+  it('a file:// link is its text; a click copies the path, ⌘-click opens it in VS Code', async () => {
+    const writeText = clipboard();
+    const el = mountIn('See [main.rs](file:///Users/me/p/src/main.rs#L3) now.');
+    expect(el.querySelector('a')).toBeNull();
+    expect(el.textContent).toBe('See main.rs now.');
+    const b = el.querySelector<HTMLButtonElement>('.md-path')!;
+    expect(b.getAttribute('title')).toMatch(/^\/Users\/me\/p\/src\/main\.rs:3 · click to copy, (⌘|Ctrl)-click to open in VS Code$/);
+    expect(b.dataset.open).toBe('vscode://file/Users/me/p/src/main.rs:3');
+    await act(async () => b.click());
+    await act(async () => {});
+    expect(writeText).toHaveBeenLastCalledWith('/Users/me/p/src/main.rs:3');
+    expect(b.querySelector('.md-path-note')!.textContent).toBe('Copied');
+    // ⌘-click: a vscode: link is followed, nothing is copied.
+    const followed: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      followed.push(this.href);
+    } as () => void);
+    await act(async () => {
+      b.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
+    });
+    await act(async () => {
+      b.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    });
+    expect(followed).toEqual(['vscode://file/Users/me/p/src/main.rs:3', 'vscode://file/Users/me/p/src/main.rs:3']);
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it('inline code that is a path stays code; ~/ opens only with the home known', async () => {
+    const writeText = clipboard();
+    const text = 'Edit `/Users/me/p/a.rs:42:7`, `~/notes.md`, `src/b.rs` and `cargo test`; also /Users/me/plain.rs.\n\n```\n/Users/me/block.rs\n```';
+    let el = mountIn(text);
+    let paths = [...el.querySelectorAll<HTMLButtonElement>('.md-path')];
+    expect(paths.map((p) => p.textContent)).toEqual(['/Users/me/p/a.rs:42:7', '~/notes.md', 'src/b.rs']);
+    expect(paths.every((p) => p.classList.contains('md-path-code') && p.firstElementChild?.tagName === 'CODE')).toBe(true);
+    expect(paths.map((p) => p.dataset.open)).toEqual(['vscode://file/Users/me/p/a.rs:42:7', undefined, undefined]);
+    expect(paths[1].getAttribute('title')).toBe('~/notes.md · click to copy');
+    await act(async () => paths[0].click());
+    expect(writeText).toHaveBeenLastCalledWith('/Users/me/p/a.rs:42:7');
+    act(() => render(null, root!));
+    el = mountIn(text, '/Users/me');
+    paths = [...el.querySelectorAll<HTMLButtonElement>('.md-path')];
+    expect(paths[1].dataset.open).toBe('vscode://file/Users/me/notes.md');
+    // Not prose, not a code block.
+    expect(el.querySelector('pre .md-path')).toBeNull();
+    expect(el.querySelectorAll('.md-path')).toHaveLength(3);
   });
 });

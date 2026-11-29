@@ -1252,6 +1252,11 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     str(p, 'session_id');
     if (p.model !== null) str(p, 'model');
   },
+  // SPEC 0.281: the whole map, category -> value.
+  'session.agent_config': (p) => {
+    str(p, 'session_id');
+    obj(p.agent_config, 'agent_config');
+  },
   'session.steer': (p) => {
     str(p, 'session_id');
     str(p, 'text');
@@ -1354,6 +1359,9 @@ export interface SessionSummary {
   /** The absolute folder the agent works in now when it is not the session's own (a `cd` or a
    *  worktree it entered, SPEC 0.267); absent: the session's folder. */
   agent_cwd?: string;
+  /** What the agent offers for its model and thinking level while it runs (SPEC 0.281); absent:
+   *  none. */
+  agent_options?: AgentOption[];
   /** When the user made it a favorite; absent: not one. */
   favorite_at?: string;
   /** When it was paused, then when the hub stopped its agent for the pause; absent: not paused. */
@@ -1466,6 +1474,7 @@ export function parseSummary(v: unknown): SessionSummary {
     foreground_calls: optStrArr(s, 'foreground_calls'),
     activity: optActivity(s),
     agent_cwd: optStr(s, 'agent_cwd'),
+    agent_options: optAgentOptions(s, 'agent_options'),
     favorite_at: optStr(s, 'favorite_at'),
     paused_at: optStr(s, 'paused_at'),
   };
@@ -1614,6 +1623,12 @@ export interface SessionInfo {
   /** Where the agent works now when it is not the session's folder (SPEC 0.267), as its worker
    *  last reported; absent: the session's folder. */
   agent_cwd?: string;
+  /** What the agent offers for its model and thinking level, as its worker last reported while
+   *  the agent runs (SPEC 0.281); absent: none. */
+  agent_options?: AgentOption[];
+  /** The agent's settings other than its model the user chose, category -> value
+   *  (`agent.agent_config`, SPEC 0.281: an ACP agent's `thought_level`); absent: its defaults. */
+  agent_config?: Record<string, string>;
   /** When the user made it a favorite (favorites are per user); absent: not one. */
   favorite_at?: string;
   /** When it was paused (SPEC §17.3), then, once the hub itself stopped its agent for the
@@ -1899,9 +1914,11 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     foreground_calls: optStrArr(o, 'foreground_calls'),
     activity: optActivity(o),
     agent_cwd: optStr(o, 'agent_cwd'),
+    agent_options: optAgentOptions(o, 'agent_options'),
     favorite_at: optStr(o, 'favorite_at'),
     paused_at: optStr(o, 'paused_at'),
     model: optStr(agent, 'model'),
+    agent_config: optStrMap(agent, 'agent_config'),
     runtime: optStr(agent, 'runtime'),
     acp_agent: optStr(agent, 'acp_agent'),
     provider: optProviderRef(agent),
@@ -1909,6 +1926,59 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     room_mode: oneOf(o, 'room_mode', ROOM_MODES),
     room_id: optStr(o, 'room_id'),
   };
+}
+
+/** A choice an agent offers for a setting of its own (SPEC 0.281; an ACP agent's select config
+ *  option): its model or its thinking level. */
+export interface AgentOption {
+  /** The agent's id of it. */
+  id: string;
+  /** `model` or `thought_level`. */
+  category: string;
+  name?: string;
+  /** The value set now; absent: not told. */
+  current?: string;
+  values: { value: string; name?: string; description?: string }[];
+}
+
+/** `agent_options` (or an agent's `config`): an entry or a value that does not read is left out,
+ *  so the rest still shows; absent or empty: none. */
+export function optAgentOptions(o: Obj, k: string): AgentOption[] | undefined {
+  if (!present(o, k) || !Array.isArray(o[k])) return undefined;
+  const out: AgentOption[] = [];
+  for (const e of o[k] as unknown[]) {
+    if (!e || typeof e !== 'object') continue;
+    const x = e as Obj;
+    if (typeof x.id !== 'string' || typeof x.category !== 'string' || !Array.isArray(x.values)) continue;
+    const values = (x.values as unknown[]).flatMap((v) => {
+      if (!v || typeof v !== 'object') return [];
+      const y = v as Obj;
+      if (typeof y.value !== 'string') return [];
+      return [{
+        value: y.value,
+        name: typeof y.name === 'string' ? y.name : undefined,
+        description: typeof y.description === 'string' ? y.description : undefined,
+      }];
+    });
+    if (!values.length) continue;
+    out.push({
+      id: x.id,
+      category: x.category,
+      name: typeof x.name === 'string' ? x.name : undefined,
+      current: typeof x.current === 'string' ? x.current : undefined,
+      values,
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+/** An object of strings; other values are left out; absent or empty: undefined. */
+function optStrMap(o: Obj, k: string): Record<string, string> | undefined {
+  if (!present(o, k)) return undefined;
+  const m = obj(o[k], k);
+  const out: Record<string, string> = {};
+  for (const [key, v] of Object.entries(m)) if (typeof v === 'string') out[key] = v;
+  return Object.keys(out).length ? out : undefined;
 }
 
 function optProviderRef(agent: Obj): ProviderRef | undefined {

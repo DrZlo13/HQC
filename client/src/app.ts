@@ -23,7 +23,7 @@ import type {
   Theme,
   Workspace,
 } from './proto';
-import { PROJECT_SORT_NAMES } from './proto';
+import { PROJECT_SORT_NAMES, optAgentOptions } from './proto';
 import { deleteDeviceArtifacts, deviceArtifactCache, laterArtifactCache, noArtifactCache, type ArtifactCache } from './artifactcache';
 import { deleteDeviceHistory, deviceHistoryCache, laterHistoryCache, noHistoryCache, type HistoryCache } from './historycache';
 import { ChatSession, type OutgoingFile } from './session';
@@ -650,6 +650,7 @@ export class AppState {
         foreground_calls: s.foreground_calls,
         activity: s.activity,
         agent_cwd: s.agent_cwd,
+        agent_options: s.agent_options,
         favorite_at: s.favorite_at,
         paused_at: s.paused_at,
       });
@@ -1480,8 +1481,11 @@ export class AppState {
     const workspaceId = this.newSessionWorkspace(d);
     const worker = this.workspaces.get(d.projectId)?.find((w) => w.id === workspaceId)?.worker_id;
     // An agent the chosen workspace's worker does not have is left out, as its chip does; an
-    // ACP agent takes no Claude model and no provider.
-    const acp = this.acpAgentsFor(worker).find((a) => a.name === d.acp_agent)?.name;
+    // ACP agent takes no Claude model and no provider, only one of its own models.
+    const agent = this.acpAgentsFor(worker).find((a) => a.name === d.acp_agent);
+    const acp = agent?.name;
+    // SPEC 0.281: an ACP agent takes one of the models it offers.
+    const acpModel = agent?.config?.find((o) => o.category === 'model')?.values.find((v) => v.value === d.model)?.value;
     const codex = !acp && !!d.codex && !!this.codexFor(worker);
     // A provider the chosen workspace's worker does not allow is left out, as its chip does.
     const provider = acp || codex ? undefined : this.providersFor(worker).find((p) => p.id === d.provider_id)?.id;
@@ -1489,7 +1493,7 @@ export class AppState {
       workspace_id: workspaceId,
       cwd: d.cwd.trim(),
       permission_mode: d.permission_mode,
-      model: provider || acp ? undefined : d.model,
+      model: acp ? acpModel : provider ? undefined : d.model,
       provider_id: provider,
       worktree: d.worktree,
       acp_agent: acp,
@@ -1556,7 +1560,7 @@ export class AppState {
   /** Changes the session's model (`null`: the runtime's default) or provider (`null`: the
    *  runtime's own endpoint). A running agent switches to a named model at once; `null` takes
    *  effect at its next start; a change of provider restarts it (SPEC 0.144). */
-  async setAgentSettings(sessionId: string, patch: Pick<SessionPatch, 'model' | 'provider_id'>): Promise<void> {
+  async setAgentSettings(sessionId: string, patch: Pick<SessionPatch, 'model' | 'provider_id' | 'agent_config'>): Promise<void> {
     const s = await this.api.patchSession(sessionId, patch);
     this.sessions.set(s.id, s);
     this.edited();
@@ -1576,7 +1580,13 @@ export class AppState {
     const ws = await this.api.workers();
     this.secretWorkers = new Set(ws.filter((w) => w.session_secrets).map((w) => w.id));
     this.browserWorkers = new Set(ws.filter((w) => w.browser).map((w) => w.id));
-    this.acpAgents = new Map(ws.map((w) => [w.id, w.capabilities?.acp_agents ?? []]));
+    // An agent's menus (SPEC 0.281) as far as they read.
+    this.acpAgents = new Map(
+      ws.map((w) => [
+        w.id,
+        (w.capabilities?.acp_agents ?? []).map((a) => ({ ...a, config: optAgentOptions(a as unknown as Record<string, unknown>, 'config') })),
+      ]),
+    );
     this.codexes = new Map(ws.flatMap((w) => (w.capabilities?.codex ? [[w.id, w.capabilities.codex] as const] : [])));
     this.changed();
   }

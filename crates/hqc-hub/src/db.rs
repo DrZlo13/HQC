@@ -467,6 +467,16 @@ pub async fn workers_of(db: &PgPool, owner: Uuid) -> sqlx::Result<Vec<WorkerRow>
     .await
 }
 
+/// The worker's capabilities as the hub keeps them (an ACP agent's `config`, SPEC 0.281).
+pub async fn set_worker_capabilities(db: &PgPool, id: Uuid, caps: &Value) -> sqlx::Result<()> {
+    sqlx::query("UPDATE workers SET capabilities = $2 WHERE id = $1")
+        .bind(id)
+        .bind(caps)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Store the copy of the worker's local config from `hello` (display only, SPEC §3 Worker)
 /// and its `boot_id`; returns the `boot_id` of the previous `hello` (SPEC §5.2, §17.3).
 /// `None`: the worker was revoked after its token was checked.
@@ -1540,6 +1550,9 @@ pub struct SessionRow {
     pub runtime: String,
     pub acp_agent: Option<String>,
     pub model: Option<String>,
+    /// Settings of the agent other than its model, category -> value (SPEC 0.281): a JSON
+    /// object of strings.
+    pub agent_config: Value,
     pub runtime_session_id: Option<String>,
     pub process_state: String,
     pub system_prompt: Option<String>,
@@ -1593,7 +1606,7 @@ pub struct SessionRow {
 
 const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.worker_id, s.cwd, \
     s.title, s.title_source, s.slug, s.auto_approve, s.wake_on_send, s.locked_by, s.last_seq, s.archived, s.archived_at, \
-    s.runtime, s.acp_agent, s.model, s.runtime_session_id, s.process_state, s.system_prompt, \
+    s.runtime, s.acp_agent, s.model, s.agent_config, s.runtime_session_id, s.process_state, s.system_prompt, \
     s.disallowed_tools, s.restricted, s.start_failures, s.turn_open, s.last_turn_error, \
     s.start_sent, s.system, s.vscode_active_at, s.held_by, s.vscode_held_at, s.commands, s.created_at, \
     s.updated_at, s.spawned_by, s.permission_mode, s.effective_permission_mode, \
@@ -2122,6 +2135,20 @@ pub async fn set_model(db: &PgPool, id: Uuid, model: Option<&str>) -> sqlx::Resu
     sqlx::query("UPDATE sessions SET model = $2, updated_at = now() WHERE id = $1")
         .bind(id)
         .bind(model)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The session's other agent settings (`PATCH /api/sessions/{id} {agent_config}`, SPEC 0.281).
+pub async fn set_agent_config(
+    db: &PgPool,
+    id: Uuid,
+    config: &std::collections::BTreeMap<String, String>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sessions SET agent_config = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(serde_json::json!(config))
         .execute(db)
         .await?;
     Ok(())

@@ -31,7 +31,10 @@ use hqc_proto::event::{
     AgentTask, ApprovalCanonical, ApprovalOption, Author, CancelReason, ClarifyAction,
     ClarifyAnswer, EventKind, SessionState, TaskStatus,
 };
-use hqc_proto::frame::{PermissionMode, Runtime, SessionInput, SlashCommand};
+use hqc_proto::frame::{
+    AgentOption, AgentOptionValue, PermissionMode, Runtime, SessionInput, SlashCommand,
+    AGENT_OPTION_CATEGORIES,
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
@@ -436,6 +439,9 @@ impl Shared {
             "config_option_update" => {
                 if let Some(o) = u["configOptions"].as_array() {
                     self.config_options = o.clone();
+                    out.push(AdapterEvent::AgentOptions(agent_options(
+                        &self.config_options,
+                    )));
                 }
                 if let Some(id) = mode_option_value(&self.config_options) {
                     if self.hqc_mode(&id) != Some(self.mode) {
@@ -1199,10 +1205,18 @@ impl AcpAdapter {
         }
         self.start_mode(mode).await?;
         if let Some(m) = &spec.model {
-            if let Err(e) = self.apply_model(m).await {
+            if let Err(e) = self.apply_option("model", m).await {
                 tracing::warn!(session_id = %self.session_id, model = %m, "model not set: {e:#}");
             }
         }
+        for (category, value) in &spec.agent_config {
+            if let Err(e) = self.apply_option(category, value).await {
+                tracing::warn!(session_id = %self.session_id, %category, %value, "agent setting not set: {e:#}");
+            }
+        }
+        // What the agent offers for its model and thinking level, as set now (SPEC §8.2).
+        let options = agent_options(&shared.lock().unwrap().config_options);
+        let _ = self.events.send(AdapterEvent::AgentOptions(options)).await;
         Ok(())
     }
 
@@ -1305,7 +1319,10 @@ impl AcpAdapter {
         }
     }
 
-    async fn apply_model(&mut self, model: &str) -> anyhow::Result<()> {
+    /// Sets `value` of the agent's config option of `category` (`model`, `thought_level`).
+    /// The agent's answer carries all its options again (the values of one may follow another,
+    /// a thinking level the model): kept, and reported when this is not the setup.
+    async fn apply_option(&mut self, category: &str, value: &str) -> anyhow::Result<()> {
         let run = self.run.as_ref().context("no process")?;
         let (session, options) = {
             let s = run.shared.lock().unwrap();
@@ -1314,16 +1331,77 @@ impl AcpAdapter {
                 s.config_options.clone(),
             )
         };
-        let opt = config_option_with(&options, "model", model)
-            .with_context(|| format!("the agent offers no model {model}"))?;
-        run.rpc
+        let opt = config_option_with(&options, category, value)
+            .with_context(|| format!("the agent offers no {category} {value}"))?;
+        let v = run
+            .rpc
             .request(
                 "session/set_config_option",
-                json!({"sessionId": session, "configId": opt, "value": model}),
+                json!({"sessionId": session, "configId": opt, "value": value}),
             )
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let options = {
+            let mut s = run.shared.lock().unwrap();
+            match v["configOptions"].as_array() {
+                Some(o) => s.config_options = o.clone(),
+                // An agent that does not answer them: the value it took marked.
+                None => mark_current(&mut s.config_options, &opt, value),
+            }
+            agent_options(&s.config_options)
+        };
+        let _ = self.events.send(AdapterEvent::AgentOptions(options)).await;
         Ok(())
+    }
+}
+
+/// The agent's select config options hqc offers as menus (categories
+/// [`AGENT_OPTION_CATEGORIES`]: the model and the thinking level; the mode is hqc's), the values
+/// of groups flattened (SPEC §8.2).
+pub(crate) fn agent_options(options: &[Value]) -> Vec<AgentOption> {
+    let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+    options
+        .iter()
+        .filter(|o| {
+            o["type"].as_str().unwrap_or("select") == "select"
+                && o["category"]
+                    .as_str()
+                    .is_some_and(|c| AGENT_OPTION_CATEGORIES.contains(&c))
+        })
+        .filter_map(|o| {
+            let mut values = Vec::new();
+            for x in o["options"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                let flat = x["options"].as_array().map(Vec::as_slice);
+                for y in flat.unwrap_or(std::slice::from_ref(x)) {
+                    if let Some(value) = text(&y["value"]) {
+                        values.push(AgentOptionValue {
+                            value,
+                            name: text(&y["name"]),
+                            description: text(&y["description"]).map(|d| first_line(&d)),
+                        });
+                    }
+                }
+            }
+            Some(AgentOption {
+                id: text(&o["id"])?,
+                category: text(&o["category"])?,
+                name: text(&o["name"]),
+                current: text(&o["currentValue"]),
+                values,
+            })
+            .filter(|o| !o.values.is_empty())
+        })
+        .collect()
+}
+
+/// Marks `value` current in config option `id`.
+fn mark_current(options: &mut [Value], id: &str, value: &str) {
+    if let Some(o) = options.iter_mut().find(|o| o["id"] == id) {
+        o["currentValue"] = json!(value);
     }
 }
 
@@ -1548,7 +1626,14 @@ impl Adapter for AcpAdapter {
         if self.run.is_none() {
             return Ok(());
         }
-        self.apply_model(model).await
+        self.apply_option("model", model).await
+    }
+
+    async fn set_agent_config(&mut self, category: &str, value: &str) -> anyhow::Result<()> {
+        if self.run.is_none() {
+            return Ok(());
+        }
+        self.apply_option(category, value).await
     }
 
     async fn answer_approval(

@@ -146,3 +146,110 @@ async fn a_codex_session_on_a_worker_that_named_codex() {
     );
     hub.finish().await;
 }
+
+/// SPEC 0.281 (§5.3, §5.4, §6): what an ACP agent offers for its model and thinking level
+/// (`session.state.agent_options`) is on its session while it runs and, without what is set,
+/// on its worker's `acp_agents[].config`, which a new `hello` keeps; `PATCH {agent_config}`
+/// merges a thinking level into the session and sends the whole map in
+/// `session.agent_config`; a category that is not one of the menus', or the model, is refused.
+#[tokio::test]
+async fn an_acp_agents_options_and_its_thinking_level() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("acp-worker").await;
+    let mut w = agy_worker(&hub, &token, "1.5.20").await;
+    let pid = hub.personal_project().await;
+    let (s, ws) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
+    assert_eq!(s, 201, "{ws}");
+    let ws = ws["id"].as_str().unwrap().to_string();
+    let (s, v) = create(
+        &hub,
+        &pid,
+        json!({"workspace_id": ws, "runtime": "acp", "acp_agent": "agy"}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    ack_start(&mut w, &sid).await;
+    let options = json!([
+        {"id": "model", "category": "model", "name": "Model", "current": "m2",
+         "values": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]},
+        {"id": "effort", "category": "thought_level", "current": "medium",
+         "values": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]},
+        {"id": "mode", "category": "mode", "current": "default",
+         "values": [{"value": "default"}]}
+    ]);
+    w.send(
+        "session.state",
+        json!({"session_id": sid, "process_state": "running", "locked_by": "hqc",
+            "agent_options": options}),
+    )
+    .await;
+    w.expect("ack").await;
+    let kept = json!([options[0], options[1]]);
+    assert_eq!(hub.session(&sid).await["agent_options"], kept);
+    let config = |v: &Value| v["workers"][0]["capabilities"]["acp_agents"][0]["config"].clone();
+    let (_, workers) = hub.get("/api/workers").await;
+    let mut want = kept.clone();
+    for o in want.as_array_mut().unwrap() {
+        o.as_object_mut().unwrap().remove("current");
+    }
+    assert_eq!(config(&workers), want);
+
+    let url = format!("/api/sessions/{sid}");
+    let (s, v) = hub
+        .patch(&url, json!({"agent_config": {"thought_level": "high"}}))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["agent"]["agent_config"], json!({"thought_level": "high"}));
+    let f = w.expect("session.agent_config").await;
+    assert_eq!(
+        f["payload"]["agent_config"],
+        json!({"thought_level": "high"})
+    );
+    for bad in [
+        json!({"model": "m1"}),
+        json!({"mode": "plan"}),
+        json!({"thought_level": ""}),
+    ] {
+        let (s, v) = hub.patch(&url, json!({"agent_config": bad})).await;
+        assert_eq!(s, 400, "{bad}: {v}");
+    }
+    let (s, v) = hub
+        .patch(&url, json!({"agent_config": {"thought_level": null}}))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["agent"].get("agent_config").is_none(), "{v}");
+    let f = w.expect("session.agent_config").await;
+    assert_eq!(f["payload"]["agent_config"], json!({}));
+
+    // The agent's stop drops the session's; the worker's stay, through a new `hello` too.
+    w.send(
+        "session.state",
+        json!({"session_id": sid, "process_state": "stopped", "locked_by": "none"}),
+    )
+    .await;
+    w.expect("ack").await;
+    assert!(hub.session(&sid).await.get("agent_options").is_none());
+    let _w2 = agy_worker(&hub, &token, "1.5.21").await;
+    let (_, workers) = hub.get("/api/workers").await;
+    assert_eq!(config(&workers), want);
+    hub.finish().await;
+}
+
+/// A worker whose `hello` names the ACP agent `agy` of `version`.
+async fn agy_worker(hub: &TestHub, token: &str, version: &str) -> FakeWorker {
+    let mut w = FakeWorker::connect(hub, token)
+        .await
+        .expect("worker connect");
+    let capabilities = json!({"claude_code": {"version": "2.1.307"},
+        "acp_agents": [
+        {"name": "agy", "version": version, "environments": ["default"],
+         "load_session": true, "resume": true, "image": true}]});
+    w.hello_with(
+        WS_PATH,
+        hub.boot_id,
+        json!({ "capabilities": capabilities }),
+    )
+    .await;
+    w
+}

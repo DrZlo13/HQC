@@ -699,8 +699,14 @@ it('starts a session of an ACP agent of the worker from the agent chip (SPEC §8
   (agy as HTMLButtonElement).click();
   await settle();
   expect($('.btn-chip-agent')!.textContent).toBe('Agent: agy');
-  // An ACP agent picks its model itself.
-  expect($('.chat-new .btn-chip-model')).toBeNull();
+  // SPEC 0.281: the models agy offered on the worker, its default first.
+  expect($('.chat-new .btn-chip-model')!.textContent).toBe('Model: default');
+  $<HTMLButtonElement>('.chat-new .btn-chip-model')!.click();
+  const models = await until('its models', () => ($$('.ctx-menu .btn-acp-model').length ? $$('.ctx-menu .btn-acp-model') : null));
+  expect(models.map((b) => b.textContent)).toEqual(['Default', 'Gemini 4 Neon', 'Gemini 4 Flash']);
+  (models[2] as HTMLButtonElement).click();
+  await settle();
+  expect($('.chat-new .btn-chip-model')!.textContent).toBe('Model: Gemini 4 Flash');
   type('.chat-new .composer-input', 'Hello from agy');
   await settle();
   submit('.chat-new form.composer');
@@ -708,7 +714,25 @@ it('starts a session of an ACP agent of the worker from the agent chip (SPEC §8
   const s = await app.api.session(location.hash.split('/')[2]);
   expect(s.runtime).toBe('acp');
   expect(s.acp_agent).toBe('agy');
-  await until('the agent in the header', () => $('.chat .btn-model-pill')?.textContent === 'agy');
+  expect(s.model).toBe('gemini-4-flash');
+  // The header's pill: the agent and its model, a menu of its models and thinking levels.
+  const pill = await until('the agent in the header', () => $$('.chat .btn-model-pill').find((b) => b.textContent === 'agy · Gemini 4 Flash'));
+  (pill as HTMLButtonElement).click();
+  const items = await until('its menu', () => ($$('.ctx-menu .btn-acp-model').length ? $$('.ctx-menu .btn-acp-model') : null));
+  expect(items.map((b) => b.textContent)).toEqual(['Gemini 4 Neon', 'Gemini 4 Flash']);
+  expect(items.map((b) => b.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+  const thinking = $<HTMLButtonElement>('.ctx-menu .btn-acp-thinking')!;
+  expect(thinking.textContent).toContain('Medium');
+  thinking.focus();
+  thinking.dispatchEvent(new (thinking.ownerDocument.defaultView!.KeyboardEvent)('keydown', { key: 'ArrowRight', bubbles: true }));
+  const high = await until('the levels', () => $$('.ctx-menu .btn-acp-thought').find((b) => b.textContent?.includes('High')));
+  (high as HTMLButtonElement).click();
+  await until('the level set', () => app.sessions.get(s.id)?.agent_config?.thought_level === 'high');
+  // A model picked in the header.
+  (await until('the pill', () => $$('.chat .btn-model-pill').find((b) => b.textContent?.startsWith('agy'))) as HTMLButtonElement).click();
+  const neon = await until('the models', () => $$('.ctx-menu .btn-acp-model').find((b) => b.textContent === 'Gemini 4 Neon'));
+  (neon as HTMLButtonElement).click();
+  await until('the model set', () => app.sessions.get(s.id)?.model === 'gemini-4-neon');
   // The mock's turn asks for a permission: archived, it leaves the rail as it was.
   await app.api.archive(s.id);
   await until('archived', () => app.sessions.get(s.id)?.archived);

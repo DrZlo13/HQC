@@ -93,6 +93,39 @@ pub enum Activity {
     Unknown,
 }
 
+/// One choice an agent offers for a setting of its own (since SPEC 0.281; ACP: a select config
+/// option, SPEC §8.2): `session.state.agent_options`, and per agent in the worker's
+/// `capabilities.acp_agents[].config`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOption {
+    /// The agent's id of the option, as `session/set_config_option` takes it.
+    pub id: String,
+    /// What it sets: `model` or `thought_level` (the agent's own category).
+    pub category: String,
+    /// The agent's name of the option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The value set now. Absent — not told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// The values it takes, in the agent's order (groups flattened).
+    pub values: Vec<AgentOptionValue>,
+}
+
+/// A value of an [`AgentOption`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOptionValue {
+    pub value: String,
+    /// The agent's name of it. Absent — `value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The categories of an agent's options hqc offers as menus (SPEC §8.2): the mode stays hqc's.
+pub const AGENT_OPTION_CATEGORIES: [&str; 2] = ["model", "thought_level"];
+
 /// `error {code, message, retryable, details?}` (SPEC §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WireError {
@@ -201,6 +234,12 @@ pub enum WorkerFrame {
         /// directory, or not known, and always when the agent is stopped.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_cwd: Option<String>,
+        /// The choices the session's agent offers for its model and its thinking level, as it
+        /// last told them (since SPEC 0.281; ACP: its select config options of category `model`
+        /// and `thought_level`, SPEC §8.2). Repeated in every following `session.state`, none
+        /// when the agent is stopped. Absent — none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        agent_options: Vec<AgentOption>,
     },
     /// Reply to a hub request (`fs.stat`, `fs.list_dirs`, `title.request`, ...): same `id` as
     /// the request.
@@ -671,6 +710,16 @@ pub enum HubFrame {
     SessionModel {
         session_id: Uuid,
         model: Option<String>,
+    },
+    /// The user changed a setting of the session's agent other than its model (since SPEC
+    /// 0.281; ACP: its thinking level): `agent_config` is the whole map, category -> value; a
+    /// running agent takes a changed value at once, a category dropped from the map at its
+    /// next start (its own default). A stopped agent starts with it. Answered with `ack`.
+    #[serde(rename = "session.agent_config")]
+    SessionAgentConfig {
+        session_id: Uuid,
+        #[serde(default)]
+        agent_config: BTreeMap<String, String>,
     },
     #[serde(rename = "approval.response")]
     ApprovalResponse {
@@ -1636,6 +1685,11 @@ pub struct SessionStart {
     /// Absent: the runtime's default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Since SPEC 0.281: settings of the agent other than its model the user chose, category ->
+    /// value (ACP: `thought_level`, set through the agent's config option of that category).
+    /// Absent when empty: the agent's defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_config: BTreeMap<String, String>,
     pub workspace_path: Option<String>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2019,6 +2073,7 @@ mod tests {
         "session.kill",
         "session.permission_mode",
         "session.model",
+        "session.agent_config",
         "approval.response",
         "clarify.response",
         "fs.stat",
@@ -2144,6 +2199,10 @@ mod tests {
         (
             "session.model",
             include_str!("../examples/wire/hub.session.model.default.json"),
+        ),
+        (
+            "session.agent_config",
+            include_str!("../examples/wire/hub.session.agent_config.json"),
         ),
         (
             "approval.response",
@@ -2295,6 +2354,10 @@ mod tests {
         (
             "session.state",
             include_str!("../examples/wire/worker.session.state.json"),
+        ),
+        (
+            "session.state",
+            include_str!("../examples/wire/worker.session.state.agent_options.json"),
         ),
         (
             "session.state",
@@ -2452,6 +2515,7 @@ mod tests {
             HubFrame::SessionKill { .. } => "session.kill",
             HubFrame::SessionPermissionMode { .. } => "session.permission_mode",
             HubFrame::SessionModel { .. } => "session.model",
+            HubFrame::SessionAgentConfig { .. } => "session.agent_config",
             HubFrame::ApprovalResponse { .. } => "approval.response",
             HubFrame::ClarifyResponse { .. } => "clarify.response",
             HubFrame::FsStat(_) => "fs.stat",

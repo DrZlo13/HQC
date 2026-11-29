@@ -234,6 +234,7 @@ impl HubLink {
             foreground_calls: vec![],
             activity: None,
             agent_cwd: None,
+            agent_options: vec![],
         };
         let payload = serde_json::to_value(&frame)?["payload"].take();
         self.outbox.push_frame(

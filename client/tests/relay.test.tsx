@@ -83,7 +83,7 @@ describe('the answering session (esp/session-5)', () => {
     expect(r.querySelector('table')!.textContent).toContain('sha1 before');
     expect(r.querySelector('.attachment-name')!.textContent).toBe('hqc-xfer-test.txt');
     expect(r.querySelector('.attachment-caption')!.textContent).toBe('Edited copy: line replaced, checked timestamp appended');
-    expect(r.lastElementChild!.textContent).toContain('cache 209k');
+    expect(r.lastElementChild!.textContent).toContain('209k (209k cached) → 2k tokens');
     // The attachment is not drawn a second time, the commands stay a group.
     expect(el.querySelectorAll('.attachment').length).toBe(2);
     expect(el.querySelectorAll('.tool-group').length).toBe(1);

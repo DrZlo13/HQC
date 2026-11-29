@@ -609,6 +609,16 @@ impl Shared {
         let usage = r.as_ref().ok().map(|v| &v["usage"]);
         let tok = |k: &str| usage.and_then(|u| u[k].as_u64());
         let (input_tokens, output_tokens) = (tok("inputTokens"), tok("outputTokens"));
+        // Agents differ on whether `inputTokens` holds the cache: when it and the output add
+        // up to `totalTokens`, it does (the check the Strands SDK documents), and
+        // `input_tokens` is the part outside the cache, as for every runtime.
+        let input_tokens = match (input_tokens, output_tokens, tok("totalTokens")) {
+            (Some(i), Some(o), Some(t)) if i.saturating_add(o) == t => Some(
+                i.saturating_sub(tok("cachedReadTokens").unwrap_or(0))
+                    .saturating_sub(tok("cachedWriteTokens").unwrap_or(0)),
+            ),
+            (i, _, _) => i,
+        };
         if input_tokens.is_some() || output_tokens.is_some() || self.context.is_some() {
             out.push(self.event(EventKind::Usage {
                 input_tokens: input_tokens.unwrap_or(0),
@@ -616,6 +626,7 @@ impl Shared {
                 cache_read: tok("cachedReadTokens"),
                 cache_write: tok("cachedWriteTokens"),
                 cost_usd: None,
+                cost_tokens: None,
                 session_cost_usd: self.cost,
                 session_tokens: None,
                 model: None,

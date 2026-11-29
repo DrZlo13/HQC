@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use hqc_proto::event::{
     AgentTask, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason, ClarifyAction,
-    ClarifyAnswer, ClarifyQuestion, ContextCompacted, Event, EventKind, GrantPlace, LiveKind,
-    LiveSubagent, OptionGrant, SessionState, TaskStatus,
+    ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind, GrantPlace,
+    LiveKind, LiveSubagent, OptionGrant, SessionState, TaskStatus,
 };
 use hqc_proto::frame::{Activity, LeftoverCommand, LongRun, Runtime, SessionInput, SlashCommand};
 use serde_json::{json, Value};
@@ -5468,6 +5468,60 @@ fn a_result_with_no_model_turn_leaves_the_background_cost_to_the_next_turn() {
         r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":900,"result":"ok","total_cost_usd":2.75,"usage":{"input_tokens":4,"output_tokens":20}}"#,
     ));
     assert_eq!(costs, vec![(1.75, 2.75)]);
+}
+
+/// The tokens behind a turn's `cost_usd` (`cost_tokens`) are the growth of `modelUsage` over the
+/// span of the cost, which holds what a background subagent spent meanwhile; a turn with no
+/// spending but its own has none (the line's own tokens are the cost's).
+#[test]
+fn a_turn_after_background_spending_carries_the_tokens_behind_its_cost() {
+    let result = |total: f64, tokens: (u64, u64, u64), haiku: (u64, u64, u64), opus: (u64, u64)| {
+        json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "num_turns": if tokens.0 + tokens.1 > 0 { 1 } else { 0 },
+            "duration_ms": 9, "result": "", "total_cost_usd": total,
+            "usage": {"input_tokens": tokens.0, "output_tokens": tokens.1,
+                "cache_read_input_tokens": tokens.2, "cache_creation_input_tokens": 0},
+            "modelUsage": {
+                "claude-haiku-5-5": {"inputTokens": haiku.0, "outputTokens": haiku.1,
+                    "cacheReadInputTokens": haiku.2, "cacheCreationInputTokens": 0},
+                "claude-opus-5-5": {"inputTokens": opus.0, "outputTokens": opus.1,
+                    "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0},
+            },
+        })
+        .to_string()
+    };
+    let cost_tokens = |actions: Vec<Action>| -> Vec<Option<CostTokens>> {
+        events(&emitted(actions))
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Usage { cost_tokens, .. } => Some(cost_tokens),
+                _ => None,
+            })
+            .collect()
+    };
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid, false);
+    started(&mut core, sid);
+    let plain = cost_tokens(core.on_line(&result(0.1, (1000, 100, 500), (1000, 100, 500), (0, 0))));
+    assert_eq!(plain, vec![None]);
+    // A background subagent on another model spent: a total-only `usage`, which tells no cost
+    // tokens.
+    started(&mut core, sid);
+    let background =
+        cost_tokens(core.on_line(&result(0.6, (0, 0, 0), (1000, 100, 500), (200, 300))));
+    assert_eq!(background, vec![None]);
+    started(&mut core, sid);
+    let turn = cost_tokens(core.on_line(&result(0.7, (10, 20, 5), (1010, 120, 505), (200, 300))));
+    assert_eq!(
+        turn,
+        vec![Some(CostTokens {
+            input: 210,
+            output: 320,
+            cache_read: 5,
+            cache_write: 0,
+        })]
+    );
 }
 
 /// `/compact` (fixture `stream-resume-compact`, 2.1.308): `num_turns: 0` and no tokens, but the

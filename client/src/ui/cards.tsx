@@ -10,7 +10,7 @@
 import type { SecretFields } from '../api';
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, GoalNote, HqcEvent, ModelProvider, SessionState } from '../proto';
+import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, GoalNote, HqcEvent, ModelProvider, SessionState, Usage } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
 import { holdReload } from '../version';
@@ -606,7 +606,10 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
     case 'usage':
       return (
         <div class="line line-usage">
-          <UsageParts usage={event} />
+          {/* One inline box between the line's rules: as flex items the parts would each wrap. */}
+          <span class="usage">
+            <UsageParts usage={event} />
+          </span>
         </div>
       );
     case 'status':
@@ -1277,12 +1280,23 @@ function PendingBubble({ pending, actions }: { pending: PendingMessage; actions:
   );
 }
 
-/** Tokens, cache and cost of a turn: `2 → 555 tokens · cache 14.4k · $0.073`. */
+/**
+ * Tokens and cost of a turn: `863k (459k cached) → 941 tokens · $3.340 (94% - uncached)`.
+ * The input is all the turn sent, summed over its requests: what it read from the prompt cache,
+ * what it did not find there and wrote to it, and the few tokens after the cache's last mark
+ * (`input_tokens`, 2–4 a request with Claude Code). A turn after the cache expired writes the
+ * conversation again, and that is most of its cost.
+ */
 export function UsageParts({ usage }: { usage: EventOf<'usage'> }) {
   const p = usage.payload;
-  const parts = [`${formatTokens(p.input_tokens)} → ${formatTokens(p.output_tokens)} tokens`];
-  if (p.cache_read) parts.push(`cache ${formatTokens(p.cache_read)}`);
-  if (p.cost_usd !== undefined) parts.push(formatCost(p.cost_usd, true));
+  const read = p.cache_read ?? 0;
+  const input = p.input_tokens + read + (p.cache_write ?? 0);
+  const cached = read ? ` (${formatTokens(read)} cached)` : '';
+  const parts = [`${formatTokens(input)}${cached} → ${formatTokens(p.output_tokens)} tokens`];
+  if (p.cost_usd !== undefined) {
+    const share = costShare(p);
+    parts.push(formatCost(p.cost_usd, true) + (share ? ` (${share})` : ''));
+  }
   return (
     <>
       {parts.map((s, i) => (
@@ -1293,6 +1307,34 @@ export function UsageParts({ usage }: { usage: EventOf<'usage'> }) {
       ))}
     </>
   );
+}
+
+/**
+ * The part of the tokens behind a turn's cost that made most of it, as `94% - uncached`. The
+ * cost is not always the turn's own (it carries what background subagents spent meanwhile), so
+ * the parts are those of the tokens behind the same cost: `cost_tokens` when the runtime sent
+ * them, else the turn's own. They are weighed by the usual ratios of a model's prices to its
+ * input's: output 5, a cache read 0.1, a cache write 2 when the session's cache lives an hour,
+ * else 1.25. A model priced otherwise gets an approximate share: Opus 5.5 reads the cache at
+ * 0.05, and the turn its prices put at 97% uncached is shown as 94%.
+ */
+function costShare(p: Usage): string | undefined {
+  const t = p.cost_tokens ?? {
+    input: p.input_tokens,
+    output: p.output_tokens,
+    cache_read: p.cache_read ?? 0,
+    cache_write: p.cache_write ?? 0,
+  };
+  const write = t.cache_write * ((p.cache_ttl_s ?? 0) > 300 ? 2 : 1.25);
+  const weights: [string, number][] = [
+    ['uncached', t.input + write],
+    ['cached input', t.cache_read * 0.1],
+    ['output', t.output * 5],
+  ];
+  const total = weights.reduce((sum, [, w]) => sum + w, 0);
+  if (total <= 0) return undefined;
+  const [name, most] = weights.reduce((a, b) => (b[1] > a[1] ? b : a));
+  return `${Math.round((most / total) * 100)}% - ${name}`;
 }
 
 function AgentMessage({ event, usage }: { event: EventOf<'agent.message'>; usage?: EventOf<'usage'> }) {

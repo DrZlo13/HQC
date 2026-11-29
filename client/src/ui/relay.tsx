@@ -234,13 +234,17 @@ export function ReplyToBlock({ block, actions }: { block: Extract<Block, { kind:
           )}
           {/* The reply's own last line is the time and the usage: the buttons stand at its end. */}
           <div class="meta">
-            {formatTime(event.ts)}
-            {usage && (
-              <span class="usage">
-                {' · '}
-                <UsageParts usage={usage} />
-              </span>
-            )}
+            {/* The time and the usage in one inline box: a long usage wraps after the time,
+                not into a flex item of its own under it. */}
+            <span>
+              {formatTime(event.ts)}
+              {usage && (
+                <>
+                  {' · '}
+                  <UsageParts usage={usage} />
+                </>
+              )}
+            </span>
             {meta}
           </div>
         </>

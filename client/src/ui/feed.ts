@@ -255,7 +255,8 @@ export function buildFeed(items: Item[], timeline: Timeline): Block[] {
         // The session's total only (what background subagents spent between turns, SPEC
         // §8.1): the header counts it, the feed draws no `0 → 0 tokens` line for it.
         const u = e.payload;
-        if (!u.input_tokens && !u.output_tokens && u.cost_usd === undefined) continue;
+        const input = u.input_tokens + (u.cache_read ?? 0) + (u.cache_write ?? 0);
+        if (!input && !u.output_tokens && u.cost_usd === undefined) continue;
         const prev = out.at(-1);
         if (((prev?.kind === 'agent' && prev.event.payload.final) || prev?.kind === 'reply-to') && !prev.usage) {
           prev.usage = e;

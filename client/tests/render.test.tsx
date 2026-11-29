@@ -3338,9 +3338,49 @@ describe("messages", () => {
     show(t);
     const meta = root.querySelector(".msg-final > .meta")!;
     expect(meta.querySelector(".usage")!.textContent).toBe(
-      "1.2k → 340 tokens · cache 9k · $0.012",
+      "10k (9k cached) → 340 tokens · $0.012 (45% - output)",
     );
     expect(root.querySelector(".line-usage")).toBeNull();
+  });
+
+  // The input is all the turn sent, what it read from the cache in brackets; the cost names the
+  // part that made most of it, weighed by the usual ratios of the prices.
+  it.each([
+    [
+      // 2.5 hours after the turn before: the first request found the cache expired and wrote
+      // the conversation again, the second read the new cache.
+      "a turn after the cache expired",
+      { input_tokens: 4, output_tokens: 941, cache_read: 459016, cache_write: 403708, cost_usd: 3.3403032, cache_ttl_s: 3600 },
+      "863k (459k cached) → 941 tokens · $3.340 (94% - uncached)",
+    ],
+    [
+      "the turn after it",
+      { input_tokens: 4, output_tokens: 7, cache_read: 431749, cache_write: 203, cost_usd: 0.0881298, cache_ttl_s: 3600 },
+      "432k (432k cached) → 7 tokens · $0.088 (99% - cached input)",
+    ],
+    [
+      // A write to a five-minute cache weighs 1.25 inputs, not 2: 98% at 2.
+      "a write to a five-minute cache",
+      { input_tokens: 4, output_tokens: 100, cache_write: 10000, cost_usd: 0.05, cache_ttl_s: 290 },
+      "10k → 100 tokens · $0.050 (96% - uncached)",
+    ],
+    [
+      // A background subagent spent most of the cost meanwhile: the turn's own tokens are cache
+      // reads, the tokens behind the cost are output.
+      "a cost that holds what a background subagent spent",
+      { input_tokens: 4, output_tokens: 7, cache_read: 431749, cost_usd: 0.5, cost_tokens: { input: 200, output: 30000, cache_read: 431749, cache_write: 0 } },
+      "432k (432k cached) → 7 tokens · $0.500 (78% - output)",
+    ],
+    ["a usage without a cost", { input_tokens: 1200, output_tokens: 340 }, "1.2k → 340 tokens"],
+    // A Codex or ACP turn whose whole input came from the cache and that wrote nothing: its
+    // `input_tokens` is 0 with the cache taken out, and the line is still drawn.
+    ["a usage whose tokens are all in the cache", { input_tokens: 0, output_tokens: 0, cache_read: 800 }, "800 (800 cached) → 0 tokens"],
+  ])("tells the input and the cost's largest part of %s", (_, payload, text) => {
+    const t = new Timeline();
+    t.apply(agentText(1, "Done.", true));
+    t.apply(ev("event.usage", (e) => ((e.seq = 2), (e.payload = payload))));
+    show(t);
+    expect(root.querySelector(".msg-final .usage")!.textContent).toBe(text);
   });
 
   it("draws no line for a usage with the session's total only, and counts that total", () => {

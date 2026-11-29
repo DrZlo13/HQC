@@ -188,6 +188,18 @@ impl Spawner for FakeAgent {
                                 )
                                 .await;
                                 send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
+                            } else if let Some(shape) = text.strip_prefix("usage ") {
+                                // `inputTokens` with the cache in it (it and the output add
+                                // up to `totalTokens`) or without it.
+                                let input = if shape == "inclusive" { 1000 } else { 200 };
+                                send(
+                                    &mut out,
+                                    reply(json!({"stopReason": "end_turn", "usage": {
+                                        "inputTokens": input, "outputTokens": 20,
+                                        "totalTokens": if shape == "inclusive" { 1020 } else { 1070 },
+                                        "cachedReadTokens": 800, "cachedWriteTokens": 50}})),
+                                )
+                                .await;
                             } else if text == "wait" {
                                 prompt = Some((id.clone(), "cancel"));
                             } else {
@@ -474,6 +486,32 @@ async fn a_turn_streams_and_ends_with_the_final_message() {
         }
     )));
     ad.kill().await.unwrap();
+}
+
+/// `input_tokens` of `usage` is the input outside the cache whichever way the agent counts:
+/// with the cache inside `inputTokens` (it and the output add up to `totalTokens`) the cache is
+/// taken off, otherwise `inputTokens` goes as it is.
+#[tokio::test]
+async fn the_input_tokens_of_a_turn_are_taken_outside_the_cache() {
+    for (shape, want) in [("inclusive", 150), ("separate", 200)] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeAgent::default();
+        let s = spec(dir.path(), agent(AcpModes::default()));
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut ad = adapters(&fake).create(&s, tx);
+        ad.start(&s).await.unwrap();
+        until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+        ad.input(&input(&format!("usage {shape}"))).await.unwrap();
+        let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        assert!(
+            kinds(&seen).iter().any(|k| matches!(k, EventKind::Usage {
+                input_tokens, output_tokens: 20, cache_read: Some(800), cache_write: Some(50), ..
+            } if *input_tokens == want)),
+            "{shape}: {:?}",
+            kinds(&seen)
+        );
+        ad.kill().await.unwrap();
+    }
 }
 
 #[tokio::test]

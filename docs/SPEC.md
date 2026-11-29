@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.282, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
+Version 0.283, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2036,8 +2036,11 @@ the rest is marked "later"):
   never with `provider_id` (`400`), its `runtime_session_id` empty until the agent reports its
   own; `runtime: "codex"` (since 0.266, §8.6) makes a Codex session on a worker whose `hello`
   names `codex` (else `422 codex_unavailable`), never with `provider_id` or `acp_agent`;
-  `acp_agent` without `runtime: "acp"`, or another runtime, is `400`. The worker checks again
-  that the folder's environment may run the agent (§14).
+  `acp_agent` without `runtime: "acp"`, or another runtime, is `400`. Since 0.283 one whose
+  `environments` in `hello.capabilities` leave out the workspace's `environment` is `422
+  acp_agent_not_allowed_here` (Codex: `422 codex_not_allowed_here`), "<agent> is not allowed in
+  the environment <env> on <worker>", before the session is made; a new worktree's is not known
+  then. The worker checks again that the folder's environment may run the agent (§14).
   `isolation: "worktree"` (since 0.265, `api.session.worktree.request.json`; another value, or
   `branch`, `base` or `existing_branch` without it: `400`) starts the session in a new
   `ephemeral` worktree (§3 Workspace) of the workspace the request picks, by `hqc_spawn`'s path
@@ -3095,7 +3098,13 @@ folder is the hub's to name. The first message then creates the session with `is
 worktree…" under the message (and on Send). A `409 branch_exists` for a branch typed keeps the
 draft and puts "Check out the existing <branch> instead" beside the reason: it switches the
 draft to the existing branch, and the next Send starts there; a branch that exists is never
-reset. Rooms have no worktree. The first message creates the
+reset. Rooms have no worktree. Since 0.283 the Agent chip offers an ACP agent or Codex whose
+`environments` leave out the environment of the chosen folder disabled, its tooltip "<agent> is
+not allowed in the environment <env> on <worker>": the workspace's `environment`, for a new
+worktree that of `<origin>-<branch>` by the worker's `env_bindings` (`GET /api/workers`) as the
+worker resolves it (§14). An agent chosen before the workspace or the worktree changed gives way
+to Claude Code, a one-line note under the chips says so, and the first message starts Claude
+Code. The worker still decides. The first message creates the
 session with those choices (`POST /api/projects/{id}/sessions`, no title) and goes in as its
 first input; until the chat is there
 the input sends nothing more ("Starting…") and the chips are off, while what is typed and
@@ -9042,6 +9051,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.282 → 0.283 (an agent the folder's environment may not run is not offered)
+§6: the new session window's Agent chip offered an ACP agent or Codex in a folder whose
+environment `worker.toml` does not let it run in; the session was made, its start failed ("acp_agent
+agy may not run in the environment infra of this folder") and the first message stayed
+undelivered. The chip now shows such an agent disabled, with "<agent> is not allowed in the
+environment <env> on <worker>", by the agent's `environments` and the folder's environment (the
+workspace's, a new worktree's by the worker's `env_bindings`); one chosen before the workspace
+changed gives way to Claude Code with a note, and nothing is sent with it. `POST
+/api/projects/{id}/sessions` refuses one early with `422 acp_agent_not_allowed_here` or `422
+codex_not_allowed_here`, except with `isolation`; an older worker without `environments` is not
+checked. The worker still decides at the start.
 
 ### 0.281 → 0.282 (a workspace whose folder is gone)
 §3 Workspace, §5.3, §6, §13.2: a folder deleted outside hqc (a worktree removed with `git worktree

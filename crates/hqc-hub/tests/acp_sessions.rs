@@ -147,6 +147,56 @@ async fn a_codex_session_on_a_worker_that_named_codex() {
     hub.finish().await;
 }
 
+/// SPEC 0.283: an agent whose `environments` leave out the workspace's environment, as the
+/// worker's `env_bindings` give it, is refused before the session is made; a worktree's is
+/// left to the worker, which knows its folder.
+#[tokio::test]
+async fn an_agent_not_allowed_in_the_workspaces_environment_is_refused() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    let capabilities = json!({"claude_code": {"version": "2.1.307"},
+        "codex": {"version": "0.172.0", "signed_in": true, "models": [], "environments": ["default"]},
+        "acp_agents": [{"name": "agy", "version": "1.5.18", "environments": ["default"]}]});
+    w.hello_with(
+        WS_PATH,
+        hub.boot_id,
+        json!({"capabilities": capabilities, "environments": ["default", "infra"],
+            "env_bindings": [{"path": WS_PATH, "environment": "infra"}]}),
+    )
+    .await;
+    let pid = hub.personal_project().await;
+    let (s, ws) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
+    assert_eq!(s, 201, "{ws}");
+    assert_eq!(ws["environment"], "infra", "{ws}");
+    for (body, code, message) in [
+        (
+            json!({"workspace_id": ws["id"], "runtime": "acp", "acp_agent": "agy"}),
+            "acp_agent_not_allowed_here",
+            "agy is not allowed in the environment infra on home-mac",
+        ),
+        (
+            json!({"workspace_id": ws["id"], "runtime": "codex"}),
+            "codex_not_allowed_here",
+            "Codex is not allowed in the environment infra on home-mac",
+        ),
+    ] {
+        let (s, v) = create(&hub, &pid, body.clone()).await;
+        assert_eq!((s, v["error"].as_str()), (422, Some(code)), "{body} -> {v}");
+        assert_eq!(v["message"], message, "{v}");
+    }
+    let (n,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM sessions WHERE runtime IN ('acp', 'codex')")
+            .fetch_one(&hub.app.db)
+            .await
+            .unwrap();
+    assert_eq!(n, 0);
+    // Claude Code runs there.
+    let (s, v) = create(&hub, &pid, json!({"workspace_id": ws["id"]})).await;
+    assert_eq!(s, 201, "{v}");
+    hub.finish().await;
+}
+
 /// SPEC 0.281 (§5.3, §5.4, §6): what an ACP agent offers for its model and thinking level
 /// (`session.state.agent_options`) is on its session while it runs and, without what is set,
 /// on its worker's `acp_agents[].config`, which a new `hello` keeps; `PATCH {agent_config}`

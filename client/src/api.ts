@@ -267,6 +267,14 @@ export interface WorkerInfo {
   /** Its `hello.capabilities`: `claude_code.login` (SPEC 0.185) — its Claude Code is signed
    *  in from hqc. */
   capabilities?: { claude_code?: { version?: string; login?: boolean }; acp_agents?: AcpAgentInfo[]; codex?: CodexInfo };
+  /** Its `hello.env_bindings` (SPEC §14): the environment of each bound folder. */
+  env_bindings?: EnvBinding[];
+}
+
+/** A folder `worker.toml` binds to one of its environments (SPEC §14). */
+export interface EnvBinding {
+  path: string;
+  environment: string;
 }
 
 /** Codex on a worker (SPEC §8.6): its version, whether it is signed in on the machine, its

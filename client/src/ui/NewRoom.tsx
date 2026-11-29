@@ -6,9 +6,10 @@
 // its first message.
 
 import type { ComponentChildren } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { AppState } from '../app';
 import type { ModelProvider, RoomMode } from '../proto';
+import { holdReload } from '../version';
 import { ModelField } from './agentSettings';
 import { ContextMenu } from './ContextMenu';
 import { useSubscription } from './hooks';
@@ -46,6 +47,10 @@ export function NewRoom({
     { key: 0, name: '', prompt: '' },
     { key: 1, name: '', prompt: '' },
   ]);
+  // An agent's name and prompt stay in this state once its menu (and so its field) is closed:
+  // nothing else keeps them, and a reload for a new client would drop them.
+  const written = agents.some((a) => a.name.trim() !== '' || a.prompt.trim() !== '');
+  useEffect(() => (written ? holdReload() : undefined), [written]);
   const nextKey = useRef(2);
   // As for a new session: the one picked, else the project's default, else its first.
   const draft = { projectId, ...chosen };

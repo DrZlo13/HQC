@@ -9,10 +9,11 @@
 
 import type { SecretFields } from '../api';
 import { Fragment, type ComponentChildren } from 'preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, GoalNote, HqcEvent, ModelProvider, SessionState } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
+import { holdReload } from '../version';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
 import { AttachmentView, PendingAttachments, type ViewedArtifact } from './attachments';
 import { ContextMenu } from './ContextMenu';
@@ -1785,6 +1786,13 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
   const open = (!fate.response && !fate.cancel) || later;
   const [answers, setAnswers] = useState<Record<string, ClarifyAnswer>>({});
   const [others, setOthers] = useState<Record<string, OtherAnswer>>({});
+  // Options chosen (or Other) and not sent: the choices live in this card only, and a field's
+  // text is covered by the page's own rule (`unsavedInput`) but a checked option is not.
+  const chosen =
+    Object.values(answers).some((v) => (Array.isArray(v) ? v.length > 0 : v.trim() !== '')) ||
+    Object.values(others).some((o) => o.on || o.text.trim() !== '');
+  const unsent = open && chosen;
+  useEffect(() => (unsent ? holdReload() : undefined), [unsent]);
   // Per question, the option under the pointer or the keyboard focus (desktop previews).
   const [pointed, setPointed] = useState<Record<string, number>>({});
   const { busy, error, run } = useAction();

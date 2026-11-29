@@ -24,6 +24,7 @@ import {
 } from "../src/ui/cards";
 import { CANONICAL_LABELS, formatTime } from "../src/ui/labels";
 import { Stats } from "../src/ui/LiveSubagents";
+import { reloadIs } from "./reload-probe";
 import { argsText, buildFeed, cutJson, relativePaths, subagentState } from "../src/ui/feed";
 
 const WIRE = join(import.meta.dirname, "../../crates/hqc-proto/examples/wire");
@@ -1802,6 +1803,39 @@ describe("clarify.request", () => {
       q2: ["clippy", "test"],
       q3: "no",
     });
+  });
+
+  it("holds the page's reload while an option is chosen and not sent, and lets go when it is unchosen or the card closes", async () => {
+    const t = new Timeline();
+    t.apply(ev("event.clarify.request", withSeq(1)));
+    const { draw } = show(t);
+    await reloadIs(true);
+    const click = (sel: string) => act(() => root.querySelector<HTMLInputElement>(sel)!.click());
+    // A radio (single) and a checkbox (multi) are choices no field's text covers.
+    await click('input[value="Worker"]');
+    await reloadIs(false);
+    await click('input[value="clippy"]');
+    await reloadIs(false);
+    await click('input[value="clippy"]');
+    await reloadIs(false);
+    // The answer given elsewhere closes it. Its text answer stands in a field disabled by the
+    // card's fieldset: what is sent already holds nothing.
+    t.apply(ev("event.clarify.response", (e) => ((e.seq = 2), (e.payload.answers = { q1: "Worker", q3: "something typed" }))));
+    draw();
+    expect(root.querySelector(".card-clarify button")).toBeNull();
+    await reloadIs(true);
+  });
+
+  it("holds the page's reload while Other is chosen with nothing typed", async () => {
+    const t = new Timeline();
+    t.apply(ev("event.clarify.request", withSeq(1)));
+    show(t);
+    await reloadIs(true);
+    const other = root.querySelectorAll(".card-clarify fieldset")[1].querySelector<HTMLInputElement>(".choice-other input[type=checkbox]")!;
+    await act(() => other.click());
+    await reloadIs(false);
+    await act(() => other.click());
+    await reloadIs(true);
   });
 
   it("Answer waits for an answer to every question", async () => {

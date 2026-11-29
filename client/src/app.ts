@@ -375,7 +375,10 @@ export class AppState {
     this.chats.set(id, c);
     for (const [old, o] of this.chats) {
       if (this.chats.size <= CHATS) break;
-      if (!o.isOpen) this.chats.delete(old);
+      if (!o.isOpen) {
+        this.chats.delete(old);
+        o.dispose();
+      }
     }
     return c;
   }
@@ -561,7 +564,10 @@ export class AppState {
     if (!id) return;
     for (const [sid, c] of [...this.chats]) {
       c.dropUnwritten();
-      if (!c.isOpen) this.chats.delete(sid);
+      if (!c.isOpen) {
+        this.chats.delete(sid);
+        c.dispose();
+      }
     }
     await wipeDeviceCopies(id);
   }

@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { AppState } from '../app';
 import type { ClaudeAuthStatus, ClaudeLogin, WorkerInfo } from '../api';
+import { holdReload } from '../version';
 
 /** The hosts a sign-in page may be on (and their subdomains). */
 const SIGN_IN_HOSTS = ['claude.com', 'claude.ai', 'platform.claude.com'];
@@ -49,6 +50,10 @@ export function ClaudeSignIn({ app, worker }: { app: AppState; worker: WorkerInf
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A sign-in started and not finished or cancelled: the user goes to Anthropic's page and
+  // comes back, and the `login_id` the worker waits on lives in this page only.
+  const signingIn = login !== null;
+  useEffect(() => (signingIn ? holdReload() : undefined), [signingIn]);
 
   useEffect(() => {
     let live = true;

@@ -7,6 +7,7 @@ import { ApiError, type WorkerInfo } from '../api';
 import type { LookName, Theme } from '../proto';
 import { pushStatus, subscribePush, type PushStatus } from '../push';
 import { BASES, LOOKS, THEMES } from '../theme';
+import { CLIENT_VERSION } from '../version';
 import { WEB_SEARCHES } from '../websearch';
 import { projectName } from './Appearance';
 import { QuickMessagesEditor } from './QuickMessagesEditor';
@@ -224,6 +225,9 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
         <div class="bar-title">
           <div class="title">Settings</div>
           <div class="state">{app.me?.email}</div>
+          <div class="state settings-version" title={`Built from SPEC ${CLIENT_VERSION.spec}, commit ${CLIENT_VERSION.commit}`}>
+            Client {CLIENT_VERSION.spec} · {CLIENT_VERSION.commit}
+          </div>
         </div>
       </header>
       <div class="page-body">

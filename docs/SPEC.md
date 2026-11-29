@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.277, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.278, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2606,6 +2606,35 @@ project"; the personal project has neither the name field nor the delete), Quick
 0.167, below) and Workspaces (the
 workspace records with "VS Code sessions", "Make default", "Remove"; "Add a workspace", "Import
 from Claude Code"; they are no longer in the sidebar).
+
+The client knows its version (since 0.278): the SPEC version it was built from and the build's
+commit, baked in at build time and shown under the user's email in the Settings header, "Client
+0.278 · abcdef12". The build also writes `version.json` (`{"spec", "commit"}`) beside `index.html`,
+which the hub serves as any client file, fresh (`no-cache`). An open page fetches it, without the
+cache and without following a redirect, when the socket opens (a hub update restarts the hub, so the
+socket always reconnects) and when the page comes back on screen; a missing file (an older hub), a
+redirect (a sign-in proxy) or an answer that is not that JSON says nothing. When the file names
+another build the page reloads, at once if it can lose nothing and otherwise as soon as it can,
+checked every second and when the page is hidden or shown again. It waits while the page's memory
+holds what nothing else keeps. Forms are found by the page, not by a list: any text field with text
+in it, focused or not, except a disabled or read-only field (it shows what is sent or stored
+already) and the chat's composer, whose draft is kept and survives a reload: that holds only while
+it has the focus in the focused window, on screen (a reload would cut the typing; on a computer the
+chat puts the caret there by itself), and any open dialog. The rest is work that is in no field:
+files attached to a message or being read (a draft's text is kept, files are not), a message the hub
+has not stored (on its way, or "Not sent" with Retry, until the hub's copy of it reaches the chat),
+the first message of a new session until the session is made (also when its window was left), a
+skill being uploaded, a Claude sign-in started and not finished, options chosen on a question card
+and not sent, an agent's name or prompt in a new room's window (its menu closed, they are in no
+field), and a download in a web app from an iPhone's home screen, loading, waiting for its Save or
+in the share sheet (§12). It waits as well, while the page is on screen, for 5 s after the user's
+last touch of it. A reload stores the build it was for in `sessionStorage`, and a page that finds
+the hub still serving that build does not reload again: a cache in front of the hub would make it
+loop; without the storage the page does not reload at all. A pending reload is dropped when the hub
+serves the page's own build again (a rollback). A client put into `HQC_CLIENT_DIR` without
+restarting the hub (RUNBOOK §1.3) reaches an open page only when the page is shown again. The hub
+image's build needs `docs/SPEC.md` and `--build-arg REVISION=<commit>` (RUNBOOK §1.8); without the
+argument the commit reads `unknown`.
 
 The project bar (since 0.51; since 0.114 its marks, search, menu and orders): Spacious, 72 px, a
 tile per project with its icon on its color at ~24 %, the current one more saturated with a pill
@@ -8875,6 +8904,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.277 → 0.278 (the client knows its version and reloads onto a new one)
+§6: nobody could tell which client a page ran, and a page open while the hub was updated stayed on
+the old client: an iPhone's Home Screen app can keep old JS in memory for weeks, so a bug fixed on
+the hub still showed there. The Settings header now shows the client's version, the SPEC version and
+the commit it was built from, and an open page reloads itself onto the client the hub serves once
+that is another build, checking when the socket opens and when the page is shown again. It waits
+while the page's memory holds what nothing else keeps (a text field with text in it, except a
+disabled or read-only one and the chat's composer, whose draft is kept, unless it is being typed in;
+an open dialog; files attached; a message the hub has not stored; the first message of a new
+session on its way; a skill upload; a Claude sign-in started; options chosen on a question card; a
+new room's agent with a name or a prompt; a download in a home-screen web app), or for 5 s after the
+user touched the page; a build is reloaded
+for once, a rollback drops a pending reload. The hub image's build needs `docs/SPEC.md` and
+`--build-arg REVISION` (RUNBOOK §1.8). Client and the hub image's build only.
 
 ### 0.276 → 0.277 (the cost in a phone's chat header)
 §6: on a phone the chat header showed no cost: it was in "More" only, with where the session

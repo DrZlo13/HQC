@@ -11,6 +11,7 @@ import { onBack } from '../nav';
 import { PERMISSION_MODES, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
 import { duringText, type Timeline } from '../timeline';
+import { holdReload } from '../version';
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
 import { ArtifactViewer, type ViewedArtifact } from './attachments';
 import { LimitBar, Limits } from './limits';
@@ -115,6 +116,10 @@ export function Chat({
   const putSaving = (s: { id: string; name: string; file?: File }) =>
     setSaving((all) => [...all.filter((x) => x.id !== s.id), s]);
   const dropSaving = (id: string) => setSaving((all) => all.filter((x) => x.id !== id));
+  // Such a download lives in the page's memory only, loading or waiting for its Save: a reload
+  // for a new client would drop it.
+  const downloading = saving.length > 0;
+  useEffect(() => (downloading ? holdReload() : undefined), [downloading]);
   const [requestsOnly, setRequestsOnly] = useState(false);
   const [schedules, setSchedules] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -129,6 +134,9 @@ export function Chat({
   // Files picked and not read yet: a HEIC libheif decodes takes a second or more, and a message
   // sent meanwhile would go without it.
   const [reading, setReading] = useState(0);
+  // Attached files are kept nowhere: a reload for a new client would drop them.
+  const filesAttached = files.length > 0 || reading > 0;
+  useEffect(() => (filesAttached ? holdReload() : undefined), [filesAttached]);
   // The caret goes to the input once, as the chat opens: on a computer, as in the VS Code tab,
   // unless a request waits for an answer; on a phone only from a new session's window whose
   // input still held it (the keyboard would cover the chat; Send there takes it away). An input
@@ -1385,9 +1393,13 @@ export function Chat({
                   e.stopPropagation();
                   const file = s.file!;
                   dropSaving(s.id);
+                  // The share sheet is on screen until this settles: its touches never reach the
+                  // page, so only this keeps a reload from coming under it.
+                  const release = holdReload();
                   shareFile(file)
                     .then((r) => r === 'late' && putSaving({ id: s.id, name: s.name, file }))
-                    .catch((err: Error) => setNotice(`Attachment unavailable: ${err.message}`));
+                    .catch((err: Error) => setNotice(`Attachment unavailable: ${err.message}`))
+                    .finally(release);
                 }}
               >
                 Save
@@ -1457,6 +1469,7 @@ export function Chat({
         <Composer
           initial={app.draft(sessionId)}
           onDraft={(text) => app.setDraft(sessionId, text)}
+          draftKept
           recall={recall}
           autoFocus={focusInput}
           insertQuote={insertQuote}
@@ -2210,6 +2223,7 @@ export function Composer({
   insertText,
   initial = '',
   onDraft,
+  draftKept = false,
   recall = [],
   autoFocus = false,
   wait,
@@ -2244,6 +2258,9 @@ export function Composer({
   /** The text not sent last time (a draft), and where every change of it goes. */
   initial?: string;
   onDraft?: (text: string) => void;
+  /** The draft is stored where a reload leaves it (the chat's, in `app.setDraft`): the page's
+   *  reload does not wait for this field's text (`data-kept`, `unsavedInput`). */
+  draftKept?: boolean;
   /** The owner's own messages of the session, newest first: ArrowUp in the empty field puts them
    *  in one by one (as a shell's history), ArrowDown goes back to newer ones and to the empty
    *  field. Not on a phone. */
@@ -2467,6 +2484,7 @@ export function Composer({
       aria-expanded={commands?.length ? popup : undefined}
       aria-controls={popup ? 'composer-commands' : undefined}
       aria-activedescendant={popup ? `composer-command-${active}` : undefined}
+      data-kept={draftKept ? '' : undefined}
       rows={1}
       placeholder={placeholder ?? (phone ? 'Message' : 'Message · Enter to send, Shift+Enter for a new line')}
       value={text}

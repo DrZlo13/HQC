@@ -37,7 +37,11 @@ WORKDIR /src/client
 COPY client/package.json client/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY client ./
-RUN npm run build
+# The client's version: the SPEC version, read at build time (client/version.config.ts).
+COPY docs/SPEC.md /src/docs/SPEC.md
+# After `npm ci`, so a new revision does not redo the npm layer.
+ARG REVISION=unknown
+RUN HQC_REVISION=$REVISION npm run build
 
 # --- runtime ------------------------------------------------------------------
 FROM debian:trixie-slim

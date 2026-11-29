@@ -13,6 +13,7 @@ import { ProjectSkills, SkillsSection, folderUpload } from '../src/ui/Skills';
 import { Settings } from '../src/ui/Settings';
 import { defaultKey, type KeyAction } from '../src/keys';
 import { WEB_SEARCHES } from '../src/websearch';
+import { reloadIs } from './reload-probe';
 
 let root: HTMLElement;
 afterEach(() => {
@@ -157,6 +158,34 @@ it('a .zip goes as one part, named after the file; a skill of that name is repla
   expect($('.skill-status')!.textContent).toBe('Replaced bench');
   expect(names()).toEqual(['bench', 'release-notes']);
   expect(rows()[0].querySelector('.skill-size')!.textContent).toBe('6.8 KB · 2 files');
+});
+
+it('holds the reload while a skill is being uploaded, also after the section is left, and lets it go when the hub answered', async () => {
+  let answer!: () => void;
+  const uploadSkill = vi.fn(() => new Promise<{ skill: Skill; replaced: boolean }>((r) => (answer = () => r({ skill: BENCH, replaced: false }))));
+  await mount(stubApp({ skills: vi.fn(async () => []), uploadSkill }));
+  await reloadIs(true);
+  await pick('skill_folder', [fileAt('bench/SKILL.md')]);
+  expect($('.skill-status')!.textContent).toBe('Uploading…');
+  await reloadIs(false);
+  // Settings left: the request goes on without the section.
+  await act(async () => render(null, root));
+  expect($('.skill-status')).toBeNull();
+  await reloadIs(false);
+  await act(async () => answer());
+  await act(() => new Promise((r) => setTimeout(r, 0)));
+  await reloadIs(true);
+});
+
+it('lets the reload go when the upload is refused', async () => {
+  const uploadSkill = vi.fn(async () => {
+    throw new ApiError(422, 'SKILL.md has hooks', 'skill_hooks');
+  });
+  await mount(stubApp({ skills: vi.fn(async () => []), uploadSkill }));
+  await pick('skill_folder', [fileAt('bench/SKILL.md')]);
+  await act(() => new Promise((r) => setTimeout(r, 0)));
+  expect($('.skill-error')?.textContent ?? $('.skill-status')?.textContent).toBeTruthy();
+  await reloadIs(true);
 });
 
 it("shows the hub's reason when an upload is refused", async () => {

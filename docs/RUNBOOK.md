@@ -485,8 +485,9 @@ a migration, the old hub may fail to start on that database; then restore the du
 then `up -d`. The Postgres major version is tied to the volume: `postgres:17` → `18` only
 through `pg_dump`/`pg_restore` into a new volume, not by changing the tag.
 
-To build the image yourself: `docker build -t hqc-hub .` at the repository root (on a machine
-with the same architecture as the server, or with `--platform linux/amd64`).
+To build the image yourself: `docker build -t hqc-hub --build-arg REVISION=$(git rev-parse HEAD) .`
+at the repository root (on a machine with the same architecture as the server, or with
+`--platform linux/amd64`); without the argument the client shows commit `unknown`.
 
 ### 1.9 Behind Traefik with oauth2-proxy and Keycloak
 

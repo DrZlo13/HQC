@@ -6,6 +6,7 @@ import { listenForNavigation, registerServiceWorker } from './push';
 import { listenForTaps } from './taps';
 import { applyTheme, storedTheme } from './theme';
 import { App } from './ui/App';
+import { watchClientVersion } from './version';
 import './styles.css';
 
 declare global {
@@ -33,3 +34,5 @@ render(<App app={app} />, document.getElementById('app')!);
 watchTabIcon(app);
 void registerServiceWorker();
 listenForNavigation();
+// A page left open (a Home Screen app for weeks) moves onto the client the hub serves after an update.
+watchClientVersion(window, app.socket);

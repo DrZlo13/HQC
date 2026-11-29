@@ -7,6 +7,7 @@ import { ApiError, type SkillUpload } from '../api';
 import type { AppState } from '../app';
 import { formatSize } from '../artifacts';
 import type { Skill } from '../proto';
+import { holdReload } from '../version';
 import { projectName } from './Appearance';
 
 /** Paths of a picked folder the hub drops anyway: not sent. */
@@ -82,6 +83,9 @@ export function SkillsSection({ app }: { app: AppState }) {
     setError(null);
     setDone(null);
     setBusy(true);
+    // A skill being uploaded is kept nowhere until the hub has it: a reload would drop it. The
+    // hold is the upload's, not the section's: leaving Settings does not cancel the request.
+    const release = holdReload();
     try {
       const { skill, replaced } = await app.api.uploadSkill(u);
       put(skill);
@@ -89,6 +93,7 @@ export function SkillsSection({ app }: { app: AppState }) {
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      release();
       setBusy(false);
     }
   };

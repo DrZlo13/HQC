@@ -16,6 +16,7 @@ import { isToolName, ruleCommand, ruleError } from '../src/rules';
 import { Timeline } from '../src/timeline';
 import { ChatItems, type ChatActions } from '../src/ui/cards';
 import { CHECK_DELAY, RulesScreen } from '../src/ui/Rules';
+import { reloadIs } from './reload-probe';
 import type { HubSocket } from '../src/ws';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
@@ -310,6 +311,21 @@ describe('the rules screen', () => {
     expect(api.addWorkspaceRules).toHaveBeenCalledWith('w1', ['Bash(git push origin:*)']);
     expect(rows('Allowed')[0]).toEqual(['Bash(git push origin:*)', 'HQC']);
     expect($('#rules-new')).toBeNull();
+  });
+
+  it('lets the page reload with the rule form open and empty, and waits once a rule is typed in it', async () => {
+    setup();
+    await flush();
+    await reloadIs(true);
+    act(() => buttonByText('Allow in this folder')!.click());
+    const field = $<HTMLInputElement>('#rules-new')!;
+    expect(field.value).toBe('');
+    await reloadIs(true);
+    await typeInto(field, 'Bash(npm *)');
+    await reloadIs(false);
+    act(() => void field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect($('#rules-new')).toBeNull();
+    await reloadIs(true);
   });
 
   it('removes an hqc rule after a confirmation in the row', async () => {

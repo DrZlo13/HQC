@@ -10,7 +10,8 @@ use common::*;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const ROOT: &str = "/w/missing";
+// Not a path with "missing" in it: the fake worker's `fs.stat` reports such a path absent.
+const ROOT: &str = "/w/gone-folder";
 
 async fn workspace(hub: &TestHub) -> Value {
     let (_, list) = hub.get("/api/workspaces").await;

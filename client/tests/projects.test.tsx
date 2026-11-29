@@ -692,7 +692,9 @@ it('shows a workspace whose folder is gone, does not offer it, and removes only 
   const pid = app.sortedProjects().find((p) => p.name === 'Worktrees')!.id;
   const origin = app.workspaces.get(pid)!.find((w) => w.path.endsWith('/work/hold-wt'))!;
   // A worktree hqc made, with a session, removed from the disk outside hqc.
-  mock.spawnWorktree(origin.id, 'Gone');
+  const sid = mock.spawnWorktree(origin.id, 'Gone');
+  // Its session comes over the socket: until it is here, Remove would not open the dialog.
+  await until('spawned session', () => app.sessions.get(sid)?.workspace_id);
   await app.loadWorkspaces(pid);
   const gone = app.workspaces.get(pid)!.find((w) => w.path.endsWith('/work/hold-wt-hqc-gone'))!;
   mock.markMissing(gone.id);
@@ -716,7 +718,8 @@ it('shows a workspace whose folder is gone, does not offer it, and removes only 
   const row = () => $$('.workspace-row').find((r) => r.querySelector('.workspace-path')?.textContent?.endsWith('/work/hold-wt-hqc-gone'));
   await until('missing row', () => row()?.querySelector('.workspace-missing'));
   expect(row()!.classList.contains('is-missing')).toBe(true);
-  expect(row()!.querySelector('.workspace-missing')!.textContent).toBe(`Folder missing on ${app.workerName(gone.worker_id)}`);
+  // The screen reads the workers after the list: the tag names the worker once they are in.
+  await until('worker named', () => row()?.querySelector('.workspace-missing')?.textContent === `Folder missing on ${app.workerName(gone.worker_id)}`);
   expect(row()!.querySelector('.btn-rules')).toBeNull();
   expect(row()!.querySelector('.mirror-toggle')).toBeNull();
   expect(row()!.querySelector('.btn-remove-workspace')!.textContent).toBe('Remove');

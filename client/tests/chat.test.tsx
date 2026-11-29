@@ -21,7 +21,7 @@ import {
   type SubagentHistory,
 } from '../src/proto';
 import { ALLOW_ALL_CONFIRM, AUTO_CONFIRM, formatCost, formatTokens, modelName, shownModel } from '../src/ui/labels';
-import { limitNotice } from '../src/ui/limits';
+import { limitNotice, noticeStep } from '../src/ui/limits';
 import { Timeline } from '../src/timeline';
 import type { SessionSubscriber } from '../src/ws';
 import { Chat, Composer, matchCommands, withQuote } from '../src/ui/Chat';
@@ -688,6 +688,44 @@ describe('model', () => {
     expect(limitNotice({ five_hour: { utilization: 0.6, resets_at: soon }, reported_at: '' }, Date.now(), 50)).toMatch(
       /^You've used 60% of your 5-hour limit/,
     );
+  });
+
+  it('hides the limit bar with its × until the next 5 %, 98 % or 99 %; a hit limit has no × (SPEC 0.284)', async () => {
+    expect([69, 70, 74, 75, 79, 80, 94, 95, 97, 98, 99, 100].map((p) => noticeStep(p / 100, 70))).toEqual([
+      undefined, 70, 70, 75, 75, 80, 90, 95, 95, 98, 99, 99,
+    ]);
+    localStorage.clear();
+    const { app, api } = setup('idle');
+    const soon = Math.floor(Date.now() / 1000) + 2 * 3600;
+    let limits: any = { seven_day: { utilization: 0.76, resets_at: soon }, reported_at: '' };
+    (api as any).workers = vi.fn(async () => [{ id: 'wk1', name: 'drzlo-mac', limits }]);
+    await mount(app);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+    expect($('.limit-notice')!.textContent).toContain('76% of your weekly limit');
+    await act(async () => $('.limit-notice-close')!.click());
+    expect($('.limit-notice')).toBeNull();
+    // 79 %: the same step, still hidden; 80 %: the next step, back.
+    for (const [u, shown] of [[0.79, false], [0.8, true]] as const) {
+      limits = { seven_day: { utilization: u, resets_at: soon }, reported_at: '' };
+      render(null, root);
+      await mount(app);
+      await act(async () => new Promise((r) => setTimeout(r, 10)));
+      expect(!!$('.limit-notice')).toBe(shown);
+    }
+    // A hit limit: no ×.
+    limits = { status: 'rejected', rate_limit_type: 'seven_day', resets_at: soon, reported_at: '' };
+    render(null, root);
+    await mount(app);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+    expect($('.limit-notice-hit')).not.toBeNull();
+    expect($('.limit-notice-close')).toBeNull();
+    // An ACP agent's session runs on another account: no bar.
+    render(null, root);
+    const acp = setup('idle', { runtime: 'acp', acp_agent: 'agy' });
+    (acp.api as any).workers = vi.fn(async () => [{ id: 'wk1', name: 'drzlo-mac', limits }]);
+    await mount(acp.app);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+    expect($('.limit-notice')).toBeNull();
   });
 
   it('shows no limit bar on a hub with HQC_LIMIT_NOTICE_PERCENT=0, not even a hit limit (SPEC 0.190)', async () => {

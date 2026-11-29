@@ -1417,8 +1417,10 @@ export function Chat({
       ))}
       {/* A session on a provider does not run on the subscription the limits are of; a hub with
           HQC_LIMIT_NOTICE_PERCENT=0 shows no bar. */}
-      {!system && info?.worker_id && !info.provider && limitPercent > 0 && (
-        <LimitBar load={loadLimits} refresh={`${info.worker_id} ${state}`} percent={limitPercent} />
+      {/* The worker's Claude account: not for a provider, an ACP agent or Codex, which run on
+          other accounts. */}
+      {!system && info?.worker_id && !info.provider && (!info.runtime || info.runtime === 'claude_code') && limitPercent > 0 && (
+        <LimitBar load={loadLimits} refresh={`${info.worker_id} ${state}`} percent={limitPercent} worker={info.worker_id} />
       )}
       {/* The list also holds the agent's background commands, which only background_tasks counts. */}
       {/* The wakeups and cron jobs of the agent and the session's schedules wait while it is idle. */}

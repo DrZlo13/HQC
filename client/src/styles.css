@@ -8953,6 +8953,28 @@ button.ps-look {
 .limit-notice-hit {
   color: var(--danger);
 }
+.limit-notice {
+  position: relative;
+}
+.limit-notice-close {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.limit-notice-close:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
 
 /* "MCP servers" of Settings and of a project's settings (SPEC 0.235): a server per row, its
    status, tools and projects under its name. */

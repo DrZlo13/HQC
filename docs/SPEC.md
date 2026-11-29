@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.283, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
+Version 0.284, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2534,7 +2534,11 @@ the rest is marked "later"):
   weekly limit · resets Wed 18:00" for the fuller window at that share or more; nothing below, and
   nothing for a limit or a window whose reset time has passed (the hub
   keeps the last report, and a new one comes with the next turn), nor in a session on a provider
-  (its model does not run on the subscription the limits are of).
+  (its model does not run on the subscription the limits are of), nor (since 0.284) in a session
+  of an ACP agent or Codex (another account). Since 0.284 the bar of a share (not of a hit limit)
+  has a × that hides it on that device until the window's next step: the share, then every 5 %
+  above it, then 98 % and 99 %; another window, a reset or a hit limit shows it again (the device
+  keeps the window, its reset and the step dismissed, per worker).
   `GET /api/workers/enroll/{code}` → `{name, os, created_at, country?, replaceable?}`
   (`EnrollInfo`; `country` is `CF-IPCountry` of the `enroll` request, absent with
   `HQC_CLIENT_IP_HEADER`, §5.1; `replaceable`: §5.1, workers
@@ -9051,6 +9055,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.283 → 0.284 (the limit bar: dismissed until the next 5 %, none for ACP agents and Codex)
+§6: the limit bar above the input has a × that hides it on the device until the window's next
+step (every 5 % from the hub's share, then 98 % and 99 %), a reset or another window; a hit limit
+cannot be hidden. A session of an ACP agent or Codex shows no bar: the limits are the worker's
+Claude account. 0.283 is #245's.
 
 ### 0.282 → 0.283 (an agent the folder's environment may not run is not offered)
 §6: the new session window's Agent chip offered an ACP agent or Codex in a folder whose

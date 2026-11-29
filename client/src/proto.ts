@@ -1937,16 +1937,41 @@ export type ListMode = (typeof LIST_MODE_NAMES)[number];
 export interface SessionOrder {
   mode: ListMode;
   session_ids: Uuid[];
+  /** The user's sections of the list (SPEC 0.278), in their order; absent in an older reply. */
+  sections: SessionSection[];
+}
+
+/** A section of a project's session list (SPEC §6, since 0.278): a named folder of the user's,
+ *  one level deep; `session_ids` its unarchived sessions in the list's order. */
+export interface SessionSection {
+  id: Uuid;
+  name: string;
+  session_ids: Uuid[];
+}
+
+/** The longest name of a section, in characters, and the most sections in one project's list
+ *  (SPEC §6). */
+export const MAX_SECTION_NAME = 64;
+export const MAX_SECTIONS = 50;
+
+function idList(o: Obj, what: string): Uuid[] {
+  return arr(o, 'session_ids').map((x, i) => {
+    if (typeof x !== 'string') throw new ProtoError(`${what}: session_ids[${i}] is not a string`);
+    return x;
+  });
 }
 
 export function parseSessionOrder(v: unknown): SessionOrder {
   const o = obj(v, 'session order');
   return {
     mode: oneOf(o, 'mode', LIST_MODE_NAMES) ?? 'state',
-    session_ids: arr(o, 'session_ids').map((x, i) => {
-      if (typeof x !== 'string') throw new ProtoError(`session order: session_ids[${i}] is not a string`);
-      return x;
-    }),
+    session_ids: idList(o, 'session order'),
+    sections: present(o, 'sections')
+      ? arr(o, 'sections').map((x) => {
+          const sec = obj(x, 'section');
+          return { id: str(sec, 'id'), name: str(sec, 'name'), session_ids: idList(sec, 'section') };
+        })
+      : [],
   };
 }
 

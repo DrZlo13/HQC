@@ -183,6 +183,9 @@ describe('examples/wire', () => {
     expect(o).toEqual(load('api.session_order.request.json'));
     expect(parseSessionOrder({ mode: 'alphabetical', session_ids: [] }).mode).toBe('state');
     expect(() => parseSessionOrder({ mode: 'custom', session_ids: [1] })).toThrow();
+    // Sections (SPEC 0.278): none in an older reply; a bad one is an error.
+    expect(parseSessionOrder({ mode: 'state', session_ids: [] }).sections).toEqual([]);
+    expect(() => parseSessionOrder({ mode: 'state', session_ids: [], sections: [{ id: 'a', name: 'x', session_ids: [2] }] })).toThrow();
   });
 
   it('reads the session object', () => {

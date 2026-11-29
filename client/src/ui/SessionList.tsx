@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { AppState } from '../app';
 import { keyMatches } from '../keys';
 import { goUp, onBack } from '../nav';
-import type { ListMode, Project, SessionInfo } from '../proto';
+import { MAX_SECTIONS, type ListMode, type Project, type SessionInfo } from '../proto';
 import { colorHex } from '../theme';
 import { useSubscription } from './hooks';
 import { ProjectGlyph, projectName, tileBackground } from './Appearance';
@@ -11,7 +11,10 @@ import { ContextMenu, type MenuEntry } from './ContextMenu';
 import {
   IconArchive,
   IconBack,
+  IconCheck,
+  IconChevronDown,
   IconChevronUp,
+  IconFolder,
   IconCode,
   IconGrip,
   IconMore,
@@ -36,7 +39,30 @@ import { ROOM_MODE_LABELS, UNPUBLISH_SESSION, agentsLabel, formatWhen, homePath 
 import { newSessionWhere } from './NewSession';
 import { MoveSession, confirmDeleteProject } from './ProjectSettings';
 import { RequestsLink } from './requests';
-import { LIST_MODES, bucketOf, canPause, groupSessions, moveTo, renameByPrompt, restartableSession, runningLabel, subLabel, type SessionGroup } from './sessions';
+import {
+  LIST_MODES,
+  SECTION_TOKEN,
+  bucketOf,
+  canPause,
+  collapsedSections,
+  groupSessions,
+  isSectionToken,
+  keepCollapsed,
+  moveSectionBy,
+  moveTo,
+  orderInSection,
+  renameByPrompt,
+  reorderTokens,
+  restartableSession,
+  runningLabel,
+  sectionMark,
+  sectionOf,
+  splitSections,
+  subLabel,
+  tokensToOrder,
+  type SectionBlock,
+  type SessionGroup,
+} from './sessions';
 
 /** "+ project": asks for the name, then opens the new project's settings — a new project
  *  has no workspaces yet, and that is the first thing to add. */
@@ -186,11 +212,23 @@ export function SessionList({
 }
 
 function LiveList({ app, current, phone, requests }: { app: AppState; current?: string; phone?: boolean; requests?: boolean }) {
-  // Reorder mode: the order being arranged; Done stores it, Cancel drops it.
+  // Reorder mode: the order being arranged, the sections' heads among the sessions
+  // (`reorderTokens`); Done stores it, Cancel drops it.
   const [reorder, setReorder] = useState<string[] | null>(null);
   // A row's menu (a right click; a long press on a phone): the session, where it was opened,
-  // whether it shows the delete step, and for a long press the node its finger is still down on.
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number; confirm: boolean; held?: Element } | null>(null);
+  // which step it shows (the delete confirmation, the sections to move to), and for a long press
+  // the node its finger is still down on.
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; step?: 'delete' | 'section'; held?: Element } | null>(null);
+  // A section head's menu: the section and where it was opened.
+  const [sectionMenu, setSectionMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  // The sections collapsed on this device.
+  const [collapsed, setCollapsed] = useState(collapsedSections);
+  const toggleSection = (id: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(id)) next.add(id);
+    keepCollapsed(next);
+    setCollapsed(next);
+  };
   // The archive and favorites buttons of the row the mouse is on (desktop), past the column's
   // edge: the row's session and element.
   const [rowHover, setRowHover] = useState<{ id: string; row: HTMLElement } | null>(null);
@@ -224,14 +262,20 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
   const now = Date.now();
   // The project's favorites above its groups.
   const favorites = reorder ? [] : app.favoriteSessions(pid);
-  let groups: SessionGroup[];
-  if (reorder) {
-    const items = reorder.map((id) => app.sessions.get(id)).filter((s): s is SessionInfo => !!s && !s.archived);
-    groups = items.length ? [{ id: 'reorder', label: 'Drag to reorder', plain: true, items }] : [];
-  } else {
+  const sections = app.sections(pid);
+  let groups: SessionGroup[] = [];
+  let blocks: SectionBlock[] = [];
+  // Reorder's rows: a session, or a section's head by its token.
+  const reorderRows = (reorder ?? []).filter((t) => (isSectionToken(t) ? true : !!app.sessions.get(t) && !app.sessions.get(t)!.archived));
+  if (!reorder) {
     // A favorite is listed once, in the Favorites group; Reorder still holds every session.
     const list = app.sortedSessions().filter((s) => !s.favorite_at && s.id !== draft?.started);
-    groups = groupSessions(list, mode, now, (pid && app.orders.get(pid)?.session_ids) || []);
+    const placed = (pid && app.orders.get(pid)?.session_ids) || [];
+    // The sessions in no section first, as the mode groups them; then each section, the mode
+    // ordering its sessions without its group heads.
+    const split = splitSections(list, sections);
+    groups = groupSessions(split.loose, mode, now, placed);
+    blocks = split.blocks.map((b) => ({ section: b.section, items: orderInSection(b.items, mode, now, placed) }));
   }
   // The keys of the previous and the next session open the row above or below the current one, in
   // the order the list shows them: the draft, the favorites, the groups. With no current row, the
@@ -247,6 +291,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
           ...(draft ? [`#/p/${draft.projectId}/new`] : []),
           ...favorites.map((s) => `#/s/${s.id}`),
           ...groups.flatMap((g) => g.items.map((s) => `#/s/${s.id}`)),
+          ...blocks.flatMap((b) => (collapsed.has(b.section.id) ? [] : b.items.map((s) => `#/s/${s.id}`))),
         ];
     // The draft row is the current one while the open session is not in the rows.
     let at = current ? links.indexOf(`#/s/${current}`) : -1;
@@ -280,7 +325,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
     // The order sent must hold every live session: the waiting archive goes first.
     app.commitArchive();
     setRowHover(null);
-    setReorder(app.orderedSessions().map((s) => s.id));
+    setReorder(reorderTokens(app.orderedSessions(), app.sections(pid)));
   };
   // The archive should list the session archived a moment ago: it goes to the hub now.
   const openArchive = () => {
@@ -288,7 +333,10 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
     app.setArchiveMode(true);
   };
   const doneReorder = () => {
-    if (pid && reorder) void app.saveOrder(pid, reorder);
+    if (pid && reorder) {
+      const o = tokensToOrder(reorder, app.sections(pid));
+      void app.saveOrder(pid, o.session_ids, app.sections(pid).length ? o.sections : undefined);
+    }
     setReorder(null);
   };
   // The row's buttons go a moment after the mouse leaves the row or them, unless it comes onto
@@ -332,7 +380,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
   });
   const openMenu = (id: string, x: number, y: number, held?: Element) => {
     hideRowButtons();
-    setMenu({ id, x, y, confirm: false, held });
+    setMenu({ id, x, y, held });
   };
 
   // Dragging by the handle (pointer events: mouse and finger alike), ↑/↓ on a focused one.
@@ -371,7 +419,8 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
       const d = drag.current;
       if (!d) return;
       e.preventDefault();
-      setReorder(moveTo(d.base, d.id, d.base.indexOf(d.id) + Math.round((e.clientY - d.y) / d.h)));
+      const steps = Math.round((e.clientY - d.y) / d.h);
+      setReorder(isSectionToken(d.id) ? moveSectionBy(d.base, d.id, steps) : moveTo(d.base, d.id, d.base.indexOf(d.id) + steps));
     },
     onPointerUp: endDrag,
     onPointerCancel: endDrag,
@@ -381,7 +430,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
       if (!dir || !reorder) return;
       e.preventDefault();
       focusGrip.current = id;
-      setReorder(moveTo(reorder, id, reorder.indexOf(id) + dir));
+      setReorder(isSectionToken(id) ? moveSectionBy(reorder, id, dir) : moveTo(reorder, id, reorder.indexOf(id) + dir));
     },
   });
 
@@ -526,10 +575,54 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
             <ul class="session-list">{g.items.map(row)}</ul>
           </div>
         ))}
-        {app.me && groups.length === 0 && !draft && !favorites.some((s) => s.project_id === pid) && (
+        {blocks.map((b) => {
+          const closed = collapsed.has(b.section.id);
+          const mark = closed ? sectionMark(b.items) : undefined;
+          return (
+            <div key={b.section.id} class={`session-group session-section ${closed ? 'is-collapsed' : ''}`}>
+              <SectionHead
+                name={b.section.name}
+                count={b.items.length}
+                closed={closed}
+                mark={mark}
+                menuOpen={sectionMenu?.id === b.section.id}
+                onToggle={() => toggleSection(b.section.id)}
+                onMenu={(x, y) => {
+                  hideRowButtons();
+                  setSectionMenu({ id: b.section.id, x, y });
+                }}
+              />
+              {!closed && (b.items.length ? <ul class="session-list">{b.items.map(row)}</ul> : <p class="section-empty">No sessions</p>)}
+            </div>
+          );
+        })}
+        {reorder && reorderRows.length > 0 && (
+          <div class="session-group group-reorder">
+            <div class="group-head">
+              <span class="group-label">Drag to reorder</span>
+            </div>
+            <ul class="session-list">
+              {reorderRows.map((t) => {
+                if (!isSectionToken(t)) return row(app.sessions.get(t)!);
+                const name = sections.find((x) => SECTION_TOKEN + x.id === t)?.name ?? '';
+                return (
+                  <li key={t} class={`session-item section-item ${dragId === t ? 'is-dragging' : ''}`}>
+                    {!phone && <SectionGrip token={t} name={name} grip={grip(t)} />}
+                    <div class="section-row">
+                      <IconFolder size={14} />
+                      <span class="group-label">{name}</span>
+                    </div>
+                    {phone && <SectionGrip token={t} name={name} grip={grip(t)} />}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+        {app.me && groups.length === 0 && blocks.length === 0 && reorderRows.length === 0 && !draft && !favorites.some((s) => s.project_id === pid) && (
           <div class="empty">No sessions yet</div>
         )}
-        {phone && (groups.length > 0 || favorites.length > 0) && (
+        {phone && (groups.length > 0 || blocks.length > 0 || reorderRows.length > 0 || favorites.length > 0) && (
           <p class="list-hint">
             {reorder
               ? 'Drag the handle on the right. Done saves the order and switches to Custom.'
@@ -557,13 +650,17 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
           label={`Session «${titleOf(menuFor)}»`}
           items={sessionMenu(app, menuFor, {
             onMove: () => app.setMoving({ session: menuFor.id }),
-            onAskDelete: () => setMenu({ ...menu, confirm: true }),
+            onAskSection: () => setMenu({ ...menu, step: 'section' }),
+            onAskDelete: () => setMenu({ ...menu, step: 'delete' }),
           })}
           backdrop={phone}
           held={menu.held}
           onClose={() => setMenu(null)}
         >
-          {menu.confirm && (
+          {/* One child or none: any child is a step in place of the items. */}
+          {menu.step === 'section' && pid ? (
+            <MoveToSection app={app} projectId={pid} session={menuFor} onDone={() => setMenu(null)} />
+          ) : menu.step === 'delete' ? (
             <>
               <p class="menu-note">
                 Delete this session forever? Messages and history go too. Files on disk stay. {UNPUBLISH_SESSION}
@@ -585,8 +682,11 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
                 <span class="menu-label">Cancel</span>
               </button>
             </>
-          )}
+          ) : undefined}
         </ContextMenu>
+      )}
+      {sectionMenu && pid && sections.some((x) => x.id === sectionMenu.id) && (
+        <SectionMenu app={app} projectId={pid} id={sectionMenu.id} at={sectionMenu} phone={phone} onClose={() => setSectionMenu(null)} />
       )}
       {buttonsFor && (
         <div ref={rowButtons} class="row-buttons" onPointerEnter={keepRowButtons} onPointerLeave={leaveRowButtons}>
@@ -634,11 +734,15 @@ function titleOf(s: SessionInfo): string {
 }
 
 /** A session's menu, the same on a desktop row and a phone row: Open in new tab, favorites,
- *  then Rename and Move to project… (not for a room), then Restart session (`restartableSession`),
+ *  then Rename, Move to project… (not for a room) and Move to section… (a step of its own), then Restart session (`restartableSession`),
  *  Pause session while the agent works (`canPause`, as in the chat's header) or Resume session for
  *  a paused one, Archive and Delete… (a step of its own). A folder's rules are in the chat's
  *  "More". */
-function sessionMenu(app: AppState, s: SessionInfo, on: { onMove: () => void; onAskDelete: () => void }): MenuEntry[] {
+function sessionMenu(
+  app: AppState,
+  s: SessionInfo,
+  on: { onMove: () => void; onAskSection: () => void; onAskDelete: () => void },
+): MenuEntry[] {
   return [
     { label: 'Open in new tab', icon: <IconOpenNew />, cls: 'btn-open-tab', href: `#/s/${s.id}`, newTab: true },
     {
@@ -650,6 +754,14 @@ function sessionMenu(app: AppState, s: SessionInfo, on: { onMove: () => void; on
     'sep',
     { label: 'Rename', icon: <IconRename />, cls: 'btn-rename', onSelect: () => renameByPrompt(app, s, (m) => app.setListNotice(m)) },
     ...(s.room_mode ? [] : [{ label: 'Move to project…', icon: <IconMove />, cls: 'btn-move', onSelect: on.onMove }]),
+    {
+      label: 'Move to section…',
+      icon: <IconFolder />,
+      cls: 'btn-move-section',
+      detail: sectionOf(app.sections(s.project_id), s.id)?.name,
+      keepOpen: true,
+      onSelect: on.onAskSection,
+    },
     'sep',
     ...(restartableSession(s) ? [{ label: 'Restart session', icon: <IconRestart />, cls: 'btn-restart', onSelect: () => restart(app, s) }] : []),
     ...(canPause(s) ? [{ label: 'Pause session', icon: <IconPause />, cls: 'btn-pause', onSelect: () => pause(app, s) }] : []),
@@ -728,7 +840,7 @@ export function projectMenu(app: AppState, project: Project, phone?: boolean): M
 }
 
 /** "⋯" of the column's header: the list's order — State, Recent, Custom (none while Reorder
- *  runs) — and "Reorder…"; "New room…"; then, on a phone, whose project screen has no bar to
+ *  runs) — "Reorder…" and "New section…"; "New room…"; then, on a phone, whose project screen has no bar to
  *  right-click, the favorites, and the end of the bar's menu (`projectTail`). On a phone a tap
  *  beside the menu only closes it. */
 function ProjectMenu({
@@ -764,8 +876,16 @@ function ProjectMenu({
       label: 'Reorder…',
       icon: <IconReorder />,
       cls: 'btn-reorder',
-      disabled: reordering || app.sortedSessions().length < 2,
+      // Two rows to arrange, a section's head among them.
+      disabled: reordering || app.sortedSessions().length + app.sections(project.id).length < 2,
       onSelect: onReorder,
+    },
+    {
+      label: 'New section…',
+      icon: <IconFolder />,
+      cls: 'btn-new-section',
+      disabled: reordering || !app.me,
+      onSelect: () => newSectionByPrompt(app, project.id),
     },
     'sep',
     { label: 'New room…', icon: <IconRoom />, cls: 'btn-new-room', disabled: !app.me, onSelect: onNewRoom },
@@ -776,6 +896,7 @@ function ProjectMenu({
   // Its name says what it holds, as the menu does for this project.
   const holds = [
     'order',
+    'new section',
     'new room',
     ...(phone ? ['favorites'] : []),
     'settings',
@@ -807,6 +928,171 @@ function ProjectMenu({
           onClose={() => setAt(null)}
         />
       )}
+    </>
+  );
+}
+
+/** "New section…": asks for the name; with `sessionId`, that session goes into it. */
+function newSectionByPrompt(app: AppState, projectId: string, sessionId?: string): void {
+  const name = prompt('New section', '');
+  if (name === null || !name.trim()) return;
+  void app.createSection(projectId, name, sessionId);
+}
+
+/** A section's head in the list: a button with the chevron, the name, the count and, collapsed,
+ *  the dot of a session in it that waits for the user or works; then "⋯", its menu (a right
+ *  click on the head opens it too). */
+function SectionHead({
+  name,
+  count,
+  closed,
+  mark,
+  menuOpen,
+  onToggle,
+  onMenu,
+}: {
+  name: string;
+  count: number;
+  closed: boolean;
+  mark?: 'wait' | 'run';
+  menuOpen: boolean;
+  onToggle: () => void;
+  onMenu: (x: number, y: number) => void;
+}) {
+  const more = useRef<HTMLButtonElement>(null);
+  const markLabel = mark === 'wait' ? 'a session needs you' : mark === 'run' ? 'a session is running' : '';
+  return (
+    <div
+      class={`group-head section-head ${menuOpen ? 'is-menu' : ''}`}
+      onContextMenu={(e: MouseEvent) => {
+        e.preventDefault();
+        onMenu(e.clientX, e.clientY);
+      }}
+    >
+      <button
+        type="button"
+        class="section-toggle"
+        aria-expanded={!closed}
+        aria-label={`Section «${name}», ${count} ${count === 1 ? 'session' : 'sessions'}${markLabel ? `, ${markLabel}` : ''}`}
+        onClick={onToggle}
+      >
+        <span class="section-chevron" aria-hidden="true">
+          <IconChevronDown size={12} />
+        </span>
+        <span class="group-label section-name">{name}</span>
+        <span class="group-count">{count}</span>
+        {mark && <span class={`dot dot-${mark} section-mark`} aria-hidden="true" />}
+      </button>
+      <button
+        ref={more}
+        type="button"
+        class="icon-btn btn-section-menu"
+        aria-label={`Section «${name}»: rename, delete`}
+        title="Section"
+        aria-haspopup="menu"
+        onClick={() => {
+          const r = more.current?.getBoundingClientRect();
+          onMenu(r?.left ?? 0, (r?.bottom ?? 0) + 4);
+        }}
+      >
+        <IconMore />
+      </button>
+    </div>
+  );
+}
+
+/** A section head's handle in Reorder: it moves the section with its sessions. */
+function SectionGrip({ token, name, grip }: { token: string; name: string; grip: GripHandlers }) {
+  return (
+    <button type="button" class="grip" data-grip={token} aria-label={`Drag to reorder section «${name}», or use arrow keys`} {...grip}>
+      <IconGrip />
+    </button>
+  );
+}
+
+/** A section's menu: Rename… and Delete section… (its sessions go back to no section). */
+function SectionMenu({
+  app,
+  projectId,
+  id,
+  at,
+  phone,
+  onClose,
+}: {
+  app: AppState;
+  projectId: string;
+  id: string;
+  at: { x: number; y: number };
+  phone?: boolean;
+  onClose: () => void;
+}) {
+  const section = app.sections(projectId).find((x) => x.id === id);
+  if (!section) return null;
+  const items: MenuEntry[] = [
+    {
+      label: 'Rename…',
+      icon: <IconRename />,
+      cls: 'btn-rename-section',
+      onSelect: () => {
+        const name = prompt('Rename the section', section.name);
+        if (name !== null && name.trim() && name.trim() !== section.name) void app.renameSection(projectId, id, name);
+      },
+    },
+    {
+      label: 'Delete section…',
+      icon: <IconTrash />,
+      cls: 'btn-delete-section',
+      danger: true,
+      onSelect: () => {
+        if (confirm(`Delete the section «${section.name}»? Its sessions stay in the list, in no section.`)) void app.deleteSection(projectId, id);
+      },
+    },
+  ];
+  return <ContextMenu x={at.x} y={at.y} label={`Section «${section.name}»`} items={items} backdrop={phone} onClose={onClose} />;
+}
+
+/** "Move to section…" of a session's menu, a step in it: No section, each section (a check on
+ *  the one it is in) and New section…, which asks for a name and moves the session there. */
+function MoveToSection({ app, projectId, session, onDone }: { app: AppState; projectId: string; session: SessionInfo; onDone: () => void }) {
+  const sections = app.sections(projectId);
+  const here = sectionOf(sections, session.id)?.id ?? null;
+  const pick = (id: string | null) => {
+    onDone();
+    if (id !== here) void app.moveToSection(projectId, session.id, id);
+  };
+  const choice = (id: string | null, label: string) => (
+    <button
+      key={id ?? ''}
+      type="button"
+      role="menuitemradio"
+      aria-checked={id === here}
+      class="menu-item btn-section-choice"
+      data-focus={id === here ? true : undefined}
+      onClick={() => pick(id)}
+    >
+      <span class="menu-check">{id === here && <IconCheck />}</span>
+      <span class="menu-label">{label}</span>
+    </button>
+  );
+  return (
+    <>
+      <p class="menu-note">Move to section</p>
+      {choice(null, 'No section')}
+      {sections.map((x) => choice(x.id, x.name))}
+      <div class="menu-sep" role="separator" />
+      <button
+        type="button"
+        role="menuitem"
+        class="menu-item btn-section-new"
+        disabled={sections.length >= MAX_SECTIONS}
+        onClick={() => {
+          onDone();
+          newSectionByPrompt(app, projectId, session.id);
+        }}
+      >
+        <IconPlus size={14} />
+        <span class="menu-label">New section…</span>
+      </button>
     </>
   );
 }

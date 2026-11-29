@@ -1179,16 +1179,29 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       .filter((s) => s.project_id === pid && !s.archived && !s.system)
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map((s) => s.id);
-    const o = orders.get(pid) ?? { mode: 'state', session_ids: [] };
+    const o = orders.get(pid) ?? { mode: 'state', session_ids: [], sections: [] };
     const kept = [...new Set(o.session_ids)].filter((id) => live.includes(id));
-    return { mode: o.mode, session_ids: [...live.filter((id) => !kept.includes(id)), ...kept] };
+    const session_ids = [...live.filter((id) => !kept.includes(id)), ...kept];
+    // Sections (SPEC 0.278): each with its live sessions in the list's order.
+    const sections = (o.sections ?? []).map((x) => ({ ...x, session_ids: session_ids.filter((id) => x.session_ids.includes(id)) }));
+    return { mode: o.mode, session_ids, sections };
   };
   route('GET', '/api/projects/:pid/session_order', (p) => orderOf(projectOr404(p.pid).id));
   route('PUT', '/api/projects/:pid/session_order', (p, body) => {
     const pid = projectOr404(p.pid).id;
     if (body?.mode !== undefined && !['state', 'recent', 'custom'].includes(body.mode)) throw fail(422, 'bad_request', 'unknown mode');
-    const cur = orders.get(pid) ?? { mode: 'state', session_ids: [] };
-    orders.set(pid, { mode: body?.mode ?? cur.mode, session_ids: body?.session_ids ?? cur.session_ids });
+    const cur = orders.get(pid) ?? { mode: 'state', session_ids: [], sections: [] };
+    let sections = cur.sections ?? [];
+    if (body?.sections) {
+      if (body.sections.length > 50) throw fail(400, 'bad_request', 'at most 50 sections in a project');
+      const seen = new Set();
+      sections = body.sections.map((x) => {
+        const name = String(x.name ?? '').trim();
+        if (!name || [...name].length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) throw fail(400, 'bad_request', 'a bad section name');
+        return { id: x.id ?? randomUUID(), name, session_ids: (x.session_ids ?? []).filter((id) => !seen.has(id) && seen.add(id)) };
+      });
+    }
+    orders.set(pid, { mode: body?.mode ?? cur.mode, session_ids: body?.session_ids ?? cur.session_ids, sections });
     if (body?.session_ids) orders.set(pid, orderOf(pid));
     return orderOf(pid);
   });

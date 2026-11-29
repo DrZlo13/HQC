@@ -3,7 +3,7 @@
 // the list order (T50) of the projects that have been looked at, a session archived from the
 // list that has not gone to the hub yet, and the archived projects the project search finds.
 
-import { Api, ApiError, type AcpAgentInfo, type CodexInfo, type NewRoom, type NewSessionOptions, type NewWorktree, type ProviderFields, type SessionPatch } from './api';
+import { Api, ApiError, type AcpAgentInfo, type CodexInfo, type NewRoom, type NewSessionOptions, type NewWorktree, type ProviderFields, type PutSessionOrder, type SessionPatch } from './api';
 import type {
   ClarifyAction,
   ClarifyAnswer,
@@ -18,6 +18,7 @@ import type {
   ProjectSort,
   SessionInfo,
   SessionOrder,
+  SessionSection,
   SessionSummary,
   Theme,
   Workspace,
@@ -28,7 +29,7 @@ import { deleteDeviceHistory, deviceHistoryCache, laterHistoryCache, noHistoryCa
 import { ChatSession, type OutgoingFile } from './session';
 import { storedLook, storedTheme, type DeviceLayout } from './theme';
 import { projectName } from './ui/Appearance';
-import { arrange, bucketOf } from './ui/sessions';
+import { arrange, bucketOf, moveIntoSection, sectionNameError, sectionOf } from './ui/sessions';
 import { HubSocket, hubSocketUrl, type ConnState } from './ws';
 import { KEY_ACTIONS, defaultKey, keepKeys, sameKey, storedKeys, type Key, type KeyAction } from './keys';
 import { keepWebSearch, storedWebSearch, type WebSearch } from './websearch';
@@ -191,6 +192,18 @@ interface Marked {
   browser: Set<string>;
 }
 
+/** The id a new section shows until the hub's reply gives it one. */
+const NEW_SECTION = 'new-section-';
+
+/** Sections as a `PUT` gives them: a new one (no id yet) without `id`. */
+function sectionsBody(list: SessionSection[]): NonNullable<PutSessionOrder['sections']> {
+  return list.map((s) => ({
+    ...(s.id && !s.id.startsWith(NEW_SECTION) ? { id: s.id } : {}),
+    name: s.name,
+    session_ids: s.session_ids,
+  }));
+}
+
 export class AppState {
   me: Me | null = null;
   /** The session column's dragged width, on this device; the look itself is the user's
@@ -294,7 +307,8 @@ export class AppState {
       this.hubBar = list.projects.map((p) => p.id);
       for (const p of list.archived) this.archivedProjects.set(p.id, p);
       for (const s of list.sessions) this.sessions.set(s.id, s);
-      for (const [id, o] of list.orders) this.orders.set(id, o);
+      // One kept before sections (SPEC 0.278) has none.
+      for (const [id, o] of list.orders) this.orders.set(id, { ...o, sections: o.sections ?? [] });
       this.currentProjectId = list.home;
     }
   }
@@ -652,6 +666,7 @@ export class AppState {
       if (!this.sessions.has(id)) {
         this.sessions.set(id, this.keepRead(info));
         added = true;
+        this.placeSpawned(info);
         // Moved meanwhile into a project this page does not have: the lists bring it.
         if (!this.project(info.project_id)) void this.refreshSessions().catch(() => {});
       }
@@ -1084,14 +1099,75 @@ export class AppState {
     return this.putOrder(projectId, { mode });
   }
 
-  /** Reorder's "Done": the order, and Custom with it. */
-  saveOrder(projectId: string, sessionIds: string[]): Promise<void> {
-    return this.putOrder(projectId, { mode: 'custom', session_ids: sessionIds });
+  /** Reorder's "Done": the order, and Custom with it; with `sections`, the sections as Reorder
+   *  left them. */
+  saveOrder(projectId: string, sessionIds: string[], sections?: SessionSection[]): Promise<void> {
+    return this.putOrder(projectId, { mode: 'custom', session_ids: sessionIds, ...(sections ? { sections: sectionsBody(sections) } : {}) });
   }
 
-  private async putOrder(projectId: string, body: { mode: ListMode; session_ids?: string[] }): Promise<void> {
+  /** The project's sections of the list (SPEC 0.278), in the user's order. */
+  sections(projectId = this.currentProjectId): SessionSection[] {
+    return (projectId && this.orders.get(projectId)?.sections) || [];
+  }
+
+  /** "New section…": a section named `name` after the others, with `sessionId` in it when
+   *  given ("Move to section… ▸ New section…"). */
+  createSection(projectId: string, name: string, sessionId?: string): Promise<void> {
+    return this.editSections(projectId, name, (list) => {
+      const moved = sessionId ? moveIntoSection(list, sessionId, null) : list;
+      return [...moved, { id: '', name: name.trim(), session_ids: sessionId ? [sessionId] : [] }];
+    });
+  }
+
+  renameSection(projectId: string, id: string, name: string): Promise<void> {
+    return this.editSections(projectId, name, (list) => list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
+  }
+
+  /** Its sessions go back to no section; nothing is archived or deleted. */
+  deleteSection(projectId: string, id: string): Promise<void> {
+    return this.editSections(projectId, null, (list) => list.filter((s) => s.id !== id));
+  }
+
+  /** Into section `sectionId`, or into none with null. */
+  moveToSection(projectId: string, sessionId: string, sectionId: string | null): Promise<void> {
+    return this.editSections(projectId, null, (list) => moveIntoSection(list, sessionId, sectionId));
+  }
+
+  /** Changes the sections as `edit` says, `name` checked first: shown at once, stored on the
+   *  hub. The whole list goes in the `PUT`, so it waits for the hub's record of this page load:
+   *  a list kept on the device may be older. A refusal goes to the list's notice. */
+  private async editSections(projectId: string, name: string | null, edit: (list: SessionSection[]) => SessionSection[]): Promise<void> {
+    const bad = name === null ? null : sectionNameError(name);
+    if (bad) {
+      this.setListNotice(bad);
+      return;
+    }
+    if (!this.loadedOrders.has(projectId)) await this.loadOrder(projectId);
+    if (!this.loadedOrders.has(projectId)) {
+      this.setListNotice('Sections not saved: the hub is not reachable');
+      return;
+    }
+    await this.putOrder(projectId, { sections: sectionsBody(edit(this.sections(projectId))) });
+  }
+
+  /** A session `hqc_spawn` started from one in a section of the same project goes into that
+   *  section, as the hub put it there (SPEC 0.278): shown without asking for the record again. */
+  private placeSpawned(s: SessionInfo): void {
+    const parent = s.spawned_by?.session_id;
+    const o = this.orders.get(s.project_id);
+    if (!parent || !o || this.sessions.get(parent)?.project_id !== s.project_id || sectionOf(o.sections, s.id)) return;
+    const home = sectionOf(o.sections, parent);
+    if (home) this.orders.set(s.project_id, { ...o, sections: moveIntoSection(o.sections, s.id, home.id) });
+  }
+
+  private async putOrder(projectId: string, body: PutSessionOrder): Promise<void> {
     const before = this.orders.get(projectId);
-    this.orders.set(projectId, { mode: body.mode, session_ids: body.session_ids ?? before?.session_ids ?? [] });
+    this.orders.set(projectId, {
+      mode: body.mode ?? before?.mode ?? 'state',
+      session_ids: body.session_ids ?? before?.session_ids ?? [],
+      // A new section has no id until the hub's reply.
+      sections: body.sections?.map((s, i) => ({ ...s, id: s.id ?? `${NEW_SECTION}${i}` })) ?? before?.sections ?? [],
+    });
     this.changed();
     try {
       this.orders.set(projectId, await this.api.putSessionOrder(projectId, body));
@@ -1099,7 +1175,7 @@ export class AppState {
     } catch (e) {
       if (before) this.orders.set(projectId, before);
       else this.orders.delete(projectId);
-      this.listNotice = `Order not saved: ${(e as Error).message}`;
+      this.listNotice = `${body.sections ? 'Sections' : 'Order'} not saved: ${(e as Error).message}`;
     }
     this.changed();
   }

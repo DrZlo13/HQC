@@ -16,8 +16,9 @@ use hqc_proto::{
         self, CandidateList, CreateProject, CreateRoomRequest, CreateSessionRequest,
         CreateWorkspaceImport, DirList, EnrollConfirmRequest, EnrollConfirmed, EnrollInfo,
         EnrollPollRequest, EnrollRequest, EnrollStarted, EventPage, InputRequest, InputResponse,
-        PatchProject, PatchWorkspace, ProjectList, PushSubscription, PutSessionOrder, SessionList,
-        SessionOrder, SessionOrderMode, VapidKey, WorkspaceList, WorkspaceState,
+        PatchProject, PatchWorkspace, ProjectList, PushSubscription, PutSessionOrder,
+        PutSessionSection, SessionList, SessionOrder, SessionOrderMode, SessionSection, VapidKey,
+        WorkspaceList, WorkspaceState, MAX_SECTION_NAME, MAX_SESSION_SECTIONS,
     },
     event::CancelReason,
     frame::{
@@ -27,6 +28,7 @@ use hqc_proto::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::{
@@ -1014,13 +1016,107 @@ pub(crate) fn arrange(live: &[Uuid], placed: &[Uuid]) -> Vec<Uuid> {
 
 async fn session_order_of(app: &AppState, user: Uuid, project: Uuid) -> ApiResult<SessionOrder> {
     let live = db::live_session_ids(&app.db, project).await?;
-    let (mode, placed) = db::session_order(&app.db, user, project)
+    let row = db::session_order(&app.db, user, project)
         .await?
         .unwrap_or_default();
+    let session_ids = arrange(&live, &row.session_ids);
     Ok(SessionOrder {
-        mode: SessionOrderMode::parse(&mode).unwrap_or_default(),
-        session_ids: arrange(&live, &placed),
+        mode: SessionOrderMode::parse(&row.mode).unwrap_or_default(),
+        sections: listed_sections(row.sections.0, &session_ids),
+        session_ids,
     })
+}
+
+/// The stored sections as the reply gives them: each with its unarchived sessions only, in the
+/// list's order `order`, a session in the first section that has it.
+fn listed_sections(sections: Vec<SessionSection>, order: &[Uuid]) -> Vec<SessionSection> {
+    let mut seen = HashSet::new();
+    sections
+        .into_iter()
+        .map(|mut s| {
+            let mine: HashSet<Uuid> = s
+                .session_ids
+                .iter()
+                .copied()
+                .filter(|id| seen.insert(*id))
+                .collect();
+            s.session_ids = order
+                .iter()
+                .copied()
+                .filter(|id| mine.contains(id))
+                .collect();
+            s
+        })
+        .collect()
+}
+
+/// A section's name (SPEC §6): trimmed, 1–64 characters, no control characters (NUL among
+/// them).
+fn section_name(name: &str) -> ApiResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("a section needs a name".into()));
+    }
+    if name.chars().count() > MAX_SECTION_NAME {
+        return Err(ApiError::BadRequest(format!(
+            "a section's name is longer than {MAX_SECTION_NAME} characters"
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::BadRequest(
+            "a section's name has a control character".into(),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// `sections` of a `PUT` as they are stored (SPEC §6): checked, at most 50, new ones given an
+/// id; of each section's sessions only the project's unarchived ones are kept, a session in the
+/// first section that names it. A kept section keeps its archived sessions from `stored` for
+/// when they are restored; a section left out is deleted, its sessions in none.
+fn sections_to_store(
+    put: &[PutSessionSection],
+    stored: &[SessionSection],
+    live: &[Uuid],
+    archived: &[Uuid],
+) -> ApiResult<Vec<SessionSection>> {
+    if put.len() > MAX_SESSION_SECTIONS {
+        return Err(ApiError::BadRequest(format!(
+            "at most {MAX_SESSION_SECTIONS} sections in a project"
+        )));
+    }
+    let live: HashSet<Uuid> = live.iter().copied().collect();
+    let archived: HashSet<Uuid> = archived.iter().copied().collect();
+    let mut ids = HashSet::new();
+    let mut placed = HashSet::new();
+    let mut out = Vec::with_capacity(put.len());
+    for p in put {
+        let id = p.id.unwrap_or_else(db::new_id);
+        if !ids.insert(id) {
+            return Err(ApiError::BadRequest(format!("section {id} is given twice")));
+        }
+        let name = section_name(&p.name)?;
+        let mut session_ids: Vec<Uuid> = p
+            .session_ids
+            .iter()
+            .copied()
+            .filter(|s| live.contains(s) && placed.insert(*s))
+            .collect();
+        if let Some(old) = stored.iter().find(|s| s.id == id) {
+            session_ids.extend(
+                old.session_ids
+                    .iter()
+                    .copied()
+                    .filter(|s| archived.contains(s) && placed.insert(*s)),
+            );
+        }
+        out.push(SessionSection {
+            id,
+            name,
+            session_ids,
+        });
+    }
+    Ok(out)
 }
 
 /// `GET /api/projects/{id}/session_order` (T50, SPEC §6): the user's order of the list.
@@ -1033,9 +1129,9 @@ pub async fn get_session_order(
     Ok(Json(session_order_of(&app, user.id, id).await?))
 }
 
-/// `PUT /api/projects/{id}/session_order` {mode?, session_ids?}: only the project's listed
-/// sessions are kept, so another project's, another user's, an archived or an unknown id is
-/// ignored.
+/// `PUT /api/projects/{id}/session_order` {mode?, session_ids?, sections?}: only the project's
+/// listed sessions are kept, so another project's, another user's, an archived or an unknown id
+/// is ignored; `sections` replaces the user's sections (`sections_to_store`).
 pub async fn put_session_order(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -1043,8 +1139,18 @@ pub async fn put_session_order(
     Json(b): Json<PutSessionOrder>,
 ) -> ApiResult<Json<SessionOrder>> {
     project_for(&app, &user, id).await?;
-    let ids = match &b.session_ids {
-        Some(placed) => Some(arrange(&db::live_session_ids(&app.db, id).await?, placed)),
+    let live = db::live_session_ids(&app.db, id).await?;
+    let ids = b.session_ids.as_ref().map(|placed| arrange(&live, placed));
+    let sections = match &b.sections {
+        Some(put) => {
+            let stored = db::session_order(&app.db, user.id, id)
+                .await?
+                .unwrap_or_default()
+                .sections
+                .0;
+            let archived = db::archived_session_ids(&app.db, id).await?;
+            Some(sections_to_store(put, &stored, &live, &archived)?)
+        }
         None => None,
     };
     db::put_session_order(
@@ -1053,6 +1159,7 @@ pub async fn put_session_order(
         id,
         b.mode.map(SessionOrderMode::as_str),
         ids.as_deref(),
+        sections.as_deref(),
     )
     .await?;
     Ok(Json(session_order_of(&app, user.id, id).await?))
@@ -3150,7 +3257,91 @@ pub async fn push_unsubscribe(
 
 #[cfg(test)]
 mod tests {
-    use super::{push_endpoint_allowed, valid_cwd, valid_model};
+    use super::{
+        listed_sections, push_endpoint_allowed, section_name, sections_to_store, valid_cwd,
+        valid_model, PutSessionSection, SessionSection,
+    };
+    use uuid::Uuid;
+
+    fn put(id: Option<Uuid>, name: &str, ids: &[Uuid]) -> PutSessionSection {
+        PutSessionSection {
+            id,
+            name: name.into(),
+            session_ids: ids.to_vec(),
+        }
+    }
+
+    #[test]
+    fn section_names() {
+        assert_eq!(section_name("  PR reviews ").unwrap(), "PR reviews");
+        assert!(section_name("   ").is_err());
+        assert!(section_name("a\0b").is_err());
+        assert!(section_name("a\nb").is_err());
+        assert!(section_name(&"я".repeat(64)).is_ok());
+        assert!(section_name(&"я".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn sections_are_stored_checked() {
+        let (a, b, c, gone) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let old = Uuid::new_v4();
+        let stored = vec![SessionSection {
+            id: old,
+            name: "old".into(),
+            session_ids: vec![c, gone],
+        }];
+        // `a` repeated goes to the first section; `gone` (deleted) and an unknown id are
+        // dropped; `c`, archived, stays in its kept section.
+        let out = sections_to_store(
+            &[
+                put(Some(old), "Old", &[a, Uuid::new_v4()]),
+                put(None, "New", &[a, b]),
+            ],
+            &stored,
+            &[a, b],
+            &[c],
+        )
+        .unwrap();
+        assert_eq!(out[0].id, old);
+        assert_eq!(out[0].name, "Old");
+        assert_eq!(out[0].session_ids, vec![a, c]);
+        assert_eq!(out[1].session_ids, vec![b]);
+        assert_ne!(out[1].id, old);
+        // A section left out takes its archived sessions with it.
+        let out = sections_to_store(&[put(None, "x", &[])], &stored, &[a], &[c]).unwrap();
+        assert!(out[0].session_ids.is_empty());
+        // Twice the same id, too many, a bad name.
+        assert!(sections_to_store(
+            &[put(Some(old), "x", &[]), put(Some(old), "y", &[])],
+            &[],
+            &[],
+            &[]
+        )
+        .is_err());
+        let many: Vec<_> = (0..51).map(|i| put(None, &format!("s{i}"), &[])).collect();
+        assert!(sections_to_store(&many, &[], &[], &[]).is_err());
+        assert!(sections_to_store(&many[..50], &[], &[], &[]).is_ok());
+        assert!(sections_to_store(&[put(None, "", &[])], &[], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn listed_sections_follow_the_order() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let s = |ids: Vec<Uuid>| SessionSection {
+            id: Uuid::new_v4(),
+            name: "s".into(),
+            session_ids: ids,
+        };
+        // `c` is archived (not in the order); `a` in two sections is in the first.
+        let out = listed_sections(vec![s(vec![c, b, a]), s(vec![a])], &[a, b]);
+        assert_eq!(out[0].session_ids, vec![a, b]);
+        assert!(out[1].session_ids.is_empty());
+    }
 
     #[test]
     fn push_endpoints() {

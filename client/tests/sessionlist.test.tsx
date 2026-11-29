@@ -12,10 +12,10 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Api, ApiError } from '../src/api';
+import { Api, ApiError, type PutSessionOrder } from '../src/api';
 import { ARCHIVE_UNDO_MS, AppState } from '../src/app';
 import { tabMark } from '../src/favicon';
-import { parseEvent, type ListMode, type Project, type ProjectSort, type SessionInfo, type SessionState, type Workspace } from '../src/proto';
+import { parseEvent, type ListMode, type Project, type ProjectSort, type SessionInfo, type SessionSection, type SessionState, type Workspace } from '../src/proto';
 import { onMac } from '../src/keys';
 import { trackHistory } from '../src/nav';
 import { applyLook } from '../src/theme';
@@ -36,7 +36,15 @@ import {
   bucketOf,
   groupSessions,
   matchesQuery,
+  moveIntoSection,
+  moveSectionBy,
   moveTo,
+  orderInSection,
+  reorderTokens,
+  sectionMark,
+  sectionNameError,
+  splitSections,
+  tokensToOrder,
   projectInitials,
   recencyOf,
   runningLabel,
@@ -204,16 +212,23 @@ describe('list logic', () => {
 });
 
 /** The hub's side of the list (T50): the order record, archive, restore, delete, rename. */
-function hubApi(order: { mode: ListMode; session_ids: string[] } = { mode: 'state', session_ids: [] }) {
+function hubApi(order: { mode: ListMode; session_ids: string[]; sections?: SessionSection[] } = { mode: 'state', session_ids: [] }) {
+  // The hub's record as the `PUT`s leave it: a new section gets the next id.
+  let sections = order.sections ?? [];
+  let next = 1;
   return {
     workspaces: async () => [],
     archivedProjects: vi.fn(async (): Promise<Project[]> => []),
     search: async () => ({ results: [] }),
-    sessionOrder: vi.fn(async () => order),
-    putSessionOrder: vi.fn(async (_p: string, b: { mode?: ListMode; session_ids?: string[] }) => ({
-      mode: b.mode ?? order.mode,
-      session_ids: b.session_ids ?? order.session_ids,
-    })),
+    sessionOrder: vi.fn(async () => ({ ...order, sections })),
+    putSessionOrder: vi.fn(async (_p: string, b: PutSessionOrder) => {
+      if (b.sections) sections = b.sections.map((x) => ({ ...x, id: x.id ?? `sec${next++}` }));
+      return {
+        mode: b.mode ?? order.mode,
+        session_ids: b.session_ids ?? order.session_ids,
+        sections,
+      };
+    }),
     archive: vi.fn(async (id: string) => ({ ...sess(id, id, 'archived', at(0)), archived_at: at(0) })),
     unarchive: vi.fn(async (id: string) => sess(id, id, 'idle', at(0))),
     deleteSession: vi.fn(async () => {}),
@@ -294,9 +309,9 @@ const menuOf = (title: string, x = 40, y = 120) =>
     rowOf(title).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
   });
 const menuItems = () => [...root.querySelectorAll('.menu .menu-item')].map((b) => b.textContent);
-const SESSION_MENU = ['Open in new tab', 'Add to favorites', 'Rename', 'Move to project…', 'Restart session', 'Pause session', 'Archive', 'Delete…'];
+const SESSION_MENU = ['Open in new tab', 'Add to favorites', 'Rename', 'Move to project…', 'Move to section…', 'Restart session', 'Pause session', 'Archive', 'Delete…'];
 /** The column header's "⋯" of a project the user may archive, on a computer. */
-const PROJECT_MENU = ['State', 'Recent', 'Custom', 'Reorder…', 'New room…', 'Project settings…', 'Archive project', 'Delete project…'];
+const PROJECT_MENU = ['State', 'Recent', 'Custom', 'Reorder…', 'New section…', 'New room…', 'Project settings…', 'Archive project', 'Delete project…'];
 /** Archives a row from its menu's item. */
 async function archiveRow(title: string) {
   await menuOf(title);
@@ -322,7 +337,7 @@ describe('SessionList (desktop column)', () => {
     expect([...head.children].map((c) => c.getAttribute('aria-label') ?? c.textContent)).toEqual([
       'physics-mp',
       'Search sessions and messages',
-      'Project: order, new room, settings, archive, delete',
+      'Project: order, new section, new room, settings, archive, delete',
       'New session',
     ]);
     expect(head.querySelector('.btn-mode, .btn-new-room')).toBeNull();
@@ -649,7 +664,7 @@ describe('SessionList (desktop column)', () => {
 
 const titles = () => [...root.querySelectorAll('.session-title')].map((t) => t.textContent);
 const rowOf = (title: string) =>
-  [...root.querySelectorAll<HTMLElement>('.session-item')].find((r) => r.querySelector('.session-title')!.textContent === title)!;
+  [...root.querySelectorAll<HTMLElement>('.session-item')].find((r) => r.querySelector('.session-title')?.textContent === title)!;
 /** A click, and the hub's (mocked) replies it waits for. */
 const click = (el: Element | null) =>
   act(async () => {
@@ -848,7 +863,7 @@ describe('archive from the row (T50)', () => {
     expect(sent.filter((r) => r.url.endsWith('/pause'))).toEqual([{ method: 'POST', url: '/api/sessions/net/pause' }]);
 
     await menuOf('Held build');
-    expect(menuItems()).toEqual(['Open in new tab', 'Add to favorites', 'Rename', 'Move to project…', 'Resume session', 'Archive', 'Delete…']);
+    expect(menuItems()).toEqual(['Open in new tab', 'Add to favorites', 'Rename', 'Move to project…', 'Move to section…', 'Resume session', 'Archive', 'Delete…']);
     await click(root.querySelector('.menu .btn-resume'));
     expect(sent.filter((r) => r.url.endsWith('/resume'))).toEqual([{ method: 'POST', url: '/api/sessions/held/resume' }]);
 
@@ -1123,6 +1138,209 @@ describe('Reorder (T50)', () => {
     await click(root.querySelector('.btn-reorder-cancel'));
     expect(api.putSessionOrder).not.toHaveBeenCalled();
     expect(titles()).toEqual(['Cave scene port', 'Network sync', 'Stone textures', 'Step determinism', 'Collision profiling']);
+  });
+});
+
+describe('sections (SPEC 0.280)', () => {
+  const SECTIONS: SessionSection[] = [
+    { id: 'hw', name: 'Hardware', session_ids: ['det', 'cave'] },
+    { id: 'pr', name: 'PR reviews', session_ids: ['net'] },
+    { id: 'emu', name: 'Emulators', session_ids: [] },
+  ];
+  const withSections = (sections = SECTIONS, mode: ListMode = 'state') => hubApi({ mode, session_ids: [], sections });
+  const sectionHead = (name: string) =>
+    [...root.querySelectorAll<HTMLElement>('.section-head')].find((h) => h.querySelector('.section-name')!.textContent === name)!;
+
+  it('splits, orders and marks sections; Reorder tokens round-trip', () => {
+    const { loose, blocks } = splitSections(LIST, SECTIONS);
+    expect(loose.map((s) => s.id)).toEqual(['stones', 'prof']);
+    expect(blocks.map((b) => [b.section.id, b.items.map((s) => s.id)])).toEqual([
+      ['hw', ['det', 'cave']],
+      ['pr', ['net']],
+      ['emu', []],
+    ]);
+    // The mode inside a section, without its group heads: the waiting one first in State.
+    const mixed = [LIST[0], LIST[2], LIST[4]];
+    expect(orderInSection(mixed, 'state', NOW, []).map((s) => s.id)).toEqual(['net', 'stones', 'cave']);
+    expect(orderInSection(mixed, 'custom', NOW, ['cave', 'stones', 'net']).map((s) => s.id)).toEqual(['cave', 'stones', 'net']);
+    expect(sectionMark(mixed)).toBe('wait');
+    expect(sectionMark([LIST[0], LIST[4]])).toBe('run');
+    expect(sectionMark([LIST[3]])).toBeUndefined();
+
+    const tokens = reorderTokens(LIST, SECTIONS);
+    expect(tokens).toEqual(['stones', 'prof', 'section:hw', 'det', 'cave', 'section:pr', 'net', 'section:emu']);
+    expect(tokensToOrder(tokens, SECTIONS)).toEqual({ session_ids: ['stones', 'prof', 'det', 'cave', 'net'], sections: SECTIONS });
+    // A section moves with its sessions; the loose ones stay first.
+    expect(moveSectionBy(tokens, 'section:hw', 1)).toEqual(['stones', 'prof', 'section:pr', 'net', 'section:hw', 'det', 'cave', 'section:emu']);
+    expect(moveSectionBy(tokens, 'section:emu', -5)).toEqual(['stones', 'prof', 'section:emu', 'section:hw', 'det', 'cave', 'section:pr', 'net']);
+    expect(moveSectionBy(tokens, 'section:hw', -1)).toBe(tokens);
+
+    expect(moveIntoSection(SECTIONS, 'net', 'emu').map((x) => x.session_ids)).toEqual([['det', 'cave'], [], ['net']]);
+    expect(moveIntoSection(SECTIONS, 'det', null)[0].session_ids).toEqual(['cave']);
+    expect(sectionNameError(' Emulators ')).toBeNull();
+    expect(sectionNameError('  ')).not.toBeNull();
+    expect(sectionNameError('a\u0000b')).not.toBeNull();
+    expect(sectionNameError('x'.repeat(65))).not.toBeNull();
+  });
+
+  it('lists the sessions in none first, then each section; a section collapses per device with its mark', async () => {
+    const app = makeApp(LIST, withSections());
+    await mount(<SessionList app={app} />);
+    expect(groups()).toEqual([
+      ['Running', '1', ['Stone textures']],
+      ['Idle · Yesterday', '1', ['Collision profiling']],
+      ['Hardware', '2', ['Step determinism', 'Cave scene port']],
+      ['PR reviews', '1', ['Network sync']],
+      ['Emulators', '0', []],
+    ]);
+    expect(root.querySelector('.section-empty')!.textContent).toBe('No sessions');
+    // Collapsed: no rows, the dot of the waiting session; kept on this device.
+    await click(sectionHead('PR reviews').querySelector('.section-toggle'));
+    expect(groups()[3]).toEqual(['PR reviews', '1', []]);
+    expect(sectionHead('PR reviews').querySelector('.section-mark.dot-wait')).not.toBeNull();
+    expect(sectionHead('PR reviews').querySelector('.section-toggle')!.getAttribute('aria-expanded')).toBe('false');
+    expect(sectionHead('PR reviews').querySelector('.section-toggle')!.getAttribute('aria-label')).toBe('Section «PR reviews», 1 session, a session needs you');
+    await click(sectionHead('Hardware').querySelector('.section-toggle'));
+    expect(sectionHead('Hardware').querySelector('.section-mark.dot-run')).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem('hqc.collapsedSections')!).sort()).toEqual(['hw', 'pr']);
+    render(null, root);
+    await mount(<SessionList app={app} />);
+    expect(groups()[2]).toEqual(['Hardware', '2', []]);
+    await click(sectionHead('Hardware').querySelector('.section-toggle'));
+    expect(groups()[2]).toEqual(['Hardware', '2', ['Step determinism', 'Cave scene port']]);
+    expect(JSON.parse(localStorage.getItem('hqc.collapsedSections')!)).toEqual(['pr']);
+  });
+
+  it('creates, renames and deletes a section', async () => {
+    const api = withSections();
+    await mount(<SessionList app={makeApp(LIST, api)} />);
+    vi.stubGlobal('prompt', () => '  Boards ');
+    try {
+      await click(root.querySelector('.side-head .btn-project-menu'));
+      await click(root.querySelector('.menu .btn-new-section'));
+      expect(api.putSessionOrder).toHaveBeenLastCalledWith('p1', {
+        sections: [
+          { id: 'hw', name: 'Hardware', session_ids: ['det', 'cave'] },
+          { id: 'pr', name: 'PR reviews', session_ids: ['net'] },
+          { id: 'emu', name: 'Emulators', session_ids: [] },
+          { name: 'Boards', session_ids: [] },
+        ],
+      });
+      expect(groups().at(-1)).toEqual(['Boards', '0', []]);
+
+      vi.stubGlobal('prompt', () => 'Emulator ports');
+      await click(sectionHead('Emulators').querySelector('.btn-section-menu'));
+      expect(menuItems()).toEqual(['Rename…', 'Delete section…']);
+      await click(root.querySelector('.menu .btn-rename-section'));
+      expect(api.putSessionOrder.mock.lastCall![1].sections![2]).toEqual({ id: 'emu', name: 'Emulator ports', session_ids: [] });
+
+      // A name the hub would refuse is not sent.
+      const calls = api.putSessionOrder.mock.calls.length;
+      vi.stubGlobal('prompt', () => 'x'.repeat(65));
+      await click(sectionHead('Hardware').querySelector('.btn-section-menu'));
+      await click(root.querySelector('.menu .btn-rename-section'));
+      expect(api.putSessionOrder.mock.calls.length).toBe(calls);
+      expect(root.querySelector('.notice[role=alert]')!.textContent).toContain('at most 64');
+
+      // Deleted: its sessions are back among those in none, nothing archived.
+      vi.stubGlobal('confirm', () => true);
+      await click(sectionHead('Hardware').querySelector('.btn-section-menu'));
+      await click(root.querySelector('.menu .btn-delete-section'));
+      expect(api.putSessionOrder.mock.lastCall![1].sections!.map((x) => x.name)).toEqual(['PR reviews', 'Emulator ports', 'Boards']);
+      expect(groups().slice(0, 3)).toEqual([
+        ['Running', '2', ['Stone textures', 'Step determinism']],
+        ['Idle · Yesterday', '1', ['Collision profiling']],
+        ['Idle · Last 7 days', '1', ['Cave scene port']],
+      ]);
+      expect(api.archive).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("moves a session into a section and out of it from the row's menu, or into a new one", async () => {
+    const api = withSections();
+    await mount(<SessionList app={makeApp(LIST, api)} />);
+    await menuOf('Stone textures');
+    await click(root.querySelector('.menu .btn-move-section'));
+    // A step of the menu: none checked for a session in none.
+    expect(menuItems()).toEqual(['No section', 'Hardware', 'PR reviews', 'Emulators', 'New section…']);
+    expect(root.querySelector('.menu .btn-section-choice[aria-checked=true]')!.textContent).toBe('No section');
+    await click([...root.querySelectorAll('.menu .btn-section-choice')].find((b) => b.textContent === 'Emulators')!);
+    expect(api.putSessionOrder.mock.lastCall![1].sections![2]).toEqual({ id: 'emu', name: 'Emulators', session_ids: ['stones'] });
+    expect(groups().find((g) => g[0] === 'Emulators')).toEqual(['Emulators', '1', ['Stone textures']]);
+
+    // Its menu names the section; back to none.
+    await menuOf('Stone textures');
+    expect(menuItems()).toContain('Move to section…Emulators');
+    await click(root.querySelector('.menu .btn-move-section'));
+    await click([...root.querySelectorAll('.menu .btn-section-choice')].find((b) => b.textContent === 'No section')!);
+    expect(api.putSessionOrder.mock.lastCall![1].sections![2].session_ids).toEqual([]);
+
+    vi.stubGlobal('prompt', () => 'Networking');
+    try {
+      await menuOf('Network sync');
+      await click(root.querySelector('.menu .btn-move-section'));
+      await click(root.querySelector('.menu .btn-section-new'));
+      expect(api.putSessionOrder.mock.lastCall![1].sections!.slice(1)).toEqual([
+        { id: 'pr', name: 'PR reviews', session_ids: [] },
+        { id: 'emu', name: 'Emulators', session_ids: [] },
+        { name: 'Networking', session_ids: ['net'] },
+      ]);
+      expect(groups().at(-1)).toEqual(['Networking', '1', ['Network sync']]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Reorder moves sessions between sections and sections with their sessions; Done saves both', async () => {
+    const api = withSections(SECTIONS, 'custom');
+    await mount(<SessionList app={makeApp(LIST, api)} />);
+    await startReorder();
+    const heads = () => [...root.querySelectorAll('.section-item .group-label')].map((n) => n.textContent);
+    expect(heads()).toEqual(['Hardware', 'PR reviews', 'Emulators']);
+    const key = (el: Element, k: string) =>
+      act(async () => {
+        el.querySelector('.grip')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+      });
+    const head = (name: string) => [...root.querySelectorAll('.section-item')].find((r) => r.textContent === name)!;
+    // Up past its section's head: out of the section.
+    await key(rowOf('Step determinism'), 'ArrowUp');
+    // Down past "Emulators"' head: into it.
+    await key(rowOf('Network sync'), 'ArrowDown');
+    // "Emulators" up past "PR reviews", now empty.
+    await key(head('Emulators'), 'ArrowUp');
+    await click(root.querySelector('.btn-reorder-done'));
+    expect(api.putSessionOrder).toHaveBeenLastCalledWith('p1', {
+      mode: 'custom',
+      session_ids: ['stones', 'prof', 'det', 'cave', 'net'],
+      sections: [
+        { id: 'hw', name: 'Hardware', session_ids: ['cave'] },
+        { id: 'emu', name: 'Emulators', session_ids: ['net'] },
+        { id: 'pr', name: 'PR reviews', session_ids: [] },
+      ],
+    });
+    expect(groups()).toEqual([
+      ['Custom order', undefined, ['Stone textures', 'Collision profiling', 'Step determinism']],
+      ['Hardware', '1', ['Cave scene port']],
+      ['Emulators', '1', ['Network sync']],
+      ['PR reviews', '0', []],
+    ]);
+  });
+
+  it('puts a session spawned from one in a section into that section', async () => {
+    const app = makeApp(LIST, withSections());
+    await mount(<SessionList app={app} />);
+    const child = sess('kid', 'Helper', 'running', at(0), { spawned_by: { session_id: 'net', address: 'physics-mp/net' } });
+    await act(async () => {
+      app.sessions.set(child.id, child);
+      (app as unknown as { placeSpawned(s: SessionInfo): void }).placeSpawned(child);
+    });
+    expect(app.sections('p1')[1].session_ids).toEqual(['kid', 'net']);
+    // From one in none: in none.
+    const loose = sess('kid2', 'Helper 2', 'running', at(0), { spawned_by: { session_id: 'stones', address: 'physics-mp/stones' } });
+    (app as unknown as { placeSpawned(s: SessionInfo): void }).placeSpawned(loose);
+    expect(app.sections('p1').some((x) => x.session_ids.includes('kid2'))).toBe(false);
   });
 });
 
@@ -2262,7 +2480,7 @@ describe('SessionList (phone)', () => {
       'Back to projects',
       'physics-mp',
       'Search sessions and messages',
-      'Project: order, new room, favorites, settings, archive, delete',
+      'Project: order, new section, new room, favorites, settings, archive, delete',
       'New session',
     ]);
     expect(head.querySelector('.btn-back')!.getAttribute('href')).toBe('#/');
@@ -2292,6 +2510,7 @@ describe('SessionList (phone)', () => {
       'Recent',
       'Custom',
       'Reorder…',
+      'New section…',
       'New room…',
       'Add to favorites',
       'Project settings…',
@@ -2940,8 +3159,8 @@ describe("the column's project menu and width (desktop)", () => {
     }
     // The personal project is not deleted (SPEC §3).
     await click(root.querySelector('.side-head .btn-project-menu'));
-    expect(menuItems()).toEqual(['State', 'Recent', 'Custom', 'Reorder…', 'New room…', 'Project settings…']);
-    expect(root.querySelector('.side-head .btn-project-menu')!.getAttribute('aria-label')).toBe('Project: order, new room, settings');
+    expect(menuItems()).toEqual(['State', 'Recent', 'Custom', 'Reorder…', 'New section…', 'New room…', 'Project settings…']);
+    expect(root.querySelector('.side-head .btn-project-menu')!.getAttribute('aria-label')).toBe('Project: order, new section, new room, settings');
   });
 
   it('the right edge sets the width: dragged, or ←/→; kept on this device, within bounds', async () => {

@@ -5,7 +5,7 @@
 // reopens. No DOM.
 
 import type { AppState } from '../app';
-import type { ListMode, SessionInfo } from '../proto';
+import { MAX_SECTION_NAME, type ListMode, type SessionInfo, type SessionSection } from '../proto';
 import { daysAgo, formatDay } from './labels';
 
 export const LIST_MODES: { id: ListMode; label: string }[] = [
@@ -246,4 +246,131 @@ export function projectInitials(name: string, personal = false): string {
   const words = name.split(/[\s\-_./]+/).filter(Boolean);
   if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
   return (words[0] ?? name).slice(0, 2).toUpperCase();
+}
+
+// Sections (SPEC §6, since 0.280): one level of named folders of the list, per user and project
+// on the hub; sessions in none come first, the list's mode orders the sessions inside each.
+
+/** Why a section's name is refused (as the hub checks it: trimmed, 1–64 characters, no control
+ *  character), or null for a good one. */
+export function sectionNameError(name: string): string | null {
+  const t = name.trim();
+  if (!t) return 'A section needs a name';
+  if ([...t].length > MAX_SECTION_NAME) return `A section's name is at most ${MAX_SECTION_NAME} characters`;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(t)) return "A section's name cannot have control characters";
+  return null;
+}
+
+/** The section `sessionId` is in, if any. */
+export function sectionOf(sections: SessionSection[], sessionId: string): SessionSection | undefined {
+  return sections.find((s) => s.session_ids.includes(sessionId));
+}
+
+/** `sections` with `sessionId` moved into `sectionId` (on its top), or into none with null. */
+export function moveIntoSection(sections: SessionSection[], sessionId: string, sectionId: string | null): SessionSection[] {
+  return sections.map((s) => {
+    const rest = s.session_ids.filter((id) => id !== sessionId);
+    return { ...s, session_ids: s.id === sectionId ? [sessionId, ...rest] : rest };
+  });
+}
+
+export interface SectionBlock {
+  section: SessionSection;
+  items: SessionInfo[];
+}
+
+/** `list` split into the sessions in no section and each section's, every part in the order of
+ *  `list`; a session in two sections is in the first. */
+export function splitSections(list: SessionInfo[], sections: SessionSection[]): { loose: SessionInfo[]; blocks: SectionBlock[] } {
+  const where = new Map<string, number>();
+  sections.forEach((sec, i) => sec.session_ids.forEach((id) => where.has(id) || where.set(id, i)));
+  const blocks = sections.map((section) => ({ section, items: [] as SessionInfo[] }));
+  const loose: SessionInfo[] = [];
+  for (const s of list) {
+    const i = where.get(s.id);
+    if (i === undefined) loose.push(s);
+    else blocks[i].items.push(s);
+  }
+  return { loose, blocks };
+}
+
+/** A section's sessions in the list's mode, without its group heads: State's and Recent's
+ *  groups one after another, Custom the order of `placed`. */
+export function orderInSection(items: SessionInfo[], mode: ListMode, now: number, placed: string[]): SessionInfo[] {
+  return groupSessions(items, mode, now, placed).flatMap((g) => g.items);
+}
+
+/** The mark of a collapsed section: one of its sessions waits for the user, else one works
+ *  (`bucketOf`, the rows' rule); none when all are idle. */
+export function sectionMark(items: SessionInfo[]): 'wait' | 'run' | undefined {
+  const buckets = items.map(bucketOf);
+  return buckets.includes('wait') ? 'wait' : buckets.includes('run') ? 'run' : undefined;
+}
+
+/** Reorder's rows as tokens: a session by its id, a section's head by `SECTION_TOKEN` and its
+ *  id; the sessions in no section first, then each head followed by its sessions. */
+export const SECTION_TOKEN = 'section:';
+
+export function isSectionToken(t: string): boolean {
+  return t.startsWith(SECTION_TOKEN);
+}
+
+export function reorderTokens(ordered: SessionInfo[], sections: SessionSection[]): string[] {
+  const { loose, blocks } = splitSections(ordered, sections);
+  return [...loose.map((s) => s.id), ...blocks.flatMap((b) => [SECTION_TOKEN + b.section.id, ...b.items.map((s) => s.id)])];
+}
+
+/** The order and the sections Reorder's tokens stand for: a session is in the section whose
+ *  head is above it, in none above the first head. Names come from `sections`. */
+export function tokensToOrder(tokens: string[], sections: SessionSection[]): { session_ids: string[]; sections: SessionSection[] } {
+  const named = new Map(sections.map((s) => [s.id, s.name]));
+  const out: SessionSection[] = [];
+  const session_ids: string[] = [];
+  for (const t of tokens) {
+    if (isSectionToken(t)) {
+      const id = t.slice(SECTION_TOKEN.length);
+      out.push({ id, name: named.get(id) ?? '', session_ids: [] });
+    } else {
+      session_ids.push(t);
+      out.at(-1)?.session_ids.push(t);
+    }
+  }
+  return { session_ids, sections: out };
+}
+
+/** Reorder's `tokens` with the section of head `token` moved `steps` sections down (up when
+ *  negative), its sessions with it; the sessions in no section stay first. The same array when
+ *  nothing moves. */
+export function moveSectionBy(tokens: string[], token: string, steps: number): string[] {
+  const first = tokens.findIndex(isSectionToken);
+  if (first < 0) return tokens;
+  const blocks: string[][] = [];
+  for (const t of tokens.slice(first)) {
+    if (isSectionToken(t)) blocks.push([t]);
+    else blocks[blocks.length - 1].push(t);
+  }
+  const from = blocks.findIndex((b) => b[0] === token);
+  const to = Math.max(0, Math.min(blocks.length - 1, from + steps));
+  if (from < 0 || from === to) return tokens;
+  const [moved] = blocks.splice(from, 1);
+  blocks.splice(to, 0, moved);
+  return [...tokens.slice(0, first), ...blocks.flat()];
+}
+
+/** The sections collapsed on this device (SPEC §6: per device, as the list's other look). */
+const COLLAPSED_KEY = 'hqc.collapsedSections';
+export function collapsedSections(): Set<string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]');
+    return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+export function keepCollapsed(ids: Set<string>): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Not kept: the sections open on the next load.
+  }
 }

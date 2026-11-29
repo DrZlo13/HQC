@@ -1,6 +1,7 @@
 //! Postgres access (sqlx, runtime queries). Migrations: `crates/hqc-hub/migrations`.
 
 use chrono::{DateTime, Utc};
+use hqc_proto::api::SessionSection;
 use hqc_proto::{
     api::{ProjectColor, ProjectIcon, RoomMode, WorkspaceState},
     frame::{PermissionMode, TitleSource},
@@ -1843,14 +1844,22 @@ pub async fn live_session_ids(db: &PgPool, project: Uuid) -> sqlx::Result<Vec<Uu
     .await
 }
 
-/// The user's order record of the project's list: `(mode, session_ids)` as stored.
+/// The user's order record of the project's list, as stored.
+#[derive(Debug, Default, FromRow)]
+pub struct SessionOrderRow {
+    pub mode: String,
+    pub session_ids: Vec<Uuid>,
+    pub sections: sqlx::types::Json<Vec<SessionSection>>,
+}
+
 pub async fn session_order(
     db: &PgPool,
     user: Uuid,
     project: Uuid,
-) -> sqlx::Result<Option<(String, Vec<Uuid>)>> {
+) -> sqlx::Result<Option<SessionOrderRow>> {
     sqlx::query_as(
-        "SELECT mode, session_ids FROM session_orders WHERE user_id = $1 AND project_id = $2",
+        "SELECT mode, session_ids, sections FROM session_orders
+         WHERE user_id = $1 AND project_id = $2",
     )
     .bind(user)
     .bind(project)
@@ -1858,29 +1867,83 @@ pub async fn session_order(
     .await
 }
 
-/// Sets the mode, the order or both; a field left `None` keeps its stored value.
+/// The project's archived sessions (the service sessions aside): they keep their section.
+pub async fn archived_session_ids(db: &PgPool, project: Uuid) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT id FROM sessions WHERE project_id = $1 AND archived AND NOT system")
+        .bind(project)
+        .fetch_all(db)
+        .await
+}
+
+/// Sets the mode, the order, the sections or any of them; a field left `None` keeps its
+/// stored value.
 pub async fn put_session_order(
     db: &PgPool,
     user: Uuid,
     project: Uuid,
     mode: Option<&str>,
     session_ids: Option<&[Uuid]>,
+    sections: Option<&[SessionSection]>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO session_orders (user_id, project_id, mode, session_ids)
-         VALUES ($1, $2, COALESCE($3, 'state'), COALESCE($4, '{}'))
+        "INSERT INTO session_orders (user_id, project_id, mode, session_ids, sections)
+         VALUES ($1, $2, COALESCE($3, 'state'), COALESCE($4, '{}'), COALESCE($5, '[]'::jsonb))
          ON CONFLICT (user_id, project_id) DO UPDATE SET
             mode = COALESCE($3, session_orders.mode),
             session_ids = COALESCE($4, session_orders.session_ids),
+            sections = COALESCE($5, session_orders.sections),
             updated_at = now()",
     )
     .bind(user)
     .bind(project)
     .bind(mode)
     .bind(session_ids)
+    .bind(sections.map(sqlx::types::Json))
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// A session `hqc_spawn` started from `parent` in the same project goes into the owner's
+/// section of `parent`, if it has one (SPEC §6); else it stays in none.
+pub async fn place_in_section_of(
+    db: &PgPool,
+    owner: Uuid,
+    project: Uuid,
+    parent: Uuid,
+    child: Uuid,
+) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    let row: Option<sqlx::types::Json<Vec<SessionSection>>> = sqlx::query_scalar(
+        "SELECT sections FROM session_orders WHERE user_id = $1 AND project_id = $2 FOR UPDATE",
+    )
+    .bind(owner)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(sqlx::types::Json(mut sections)) = row else {
+        return Ok(());
+    };
+    if sections.iter().any(|s| s.session_ids.contains(&child)) {
+        return Ok(());
+    }
+    let Some(section) = sections
+        .iter_mut()
+        .find(|s| s.session_ids.contains(&parent))
+    else {
+        return Ok(());
+    };
+    section.session_ids.push(child);
+    sqlx::query(
+        "UPDATE session_orders SET sections = $3, updated_at = now()
+         WHERE user_id = $1 AND project_id = $2",
+    )
+    .bind(owner)
+    .bind(project)
+    .bind(sqlx::types::Json(&sections))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 /// Moves the session into `workspace` of `project` with `cwd` (SPEC §3 Session): its slug
@@ -1923,7 +1986,17 @@ pub async fn move_session(
     .await?;
     if project != s.project_id {
         sqlx::query(
-            "UPDATE session_orders SET session_ids = array_remove(session_ids, $1)
+            "UPDATE session_orders SET session_ids = array_remove(session_ids, $1),
+                sections = (
+                    SELECT COALESCE(
+                        jsonb_agg(
+                            jsonb_set(e, '{session_ids}', (e -> 'session_ids') - $1::text)
+                            ORDER BY n
+                        ),
+                        '[]'::jsonb
+                    )
+                    FROM jsonb_array_elements(sections) WITH ORDINALITY AS x (e, n)
+                )
              WHERE project_id = $2",
         )
         .bind(s.id)

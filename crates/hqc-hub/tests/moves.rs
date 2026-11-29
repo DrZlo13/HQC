@@ -81,7 +81,11 @@ async fn a_session_moves_to_a_new_project() {
     let (s, v) = hub
         .put(
             &format!("/api/projects/{pid}/session_order"),
-            json!({"mode": "custom", "session_ids": [sid]}),
+            json!({
+                "mode": "custom",
+                "session_ids": [sid],
+                "sections": [{"name": "Moving", "session_ids": [sid]}],
+            }),
         )
         .await;
     assert_eq!(s, 200, "{v}");
@@ -139,6 +143,15 @@ async fn a_session_moves_to_a_new_project() {
             .await
             .unwrap();
     assert!(order.is_empty(), "{order:?}");
+    // Its section there forgets it too (SPEC 0.280).
+    let sections: Value =
+        sqlx::query_scalar("SELECT sections FROM session_orders WHERE project_id = $1")
+            .bind(pid.parse::<Uuid>().unwrap())
+            .fetch_one(&hub.app.db)
+            .await
+            .unwrap();
+    assert_eq!(sections[0]["name"], "Moving");
+    assert_eq!(sections[0]["session_ids"], json!([]), "{sections}");
 
     // A repeat: the same answer, no new project and no second `session_moved`; the start
     // goes out again, in case the first call ended before it.

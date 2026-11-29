@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.279, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
+Version 0.280, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2183,7 +2183,22 @@ the rest is marked "later"):
   stored value) stores the order as the reply gives it: ids that are not unarchived sessions of
   this project (another project's, another user's, archived, unknown, repeated) are ignored, the
   project's sessions missing from the list go first; an unknown `mode` is `422`. Another user's
-  or a nonexistent project: `404`
+  or a nonexistent project: `404`.
+  Since 0.280 the record also holds the user's **sections** of the list, one level of named
+  folders: the reply has `sections: [{id, name, session_ids}]`, in the user's order (none:
+  `[]`); a section's `session_ids` are its unarchived sessions in the order of `session_ids`
+  above, a session in one section at most, those in none listed above the sections. `PUT`
+  `sections?: [{id?, name, session_ids}]` replaces every section (a missing field keeps them):
+  one without `id` is new and gets one, one left out is deleted and its sessions are in none
+  (nothing is archived or deleted); `name` is trimmed, 1–64 characters, no control character
+  (NUL among them); at most 50 sections a project; an `id` given twice, a bad name or a 51st
+  section is `400`. Of a section's `session_ids` only the project's unarchived sessions are
+  kept, a session in the first section that names it. An archived session stays in its section
+  while that section is kept, also across a `PUT` that does not name it (a client does not list
+  archived sessions), so it is back there when restored; a deleted session drops out, and a
+  session moved to another project leaves its sections as it leaves the order (§3 Session). A
+  session `hqc_spawn` starts (§7) from a session in a section of its owner, in the same project,
+  goes into that section; else into none. Archive mode has no sections. Hub migration `0063`
 - `GET /api/sessions/{id}/events?after_seq=&limit=` — pagination by `seq`, response
   `{events[], last_seq}`. Since 0.54 (T51) a final `agent.message` that answered an
   `hqc_ask` has `reply_delivered_at` when the asking worker acknowledged the reply (§7.1);
@@ -2822,7 +2837,18 @@ after its turn ended, `subagents` > 0, and since 0.104 one whose background task
 "Reorder…"; Reorder shows "Reorder · Cancel · Done" under the head and gives each row a handle
 (on the left on a desktop, on the right on a phone), dragged with pointer events (mouse and
 finger) or moved with ↑/↓ while focused; Done stores the order with `mode: custom`, Cancel
-restores the previous one. Both are `session_order` above. Archiving from a row (its menu or its
+restores the previous one. Both are `session_order` above. Sections (since 0.280): the
+sessions in none come first, as the mode groups them, then each section as a head with a chevron,
+its name, its count and "⋯" (Rename…, Delete section…), its sessions under it in the mode's order
+without the mode's group heads (a favorite stays in Favorites only). A click on the head
+collapses the section or opens it; collapsed sections are kept per device (`localStorage`), and
+a collapsed head also shows the dot of Needs you when a session in it waits for the user, else
+the Running dot when one works (the rows' rules). "New section…" is in the column head's "⋯";
+a session's menu (a right click, a phone's long press) has "Move to section ▸" with "No
+section", each section and "New section…". In Reorder the section heads are rows too: a
+session's handle drags it within its section or into another (it lands in the section whose
+head is above it), a head's handle moves the section with its sessions past the next one; Done
+stores the order and the sections together. Archiving from a row (its menu or its
 archive button) hides it at once and shows "Archived «title» · Undo" for 5 s; the `/archive`
 call goes only when the toast ends, when another row is archived (the previous one is sent
 first), before Reorder or archive mode opens, or when the page is hidden or left (`fetch` with
@@ -3965,6 +3991,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `branch` then.
   Since 0.265 `base?`: with isolation (else `invalid_args`), what the new branch starts from
   instead of the origin's `HEAD` (§5.3; a worker without `worktree_base` is `unavailable`).
+  Since 0.280 a session spawned into the caller's own project goes into the caller's section
+  of the owner's session list, when the caller is in one (§6 `session_order`).
   `POST /api/projects/{id}/sessions` with `isolation: "worktree"` (§6) makes the owner's own
   session in such a worktree by the same code.
   Since 0.176 the description also says what to do once the user chose "New session" for a task
@@ -8917,6 +8945,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.279 → 0.280 (sections of a project's session list)
+§6: a long session list (PR reviews, hardware topics, emulators…) can be grouped into sections,
+one level of named folders per user and project, kept on the hub with the list's order:
+`session_order` gets `sections: [{id, name, session_ids}]` in its reply and `sections?` in its
+`PUT`, which replaces them (names 1–64 characters without control characters, at most 50, `400`
+otherwise). Sessions in none come first; the list's mode orders the sessions inside each section,
+the sections themselves go in the user's order, arranged in Reorder with the sessions. A section
+collapses per device, its head then marking a session that waits or works inside. "New section…"
+in the column head's menu, "Move to section ▸" in a session's menu, Rename… and Delete section…
+in a section's own menu; deleting a section leaves its sessions in none. An archived session
+keeps its section for its restore; a session moved to another project leaves it. §7: a session
+`hqc_spawn` starts in the caller's project goes into the caller's section. Hub migration `0063`.
 
 ### 0.278 → 0.279 (a phone's composer: 14 px text, narrower buttons, the bolt in Send's place)
 §6: on a phone the composer's text was 16 px (so that iOS did not zoom the page into the field),

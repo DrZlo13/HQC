@@ -232,8 +232,9 @@ async fn create(
     let number = ws
         .filter(|_| a.branch.is_none())
         .and_then(|ws| branch_number(ws.branch.as_deref()?));
-    match api::new_session(app, caller.owner_id, &project, &req, Some(spawn), number).await {
-        Ok(s) => Ok(s),
+    let s = match api::new_session(app, caller.owner_id, &project, &req, Some(spawn), number).await
+    {
+        Ok(s) => s,
         Err(ApiError::Unprocessable("provider_not_allowed", _)) if inherited => {
             let req = CreateSessionRequest {
                 provider_id: None,
@@ -241,10 +242,17 @@ async fn create(
             };
             api::new_session(app, caller.owner_id, &project, &req, Some(spawn), number)
                 .await
-                .map_err(api_error)
+                .map_err(api_error)?
         }
-        Err(e) => Err(api_error(e)),
+        Err(e) => return Err(api_error(e)),
+    };
+    // In the caller's section of the owner's list, when it is in one of the same project.
+    if s.project_id == caller.project_id {
+        db::place_in_section_of(&app.db, caller.owner_id, s.project_id, caller.id, s.id)
+            .await
+            .map_err(internal)?;
     }
+    Ok(s)
 }
 
 /// The model and provider of a new agent: the caller's model, or its provider, unless the call

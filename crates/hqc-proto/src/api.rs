@@ -457,6 +457,36 @@ impl SessionOrderMode {
 pub struct SessionOrder {
     pub mode: SessionOrderMode,
     pub session_ids: Vec<Uuid>,
+    /// The user's sections of the list (since SPEC 0.280), in their order; a session in none
+    /// is listed above them.
+    #[serde(default)]
+    pub sections: Vec<SessionSection>,
+}
+
+/// The most sections a user keeps in one project's list (SPEC §6).
+pub const MAX_SESSION_SECTIONS: usize = 50;
+/// The longest name of a section, in characters (SPEC §6).
+pub const MAX_SECTION_NAME: usize = 64;
+
+/// A section of a project's session list (SPEC §6, since 0.280): a named folder of the user's,
+/// one level deep. `session_ids` are its unarchived sessions in the order of `session_ids` of
+/// the [`SessionOrder`]; a session is in one section at most.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSection {
+    pub id: Uuid,
+    pub name: String,
+    pub session_ids: Vec<Uuid>,
+}
+
+/// A section in `PUT /api/projects/{id}/session_order`: without `id` a new one, which the
+/// hub gives an id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PutSessionSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
+    pub name: String,
+    #[serde(default)]
+    pub session_ids: Vec<Uuid>,
 }
 
 /// `PUT /api/projects/{id}/session_order`: either field or both. Ids that are not unarchived
@@ -467,6 +497,9 @@ pub struct PutSessionOrder {
     pub mode: Option<SessionOrderMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_ids: Option<Vec<Uuid>>,
+    /// Since SPEC 0.280: every section of the list, in order; it replaces the stored ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sections: Option<Vec<PutSessionSection>>,
 }
 
 /// `PUT /api/me/project_order` (since SPEC 0.64): the user's projects in the order of the
@@ -1839,6 +1872,14 @@ mod tests {
             "../examples/wire/api.session_order.request.json"
         ));
         assert_eq!(put.session_ids.as_deref(), Some(&o.session_ids[..]));
+        let put_sections = put.sections.as_deref().unwrap();
+        assert_eq!(put_sections.len(), o.sections.len());
+        assert_eq!(put_sections[0].id, Some(o.sections[0].id));
+        assert_eq!(put_sections[0].session_ids, o.sections[0].session_ids);
+        // An older reply without sections reads as none.
+        let old: SessionOrder =
+            serde_json::from_str(r#"{"mode":"state","session_ids":[]}"#).unwrap();
+        assert!(old.sections.is_empty());
         let mode: PutSessionOrder = serde_json::from_str(r#"{"mode":"recent"}"#).unwrap();
         assert_eq!(mode.mode, Some(SessionOrderMode::Recent));
         assert!(serde_json::from_str::<PutSessionOrder>(r#"{"mode":"name"}"#).is_err());

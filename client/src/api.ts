@@ -87,6 +87,14 @@ export function eventPageOf(raws: unknown[], from: number): EventPage {
   return page;
 }
 
+/** `PUT /api/projects/{id}/session_order`: any of the fields; `sections` replaces them all, one
+ *  without `id` new (SPEC §6, since 0.280). */
+export interface PutSessionOrder {
+  mode?: ListMode;
+  session_ids?: string[];
+  sections?: { id?: string; name: string; session_ids: string[] }[];
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -511,7 +519,7 @@ export class Api {
     return parseSessionOrder(await this.req('GET', `/api/projects/${enc(projectId)}/session_order`));
   }
 
-  async putSessionOrder(projectId: string, body: { mode?: ListMode; session_ids?: string[] }): Promise<SessionOrder> {
+  async putSessionOrder(projectId: string, body: PutSessionOrder): Promise<SessionOrder> {
     return parseSessionOrder(await this.req('PUT', `/api/projects/${enc(projectId)}/session_order`, body));
   }
 

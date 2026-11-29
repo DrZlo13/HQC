@@ -2207,6 +2207,10 @@ async function toJpeg(b: Blob): Promise<Blob | null> {
   }
 }
 
+/** A line of the field's text on a phone, px: 14 px at a line height of 1.5 (`.composer-input`
+ *  and `.composer-mirror` in styles.css). */
+const PHONE_LINE = 21;
+
 export function Composer({
   onSend,
   placeholder,
@@ -2414,6 +2418,37 @@ export function Composer({
       area.current?.focus();
     });
   };
+  // A phone's composer is a row while the text is short and a column (attach, and with four
+  // lines the key, stand over send) once it takes two lines. The shape comes from a hidden
+  // mirror of the field, measured always at the column's width: measuring the field itself would
+  // flip the shape back as soon as the column made the text shorter.
+  const [shape, setShape] = useState<'row' | 'col' | 'col-key'>('row');
+  const rowEl = useRef<HTMLDivElement>(null);
+  const mirror = useRef<HTMLTextAreaElement>(null);
+  const stackEl = useRef<HTMLDivElement>(null);
+  // The row's width: a turned phone measures the lines again (a height change of the row, as the
+  // text grows, keeps the same width and renders nothing).
+  const [rowWidth, setRowWidth] = useState(0);
+  useEffect(() => {
+    const r = rowEl.current;
+    if (!phone || !r || typeof ResizeObserver === 'undefined') return;
+    const o = new ResizeObserver(() => setRowWidth(r.clientWidth));
+    o.observe(r);
+    return () => o.disconnect();
+  }, [phone]);
+  useLayoutEffect(() => {
+    const m = mirror.current;
+    const r = rowEl.current;
+    if (!phone || !m || !r) return setShape('row');
+    let n = 0;
+    m.value = text;
+    if (text !== '') {
+      // The column's field: the row less the stack (send's 40 px) and its gap (4 px).
+      m.style.width = `${r.clientWidth - 44}px`;
+      n = Math.max(1, Math.round(m.scrollHeight / PHONE_LINE));
+    }
+    setShape(n >= 4 && giveSecret ? 'col-key' : n >= 2 ? 'col' : 'row');
+  }, [text, phone, !!giveSecret, rowWidth]);
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
@@ -2425,6 +2460,16 @@ export function Composer({
     // One line keeps the stylesheet's height, which follows the look (applied after this first
     // runs); more lines set it.
     el.style.height = '';
+    el.style.paddingTop = el.style.paddingBottom = '';
+    const stack = stackEl.current;
+    if (stack) {
+      // A text shorter than the stack beside it (two lines; four with the key in it) sits in the
+      // middle of it.
+      const css = getComputedStyle(el);
+      const pad = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
+      const content = el.scrollHeight - pad;
+      if (content + pad < stack.offsetHeight) el.style.paddingTop = el.style.paddingBottom = `${(stack.offsetHeight - content) / 2}px`;
+    }
     if (el.scrollHeight > el.clientHeight) el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
     if (form) form.style.minHeight = '';
     if (caretToEnd.current) {
@@ -2432,9 +2477,10 @@ export function Composer({
       el.setSelectionRange(el.value.length, el.value.length);
       el.scrollTop = el.scrollHeight;
     }
-  }, [text]);
+  }, [text, shape, rowWidth]);
   const attach = (
     <button
+      key="attach"
       type="button"
       class="icon-btn btn-attach"
       aria-label="Attach files"
@@ -2446,6 +2492,7 @@ export function Composer({
   );
   const secretButton = giveSecret && (
     <button
+      key="secret"
       type="button"
       class={`icon-btn btn-secret ${secretOpen ? 'is-on' : ''}`}
       aria-label="Secret for the agent"
@@ -2458,6 +2505,7 @@ export function Composer({
   );
   const quickButtonEl = quick && (
     <button
+      key="bolt"
       ref={quickButton}
       type="button"
       class={`icon-btn btn-quick ${quickOpen ? 'is-on' : ''}`}
@@ -2471,12 +2519,13 @@ export function Composer({
     </button>
   );
   const send = (
-    <button type="submit" class="btn-send" aria-label="Send" title={wait ?? 'Send'} disabled={!canSend}>
+    <button key="send" type="submit" class="btn-send" aria-label="Send" title={wait ?? 'Send'} disabled={!canSend}>
       <IconSend />
     </button>
   );
   const textarea = (
     <textarea
+      key="area"
       ref={area}
       class="composer-input"
       aria-label="Message"
@@ -2547,6 +2596,31 @@ export function Composer({
         }
       }}
     />
+  );
+  // On a phone the bolt and send share the last slot, the bolt while there is nothing to send:
+  // one button fewer in the row.
+  const nothingToSend = text.trim() === '' && files.length === 0 && reading === 0;
+  const slot = phone && quickButtonEl && nothingToSend ? quickButtonEl : send;
+  const quote = quoteSelection?.shown && (
+    <button
+      key="quote"
+      type="button"
+      class="btn-quote"
+      title={withKey('Quote the selected text into the message', quoteKey)}
+      // The press takes the text before it clears the selection; the form keeps the field's focus.
+      onPointerDown={(e) => {
+        e.preventDefault();
+        quoteSelection.press();
+      }}
+      onClick={() => {
+        const q = quoteSelection.text();
+        if (q) putQuote(q);
+        document.getSelection()?.removeAllRanges();
+        quoteSelection.release();
+      }}
+    >
+      Quote
+    </button>
   );
   return (
     <div class="composer-wrap">
@@ -2654,33 +2728,33 @@ export function Composer({
             el.value = '';
           }}
         />
-        {/* One row: attach, the field (growing with its lines), send. */}
-        <div class="composer-row">
-          {attach}
-          {secretButton}
-          {quickButtonEl}
-          {textarea}
-          {quoteSelection?.shown && (
-            <button
-              type="button"
-              class="btn-quote"
-              title={withKey('Quote the selected text into the message', quoteKey)}
-              // The press takes the text before it clears the selection; the form keeps the field's focus.
-              onPointerDown={(e) => {
-                e.preventDefault();
-                quoteSelection.press();
-              }}
-              onClick={() => {
-                const q = quoteSelection.text();
-                if (q) putQuote(q);
-                document.getSelection()?.removeAllRanges();
-                quoteSelection.release();
-              }}
-            >
-              Quote
-            </button>
+        {/* One row: attach, the field (growing with its lines), send; on a phone a column of
+            buttons beside a text of two lines and more. */}
+        <div class="composer-row" ref={rowEl}>
+          {phone && shape !== 'row' ? (
+            <>
+              {shape === 'col' && secretButton}
+              {textarea}
+              {quote}
+              <div key="stack" class="composer-stack" ref={stackEl}>
+                {shape === 'col-key' && secretButton}
+                {attach}
+                {slot}
+              </div>
+            </>
+          ) : (
+            <>
+              {attach}
+              {secretButton}
+              {!phone && quickButtonEl}
+              {textarea}
+              {quote}
+              {slot}
+            </>
           )}
-          {send}
+          {phone && (
+            <textarea key="mirror" ref={mirror} class="composer-mirror" aria-hidden="true" tabIndex={-1} readOnly rows={1} />
+          )}
         </div>
       </form>
     </div>

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.278, 2026-11-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.279, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2876,6 +2876,17 @@ field: a phone keeps its keyboard, and the composer does not grow under the tap 
 indicator's room before the click lands. Since 0.264 Send on a phone then takes the focus from the
 field as the message leaves it: the keyboard goes down and the chat shows the answer. Enter, and
 Send on a computer, leave the caret in the field.
+On a phone (since 0.279) the composer's text is 14 px, as on a computer (the page's viewport has
+`maximum-scale=1`, so iOS does not zoom the page into a field under 16 px; Chrome on Android also
+takes it as a ban on pinching the page), and its buttons take less of the width: attach and the
+key 32 × 28 px, Send 40 × 36 px. While the text fits one line at the field's full width the
+composer is one row: attach, the key, the field, Send (a row that wrapped beside attach stays a
+row); a text that needs two lines there puts attach over Send in a column right of the field, and
+from four lines, when the text is about as tall as the column with it, the key goes over attach. A
+text shorter than the column stands in the middle of its height. The lines are counted at that one
+width, so the composer does not switch back and forth while a word is typed. While there is
+nothing to send (no text, no files, none being read) the quick messages' bolt stands in Send's
+place, and the first letter puts Send back; attach and the text do not move.
 
 Keys to move around (since 0.242; before, the macOS app's own shortcuts did this by clicking
 the page), each set in Settings ▸ Keys; the default on a Mac, then elsewhere: New session (⌘N,
@@ -2897,8 +2908,9 @@ as soon as they are. The macOS app hangs its global shortcut on it.
 
 Quick messages (since 0.167, §3 Project; the user's own since 0.255, §3 User). A chat whose
 project is known has a lightning-bolt button in the composer's row, right after the attach one (and
-after the key button, when there is one). It opens a list above the field, in the look of the
-command list: a row per message, the user's own in their order, then the project's in its stored
+after the key button, when there is one); on a phone (since 0.279) it stands in Send's place while
+there is nothing to send, as the composer's paragraph above says. It opens a list above the
+field, in the look of the command list: a row per message, the user's own in their order, then the project's in its stored
 order, a text in both once at its place in the user's list (since 0.255); its first line on one
 line ending in "…" when it does not fit, the
 whole text as the row's title (each row a button, so Tab reaches it), and a last row "Edit quick
@@ -2937,7 +2949,8 @@ and sends the whole list in `PATCH /api/me`.
 The messages cannot be reordered and have no names.
 
 Secrets (since 0.147, §14). The composer of a session whose worker has `session_secrets` has a
-key button beside the attach one: a form above the composer with the kind (Password, SSH key), a
+key button beside the attach one (on a phone, with a text of four lines and more, over it, since
+0.279): a form above the composer with the kind (Password, SSH key), a
 name and the value — a password field (`autocomplete="current-password"`, so a phone's password
 manager fills it), a key a text area without spelling help, with an optional passphrase and
 "Remember for this workspace". "Give" sends `POST /api/sessions/{id}/secrets`; on success the
@@ -8904,6 +8917,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.278 → 0.279 (a phone's composer: 14 px text, narrower buttons, the bolt in Send's place)
+§6: on a phone the composer's text was 16 px (so that iOS did not zoom the page into the field),
+and attach, the key, the quick messages' bolt and Send, each 36 px wide, took the width the text
+needed. The text is now 14 px, as on a computer, and the page's viewport has `maximum-scale=1`
+instead (Chrome on Android takes it as a ban on pinching the page too). Attach and the key are
+32 × 28 px, Send 40 × 36 px. The bolt stands in Send's place while there is nothing to send, and
+the first letter puts Send back, so attach and the start of the text do not move. A text that
+needs two lines at the field's full width puts attach over Send in a column right of the field
+(the key joins them from four lines), and a text shorter than the column stands in the middle of
+its height; the lines are counted at that one width, so the composer does not switch back and
+forth while a word is typed, and a row that wrapped beside attach stays a row. The computer's
+composer is as it was. Client only.
 
 ### 0.277 → 0.278 (the client knows its version and reloads onto a new one)
 §6: nobody could tell which client a page ran, and a page open while the hub was updated stayed on

@@ -24,7 +24,7 @@ import { ALLOW_ALL_CONFIRM, AUTO_CONFIRM, formatCost, formatTokens, modelName, s
 import { limitNotice } from '../src/ui/limits';
 import { Timeline } from '../src/timeline';
 import type { SessionSubscriber } from '../src/ws';
-import { Chat, matchCommands, withQuote } from '../src/ui/Chat';
+import { Chat, Composer, matchCommands, withQuote } from '../src/ui/Chat';
 import { FeedBlocks } from '../src/ui/cards';
 import { firstSentences } from '../src/ui/selection';
 import { LiveSubagents } from '../src/ui/LiveSubagents';
@@ -2683,7 +2683,8 @@ describe('composer', () => {
     const { app } = setup('idle', { history: HISTORY.slice(0, 3) });
     await mount(app, true);
     const row = $('.composer .composer-row')!;
-    expect([...row.children].map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Message', 'Send']);
+    // The hidden mirror of the field, which measures its lines, is no part of the row's buttons.
+    expect([...row.children].filter((c) => !c.classList.contains('composer-mirror')).map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Message', 'Send']);
     expect(row.querySelector('textarea')!.getAttribute('placeholder')).toBe('Message');
   });
 
@@ -2835,20 +2836,20 @@ describe('quick messages', () => {
   const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own });
   /** A chat whose project has `messages` and whose user has `own`; sending reaches the hub as
    *  `api.input`. */
-  async function chat(messages: string[], own: string[] = []) {
+  async function chat(messages: string[], own: string[] = [], phone = false) {
     const { app, api } = setup('idle', { history: HISTORY.slice(0, 3) });
     app.me = userWith(own);
     app.projects.set('p1', { id: 'p1', name: 'hqc', slug: 'hqc', description: '', is_personal: false, color: 'teal', quick_messages: messages, created_at: '2026-10-01T00:00:00Z' });
     // GET /api/projects/{id}, which opening the list asks for: the hub's list, which another
     // device may have changed.
     Object.assign(api, { input: vi.fn(() => new Promise(() => {})), project: vi.fn(async () => app.project('p1')), me: vi.fn(async () => app.me) });
-    await mount(app);
+    await mount(app, phone);
     return api as unknown as { input: ReturnType<typeof vi.fn>; project: ReturnType<typeof vi.fn> };
   }
   const open = () => act(async () => $('.composer .btn-quick')!.click());
   const items = () => [...root.querySelectorAll('button.quick-item')];
 
-  it('is a button after attach; it opens the messages, each on one line with its whole text as the title', async () => {
+  it('is a button after attach on a computer; it opens the messages, each on one line with its whole text as the title', async () => {
     await chat(MESSAGES);
     const row = $('.composer .composer-row')!;
     expect([...row.children].map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Quick messages', 'Message', 'Send']);
@@ -2868,6 +2869,70 @@ describe('quick messages', () => {
     ]);
     await open();
     expect($('.quick-popup')).toBeNull();
+  });
+
+  describe('on a phone', () => {
+    const labels = () => [...$('.composer .composer-row')!.children].map((c) => c.getAttribute('aria-label'));
+    // The row's visible children, the hidden mirror of the field left out.
+    const row = () => [...$('.composer .composer-row')!.children].filter((c) => !c.classList.contains('composer-mirror'));
+    const last = () => row()[row().length - 1].getAttribute('aria-label');
+
+    it('holds the bolt in the last slot while there is nothing to send, and send once there is a letter', async () => {
+      await chat(MESSAGES, [], true);
+      expect(row().map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Message', 'Quick messages']);
+      expect($('.btn-send')).toBeNull();
+      await type('a');
+      expect(row().map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Message', 'Send']);
+      expect($('.btn-quick')).toBeNull();
+      await type('  ');
+      expect(last()).toBe('Quick messages');
+      await type('');
+      expect(last()).toBe('Quick messages');
+    });
+
+    it('holds send, not the bolt, once a file is attached with no text', async () => {
+      await chat(MESSAGES, [], true);
+      const input = $('input[type=file]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [new File(['x'], 'note.txt', { type: 'text/plain' })], configurable: true });
+      await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+      await vi.waitFor(() => expect($('.composer-files .attachment-chip')?.textContent).toContain('note.txt'));
+      expect(last()).toBe('Send');
+      expect($('.btn-quick')).toBeNull();
+    });
+
+    it('closes the open list on the first letter and keeps the field as it was', async () => {
+      await chat(MESSAGES, [], true);
+      await open();
+      expect($('.quick-popup')).not.toBeNull();
+      const field = area();
+      await type('a');
+      expect($('.quick-popup')).toBeNull();
+      expect(area()).toBe(field);
+    });
+
+    it('has no bolt where there are no quick messages to give (the new session window): send, disabled while empty', async () => {
+      root = document.createElement('div');
+      document.body.appendChild(root);
+      await act(async () => render(<Composer phone onSend={() => {}} />, root));
+      expect($('.btn-quick')).toBeNull();
+      expect(last()).toBe('Send');
+      expect($('.btn-send')!.hasAttribute('disabled')).toBe(true);
+    });
+
+    it('keeps the mirror out of reach: hidden from the screen reader and the tab key', async () => {
+      await chat(MESSAGES, [], true);
+      const mirror = $('.composer-mirror')!;
+      expect(mirror.getAttribute('aria-hidden')).toBe('true');
+      expect(mirror.getAttribute('tabindex')).toBe('-1');
+    });
+
+    it('is the computer\'s row on a computer: the bolt after attach, no mirror', async () => {
+      await chat(MESSAGES);
+      expect(labels()).toEqual(['Attach files', 'Quick messages', 'Message', 'Send']);
+      expect($('.composer-mirror')).toBeNull();
+      await type('a');
+      expect(labels()).toEqual(['Attach files', 'Quick messages', 'Message', 'Send']);
+    });
   });
 
   it('lists the user\'s own messages first, then the project\'s, a text in both once at the user\'s place', async () => {

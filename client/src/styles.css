@@ -5473,6 +5473,8 @@ a.relay-peer {
 .composer-phone .btn-quote {
   font-size: 14px;
   padding: 0 6px 0 20px;
+  /* Left of the last slot (40 px) and its gap, in the column too. */
+  right: 44px;
 }
 
 .btn-attach {
@@ -5527,11 +5529,49 @@ a.relay-peer {
   cursor: pointer;
 }
 
-/* A phone: the computer's composer, its text at 16 px, which iOS does not zoom into on focus;
-   one line still as tall as the buttons. */
-.composer-phone .composer-input {
-  font-size: 16px;
-  padding: 6px 4px;
+/* A phone: the field has the default 14 px (the viewport forbids the zoom iOS would make into a
+   field under 16 px). Attach and the key are small, 32 x 28, 4 px over the row's bottom (centred on
+   a 36 px send); send and the bolt in the last slot are the buttons aimed at most, 40 x 36, the
+   height of a one-line field, so the composer is 50 px high empty and with one line. */
+.composer-phone :is(.btn-attach, .btn-secret) {
+  width: 32px;
+  height: 28px;
+  margin-bottom: 4px;
+}
+.composer-phone :is(.btn-send, .btn-quick) {
+  width: 40px;
+  height: 36px;
+}
+/* A text of two lines and more: the buttons stand in a column at the row's right, over send.
+   Vertical padding of a short text is set by the composer (Composer) to centre it on the column. */
+.composer-phone .composer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-self: flex-end;
+}
+.composer-phone .composer-stack > * {
+  margin-bottom: 0;
+}
+.composer-phone .composer-row:has(> .composer-stack) .composer-input {
+  padding: 7.5px 4px 7.5px 8px;
+}
+/* The hidden copy of the field the composer measures its lines with, at the field's font and at
+   the column's width (the font, the side padding and the line, 21 px, follow .composer-input and
+   the column's field above; PHONE_LINE and the column's width in Chat.tsx count on them). */
+.composer-mirror {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 0;
+  box-sizing: border-box;
+  padding: 0 4px 0 8px;
+  border: 0;
+  overflow: hidden;
+  resize: none;
+  visibility: hidden;
+  pointer-events: none;
+  font: 14px/1.5 var(--sans);
 }
 
 /* One column on a computer: the composer of the VS Code tab's size, no line above it. */

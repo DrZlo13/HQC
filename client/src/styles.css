@@ -8555,7 +8555,8 @@ button.ps-look {
   color: var(--danger);
 }
 
-.workspace-row.is-failed {
+.workspace-row.is-failed,
+.workspace-row.is-missing {
   border-color: rgba(200, 72, 58, 0.45);
 }
 

@@ -261,6 +261,7 @@ function makeApp(list = LIST, api = hubApi()) {
     created_by_hqc: false,
     mirror_enabled: true,
     hqc_rules: 0,
+    missing: false,
     state: 'ready' as const,
     created_at: at(90),
   });
@@ -940,6 +941,7 @@ describe('a session row dragged onto the project bar', () => {
     created_by_hqc: false,
     mirror_enabled: true,
     hqc_rules: 0,
+    missing: false,
     state,
     created_at: at(80),
   });

@@ -82,6 +82,20 @@ async fn kick_inner(
     match sc.start {
         StartState::NotStarted => {
             if force_start || !pending.is_empty() {
+                // A folder the worker reported gone: the start fails on the hub, with why
+                // (SPEC 0.282), instead of the worker's refusal.
+                if let Some(ws) = match s.workspace_id {
+                    Some(id) => db::workspace(&app.db, id).await?.filter(|w| w.missing),
+                    None => None,
+                } {
+                    drop(guard);
+                    let why = crate::rules::missing_message(app, &ws).await?;
+                    tracing::info!(%session_id, workspace_id = %ws.id, "start refused: the folder is missing");
+                    // Boxed: failing an input can kick another session (a room, an ask).
+                    Box::pin(fail_pending(app, session_id, &why)).await?;
+                    app.session_changed(session_id);
+                    return Ok(());
+                }
                 let mut frame = build_start(app, &s).await?;
                 frame.no_wait = no_wait;
                 let id = conn.send(HubFrame::SessionStart(frame));

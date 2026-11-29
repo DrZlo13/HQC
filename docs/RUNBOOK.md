@@ -1130,6 +1130,16 @@ and nothing is burned.
 
 `enroll` does not write `worker.toml`: if it is missing, the worker will tell you the path.
 
+**A workspace folder deleted outside hqc** (SPEC §3 Workspace, since 0.282). When a workspace's
+folder is removed by hand (a worktree removed with `git worktree remove`, a clone deleted), the
+worker tells the hub after its next connection, and the workspace's row in the project settings
+shows "Folder missing on <worker>". No session starts there ("the folder … is gone from
+<worker>"), and the worker logs it at info only, so it no longer fills the service session with
+warnings. Press "Remove" to drop the record: nothing is deleted on the worker. If the folder comes
+back (restored, or the worktree added again at the same path), the mark goes after the worker's
+next reconnect. A warning `workspace.rules refused: not a folder inside allowed_roots` is still
+there for a path that exists outside `allowed_roots`: fix `allowed_roots` or remove the workspace.
+
 **Re-enrolling the same machine** (SPEC §5.1, since 0.21). If a machine is enrolled again
 (after rebuilding the binary, changing the token store (Keychain → `HQC_TOKEN_STORE=file`),
 or token revocation), it must stay the same worker; otherwise its sessions, workspaces and the

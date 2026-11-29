@@ -151,14 +151,16 @@ export function ProjectSettings({ app, projectId, phone }: { app: AppState; proj
   const remove = async (w: Workspace) => {
     // A folder hqc made: the dialog says what deleting it would lose (T45); one with sessions
     // or worktrees: what goes with it, or what goes first.
-    if ((w.created_by_hqc && w.state === 'ready') || liveSessions(app, w.id).length || list?.some((x) => x.origin_workspace_id === w.id)) {
+    if ((w.created_by_hqc && w.state === 'ready' && !w.missing) || liveSessions(app, w.id).length || list?.some((x) => x.origin_workspace_id === w.id)) {
       setDeleting(w);
       return;
     }
     const what =
       w.state === 'failed'
         ? `Remove the failed ${w.kind === 'worktree' ? 'worktree' : 'clone'} ${w.path} from the project?`
-        : `Remove workspace ${w.path} from the project? The folder on the worker stays.`;
+        : w.missing
+          ? `Remove workspace ${w.path} from the project? Its folder is already gone from the worker.`
+          : `Remove workspace ${w.path} from the project? The folder on the worker stays.`;
     if (!confirm(what)) return;
     setError(null);
     try {
@@ -266,12 +268,16 @@ export function ProjectSettings({ app, projectId, phone }: { app: AppState; proj
               underOrigins(list).map((w) => {
               const isDefault = w.id === project?.default_workspace_id;
               const worker = workers?.find((x) => x.id === w.worker_id)?.name;
-              const ready = w.state === 'ready';
+              // A folder gone from the worker (SPEC 0.282) offers nothing but Remove.
+              const ready = w.state === 'ready' && !w.missing;
               const worktree = w.kind === 'worktree';
               const origin = worktree ? list.find((x) => x.id === w.origin_workspace_id) : undefined;
               const text = making(w);
               return (
-                <div key={w.id} class={`workspace-row ps-card ${ready ? '' : `is-${w.state}`} ${worktree ? 'is-worktree' : ''}`}>
+                <div
+                  key={w.id}
+                  class={`workspace-row ps-card ${ready ? '' : w.missing ? 'is-missing' : `is-${w.state}`} ${worktree ? 'is-worktree' : ''}`}
+                >
                   <div class="workspace-main">
                     <span class="workspace-name">{workspaceName(w)}</span>
                     <span class="workspace-path mono">
@@ -300,6 +306,14 @@ export function ProjectSettings({ app, projectId, phone }: { app: AppState; proj
                     )}
                     {w.state === 'creating' && <span class="tag tag-progress workspace-progress">{text.tag}</span>}
                     {w.state === 'failed' && <span class="tag tag-failed">{text.failed}</span>}
+                    {w.missing && (
+                      <span
+                        class="tag tag-failed workspace-missing"
+                        title="The folder was deleted outside hqc. Removing the workspace deletes only its record."
+                      >
+                        Folder missing on {worker ?? 'its worker'}
+                      </span>
+                    )}
                   </div>
                   {w.state === 'failed' && <div class="error-text workspace-error">{w.error ?? 'The worker could not make it.'}</div>}
                   {w.marked_for_deletion && (
@@ -1127,8 +1141,9 @@ function DeleteFolderDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Only a folder hqc made can be deleted; any other loses only its record.
-  const folder = w.created_by_hqc && w.state === 'ready';
+  // Only a folder hqc made can be deleted; any other loses only its record, as one already
+  // gone from the worker (SPEC 0.282).
+  const folder = w.created_by_hqc && w.state === 'ready' && !w.missing;
   const sessions = liveSessions(app, w.id);
   const blocked = worktrees.length > 0;
 
@@ -1181,7 +1196,9 @@ function DeleteFolderDialog({
         </header>
         <div class="confirm-body">
           <p class="delete-what">
-            {!folder
+            {w.missing
+              ? 'Its folder is already gone from the worker: removing it deletes only the record.'
+              : !folder
               ? 'Removing it deletes only the record: the folder on the worker stays.'
               : worktree
                 ? `A worktree of ${repo} that hqc made${w.ephemeral ? ' for the session started in it' : ''}.`

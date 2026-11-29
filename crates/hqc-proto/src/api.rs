@@ -879,6 +879,10 @@ pub struct Workspace {
     pub state: WorkspaceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The worker reported the folder gone from its disk (SPEC 0.282): no session starts in it
+    /// until the worker sees the folder again. Absent when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1744,6 +1748,11 @@ mod tests {
         assert_eq!(we.origin_workspace_id, Some(cw.id));
         assert!(we.ephemeral && we.marked_for_deletion);
         assert_eq!(we.branch.as_deref(), Some("hqc/session-7"));
+        assert!(!we.missing);
+        // SPEC 0.282: a worktree whose folder is gone from the worker; absent when false.
+        let wm: Workspace = roundtrip(include_str!("../examples/wire/api.workspace.missing.json"));
+        assert!(wm.missing && wm.created_by_hqc);
+        assert!(serde_json::to_value(&we).unwrap().get("missing").is_none());
         let wi: WorkspaceInspection =
             roundtrip(include_str!("../examples/wire/api.workspace.inspect.json"));
         assert_eq!(wi.dirty.len() as u32, wi.dirty_count);

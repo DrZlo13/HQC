@@ -67,6 +67,11 @@ pub enum Reply {
         session_id: Uuid,
         event_id: Uuid,
     },
+    /// `workspace.rules` (SPEC 0.282): an `ack` says the folder is there, `error`
+    /// `workspace_missing` that it is gone.
+    Rules {
+        workspace_id: Uuid,
+    },
     Other,
 }
 
@@ -1084,6 +1089,9 @@ async fn on_ack(app: &AppState, conn: &Arc<WorkerConn>, id: &str, a: Ack) -> any
             delivery::on_input_ack(app, conn, session_id, event_id, a.joined, a.quiet).await
         }
         Some(Reply::Result { pending_id }) => crate::peers::result_acked(app, pending_id).await,
+        Some(Reply::Rules { workspace_id }) => {
+            crate::rules::answered(app, workspace_id, false).await
+        }
         // The outcome comes as `workspace.created`.
         Some(Reply::WorkspaceCreate { .. })
         | Some(Reply::SideQuestion { .. })
@@ -1130,6 +1138,14 @@ async fn on_error(
         }) => {
             conn.side_closed(session_id, event_id);
             crate::side::answer_error(app, session_id, event_id, &e.message).await
+        }
+        Some(Reply::Rules { workspace_id }) if e.code == error_code::WORKSPACE_MISSING => {
+            tracing::info!(worker_id = %conn.worker_id, %workspace_id, "workspace folder missing on the worker");
+            crate::rules::answered(app, workspace_id, true).await
+        }
+        Some(Reply::Rules { workspace_id }) => {
+            tracing::warn!(worker_id = %conn.worker_id, %workspace_id, code = %e.code, message = %e.message, "worker refused workspace.rules");
+            Ok(())
         }
         Some(Reply::Other) | None => {
             tracing::warn!(worker_id = %conn.worker_id, frame = id, code = %e.code, message = %e.message, "worker error");

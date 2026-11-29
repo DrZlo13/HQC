@@ -1236,6 +1236,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     if (!wsId) throw fail(409, 'no_workspace', 'the project has no workspace; add one first');
     if (!ws || ws.project_id !== pr.id) throw fail(400, 'bad_request', 'workspace_id is not a workspace of this project');
     if (ws.state && ws.state !== 'ready') throw fail(409, 'workspace_not_ready', `the worker is still making ${ws.path}`);
+    if (ws.missing) throw fail(409, 'workspace_missing', `the folder ${ws.path} is gone from ${allWorkers().find((x) => x.id === ws.worker_id)?.name}`);
     const n = [...sessions.values()].filter((s) => s.project_id === pr.id).length + 1;
     const mode = body?.permission_mode;
     if (mode !== undefined && !MODES.includes(mode)) throw fail(400, 'bad_request', 'permission_mode is ask, auto or allow_all');
@@ -1525,7 +1526,8 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     if (live.length && q.get('archive_sessions') !== 'true')
       throw fail(409, 'workspace_in_use', `${live.length} session(s) still work in this workspace; archive them first`);
     live.forEach(archiveSession);
-    if (q.get('remove_folder') === 'true') {
+    // SPEC 0.282: a folder gone from the worker has nothing left to delete there.
+    if (q.get('remove_folder') === 'true' && !w.missing) {
       if (!w.created_by_hqc || w.state !== 'ready') throw fail(400, 'bad_request', 'remove_folder: only a ready folder hqc created is deleted');
       if (!workerOnline(w.worker_id)) throw fail(409, 'worker_offline', 'the worker is offline');
       const cut = w.path.lastIndexOf('/');
@@ -1907,6 +1909,10 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     closeVsCode,
     hideHolder,
     removedWorkspaces,
+    /** SPEC 0.282: the worker reported the folder of workspace `id` gone. */
+    markMissing(id) {
+      workspaces.get(id).missing = true;
+    },
     /** Ends the clones and worktrees that wait (a URL or branch with `hold`). */
     finishCreating() {
       for (const f of held.splice(0)) f();

@@ -244,3 +244,77 @@ async fn log_lines_reach_the_service_session_rate_limited() {
         .is_none());
     w.stop().await;
 }
+
+/// SPEC 0.282: `workspace.rules` of a folder inside allowed_roots that is gone is answered with
+/// `workspace_missing` and logged below warn, so the service session gets no line about it; a
+/// path outside allowed_roots stays a refusal with a warning there.
+#[tokio::test]
+async fn missing_folder_is_reported_without_a_warning() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    // The test runtime has one thread: the worker's tasks log through this subscriber.
+    let (layer, rx) = worker_log::layer();
+    let _log = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker_logs(
+        &env,
+        env.config(&hub.url()),
+        Arc::new(adapters.clone()),
+        Some(rx),
+    );
+    let mut c = hub.accept().await;
+    c.handshake_system(Uuid::now_v7()).await;
+
+    // Outside allowed_roots: a configuration problem, which the owner sees.
+    let outside = tempfile::tempdir().unwrap();
+    let id = c
+        .frame(
+            "workspace.rules",
+            json!({"workspace_path": outside.path().display().to_string(), "allow_rules": []}),
+        )
+        .await;
+    let e = c.expect("error").await;
+    assert_eq!(
+        (e["id"].as_str(), e["payload"]["code"].as_str()),
+        (Some(id.as_str()), Some("invalid_frame"))
+    );
+    let ev = c.expect("event").await;
+    c.ack_event(&ev, 1).await;
+    let text = ev["payload"]["event"]["payload"]["text"].as_str().unwrap();
+    assert!(text.contains("workspace.rules refused"), "{text}");
+
+    // Removed outside hqc (and a file in its place): the folder is missing, quietly.
+    let gone = env.root().join("removed-worktree");
+    let file = env.root().join("now-a-file");
+    std::fs::write(&file, "x").unwrap();
+    for path in [&gone, &file] {
+        let id = c
+            .frame(
+                "workspace.rules",
+                json!({"workspace_path": path.display().to_string(), "allow_rules": ["Bash"]}),
+            )
+            .await;
+        let e = c.expect("error").await;
+        assert_eq!(e["id"], id.as_str());
+        assert_eq!(e["payload"]["code"], "workspace_missing");
+        assert_eq!(e["payload"]["retryable"], false);
+    }
+    // A path with `..` is not judged as written: a refusal, not a report about the disk.
+    c.frame(
+        "workspace.rules",
+        json!({"workspace_path": format!("{}/../elsewhere", env.root().display()), "allow_rules": []}),
+    )
+    .await;
+    assert_eq!(c.expect("error").await["payload"]["code"], "invalid_frame");
+    let ev = c.expect("event").await;
+    c.ack_event(&ev, 2).await;
+    let text = ev["payload"]["event"]["payload"]["text"].as_str().unwrap();
+    assert!(text.contains("workspace.rules refused"), "{text}");
+    assert!(
+        c.maybe("event", Duration::from_millis(500)).await.is_none(),
+        "no warning about the missing folders"
+    );
+    w.stop().await;
+}

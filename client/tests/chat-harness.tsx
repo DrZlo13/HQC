@@ -40,6 +40,8 @@ export interface ChatSetupOptions {
   paused_at?: string;
   room_mode?: RoomMode;
   provider?: SessionInfo['provider'];
+  runtime?: string;
+  acp_agent?: string;
 }
 
 /** The app with session s1 in `state`; `onSubscribe` gets the open chat's subscription, what the
@@ -145,6 +147,8 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     system: false,
     held_by: opts.held_by,
     provider: opts.provider,
+    runtime: opts.runtime,
+    acp_agent: opts.acp_agent,
     commands: opts.commands,
     spawned_by: opts.spawned_by,
     permission_mode: opts.permission_mode,

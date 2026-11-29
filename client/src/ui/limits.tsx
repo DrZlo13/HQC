@@ -60,19 +60,69 @@ export function limitNotice(l: WorkerLimits, now = Date.now(), percent = 70): st
   return `You've used ${pct}% of your ${LIMIT_NAMES[top.k]} · resets ${resetsLabel(top.w.resets_at, now)}`;
 }
 
+/** The step a window's notice is at, for a dismissal (SPEC 0.283): the hub's share, then every
+ *  5 % above it, then 98 % and 99 %; `undefined` below the share. A dismissed notice comes back
+ *  at the next step. */
+export function noticeStep(utilization: number, percent: number): number | undefined {
+  const pct = Math.floor(Math.min(1, utilization) * 100);
+  if (pct < percent) return undefined;
+  if (pct >= 99) return 99;
+  if (pct >= 98) return 98;
+  return Math.max(percent, Math.floor(pct / 5) * 5);
+}
+
+/** What a dismissal of the notice is keyed by: the window shown, its reset and its step; a hit
+ *  limit has none (it cannot be dismissed). */
+export function noticeKey(l: WorkerLimits, now: number, percent: number): string | undefined {
+  if (l.status === 'rejected' && (!l.resets_at || l.resets_at * 1000 > now)) return undefined;
+  const windows = (['five_hour', 'seven_day'] as const).flatMap((k) => {
+    const w = l[k];
+    return w && w.utilization >= percent / 100 && (!w.resets_at || w.resets_at * 1000 > now) ? [{ k, w }] : [];
+  });
+  const top = windows.sort((a, b) => b.w.utilization - a.w.utilization)[0];
+  if (!top) return undefined;
+  return `${top.k}:${top.w.resets_at ?? ''}:${noticeStep(top.w.utilization, percent)}`;
+}
+
+const DISMISSED = 'hqc.limitNoticeDismissed';
+
+function dismissed(worker: string): string | undefined {
+  try {
+    return (JSON.parse(localStorage.getItem(DISMISSED) ?? '{}') as Record<string, string>)[worker];
+  } catch {
+    return undefined;
+  }
+}
+
+function dismiss(worker: string, key: string): void {
+  try {
+    const all = JSON.parse(localStorage.getItem(DISMISSED) ?? '{}') as Record<string, string>;
+    all[worker] = key;
+    localStorage.setItem(DISMISSED, JSON.stringify(all));
+  } catch {
+    // Storage off: the notice stays dismissed until the page reloads.
+  }
+}
+
 /** Above the input while [`limitNotice`] has something to say: the limits load when shown and
- *  again whenever `refresh` changes (the session's state: a turn that starts or ends). */
+ *  again whenever `refresh` changes (the session's state: a turn that starts or ends). Its ×
+ *  hides it on this device until the window's next step ([`noticeStep`]), a reset or another
+ *  window; a hit limit has no ×. */
 export function LimitBar({
   load,
   refresh,
   percent,
+  worker,
   now = Date.now,
 }: {
   load: () => Promise<WorkerLimits | undefined>;
   refresh: unknown;
   percent: number;
+  /** The worker whose account it is: dismissals are kept per worker. */
+  worker: string;
   now?: () => number;
 }) {
+  const [hidden, setHidden] = useState<string | undefined>(() => dismissed(worker));
   const [limits, setLimits] = useState<WorkerLimits | undefined>();
   useEffect(() => {
     let live = true;
@@ -84,11 +134,28 @@ export function LimitBar({
       live = false;
     };
   }, [refresh]);
-  const text = limits && limitNotice(limits, now(), percent);
+  const t = now();
+  const text = limits && limitNotice(limits, t, percent);
   if (!text) return null;
+  const key = noticeKey(limits, t, percent);
+  if (key && key === hidden) return null;
   return (
     <div class={`limit-notice ${limits.status === 'rejected' ? 'limit-notice-hit' : ''}`} role="status">
       {text}
+      {key && (
+        <button
+          type="button"
+          class="limit-notice-close"
+          aria-label="Hide until the next 5 %"
+          title="Hide until the next 5 %"
+          onClick={() => {
+            dismiss(worker, key);
+            setHidden(key);
+          }}
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 }

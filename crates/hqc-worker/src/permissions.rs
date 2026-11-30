@@ -1033,6 +1033,13 @@ impl FolderRules {
     }
 }
 
+/// [`Policy::mcp_server_rules`]: a tool's name, or `None` for every tool of the server.
+#[derive(Debug, Default, PartialEq)]
+pub struct McpServerRules {
+    pub deny: Vec<Option<String>>,
+    pub allow: Vec<Option<String>>,
+}
+
 /// The adapter's reading of `[permissions]` (see the module docs).
 #[derive(Debug, Default)]
 pub struct Policy {
@@ -1102,6 +1109,31 @@ impl Policy {
                 _ => false,
             })
             .map(|(s, _)| s.as_str())
+    }
+
+    /// What the rules say of the MCP server `server` as a whole: its tools the deny rules name
+    /// and those the allow rules name, `None` for the whole server (`mcp__srv`, `mcp__srv__*`).
+    /// For a runtime that takes them as its own server config (Codex, SPEC §8.6).
+    pub fn mcp_server_rules(&self, server: &str) -> McpServerRules {
+        let named = |rules: &[(String, Rule)]| -> Vec<Option<String>> {
+            let whole = format!("mcp__{server}");
+            rules
+                .iter()
+                .filter_map(|(_, r)| match r {
+                    Rule::Tool(n) if *n == whole => Some(None),
+                    Rule::Tool(n) => n
+                        .strip_prefix(&whole)
+                        .and_then(|t| t.strip_prefix("__"))
+                        .filter(|t| !t.is_empty())
+                        .map(|t| Some(t.to_string())),
+                    _ => None,
+                })
+                .collect()
+        };
+        McpServerRules {
+            deny: named(&self.deny),
+            allow: named(&self.allow),
+        }
     }
 
     pub fn hint(&self, tool: &str, input: &Value) -> Option<PolicyHint> {
@@ -1245,6 +1277,39 @@ mod tests {
             assert_eq!(p.denied_by("Bash", &bash(c)), None, "{c}");
         }
         assert_eq!(p.denied_by("Read", &json!({"file_path": "/etc"})), None);
+    }
+
+    #[test]
+    fn mcp_server_rules_name_tools_or_the_whole_server() {
+        let p = Policy::new(&Permissions {
+            allow: vec![
+                "mcp__hqc".into(),
+                "mcp__gh__get_issue".into(),
+                "Read".into(),
+            ],
+            deny: vec![
+                "mcp__gh__delete_repo".into(),
+                "mcp__ghx".into(),
+                "mcp__db__*".into(),
+                "Bash(gh:*)".into(),
+            ],
+            ..Permissions::default()
+        });
+        assert_eq!(
+            p.mcp_server_rules("gh"),
+            McpServerRules {
+                deny: vec![Some("delete_repo".into())],
+                allow: vec![Some("get_issue".into())],
+            }
+        );
+        assert_eq!(
+            p.mcp_server_rules("hqc"),
+            McpServerRules {
+                deny: vec![],
+                allow: vec![None],
+            }
+        );
+        assert_eq!(p.mcp_server_rules("db").deny, vec![None]);
     }
 
     #[test]

@@ -26,18 +26,32 @@ Messages carry no `"jsonrpc"` field.
 - Client requests: `initialize {clientInfo}` then the `initialized` notification;
   `account/read` (`requiresOpenaiAuth`, `account`); `model/list` (`data[].model`, `displayName`,
   `isDefault`, `hidden`, `supportedReasoningEfforts[].reasoningEffort`); `thread/start {cwd,
-  approvalPolicy, sandbox, model?, config}`; `thread/resume {threadId, cwd, approvalPolicy,
-  sandbox, model?, config, excludeTurns: true}`; `turn/start {threadId, input: [{type: "text",
-  text, text_elements: []}], approvalPolicy?, sandboxPolicy?, model?}`; `turn/steer {threadId,
+  approvalPolicy, approvalsReviewer, sandbox, model?, config}`; `thread/resume {threadId, cwd,
+  approvalPolicy, approvalsReviewer, sandbox, model?, config, excludeTurns: true}`; `turn/start
+  {threadId, input: [{type: "text", text, text_elements: []}], approvalPolicy?,
+  approvalsReviewer?, sandboxPolicy?, model?}`; `turn/steer {threadId,
   expectedTurnId, input}`; `turn/interrupt {threadId, turnId}`.
 - `approvalPolicy`: `on-request` (Ask, Auto) or `never` (Allow all); `sandbox`: `read-only`,
   `workspace-write`, `danger-full-access`; `sandboxPolicy` on a turn: `{type: "readOnly"}`,
   `{type: "workspaceWrite"}`, `{type: "dangerFullAccess"}`, sent only when the mode changed.
+- `approvalsReviewer` (`ApprovalsReviewer`): `user` (Ask, Allow all) or `auto_review` (Auto).
+  With `auto_review` a request the sandbox raises goes to Codex's reviewer subagent
+  (`request_reviewer_approval` in `codex-rs/core/src/tools/approvals.rs` of the tag) and reaches
+  the client only when Codex wants a person for it (`NeedsHumanApproval`: its own `prompt` rules);
+  the review shows as `item/autoApprovalReview/started|completed` (not read). The
+  `guardian_approval` feature it needs is stable and on by default in 0.172.
 - `config.mcp_servers.<name> = {command, args, env_vars: ["HQC_SESSION_TOKEN"]}`: hqc's servers,
   the token taken by name from the App Server's environment (`env_vars`, `RawMcpServerConfig` in
   `codex-rs/config/src/mcp_types.rs` of the tag), so no config Codex may keep holds it; and
   `config.shell_environment_policy.exclude = ["HQC_*"]` **[verify that `thread/start`'s `config`
-  takes both as `-c` would, and that the partial policy keeps the user's own]**.
+  takes both as `-c` would, and that the partial policy keeps the user's own]**. The worker's
+  rules on a server's tools as its config (same `RawMcpServerConfig`): `disabled_tools: [tool]`
+  for a deny rule naming the tool (a server denied as a whole is left out),
+  `default_tools_approval_mode: "approve"` for `hqc` and a server allowed as a whole,
+  `tools.<tool>.approval_mode: "approve"` for an allowed tool (`AppToolApproval`: `auto`, the
+  default, asks unless the tool's annotations say read-only or neither destructive nor
+  open-world; `prompt`; `writes`; `approve` never asks; `requires_mcp_tool_approval_for_mode` in
+  `codex-rs/core/src/mcp_tool_call.rs`).
 - Notifications read: `turn/started`, `turn/completed` (`turn.status`: `completed`,
   `interrupted`, `failed` with `error.message` and `error.codexErrorInfo`, `unauthorized` read
   as signed out), `item/started` and `item/completed` (`commandExecution`, `fileChange`,
@@ -48,7 +62,17 @@ Messages carry no `"jsonrpc"` field.
 - Server requests answered: `item/commandExecution/requestApproval` and
   `item/fileChange/requestApproval` (`decision`: `accept`, `acceptForSession`, `decline`,
   `cancel`), `item/tool/requestUserInput` (`answers.<id>.answers[]`),
-  `mcpServer/elicitation/request` (declined). Others get "method not found".
+  `mcpServer/elicitation/request` (`McpServerElicitationRequestParams`: `serverName`, `threadId`,
+  `turnId?`, `mode` `form` / `url` / `openai/form` / `openaiForm`, `message`, `requestedSchema`
+  or `url`, `_meta`). Codex's own approval of an MCP tool call is a `form` with an empty schema
+  and `_meta {codex_approval_kind: "mcp_tool_call", tool_name, tool_params?, tool_title?,
+  tool_description?, tool_annotations?, persist?: "session" | "always" | [both]}`
+  (`codex-rs/protocol/src/mcp_approval_meta.rs`); other kinds (`browser_auth`,
+  `tool_suggestion`) are declined. The answer (`McpServerElicitationRequestResponse`):
+  `{action: accept | decline | cancel, content?, _meta?}`; for a tool call `accept` approves once,
+  `accept` with `_meta.persist: "session"` for the session (`"always"` would write Codex's config:
+  not offered), `decline` rejects ("user rejected MCP tool call"), `cancel` aborts. A server's own
+  `form` is answered with its typed `content`, a `url` without. Others get "method not found".
 
 ## Not used yet
 

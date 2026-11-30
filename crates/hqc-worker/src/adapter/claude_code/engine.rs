@@ -408,7 +408,7 @@ enum Pending {
 
 /// The type of a property of an MCP server's form, by which its answer goes back.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Field {
+pub enum Field {
     Text,
     Integer,
     Number,
@@ -416,7 +416,7 @@ enum Field {
 }
 
 /// The properties of an MCP server's form by position: each one's name and type.
-type Fields = Vec<(String, Field)>;
+pub type Fields = Vec<(String, Field)>;
 
 /// A user message written to stdin whose `--replay-user-messages` echo has not come yet.
 #[derive(Debug)]
@@ -4605,7 +4605,7 @@ pub(crate) fn parse_questions(input: &Value) -> Option<(Vec<ClarifyQuestion>, Ve
 /// is the question's header and `description` its text (the title, or the name, without one),
 /// each cut to [`QUESTION_TEXT_LIMIT`]; names and values are kept whole. `None`:
 /// a property of another type (an object, an array), which the card cannot ask.
-fn form_fields(req: &Value) -> Option<(Vec<ClarifyQuestion>, Fields)> {
+pub fn form_fields(req: &Value) -> Option<(Vec<ClarifyQuestion>, Fields)> {
     let props = match &req["requested_schema"]["properties"] {
         Value::Null => return Some((vec![], vec![])),
         Value::Object(p) => p,
@@ -4669,7 +4669,7 @@ fn form_fields(req: &Value) -> Option<(Vec<ClarifyQuestion>, Fields)> {
 }
 
 /// `content` of an accepted MCP server's request ([`Core::answer_elicitation`]).
-fn content(
+pub fn content(
     fields: &[(String, Field)],
     answers: &BTreeMap<String, ClarifyAnswer>,
 ) -> serde_json::Map<String, Value> {

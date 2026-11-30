@@ -14,7 +14,13 @@
 //!   a turn goes in by `turn/steer`.
 //! - `stop`: `turn/interrupt`; a process that does not end its turn is ended.
 //! - Approvals: the worker's `deny` and allow rules on a command's explicit text, else a card
-//!   with Codex's own decisions.
+//!   with Codex's own decisions. In `auto` Codex's own reviewer (`approvalsReviewer:
+//!   auto_review`) answers what its sandbox would ask, without the worker.
+//! - MCP: hqc's own `hqc` server and the tools the worker's allow rules name run without
+//!   approval, the tools its deny rules name are not offered (`mcp_servers.<name>` config); a
+//!   tool call Codex asks to approve (`mcpServer/elicitation/request` marked
+//!   `codex_approval_kind: mcp_tool_call`) goes through the worker's rules, else a card; a
+//!   server's own form or link is a `clarify.request` with `server`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -34,7 +40,10 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
 use super::acp::{AGENT_SIGNED_OUT, CONVERSATION_LOST, POLICY_DENIED};
-use super::claude_code::engine::{preview, PREVIEW_LIMIT};
+use super::claude_code::engine::{
+    content, form_fields, preview, text, Fields, ELICITATION_LIMIT, ELICITATION_UNSUPPORTED,
+    PREVIEW_LIMIT, SERVER_NAME_LIMIT,
+};
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
 use super::jsonrpc::{read_loop, Handler, NoHandler, Rpc, RpcError, METHOD_NOT_FOUND};
@@ -56,22 +65,53 @@ pub fn supported(version: &str) -> bool {
     v >= SUPPORTED.0 && v < SUPPORTED.1
 }
 
-/// Codex's approval policy and sandbox mode of hqc's mode (SPEC §8.6).
-fn policy_of(mode: PermissionMode) -> (&'static str, &'static str, Value) {
-    match mode {
-        PermissionMode::Ask => ("on-request", "read-only", json!({"type": "readOnly"})),
+/// Codex's settings of hqc's mode (SPEC §8.6).
+struct ModePolicy {
+    approval: &'static str,
+    /// The sandbox mode of `thread/start` and `thread/resume`.
+    sandbox: &'static str,
+    /// The same as `turn/start`'s `sandboxPolicy`.
+    sandbox_policy: Value,
+    /// Who answers what the sandbox asks: the person, or Codex's own reviewer in `auto`.
+    reviewer: &'static str,
+}
+
+fn policy_of(mode: PermissionMode) -> ModePolicy {
+    let (approval, sandbox, sandbox_policy, reviewer) = match mode {
+        PermissionMode::Ask => (
+            "on-request",
+            "read-only",
+            json!({"type": "readOnly"}),
+            "user",
+        ),
         PermissionMode::Auto => (
             "on-request",
             "workspace-write",
             json!({"type": "workspaceWrite"}),
+            "auto_review",
         ),
         PermissionMode::AllowAll => (
             "never",
             "danger-full-access",
             json!({"type": "dangerFullAccess"}),
+            "user",
         ),
+    };
+    ModePolicy {
+        approval,
+        sandbox,
+        sandbox_policy,
+        reviewer,
     }
 }
+
+/// `_meta.codex_approval_kind` of an `mcpServer/elicitation/request` that is Codex's own
+/// question, not the server's; `mcp_tool_call` asks to approve a tool call.
+const APPROVAL_KIND: &str = "codex_approval_kind";
+
+/// hqc's own MCP server, which every mode allows (as `--allowedTools mcp__hqc` does for
+/// Claude Code).
+const HQC_SERVER: &str = "hqc";
 
 #[derive(Clone)]
 pub struct CodexOptions {
@@ -242,6 +282,11 @@ enum AskedKind {
     Approval,
     /// `item/tool/requestUserInput`.
     Input,
+    /// An MCP tool call to approve (`mcpServer/elicitation/request`): answered with an
+    /// elicitation's action.
+    McpApproval,
+    /// An MCP server's own form (its fields by position) or link (`link`).
+    Elicitation { fields: Fields, link: bool },
 }
 
 struct Asked {
@@ -642,8 +687,12 @@ impl Shared {
 
     fn cancel_event(&self, request_id: String, a: &Asked, reason: CancelReason) -> AdapterEvent {
         match a.kind {
-            AskedKind::Approval => self.event(EventKind::ApprovalCancel { request_id, reason }),
-            AskedKind::Input => self.event(EventKind::ClarifyCancel { request_id, reason }),
+            AskedKind::Approval | AskedKind::McpApproval => {
+                self.event(EventKind::ApprovalCancel { request_id, reason })
+            }
+            AskedKind::Input | AskedKind::Elicitation { .. } => {
+                self.event(EventKind::ClarifyCancel { request_id, reason })
+            }
         }
     }
 
@@ -656,6 +705,9 @@ impl Shared {
             let answer = match a.kind {
                 AskedKind::Approval => json!({"decision": "cancel"}),
                 AskedKind::Input => json!({"answers": {}}),
+                AskedKind::McpApproval | AskedKind::Elicitation { .. } => {
+                    json!({"action": "cancel"})
+                }
             };
             out.push(self.cancel_event(request_id, &a, reason));
             answers.push((a.rpc_id, answer));
@@ -835,6 +887,187 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// `mcpServer/elicitation/request`: Codex asking to approve an MCP tool call
+    /// ([`Self::mcp_tool_approval`]), another question of Codex's own (declined: none is
+    /// offered), or a server's own form or link → `clarify.request` with `server`, the way
+    /// the Claude Code adapter asks it; a form the card cannot ask, or one too large, is
+    /// answered `cancel` with a `system elicitation_unsupported` line.
+    fn elicitation(&mut self, rpc_id: Value, p: &Value) -> (Option<Value>, Vec<AdapterEvent>) {
+        let server = preview(p["serverName"].as_str().unwrap_or(""), SERVER_NAME_LIMIT);
+        match p["_meta"][APPROVAL_KIND].as_str() {
+            Some("mcp_tool_call") => return self.mcp_tool_approval(rpc_id, &server, p),
+            Some(kind) => {
+                tracing::info!(session_id = %self.session_id, %server, kind, "Codex's request not offered; declined");
+                return (Some(json!({"action": "decline"})), vec![]);
+            }
+            None => {}
+        }
+        let link = p["mode"] == "url";
+        let url = p["url"]
+            .as_str()
+            .filter(|u| link && !u.is_empty())
+            .map(text);
+        let form = match p["mode"].as_str() {
+            Some("url") => url.is_some().then(|| (vec![], vec![])),
+            Some("form") => form_fields(&json!({"requested_schema": p["requestedSchema"]})),
+            _ => None,
+        };
+        let cancelled = |s: &Self, why: &str| {
+            tracing::warn!(session_id = %s.session_id, %server, "MCP server's request {why}; cancelled");
+            (
+                Some(json!({"action": "cancel"})),
+                vec![s.system(
+                    ELICITATION_UNSUPPORTED,
+                    format!(
+                        "The MCP server {server} asked for input {why}; its request was cancelled."
+                    ),
+                )],
+            )
+        };
+        let Some((questions, fields)) = form else {
+            return cancelled(self, "that hqc cannot show");
+        };
+        let request_id = Uuid::now_v7().to_string();
+        let kind = EventKind::ClarifyRequest {
+            request_id: request_id.clone(),
+            questions,
+            server: Some(server.clone()),
+            message: p["message"]
+                .as_str()
+                .filter(|m| !m.trim().is_empty())
+                .map(|m| {
+                    // The person answers in their own name: a cut text says it was cut.
+                    let shown = preview(m, PREVIEW_LIMIT);
+                    if shown.len() < hqc_proto::replace_nul(m).len() {
+                        format!("{shown}…")
+                    } else {
+                        shown
+                    }
+                }),
+            url,
+            subagent: None,
+        };
+        if serde_json::to_vec(&kind).map_or(0, |v| v.len()) > ELICITATION_LIMIT {
+            return cancelled(self, "too large for hqc to show");
+        }
+        let ev = self.event(kind);
+        self.asked.insert(
+            request_id,
+            Asked {
+                rpc_id,
+                kind: AskedKind::Elicitation { fields, link },
+            },
+        );
+        (None, vec![ev])
+    }
+
+    /// Codex asks to approve a call of `server`'s tool (SPEC §8.6), as `mcp__<server>__<tool>`
+    /// to the worker's rules: a deny rule → `decline` and a `system policy_denied` line; `hqc`,
+    /// a turn in `auto` or `allow_all`, an allow rule of `[permissions]` or the folder's →
+    /// `accept`; else a card whose answer goes back as the elicitation's action.
+    fn mcp_tool_approval(
+        &mut self,
+        rpc_id: Value,
+        server: &str,
+        p: &Value,
+    ) -> (Option<Value>, Vec<AdapterEvent>) {
+        let meta = &p["_meta"];
+        let tool_name = meta["tool_name"].as_str().unwrap_or("");
+        let tool = format!("mcp__{server}__{tool_name}");
+        let input = json!({});
+        if let Some(rule) = self.policy.denied_by(&tool, &input) {
+            let ev = self.system(
+                POLICY_DENIED,
+                format!("Denied by the worker's rule {rule}: {tool}"),
+            );
+            return (Some(json!({"action": "decline"})), vec![ev]);
+        }
+        let mode = self.sent_mode.unwrap_or(self.mode);
+        let allowed = server == HQC_SERVER
+            || mode != PermissionMode::Ask
+            || self.policy.allowed_by(&tool, &input).is_some()
+            || self.folder_rules.as_ref().is_some_and(|f| {
+                self.policy
+                    .folder_allows(f, &self.workspace, &tool, &input)
+                    .is_some()
+            });
+        if allowed {
+            return (Some(json!({"action": "accept", "content": {}})), vec![]);
+        }
+        let persist = &meta["persist"];
+        let for_session = persist == "session"
+            || persist
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "session"));
+        let opt = |id: &str, label: &str, canonical| ApprovalOption {
+            id: id.into(),
+            label: label.into(),
+            canonical,
+            grant: None,
+        };
+        let mut options = vec![opt("accept", "Allow", ApprovalCanonical::Once)];
+        if for_session {
+            options.push(opt(
+                "acceptForSession",
+                "Allow for this session",
+                ApprovalCanonical::Session,
+            ));
+        }
+        options.push(opt("decline", "Deny", ApprovalCanonical::Deny));
+        let params = &meta["tool_params"];
+        let request_id = Uuid::now_v7().to_string();
+        let ev = self.event(EventKind::ApprovalRequest {
+            request_id: request_id.clone(),
+            tool,
+            description: preview(
+                p["message"].as_str().unwrap_or("Run an MCP tool"),
+                PREVIEW_LIMIT,
+            ),
+            args_preview: (!params.is_null()).then(|| preview(&params.to_string(), PREVIEW_LIMIT)),
+            options,
+            expires_at: None,
+            policy_hint: None,
+            rule_suggestions: None,
+            secret: None,
+            reason: None,
+            display_name: None,
+            human_only: false,
+            subagent: None,
+        });
+        self.asked.insert(
+            request_id,
+            Asked {
+                rpc_id,
+                kind: AskedKind::McpApproval,
+            },
+        );
+        (None, vec![ev])
+    }
+}
+
+/// The answer to an MCP server's form or link: `accept` with the answers typed by its schema
+/// (a link's without `content`), `decline`, or, for empty `answers` without `action` (the hub
+/// cancelled the card), `cancel` — as the Claude Code adapter answers one.
+fn elicitation_answer(
+    fields: &Fields,
+    link: bool,
+    answers: &BTreeMap<String, ClarifyAnswer>,
+    action: Option<ClarifyAction>,
+) -> Value {
+    let accept = match action {
+        Some(ClarifyAction::Accept) => true,
+        None => !answers.is_empty(),
+        Some(_) => false,
+    };
+    match action {
+        Some(ClarifyAction::Decline) => json!({"action": "decline"}),
+        _ if accept && link => json!({"action": "accept"}),
+        _ if accept => json!({"action": "accept", "content": content(fields, answers)}),
+        _ => json!({"action": "cancel"}),
+    }
+}
+
 fn change_paths(changes: &Value) -> String {
     changes
         .as_array()
@@ -878,8 +1111,13 @@ impl Handler for SessionHandler {
                 let events = self.shared.lock().unwrap().user_input(id, &params);
                 self.send(events).await;
             }
-            // An MCP server's form: not offered to Codex sessions yet.
-            "mcpServer/elicitation/request" => rpc.respond(id, json!({"action": "decline"})).await,
+            "mcpServer/elicitation/request" => {
+                let (answer, events) = self.shared.lock().unwrap().elicitation(id.clone(), &params);
+                self.send(events).await;
+                if let Some(a) = answer {
+                    rpc.respond(id, a).await;
+                }
+            }
             _ => {
                 rpc.respond_error(id, METHOD_NOT_FOUND, "not supported by this client")
                     .await
@@ -1066,16 +1304,23 @@ impl CodexAdapter {
             bail!("Codex is not signed in on this machine");
         }
         let mode = spec.permission_mode;
-        let (approval, sandbox, _) = policy_of(mode);
+        let ModePolicy {
+            approval,
+            sandbox,
+            reviewer,
+            ..
+        } = policy_of(mode);
+        let policy = Policy::new(&spec.environment.permissions);
         let config = json!({
-            "mcp_servers": mcp_servers(self.opts.mcp.as_ref(), spec),
+            "mcp_servers": mcp_servers(self.opts.mcp.as_ref(), spec, &policy),
             "shell_environment_policy": {"exclude": ["HQC_*"]},
         });
         let cwd = spec.workdir.display().to_string();
         let mut thread = None;
         if let Some(id) = &spec.runtime_session_id {
             let mut params = json!({"threadId": id, "cwd": cwd, "approvalPolicy": approval,
-                "sandbox": sandbox, "config": config, "excludeTurns": true});
+                "approvalsReviewer": reviewer, "sandbox": sandbox, "config": config,
+                "excludeTurns": true});
             if let Some(m) = &spec.model {
                 params["model"] = json!(m);
             }
@@ -1098,7 +1343,7 @@ impl CodexAdapter {
             Some(t) => t,
             None => {
                 let mut params = json!({"cwd": cwd, "approvalPolicy": approval,
-                    "sandbox": sandbox, "config": config});
+                    "approvalsReviewer": reviewer, "sandbox": sandbox, "config": config});
                 if let Some(m) = &spec.model {
                     params["model"] = json!(m);
                 }
@@ -1146,8 +1391,12 @@ impl CodexAdapter {
     }
 }
 
-/// hqc's MCP servers as Codex's `mcp_servers` config: the launchers of §8.1.
-fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec) -> Value {
+/// hqc's MCP servers as Codex's `mcp_servers` config: the launchers of §8.1, with the worker's
+/// rules on their tools (SPEC §8.6): a server its deny rules name as a whole is left out, the
+/// tools they name are `disabled_tools`; `hqc` and a server its allow rules name as a whole run
+/// their tools without approval (`default_tools_approval_mode: approve`), as do the tools they
+/// name (`tools.<tool>.approval_mode`).
+fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec, policy: &Policy) -> Value {
     let Some(mcp) = mcp else {
         return json!({});
     };
@@ -1162,16 +1411,28 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec) -> Value {
     let mut out = serde_json::Map::new();
     if let Some(servers) = config["mcpServers"].as_object() {
         for (name, s) in servers {
-            out.insert(
-                name.clone(),
-                json!({
-                    "command": s["command"],
-                    "args": s["args"],
-                    // The token comes from the App Server's own environment by name: the
-                    // thread's config, which Codex may keep, carries no secret (SPEC §8.6).
-                    "env_vars": [crate::mcp::TOKEN_ENV],
-                }),
-            );
+            let rules = policy.mcp_server_rules(name);
+            if rules.deny.contains(&None) {
+                continue;
+            }
+            let mut server = json!({
+                "command": s["command"],
+                "args": s["args"],
+                // The token comes from the App Server's own environment by name: the
+                // thread's config, which Codex may keep, carries no secret (SPEC §8.6).
+                "env_vars": [crate::mcp::TOKEN_ENV],
+            });
+            let denied: Vec<&String> = rules.deny.iter().flatten().collect();
+            if !denied.is_empty() {
+                server["disabled_tools"] = json!(denied);
+            }
+            if name == HQC_SERVER || rules.allow.contains(&None) {
+                server["default_tools_approval_mode"] = json!("approve");
+            }
+            for tool in rules.allow.iter().flatten() {
+                server["tools"][tool] = json!({"approval_mode": "approve"});
+            }
+            out.insert(name.clone(), server);
         }
     }
     Value::Object(out)
@@ -1199,9 +1460,10 @@ impl Adapter for CodexAdapter {
             // Recorded as sent only once Codex took the turn (below): a refused `turn/start`
             // leaves the next one to send them again.
             if s.sent_mode != Some(s.mode) {
-                let (approval, _, sandbox) = policy_of(s.mode);
-                params["approvalPolicy"] = json!(approval);
-                params["sandboxPolicy"] = sandbox;
+                let m = policy_of(s.mode);
+                params["approvalPolicy"] = json!(m.approval);
+                params["approvalsReviewer"] = json!(m.reviewer);
+                params["sandboxPolicy"] = m.sandbox_policy;
             }
             if s.model.is_some() && s.model != s.sent_model {
                 params["model"] = json!(s.model);
@@ -1424,6 +1686,17 @@ impl Adapter for CodexAdapter {
         let Some(asked) = asked else {
             return Ok(());
         };
+        if let AskedKind::McpApproval = asked.kind {
+            let answer = match option_id {
+                "accept" => json!({"action": "accept", "content": {}}),
+                "acceptForSession" => {
+                    json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
+                }
+                _ => json!({"action": "decline"}),
+            };
+            run.rpc.respond(asked.rpc_id, answer).await;
+            return Ok(());
+        }
         let decision = match option_id {
             "accept" | "acceptForSession" | "decline" | "cancel" => option_id,
             // Not one of Codex's (the hub's own deny).
@@ -1439,13 +1712,22 @@ impl Adapter for CodexAdapter {
         &mut self,
         request_id: &str,
         answers: &BTreeMap<String, ClarifyAnswer>,
-        _action: Option<ClarifyAction>,
+        action: Option<ClarifyAction>,
     ) -> anyhow::Result<()> {
         let run = self.run.as_ref().context("no Codex process")?;
         let asked = run.shared.lock().unwrap().asked.remove(request_id);
         let Some(asked) = asked else {
             return Ok(());
         };
+        if let AskedKind::Elicitation { fields, link } = &asked.kind {
+            run.rpc
+                .respond(
+                    asked.rpc_id,
+                    elicitation_answer(fields, *link, answers, action),
+                )
+                .await;
+            return Ok(());
+        }
         let map: serde_json::Map<String, Value> = answers
             .iter()
             .map(|(k, a)| {

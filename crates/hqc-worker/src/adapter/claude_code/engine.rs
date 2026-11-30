@@ -205,9 +205,9 @@ use anyhow::{anyhow, bail};
 use hqc_claude_jsonl::{model_usage_tokens, CostState, GoalRecord, GoalState, TokenSums};
 use hqc_proto::event::{
     AgentTask, AnswerInput, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason,
-    ClarifyAction, ClarifyAnswer, ClarifyQuestion, ContextCompacted, Event, EventKind, GoalStatus,
-    GrantPlace, LiveKind, LiveSubagent, OptionGrant, RequestSubagent, SessionState, TaskStatus,
-    TaskUsage, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS, OPTION_SERVER_SESSION,
+    ClarifyAction, ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind,
+    GoalStatus, GrantPlace, LiveKind, LiveSubagent, OptionGrant, RequestSubagent, SessionState,
+    TaskStatus, TaskUsage, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS, OPTION_SERVER_SESSION,
 };
 use hqc_proto::frame::{
     Activity, LeftoverCommand, LongRun, PermissionMode, SessionInput, SlashCommand,
@@ -3288,8 +3288,8 @@ impl Core {
         let session_tokens = v["modelUsage"].is_object().then(|| model_tokens.total());
         let compaction = !has_tokens && spent && compacted;
         if has_tokens || compaction {
+            let grown = model_tokens.since(base.tokens);
             let (input_tokens, output_tokens, cache_read, cache_write) = if compaction {
-                let grown = model_tokens.since(base.tokens);
                 (
                     grown.input,
                     grown.output,
@@ -3305,6 +3305,22 @@ impl Core {
                 )
             };
             let cost_usd = total.map(|t| self.turn_cost(t, model_tokens));
+            // The tokens behind the cost, where they are more than the turn's own: what
+            // background subagents spent meanwhile is in the cost, not in `usage`.
+            let own = TokenSums {
+                input: input_tokens,
+                output: output_tokens,
+                cache_read: cache_read.unwrap_or(0),
+                cache_write: cache_write.unwrap_or(0),
+            };
+            let cost_tokens =
+                (!compaction && cost_usd.is_some() && v["modelUsage"].is_object() && grown != own)
+                    .then_some(CostTokens {
+                        input: grown.input,
+                        output: grown.output,
+                        cache_read: grown.cache_read,
+                        cache_write: grown.cache_write,
+                    });
             let context = self.context.as_ref();
             let entry = usage_entry(
                 &v["modelUsage"],
@@ -3319,6 +3335,7 @@ impl Core {
                 cache_read,
                 cache_write,
                 cost_usd,
+                cost_tokens,
                 session_cost_usd: total,
                 session_tokens,
                 model,
@@ -3337,6 +3354,7 @@ impl Core {
                 cache_read: None,
                 cache_write: None,
                 cost_usd: None,
+                cost_tokens: None,
                 session_cost_usd: total,
                 session_tokens,
                 model,

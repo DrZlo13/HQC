@@ -416,6 +416,9 @@ export interface Usage {
   cache_write?: number;
   /** This turn's cost. */
   cost_usd?: number;
+  /** The tokens behind `cost_usd`, where they are not this turn's own: what the runtime's
+   *  counts grew by over the span of the cost, background subagents included (SPEC 0.285). */
+  cost_tokens?: { input: number; output: number; cache_read: number; cache_write: number };
   /** The runtime's running total of the whole session after this turn (T27). */
   session_cost_usd?: number;
   /** The runtime's running token total of the whole session after this turn: input, output,
@@ -778,6 +781,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     cache_read: optNum(p, 'cache_read'),
     cache_write: optNum(p, 'cache_write'),
     cost_usd: optNum(p, 'cost_usd'),
+    cost_tokens: optCostTokens(p),
     session_cost_usd: optNum(p, 'session_cost_usd'),
     session_tokens: optNum(p, 'session_tokens'),
     model: optStr(p, 'model'),
@@ -1985,6 +1989,16 @@ function optProviderRef(agent: Obj): ProviderRef | undefined {
   if (!present(agent, 'provider')) return undefined;
   const p = obj(agent.provider, 'provider');
   return { id: str(p, 'id'), label: str(p, 'label') };
+}
+
+/** `cost_tokens` of a usage; a malformed one is dropped, the line then weighs its own tokens. */
+function optCostTokens(o: Obj): Usage['cost_tokens'] {
+  const c = o.cost_tokens;
+  if (!isObj(c)) return undefined;
+  const { input, output, cache_read, cache_write } = c;
+  const counts = [input, output, cache_read, cache_write];
+  if (!counts.every((n) => typeof n === 'number' && Number.isFinite(n))) return undefined;
+  return { input, output, cache_read, cache_write } as NonNullable<Usage['cost_tokens']>;
 }
 
 function optSpawnedBy(o: Obj): SpawnedBy | undefined {

@@ -123,7 +123,7 @@ impl Spawner for FakeCodex {
                                     "plan": [{"step": "Read", "status": "completed"}, {"step": "Write", "status": "inProgress"}]}))).await;
                                 send(&mut out, note("thread/tokenUsage/updated", json!({"threadId": "th1", "turnId": tid,
                                     "tokenUsage": {"modelContextWindow": 400000,
-                                        "last": {"inputTokens": 1000, "outputTokens": 20, "cachedInputTokens": 800, "reasoningOutputTokens": 5, "totalTokens": 1020},
+                                        "last": {"inputTokens": 1000, "outputTokens": 20, "cachedInputTokens": 700, "cacheWriteInputTokens": 100, "reasoningOutputTokens": 5, "totalTokens": 1020},
                                         "total": {"inputTokens": 5000, "outputTokens": 100, "cachedInputTokens": 0, "reasoningOutputTokens": 5, "totalTokens": 5100}}}))).await;
                                 send(&mut out, note("turn/completed", json!({"threadId": "th1", "turn": {"id": tid, "items": [], "status": "completed"}}))).await;
                             }
@@ -375,9 +375,10 @@ async fn a_turn_streams_its_answer_plan_and_usage() {
     assert!(k.iter().any(|k| matches!(
         k,
         EventKind::Usage {
-            input_tokens: 1000,
+            input_tokens: 200,
             output_tokens: 20,
-            cache_read: Some(800),
+            cache_read: Some(700),
+            cache_write: Some(100),
             context_tokens: Some(1020),
             context_limit: Some(400000),
             session_tokens: Some(5100),

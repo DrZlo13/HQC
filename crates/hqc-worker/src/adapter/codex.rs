@@ -613,19 +613,30 @@ impl Shared {
         let last = &self.usage["last"];
         if last.is_object() {
             let n = |v: &Value, k: &str| v[k].as_u64();
-            out.push(self.event(EventKind::Usage {
-                input_tokens: n(last, "inputTokens").unwrap_or(0),
-                output_tokens: n(last, "outputTokens").unwrap_or(0),
-                cache_read: n(last, "cachedInputTokens"),
-                cache_write: n(last, "cacheWriteInputTokens"),
-                cost_usd: None,
-                session_cost_usd: None,
-                session_tokens: n(&self.usage["total"], "totalTokens"),
-                model: self.sent_model.clone(),
-                context_tokens: n(last, "totalTokens"),
-                context_limit: self.usage["modelContextWindow"].as_u64(),
-                cache_ttl_s: None,
-            }));
+            // Codex counts the input read from the cache and the input written to it inside
+            // `inputTokens` (both come from its `input_tokens_details`); `input_tokens` is the
+            // part outside the cache, as for every runtime.
+            let cached = n(last, "cachedInputTokens");
+            let written = n(last, "cacheWriteInputTokens");
+            out.push(
+                self.event(EventKind::Usage {
+                    input_tokens: n(last, "inputTokens")
+                        .unwrap_or(0)
+                        .saturating_sub(cached.unwrap_or(0))
+                        .saturating_sub(written.unwrap_or(0)),
+                    output_tokens: n(last, "outputTokens").unwrap_or(0),
+                    cache_read: cached,
+                    cache_write: written,
+                    cost_usd: None,
+                    cost_tokens: None,
+                    session_cost_usd: None,
+                    session_tokens: n(&self.usage["total"], "totalTokens"),
+                    model: self.sent_model.clone(),
+                    context_tokens: n(last, "totalTokens"),
+                    context_limit: self.usage["modelContextWindow"].as_u64(),
+                    cache_ttl_s: None,
+                }),
+            );
         }
         out.extend(self.cancel_asked(CancelReason::Stopped).1);
         out.push(self.event(EventKind::Status {

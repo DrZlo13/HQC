@@ -675,6 +675,34 @@ pub fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_hqc-worker")
 }
 
+/// `tests/fixtures/own-ca`: a test CA that no public store holds (`ca.pem`, its key thrown
+/// away) and a certificate it signed for `localhost` and `127.0.0.1` (`server.pem`,
+/// `server.key`).
+fn own_ca_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/own-ca")
+}
+
+/// The test CA as a PEM file, for `SSL_CERT_FILE`: rustls-native-certs reads it instead of the
+/// machine's store on every platform, so it stands in for a CA the machine trusts.
+pub fn own_ca_file() -> PathBuf {
+    own_ca_dir().join("ca.pem")
+}
+
+/// A TLS server side with the certificate the test CA signed.
+pub fn own_ca_acceptor() -> tokio_rustls::TlsAcceptor {
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let certs = CertificateDer::pem_file_iter(own_ca_dir().join("server.pem"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_file(own_ca_dir().join("server.key")).unwrap();
+    let config = tokio_rustls::rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+}
+
 pub fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();

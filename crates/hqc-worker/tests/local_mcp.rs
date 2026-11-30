@@ -64,11 +64,17 @@ struct Cli {
 
 impl Cli {
     fn spawn(env: &Env, name: &str) -> Self {
+        Self::spawn_with(env, name, &[])
+    }
+
+    /// A launcher with these variables in its environment as well.
+    fn spawn_with(env: &Env, name: &str, vars: &[(&str, &Path)]) -> Self {
         let mut child = tokio::process::Command::new(binary())
             .args(["mcp", "--socket"])
             .arg(env.mcp_socket())
             .args(["--local", name])
             .env(hqc_worker::mcp::TOKEN_ENV, TOKEN)
+            .envs(vars.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -396,99 +402,126 @@ async fn only_the_launcher_gets_the_spec() {
     f.w.stop().await;
 }
 
+/// Headers of the requests a test server got, one string per request.
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
 /// A Streamable HTTP MCP server for one test: the headers of every request it got, and its
 /// answers (JSON to `initialize` with a session id, an event stream to `tools/list`).
-async fn http_mcp() -> (
-    std::net::SocketAddr,
-    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-) {
-    use tokio::io::AsyncReadExt;
+async fn http_mcp() -> (std::net::SocketAddr, Seen) {
+    mcp_server(None).await
+}
+
+/// The same server over TLS, with the certificate of the test CA ([`own_ca_acceptor`]).
+async fn https_mcp() -> (std::net::SocketAddr, Seen) {
+    mcp_server(Some(own_ca_acceptor())).await
+}
+
+async fn mcp_server(tls: Option<tokio_rustls::TlsAcceptor>) -> (std::net::SocketAddr, Seen) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let seen: Seen = Default::default();
     let heads = seen.clone();
     tokio::spawn(async move {
-        while let Ok((mut s, _)) = l.accept().await {
+        while let Ok((s, _)) = l.accept().await {
             let heads = heads.clone();
+            let tls = tls.clone();
             tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let end = loop {
-                    let n = s.read(&mut tmp).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
+                match tls {
+                    // A handshake the client broke off (it refused the certificate) is no
+                    // request.
+                    Some(tls) => {
+                        if let Ok(s) = tls.accept(s).await {
+                            answer(s, heads).await;
+                        }
                     }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break i + 4;
-                    }
-                };
-                let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
-                let len: usize = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length:"))
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0);
-                while buf.len() < end + len {
-                    let n = s.read(&mut tmp).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
+                    None => answer(s, heads).await,
                 }
-                heads.lock().unwrap().push(head.clone());
-                let msg: Value = serde_json::from_slice(&buf[end..]).unwrap_or(Value::Null);
-                let id = msg["id"].clone();
-                let (ctype, extra, body) = match msg["method"].as_str() {
-                    Some("initialize") => (
-                        "application/json",
-                        "Mcp-Session-Id: sess-1\r\n",
-                        json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18",
-                               "capabilities": {"tools": {}}, "serverInfo": {"name": "figma-dev", "version": "1"}}})
-                        .to_string(),
-                    ),
-                    Some("tools/list") => (
-                        "text/event-stream",
-                        "",
-                        format!(
-                            "event: message\ndata: {}\n\n",
-                            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [
-                                {"name": "get_code", "description": "Code of a frame", "inputSchema": {"type": "object"}}]}})
-                        ),
-                    ),
-                    Some("tools/call") => (
-                        "application/json",
-                        "",
-                        json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "<div/>"}]}})
-                            .to_string(),
-                    ),
-                    _ => ("application/json", "", String::new()),
-                };
-                let status = if body.is_empty() {
-                    "202 Accepted"
-                } else {
-                    "200 OK"
-                };
-                let out = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = s.write_all(out.as_bytes()).await;
-                let _ = s.shutdown().await;
             });
         }
     });
     (addr, seen)
 }
 
-#[tokio::test]
-async fn an_http_server_is_relayed_with_its_headers() {
-    let (addr, seen) = http_mcp().await;
+/// One request of [`mcp_server`] on a connection, and its answer.
+async fn answer<S>(mut s: S, heads: Seen)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let end = loop {
+        let n = s.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
+    while buf.len() < end + len {
+        let n = s.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    heads.lock().unwrap().push(head.clone());
+    let msg: Value = serde_json::from_slice(&buf[end..]).unwrap_or(Value::Null);
+    let id = msg["id"].clone();
+    let (ctype, extra, body) = match msg["method"].as_str() {
+        Some("initialize") => (
+            "application/json",
+            "Mcp-Session-Id: sess-1\r\n",
+            json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18",
+                   "capabilities": {"tools": {}}, "serverInfo": {"name": "figma-dev", "version": "1"}}})
+            .to_string(),
+        ),
+        Some("tools/list") => (
+            "text/event-stream",
+            "",
+            format!(
+                "event: message\ndata: {}\n\n",
+                json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [
+                    {"name": "get_code", "description": "Code of a frame", "inputSchema": {"type": "object"}}]}})
+            ),
+        ),
+        Some("tools/call") => (
+            "application/json",
+            "",
+            json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "<div/>"}]}})
+                .to_string(),
+        ),
+        _ => ("application/json", "", String::new()),
+    };
+    let status = if body.is_empty() {
+        "202 Accepted"
+    } else {
+        "200 OK"
+    };
+    let out = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = s.write_all(out.as_bytes()).await;
+    let _ = s.shutdown().await;
+}
+
+/// A worker whose environment has the `http` server `figma-dev` at `url` (with the header
+/// `X-Figma-Token`), connected to a fake hub, and a session started in that environment.
+async fn http_worker(url: &str) -> (Env, FakeHub, HubConn, RunningWorker) {
     let env = Env::new();
     let mut hub = FakeHub::start().await;
     let toml = format!(
         "{}[environments.fw]\n\
-         [environments.fw.mcp_servers.figma-dev]\ntype = \"http\"\nurl = \"http://{addr}/mcp\"\n\
+         [environments.fw.mcp_servers.figma-dev]\ntype = \"http\"\nurl = {url:?}\n\
          headers = {{ X-Figma-Token = {SECRET:?} }}\n\
          [[env_bindings]]\npath = {ws:?}\nenvironment = \"fw\"\n",
         env.config_toml(&hub.url()),
@@ -507,7 +540,13 @@ async fn an_http_server_is_relayed_with_its_headers() {
     p["session_token"] = json!(TOKEN);
     c.frame("session.start", p).await;
     c.expect("ack").await;
+    (env, hub, c, w)
+}
 
+#[tokio::test]
+async fn an_http_server_is_relayed_with_its_headers() {
+    let (addr, seen) = http_mcp().await;
+    let (env, _hub, _c, w) = http_worker(&format!("http://{addr}/mcp")).await;
     let mut cli = Cli::spawn(&env, "figma-dev");
     let r = cli.initialize().await;
     assert_eq!(r["result"]["serverInfo"]["name"], "figma-dev", "{r}");
@@ -536,6 +575,23 @@ async fn an_http_server_is_relayed_with_its_headers() {
             .unwrap()
             .contains("fw/figma-dev")
     );
+    drop(cli);
+    w.stop().await;
+}
+
+/// An `https` server whose certificate comes from a CA the machine trusts and no public store
+/// holds (such as a home CA behind an MCP server): the relay takes the machine's certificate
+/// store as well as the public roots. `SSL_CERT_FILE` of the launcher stands in for that store.
+#[tokio::test]
+async fn an_https_server_of_a_ca_the_machine_trusts_is_relayed() {
+    let (addr, _) = https_mcp().await;
+    let (env, _hub, _c, w) = http_worker(&format!("https://{addr}/mcp")).await;
+    let ca = own_ca_file();
+    let mut cli = Cli::spawn_with(&env, "figma-dev", &[("SSL_CERT_FILE", &ca)]);
+    let r = cli.initialize().await;
+    assert_eq!(r["result"]["serverInfo"]["name"], "figma-dev", "{r}");
+    let r = cli.request(2, "tools/list", json!({})).await;
+    assert_eq!(r["result"]["tools"][0]["name"], "get_code", "{r}");
     drop(cli);
     w.stop().await;
 }

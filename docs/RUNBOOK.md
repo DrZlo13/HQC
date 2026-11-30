@@ -704,6 +704,16 @@ Worker environment variables:
 | `HQC_TOKEN_STORE` | unset | `file`: store the token in the file `$HQC_HOME/token` (0600) instead of Keychain; on a Mac only needed for tests and runs like `tools/e2e-local.sh` |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | where Claude Code keeps transcripts; the worker looks there to choose between `--resume` and `--session-id` |
 | `RUST_LOG` | `info` | log level; the token never appears in logs, even at `trace` |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | unset | PEM certificates the worker trusts instead of the machine's store (also on macOS); the public roots stay |
+
+TLS roots (since SPEC 0.290): every HTTPS connection of the worker, not only to the hub (the hub
+WebSocket, enroll, artifacts and skills, a local MCP server over HTTP, provider probes), trusts
+the public roots and the machine's certificate store: on macOS the user, admin and system trust
+settings, elsewhere the system bundle. `SSL_CERT_FILE` or `SSL_CERT_DIR`, when set, replace the
+machine's store, on macOS too. A `cargo build --workspace` gives the hub's HTTP client the same
+roots (Cargo unifies the features). The trade-off: a root added to the machine (a corporate
+proxy, malware) can intercept these connections, the worker token and the headers sent to MCP
+servers and model providers included.
 
 ### 2.2 `worker.toml`
 

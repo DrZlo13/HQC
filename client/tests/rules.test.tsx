@@ -10,7 +10,7 @@ import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ApiError, type Api } from '../src/api';
-import { AppState } from '../src/app';
+import { AppState, type AnswerDraft } from '../src/app';
 import { parseEvent, parseWorkspacePermissions, type WorkspacePermissions, type WorkspaceRule } from '../src/proto';
 import { isToolName, ruleCommand, ruleError } from '../src/rules';
 import { Timeline } from '../src/timeline';
@@ -124,6 +124,33 @@ describe('permission card: Allow in this folder', () => {
     expect(saved).toEqual([['Bash(python3 tools/conv.py *)', 'Bash(git fetch:*)']]);
     expect(actions.approve).toHaveBeenCalledWith('req-1', 'allow');
     expect(order).toEqual(['save', 'approve']);
+  });
+
+  it('keeps the edited rules while their form is open, so the card drawn again has them', async () => {
+    const kept = new Map<string, AnswerDraft>();
+    const answerDrafts = {
+      answerDraft: (s: string, r: string) => kept.get(`${s} ${r}`),
+      setAnswerDraft: (s: string, r: string, d: AnswerDraft | null) => void (d ? kept.set(`${s} ${r}`, d) : kept.delete(`${s} ${r}`)),
+    };
+    const folder = { path: '~/w', rulesHref: '#', save: vi.fn(async () => {}) };
+    const key = `${request().session_id} req-1`;
+    show({ folder, answerDrafts });
+    act(() => buttonByText('Allow in this folder')!.click());
+    // The suggestions as they came are not kept: drawn again, the card makes them anew.
+    expect(kept.size).toBe(0);
+    await typeInto(($$('.perm-folder input') as HTMLInputElement[])[2], 'Bash(make *)');
+    expect(kept.get(key)).toEqual({ patterns: ['Bash(python3 *)', 'Bash(git fetch:*)', 'Bash(make *)'] });
+
+    // The chat left and opened again: the form is open with the edit, its fields kept ones.
+    render(null, root);
+    show({ folder, answerDrafts });
+    const fields = $$('.perm-folder input') as HTMLInputElement[];
+    expect(fields.map((f) => f.value)).toEqual(['Bash(python3 *)', 'Bash(git fetch:*)', 'Bash(make *)']);
+    expect(fields.every((f) => f.hasAttribute('data-kept'))).toBe(true);
+
+    // Closing the form drops them.
+    act(() => buttonByText('Cancel')!.click());
+    expect(kept.size).toBe(0);
   });
 
   it('does not allow when the rules were not saved', async () => {

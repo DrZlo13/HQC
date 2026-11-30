@@ -18,6 +18,7 @@ import { PermissionBlock } from './permission';
 function requestActions(app: AppState, r: OpenRequest, timeline: Timeline): ChatActions {
   return {
     timeline,
+    answerDrafts: app,
     approve: (_id, o, m) => app.approveRequest(r, o, m),
     answer: (_id, a, x) => app.answerRequest(r, a, x),
     resend: () => {},

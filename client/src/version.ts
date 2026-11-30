@@ -52,7 +52,8 @@ const buildKey = (b: Build) => `${b.spec} ${b.commit}`;
  *  open dialog. What a field or a dialog holds lives in the page's memory only (a form not saved
  *  yet, an answer, a name), and a list of such forms kept by hand never ends, so the page itself
  *  is asked, focused or not. A field marked `data-kept` has its text stored elsewhere (the
- *  chat's draft) and counts only while it has the focus on a page on screen. */
+ *  chat's draft, an open request card's answer) and counts only while it has the focus on a
+ *  page on screen. */
 export function unsavedInput(doc: Document): boolean {
   for (const el of doc.querySelectorAll('textarea, input')) {
     const field = el as HTMLTextAreaElement | HTMLInputElement;

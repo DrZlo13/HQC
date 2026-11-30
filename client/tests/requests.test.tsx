@@ -36,6 +36,8 @@ let root: HTMLElement;
 afterEach(() => {
   if (root) render(null, root);
   document.body.innerHTML = '';
+  // What a card keeps stays on the device (`hqc.answers`), from one test to the next too.
+  localStorage.clear();
 });
 
 function info(id: string, title: string, more: Partial<SessionInfo> = {}): SessionInfo {
@@ -107,6 +109,19 @@ async function mount(node: preact.ComponentChild) {
   // The chat opened by the effects the act ran at its end: its history takes a few more steps.
   await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
 }
+
+/** B's question card, `req-2`, as the hub lists it. */
+const clarifyOfB = () =>
+  parseRequestList({
+    requests: [
+      {
+        ...(load('api.requests.json') as { requests: object[] }).requests[0],
+        request_id: 'req-2',
+        kind: 'clarify',
+        event: { ...(load('event.clarify.request.json') as object), session_id: B },
+      },
+    ],
+  });
 
 const $ = (sel: string) => root.querySelector<HTMLElement>(sel);
 const $$ = (sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
@@ -209,17 +224,7 @@ describe('the request of a waited-on session in the asking session', () => {
   });
 
   it('a clarify of the waited-on session is answered the same way', async () => {
-    const clarify = parseRequestList({
-      requests: [
-        {
-          ...(load('api.requests.json') as { requests: object[] }).requests[0],
-          request_id: 'req-2',
-          kind: 'clarify',
-          event: { ...(load('event.clarify.request.json') as object), session_id: B },
-        },
-      ],
-    });
-    const { api, app } = setup(clarify);
+    const { api, app } = setup(clarifyOfB());
     await mount(<Chat app={app} sessionId={A} />);
     const card = $('.foreign-request')!;
     expect(card.querySelector('.card-clarify')).not.toBeNull();
@@ -294,6 +299,28 @@ describe('the "Requests" list', () => {
     expect($$('.foreign-request').map((x) => x.dataset.request)).toEqual(['req-7']);
     await act(async () => app.setRequests([]));
     expect($('.empty')!.textContent).toBe('No open requests');
+  });
+
+  it('keeps what is picked on a card until it is answered here, then drops it from the device', async () => {
+    const { app } = setup(clarifyOfB());
+    await mount(<RequestsScreen app={app} />);
+    const card = $('.foreign-request')!;
+    await act(async () => card.querySelector<HTMLInputElement>('input[type=radio]')!.click());
+    await act(async () => card.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    await act(async () => {
+      const texts = card.querySelectorAll<HTMLInputElement>('input[type=text]');
+      const text = texts[texts.length - 1];
+      text.value = 'no';
+      text.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toHaveProperty([`${B} req-2`]);
+    // Answered: the card leaves the list, and what it kept leaves the device.
+    await act(async () => {
+      button(card, 'Answer')!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect($('.foreign-request')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toEqual({});
   });
 
   it("has an entry with the count in the left column, a button in the header of a phone's first screen", async () => {

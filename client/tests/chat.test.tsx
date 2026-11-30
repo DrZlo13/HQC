@@ -4689,6 +4689,111 @@ describe('draft', () => {
   });
 });
 
+describe('what an open request card holds', () => {
+  const history = [ev('event.clarify.request', 1)];
+  const card = () => vi.waitFor(() => expect($('.card-clarify')).not.toBeNull());
+  const pick = (sel: string) => act(async () => $(sel)!.click());
+  const typeOther = (text: string) =>
+    act(() => {
+      const f = root.querySelectorAll('.card-clarify fieldset')[0].querySelector<HTMLInputElement>('input[aria-label="Other answer"]')!;
+      f.value = text;
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const shown = () => ({
+    checked: [...root.querySelectorAll<HTMLInputElement>('.card-clarify input:checked')].map((i) => i.getAttribute('aria-label') ?? i.value),
+    other: root.querySelector<HTMLInputElement>('input[aria-label="Other answer"]')!.value,
+  });
+
+  it('come back when the chat is opened again, and after a reload, and are dropped once the card closes', async () => {
+    let { app } = setup('idle', { history });
+    await mount(app);
+    await card();
+    await pick('input[value="clippy"]');
+    await typeOther('something else');
+    expect(shown()).toEqual({ checked: ['Other', 'clippy'], other: 'something else' });
+
+    // Leaving the chat unmounts the card.
+    render(null, root);
+    await mount(app);
+    await card();
+    expect(shown()).toEqual({ checked: ['Other', 'clippy'], other: 'something else' });
+
+    // Another page load reads them from the device.
+    render(null, root);
+    ({ app } = setup('idle', { history }));
+    await mount(app);
+    await card();
+    expect(shown()).toEqual({ checked: ['Other', 'clippy'], other: 'something else' });
+    expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toHaveProperty(['s1 req-2']);
+
+    // The answer given elsewhere closes the card: nothing is kept for it.
+    await act(async () => subscriber!.onEvent(ev('event.clarify.response', 2, (e) => (e.payload.answers = { q1: 'Hub' }))));
+    expect($('.card-clarify button[type=submit]')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toEqual({});
+  });
+
+  it("keeps a permission card's reply to the agent without taking the focus, and drops it once sent", async () => {
+    let { api, app } = setup('waiting');
+    await mount(app);
+    await act(async () => button('Reply with text instead')!.click());
+    await act(() => {
+      const area = $('.perm-reply textarea') as HTMLTextAreaElement;
+      area.value = 'Leave the root alone';
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toEqual({ 's1 req-1': { reply: 'Leave the root alone' } });
+
+    // Another page load: the reply's form is open with the text, and the focus is not pulled to it.
+    render(null, root);
+    ({ api, app } = setup('waiting'));
+    await mount(app);
+    const area = $('.perm-reply textarea') as HTMLTextAreaElement;
+    expect(area.value).toBe('Leave the root alone');
+    expect(area.hasAttribute('data-kept')).toBe(true);
+    expect(document.activeElement).not.toBe(area);
+
+    await act(async () => {
+      button('Deny and send')!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(api.approve).toHaveBeenCalledWith('s1', 'req-1', 'deny', 'Leave the root alone');
+    expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toEqual({});
+  });
+
+  it("a phone's sheet shows the next request with its own kept reply once the first is answered", async () => {
+    const within = (el: Element, text: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === text);
+    const history = [
+      ...HISTORY,
+      ev('event.approval.request', 8, (e) => {
+        e.event_id = '0199f3a2-7c10-7000-8000-0000000001d8';
+        e.payload.request_id = 'req-2';
+        e.payload.description = 'Remove the build\nrm -rf target';
+        delete e.payload.expires_at;
+      }),
+    ];
+    const { api, app } = setup('waiting', { history });
+    await mount(app, true);
+    // The first request is the sheet; the second stands in the feed, and a reply is typed there.
+    const inFeed = $('.feed .perm')!;
+    await act(async () => within(inFeed, 'Reply with text instead')!.click());
+    await act(() => {
+      const area = inFeed.querySelector<HTMLTextAreaElement>('.perm-reply textarea')!;
+      area.value = 'Keep the build';
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      within($('.sheet-wrap')!, 'Allow')!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(api.approve.mock.calls[0].slice(0, 2)).toEqual(['s1', 'req-1']);
+    // The sheet is the second request now, with the reply typed on it.
+    const area = $('.sheet-wrap .perm-reply textarea') as HTMLTextAreaElement | null;
+    expect(area?.value).toBe('Keep the build');
+    expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toEqual({ 's1 req-2': { reply: 'Keep the build' } });
+  });
+});
+
 describe('ArrowUp recalls the own messages', () => {
   const area = () => $('.composer-input') as HTMLTextAreaElement;
   const type = (text: string) =>

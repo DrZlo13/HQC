@@ -8,6 +8,7 @@ import { act } from "preact/test-utils";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEvent, parseServerFrame, type Activity, type EventOf, type HqcEvent } from "../src/proto";
+import type { AnswerDraft } from "../src/app";
 import { ChatSession } from "../src/session";
 import { ApiError, type Api } from "../src/api";
 import type { HubSocket } from "../src/ws";
@@ -63,6 +64,15 @@ function show(timeline: Timeline, over: Partial<ChatActions> = {}) {
     );
   draw();
   return { actions, draw };
+}
+
+/** An in-memory store of the answers kept for open question cards. */
+function store(): NonNullable<ChatActions["answerDrafts"]> {
+  const kept = new Map<string, AnswerDraft>();
+  return {
+    answerDraft: (s, r) => kept.get(`${s} ${r}`),
+    setAnswerDraft: vi.fn((s: string, r: string, d: AnswerDraft | null) => void (d ? kept.set(`${s} ${r}`, d) : kept.delete(`${s} ${r}`))),
+  };
 }
 
 /** What a phone shows of `el`: its text without what styles.css hides there (layout.test.ts
@@ -1805,37 +1815,39 @@ describe("clarify.request", () => {
     });
   });
 
-  it("holds the page's reload while an option is chosen and not sent, and lets go when it is unchosen or the card closes", async () => {
+  it("does not hold the page's reload for an option chosen and not sent: the chat keeps it", async () => {
     const t = new Timeline();
     t.apply(ev("event.clarify.request", withSeq(1)));
-    const { draw } = show(t);
+    const answerDrafts = store();
+    show(t, { answerDrafts });
     await reloadIs(true);
     const click = (sel: string) => act(() => root.querySelector<HTMLInputElement>(sel)!.click());
-    // A radio (single) and a checkbox (multi) are choices no field's text covers.
+    // A radio (single) and a checkbox (multi), and Other chosen with nothing typed.
     await click('input[value="Worker"]');
-    await reloadIs(false);
-    await click('input[value="clippy"]');
-    await reloadIs(false);
-    await click('input[value="clippy"]');
-    await reloadIs(false);
-    // The answer given elsewhere closes it. Its text answer stands in a field disabled by the
-    // card's fieldset: what is sent already holds nothing.
-    t.apply(ev("event.clarify.response", (e) => ((e.seq = 2), (e.payload.answers = { q1: "Worker", q3: "something typed" }))));
-    draw();
-    expect(root.querySelector(".card-clarify button")).toBeNull();
     await reloadIs(true);
+    await click('input[value="clippy"]');
+    await reloadIs(true);
+    await click(".choice-other input[type=checkbox]");
+    await reloadIs(true);
+    expect(answerDrafts.setAnswerDraft).toHaveBeenLastCalledWith("0199f3a2-7c10-7000-8000-000000000001", "req-2", {
+      answers: { q1: "Worker", q2: ["clippy"] },
+      others: { q2: { on: true, text: "" } },
+    });
   });
 
-  it("holds the page's reload while Other is chosen with nothing typed", async () => {
+  it("does not hold the page's reload for the text of Other: the field is a kept one", async () => {
     const t = new Timeline();
     t.apply(ev("event.clarify.request", withSeq(1)));
-    show(t);
+    show(t, { answerDrafts: store() });
+    const field = root.querySelector<HTMLInputElement>('input[aria-label="Other answer"]')!;
+    await act(() => {
+      field.value = "typed";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Not focused: the text is stored, nothing to lose. While it is typed into, `unsavedInput`
+    // holds a `data-kept` field as it holds the composer.
     await reloadIs(true);
-    const other = root.querySelectorAll(".card-clarify fieldset")[1].querySelector<HTMLInputElement>(".choice-other input[type=checkbox]")!;
-    await act(() => other.click());
-    await reloadIs(false);
-    await act(() => other.click());
-    await reloadIs(true);
+    expect(field.hasAttribute("data-kept")).toBe(true);
   });
 
   it("Answer waits for an answer to every question", async () => {

@@ -9,7 +9,7 @@ import { act } from 'preact/test-utils';
 import { ApiError, type Api, type ProviderFields, type ProviderProbe } from '../src/api';
 import type { AppState } from '../src/app';
 import type { ModelProvider } from '../src/proto';
-import { ProvidersSection, providerNameOf } from '../src/ui/Providers';
+import { ProvidersSection, cloneFields, providerNameOf } from '../src/ui/Providers';
 
 let root: HTMLElement;
 afterEach(() => {
@@ -174,4 +174,81 @@ it('names a provider after its model', () => {
   expect(providerNameOf('Qwen3.8 27B')).toBe('qwen3-8-27b');
   expect(providerNameOf('  --a//b__c--  ')).toBe('a-b__c');
   expect(providerNameOf('x'.repeat(70))).toHaveLength(64);
+});
+
+const SOURCE = {
+  id: 'pr1',
+  name: 'qwen-local',
+  label: 'Qwen (local)',
+  base_url: 'http://llm.example:8082/a/very/long/path/that/would/not/fit/on/one/line',
+  model: 'qwen3.8-27b',
+  context_tokens: 131072,
+  workers: ['w1'],
+} as unknown as ModelProvider;
+
+it('a row: the text in one column, the buttons together in another', async () => {
+  const { app } = stubApp({}, [SOURCE]);
+  await mount(app);
+  const row = $('.provider-row')!;
+  expect([...row.children].map((c) => c.className)).toEqual(['provider-text', 'provider-actions']);
+  const text = row.querySelector('.provider-text')!;
+  expect([...text.children].map((c) => c.className)).toEqual(['provider-label', 'provider-meta mono', 'provider-workers']);
+  expect(row.querySelector('.provider-meta')!.getAttribute('title')).toBe(`qwen3.8-27b · ${SOURCE.base_url}`);
+  expect([...row.querySelectorAll('.provider-actions button')].map((b) => b.textContent)).toEqual(['Edit', 'Clone', 'Delete']);
+});
+
+it('Clone opens a new provider prefilled from it, checks its URL at once and saves a new one', async () => {
+  const probeProvider = vi.fn(async () => PROBED);
+  const { app, saveProvider } = stubApp({ probeProvider }, [SOURCE]);
+  await mount(app);
+  await act(async () => $<HTMLButtonElement>('.btn-clone-provider')!.click());
+  // Under the source's row, which stays.
+  expect(root.querySelectorAll('.provider-row')).toHaveLength(1);
+  expect($('.provider-row')!.nextElementSibling!.querySelector('.provider-form')).not.toBeNull();
+  expect(input('base_url').value).toBe(SOURCE.base_url);
+  expect(input('model').value).toBe('qwen3.8-27b');
+  expect(input('context_tokens').value).toBe('131072');
+  expect(input('name').value).toBe('qwen-local-copy');
+  expect(input('label').value).toBe('Qwen (local) copy');
+  // The URL is read at once, by a worker that allows the source (it holds the key).
+  await settle();
+  await settle();
+  expect(probeProvider).toHaveBeenCalledWith(SOURCE.base_url, 'qwen-local');
+  expect(options()).toEqual(['qwen3.8-27b', 'Qwen3.8 Flash/Next']);
+  expect(input('model').value).toBe('qwen3.8-27b');
+
+  // Picking another model: the context, name and label follow it.
+  await type(input('model'), 'Qwen3.8 Flash/Next');
+  expect(input('context_tokens').value).toBe('');
+  expect(input('name').value).toBe('qwen3-8-flash-next');
+  expect(input('label').value).toBe('Qwen3.8 Flash/Next');
+
+  await act(async () => $<HTMLButtonElement>('.btn-save-provider')!.click());
+  expect(saveProvider).toHaveBeenCalledTimes(1);
+  // A new provider with the provider fields only (no id, no workers).
+  expect(saveProvider).toHaveBeenCalledWith(undefined, {
+    name: 'qwen3-8-flash-next',
+    label: 'Qwen3.8 Flash/Next',
+    base_url: SOURCE.base_url,
+    model: 'Qwen3.8 Flash/Next',
+    context_tokens: undefined,
+  });
+});
+
+it('a clone keeps what the owner typed over the copy', async () => {
+  const probeProvider = vi.fn(async () => PROBED);
+  const { app, saveProvider } = stubApp({ probeProvider }, [SOURCE]);
+  await mount(app);
+  await act(async () => $<HTMLButtonElement>('.btn-clone-provider')!.click());
+  await settle();
+  await type(input('label'), 'Qwen fast');
+  await type(input('model'), 'Qwen3.8 Flash/Next');
+  expect(input('label').value).toBe('Qwen fast');
+  await act(async () => $<HTMLButtonElement>('.btn-save-provider')!.click());
+  expect(saveProvider.mock.calls[0][0]).toBeUndefined();
+  expect(saveProvider.mock.calls[0][1].label).toBe('Qwen fast');
+});
+
+it('a cloned name stays within 64 characters', () => {
+  expect(cloneFields({ ...SOURCE, name: 'x'.repeat(64) }).name).toBe(`${'x'.repeat(59)}-copy`);
 });

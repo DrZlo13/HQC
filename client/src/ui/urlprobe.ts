@@ -14,10 +14,11 @@ export function looksLikeHttpUrl(url: string): boolean {
 /** Calls `probe` with the URL in `url` once it settles, after a paste or a blur at once, and
  *  only when it differs from the last one checked (the form's initial URL counts as checked,
  *  so an edit form asks nothing until the URL is changed). `current()` is false once a newer
- *  check started or the form closed: its answer is then dropped. */
-export function useUrlProbe(url: string, probe: (url: string, current: () => boolean) => void) {
-  const last = useRef(url.trim());
-  const pasted = useRef(false);
+ *  check started or the form closed: its answer is then dropped. With `now` the initial URL is
+ *  checked at once instead (a form prefilled from another item). */
+export function useUrlProbe(url: string, probe: (url: string, current: () => boolean) => void, now = false) {
+  const last = useRef(now ? '' : url.trim());
+  const pasted = useRef(now);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const seq = useRef(0);
   // The latest callback: it reads the form's latest state.

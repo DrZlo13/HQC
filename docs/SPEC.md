@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.287, 2026-11-30. Status: the architecture agreed after six reviews and a survey of
+Version 0.288, 2026-11-30. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2666,7 +2666,13 @@ to one action is taken off any other; kept on this device (`localStorage`), not 
 "Models" (since 0.144)
 lists the user's providers (§3 Provider), each with its model, `base_url` and the workers that
 allow it, or the `[providers.<name>] base_url = "…"` line a `worker.toml` needs when none does,
-with Edit and Delete, and "Add a provider"; the model menus of a session
+with Edit, Clone and Delete, and "Add a provider"; since 0.288 a row is the label, `model ·
+base_url` on one line (cut with an ellipsis, in full on hover) and the workers on the left, its
+buttons together on the right (on a phone under the text, right-aligned). Clone opens the form of
+a new provider under the row, filled from it (the key stays in the workers' `worker.toml`, the
+hub has none): the URL, the model and the context window, the name and the label as a copy's,
+which follow another model picked; the URL is read at once, by a worker that allows the source
+first, for the model list. The model menus of a session
 (the new session's model chip and the chat header's model pill) list, below the Claude models
 (Claude Code's default; since 0.206 a family each — Opus, Sonnet, Haiku, Fable — whose item picks
 its alias and whose submenu holds its versions, the versions since 0.168; "Another model…"), the
@@ -9102,6 +9108,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.287 → 0.288 (providers list: a stable row, Clone)
+§6 "Models": the rows wrapped their text and buttons as the lengths fell, so Edit and Delete
+landed at the right, under the text or apart. A row is now the text on the left (the label,
+`model · base_url` on one line with an ellipsis, the workers) and the buttons together on the
+right, under the text on a phone. A Clone button between Edit and Delete opens a new provider's
+form filled from that one, with no key (the hub has none); its URL is read at once for the model
+list, and saving adds a provider, the source unchanged.
 
 ### 0.286 → 0.287 (mode texts by runtime, agent-neutral wording)
 §6: the confirmations of a switch to Auto or Allow all, the mode pill's tooltip and the switch's

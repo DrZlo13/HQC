@@ -2737,6 +2737,21 @@ select.input {
 .btn-rename-title:focus-visible {
   opacity: 1;
 }
+/* The session's address copied, after the pencil (or after the text, where it is not renamed):
+   as small and as hidden as the pencil, so the title's line keeps its height, its check or cross
+   too. */
+.chat-title .btn-copy {
+  flex: none;
+  width: 22px;
+  height: 20px;
+  margin-left: 4px;
+  border-radius: 5px;
+  opacity: 0;
+}
+.chat-title:hover .btn-copy,
+.chat-title .btn-copy:focus-visible {
+  opacity: 1;
+}
 .chat-title.is-renamable {
   cursor: text;
 }

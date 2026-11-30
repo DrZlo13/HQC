@@ -1055,6 +1055,8 @@ export function Chat({
       // An archived session is read-only; the worker's service session has no title of its own
       // to give.
       onRename={info && !archived && !system ? rename : undefined}
+      // No hub tool takes the service session's address: §7 answers `not_found` for it.
+      address={system ? undefined : app.findSession(sessionId)?.address}
     />
   );
   // The session's or the room's spending, in the meta row; on a phone short, "$2.25 · 3.4M".
@@ -1765,10 +1767,24 @@ function underPill(el: HTMLElement | null): { x: number; y: number } {
 /** The chat's title, renamed in place: on a computer a pencil after it while the mouse is on
  *  it, on a phone a tap on the title itself, puts a field in its place, in its type. Enter or a
  *  press away saves the name, trimmed (an empty or unchanged one sends nothing); Esc keeps the
- *  old one. Without `onRename` (an archived or the service session) it is the title alone.
+ *  old one. Without `onRename` (an archived or the service session) there is no pencil.
  *  `title` is what the header shows ("Session" for an untitled one), `name` the session's own
- *  title, which the field starts from. */
-function ChatTitle({ title, name, phone, onRename }: { title: string; name: string; phone: boolean; onRename?: (title: string) => void }) {
+ *  title, which the field starts from. On a computer `address`, the session's
+ *  `<project-slug>/<session-slug>` (§7), has a copy button after the pencil, shown like it: the
+ *  address, not the title, is what names the session to another session's agent. */
+function ChatTitle({
+  title,
+  name,
+  phone,
+  onRename,
+  address,
+}: {
+  title: string;
+  name: string;
+  phone: boolean;
+  onRename?: (title: string) => void;
+  address?: string;
+}) {
   // The text in the field while the title is edited.
   const [draft, setDraft] = useState<string | null>(null);
   // The title when the field opened: a title that changes meanwhile (the CLI or the agent names
@@ -1830,6 +1846,7 @@ function ChatTitle({ title, name, phone, onRename }: { title: string; name: stri
           <IconRename size={13} />
         </button>
       )}
+      {!phone && address && <CopyButton text={address} label={`Copy the address ${address}`} icon />}
     </h1>
   );
 }

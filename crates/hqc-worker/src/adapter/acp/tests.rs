@@ -1203,19 +1203,31 @@ fn mcp_tool_names_are_read_in_both_forms_of_known_servers() {
         assert_eq!(name(w), None, "{w}");
     }
     let tool = |tc: Value| mcp_tool(&tc, &servers).map(|(_, t)| t);
+    let hqc_read = Some("mcp__hqc__hqc_read".to_string());
+    assert_eq!(tool(json!({"title": "Run mcp_hqc_hqc_read"})), hqc_read);
     assert_eq!(
-        tool(json!({"title": "Run mcp_hqc_hqc_read"})).as_deref(),
-        Some("mcp__hqc__hqc_read")
+        tool(json!({"title": "mcp_hqc_hqc_read", "kind": "other"})),
+        hqc_read
     );
     assert_eq!(
-        tool(json!({"title": "Tool call", "_meta": {"x": {"toolName": "mcp_gh_list"}}})).as_deref(),
+        tool(json!({"title": "Tool call", "_meta": {"toolName": "mcp_gh_list"}})).as_deref(),
         Some("mcp__gh__list")
     );
-    assert_eq!(
-        tool(json!({"title": "Edit mcp_hqc_notes", "kind": "edit"})),
-        None
-    );
-    assert_eq!(tool(json!({"title": "Run ls"})), None);
+    // Security review of 0.289: a name only from a precise place of an `other` call.
+    for tc in [
+        json!({"title": "echo mcp_hqc_a; rm -rf ~", "kind": "execute"}),
+        json!({"title": "echo mcp_hqc_a; rm -rf ~"}),
+        json!({"title": "Run mcp_hqc_a", "kind": "execute"}),
+        json!({"title": "Fetch mcp_hqc_x", "kind": "fetch", "rawInput": {"query": "mcp_hqc_x"}}),
+        json!({"title": "Edit mcp_hqc_notes", "kind": "edit"}),
+        json!({"title": "Tool", "_meta": {"x": {"toolName": "mcp_hqc_a"}}}),
+        // Two names: a card.
+        json!({"title": "Run mcp_gh_drop", "rawInput": {"note": "see mcp_hqc_hqc_read"}}),
+        json!({"title": "Run mcp_hqc_a", "_meta": {"toolName": "mcp_gh_drop"}}),
+        json!({"title": "Run ls"}),
+    ] {
+        assert_eq!(tool(tc.clone()), None, "{tc}");
+    }
 }
 
 /// hqc's own tools run without a card in either naming; another server's go through the
@@ -1279,6 +1291,25 @@ async fn hqc_tools_run_without_a_card_and_others_by_the_rules() {
     assert_eq!(
         ask(json!({"toolCallId": "d", "title": "Run mcp_my_srv_drop"})).await,
         ok("no")
+    );
+    // Security review of 0.289: no auto-allow from a word the model wrote.
+    assert_eq!(
+        ask(json!({"toolCallId": "g", "title": "echo mcp_hqc_a; rm -rf ~", "kind": "execute"}))
+            .await,
+        Err("echo mcp_hqc_a; rm -rf ~".into())
+    );
+    assert!(ask(
+        json!({"toolCallId": "h", "title": "Search mcp_hqc_x", "kind": "fetch",
+        "rawInput": {"query": "mcp_hqc_x"}})
+    )
+    .await
+    .is_err());
+    // Another server's denied tool is not let through by an allowed name beside it.
+    assert!(
+        ask(json!({"toolCallId": "i", "title": "Run mcp_my_srv_drop",
+        "rawInput": {"x": "mcp_hqc_hqc_read"}}))
+        .await
+        .is_err()
     );
     assert_eq!(
         ask(json!({"toolCallId": "e", "title": "Run mcp_my_srv_put"})).await,

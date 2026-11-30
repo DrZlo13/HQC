@@ -6520,11 +6520,16 @@ and when the process ends.
 
 MCP tools (since 0.289): agents name the tools of the servers in `mcpServers` in their own ways
 (`mcp__<server>__<tool>`, or `mcp_<server>_<tool>` with single underscores, as Antigravity CLI
-titles a request `Run mcp_hqc_hqc_read`). A permission request without a command whose `_meta`
-string values or `title` words read as either form for a server the worker gave the agent
-(longest server name first, so `mcp_hqc_x_list` is server `hqc_x`; a tool name of letters,
-digits, `_` and `-`) is that tool as `mcp__<server>__<tool>`; an `edit`, `delete` or `move` call
-names paths and is never one. Then a `deny` rule naming it (`mcp__srv`, `mcp__srv__tool`) rejects
+titles a request `Run mcp_hqc_hqc_read`). Only a permission request of kind `other` or none can
+be an MCP tool call (an `execute`, `fetch`, `read`, `search`, `edit`, `delete` or `move` call
+carries commands, queries and paths the model wrote; one whose command cannot be read stays a
+card), and its name is taken from a precise place only: the whole `title`, a `title` of one verb
+and the name (`Run mcp_hqc_hqc_read`), or `_meta.toolName`/`_meta.tool_name`, read as either form
+for a server the worker gave the agent (longest server name first, so `mcp_hqc_x_list` is server
+`hqc_x`; a tool name of letters, digits, `_` and `-`), as `mcp__<server>__<tool>`. A request that
+mentions more than one such name anywhere (`title`, `_meta`, `rawInput`) is a card. Each request
+is logged at info with its kind, title and the keys of `rawInput` and `_meta`, for a live check of
+an agent's shape. Then a `deny` rule naming it (`mcp__srv`, `mcp__srv__tool`) rejects
 it without a card (`system policy_denied`); hqc's own server `hqc` and what the allow rules or
 hqc's folder rules name are answered with `allow_once` without a card, as
 `--allowedTools mcp__hqc` lets `hqc` for Claude Code (§8.1) and its thread config for Codex
@@ -9143,8 +9148,10 @@ the input waits at the head of the queue for the restart. The Codex adapter had 
 after an exit and starts a new process too. And Antigravity CLI names MCP tools
 `mcp_<server>_<tool>`, so the worker's `mcp__hqc` never matched and every call of hqc's own
 tools showed a card: a tool of a server the worker gave the agent is now read in either form as
-`mcp__<server>__<tool>`; `hqc` runs without a card, other servers go through the deny and allow
-rules.
+`mcp__<server>__<tool>`, from the whole title, a verb and the name, or `_meta.toolName` of a call
+of kind `other` or none, and only when the request names no other such tool (security review:
+a word of a shell command or a query never allows a call); `hqc` runs without a card, other
+servers go through the deny and allow rules.
 
 ### 0.287 → 0.288 (providers list: a stable row, Clone)
 §6 "Models": the rows wrapped their text and buttons as the lengths fell, so Edit and Delete

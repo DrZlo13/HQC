@@ -667,6 +667,20 @@ impl Shared {
     /// answer), else an `approval.request` for the person (the events).
     fn permission(&mut self, rpc_id: Value, req: &Value) -> (Option<Value>, Vec<AdapterEvent>) {
         let tc = &req["toolCall"];
+        let keys = |v: &Value| {
+            v.as_object()
+                .map(|o| o.keys().cloned().collect::<Vec<_>>().join(","))
+                .unwrap_or_default()
+        };
+        // What the agent asks, without values: its shape for a live check (SPEC §8.2).
+        tracing::info!(
+            session_id = %self.session_id,
+            kind = tc["kind"].as_str().unwrap_or("-"),
+            title = %preview(tc["title"].as_str().unwrap_or(""), 200),
+            raw_input_keys = %keys(&tc["rawInput"]),
+            meta_keys = %keys(&tc["_meta"]),
+            "ACP permission request"
+        );
         let title = tc["title"].as_str().unwrap_or("").to_string();
         let raw = tc.get("rawInput").filter(|v| !v.is_null()).cloned();
         let kind = tc["kind"].as_str();
@@ -821,15 +835,30 @@ fn mcp_server_names(servers: &[Value]) -> Vec<String> {
 }
 
 /// The MCP tool a permission request's `toolCall` names, of one of `servers` (longest first),
-/// as `(server, "mcp__<server>__<tool>")`. Agents name MCP tools in their own ways, so the
-/// candidates are the string values of `_meta` and the words of `title`, each read as
-/// `mcp__<server>__<tool>` or `mcp_<server>_<tool>` with a known server and a tool name of
-/// letters, digits, `_` and `-`. A call that edits, deletes or moves files names paths, not
-/// tools: never one.
+/// as `(server, "mcp__<server>__<tool>")` (security review of 0.289). Only a call of kind
+/// `other` or none is one: an `execute`, `fetch`, `read`, `search`, `edit`, `delete` or `move`
+/// call carries commands, queries and paths the model wrote. The name is taken from a precise
+/// place only: the whole title, or a title of a verb and the name (`Run mcp_hqc_hqc_read`), or
+/// `_meta.toolName` / `_meta.tool_name`; each read as `mcp__<server>__<tool>` or
+/// `mcp_<server>_<tool>`. When the request mentions more than one such name anywhere (the
+/// title, `_meta`, `rawInput`), it is none: a card.
 fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
-    if matches!(tc["kind"].as_str(), Some("edit" | "delete" | "move")) {
+    if !matches!(tc["kind"].as_str(), None | Some("other")) {
         return None;
     }
+    let title = tc["title"].as_str().unwrap_or("").trim();
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let from_title = match words.as_slice() {
+        [name] => mcp_name(name, servers),
+        [verb, name] if verb.chars().all(|c| c.is_ascii_alphabetic()) => mcp_name(name, servers),
+        _ => None,
+    };
+    let meta = &tc["_meta"];
+    let from_meta = ["toolName", "tool_name"]
+        .iter()
+        .find_map(|k| meta[*k].as_str().and_then(|n| mcp_name(n.trim(), servers)));
+    let found = from_title.or(from_meta)?;
+    // Every name of a known server the request mentions anywhere: one tool, or a card.
     fn strings<'a>(v: &'a Value, depth: u8, out: &mut Vec<&'a str>) {
         match v {
             Value::String(s) => out.push(s),
@@ -838,15 +867,15 @@ fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
             _ => {}
         }
     }
-    let mut candidates = Vec::new();
-    strings(&tc["_meta"], 3, &mut candidates);
-    let title = tc["title"].as_str().unwrap_or("");
-    candidates.extend(
-        title.split_whitespace().map(|w| {
-            w.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        }),
-    );
-    candidates.into_iter().find_map(|c| mcp_name(c, servers))
+    let mut texts = vec![title];
+    strings(meta, 8, &mut texts);
+    strings(&tc["rawInput"], 8, &mut texts);
+    let distinct = texts
+        .iter()
+        .flat_map(|t| t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')))
+        .filter_map(|w| mcp_name(w, servers))
+        .all(|(_, n)| n == found.1);
+    distinct.then_some(found)
 }
 
 /// `word` as `(server, "mcp__<server>__<tool>")` when it is `mcp__<server>__<tool>` or

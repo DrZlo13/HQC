@@ -8743,25 +8743,46 @@ button.ps-look {
   min-height: 36px;
 }
 
-/* "Models" of Settings (SPEC 0.144): a provider per row, its workers under it. */
-.provider-row {
+/* "Models" of Settings (SPEC 0.144): a provider per row, its text on the left (the label,
+   `model · base_url` on one line, the workers), its buttons together on the right; long text
+   never moves them (SPEC 0.288). On a phone the buttons go under the text, right-aligned. */
+/* Above `.plain-list li`, a wrapping flex row that put the buttons wherever the text left room. */
+.plain-list li.provider-row {
   display: grid;
-  grid-template-columns: 1fr auto auto;
-  gap: 2px 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
   align-items: center;
+}
+.provider-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 .provider-row .provider-label {
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .provider-row .provider-meta,
 .provider-row .provider-workers {
-  grid-column: 1;
   font-size: 12px;
   color: var(--muted);
+}
+.provider-row .provider-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.provider-row .provider-workers {
   overflow-wrap: anywhere;
 }
-.provider-row .btn {
-  grid-row: 1;
+.provider-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.layout-phone .plain-list li.provider-row {
+  grid-template-columns: minmax(0, 1fr);
 }
 .provider-form {
   display: grid;

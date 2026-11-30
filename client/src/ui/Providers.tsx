@@ -3,6 +3,7 @@
 // descriptions; a worker runs one only if its worker.toml allows the name with the same
 // base_url, and keeps the key, so each row says which workers allow it and what to add.
 
+import { Fragment } from 'preact';
 import { useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type ProviderFields, type ProviderProbe } from '../api';
 import type { AppState } from '../app';
@@ -12,7 +13,8 @@ import { useUrlProbe } from './urlprobe';
 const EMPTY: ProviderFields = { name: '', label: '', base_url: '', model: '' };
 
 export function ProvidersSection({ app }: { app: AppState }) {
-  // The provider being edited: its id, `new` for one being added, or none.
+  // The provider being edited: its id, `new` for one being added, `clone:<id>` for one cloned
+  // from that provider (its form under that provider's row), or none.
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const act = async (fn: () => Promise<void>) => {
@@ -23,6 +25,11 @@ export function ProvidersSection({ app }: { app: AppState }) {
       setError((e as Error).message);
     }
   };
+  const create = (f: ProviderFields) =>
+    act(async () => {
+      await app.saveProvider(undefined, f);
+      setEditing(null);
+    });
   const remove = (p: ModelProvider) => {
     if (!confirm(`Delete the provider “${p.label}”?`)) return;
     void act(() => app.deleteProvider(p.id));
@@ -50,44 +57,50 @@ export function ProvidersSection({ app }: { app: AppState }) {
                 />
               </li>
             ) : (
-              <li key={p.id} class="provider-row">
-                <span class="provider-label">{p.label}</span>
-                <span class="provider-meta mono">
-                  {p.model} · {p.base_url}
-                </span>
-                <span class="provider-workers">
-                  {p.workers.length ? (
-                    `on ${p.workers.map((w) => app.workerName(w) ?? w).join(', ')}`
-                  ) : (
-                    <>
-                      no worker allows it yet: add to a worker.toml{' '}
-                      <code class="mono">
-                        [providers.{p.name}] base_url = "{p.base_url}"
-                      </code>
-                    </>
-                  )}
-                </span>
-                <button type="button" class="btn btn-small btn-edit-provider" onClick={() => setEditing(p.id)}>
-                  Edit
-                </button>
-                <button type="button" class="btn btn-small btn-revoke btn-delete-provider" onClick={() => remove(p)}>
-                  Delete
-                </button>
-              </li>
+              <Fragment key={p.id}>
+                <li class="provider-row">
+                  <div class="provider-text">
+                    <span class="provider-label">{p.label}</span>
+                    <span class="provider-meta mono" title={`${p.model} · ${p.base_url}`}>
+                      {p.model} · {p.base_url}
+                    </span>
+                    <span class="provider-workers">
+                      {p.workers.length ? (
+                        `on ${p.workers.map((w) => app.workerName(w) ?? w).join(', ')}`
+                      ) : (
+                        <>
+                          no worker allows it yet: add to a worker.toml{' '}
+                          <code class="mono">
+                            [providers.{p.name}] base_url = "{p.base_url}"
+                          </code>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <div class="provider-actions">
+                    <button type="button" class="btn btn-small btn-edit-provider" onClick={() => setEditing(p.id)}>
+                      Edit
+                    </button>
+                    <button type="button" class="btn btn-small btn-clone-provider" onClick={() => setEditing(`clone:${p.id}`)}>
+                      Clone
+                    </button>
+                    <button type="button" class="btn btn-small btn-revoke btn-delete-provider" onClick={() => remove(p)}>
+                      Delete
+                    </button>
+                  </div>
+                </li>
+                {editing === `clone:${p.id}` && (
+                  <li>
+                    <ProviderForm app={app} initial={cloneFields(p)} cloneOf={p.name} onCancel={() => setEditing(null)} onSave={create} />
+                  </li>
+                )}
+              </Fragment>
             ),
           )}
         </ul>
       )}
       {editing === 'new' ? (
-        <ProviderForm
-          app={app}
-          initial={EMPTY}
-          onCancel={() => setEditing(null)}
-          onSave={(f) => act(async () => {
-            await app.saveProvider(undefined, f);
-            setEditing(null);
-          })}
-        />
+        <ProviderForm app={app} initial={EMPTY} onCancel={() => setEditing(null)} onSave={create} />
       ) : (
         <button type="button" class="btn btn-add-provider" onClick={() => setEditing('new')}>
           Add a provider
@@ -96,6 +109,18 @@ export function ProvidersSection({ app }: { app: AppState }) {
       {error && <div class="error-text">{error}</div>}
     </>
   );
+}
+
+/** The fields of a new provider cloned from `p`: all but the key, which the hub never has. The
+ *  name and the label say it is a copy until another model is picked; they follow that model. */
+export function cloneFields(p: ModelProvider): ProviderFields {
+  return {
+    name: `${p.name.slice(0, 59).replace(/-+$/, '')}-copy`,
+    label: `${p.label} copy`,
+    base_url: p.base_url,
+    model: p.model,
+    context_tokens: p.context_tokens,
+  };
 }
 
 type Key = 'name' | 'label' | 'base_url' | 'model' | 'context_tokens';
@@ -122,11 +147,16 @@ function probeText(r: ProviderProbe): Probe {
 function ProviderForm({
   app,
   initial,
+  cloneOf,
   onSave,
   onCancel,
 }: {
   app: AppState;
   initial: ProviderFields;
+  /** The name of the provider this one is cloned from: the URL is checked at once (the model
+   *  list) as that provider, and the fields other than the URL and the model follow a model
+   *  picked. */
+  cloneOf?: string;
   onSave: (f: ProviderFields) => void;
   onCancel: () => void;
 }) {
@@ -134,7 +164,9 @@ function ProviderForm({
   const [models, setModels] = useState<ProviderProbe['models']>([]);
   const [probe, setProbe] = useState<Probe | null>(null);
   // The fields the owner typed in: a probe fills only the others. An edit starts with all.
-  const touched = useRef(new Set<Key>(initial === EMPTY ? [] : ['name', 'label', 'base_url', 'model', 'context_tokens']));
+  const touched = useRef(
+    new Set<Key>(cloneOf !== undefined ? ['base_url', 'model'] : initial === EMPTY ? [] : ['name', 'label', 'base_url', 'model', 'context_tokens']),
+  );
   const listId = useMemo(() => `provider-models-${Math.random().toString(36).slice(2)}`, []);
 
   /** The fields that follow a model, those not typed in. */
@@ -150,7 +182,8 @@ function ProviderForm({
 
   const urlProbe = useUrlProbe(f.base_url, (url, current) => {
     setProbe({ state: 'busy' });
-    const name = f.name.trim() || undefined;
+    // A clone's endpoint is read first by a worker that allows its source: it holds the key.
+    const name = (cloneOf !== undefined && !touched.current.has('name') ? cloneOf : f.name.trim()) || undefined;
     // Through a promise: an api without the call (a stub) is a failed check, not a throw.
     Promise.resolve(url).then((x) => app.api.probeProvider(x, name)).then(
       (r) => {
@@ -172,7 +205,7 @@ function ProviderForm({
         });
       },
     );
-  });
+  }, cloneOf !== undefined);
 
   const set = (key: Key, v: string) => {
     touched.current.add(key);

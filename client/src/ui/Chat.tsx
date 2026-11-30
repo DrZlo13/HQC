@@ -1769,9 +1769,10 @@ function underPill(el: HTMLElement | null): { x: number; y: number } {
  *  press away saves the name, trimmed (an empty or unchanged one sends nothing); Esc keeps the
  *  old one. Without `onRename` (an archived or the service session) there is no pencil.
  *  `title` is what the header shows ("Session" for an untitled one), `name` the session's own
- *  title, which the field starts from. On a computer `address`, the session's
- *  `<project-slug>/<session-slug>` (§7), has a copy button after the pencil, shown like it: the
- *  address, not the title, is what names the session to another session's agent. */
+ *  title, which the field starts from. `address`, the session's `<project-slug>/<session-slug>`
+ *  (§7), has a copy button: on a computer after the pencil, shown like it, on a phone after the
+ *  title, always shown, and a tap on it does not rename. The address, not the title, is what
+ *  names the session to another session's agent. */
 function ChatTitle({
   title,
   name,
@@ -1836,7 +1837,11 @@ function ChatTitle({
     );
   }
   return (
-    <h1 class={`chat-title ${phone && onRename ? 'is-renamable' : ''}`} onClick={phone && onRename ? start : undefined}>
+    <h1
+      class={`chat-title ${phone && onRename ? 'is-renamable' : ''}`}
+      // The copy button inside the title takes its own tap.
+      onClick={phone && onRename ? (e) => !(e.target as Element).closest('button') && start() : undefined}
+    >
       {/* One line, cut with an ellipsis: the whole title on hover. */}
       <span class="chat-title-text" title={title}>
         {title}
@@ -1846,7 +1851,7 @@ function ChatTitle({
           <IconRename size={13} />
         </button>
       )}
-      {!phone && address && <CopyButton text={address} label={`Copy the address ${address}`} icon />}
+      {address && <CopyButton text={address} label={`Copy the address ${address}`} icon />}
     </h1>
   );
 }

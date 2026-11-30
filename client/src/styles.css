@@ -2737,9 +2737,10 @@ select.input {
 .btn-rename-title:focus-visible {
   opacity: 1;
 }
-/* The session's address copied, after the pencil (or after the text, where it is not renamed):
-   as small and as hidden as the pencil, so the title's line keeps its height, its check or cross
-   too. */
+/* The session's address copied, after the pencil (or after the text, where there is no pencil:
+   an archived session, a phone): as small and as hidden as the pencil, so the title's line keeps
+   its height, its check or cross too. On a phone, where nothing is hovered, it is always shown,
+   and kept off the header's first button (Pause stops the turn at once). */
 .chat-title .btn-copy {
   flex: none;
   width: 22px;
@@ -2750,6 +2751,10 @@ select.input {
 }
 .chat-title:hover .btn-copy,
 .chat-title .btn-copy:focus-visible {
+  opacity: 1;
+}
+.chat-phone .chat-title .btn-copy {
+  margin-right: 6px;
   opacity: 1;
 }
 .chat-title.is-renamable {
@@ -6069,7 +6074,8 @@ a.relay-peer {
   font-size: 15px;
   line-height: 19px;
 }
-:root.list-compact .chat-phone .chat-title-input {
+:root.list-compact .chat-phone .chat-title-input,
+:root.list-compact .chat-phone .chat-title .btn-copy {
   height: 19px;
 }
 :root.list-compact .chat-phone .chat-meta,

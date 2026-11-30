@@ -1423,7 +1423,7 @@ describe('header', () => {
     expect($('.menu .btn-rename')).toBeNull();
   });
 
-  it("copies the session's address, not its title, with the button after the pencil; where it is not renamed too; not on a phone", async () => {
+  it("copies the session's address, not its title, with the button after the pencil; where it is not renamed too; on a phone after the title, a tap on it not renaming", async () => {
     const { app } = setup('idle');
     app.projects.set('p1', { id: 'p1', name: 'hqc', slug: 'hqc-dev', description: '', is_personal: false, color: 'teal', quick_messages: [], created_at: '2026-10-01T00:00:00Z' });
     await mount(app);
@@ -1452,9 +1452,18 @@ describe('header', () => {
     expect(copy()).toBeNull();
     render(null, root);
     app.sessions.set('s1', { ...app.sessions.get('s1')!, system: false });
-    // A phone renames by a tap on the title and has no buttons after it.
+    // A phone: the button after the title, whose tap renames; the button's own tap copies only.
+    write.mockClear();
     await mount(app, true);
-    expect(copy()).toBeNull();
+    expect($('.chat-title .chat-title-text + .btn-copy'), 'right after the title').toBe(copy());
+    await act(async () => {
+      copy()!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(write).toHaveBeenCalledWith('hqc-dev/test-12');
+    expect($('.chat-title-input'), 'the tap on the button does not rename').toBeNull();
+    await act(async () => $('.chat-title-text')!.click());
+    expect($('.chat-title-input'), 'the tap on the title still does').not.toBeNull();
   });
 
   it('on a phone a tap on the title edits it; a room is renamed in place too', async () => {

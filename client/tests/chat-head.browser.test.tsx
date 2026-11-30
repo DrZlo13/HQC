@@ -161,7 +161,8 @@ function phoneCost(head: HTMLElement, step: string) {
 
 /** A title as wide as the title's line at this width and look less a few pixels: the text fits,
  *  and on a computer the rename pencil after it (26 px) does not, nor the address's copy button
- *  after the pencil. Measured in a session left idle, whose line has no Pause or Stop beside it. */
+ *  after the pencil (on a phone the copy button alone). Measured in a session left idle, whose
+ *  line has no Pause or Stop beside it. */
 async function fillTitle(width: number, look: LookName, room: boolean): Promise<string> {
   const { app } = room ? roomSetup(LONG) : sessionSetup(LONG);
   const head = await open(app, width, look);
@@ -290,25 +291,24 @@ for (const look of LOOKS)
             expect(head.querySelector('.chat-title-text')!.textContent).toBe(to);
             take(step);
           }
-          if (!phone) {
-            // The address copied: the button's check in its place. The browser's own clipboard
-            // answers a click it did not see as the user's when it likes: a stand-in answers at once.
-            const copy = () => head.querySelector<HTMLElement>('.chat-title .btn-copy')!;
-            expect(copy().getAttribute('aria-label')).toBe('Copy the address hqc-dev/test-12');
-            const written: string[] = [];
-            Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t: string) => void written.push(t) }, configurable: true });
-            try {
-              await act(async () => {
-                copy().click();
-                await new Promise((r) => setTimeout(r, 20));
-              });
-            } finally {
-              delete (navigator as { clipboard?: unknown }).clipboard;
-            }
-            expect(written).toEqual(['hqc-dev/test-12']);
-            expect(copy().getAttribute('aria-label'), 'the copy is told').toBe('Copied');
-            take('the address copied');
-          } else expect(head.querySelector('.chat-title .btn-copy'), 'no copy button on a phone').toBeNull();
+          // The address copied: the button's check in its place. The browser's own clipboard
+          // answers a click it did not see as the user's when it likes: a stand-in answers at once.
+          const copy = () => head.querySelector<HTMLElement>('.chat-title .btn-copy')!;
+          expect(copy().getAttribute('aria-label')).toBe('Copy the address hqc-dev/test-12');
+          const written: string[] = [];
+          Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t: string) => void written.push(t) }, configurable: true });
+          try {
+            await act(async () => {
+              copy().click();
+              await new Promise((r) => setTimeout(r, 20));
+            });
+          } finally {
+            delete (navigator as { clipboard?: unknown }).clipboard;
+          }
+          expect(written).toEqual(['hqc-dev/test-12']);
+          expect(copy().getAttribute('aria-label'), 'the copy is told').toBe('Copied');
+          expect(head.querySelector('.chat-title-input'), 'a tap on it does not rename').toBeNull();
+          take('the address copied');
           await act(async () => head.querySelector<HTMLElement>(phone ? '.chat-title' : '.btn-rename-title')!.click());
           expect(head.querySelector('.chat-title-input')).not.toBeNull();
           take('the rename field');
@@ -340,7 +340,7 @@ for (const look of LOOKS)
           const { app } = roomSetup(title);
           const head = await open(app, width, look);
           const members = [1, 2, 3].map((i) => app.sessions.get(`m${i}`)!);
-          if (!phone) expect(head.querySelector('.chat-title .btn-rename-title + .btn-copy'), "the room's address").not.toBeNull();
+          expect(head.querySelector(phone ? '.chat-title .chat-title-text + .btn-copy' : '.chat-title .btn-rename-title + .btn-copy'), "the room's address").not.toBeNull();
           const heights: Record<string, number> = {};
           const texts: Record<string, string> = {};
           for (const [step, states] of AGENT_STATES) {

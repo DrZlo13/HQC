@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.291, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.292, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2883,7 +2883,12 @@ on a computer a pencil after it, shown on hover, and on a phone a tap on the tit
 a field; Enter or leaving the field sends `PATCH /api/sessions/{id} {title}` with the name
 trimmed (an empty or unchanged one sends nothing), Esc keeps the old one, a refusal is the
 chat's notice "Not renamed: …"; not for an archived or a service session, a room and a room's
-agent included. While the agent works (`running`, `waiting`, `queued`, and since 0.212 an `idle`
+agent included. Since 0.292 on a computer a copy button after the pencil, shown on hover like it
+(after the title of an archived session, which has no pencil), copies the session's address
+`<project-slug>/<session-slug>` (§7), not its title: the address is what names the session to
+another session's agent; its tooltip is "Copy the address <address>". Not for the worker's
+service session, whose address no hub tool takes.
+While the agent works (`running`, `waiting`, `queued`, and since 0.212 an `idle`
 session whose subagents or background tasks still work after its turn, which the header shows
 as Running; not an archived or a service session, a room or one paused already) "Pause" (§17.3;
 on a phone an icon, "Pause session") stands right before Stop, or alone after the turn, where
@@ -9154,6 +9159,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.291 → 0.292 (the session's address copied from the chat header)
+§6: the header showed the session's title, which the user or the agent sets, but not its
+address, by which another session's agent sends to it, reads it or renames it (§7). On a
+computer a copy button after the rename pencil, shown on hover like it, copies the address
+`<project-slug>/<session-slug>`; it is also on an archived session, which has no pencil, and
+is as small as the pencil, so the title's line keeps its height. Not on the worker's service
+session, whose address no hub tool takes, nor on a phone, where the title itself is tapped to
+rename.
 
 ### 0.290 → 0.291 (a request card's answers kept like the draft)
 §6: what was chosen and typed on an open question card, and the reply and the edited folder rules

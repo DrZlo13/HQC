@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.292, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.293, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3162,6 +3162,14 @@ floated right at the end of the text's last line (inside the bubble or plate for
 the text answer's), so that a last line with room keeps them and a full one puts them on a line
 of their own under it; after a text that ends in a code block, a table, a rule, a quote or a
 formula, on a line of their own; a message with no text (files only) has them left of its time.
+Since 0.293 what a message shows around its text is not selectable: its time and what stands by it,
+the head of a message from or to another session and of a room post, "sent with hqc_send while
+answering", a side question's "Side question" and "Answering…", "Thinking · " of a reasoning's
+summary line, the usage line, the buttons, a file card's kind, size and buttons, why a message or a
+reply's file was not sent ("Not sent: …", the alert under the owner's message) and the notes in a
+subagent's history ("Prompt"). A drag that starts above a message's first line (in WebKit it took
+the time, first in the message's markup) or runs across messages neither highlights nor copies
+them, and Quote leaves them out (see Copy and Quote below).
 A user's text and a reasoning are shown without their trailing line breaks, which would put the
 buttons lines below the text. Since
 0.156, until the hub answers a fork (it copies the source's history first, seconds for a long
@@ -3269,7 +3277,9 @@ selection into the input after the draft as `> ` lines, with the caret at its en
 selection. The selection is the browser's own text when the range lies inside one message; one
 across messages is taken whole, by lines (paragraphs, list items and table rows on separate lines,
 cells apart by a tab), without the messages' times and heads, their meta lines, the summary line of
-a reasoning, the caption bar of a code block, the hidden text of folded blocks and the buttons; a
+a reasoning, the caption bar of a code block, the hidden text of folded blocks and the buttons
+(since 0.293 also the line between a reply and its sends, a file card's kind, size and buttons and
+why a message or a reply's file was not sent); a
 range that starts in the line a folded reasoning shows begins with its selected part of that line
 (without "Thinking · "), one that only passes through it leaves the line out; a range that ends
 outside the feed it starts in (a triple click on the last paragraph of the last message) is cut at
@@ -3366,7 +3376,9 @@ selection into the input after the draft as `> ` lines, with the caret at its en
 selection. The selection is the browser's own text when the range lies inside one message; one
 across messages is taken whole, by lines (paragraphs, list items and table rows on separate lines,
 cells apart by a tab), without the messages' times and heads, their meta lines, the summary line of
-a reasoning, the caption bar of a code block, the hidden text of folded blocks and the buttons; a
+a reasoning, the caption bar of a code block, the hidden text of folded blocks and the buttons
+(since 0.293 also the line between a reply and its sends, a file card's kind, size and buttons and
+why a message or a reply's file was not sent); a
 range that starts in the line a folded reasoning shows begins with its selected part of that line
 (without "Thinking · "), one that only passes through it leaves the line out; a range that ends
 outside the feed it starts in (a triple click on the last paragraph of the last message) is cut at
@@ -9160,6 +9172,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.292 → 0.293 (a message's time and heads are not selectable)
+§6: a message's time is first in its markup, floated to the right end of its first line, so a drag
+that started just above that line began the selection before it, and WebKit (the macOS app, Safari
+on an iPhone) highlighted the time and copied it with the text; a drag across messages took the
+heads and usage lines between them in Chromium and WebKit alike. Quote left them out of a
+selection across messages, but inside one message it takes the browser's text, so in WebKit it
+took the time too. The time and what stands by it, the heads of a message from or to another
+session and of a room post, the line between a reply and its sends, a side question's caption and
+wait, "Thinking · ", the usage line, the buttons, a file card's kind, size and buttons, why a
+message or a reply's file was not sent and the notes in a subagent's history are now
+`user-select: none`; Quote leaves out the same.
 
 ### 0.291 → 0.292 (the session's address copied from the chat header)
 §6: the header showed the session's title, which the user or the agent sets, but not its

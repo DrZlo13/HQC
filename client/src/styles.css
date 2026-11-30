@@ -4656,7 +4656,33 @@ a.relay-peer {
 .choice-body {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-width: 0;
   padding: 4px 0;
+}
+
+/* The label and the description of the chosen option are text areas that look like the text
+   they replace; before `.choice-desc`, so that its size and colour win. */
+.choice-edit {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  resize: none;
+  overflow: hidden;
+  cursor: text;
+}
+.choice-edit:hover {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--border) 50%, transparent);
+}
+.choice-edit:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-line);
 }
 
 .choice-desc {

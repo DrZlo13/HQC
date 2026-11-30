@@ -4775,6 +4775,36 @@ describe('what an open request card holds', () => {
     expect(JSON.parse(localStorage.getItem('hqc.answers')!)).toEqual({});
   });
 
+  it('keep an option edited in place when the chat is opened again and after a reload (SPEC 0.294)', async () => {
+    let { app } = setup('idle', { history });
+    await mount(app);
+    await card();
+    await pick('input[value="Hub"]');
+    const edit = (label: string, text: string) =>
+      act(() => {
+        const f = $(`textarea[aria-label="${label}"]`) as HTMLTextAreaElement;
+        f.value = text;
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    const fields = () => [...root.querySelectorAll<HTMLTextAreaElement>('.card-clarify textarea')].map((t) => t.value);
+    await edit('Edit “Hub”', 'Hub only');
+    await edit('Edit the description of “Hub”', 'the API');
+    expect(fields()).toEqual(['Hub only', 'the API']);
+
+    render(null, root);
+    await mount(app);
+    await card();
+    expect(fields()).toEqual(['Hub only', 'the API']);
+
+    render(null, root);
+    ({ app } = setup('idle', { history }));
+    await mount(app);
+    await card();
+    expect(fields()).toEqual(['Hub only', 'the API']);
+    // Kept on the device, so the field holds a reload only while it is typed into.
+    expect($('textarea[aria-label="Edit “Hub”"]')!.hasAttribute('data-kept')).toBe(true);
+  });
+
   it("keeps a permission card's reply to the agent without taking the focus, and drops it once sent", async () => {
     let { api, app } = setup('waiting');
     await mount(app);

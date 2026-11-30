@@ -10,7 +10,7 @@
 import type { SecretFields } from '../api';
 import type { AppState } from '../app';
 import { Fragment, type ComponentChildren } from 'preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, GoalNote, HqcEvent, ModelProvider, SessionState, Usage } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
@@ -1806,6 +1806,89 @@ interface OtherAnswer {
   text: string;
 }
 
+/** What the user made of an option of the agent's question: its label and its description as they
+ *  stand in the fields of the chosen option. */
+interface OptionEdit {
+  label: string;
+  desc: string;
+}
+
+/** What goes to the agent for an option: its label as the agent wrote it when neither text was
+ *  edited; else the label as edited, and, when the description differs from the agent's, after
+ *  it ` — ` and the description. Each part is trimmed and one left empty is dropped. */
+function optionAnswer(label: string, desc: string | undefined, edit: OptionEdit | undefined): string {
+  if (!edit) return label;
+  const text = edit.label === label ? label : edit.label.trim();
+  const described = edit.desc.trim();
+  return [text, described !== (desc ?? '').trim() ? described : ''].filter((part) => part !== '').join(' — ');
+}
+
+/** The text of a chosen option's label or description, edited in place: one line however it is
+ *  typed (Enter answers, as in Other), as tall as its text. */
+function OptionField({
+  class: cls,
+  value,
+  label,
+  onValue,
+  kept,
+  ...focus
+}: {
+  class: string;
+  value: string;
+  label: string;
+  onValue: (value: string) => void;
+  /** The edit is kept on the device with the card's other choices (`data-kept`, as Other). */
+  kept: boolean;
+  onFocus?: () => void;
+  onBlur?: (e: FocusEvent) => void;
+}) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  // Shrunk first: `scrollHeight` is not less than the box's own height.
+  const fit = () => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  };
+  useLayoutEffect(fit, [value]);
+  // The text wraps again when the card gets wider or narrower.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    let width = el.offsetWidth;
+    let frame = 0;
+    const watch = new ResizeObserver(() => {
+      if (el.offsetWidth === width) return;
+      width = el.offsetWidth;
+      // Not inside the observer's own delivery: the height it sets resizes the field again.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
+    watch.observe(el);
+    return () => {
+      cancelAnimationFrame(frame);
+      watch.disconnect();
+    };
+  }, []);
+  return (
+    <textarea
+      ref={box}
+      class={`${cls} choice-edit`}
+      rows={1}
+      value={value}
+      aria-label={label}
+      data-kept={kept ? '' : undefined}
+      onInput={(e) => onValue((e.currentTarget as HTMLTextAreaElement).value.replace(/[\r\n]+/g, ' '))}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        (e.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+      }}
+      {...focus}
+    />
+  );
+}
+
 /** The agent's questions (AskUserQuestion), as the tab asks them: a question's header, each
  *  option's description under its label, checkboxes for a multi question, and "Other" whose
  *  text is the answer (with multi, beside the checked labels). An MCP server's request
@@ -1814,7 +1897,9 @@ interface OtherAnswer {
  *  previews (SPEC 0.199) are plain text, never rendered: on a desktop beside the options, the
  *  one of the option last under the pointer while the pointer is over the question, or of the
  *  option with the keyboard focus (kept when the focus moves into the preview), else of the
- *  chosen one, else the first one that has a preview; on a phone under the chosen option. */
+ *  chosen one, else the first one that has a preview; on a phone under the chosen option. The
+ *  label and the description of the chosen option of the agent's own question are fields while the
+ *  card is open: what they say goes to the agent in place of the label. */
 export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.request'>; actions: ChatActions }) {
   const p = event.payload;
   const fate = actions.timeline.requestFate(p.request_id);
@@ -1837,14 +1922,17 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
   const [kept] = useState(() => drafts?.answerDraft(event.session_id, p.request_id));
   const [answers, setAnswers] = useState<Record<string, ClarifyAnswer>>(kept?.answers ?? {});
   const [others, setOthers] = useState<Record<string, OtherAnswer>>(kept?.others ?? {});
+  // Per question and option index, the option as the user edited it; kept when another option is
+  // chosen, so the edit is there when the option is chosen again.
+  const [edits, setEdits] = useState<Record<string, Record<number, OptionEdit>>>(kept?.edits ?? {});
   // Options chosen (or Other) and not sent are kept while the card is open, so leaving the chat
   // or reloading the page does not lose them; a closed card keeps nothing.
   const chosen =
     Object.values(answers).some((v) => (Array.isArray(v) ? v.length > 0 : v.trim() !== '')) ||
     Object.values(others).some((o) => o.on || o.text.trim() !== '');
   useEffect(() => {
-    drafts?.setAnswerDraft(event.session_id, p.request_id, open && chosen ? { answers, others } : null);
-  }, [open, answers, others]);
+    drafts?.setAnswerDraft(event.session_id, p.request_id, open && chosen ? { answers, others, edits } : null);
+  }, [open, answers, others, edits]);
   // Per question, the option under the pointer or the keyboard focus (desktop previews).
   const [pointed, setPointed] = useState<Record<string, number>>({});
   const { busy, error, run } = useAction();
@@ -1883,12 +1971,26 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
       });
     }
   };
-  // What goes to the agent: an Other chosen with nothing typed is "Other", as the tab sends it.
+  const setEdit = (q: ClarifyQuestion, i: number, change: Partial<OptionEdit>) =>
+    setEdits((all) => {
+      const was = all[q.id]?.[i] ?? { label: q.options![i], desc: q.option_descriptions?.[i] ?? '' };
+      return { ...all, [q.id]: { ...all[q.id], [i]: { ...was, ...change } } };
+    });
+  // What an option is answered with: its label, or what the user made of it.
+  const answerOf = (q: ClarifyQuestion, i: number) =>
+    optionAnswer(q.options![i], q.option_descriptions?.[i], edits[q.id]?.[i]);
+  // What goes to the agent: the options picked as the user edited them, and an Other chosen with
+  // nothing typed is "Other", as the tab sends it.
   const collect = (): Record<string, ClarifyAnswer> => {
     const out = { ...answers };
     for (const q of p.questions) {
+      if (!q.options?.length) continue;
+      const sent = (label: string) => answerOf(q, q.options!.indexOf(label));
+      const picked = out[q.id];
+      if (Array.isArray(picked)) out[q.id] = picked.map(sent).filter((text) => text.trim() !== '');
+      else if (picked !== undefined) out[q.id] = sent(picked);
       const o = others[q.id];
-      if (!q.options?.length || !o?.on) continue;
+      if (!o?.on) continue;
       const typed = o.text.trim() || 'Other';
       const cur = out[q.id];
       out[q.id] = q.multi ? [...(Array.isArray(cur) ? cur : []), typed] : typed;
@@ -1915,17 +2017,24 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
   });
   const ready = p.server === undefined ? complete : fits;
   // What a question shows: the options picked and Other; once answered, what was sent, an
-  // answer that is not an option being the text of Other.
-  const shown = (q: ClarifyQuestion): { picked: string[]; other: OtherAnswer } => {
+  // answer that is neither an option's label nor an option as edited being the text of Other.
+  const shown = (q: ClarifyQuestion): { picked: string[]; edited: boolean[]; other: OtherAnswer } => {
     const opts = q.options ?? [];
     if (!given) {
       const cur = answers[q.id];
-      return { picked: Array.isArray(cur) ? cur : cur === undefined ? [] : [cur], other: others[q.id] ?? { on: false, text: '' } };
+      const picked = Array.isArray(cur) ? cur : cur === undefined ? [] : [cur];
+      return { picked, edited: opts.map((o) => picked.includes(o)), other: others[q.id] ?? { on: false, text: '' } };
     }
     const v = given[q.id];
     const vals = Array.isArray(v) ? v : v === undefined ? [] : [v];
-    const typed = vals.filter((x) => !opts.includes(x));
-    return { picked: vals.filter((x) => opts.includes(x)), other: { on: typed.length > 0, text: typed.join(', ') } };
+    const sentAt = (x: string, i: number) => x === opts[i] || x === answerOf(q, i);
+    const typed = vals.filter((x) => !opts.some((_, i) => sentAt(x, i)));
+    return {
+      picked: opts.filter((_, i) => vals.some((x) => sentAt(x, i))),
+      // An edit of this card is what an option shows only if it is what was sent.
+      edited: opts.map((o, i) => answerOf(q, i) !== o && vals.includes(answerOf(q, i))),
+      other: { on: typed.length > 0, text: typed.join(', ') },
+    };
   };
 
   return (
@@ -1989,20 +2098,43 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
               const desc = q.option_descriptions?.[i];
               const preview = previews?.[i];
               const picked = s.picked.includes(o);
+              const edit = edits[q.id]?.[i];
+              // The chosen option of the agent's question, while it can be answered, is edited in
+              // place; once answered, it shows what was sent.
+              const editing = picked && open && p.server === undefined;
+              const edited = picked && s.edited[i] ? edit : undefined;
+              const label = edited ? edited.label : o;
+              const shownDesc = edited ? edited.desc : desc;
               const input = {
                 name,
                 value: o,
+                'aria-label': editing ? o : undefined,
                 checked: picked,
                 onChange: (e: Event) => set(q, o, (e.currentTarget as HTMLInputElement).checked),
                 ...focusOf(i),
               };
               return (
                 <Fragment key={o}>
-                  <label class="choice" {...hoverOf(i)}>
+                  {/* While the fields are in it, a click on the label that is not on the box is not
+                      the user's choice: a selection made in a field and released beside it clicks
+                      the label in WebKit, and the label would toggle the box or take the focus. */}
+                  <label
+                    class="choice"
+                    onClick={editing ? (e) => (e.target as Element).tagName !== 'INPUT' && e.preventDefault() : undefined}
+                    {...hoverOf(i)}
+                  >
                     {q.multi ? <input type="checkbox" {...input} /> : <input type="radio" {...input} />}
                     <span class="choice-body">
-                      <span class="choice-label">{o}</span>
-                      {desc && <span class="choice-desc">{desc}</span>}
+                      {editing ? (
+                        <OptionField class="choice-label" label={`Edit “${o}”`} value={label} onValue={(v) => setEdit(q, i, { label: v })} kept={!!drafts} {...focusOf(i)} />
+                      ) : (
+                        <span class="choice-label">{label}</span>
+                      )}
+                      {editing && desc ? (
+                        <OptionField class="choice-desc" label={`Edit the description of “${o}”`} value={shownDesc ?? ''} onValue={(v) => setEdit(q, i, { desc: v })} kept={!!drafts} {...focusOf(i)} />
+                      ) : (
+                        shownDesc && <span class="choice-desc">{shownDesc}</span>
+                      )}
                     </span>
                   </label>
                   {/* A phone opens the preview under the chosen option. */}

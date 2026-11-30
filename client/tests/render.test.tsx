@@ -1832,6 +1832,7 @@ describe("clarify.request", () => {
     expect(answerDrafts.setAnswerDraft).toHaveBeenLastCalledWith("0199f3a2-7c10-7000-8000-000000000001", "req-2", {
       answers: { q1: "Worker", q2: ["clippy"] },
       others: { q2: { on: true, text: "" } },
+      edits: {},
     });
   });
 
@@ -2050,6 +2051,207 @@ describe("clarify.request", () => {
     show(cancelled("timeout"), { send: vi.fn() });
     expect(root.querySelector(".card-clarify button")).toBeNull();
     expect(root.querySelector(".card-clarify fieldset")!.hasAttribute("disabled")).toBe(true);
+  });
+
+  describe("an option edited in place (SPEC 0.294)", () => {
+    // Option "Hub" of the first question has a description; "Worker" has none. The second
+    // question is multi, "fmt" has a description here.
+    const asked = (over: (e: any) => void = () => {}) => {
+      const t = new Timeline();
+      t.apply(
+        ev("event.clarify.request", (e) => {
+          e.seq = 1;
+          e.payload.questions[1].option_descriptions = ["format the code", "", ""];
+          over(e);
+        }),
+      );
+      return t;
+    };
+    const field = (label: string, what = "") =>
+      root.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Edit ${what}\u201c${label}\u201d"]`);
+    const description = (label: string) => field(label, "the description of ");
+    const typeIn = (el: HTMLTextAreaElement, value: string) =>
+      act(() => {
+        el.value = value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const pick = (value: string) => act(() => root.querySelector<HTMLInputElement>(`input[value="${value}"]`)!.click());
+    const answered = async () => {
+      await pick("Hub");
+      await pick("fmt");
+      await typeOther(2, "no");
+    };
+
+    it("has fields for the chosen option and for no other, and none for a server's form", async () => {
+      show(asked());
+      expect(root.querySelectorAll(".card-clarify textarea").length).toBe(0);
+      await pick("Hub");
+      expect(field("Hub")!.value).toBe("Hub");
+      expect(description("Hub")!.value).toBe("axum + Postgres hub work");
+      expect(field("Worker")).toBeNull();
+      // An option without a description has a label field only.
+      await pick("Worker");
+      expect(field("Hub")).toBeNull();
+      expect(field("Worker")).not.toBeNull();
+      expect(description("Worker")).toBeNull();
+      await pick("fmt");
+      expect(field("fmt")).not.toBeNull();
+      expect(description("fmt")).not.toBeNull();
+      expect(field("clippy")).toBeNull();
+      root.remove();
+      show(
+        asked((e) => {
+          e.payload.server = "web";
+        }),
+      );
+      await pick("Hub");
+      expect(root.querySelectorAll(".card-clarify textarea").length).toBe(0);
+    });
+
+    it("sends an option nobody edited as the agent wrote it", async () => {
+      const { actions } = show(asked());
+      await answered();
+      await typeIn(field("Hub")!, "Hub");
+      await submit();
+      expect(actions.answer).toHaveBeenCalledWith("req-2", { q1: "Hub", q2: ["fmt"], q3: "no" });
+    });
+
+    it("sends the label as edited", async () => {
+      const { actions } = show(asked());
+      await answered();
+      await typeIn(field("Hub")!, "  The hub, please ");
+      await submit();
+      expect(actions.answer).toHaveBeenCalledWith("req-2", { q1: "The hub, please", q2: ["fmt"], q3: "no" });
+    });
+
+    it("sends a description as edited after the label", async () => {
+      const { actions } = show(asked());
+      await answered();
+      await typeIn(description("Hub")!, "only the API");
+      await typeIn(field("fmt")!, "fmt --check");
+      await typeIn(description("fmt")!, "no changes");
+      await submit();
+      expect(actions.answer).toHaveBeenCalledWith("req-2", {
+        q1: "Hub \u2014 only the API",
+        q2: ["fmt --check \u2014 no changes"],
+        q3: "no",
+      });
+    });
+
+    it("drops an emptied part, and an option with nothing left leaves the question unanswered", async () => {
+      const { actions } = show(asked());
+      await answered();
+      await typeIn(description("Hub")!, "");
+      await submit();
+      expect(actions.answer).toHaveBeenCalledWith("req-2", { q1: "Hub", q2: ["fmt"], q3: "no" });
+      // The first question stays answered: the empty item of the multi question alone matters.
+      await typeIn(field("fmt")!, "");
+      await typeIn(description("fmt")!, "");
+      expect(submitButton()!.disabled).toBe(true);
+      // An emptied label with the description edited is the description; the label alone, not.
+      await typeIn(description("fmt")!, "no changes");
+      expect(submitButton()!.disabled).toBe(false);
+      await typeIn(description("fmt")!, "format the code");
+      expect(submitButton()!.disabled).toBe(true);
+      // The single question: with the multi one answered again, its emptied label alone matters.
+      await typeIn(field("fmt")!, "fmt");
+      expect(submitButton()!.disabled).toBe(false);
+      await typeIn(field("Hub")!, "  ");
+      expect(submitButton()!.disabled).toBe(true);
+    });
+
+    it("keeps an edit while another option is chosen", async () => {
+      const { actions } = show(asked());
+      await answered();
+      await typeIn(field("Hub")!, "Hub 2");
+      await pick("Worker");
+      expect(field("Hub")).toBeNull();
+      await pick("Hub");
+      expect(field("Hub")!.value).toBe("Hub 2");
+      await submit();
+      expect(actions.answer).toHaveBeenCalledWith("req-2", { q1: "Hub 2", q2: ["fmt"], q3: "no" });
+    });
+
+    it("takes Enter as Other does and writes no line break", async () => {
+      const { actions } = show(asked());
+      await answered();
+      const hub = field("Hub")!;
+      await typeIn(hub, "Hub\n2");
+      expect(hub.value).toBe("Hub 2");
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      await act(async () => void hub.dispatchEvent(enter));
+      expect(enter.defaultPrevented).toBe(true);
+      expect(actions.answer).toHaveBeenCalledWith("req-2", { q1: "Hub 2", q2: ["fmt"], q3: "no" });
+    });
+
+    it("does not answer on an Enter that confirms a composition", async () => {
+      const { actions } = show(asked());
+      await answered();
+      const enter = new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+      await act(async () => void field("Hub")!.dispatchEvent(enter));
+      expect(actions.answer).not.toHaveBeenCalled();
+    });
+
+    it("shows an answer given elsewhere as the agent wrote the option, not as edited here", async () => {
+      const t = asked();
+      const { draw } = show(t);
+      await pick("Hub");
+      await typeIn(field("Hub")!, "Hub API only");
+      await typeIn(description("Hub")!, "just the API");
+      t.apply(
+        ev("event.clarify.response", (e) => {
+          e.seq = 2;
+          e.payload.answers = { q1: "Hub" };
+        }),
+      );
+      draw();
+      expect(checked("Hub")).toBe(true);
+      expect(root.querySelector(".card-clarify textarea")).toBeNull();
+      expect(root.querySelector(".card-clarify .choice-label")!.textContent).toBe("Hub");
+      expect(root.querySelector(".card-clarify .choice-desc")!.textContent).toBe("axum + Postgres hub work");
+    });
+
+    it("answered by a message after a Stop, it carries the edited text and shows it at its option", async () => {
+      const t = cancelled("stopped", 0);
+      const send = sending(t);
+      const { draw } = show(t, { send });
+      await pick("Hub");
+      await typeIn(field("Hub")!, "Hub API");
+      await submit();
+      expect(send).toHaveBeenCalledWith('Answering your earlier question "Which area should I focus on first?": Hub API');
+      draw();
+      expect(outcomes()).toEqual(["Answers sent"]);
+      expect(checked("Hub")).toBe(true);
+      expect(root.querySelector(".card-clarify .choice-label")!.textContent).toBe("Hub API");
+    });
+
+    it("shows what was sent at its option once answered, not in Other", async () => {
+      const t = asked();
+      const { draw } = show(t);
+      await answered();
+      await typeIn(field("Hub")!, "The hub");
+      await typeIn(description("fmt")!, "no changes");
+      await submit();
+      t.apply(
+        ev("event.clarify.response", (e) => {
+          e.seq = 2;
+          e.payload.answers = { q1: "The hub", q2: ["fmt \u2014 no changes"], q3: "no" };
+        }),
+      );
+      draw();
+      expect(root.querySelector(".card-clarify textarea")).toBeNull();
+      expect(checked("Hub")).toBe(true);
+      const labels = [...root.querySelectorAll(".card-clarify .choice-label")].map((l) => l.textContent);
+      expect(labels).toContain("The hub");
+      expect(labels).toContain("fmt");
+      expect([...root.querySelectorAll(".card-clarify .choice-desc")].map((d) => d.textContent)).toEqual([
+        "axum + Postgres hub work",
+        "no changes",
+      ]);
+      // The options' Other fields stay empty.
+      const others = root.querySelectorAll<HTMLInputElement>(".card-clarify .choice-other input[type=text]");
+      expect([...others].map((o) => o.value)).toEqual(["", ""]);
+    });
   });
 });
 

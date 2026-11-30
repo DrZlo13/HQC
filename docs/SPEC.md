@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.289, 2026-11-30. Status: the architecture agreed after six reviews and a survey of
+Version 0.290, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -8935,6 +8935,16 @@ is not asked, does not see the question or the answer, and does not work on it.
   `HQC_HUB_LISTEN` address and without `HQC_ACCESS_*` or `HQC_OIDC_*`; otherwise the hub does
   not start (§6).
 - Worker tokens: random 256 bits, only the hash in the database; revocation from the UI.
+- The worker's TLS roots (since 0.290): every HTTPS connection of the worker, not only to the hub
+  (the hub WebSocket, enroll, artifacts and skills, a local MCP server over HTTP,
+  `provider.probe`), trusts the public roots (`webpki-roots`) and the machine's certificate
+  store (`rustls-native-certs`: on macOS the user, admin and system trust settings, elsewhere
+  the system bundle). `SSL_CERT_FILE` or
+  `SSL_CERT_DIR`, when set, replace the machine's store, on macOS too. In a workspace build
+  Cargo unifies the features, so the hub's `reqwest` client gets the same roots. What is
+  accepted: a root added to the machine (a corporate proxy, malware) can intercept these
+  connections, the worker token and the headers sent to MCP servers and model providers
+  included; certificate validation itself stays on.
 - `provider.probe` (since 0.236), what is accepted: the hub can make a worker `GET` an http(s)
   URL it names, in the worker's own network, which the hub could not reach. What comes back is
   only model ids and context windows parsed from a models list, so a compromised hub learns at
@@ -9136,6 +9146,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.289 → 0.290 (the worker trusts the machine's certificate store too)
+§20: the worker's HTTPS connections took only the roots built into `webpki-roots`, so a server
+whose certificate comes from a CA the machine trusts but no public store holds (a home CA behind
+an MCP server) failed with "invalid peer certificate: UnknownIssuer", although Claude Code on the
+same machine reached it. The worker's `reqwest` and `tokio-tungstenite` now also load the
+machine's store, for every HTTPS connection of the worker (the hub WebSocket, enroll, artifacts
+and skills, a local MCP server over HTTP, `provider.probe`) and, through Cargo's feature
+unification, for the hub's `reqwest` client in a workspace build. `SSL_CERT_FILE` or
+`SSL_CERT_DIR` replace the machine's store, on macOS too. The trade-off: a root added to the
+machine (a corporate proxy, malware) can intercept these connections, the worker token and the
+MCP and provider headers included. RUNBOOK §2.1.
 
 ### 0.288 → 0.289 (ACP: a new process after an exit; MCP tool names in permission requests)
 §8.2: an ACP agent that exited by itself (Antigravity CLI does between turns) kept its dead

@@ -6600,17 +6600,15 @@ names it in `env_vars`, and the thread's `shell_environment_policy.exclude = ["H
 from the model's commands (Codex's default excludes `*TOKEN*` too) **[verify that the partial
 policy keeps the user's own]**.
 
-Modes: Ask = `on-request` with the `read-only` sandbox and `approvalsReviewer: user` (what the
-sandbox asks is a card, unless a rule answers it); Auto = `on-request` with `workspace-write` and
-`approvalsReviewer: auto_review` (since 0.285): what the sandbox would ask (a command out of it, a
-network access, an MCP tool call) goes to Codex's own reviewer, a subagent that approves or
-denies it inside Codex without a request to the worker (only `item/autoApprovalReview/*`
-notifications, unused), so Auto shows no cards, like Claude Code's Auto. The worker's rules then
-bound only what reaches it: MCP tools by the thread's config above, commands only as far as
-Codex's sandbox and reviewer bound them (the worker's `deny` on a command applies to a request
-that reaches it, as for ACP agents, §8.2); a request that still reaches the worker in Auto is one
-Codex wants a person for (its own `prompt` rules) and is handled as in Ask. Allow all = `never`
-with `danger-full-access` (only with `[permissions] allow_all`). `turn/start` carries
+Every mode sends `approvalsReviewer: user`: Codex's own reviewer (`auto_review`, a subagent
+that decides inside Codex) is never used, since the worker's `deny` would not see what it
+approves. Ask = `on-request` with the `read-only` sandbox: what the sandbox asks is a card, unless
+a rule answers it. Auto = `on-request` with `workspace-write` (since 0.285): run unless denied —
+the worker answers every request of a turn in Auto itself, without a card (a command, a file
+change, an MCP tool call of any server, also one Codex wants a person for by its own `prompt`
+rules): the worker's `deny` declines it (`system policy_denied`), anything else is accepted; the
+sandbox bounds what runs without a request. A turn capped to Ask (T39) is a turn in Ask and keeps
+its cards. Allow all = `never` with `danger-full-access` (only with `[permissions] allow_all`). `turn/start` carries
 `approvalPolicy`, `approvalsReviewer` and `sandboxPolicy` only when the mode changed
 since the last turn Codex took (a refused `turn/start` leaves them to be sent again), so the user's own sandbox settings (network access) stay; a switch between
 turns is confirmed at once and goes with the next turn, a switch during a turn is refused and the
@@ -6631,7 +6629,8 @@ turn ended, a review or compaction runs) leaves it queued. Stop is `turn/interru
 App Server); the next input starts it again.
 
 Approvals: `item/commandExecution/requestApproval` carries the command explicitly: the worker's
-`deny` declines it without a card (`system policy_denied`), its allow rules and hqc's folder
+`deny` declines it without a card (`system policy_denied`); in a turn in Auto every other request
+is accepted (above); in Ask its allow rules and hqc's folder
 rules accept it without one only when its `cwd`, resolved, is the session's folder or the
 workspace's root (a symlink or `..` out of it, an unresolvable `cwd` or none: a card); otherwise, and for
 `item/fileChange/requestApproval` (the item's diffs on the card), a card with Codex's decisions:
@@ -9097,10 +9096,12 @@ its allow rules name run without approval (`default_tools_approval_mode` /
 server it denies as a whole is left out. An approval Codex still asks goes through the deny rules
 (decline), then `hqc`, Auto, Allow all and the allow rules (accept), else a card with Allow,
 Allow for this session (`_meta.persist: session`) and Deny. A server's own form or link is a
-`clarify.request` with `server`, as for Claude Code. Auto now sends `approvalsReviewer:
-auto_review`: what the `workspace-write` sandbox would ask goes to Codex's own reviewer instead
-of a card, so Auto shows no cards, like Claude Code's Auto; Ask (`user`) and Allow all are
-unchanged.
+`clarify.request` with `server`, as for Claude Code. Auto is now "run unless denied": the
+worker answers every request of a turn in Auto itself, without a card (commands, file changes, MCP
+tool calls of any server, also those Codex wants a person for): `deny` declines, anything else is
+accepted; the `workspace-write` sandbox bounds what runs without a request. Every mode sends
+`approvalsReviewer: user`, never Codex's own reviewer, whose decisions the worker's `deny` would
+not see. Ask (also a turn capped to it, T39) and Allow all are unchanged.
 
 ### 0.283 → 0.284 (the limit bar: dismissed until the next 5 %, none for ACP agents and Codex)
 §6: the limit bar above the input has a × that hides it on the device until the window's next

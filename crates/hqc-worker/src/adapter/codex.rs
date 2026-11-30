@@ -14,8 +14,8 @@
 //!   a turn goes in by `turn/steer`.
 //! - `stop`: `turn/interrupt`; a process that does not end its turn is ended.
 //! - Approvals: the worker's `deny` and allow rules on a command's explicit text, else a card
-//!   with Codex's own decisions. In `auto` Codex's own reviewer (`approvalsReviewer:
-//!   auto_review`) answers what its sandbox would ask, without the worker.
+//!   with Codex's own decisions; in a turn in `auto` the worker answers every request itself,
+//!   without a card: `deny` declines, anything else is accepted.
 //! - MCP: hqc's own `hqc` server and the tools the worker's allow rules name run without
 //!   approval, the tools its deny rules name are not offered (`mcp_servers.<name>` config); a
 //!   tool call Codex asks to approve (`mcpServer/elicitation/request` marked
@@ -72,7 +72,8 @@ struct ModePolicy {
     sandbox: &'static str,
     /// The same as `turn/start`'s `sandboxPolicy`.
     sandbox_policy: Value,
-    /// Who answers what the sandbox asks: the person, or Codex's own reviewer in `auto`.
+    /// Who answers what the sandbox asks: always the worker (`user`), never Codex's own
+    /// reviewer, whose decisions the worker's `deny` would not see.
     reviewer: &'static str,
 }
 
@@ -88,7 +89,7 @@ fn policy_of(mode: PermissionMode) -> ModePolicy {
             "on-request",
             "workspace-write",
             json!({"type": "workspaceWrite"}),
-            "auto_review",
+            "user",
         ),
         PermissionMode::AllowAll => (
             "never",
@@ -295,6 +296,8 @@ struct Asked {
 }
 
 struct Turn {
+    /// The mode the turn runs in (a T39 cap included): it cannot change during the turn.
+    mode: PermissionMode,
     input: Uuid,
     /// Codex's id of the turn, from `turn/start`'s answer or `turn/started`.
     id: Option<String>,
@@ -715,7 +718,9 @@ impl Shared {
         (answers, out)
     }
 
-    /// `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`.
+    /// `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`: a deny
+    /// rule on the command declines; in a turn in `auto` anything else is accepted, in `ask` an
+    /// allow rule in the session's folder accepts, else a card.
     fn approval(
         &mut self,
         rpc_id: Value,
@@ -735,6 +740,13 @@ impl Shared {
                 ));
                 return (Some(json!({"decision": "decline"})), out);
             }
+        }
+        // `auto`: run unless denied; Codex's sandbox bounds what runs without a request.
+        if self.turn_mode() == PermissionMode::Auto {
+            return (Some(json!({"decision": "accept"})), out);
+        }
+        if let Some(cmd) = &command {
+            let input = json!({ "command": cmd });
             // Allowed by a rule only when it runs in the session's own folder, resolved
             // (a symlink or `..` inside the workspace leads out of it), and the rules are read
             // against that folder: any other `cwd`, or one that does not resolve, is a card
@@ -888,6 +900,14 @@ impl Shared {
 }
 
 impl Shared {
+    /// The mode of the running turn, else the one the thread runs in.
+    fn turn_mode(&self) -> PermissionMode {
+        self.turn
+            .as_ref()
+            .map(|t| t.mode)
+            .unwrap_or(self.sent_mode.unwrap_or(self.mode))
+    }
+
     /// `mcpServer/elicitation/request`: Codex asking to approve an MCP tool call
     /// ([`Self::mcp_tool_approval`]), another question of Codex's own (declined: none is
     /// offered), or a server's own form or link → `clarify.request` with `server`, the way
@@ -964,7 +984,7 @@ impl Shared {
 
     /// Codex asks to approve a call of `server`'s tool (SPEC §8.6), as `mcp__<server>__<tool>`
     /// to the worker's rules: a deny rule → `decline` and a `system policy_denied` line; `hqc`,
-    /// a turn in `auto` or `allow_all`, an allow rule of `[permissions]` or the folder's →
+    /// a turn in `auto` or `allow_all` (any server), an allow rule of `[permissions]` or the folder's →
     /// `accept`; else a card whose answer goes back as the elicitation's action.
     fn mcp_tool_approval(
         &mut self,
@@ -983,9 +1003,8 @@ impl Shared {
             );
             return (Some(json!({"action": "decline"})), vec![ev]);
         }
-        let mode = self.sent_mode.unwrap_or(self.mode);
         let allowed = server == HQC_SERVER
-            || mode != PermissionMode::Ask
+            || self.turn_mode() != PermissionMode::Ask
             || self.policy.allowed_by(&tool, &input).is_some()
             || self.folder_rules.as_ref().is_some_and(|f| {
                 self.policy
@@ -1470,6 +1489,7 @@ impl Adapter for CodexAdapter {
             }
             let sending = (s.mode, s.model.clone());
             s.turn = Some(Turn {
+                mode: s.mode,
                 input: input.event_id,
                 id: None,
                 text: String::new(),

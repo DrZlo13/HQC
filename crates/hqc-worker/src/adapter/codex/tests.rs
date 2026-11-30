@@ -529,8 +529,8 @@ async fn a_mode_goes_with_the_next_turn_and_only_when_it_changed() {
         turns[0]["params"]["sandboxPolicy"],
         json!({"type": "workspaceWrite"})
     );
-    // `auto` is Codex's own reviewer answering what the sandbox asks, without cards.
-    assert_eq!(turns[0]["params"]["approvalsReviewer"], "auto_review");
+    // Never Codex's own reviewer: the worker answers what the sandbox asks.
+    assert_eq!(turns[0]["params"]["approvalsReviewer"], "user");
     assert!(turns[1]["params"].get("sandboxPolicy").is_none());
     // During a turn a switch is refused: the supervisor asks again before the next one.
     ad.input(&input("wait")).await.unwrap();
@@ -790,24 +790,67 @@ async fn an_mcp_tool_call_codex_asks_about_goes_through_the_rules_or_a_card() {
     );
     ad.kill().await.unwrap();
 
-    // In `auto` the same call runs without a card: only the deny rules stop one.
-    let fake = FakeCodex::default();
+    // In `auto` the same call runs without a card, a denied one is still declined.
     let mut auto = s.clone();
     auto.permission_mode = PermissionMode::Auto;
-    let (mut ad, mut rx) = started(&fake, &auto).await;
-    assert_eq!(
-        fake.calls("thread/start")[0]["params"]["approvalsReviewer"],
-        "auto_review"
-    );
-    ad.input(&input("mcp gh list_issues")).await.unwrap();
+    for (call, answer) in [
+        (
+            "mcp gh list_issues",
+            json!({"action": "accept", "content": {}}),
+        ),
+        ("mcp gh delete_repo", json!({"action": "decline"})),
+    ] {
+        let fake = FakeCodex::default();
+        let (mut ad, mut rx) = started(&fake, &auto).await;
+        ad.input(&input(call)).await.unwrap();
+        let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        assert!(!kinds(&seen)
+            .iter()
+            .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
+        assert_eq!(answer_to(&fake, 901), answer, "{call}");
+        ad.kill().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn in_auto_the_worker_answers_every_request_unless_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec(dir.path());
+    s.permission_mode = PermissionMode::Auto;
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let start = &fake.calls("thread/start")[0]["params"];
+    assert_eq!(start["approvalsReviewer"], "user");
+    assert_eq!(start["sandbox"], "workspace-write");
+    // A denied command is declined, another one accepted: no card either way.
+    ad.input(&input("run sudo rm -rf /x")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::System { code, .. } if code == POLICY_DENIED)));
+    assert!(!kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
+    assert_eq!(answer_to(&fake, 900)["decision"], "decline");
+    ad.kill().await.unwrap();
+
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&input("runat /elsewhere curl example.com"))
+        .await
+        .unwrap();
     let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
     assert!(!kinds(&seen)
         .iter()
         .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
-    assert_eq!(
-        answer_to(&fake, 901),
-        json!({"action": "accept", "content": {}})
-    );
+    assert_eq!(answer_to(&fake, 900)["decision"], "accept");
+    // A turn capped to `ask` (T39) keeps its cards.
+    ad.set_permission_mode(PermissionMode::Ask).await.unwrap();
+    ad.input(&input("run cargo build")).await.unwrap();
+    until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
     ad.kill().await.unwrap();
 }
 

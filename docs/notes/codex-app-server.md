@@ -34,12 +34,11 @@ Messages carry no `"jsonrpc"` field.
 - `approvalPolicy`: `on-request` (Ask, Auto) or `never` (Allow all); `sandbox`: `read-only`,
   `workspace-write`, `danger-full-access`; `sandboxPolicy` on a turn: `{type: "readOnly"}`,
   `{type: "workspaceWrite"}`, `{type: "dangerFullAccess"}`, sent only when the mode changed.
-- `approvalsReviewer` (`ApprovalsReviewer`): `user` (Ask, Allow all) or `auto_review` (Auto).
-  With `auto_review` a request the sandbox raises goes to Codex's reviewer subagent
-  (`request_reviewer_approval` in `codex-rs/core/src/tools/approvals.rs` of the tag) and reaches
-  the client only when Codex wants a person for it (`NeedsHumanApproval`: its own `prompt` rules);
-  the review shows as `item/autoApprovalReview/started|completed` (not read). The
-  `guardian_approval` feature it needs is stable and on by default in 0.172.
+- `approvalsReviewer` (`ApprovalsReviewer`): always `user`. `auto_review` would send a request
+  the sandbox raises to Codex's reviewer subagent (`request_reviewer_approval` in
+  `codex-rs/core/src/tools/approvals.rs` of the tag), and it would reach the client only when
+  Codex wants a person for it (`NeedsHumanApproval`: its own `prompt` rules), so the worker's
+  `deny` would not see the rest; hqc's Auto answers the requests itself instead (SPEC §8.6).
 - `config.mcp_servers.<name> = {command, args, env_vars: ["HQC_SESSION_TOKEN"]}`: hqc's servers,
   the token taken by name from the App Server's environment (`env_vars`, `RawMcpServerConfig` in
   `codex-rs/config/src/mcp_types.rs` of the tag), so no config Codex may keep holds it; and

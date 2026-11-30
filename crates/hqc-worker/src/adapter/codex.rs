@@ -13,9 +13,9 @@
 //!   which keeps the user's `network_access`); `turn/completed` ends it. An input written during
 //!   a turn goes in by `turn/steer`.
 //! - `stop`: `turn/interrupt`; a process that does not end its turn is ended.
-//! - Approvals: the worker's `deny` and allow rules on a command's explicit text, else a card
-//!   with Codex's own decisions; in a turn in `auto` the worker answers every request itself,
-//!   without a card: `deny` declines, anything else is accepted.
+//! - Approvals: the worker's `deny` and allow rules on a command's script (a shell wrapper
+//!   unwrapped), else a card with Codex's own decisions; in a turn in `auto` the worker accepts
+//!   what passes `deny` and what it cannot check is a card.
 //! - MCP: hqc's own `hqc` server and the tools the worker's allow rules name run without
 //!   approval, the tools its deny rules name are not offered (`mcp_servers.<name>` config); a
 //!   tool call Codex asks to approve (`mcpServer/elicitation/request` marked
@@ -718,9 +718,13 @@ impl Shared {
         (answers, out)
     }
 
-    /// `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`: a deny
-    /// rule on the command declines; in a turn in `auto` anything else is accepted, in `ask` an
-    /// allow rule in the session's folder accepts, else a card.
+    /// `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` (SPEC §8.6):
+    /// the worker's `deny` declines what it matches: a command (the script of a shell wrapper,
+    /// every part of it), a file change by a tool-wide `Edit` or `Write` rule. In a turn in `auto`
+    /// what the deny rules could check and passed is accepted: a command whose script splits into
+    /// simple commands, none of them a shell; anything else (no command, a network or file-change
+    /// request, a script it cannot read) is a card, as in `ask`, where an allow rule in the
+    /// session's folder accepts a command.
     fn approval(
         &mut self,
         rpc_id: Value,
@@ -731,21 +735,48 @@ impl Shared {
         let command = (method == "item/commandExecution/requestApproval")
             .then(|| p["command"].as_str().map(str::to_owned))
             .flatten();
-        if let Some(cmd) = &command {
-            let input = json!({ "command": cmd });
-            if let Some(rule) = self.policy.denied_by("Bash", &input) {
-                out.push(self.system(
-                    POLICY_DENIED,
-                    format!("Denied by the worker's rule {rule}: {}", preview(cmd, 200)),
-                ));
-                return (Some(json!({"decision": "decline"})), out);
-            }
+        let script = command
+            .as_deref()
+            .and_then(|c| crate::permissions::shell_script(c, &self.workspace));
+        let deny = if method == "item/fileChange/requestApproval" {
+            ["Edit", "Write"]
+                .iter()
+                .find_map(|t| self.policy.denied_by(t, &json!({})))
+                .map(|rule| (rule.to_string(), "a file change".to_string()))
+        } else {
+            [command.as_deref(), script.as_deref()]
+                .into_iter()
+                .flatten()
+                .find_map(|c| self.policy.denied_by("Bash", &json!({ "command": c })))
+                .map(|rule| {
+                    (
+                        rule.to_string(),
+                        preview(command.as_deref().unwrap_or(""), 200),
+                    )
+                })
+        };
+        if let Some((rule, what)) = deny {
+            out.push(self.system(
+                POLICY_DENIED,
+                format!("Denied by the worker's rule {rule}: {what}"),
+            ));
+            return (Some(json!({"decision": "decline"})), out);
         }
-        // `auto`: run unless denied; Codex's sandbox bounds what runs without a request.
-        if self.turn_mode() == PermissionMode::Auto {
+        // `auto`: run what passed the deny rules; Codex's sandbox bounds what runs without a
+        // request.
+        let checked = script.as_deref().is_some_and(|s| {
+            crate::permissions::split_command(s, &self.workspace).is_some_and(|parts| {
+                parts.iter().all(|p| {
+                    p.words
+                        .first()
+                        .is_none_or(|w| !crate::permissions::is_shell(w))
+                })
+            })
+        });
+        if self.turn_mode() == PermissionMode::Auto && checked {
             return (Some(json!({"decision": "accept"})), out);
         }
-        if let Some(cmd) = &command {
+        if let Some(cmd) = &script {
             let input = json!({ "command": cmd });
             // Allowed by a rule only when it runs in the session's own folder, resolved
             // (a symlink or `..` inside the workspace leads out of it), and the rules are read

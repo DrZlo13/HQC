@@ -1329,10 +1329,11 @@ Restart the worker (SIGUSR1); its log says "Codex available" with the version an
 models, or why not (another version, not signed in). In the client the Agent chip offers Codex
 and the Model chip its models. Modes: Ask runs Codex in its read-only sandbox and asks before
 anything else (a card, unless an allow rule answers it); Auto runs it in its workspace-write
-sandbox and runs anything unless denied: what Codex asks about (a command out of the sandbox,
-network, a file change, an MCP tool) the worker answers itself without a card, declining what
-your `deny` rules match and accepting the rest (Codex's own reviewer is not used); the sandbox
-bounds what runs without a request. Allow all runs it with no sandbox and no questions (only with
+sandbox, and the worker answers what Codex asks about itself (Codex's own reviewer is not used):
+in Auto the worker accepts what passes deny; what it cannot check comes as a card. A command out
+of the sandbox or an MCP tool runs without a card unless your `deny` rules match it; network
+access, a file change outside the workspace and a script the rules cannot read (`$(…)`, a nested
+shell) come as cards. The sandbox bounds what runs without a request. Allow all runs it with no sandbox and no questions (only with
 `[permissions] allow_all = true`). The worker's `deny` sees every command Codex asks about. Deny rules on MCP tools (`mcp__srv__tool`, `mcp__srv`) hold in every mode:
 those tools are not offered to Codex at all; hqc's own `hqc` tools and those your allow rules
 name run without asking. MCP servers of `~/.codex/config.toml` reach the agent too: keep them out of it on

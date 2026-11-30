@@ -6603,11 +6603,12 @@ policy keeps the user's own]**.
 Every mode sends `approvalsReviewer: user`: Codex's own reviewer (`auto_review`, a subagent
 that decides inside Codex) is never used, since the worker's `deny` would not see what it
 approves. Ask = `on-request` with the `read-only` sandbox: what the sandbox asks is a card, unless
-a rule answers it. Auto = `on-request` with `workspace-write` (since 0.285): run unless denied —
-the worker answers every request of a turn in Auto itself, without a card (a command, a file
-change, an MCP tool call of any server, also one Codex wants a person for by its own `prompt`
-rules): the worker's `deny` declines it (`system policy_denied`), anything else is accepted; the
-sandbox bounds what runs without a request. A turn capped to Ask (T39) is a turn in Ask and keeps
+a rule answers it. Auto = `on-request` with `workspace-write` (since 0.285): in Auto the worker
+accepts what passes deny; what it cannot check comes as a card. It answers a request of a turn in
+Auto itself (also one Codex wants a person for by its own `prompt` rules): the worker's `deny`
+declines what it matches (`system policy_denied`); a command it could check (below) and an MCP
+tool call of any server are accepted without a card; a request it cannot check is a card as in
+Ask. The sandbox bounds what runs without a request. A turn capped to Ask (T39) is a turn in Ask and keeps
 its cards. Allow all = `never` with `danger-full-access` (only with `[permissions] allow_all`). `turn/start` carries
 `approvalPolicy`, `approvalsReviewer` and `sandboxPolicy` only when the mode changed
 since the last turn Codex took (a refused `turn/start` leaves them to be sent again), so the user's own sandbox settings (network access) stay; a switch between
@@ -6628,10 +6629,18 @@ turn ended, a review or compaction runs) leaves it queued. Stop is `turn/interru
 `turn/steer` or `turn/interrupt` not answered in 10 s ends the process (T3 Code's wedged
 App Server); the next input starts it again.
 
-Approvals: `item/commandExecution/requestApproval` carries the command explicitly: the worker's
-`deny` declines it without a card (`system policy_denied`); in a turn in Auto every other request
-is accepted (above); in Ask its allow rules and hqc's folder
-rules accept it without one only when its `cwd`, resolved, is the session's folder or the
+Approvals: `item/commandExecution/requestApproval` carries the command as Codex's argv
+shell-quoted (`/bin/zsh -lc 'cargo test && git push'`); `command` is optional (a network approval
+has only `networkApprovalContext`). The rules read the script of a shell wrapper (a shell with
+`-c` or `-lc` and one script) or the command itself: the worker's `deny` declines it without a
+card when it matches the whole line or any part of the script (`system policy_denied`). In a turn
+in Auto a command is accepted only when it could be checked: a script that splits into simple
+commands (the splitter of the folder rules, T48: no command substitution, subshell, here-document or redirection out of
+the folder), none of them a shell; no command, a shell called another way or a script it cannot
+read is a card. `item/fileChange/requestApproval` (Codex asks it for a patch that writes outside
+the writable roots, or with `grantRoot`) is declined by a tool-wide `Edit` or `Write` deny, else
+a card in every mode (path rules such as `Edit(/etc/**)` are not read yet). In Ask allow rules and
+hqc's folder rules accept a command without one only when its `cwd`, resolved, is the session's folder or the
 workspace's root (a symlink or `..` out of it, an unresolvable `cwd` or none: a card); otherwise, and for
 `item/fileChange/requestApproval` (the item's diffs on the card), a card with Codex's decisions:
 Allow (`accept`), Allow for this session (`acceptForSession`), Deny (`decline`), Deny and stop
@@ -9096,10 +9105,14 @@ its allow rules name run without approval (`default_tools_approval_mode` /
 server it denies as a whole is left out. An approval Codex still asks goes through the deny rules
 (decline), then `hqc`, Auto, Allow all and the allow rules (accept), else a card with Allow,
 Allow for this session (`_meta.persist: session`) and Deny. A server's own form or link is a
-`clarify.request` with `server`, as for Claude Code. Auto is now "run unless denied": the
-worker answers every request of a turn in Auto itself, without a card (commands, file changes, MCP
-tool calls of any server, also those Codex wants a person for): `deny` declines, anything else is
-accepted; the `workspace-write` sandbox bounds what runs without a request. Every mode sends
+`clarify.request` with `server`, as for Claude Code. In Auto the worker now accepts what passes
+deny and what it cannot check comes as a card: it answers a request of a turn in Auto itself
+(also one Codex wants a person for): `deny` declines; a command whose script it could check
+(Codex's shell wrapper `/bin/zsh -lc '…'` unwrapped, every part read) and an MCP tool call are
+accepted without a card; no command (a network approval), a script it cannot read, a nested shell
+and a file change are cards (a file change is declined by a tool-wide `Edit` or `Write` deny in
+every mode); the `workspace-write` sandbox bounds what runs without a request. The deny and allow
+rules on commands read the wrapper's script in Ask too. Every mode sends
 `approvalsReviewer: user`, never Codex's own reviewer, whose decisions the worker's `deny` would
 not see. Ask (also a turn capped to it, T39) and Allow all are unchanged.
 

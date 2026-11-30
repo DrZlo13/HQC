@@ -127,6 +127,16 @@ impl Spawner for FakeCodex {
                                 params["threadId"] = json!("th1");
                                 params["serverName"] = json!("deploy");
                                 send(&mut out, json!({"id": 902, "method": "mcpServer/elicitation/request", "params": params})).await;
+                            } else if text == "net" {
+                                // A network approval: no command, only its context.
+                                send(&mut out, json!({"id": 900, "method": "item/commandExecution/requestApproval",
+                                    "params": {"threadId": "th1", "turnId": tid, "itemId": "c1", "startedAtMs": 1,
+                                        "networkApprovalContext": {"host": "example.com", "protocol": "https"}}})).await;
+                            } else if text == "patch" {
+                                // A patch that writes outside the writable roots.
+                                send(&mut out, json!({"id": 900, "method": "item/fileChange/requestApproval",
+                                    "params": {"threadId": "th1", "turnId": tid, "itemId": "f1", "startedAtMs": 1,
+                                        "reason": "write outside the workspace", "grantRoot": "/etc"}})).await;
                             } else if text == "wait" {
                                 // Runs until interrupted.
                             } else {
@@ -943,4 +953,65 @@ async fn an_mcp_servers_own_form_or_link_is_a_clarify_card() {
         .any(|k| matches!(k, EventKind::System { code, .. } if code == ELICITATION_UNSUPPORTED)));
     assert_eq!(answer_to(&fake, 902), json!({"action": "cancel"}));
     ad.kill().await.unwrap();
+}
+
+/// The answer to request 900 of a turn in `auto` for `text`, and whether a card was shown.
+async fn auto_answer(allow: &[&str], deny: &[&str], text: &str) -> (Value, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec(dir.path());
+    s.permission_mode = PermissionMode::Auto;
+    if !(allow.is_empty() && deny.is_empty()) {
+        with_rules(&mut s, allow, deny);
+    }
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&input(text)).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::TurnEnded { .. })
+            || matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    let card = kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::ApprovalRequest { .. }));
+    let answer = if card {
+        Value::Null
+    } else {
+        answer_to(&fake, 900)["decision"].clone()
+    };
+    ad.kill().await.unwrap();
+    (answer, card)
+}
+
+#[tokio::test]
+async fn in_auto_what_the_deny_rules_cannot_check_is_a_card() {
+    // A request without a command (network access): a card.
+    assert_eq!(auto_answer(&[], &[], "net").await, (Value::Null, true));
+    // A file change: a card, declined by a tool-wide `Edit` or `Write` deny.
+    assert_eq!(auto_answer(&[], &[], "patch").await, (Value::Null, true));
+    assert_eq!(
+        auto_answer(&[], &["Write"], "patch").await,
+        (json!("decline"), false)
+    );
+    // Codex's shell wrapper: the deny rules read its script, every part of it.
+    assert_eq!(
+        auto_answer(&[], &[], "run /bin/zsh -lc 'cd x && sudo rm -rf /y'").await,
+        (json!("decline"), false)
+    );
+    assert_eq!(
+        auto_answer(&[], &[], "run /bin/zsh -lc 'cargo build && git status'").await,
+        (json!("accept"), false)
+    );
+    // A script it cannot read, a nested shell, a shell called another way: a card.
+    for cmd in [
+        "run /bin/zsh -lc 'echo $(whoami)'",
+        "run /bin/zsh -lc 'bash -c \"sudo x\"'",
+        "run /bin/bash ./install.sh",
+    ] {
+        assert_eq!(
+            auto_answer(&[], &[], cmd).await,
+            (Value::Null, true),
+            "{cmd}"
+        );
+    }
 }

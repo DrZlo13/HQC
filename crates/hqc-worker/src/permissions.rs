@@ -297,6 +297,46 @@ pub struct Part {
     pub words: Vec<String>,
 }
 
+/// Shells whose `-c` script is the command they run.
+const SHELLS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "mksh",
+    "ash",
+    "fish",
+    "csh",
+    "tcsh",
+    "pwsh",
+    "powershell",
+];
+
+/// Whether `word` (a path or a name) names a shell of [`SHELLS`].
+pub fn is_shell(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    SHELLS.contains(&name)
+}
+
+/// The script a command line runs, as a runtime that shell-quotes its argv shows it (Codex:
+/// `/bin/zsh -lc 'cargo test && git push'`): a shell with `-c` or `-lc` and one script gives the
+/// script, any other command itself. `None` when that cannot be told: a line [`split_command`]
+/// does not understand, more than one command, or a shell called another way.
+pub fn shell_script(cmd: &str, root: &Path) -> Option<String> {
+    let parts = split_command(cmd, root)?;
+    let [part] = parts.as_slice() else {
+        return None;
+    };
+    match part.words.as_slice() {
+        [shell, flag, script] if is_shell(shell) && (flag == "-c" || flag == "-lc") => {
+            Some(script.clone())
+        }
+        [first, ..] if is_shell(first) => None,
+        _ => Some(cmd.to_string()),
+    }
+}
+
 /// Split a command line into simple commands at `;`, `&&`, `||`, `|`, `&` and new lines,
 /// honouring quotes. `None` for anything the matcher does not understand, so that an allow
 /// rule never covers it: command substitution (`$( )`, backticks, `$` in double quotes),
@@ -1277,6 +1317,26 @@ mod tests {
             assert_eq!(p.denied_by("Bash", &bash(c)), None, "{c}");
         }
         assert_eq!(p.denied_by("Read", &json!({"file_path": "/etc"})), None);
+    }
+
+    #[test]
+    fn a_shell_wrapper_gives_its_script() {
+        let root = Path::new("/w");
+        let s = |c: &str| shell_script(c, root);
+        assert_eq!(
+            s("/bin/zsh -lc 'cargo test && git push'").as_deref(),
+            Some("cargo test && git push")
+        );
+        assert_eq!(
+            s(r#"bash -c 'echo '\''hi'\'''"#).as_deref(),
+            Some("echo 'hi'")
+        );
+        assert_eq!(s("git status").as_deref(), Some("git status"));
+        // A shell called another way, or a line that is not one command: unknown.
+        assert_eq!(s("/bin/bash script.sh"), None);
+        assert_eq!(s("/bin/zsh -lc 'a' extra"), None);
+        assert_eq!(s("a; /bin/sh -c b"), None);
+        assert_eq!(s("ls $(pwd)"), None);
     }
 
     #[test]

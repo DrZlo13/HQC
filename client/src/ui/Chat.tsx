@@ -182,6 +182,8 @@ export function Chat({
   // The worker's service session (SPEC §10.2): requests and log lines, no input.
   const system = info?.system ?? false;
   const t = chat.timeline;
+  // How the feed draws the agent's thinking (SPEC §3 User): the user's setting.
+  const thinking = app.thinkingName();
   // The state comes over the socket, late after an answer of this client: the request is
   // closed already, and the agent is not waiting for it.
   const answeredState = state === 'waiting' && t.answeredLocally() && t.openRequests().length === 0 ? 'running' : state;
@@ -275,6 +277,7 @@ export function Chat({
   const actions: ChatActions = {
     timeline: t,
     answerDrafts: app,
+    thinking,
     // Answered here: the Requests list drops it now, as when answered there (`App.closing`).
     approve: async (r, o, m) => {
       await chat.approve(r, o, m);
@@ -434,8 +437,8 @@ export function Chat({
   // the memoized array.
   const built = useMemo(() => {
     const items = !loaded ? [] : requestsOnly ? onlyRequests(t.items()) : t.items();
-    return { items, blocks: buildFeed(items, t) };
-  }, [t, t.revision, loaded, requestsOnly]);
+    return { items, blocks: buildFeed(items, t, thinking) };
+  }, [t, t.revision, loaded, requestsOnly, thinking]);
   const items = built.items;
   // What ArrowUp in the empty field brings back: what the owner typed in this session, newest first.
   const recall = useMemo(() => ownMessages(t), [t, t.revision]);
@@ -2939,10 +2942,16 @@ function underText(blocks: ReturnType<typeof buildFeed>, t: Timeline): number {
     if (!(it.kind === 'pending' || queued || (it.kind === 'event' && duringText(it) && it.event.seq! > ended))) break;
     i--;
   }
-  // The thinking being written, which the timeline puts right above those inputs. A text shown
-  // as being written while a thinking is written came before that thinking: the worker holds a
-  // text until the next block of the response is stored. So the thinking goes under it.
+  // The thinking being written, which the timeline puts right above those inputs: a block of its
+  // own (separate) or a group of this one thinking, which a text being written opened (folded).
+  // A text shown as being written while a thinking is written came before that thinking: the
+  // worker holds a text until the next block of the response is stored. So the thinking goes
+  // under it.
   const prev = blocks[i - 1];
-  if (prev?.kind === 'item' && prev.item.kind === 'event' && prev.item.event.type === 'agent.delta') i--;
+  const live =
+    prev?.kind === 'item'
+      ? prev.item.kind === 'event' && prev.item.event.type === 'agent.delta'
+      : prev?.kind === 'tools' && prev.rows.length === 1 && prev.rows[0].kind === 'thinking' && prev.rows[0].event.type === 'agent.delta';
+  if (live) i--;
   return i;
 }

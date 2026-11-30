@@ -121,6 +121,41 @@ async fn the_look_round_trips_on_the_user() {
     hub.finish().await;
 }
 
+/// How the feed draws thinking (SPEC §3 User): one switch, kept on the user like the look.
+#[tokio::test]
+async fn the_thinking_look_round_trips_on_the_user() {
+    let hub = TestHub::start().await;
+    let (s, me) = hub.get("/api/me").await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["thinking"], "separate", "the default");
+
+    let (s, me) = hub.patch("/api/me", json!({"thinking": "folded"})).await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["thinking"], "folded");
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["thinking"], "folded", "stored, the same on every device");
+
+    // The look alone leaves the thinking, and the thinking the look.
+    let (s, me) = hub.patch("/api/me", json!({"look": "compact"})).await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["thinking"], "folded");
+    let (s, me) = hub.patch("/api/me", json!({"thinking": "separate"})).await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["thinking"], "separate");
+    assert_eq!(me["look"], "compact");
+
+    for odd in ["open", "Folded"] {
+        let (s, _) = hub.patch("/api/me", json!({"thinking": odd})).await;
+        assert_eq!(s, 422, "not a thinking look: {odd}");
+    }
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(
+        me["thinking"], "separate",
+        "an unknown value changes nothing"
+    );
+    hub.finish().await;
+}
+
 /// The project bar's order (SPEC §3 User): kept on the user like the look.
 #[tokio::test]
 async fn the_project_sort_round_trips_on_the_user() {

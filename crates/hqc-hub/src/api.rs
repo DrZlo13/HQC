@@ -92,6 +92,7 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         personal_project_id: user.personal_project_id,
         theme: user.theme,
         look: user.look,
+        thinking: user.thinking,
         project_sort: user.project_sort,
         new_session_project_id: user.new_session_project_id,
         quick_messages: user.quick_messages,
@@ -99,9 +100,10 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
     })
 }
 
-/// `PATCH /api/me` {timezone?, theme?, look?, project_sort?, new_session_project_id?,
-/// quick_messages?}: an IANA name, the default zone of new schedules (SPEC §16); the app's base
-/// palette (T49); the client's look and the project bar's order; the user's own project a new
+/// `PATCH /api/me` {timezone?, theme?, look?, thinking?, project_sort?,
+/// new_session_project_id?, quick_messages?}: an IANA name, the default zone of new schedules
+/// (SPEC §16); the app's base palette (T49); the client's look, how the feed draws thinking and
+/// the project bar's order; the user's own project a new
 /// session is quick-started in, another user's or a missing one `404`; the user's own quick
 /// messages, the whole list replacing the stored one, refused as a project's list is (`400`)
 /// (SPEC §3 User).
@@ -143,6 +145,14 @@ pub async fn patch_me(
             .execute(&app.db)
             .await?;
         user.look = look;
+    }
+    if let Some(thinking) = b.thinking {
+        sqlx::query("UPDATE users SET thinking = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(thinking.as_str())
+            .execute(&app.db)
+            .await?;
+        user.thinking = thinking;
     }
     if let Some(sort) = b.project_sort {
         sqlx::query("UPDATE users SET project_sort = $2, updated_at = now() WHERE id = $1")

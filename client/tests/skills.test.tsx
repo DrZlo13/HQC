@@ -114,6 +114,7 @@ it('is a section of Settings, after MCP servers', async () => {
     me: { email: 'me@example.com' },
     theme: () => 'warm',
     lookName: () => 'spacious',
+    thinkingName: () => 'separate',
     newSessionProject: () => undefined,
     webSearch: WEB_SEARCHES[0],
     providers: [],

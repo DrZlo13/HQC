@@ -1,7 +1,11 @@
 // What the feed draws, built from the timeline's items (T26): runs of tool calls fold into
-// one group, and every agent message stays a message of its own (the agent narrates in its
-// thinking, which goes into the group between its calls, while a thinking before the first call
-// or after the last stands outside it; what it writes is for the user); the `usage` after a
+// one group, and every agent message stays a message of its own (what it writes is for the
+// user). The agent's thinking is drawn as the user picked (SPEC 0.295): `separate`, a block of
+// its own that ends the group before it, so a group holds calls only; `folded`, a row of the
+// group it comes in (it opens one when none is open), so everything between two of the agent's
+// texts is one group with its thinking inside, and a group of thinking only is a group too, with
+// the thinking as its head. Nothing drawn moves between a group and a block of its own as the
+// feed grows, in either look. The `usage` after a
 // final answer goes into the answer's meta line; a `tool.call` followed at once by the
 // `approval.request` for it is shown by the request card, not as a row of its own. Messages
 // between sessions (T51) are blocks of their own: the agent's `hqc_send` / `hqc_ask` call and
@@ -12,14 +16,14 @@
 // file the worker uploads after it folds into that line, not a card of its own. Pure logic,
 // no DOM.
 
-import type { EventOf, HqcEvent, LiveSubagent, ToolResult } from '../proto';
+import type { EventOf, FeedThinking, HqcEvent, LiveSubagent, ToolResult } from '../proto';
 import type { Item, Timeline } from '../timeline';
 import { oneLine } from './labels';
 
 export type ToolRow =
   /** `unfinished`: a call without a result whose turn ended after it (SPEC §6). */
   | { kind: 'call'; key: string; call?: EventOf<'tool.call'>; result?: EventOf<'tool.result'>; unfinished?: boolean }
-  | { kind: 'thinking'; key: string; event: EventOf<'agent.thinking'> };
+  | { kind: 'thinking'; key: string; event: EventOf<'agent.thinking' | 'agent.delta'> };
 
 /** An `hqc_send` / `hqc_ask` call of this session's agent and its result (T51). */
 export interface PeerCall {
@@ -125,23 +129,11 @@ function relays(items: Item[], timeline: Timeline): Relays {
   return r;
 }
 
-export function buildFeed(items: Item[], timeline: Timeline): Block[] {
+/** `thinking`: how the agent's thinking is drawn (SPEC 0.295), the user's setting. */
+export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThinking): Block[] {
   const out: Block[] = [];
   let group: Extract<Block, { kind: 'tools' }> | null = null;
-  // A run holds what came between its calls: a thinking after its last call is no row of it but
-  // a block of its own right after it, as a thinking before its first call stands before it, so
-  // a group of one call holds that call alone (SPEC 0.269). It goes back into the run when a
-  // call follows it there.
-  const trim = (g: Extract<Block, { kind: 'tools' }>) => {
-    let n = g.rows.length;
-    while (n > 0 && g.rows[n - 1].kind === 'thinking') n--;
-    const tail = g.rows.splice(n).flatMap((r) => (r.kind === 'thinking' ? [r] : []));
-    const after = tail.map((r): Block => ({ kind: 'item', key: r.key, item: { kind: 'event', key: r.key, event: r.event } }));
-    // From the end: the group is the last block, or a few blocks before it in a look-back.
-    out.splice(out.lastIndexOf(g) + 1, 0, ...after);
-  };
   const close = () => {
-    if (group) trim(group);
     group = null;
   };
   const rel = relays(items, timeline);
@@ -211,17 +203,23 @@ export function buildFeed(items: Item[], timeline: Timeline): Block[] {
         } else group.rows.push({ kind: 'call', key: it.key, result: e });
         continue;
       }
+      // Separate: the thinking, stored or being written (the timeline's only `agent.delta` item),
+      // is a block of its own and ends the group before it. Folded: a row of the open group.
       case 'agent.thinking':
-        if (group) {
+      case 'agent.delta':
+        if (thinking === 'folded' && (e.type === 'agent.thinking' || e.payload.thinking)) {
+          // A text being written came before the thinking being written (the worker holds a text
+          // until the next block of the response is stored) and is drawn after the blocks: that
+          // thinking does not join the run above the text but starts its own, under the text,
+          // where it stays once the text is stored.
+          if (e.type === 'agent.delta' && timeline.streaming) close();
+          if (!group) {
+            group = { kind: 'tools', key: it.key, rows: [] };
+            out.push(group);
+          }
           group.rows.push({ kind: 'thinking', key: it.key, event: e });
           continue;
         }
-        break;
-      // The thinking being written (the timeline's only `agent.delta` item) is a block of its
-      // own, never a row of a folded group of calls: it is there to be read while it is
-      // written. Stored, it stays a block of its own after the group until a call follows it
-      // there (SPEC 0.269), then it is a row of the group as above.
-      case 'agent.delta':
         break;
       case 'approval.request': {
         let g = group as Extract<Block, { kind: 'tools' }> | null;
@@ -243,9 +241,9 @@ export function buildFeed(items: Item[], timeline: Timeline): Block[] {
         if (g && last?.kind === 'call' && fits) {
           call = last.call;
           g.rows.pop();
-          if (!g.rows.some((r) => r.kind === 'call')) out.splice(out.indexOf(g), 1);
-          // The thinking before the call the card took is after the run's last call now.
-          else trim(g);
+          // A run left with no row at all is no run; one left with thinking stays before the card.
+          const at = out.indexOf(g);
+          if (!g.rows.length && at >= 0) out.splice(at, 1);
         }
         close();
         out.push({ kind: 'approval', key: it.key, event: e, call });
@@ -311,7 +309,6 @@ export function buildFeed(items: Item[], timeline: Timeline): Block[] {
     close();
     out.push({ kind: 'item', key: it.key, item: it });
   }
-  // A run at the feed's end (its turn goes on) leaves its last thinking outside too.
   close();
   return out;
 }
@@ -321,9 +318,12 @@ export function callRows(rows: ToolRow[]): Extract<ToolRow, { kind: 'call' }>[] 
   return rows.filter((r): r is Extract<ToolRow, { kind: 'call' }> => r.kind === 'call');
 }
 
-/** `running` while a call has no result and its turn goes on, else by the last call:
- *  `unfinished` without a result, `error` or `ok`. */
+/** `running` while a call has no result and its turn goes on, or while the thinking being written
+ *  is the run's last row (folded), else by the last call: `unfinished` without a result, `error`
+ *  or `ok`. */
 export function groupState(rows: ToolRow[]): 'running' | 'unfinished' | 'error' | 'ok' {
+  const lastRow = rows.at(-1);
+  if (lastRow?.kind === 'thinking' && lastRow.event.type === 'agent.delta') return 'running';
   const calls = callRows(rows);
   if (calls.some((r) => !r.result && !r.unfinished)) return 'running';
   const last = calls.at(-1);

@@ -39,6 +39,8 @@ pub struct UserRow {
     pub theme: String,
     /// `compact` | `spacious` (SPEC §3 User).
     pub look: String,
+    /// `separate` | `folded` (SPEC §3 User).
+    pub thinking: String,
     /// `custom` | `name` | `recent`: the project bar's order (SPEC §3 User).
     pub project_sort: String,
     /// The project a new session is quick-started in (SPEC §3 User); null: not picked.

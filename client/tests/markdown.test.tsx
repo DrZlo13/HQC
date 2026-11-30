@@ -42,6 +42,7 @@ function chat(events: HqcEvent[]): HTMLElement {
   events.forEach((e, i) => t.apply({ ...e, seq: i + 1 } as HqcEvent));
   const actions: ChatActions = {
     timeline: t,
+    thinking: 'separate',
     approve: async () => {},
     answer: async () => {},
     resend: () => {},

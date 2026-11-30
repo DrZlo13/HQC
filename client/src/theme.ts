@@ -3,7 +3,7 @@
 // recomputed when either changes. Status colors (waiting, online, danger, between sessions)
 // are the same in every project; light bases get darker ones.
 
-import { LOOK_NAMES, THEME_NAMES, type LookName, type ProjectColor, type Theme } from './proto';
+import { FEED_THINKING_NAMES, LOOK_NAMES, THEME_NAMES, type FeedThinking, type LookName, type ProjectColor, type Theme } from './proto';
 
 export interface Base {
   /** A light base: darker status colors, the project color darkened as text. */
@@ -159,6 +159,12 @@ export const LOOKS: { id: LookName; label: string }[] = [
  *  has none of them. */
 const COMPACT_CLASSES = ['feed-wide', 'feed-column', 'font-system', 'rail-names', 'list-compact'] as const;
 
+/** The thinking looks as the Settings page offers them (SPEC §3 User), the same on every device. */
+export const THINKING_LOOKS: { id: FeedThinking; label: string }[] = [
+  { id: 'separate', label: 'Separate' },
+  { id: 'folded', label: 'Folded' },
+];
+
 /** What stays on this device whatever the look. */
 export interface DeviceLayout {
   /** The session column's width in px, dragged by its right edge; absent: the default. */
@@ -188,6 +194,29 @@ export function applyLook(el: HTMLElement, name: LookName, device: DeviceLayout)
     localStorage.setItem(LOOK_NAME_KEY, name);
   } catch {
     // Not kept: the next load starts Spacious until `/api/me` answers.
+  }
+}
+
+const THINKING_KEY = 'hqc.thinking';
+
+/** The thinking look last applied on this device: a convenience, so the first paint after a
+ *  reload is not the wrong look before `/api/me` answers; storage that fails or is empty means
+ *  Separate. */
+export function storedThinking(): FeedThinking {
+  try {
+    const v = localStorage.getItem(THINKING_KEY);
+    return (FEED_THINKING_NAMES as readonly string[]).includes(v ?? '') ? (v as FeedThinking) : 'separate';
+  } catch {
+    return 'separate';
+  }
+}
+
+/** Remembers the thinking look `name` on this device. */
+export function rememberThinking(name: FeedThinking): void {
+  try {
+    localStorage.setItem(THINKING_KEY, name);
+  } catch {
+    // Not kept: the next load starts Separate until `/api/me` answers.
   }
 }
 

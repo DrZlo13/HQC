@@ -37,6 +37,7 @@ function settingsApp(api: Partial<Api>) {
     device: {},
     theme: () => 'warm',
     lookName: () => 'spacious',
+    thinkingName: () => 'separate',
     newSessionProject: () => undefined,
     sortedProjects: () => [],
     webSearch: WEB_SEARCHES[0],

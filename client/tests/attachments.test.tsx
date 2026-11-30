@@ -376,6 +376,7 @@ describe('rendering attachments', () => {
     t.applyAll(events);
     const actions: ChatActions = {
       timeline: t,
+      thinking: 'separate',
       approve: vi.fn(async () => {}),
       answer: vi.fn(async () => {}),
       resend: vi.fn(),
@@ -881,7 +882,7 @@ describe('rendering attachments', () => {
     const el = mount(
       <ChatItems
         items={t.items()}
-        actions={{ timeline: t, approve: vi.fn(), answer: vi.fn(), resend: vi.fn(), discard: vi.fn(), openArtifact: vi.fn() }}
+        actions={{ timeline: t, thinking: 'separate', approve: vi.fn(), answer: vi.fn(), resend: vi.fn(), discard: vi.fn(), openArtifact: vi.fn() }}
       />,
     );
     expect(el.querySelector<HTMLImageElement>('.msg-pending img')!.alt).toBe('a.png');

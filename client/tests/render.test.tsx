@@ -48,6 +48,7 @@ const NOW = Date.parse("2026-10-22T10:30:00Z");
 function show(timeline: Timeline, over: Partial<ChatActions> = {}) {
   const actions: ChatActions = {
     timeline,
+    thinking: "separate",
     approve: vi.fn(async () => {}),
     answer: vi.fn(async () => {}),
     resend: vi.fn(),
@@ -280,39 +281,6 @@ describe("the thinking being written (SPEC §6)", () => {
     expect(root.querySelector(".msg-streaming")!.textContent).toBe("Yes.");
   });
 
-  it("after a tool call stands under its folded group, not in it, and joins it once a call follows it", () => {
-    const t = new Timeline();
-    t.applyAll([call(1, "c1", "Bash", { command: "ls" }), result(2, "c1")]);
-    t.apply(thinking("Checking"));
-    const { draw } = show(t);
-    expect(buildFeed(t.items(), t).map((b) => b.kind)).toEqual(["tools", "item"]);
-    // Seen without opening the group.
-    const live = root.querySelector<HTMLDetailsElement>("details.thinking")!;
-    expect(live.closest(".tool-group")).toBeNull();
-    expect(live.querySelector("summary")!.textContent).toBe("Thinking · Checking");
-
-    t.apply(
-      ev("event.agent.thinking", (e) => {
-        e.seq = 3;
-        e.payload.text = "Checking.";
-      }),
-    );
-    draw();
-    // Stored after the run's last call, still a block of its own under the group (SPEC 0.269).
-    expect(buildFeed(t.items(), t).map((b) => b.kind)).toEqual(["tools", "item"]);
-    const kept = root.querySelector<HTMLDetailsElement>("details.thinking")!;
-    expect(kept.closest(".tool-group")).toBeNull();
-    expect(kept.querySelector("summary")!.textContent).toBe("Thinking · Checking.");
-
-    // The next call takes it into the run: a row between the two calls.
-    t.applyAll([call(4, "c2", "Read", { file_path: "a.rs" }), result(5, "c2")]);
-    draw();
-    expect(buildFeed(t.items(), t).map((b) => b.kind)).toEqual(["tools"]);
-    expect(root.querySelector("details.thinking")).toBeNull();
-    act(() => root.querySelector<HTMLButtonElement>(".tool-group-head")!.click());
-    expect(root.querySelector(".tool-group-body details.thinking .thinking-text")!.textContent).toBe("Checking.");
-  });
-
   const stored = (seq: number, text: string) =>
     ev("event.agent.thinking", (e) => {
       e.seq = seq;
@@ -323,43 +291,235 @@ describe("the thinking being written (SPEC §6)", () => {
       e.seq = seq;
       e.payload.tool = "Bash";
     });
-
-  it("a run whose next call a request card took holds its last call alone, and the thinking before that call stands after the run (SPEC 0.269)", () => {
-    // A thinking, a call, a thinking, then a call whose request the card shows: the group was
-    // "1 tool call" folding the call and the thinking after it.
+  const turn = (seq: number, text: string) =>
+    ev("event.agent.message", (e) => {
+      e.seq = seq;
+      e.payload = { text, final: false };
+    });
+  /** What each block is: its kind and key, and for a run the kinds of its rows. */
+  const shape = (t: Timeline, look: "separate" | "folded") =>
+    buildFeed(t.items(), t, look).map((b) =>
+      b.kind === "tools" ? `${b.key}:tools[${b.rows.map((r) => r.kind[0]).join("")}]` : `${b.key}:${b.kind}`,
+    );
+  /** A thinking, two calls, a thinking, a call, and the thinking being written. */
+  const walk = () => {
     const t = new Timeline();
     t.applyAll([
-      stored(1, "Starting a sampler."),
-      call(2, "c1", "Bash", { command: "ssh vm" }),
+      stored(1, "Planning."),
+      call(2, "c1", "Bash", { command: "ls" }),
       result(3, "c1"),
-      stored(4, "Updating the skill."),
-      call(5, "c2", "Bash", { command: "cp a b" }),
-      request(6),
+      call(4, "c2", "Read", { file_path: "a.rs" }),
+      result(5, "c2"),
+      stored(6, "Checking."),
+      call(7, "c3", "Bash", { command: "make" }),
+      result(8, "c3"),
     ]);
-    const blocks = buildFeed(t.items(), t);
-    expect(blocks.map((b) => b.kind)).toEqual(["item", "tools", "item", "approval"]);
-    const [, run, after] = blocks;
-    expect(run.kind === "tools" && run.rows.map((r) => r.key)).toEqual(["e2"]);
-    expect(after.kind === "item" && after.item.kind === "event" && after.item.event.seq).toBe(4);
+    t.apply(thinking("Weighing it"));
+    return t;
+  };
+
+  it("separate: each thinking is a block of its own and a run holds calls only (SPEC 0.295)", () => {
+    const t = walk();
+    expect(shape(t, "separate")).toEqual(["e1:item", "e2:tools[cc]", "e6:item", "e7:tools[c]", "t1:item"]);
   });
 
-  it("a closed run a request card takes a call from leaves the thinking before it outside, before the cards after it", () => {
-    // The subagent's card closed the run, and the request of the run's last call came after it.
+  it("separate: a call that follows a thinking moves no block that was drawn before it", () => {
+    const t = walk();
+    const before = shape(t, "separate");
+    // The thinking is stored, then the next call comes: nothing before the new blocks changes.
+    t.apply(stored(9, "Weighing it."));
+    const stored9 = shape(t, "separate");
+    expect(stored9.slice(0, 4)).toEqual(before.slice(0, 4));
+    expect(stored9).toEqual(["e1:item", "e2:tools[cc]", "e6:item", "e7:tools[c]", "t1:item"]);
+    t.applyAll([call(10, "c4", "Bash", { command: "ls" }), result(11, "c4")]);
+    expect(shape(t, "separate")).toEqual(["e1:item", "e2:tools[cc]", "e6:item", "e7:tools[c]", "t1:item", "e10:tools[c]"]);
+  });
+
+  it("folded: everything between two texts is one run, its thinking inside, the one being written too (SPEC 0.295)", () => {
+    const t = walk();
+    expect(shape(t, "folded")).toEqual(["e1:tools[tcctct]"]);
+  });
+
+  it("folded: a thinking is never a block of its own, so no block changes kind or key as the feed grows (SPEC 0.295)", () => {
+    const t = new Timeline();
+    // Every step of a turn that goes thinking, call, thinking, call, a request, thinking, text.
+    const steps: [string, () => void][] = [
+      ["a thinking being written", () => t.apply(thinking("Planning"))],
+      ["stored", () => t.apply(stored(1, "Planning."))],
+      ["a call", () => t.applyAll([call(2, "c1", "Bash", { command: "ls" }), result(3, "c1")])],
+      ["a thinking", () => t.apply(stored(4, "Checking."))],
+      ["a call and its request", () => t.applyAll([call(5, "c2", "Bash", { command: "cp a b" }), request(6)])],
+      ["a thinking after the card", () => t.apply(stored(7, "Waiting."))],
+      ["a text", () => t.apply(turn(8, "Done."))],
+    ];
+    // What is drawn before a step keeps its key and its kind through it (the thinking being
+    // written keeps its key `t1` when it is stored).
+    const kinds = () => buildFeed(t.items(), t, "folded").map((b) => `${b.key}:${b.kind}`);
+    let seen: string[] = [];
+    for (const [what, step] of steps) {
+      step();
+      const now = kinds();
+      expect(now.filter((x) => x.endsWith(":item")), what).toEqual([]);
+      expect(now.slice(0, seen.length), what).toEqual(seen);
+      seen = now;
+    }
+    expect(shape(t, "folded")).toEqual(["t1:tools[tct]", "e6:approval", "e7:tools[t]", "e8:agent"]);
+  });
+
+  it("folded: a request that takes a run's only call leaves the thinking run before the card; separate, the thinking block", () => {
+    const t = new Timeline();
+    t.applyAll([stored(1, "Starting a sampler."), call(2, "c1", "Bash", { command: "cp a b" }), request(3)]);
+    expect(shape(t, "folded")).toEqual(["e1:tools[t]", "e3:approval"]);
+    expect(shape(t, "separate")).toEqual(["e1:item", "e3:approval"]);
+  });
+
+  for (const look of ["separate", "folded"] as const) {
+    it(`${look}: the request of a call finds its run through the card of a subagent started after it`, () => {
+      const t = new Timeline();
+      t.applyAll([
+        stored(1, "Starting both."),
+        call(2, "c1", "Bash", { command: "cp a b" }),
+        call(3, "c2", "Agent", { description: "Look", prompt: "p", subagent_type: "general-purpose" }),
+        request(4),
+      ]);
+      const blocks = buildFeed(t.items(), t, look);
+      const card = blocks.find((b) => b.kind === "approval");
+      expect(card?.kind === "approval" && card.call?.payload.call_id).toBe("c1");
+      expect(blocks.map((b) => b.kind)).toEqual(look === "folded" ? ["tools", "subagent", "approval"] : ["item", "subagent", "approval"]);
+      expect(blocks[0].key).toBe("e1");
+      const run = blocks[0];
+      // The Bash call is the card's now, not a row of the run.
+      expect(run.kind === "tools" ? run.rows.map((r) => r.kind[0]).join("") : "").toBe(look === "folded" ? "t" : "");
+    });
+  }
+
+  it("folded: an agent's text ends the run, and what follows it opens another", () => {
     const t = new Timeline();
     t.applyAll([
-      call(1, "c1", "Read", { file_path: "a.rs" }),
+      call(1, "c1", "Bash", { command: "ls" }),
       result(2, "c1"),
-      stored(3, "Running it."),
-      call(4, "c2", "Bash", { command: "make" }),
-      call(5, "a1", "Agent", { description: "Check", prompt: "Check it" }),
-      request(6),
+      stored(3, "Checking."),
+      turn(4, "It is fine."),
+      stored(5, "Again."),
+      call(6, "c2", "Bash", { command: "ls" }),
+      result(7, "c2"),
     ]);
-    const blocks = buildFeed(t.items(), t);
-    expect(blocks.map((b) => b.kind)).toEqual(["tools", "item", "subagent", "approval"]);
-    const [run, after, , card] = blocks;
-    expect(run.kind === "tools" && run.rows.map((r) => r.key)).toEqual(["e1"]);
-    expect(after.kind === "item" && after.item.kind === "event" && after.item.event.seq).toBe(3);
-    expect(card.kind === "approval" && card.call?.seq).toBe(4);
+    expect(shape(t, "folded")).toEqual(["e1:tools[ct]", "e4:agent", "e5:tools[tc]"]);
+    expect(shape(t, "separate")).toEqual(["e1:tools[c]", "e3:item", "e4:agent", "e5:item", "e6:tools[c]"]);
+  });
+
+  it("folded: a thinking begun while a text is written stands under that text, and stays there once it is stored", () => {
+    const t = new Timeline();
+    t.applyAll([call(1, "c1", "Bash", { command: "ls" }), result(2, "c1")]);
+    t.apply(ev("event.agent.delta", (e) => (e.payload.text = "It is fine.")));
+    t.apply(thinking("Next"));
+    // The text being written is drawn after the blocks; the thinking is not a row of the run above it.
+    expect(shape(t, "folded")).toEqual(["e1:tools[c]", "t1:tools[t]"]);
+    t.applyAll([turn(3, "It is fine."), stored(4, "Next.")]);
+    expect(shape(t, "folded")).toEqual(["e1:tools[c]", "e3:agent", "e4:tools[t]"]);
+  });
+
+  for (const look of ["separate", "folded"] as const) {
+    it(`${look}: a request card that takes the run's last call leaves the earlier calls in their run`, () => {
+      const t = new Timeline();
+      t.applyAll([
+        call(1, "c1", "Read", { file_path: "a.rs" }),
+        result(2, "c1"),
+        stored(3, "Running it."),
+        call(4, "c2", "Bash", { command: "make" }),
+        request(5),
+      ]);
+      expect(shape(t, look)).toEqual(look === "folded" ? ["e1:tools[ct]", "e5:approval"] : ["e1:tools[c]", "e3:item", "e5:approval"]);
+    });
+
+    it(`${look}: an input typed while the thinking was written stands under it (SPEC 0.108)`, () => {
+      const t = new Timeline();
+      t.applyAll([
+        call(1, "c1", "Bash", { command: "ls" }),
+        result(2, "c1"),
+        ev("event.user.message", (e) => {
+          e.seq = 3;
+          e.payload.during_text = true;
+        }),
+        stored(4, "Checking."),
+      ]);
+      const blocks = buildFeed(t.items(), t, look);
+      const last = blocks.at(-1)!;
+      expect(last.kind === "item" && last.item.kind === "event" && last.item.event.type).toBe("user.message");
+      // The thinking is above it, in a run or on its own.
+      const above = blocks.at(-2)!;
+      expect(above.kind === "tools" ? above.rows.at(-1)!.key : above.key).toBe("e4");
+    });
+  }
+
+  it("draws the thinking in the run when folded, and outside it when separate", () => {
+    const t = walk();
+    show(t, { thinking: "folded" });
+    expect(root.querySelectorAll(".feed-block")).toHaveLength(1);
+    expect(root.querySelector("details.thinking")).toBeNull();
+    act(() => root.querySelector<HTMLButtonElement>(".tool-group-head")!.click());
+    expect([...root.querySelectorAll(".tool-group-body details.thinking summary")].map((s) => s.textContent)).toEqual([
+      "Thinking · Planning.",
+      "Thinking · Checking.",
+      "Thinking · Weighing it",
+    ]);
+    render(null, root);
+    show(t, { thinking: "separate" });
+    // Each on a block of its own, outside the runs, which hold their calls.
+    expect([...root.querySelectorAll("details.thinking > summary")].map((s) => s.textContent)).toEqual([
+      "Thinking · Planning.",
+      "Thinking · Checking.",
+      "Thinking · Weighing it",
+    ]);
+    expect(root.querySelectorAll(".tool-group details.thinking")).toHaveLength(0);
+    expect(root.querySelectorAll(".tool-group")).toHaveLength(2);
+  });
+
+  it("folded: a run of thinking only has the thinking for its head, and the usual head, in the same element, once a call joins", () => {
+    const t = new Timeline();
+    t.apply(stored(1, "Planning the move."));
+    const { draw } = show(t, { thinking: "folded" });
+    const head = () => root.querySelector<HTMLButtonElement>(".tool-group-head")!;
+    const first = head();
+    expect(first.textContent).toBe("Thinking · Planning the move.");
+    expect(first.textContent).not.toContain("tool call");
+    expect(root.querySelector(".thinking")).toBeNull();
+    // Opened, it shows the thinking as its row; the mark is not a pulse for a stored thinking.
+    act(() => first.click());
+    expect(root.querySelector(".tool-group-body details.thinking summary")!.textContent).toBe("Thinking · Planning the move.");
+    expect(first.querySelector(".pulse-dot")).toBeNull();
+    // A call joins: the same head element, the usual text, the group still open.
+    t.applyAll([call(2, "c1", "Bash", { command: "ls" }), result(3, "c1")]);
+    draw();
+    expect(head()).toBe(first);
+    expect(first.textContent).toContain("1 tool call");
+    expect(first.textContent).not.toContain("Thinking");
+    expect(first.getAttribute("aria-expanded")).toBe("true");
+    expect(root.querySelectorAll(".tool-group-body details.thinking")).toHaveLength(1);
+  });
+
+  it("folded: a run of the thinking being written pulses, and stops when it is stored", () => {
+    const t = new Timeline();
+    t.apply(thinking("Weighing"));
+    const { draw } = show(t, { thinking: "folded" });
+    // The gutter's mark of the one-column feed (Compact) says the same as the head's.
+    const gutter = () => root.querySelector(".feed-block > .feed-mark")!.className.replace("feed-mark feed-mark-", "");
+    expect(root.querySelector(".tool-group-head")!.textContent).toBe("Thinking · Weighing");
+    expect(root.querySelector(".tool-group-head .pulse-dot")).not.toBeNull();
+    expect(gutter()).toBe("running");
+    t.apply(stored(1, "Weighing it."));
+    draw();
+    expect(root.querySelector(".tool-group-head")!.textContent).toBe("Thinking · Weighing it.");
+    expect(root.querySelector(".tool-group-head .pulse-dot")).toBeNull();
+    expect(root.querySelector(".tool-group-head .mark")).toBeNull();
+    // A stored thinking folds as a thinking does, not a call that is done.
+    expect(gutter()).toBe("fold");
+    // A run whose calls are done pulses again while a thinking is written in it.
+    t.applyAll([call(2, "c1", "Bash", { command: "ls" }), result(3, "c1")]);
+    t.apply(thinking("Next"));
+    draw();
+    expect(root.querySelector(".tool-group-head .pulse-dot")).not.toBeNull();
+    expect(gutter()).toBe("running");
   });
 
   const ends: [string, (t: Timeline) => void][] = [
@@ -545,7 +705,7 @@ describe("an input that came while the agent's text was being written (SPEC §6)
   it("a final answer keeps its usage line in its block", () => {
     const t = new Timeline();
     t.applyAll([input(1, true), answer(2), ev("event.usage", withSeq(3))]);
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["agent", "item"]);
     const [first] = blocks;
     expect(first.kind === "agent" ? first.usage?.seq : undefined).toBe(3);
@@ -1271,6 +1431,7 @@ describe("approval.request (T26 card)", () => {
       document.body.appendChild(root);
       const actions: ChatActions = {
         timeline: t,
+        thinking: "separate",
         approve: vi.fn(async () => {}),
         answer: vi.fn(async () => {}),
         resend: vi.fn(),
@@ -2938,7 +3099,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
       e.payload.agents = agents;
     });
   const state = (t: Timeline, id: string) => {
-    const b = buildFeed(t.items(), t).find(
+    const b = buildFeed(t.items(), t, "separate").find(
       (x) => x.kind === "subagent" && x.call.payload.call_id === id,
     );
     return b?.kind === "subagent" ? subagentState(b.call, b.result, t) : undefined;
@@ -2953,7 +3114,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     t.apply(result(5, "b"));
     t.apply(result(6, "ag"));
     t.apply(call(7, "tk", "Task", AGENT));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["tools", "subagent", "tools", "subagent-end", "subagent"]);
     const [bash, ag, read, end, tk] = blocks;
     expect(bash.kind === "tools" && bash.rows.length).toBe(1);
@@ -3256,7 +3417,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     t.apply(notification(61, "ag", "completed", "a52af2b436ded4cea", "## Report\n\nThe nets are **fixed**."));
     // After a restart the CLI reports a subagent cut off by it without its call.
     t.apply(notification(124, undefined, "failed", "b11", "Agent \"Check the board\" failed"));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => (b.kind === "subagent-end" ? [b.kind, b.call.payload.call_id, b.end.seq] : b.kind))).toEqual([
       "subagent",
       "subagent",
@@ -3305,7 +3466,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     t.apply(failure(256, "e", "4", "The subagent crashed"));
     t.apply(call(257, "st", "Agent", AGENT));
     t.apply(failure(258, "st", "[Request interrupted by user for tool use]"));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => (b.kind === "subagent-end" ? [b.kind, b.end.seq] : b.kind))).toEqual([
       "subagent",
       ["subagent-end", 254],
@@ -3396,7 +3557,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
         e.ts = at(4);
       }),
     );
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["subagent", "subagent-end", "approval"]);
     const request = blocks[2];
     expect(request.kind === "approval" && request.call?.payload.call_id).toBe("sh");
@@ -3414,7 +3575,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
         e.ts = at(4);
       }),
     );
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["tools", "subagent", "approval"]);
     const [group, , request] = blocks;
     expect(group.kind === "tools" && group.rows.length).toBe(1);
@@ -3445,7 +3606,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     t.apply(result(2, "sh"));
     t.apply(notification(61, "sh", "completed", "b1", 'Background command "cargo build" completed (exit code 0)'));
     t.apply(attachment(62, "b1.output"));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     // No block of its own: the line takes the file.
     expect(blocks.map((b) => b.kind)).toEqual(["tools", "task"]);
     expect(blocks[1].kind === "task" && blocks[1].files.length).toBe(1);
@@ -3462,7 +3623,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     t.apply(result(2, "sh"));
     t.apply(notification(61, "sh", "completed", "b1", 'Background command "cargo build" completed (exit code 0)'));
     t.apply(attachment(62, "report.txt"));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["tools", "task", "item"]);
     expect(blocks[1].kind === "task" && blocks[1].files.length).toBe(0);
     show(t);
@@ -3480,7 +3641,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     t.apply(call(62, "r1", "Read", { file_path: "a.txt" }));
     t.apply(attachment(63, "b1.output"));
     t.apply(call(64, "r2", "Read", { file_path: "b.txt" }));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["tools", "task", "tools"]);
     expect(blocks[2].kind === "tools" && blocks[2].rows.length).toBe(2);
   });
@@ -5185,10 +5346,10 @@ describe("the feed like the Claude Code tab", () => {
     t.apply(call(4, "c3", "Bash"));
     t.apply(mk(5, "approval.request", { request_id: "r1", tool: "Bash", description: "run", options: [] }));
     t.apply(mk(6, "agent.message", { text: "between", final: true }));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "folded");
     const kinds = blocks.map((b) => b.kind);
     expect(kinds).toEqual(["tools", "approval", "agent"]);
-    // The thinking row is inside the group of calls that starts at seq 1, the request's call in its card.
+    // Folded, the thinking row is inside the group of calls that starts at seq 1, the request's call in its card.
     expect(drawingBlock(blocks, 2)).toBe(0);
     expect(drawingBlock(blocks, 3)).toBe(0);
     expect(drawingBlock(blocks, 4)).toBe(1);
@@ -5199,7 +5360,7 @@ describe("the feed like the Claude Code tab", () => {
     const r = new Timeline();
     r.apply(mk(10, "peer.message", { from_session_id: "other", text: "what?", mode: "ask", artifact_ids: [] }));
     r.apply(mk(11, "agent.message", { text: "this", final: true, in_reply_to: r.events()[0].event_id }));
-    const reply = buildFeed(r.items(), r).filter((b) => b.kind === "reply-to");
+    const reply = buildFeed(r.items(), r, "separate").filter((b) => b.kind === "reply-to");
     expect(reply).toHaveLength(1);
     expect(drawingBlock(reply, 10)).toBe(0);
     expect(drawingBlock(reply, 11)).toBe(0);
@@ -5207,7 +5368,7 @@ describe("the feed like the Claude Code tab", () => {
     const q = new Timeline();
     q.apply(mk(20, "side.question", { text: "q?" }));
     q.apply(mk(21, "side.answer", { question: q.events()[0].event_id, text: "a" }));
-    const sides = buildFeed(q.items(), q);
+    const sides = buildFeed(q.items(), q, "separate");
     expect(drawingBlock(sides, 21, q.events()[0].event_id)).toBe(0);
     expect(drawingBlock(sides, 21)).toBeUndefined();
   });
@@ -5220,7 +5381,7 @@ describe("the feed like the Claude Code tab", () => {
     t.apply(mk(2, "tool.result", { call_id: "a", error: false, result_preview: '{"from":"other","reply":"the reply"}' }));
     t.apply(mk(3, "tool.call", { call_id: "b", tool: "Agent", args_preview: '{"description":"d","prompt":"p"}' }));
     t.apply(mk(4, "tool.result", { call_id: "b", error: false, result_preview: "the report" }));
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["sent", "reply-from", "subagent", "subagent-end"]);
     expect([1, 2, 3, 4].map((seq) => drawingBlock(blocks, seq))).toEqual([0, 1, 2, 3]);
   });
@@ -5412,12 +5573,12 @@ describe("goal", () => {
       });
     const t = new Timeline();
     for (const e of [call(1), goalEvent(2, "set"), call(3), goalEvent(4, "cleared")]) t.apply(e);
-    const blocks = buildFeed(t.items(), t);
+    const blocks = buildFeed(t.items(), t, "separate");
     expect(blocks.map((b) => b.kind)).toEqual(["tools"]);
     expect((blocks[0] as any).rows).toHaveLength(2);
     const shown = new Timeline();
     shown.apply(goalEvent(1, "unmet"));
-    expect(buildFeed(shown.items(), shown)).toHaveLength(1);
+    expect(buildFeed(shown.items(), shown, "separate")).toHaveLength(1);
   });
 
   it("draws a goal's end and each check that failed as the runtime's terminal does", () => {

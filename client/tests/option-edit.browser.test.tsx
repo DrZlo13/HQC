@@ -52,6 +52,7 @@ async function open(width: number) {
   );
   const actions: ChatActions = {
     timeline: t,
+    thinking: 'separate',
     approve: async () => {},
     answer: async () => {},
     resend: () => {},

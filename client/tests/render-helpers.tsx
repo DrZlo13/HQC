@@ -11,6 +11,7 @@ export function renderChatToElement(chat: ChatSession, overrides: Partial<ChatAc
   win.document.body.appendChild(el as never);
   const actions: ChatActions = {
     timeline: chat.timeline,
+    thinking: 'separate',
     approve: (r, o, m) => chat.approve(r, o, m),
     answer: (r, a) => chat.answer(r, a),
     resend: (op) => chat.resend(op),

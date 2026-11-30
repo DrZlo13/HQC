@@ -11,7 +11,7 @@ import type { SecretFields } from '../api';
 import type { AppState } from '../app';
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, GoalNote, HqcEvent, ModelProvider, SessionState, Usage } from '../proto';
+import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, FeedThinking, GoalNote, HqcEvent, ModelProvider, SessionState, Usage } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
@@ -123,6 +123,8 @@ export interface ChatActions {
    *  text, a permission card's reply and edited folder rules) past leaving the chat; without it
    *  they live in the card only. */
   answerDrafts?: Pick<AppState, 'answerDraft' | 'setAnswerDraft'>;
+  /** How the feed draws the agent's thinking (SPEC 0.295), the user's setting. */
+  thinking: FeedThinking;
   approve(requestId: string, optionId: string, message?: string): Promise<void>;
   /** `action`: the person's choice on an MCP server's request. */
   answer(requestId: string, answers: Record<string, ClarifyAnswer>, action?: ClarifyAction): Promise<void>;
@@ -190,7 +192,7 @@ export interface ChatActions {
 }
 
 export function ChatItems({ items, actions }: { items: Item[]; actions: ChatActions }) {
-  return <FeedBlocks blocks={buildFeed(items, actions.timeline)} actions={actions} />;
+  return <FeedBlocks blocks={buildFeed(items, actions.timeline, actions.thinking)} actions={actions} />;
 }
 
 /** `swipe`: the messages in it are quoted by a swipe to the left (swipequote.ts): the chat's own
@@ -264,6 +266,8 @@ function gutter(b: Block, actions: ChatActions): Gutter {
     case 'tools': {
       const state = groupState(b.rows);
       if (state === 'running') return { mark: mark('running', <span class="pulse-dot" />) };
+      // A run of thinking only (folded) folds as a thinking does.
+      if (!callRows(b.rows).length) return { mark: mark('fold', <IconChevron size={12} />) };
       // A call its turn left without a result is marked as a failed one, as the VS Code tab does.
       return { mark: state === 'ok' ? mark('ok', <IconCheck size={13} />) : mark('error', <IconCross size={13} />) };
     }
@@ -1375,6 +1379,12 @@ export function StreamingMessage({ text }: { text: string }) {
   );
 }
 
+/** The text of a thinking's line, after "Thinking · ": cut where the line ends, 2000 characters
+ *  are wider than any window. */
+function thinkingLine(event: EventOf<'agent.thinking' | 'agent.delta'>): string {
+  return oneLine(event.payload.text.slice(0, 2000), 2000);
+}
+
 /** The thinking, stored or being written: drawn the same, so nothing moves when it is stored. */
 function Thinking({ event }: { event: EventOf<'agent.thinking' | 'agent.delta'> }) {
   const copy = <CopyButton text={event.payload.text} icon />;
@@ -1382,10 +1392,9 @@ function Thinking({ event }: { event: EventOf<'agent.thinking' | 'agent.delta'> 
     <details class="thinking">
       <summary>
         <IconChevron size={12} />
-        {/* Cut where the line ends: 2000 characters are wider than any window. */}
         <span class="thinking-peek">
           <span class="thinking-label">Thinking · </span>
-          {oneLine(event.payload.text.slice(0, 2000), 2000)}
+          {thinkingLine(event)}
         </span>
         {/* Folded, the buttons stand in the summary; open, at the end of the text (the CSS hides these). */}
         <MessageButtons>{copy}</MessageButtons>
@@ -1402,10 +1411,16 @@ function Thinking({ event }: { event: EventOf<'agent.thinking' | 'agent.delta'> 
 
 /** A run of tool calls, collapsed: "N tool calls · time", then the call's line and its result
  *  when it is one, else the tools it called, each once, in the order first called; open, a row
- *  per call (T26). Under it, a line with the page each of its `Artifact` calls published. */
+ *  per call (T26). Under it, a line with the page each of its `Artifact` calls published. A run
+ *  of thinking only (folded, SPEC 0.295) has the first thinking for its head, "Thinking · …", and
+ *  the usual head once a call joins: the same element, so an open run stays open. */
 function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   const calls = callRows(block.rows);
+  // Thinking rows only (folded): the first thinking is the head, without the mark of a call's
+  // state, except the pulse while the thinking is being written.
+  const first = block.rows[0];
+  const thought = !calls.length && first?.kind === 'thinking' ? first.event : undefined;
   const state = groupState(block.rows);
   const ms = groupDuration(block.rows);
   const n = count(calls.length, 'tool call');
@@ -1431,13 +1446,21 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
   const unique = [...new Set(pages)];
   return (
     <>
-      <div class={`tool-group tool-${state} ${open ? 'is-open' : ''}`}>
+      {/* `tool-thoughts`: a stored run of thinking only, whose chevron is the gutter's in Compact. */}
+      <div class={`tool-group tool-${state} ${thought && state !== 'running' ? 'tool-thoughts' : ''} ${open ? 'is-open' : ''}`}>
         <button type="button" class="tool-group-head" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span class="chevron">
             <IconChevron />
           </span>
-          <StateMark state={state} />
-          <span class="tool-stats">{stats}</span>
+          {(!thought || state === 'running') && <StateMark state={state} />}
+          {thought ? (
+            <span class="tool-peek">
+              <span class="thinking-label">Thinking · </span>
+              {thinkingLine(thought)}
+            </span>
+          ) : (
+            <span class="tool-stats">{stats}</span>
+          )}
           {peek ? (
             <>
               <span class="tool-peek mono">{peek}</span>

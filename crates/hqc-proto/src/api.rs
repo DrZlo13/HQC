@@ -777,6 +777,33 @@ impl Look {
     }
 }
 
+/// How the feed draws the agent's thinking (SPEC §3 User), the same on every device of the
+/// user: `separate` — each thinking on a line of its own, splitting a run of tool calls;
+/// `folded` — everything between the agent's texts folds into one run of tool calls, its
+/// thinking inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedThinking {
+    #[default]
+    Separate,
+    Folded,
+}
+
+impl FeedThinking {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FeedThinking::Separate => "separate",
+            FeedThinking::Folded => "folded",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [FeedThinking::Separate, FeedThinking::Folded]
+            .into_iter()
+            .find(|t| t.as_str() == s)
+    }
+}
+
 /// The order of the project bar (SPEC §3 User), the same on every device of the user, the
 /// favorite projects first in each: `custom` — the user's own (`PUT /api/me/project_order`);
 /// `name` — by the shown name; `recent` — by the latest activity of the project's sessions.
@@ -1365,6 +1392,9 @@ pub struct Me {
     /// The client's look; `spacious` from hubs before it.
     #[serde(default)]
     pub look: Look,
+    /// How the feed draws the agent's thinking; `separate` from hubs before it.
+    #[serde(default)]
+    pub thinking: FeedThinking,
     /// The project bar's order; `custom` from hubs before it.
     #[serde(default)]
     pub project_sort: ProjectSort,
@@ -1399,6 +1429,9 @@ pub struct PatchMe {
     /// `compact` | `spacious`; anything else `422`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// `separate` | `folded`; anything else `422`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<FeedThinking>,
     /// `custom` | `name` | `recent`; anything else `422`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_sort: Option<ProjectSort>,
@@ -1922,10 +1955,17 @@ mod tests {
         let m: PatchMe = roundtrip(include_str!("../examples/wire/api.me.patch.request.json"));
         assert_eq!(m.theme, Some(Theme::Graphite));
         assert_eq!(m.look, Some(Look::Compact));
+        assert_eq!(m.thinking, Some(FeedThinking::Folded));
         let me: Me = roundtrip(include_str!("../examples/wire/api.me.json"));
         assert_eq!(me.theme, Theme::Contrast);
         assert_eq!(me.look, Look::Compact);
+        assert_eq!(me.thinking, FeedThinking::Folded);
         assert!(serde_json::from_str::<PatchMe>(r#"{"look":"dense"}"#).is_err());
+        assert!(serde_json::from_str::<PatchMe>(r#"{"thinking":"open"}"#).is_err());
+        for t in [FeedThinking::Separate, FeedThinking::Folded] {
+            assert_eq!(FeedThinking::parse(t.as_str()), Some(t));
+            assert_eq!(serde_json::to_value(t).unwrap(), t.as_str());
+        }
         for l in [Look::Compact, Look::Spacious] {
             assert_eq!(Look::parse(l.as_str()), Some(l));
             assert_eq!(serde_json::to_value(l).unwrap(), l.as_str());

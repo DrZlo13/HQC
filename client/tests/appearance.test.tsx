@@ -475,7 +475,7 @@ it('waits for a reload once a quick message is typed, and lets it go when the fo
 it('picks the app theme on the Settings page: a light tile applies at once and goes to the hub', async () => {
   location.hash = '#/settings';
   await until('theme tiles', () => $$('.theme-group .base-pick').length === 6);
-  expect($$('.page-body h2').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'New session', 'Quick messages', 'Web search', 'Keys', 'Models', 'MCP servers', 'Skills', 'Notifications', 'This device', 'Workers']);
+  expect($$('.page-body h2').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking', 'New session', 'Quick messages', 'Web search', 'Keys', 'Models', 'MCP servers', 'Skills', 'Notifications', 'This device', 'Workers']);
   expect($$('.theme-group-label').map((l) => l.textContent)).toEqual(['Dark', 'Light']);
   expect($('.base-pick[aria-pressed=true]')!.textContent).toBe('Warm');
   button('Graphite', '[aria-label="Light themes"]')!.click();
@@ -579,6 +579,19 @@ it('sets the look from "Settings" on the document root and on the hub', async ()
   expect((await app.api.me()).look).toBe('spacious');
   expect($('.rail-name')).toBeNull();
   expect($$('input[type=checkbox]')).toEqual([]);
+});
+
+it('sets the thinking look from "Settings" on the hub', async () => {
+  location.hash = '#/settings';
+  const pick = (label: string) => button(label, '[aria-label=Thinking]');
+  (await until('thinking switch', () => pick('Folded')))!.click();
+  await until('folded', () => app.thinkingName() === 'folded');
+  expect(pick('Folded')!.getAttribute('aria-pressed')).toBe('true');
+  // On the hub (`PATCH /api/me`), as another device sees it after a reload.
+  expect((await app.api.me()).thinking).toBe('folded');
+  pick('Separate')!.click();
+  await until('separate', () => app.thinkingName() === 'separate');
+  expect((await app.api.me()).thinking).toBe('separate');
 });
 
 it('picks the web search of selected text in "Settings"', async () => {

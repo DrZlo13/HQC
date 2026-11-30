@@ -217,11 +217,7 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
         // Only the server's own page: the handlers are there in every frame, and an agent's HTML
         // attachment is a frame of the feed (client/src/ui/attachments.tsx), which could draw a
         // card of its own whose Allow answers a real request.
-        // A security origin's port is 0 for the scheme's default.
-        let origin = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame,
-              server.isOwnOrigin(scheme: origin.protocol, host: origin.host,
-                                 port: origin.port == 0 ? nil : origin.port) else { return }
+        guard isServerPage(message.frameInfo) else { return }
         guard let m = message.body as? [String: Any] else { return }
         if message.name == ChromeScript.handlerName {
             if let css = m["background"] as? String, let color = Self.color(css: css) {
@@ -258,6 +254,15 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
             requestID: m["request_id"] as? String,
             allowOption: m["allow_option"] as? String,
             denyOption: m["deny_option"] as? String))
+    }
+
+    // True for the main frame of the server's own page, not for a frame inside it.
+    // A security origin's port is 0 for the scheme's default.
+    private func isServerPage(_ frame: WKFrameInfo) -> Bool {
+        let origin = frame.securityOrigin
+        return frame.isMainFrame
+            && server.isOwnOrigin(scheme: origin.protocol, host: origin.host,
+                                  port: origin.port == 0 ? nil : origin.port)
     }
 
     // A computed CSS colour, `rgb(r, g, b)` or `rgba(r, g, b, a)`; nil for anything else and
@@ -382,6 +387,19 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // VS Code's links (the header's Open in VS Code, a ⌘-clicked path in a message,
+        // client/src/ui/vscode.ts): WKWebView cannot load them and fails without a word, so the
+        // system opens them, as a browser does. Only from the server's own page, as the script
+        // messages: an agent's HTML attachment is a frame of the feed.
+        if let url = navigationAction.request.url, url.scheme?.lowercased() == "vscode" {
+            // `sourceFrame` is declared non-optional, yet WebKit may give none: `isMainFrame`
+            // sent to nil is false, so such a navigation is no server page's.
+            if isServerPage(navigationAction.sourceFrame) {
+                NSWorkspace.shared.open(url)
+            }
+            decisionHandler(.cancel)
+            return
+        }
         // Only intercept explicit link clicks to a different host; let redirects and
         // form submits through so sign-in flows on other hosts keep working.
         if navigationAction.navigationType == .linkActivated,

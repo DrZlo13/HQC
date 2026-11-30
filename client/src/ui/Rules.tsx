@@ -305,9 +305,9 @@ export function RulesScreen({
               <span class="rules-group-name">Everything else</span>
               <span class="rules-group-text">
                 {mode === 'ask'
-                  ? 'This folder runs in Ask: a permission card appears in the session. (In Auto, the classifier would decide.)'
+                  ? "This folder runs in Ask: a permission card appears in the session. (In Auto, Claude Code's classifier would decide, Codex and ACP agents by their own sandbox or auto mode.)"
                   : mode === 'auto'
-                    ? 'This folder runs in Auto: the classifier decides. (In Ask, a permission card would appear.)'
+                    ? "This folder runs in Auto: Claude Code's classifier decides, Codex and ACP agents by their own sandbox or auto mode. (In Ask, a permission card would appear.)"
                     : 'This folder runs in Allow all: it runs without asking, except for the ask rules here and where Claude Code asks in every mode (its safety checks, tools that need a person). (In Ask, a permission card would appear.)'}
               </span>
             </div>
@@ -345,7 +345,7 @@ function CheckView({
     mode === 'ask'
       ? 'A permission card will appear.'
       : mode === 'auto'
-        ? 'In Auto, the classifier decides.'
+        ? "In Auto, Claude Code's classifier decides, Codex and ACP agents by their own sandbox or auto mode."
         : 'In Allow all, it runs without asking unless an ask rule matches or Claude Code asks for it in every mode (its safety checks, tools that need a person).';
   let label = '—';
   let kind = 'none';
@@ -382,7 +382,7 @@ function CheckView({
           <>The worker can’t split this command into simple parts, so no rule covers it. {card}</>
         ) : r.parts > 1 ? (
           <>
-            {r.uncovered} of {r.parts} parts not covered. {mode === 'ask' ? 'A permission card will appear.' : mode === 'auto' ? 'The classifier decides.' : 'It runs without asking.'}
+            {r.uncovered} of {r.parts} parts not covered. {mode === 'ask' ? 'A permission card will appear.' : mode === 'auto' ? "Claude Code's classifier decides, Codex and ACP agents by their own sandbox or auto mode." : 'It runs without asking.'}
           </>
         ) : (
           <>{card}</>

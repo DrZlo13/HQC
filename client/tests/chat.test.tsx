@@ -133,6 +133,35 @@ describe('permission mode', () => {
     expect(api.patchSession).not.toHaveBeenCalled();
   });
 
+  it("says what a mode means in the session's runtime: Claude Code, Codex, an ACP agent", async () => {
+    const confirm = vi.fn((_line: string) => false);
+    vi.stubGlobal('confirm', confirm);
+    try {
+      for (const [extra, says, not] of [
+        [{}, "Claude Code's classifier", 'sandbox'],
+        [{ runtime: 'codex' }, 'Codex', 'classifier'],
+        [{ runtime: 'acp', acp_agent: 'agy' }, "agent's own auto mode", 'Claude'],
+      ] as const) {
+        if (root) render(null, root);
+        document.body.innerHTML = '';
+        const { app } = setup('idle', { effective_permission_mode: 'auto', ...extra });
+        await mount(app);
+        expect($('.perm-auto')!.getAttribute('title')).toContain(says);
+        expect($('.perm-auto')!.getAttribute('title')).not.toContain(not);
+        const items = await menu();
+        expect(items.find((b) => b.textContent === 'Auto')!.title).toContain(says);
+        const all = items.find((b) => b.textContent === 'Allow all')!;
+        await act(async () => all.click());
+        const line = confirm.mock.calls.at(-1)![0];
+        expect(line.startsWith('Switch to Allow all?')).toBe(true);
+        if ('runtime' in extra) expect(line).not.toContain('Claude');
+        else expect(line).toBe(ALLOW_ALL_CONFIRM);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('switches to Auto after a one-line confirmation and back to Ask without one', async () => {
     const { app, api } = setup('idle', { effective_permission_mode: 'ask' });
     await mount(app);
@@ -3246,7 +3275,7 @@ describe('the session\'s tokens in the header (SPEC 0.229)', () => {
     await mount(app);
     expect($('.chat-cost')!.textContent).toBe('$2.25 · 3.4M tokens this session');
     expect($('.chat-cost')!.getAttribute('title')).toBe(
-      '3,412,345 tokens: input, output, cache reads and cache writes, as Claude Code counts them for the cost',
+      '3,412,345 tokens: input, output, cache reads and cache writes, as the agent counts them for the cost',
     );
   });
 
@@ -3348,7 +3377,7 @@ describe('context and cache in the header (SPEC 0.222)', () => {
       expect([...$('.chat-meta')!.children].map((c) => c.classList[0]).slice(-3)).toEqual(['chat-cost', 'sep', 'chat-context']);
       expect(row()!.textContent).toBe('34% context · cache 40:00');
       expect(row()!.getAttribute('title')).toBe(
-        `329k of 967k tokens before auto-compaction\nClaude's cache of this session ends at ${endsAt}; a message after that reads the whole context again`,
+        `329k of 967k tokens before auto-compaction\nThe model's cache of this session ends at ${endsAt}; a message after that reads the whole context again`,
       );
       await act(async () => void vi.advanceTimersByTime(1000));
       expect(row()!.textContent).toBe('34% context · cache 39:59');

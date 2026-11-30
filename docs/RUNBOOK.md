@@ -12,7 +12,7 @@ Diagram:
 phone / browser ──HTTPS──> Cloudflare (Access) ──Tunnel──> cloudflared ──> hqc-hub :8080 ──> Postgres
                                                                              ^
 home-mac: hqc-worker run ──HTTPS/WSS /worker/* (no Access, worker token)─────┘
-          └─ claude -p (subscription logged in on this machine)
+          └─ claude -p, codex app-server, ACP agents (signed in on this machine)
 ```
 
 ## 0. Build

@@ -2886,8 +2886,9 @@ chat's notice "Not renamed: …"; not for an archived or a service session, a ro
 agent included. Since 0.292 on a computer a copy button after the pencil, shown on hover like it
 (after the title of an archived session, which has no pencil), copies the session's address
 `<project-slug>/<session-slug>` (§7), not its title: the address is what names the session to
-another session's agent; its tooltip is "Copy the address <address>". Not for the worker's
-service session, whose address no hub tool takes.
+another session's agent; its tooltip is "Copy the address <address>". On a phone the button
+stands right after the title, always shown, and a tap on it copies without renaming. Not for the
+worker's service session, whose address no hub tool takes.
 While the agent works (`running`, `waiting`, `queued`, and since 0.212 an `idle`
 session whose subagents or background tasks still work after its turn, which the header shows
 as Running; not an archived or a service session, a room or one paused already) "Pause" (§17.3;
@@ -9165,9 +9166,9 @@ without a hub each of these would have to be done peer-to-peer.
 address, by which another session's agent sends to it, reads it or renames it (§7). On a
 computer a copy button after the rename pencil, shown on hover like it, copies the address
 `<project-slug>/<session-slug>`; it is also on an archived session, which has no pencil, and
-is as small as the pencil, so the title's line keeps its height. Not on the worker's service
-session, whose address no hub tool takes, nor on a phone, where the title itself is tapped to
-rename.
+is as small as the pencil, so the title's line keeps its height. On a phone, where a tap on the
+title renames it, the button stands right after the title, always shown, and its own tap only
+copies. Not on the worker's service session, whose address no hub tool takes.
 
 ### 0.290 → 0.291 (a request card's answers kept like the draft)
 §6: what was chosen and typed on an open question card, and the reply and the edited folder rules

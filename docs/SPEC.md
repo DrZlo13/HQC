@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.294, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.295, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -174,7 +174,7 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 (OpenRouter, Anthropic API; encrypted with the hub's master key, which lives in the hub's
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
-`look`, `project_sort`, `new_session_project_id`, `quick_messages`.
+`look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -190,6 +190,15 @@ the platform's UI font instead of Inter, each project's full name on the project
 per session in the session list; Spacious has none of that (§6 client layout). The client
 applies it as `theme`: until `/api/me` answers, the look last applied on this device
 (`hqc.lookName`), without it `spacious`.
+
+`thinking` (since 0.295, hub migration `0066_user_thinking`) — how the feed draws the agent's
+thinking: `separate` (default) | `folded`, the same on every device of the user (`PATCH
+/api/me`, §6). Separate: each thinking is a block of its own and ends the run of tool calls
+before it, so a run holds calls only; folded: everything between two of the agent's texts is one
+run of tool calls and the thinking is a row in it, a run of thinking only is a run too (§6 the
+feed). The client applies it as
+`look`: until `/api/me` answers, the one last applied on this device (`hqc.thinking`), without
+it `separate`.
 
 `project_sort` (since 0.114, hub migration `0040_project_sort`) — the order of the project
 bar: `custom` (default; the user's own, `PUT /api/me/project_order`, §6) | `name` (by the shown
@@ -1857,12 +1866,13 @@ HTTP API (iteration 1 and projects with workspaces from iteration 2; the list is
 the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
-  project_sort, new_session_project_id, quick_messages, limit_notice_percent}` (`api.me.json`;
-  `limit_notice_percent` since 0.190: the hub's `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's
-  threshold below, 70 from a hub before it); `PATCH /api/me` {timezone?, theme?, look?,
+  thinking, project_sort, new_session_project_id, quick_messages, limit_notice_percent}`
+  (`api.me.json`; `limit_notice_percent` since 0.190: the hub's `HQC_LIMIT_NOTICE_PERCENT`, the
+  limit bar's threshold below, 70 from a hub before it; `thinking` since 0.295, `separate` from a
+  hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
   project_sort?, new_session_project_id?, quick_messages?} (since 0.38, `api.me.patch.request.json`; an unknown
-  zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, §3 User, another value:
-  `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
+  zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
+  0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
   one, a blank message, one over 10 000 characters or more than 100: `400`, nothing stored,
   not even another field of the request) → the same object;
@@ -2610,15 +2620,17 @@ a window 1080 px wide or more has the project bar, the session column and the ma
 900 to 1079 px the bar and the main column, the session column sliding out over the chat
 (below); below 900 px the phone layout, one screen at a time (below). The look (§3 User `look`,
 "Settings" → "Look": Compact or Spacious, applied once the hub has stored it) sets how dense all
-of it is, as classes on the document root: Spacious — the feed and the input at most 780 px
-wide, the user's messages as bubbles on the right, Inter, a 72 px bar with a tile per project,
+of it is, as classes on the document root: Spacious — the feed and the input at
+most 780 px wide, the user's messages as bubbles on the right, Inter, a 72 px bar with a tile per project,
 two lines per session; Compact — the feed, the input and the live subagents across the whole
 chat column, in one column as the VS Code tab draws it (a mark in a gutter before each item: a
 grey dot for the agent's text, the state of a run of tools, an arrow for a message between
 sessions, a shield for a permission request, a question for the agent's questions, a clip for a
 file, a chevron for what folds; the user's messages as plates from the feed's left edge, the
 service lines across the feed), the platform's UI font (SF on a Mac) instead of Inter, a row
-with each project's full name on the bar, a line per session. Since 0.73 the tab's icon keeps
+with each project's full name on the bar, a line per session. Apart from the look, "Settings" →
+"Thinking" (§3 User `thinking`, applied once the hub has stored it) picks how the feed draws the
+agent's thinking (below). Since 0.73 the tab's icon keeps
 two of the project bar's marks across all projects: an amber dot while a session waits, else a
 light one while one has unread events. Since 0.64 a project opened on a desktop opens the
 session last open in it on this device (kept in the browser's storage; none, archived or
@@ -3175,9 +3187,19 @@ buttons lines below the text. Since
 0.156, until the hub answers a fork (it copies the source's history first, seconds for a long
 session) the message says "· forking…" and its "Fork from here" is disabled; the client asks for
 no second fork before the same message meanwhile.
-A run of tool calls holds the agent's thinking between its calls as rows; since 0.269 a thinking
-after its last call is, like one before its first, a block of its own after the run until another
-call of the run follows it, so a group of one call holds that call alone. A run of tool calls is
+The agent's thinking is drawn as the user picked (§3 User `thinking`, since 0.295). Separate: a
+thinking, stored or being written, is a block of its own and ends the run of tool calls before it,
+so a run holds calls only and a call that follows a thinking opens a new run. Folded: a thinking
+is a row of the run it comes in and opens one when none is open, so everything between two of the
+agent's texts (or a card, a message, a subagent's card) is one run with its thinking inside, and
+a thinking is never a block of its own: a run of thinking only is a run too, its head the first
+thinking's "Thinking · …" line, which becomes the usual head when a call joins, in the same
+element, so an opened run stays open; a request card that takes the run's only call leaves a run
+with the thinking before it, and no run when it had none. A run whose last row is the thinking
+being written is running (its mark pulses), with calls or without; in the one-column look a stored
+run of thinking only is marked with the chevron of a thinking, not a call's state. In both looks
+nothing already drawn moves between a run and a block of its own as the feed grows.
+A run of tool calls is
 "N tool calls · time" and the call's line when it is one, else the tools it called, each once, in
 the order first called ("(Bash, Read, chrome-devtools/take_screenshot)", an MCP tool as
 `<server>/<tool>`); a Skill call's line names its skill, a SendMessage call's line (since 0.163)
@@ -3717,11 +3739,12 @@ text, a delta with `reset` too. The client draws it as the `agent.thinking` it b
 collapsed "Thinking · …" line that opens to the text so far, with the same mark in the one-column
 look, as a block of its own after the stored events, above the inputs that stand under it
 (below) and before the messages not stored yet. It is never a row of the run of tool calls
-before it, folded with the run: it is there to be read while it is written; the stored
-`agent.thinking` joins that run as any stored thinking does, since 0.269 only once a call follows
-it there (§6). Otherwise the stored `agent.thinking` that ends it keeps its block, so a thinking
-the user opened stays open. Since
-0.108 a `user.message`
+before it, folded with the run, when the user picked Separate (§6): it is there to be read while
+it is written; the stored `agent.thinking` keeps its block, so a thinking the user opened stays
+open. When the user picked Folded it is a row of the run it comes in, as any stored thinking is,
+unless the answer's text is being written: that text came first, so the thinking starts a run of
+its own under it, where it stays once the text is stored.
+Since 0.108 a `user.message`
 or `peer.message` that came while that text was being written stands under it in the feed, live
 (after the text, with the messages not stored yet) and once the text
 is stored: the `agent.message` goes above the inputs with `during_text` right before it in `seq`
@@ -9172,6 +9195,23 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.294 → 0.295 (thinking in the feed: separate or folded, picked in Settings)
+§3 User, §6: a thinking after a run's last call was drawn outside the run and moved into it when a
+call followed (0.269), so while an agent thought, called and thought again the feed's thinking
+line jumped in and out of the run. The user now picks, in "Settings" → "Thinking" (`thinking` on
+the user, hub migration `0066_user_thinking`, `PATCH /api/me`, the same on every device;
+`Me.thinking`, `separate` from a hub before it): Separate, the default, draws each thinking as a
+block of its own that ends the run before it, so a run holds calls only; Folded folds everything
+between two of the agent's texts into one run, its thinking inside, the one being written too; a
+thinking is never a block of its own there, a run of thinking only has the thinking's line for its
+head and the usual head once a call joins it, in the same element; its "Thinking · " is neither
+selectable nor quoted, as a thinking's is (0.293). A thinking begun while a
+text is being written stands under that text (the worker holds a text until the next block of
+the response is stored) and starts a run of its own there, so it does not move when the text is
+stored; the timeline's `revision` (0.230) grows also when a text begins while a thinking is being
+written, since the feed reads that text then. The 0.269 rule (a thinking after the last call
+outside, inside once a call follows) is gone. Client and hub.
 
 ### 0.293 → 0.294 (an option of the agent's question edited in place)
 §10.1, `clarify.request`: the chosen option of the agent's question can be edited where it stands,

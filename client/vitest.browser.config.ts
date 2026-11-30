@@ -1,7 +1,58 @@
 import { defineConfig } from 'vitest/config';
+import type { BrowserCommand } from 'vitest/node';
 import preact from '@preact/preset-vite';
 import { playwright } from '@vitest/browser-playwright';
 import { versionPlugin } from './version.config';
+
+/** A point in the test page's own (its iframe's) client coordinates. */
+interface Point {
+  x: number;
+  y: number;
+}
+
+/** A drag of the mouse's main button as a hand makes it: pressed at the first point, moved in
+ *  steps through the others, released at the last. The points are the test page's; the mouse is
+ *  the top page's, where the test page is an iframe, laid out at its offset and scale. What
+ *  happy-dom and synthetic events cannot show: where the engine itself starts and ends a
+ *  selection under a real pointer. */
+const drag: BrowserCommand<[points: Point[]]> = async ({ page, frame }, points) => {
+  const box = await (await (await frame()).frameElement()).evaluate((node) => {
+    const f = node as HTMLIFrameElement;
+    const r = f.getBoundingClientRect();
+    const scale = r.width / f.offsetWidth;
+    return { left: r.left + f.clientLeft * scale, top: r.top + f.clientTop * scale, scale };
+  });
+  const [first, ...rest] = points.map((p) => ({ x: box.left + p.x * box.scale, y: box.top + p.y * box.scale }));
+  await page.mouse.move(first.x, first.y);
+  await page.mouse.down();
+  for (const p of rest) await page.mouse.move(p.x, p.y, { steps: 8 });
+  await page.mouse.up();
+};
+
+/** What the clipboard gets from the page's selection: the copy key pressed, then the paste key
+ *  in `field` (a text field of the test page, emptied first), whose value is returned. Then the
+ *  clipboard is left holding a placeholder, so that a copy that does not happen in a later call
+ *  pastes the placeholder and not this call's text. */
+const copySelection: BrowserCommand<[field: string]> = async ({ page, frame }, field) => {
+  const input = (await frame()).locator(field);
+  await page.keyboard.press('ControlOrMeta+KeyC');
+  await input.fill('');
+  await input.click();
+  await page.keyboard.press('ControlOrMeta+KeyV');
+  const pasted = await input.inputValue();
+  await input.fill('(nothing was copied)');
+  await input.selectText();
+  await page.keyboard.press('ControlOrMeta+KeyC');
+  await input.fill('');
+  return pasted;
+};
+
+declare module 'vitest/browser' {
+  interface BrowserCommands {
+    drag: (points: Point[]) => Promise<void>;
+    copySelection: (field: string) => Promise<string>;
+  }
+}
 
 // What happy-dom cannot check, layout: in Chromium and in WebKit, the engine of the macOS app
 // (a WKWebView) and of Safari on an iPhone. `npx playwright install chromium webkit` once.
@@ -17,6 +68,7 @@ export default defineConfig({
       provider: playwright(),
       headless: true,
       instances: [{ browser: 'chromium' }, { browser: 'webkit' }],
+      commands: { drag, copySelection },
     },
   },
 });

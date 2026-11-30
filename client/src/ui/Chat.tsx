@@ -42,7 +42,7 @@ import {
   IconSend,
   IconStop,
 } from './icons';
-import { AUTO_NEEDS_ANTHROPIC, MODE_LABELS, ROOM_MODE_LABELS, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modelName, shownModel, spendLabel } from './labels';
+import { AUTO_NEEDS_ANTHROPIC, MODE_LABELS, MODE_TEXTS, ROOM_MODE_LABELS, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modeRuntime, modelName, shownModel, spendLabel } from './labels';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
@@ -919,7 +919,7 @@ export function Chat({
   const rename = (title: string) => act(() => app.renameSession(sessionId, title), 'Not renamed');
   // T38: Ask at once, Auto and Allow all after a one-line confirmation.
   const setMode = (mode: PermissionMode) => {
-    const line = modeConfirm(mode);
+    const line = modeConfirm(mode, modeRuntime(info?.runtime));
     if (line && !confirm(line)) return;
     void act(() => app.setPermissionMode(sessionId, mode), 'Not switched');
   };
@@ -1062,7 +1062,7 @@ export function Chat({
       class="chat-cost"
       title={
         tokens !== undefined
-          ? `${tokens.toLocaleString('en-US')} tokens: input, output, cache reads and cache writes, as Claude Code counts them for the cost`
+          ? `${tokens.toLocaleString('en-US')} tokens: input, output, cache reads and cache writes, as the agent counts them for the cost`
           : undefined
       }
     >
@@ -1664,7 +1664,7 @@ function ContextMeta({ context, cached, phone }: { context: { tokens: number; li
   if (parts.length === 0) return null;
   const title = [
     context.limit && `${formatTokens(context.tokens)} of ${formatTokens(context.limit)} tokens before auto-compaction`,
-    end !== undefined && `Claude's cache of this session ends at ${formatTime(new Date(end).toISOString())}; a message after that reads the whole context again`,
+    end !== undefined && `The model's cache of this session ends at ${formatTime(new Date(end).toISOString())}; a message after that reads the whole context again`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -1697,22 +1697,7 @@ function StatePill({ state, timeline, where, pausing }: { state: SessionState; t
 }
 
 /** Each mode's mark: Auto and Allow all stand out, Ask is plain text. */
-const MODE_MARKS: Record<PermissionMode, { cls: string; title: string }> = {
-  ask: { cls: 'perm-ask', title: "Tool calls outside the worker's rules are asked about" },
-  auto: { cls: 'perm-auto', title: "Claude Code decides tool calls itself; only the worker's deny list stops one" },
-  allow_all: {
-    cls: 'perm-allow-all',
-    title: "Claude Code runs every tool call without asking, with no classifier either; only the worker's deny list, the ask rules of Claude Code's settings and its own safety checks limit it",
-  },
-};
-
-/** What each mode of the mode pill's switch does (T38). */
-const SWITCH_TITLES: Record<PermissionMode, string> = {
-  ask: "Ask before tool calls outside the worker's rules",
-  auto: "Claude Code decides tool calls itself; the worker's deny list is the only limit",
-  allow_all:
-    "Claude Code runs every tool call without asking, with no classifier either; the worker's deny list, the ask rules of Claude Code's settings and its own safety checks are the only limits",
-};
+const MODE_CLASSES: Record<PermissionMode, string> = { ask: 'perm-ask', auto: 'perm-auto', allow_all: 'perm-allow-all' };
 
 /** What the mode pill says (T38): its look, tooltip and words, and the words as plain text for
  *  its name. What the worker reports the agent runs in, else what hqc asked for; asked for a
@@ -1729,7 +1714,7 @@ function modeFace(info: SessionInfo): { cls: string; title: string; text: Compon
     // Without a mode of its own the session runs the worker's default, which is not known here.
     const own = asked ? MODE_LABELS[asked] : "the session's own mode";
     return {
-      cls: `${MODE_MARKS[now].cls} perm-capped`,
+      cls: `${MODE_CLASSES[now]} perm-capped`,
       title: `This turn runs in ${MODE_LABELS[now]}: it was started by a message along a chain with ${by}, which runs in ${MODE_LABELS[now]}, and a message cannot raise permissions. ${asked ? `The session's own mode, ${MODE_LABELS[asked]},` : "The session's own mode"} comes back when the turn ends.`,
       text: (
         <>
@@ -1745,7 +1730,7 @@ function modeFace(info: SessionInfo): { cls: string; title: string; text: Compon
     // switch, or a worker that does not allow it.
     const text = `${MODE_LABELS[runs]} (${MODE_LABELS[asked]} asked)`;
     return {
-      cls: MODE_MARKS[runs].cls,
+      cls: MODE_CLASSES[runs],
       title:
         asked === 'auto' && info.provider
           ? AUTO_NEEDS_ANTHROPIC
@@ -1759,7 +1744,7 @@ function modeFace(info: SessionInfo): { cls: string; title: string; text: Compon
   if (!shown) {
     return { cls: 'perm-default', title: "The worker's default mode, which it has not reported yet", text: 'Default', label: 'Default', known: false };
   }
-  return { cls: MODE_MARKS[shown].cls, title: MODE_MARKS[shown].title, text: MODE_LABELS[shown], label: MODE_LABELS[shown], known: true };
+  return { cls: MODE_CLASSES[shown], title: MODE_TEXTS[modeRuntime(info.runtime)][shown].mark, text: MODE_LABELS[shown], label: MODE_LABELS[shown], known: true };
 }
 
 /** Where a pill's menu opens: under its left end. */
@@ -1906,7 +1891,7 @@ function ModePill({
                   class={`btn-mode-${m}`}
                   aria-pressed={m === own}
                   disabled={m === 'auto' && !!info.provider && m !== own}
-                  title={m === 'auto' && info.provider ? AUTO_NEEDS_ANTHROPIC : SWITCH_TITLES[m]}
+                  title={m === 'auto' && info.provider ? AUTO_NEEDS_ANTHROPIC : MODE_TEXTS[modeRuntime(info.runtime)][m].pick}
                   data-focus={m === own ? '' : undefined}
                   onClick={() => {
                     setAt(null);

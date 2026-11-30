@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.284, 2026-11-29. Status: the architecture agreed after six reviews and a survey of
+Version 0.285, 2026-11-30. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2853,7 +2853,7 @@ over 100 when the context is past the limit; the hover says "329k of 967k tokens
 auto-compaction") — and " · cache m:ss", the time left of the session's prompt cache, which ends
 `cache_ttl_s` after that `usage`'s time (the worker has taken the time since the request off
 it), counted down every second while there is time left, by a clock of the item alone, not of
-the chat; after its end "cache expired"; the hover adds "Claude's cache of this session ends at
+the chat; after its end "cache expired"; the hover adds "The model's cache of this session ends at
 <time>; a message after that reads the whole context again". The cache part is shown only while
 the session is not Running (a response in the work renews the cache) and not for a session on a
 provider, whose endpoint has no such cache; a room has no item, and neither has a session VS
@@ -3625,10 +3625,16 @@ Since 0.206 the pill opens a menu with a switch Ask | Auto | Allow all over its 
 session's own mode pressed (pressing it only closes the menu), and the browser's item under it
 (above); a new session's "Permissions" chip has the worker's default, Ask, Auto and Allow all. Going to Ask
 asks nothing; going to Auto asks one line: "Switch to Auto? Claude Code then runs tool calls
-without asking; the worker's deny list is the only limit."; going to Allow all asks its own:
-"Switch to Allow all? Claude Code then runs every tool call without asking, with no classifier
-either; the worker's deny list, the ask rules of Claude Code's settings and its own safety
-checks are the only limits." `spawned_by` (since 0.37, T34) — `{session_id, address}`
+without asking, by its classifier; the worker's deny list is the only limit."; going to Allow all
+asks its own: "Switch to Allow all? Claude Code then runs every tool call without asking, with no
+classifier either; the worker's deny list, the ask rules of Claude Code's settings and its own
+safety checks are the only limits." Since 0.285 these lines, the pill's tooltip and the switch's
+tooltips are the session's runtime's: for Codex Auto edits and runs commands in the workspace in
+its sandbox and the worker's deny list checks only what Codex asks beyond it, Allow all runs
+without a sandbox and the deny list sees none of it (§8.6); for an ACP agent Auto is the agent's
+own auto mode and the deny list checks only what it asks, Allow all runs without asking, limited
+only by the agent's own sandbox and settings (§8.2). A new session's chip takes the runtime of
+its Agent chip. `spawned_by` (since 0.37, T34) — `{session_id, address}`
 of the session whose agent started this one with `hqc_spawn` (§7), absent otherwise or once
 that session is deleted; the client shows "started by <address>" in the chat header as a
 link to it. `held_by` (`{entrypoint, status}`): the session is currently held open
@@ -9055,6 +9061,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.284 → 0.285 (mode texts by runtime, agent-neutral wording)
+§6: the confirmations of a switch to Auto or Allow all, the mode pill's tooltip and the switch's
+tooltips said what Claude Code does (its classifier, its settings' ask rules) in a Codex or ACP
+agent session too; they now say what the mode means in the session's runtime. The context item's
+hover names the model's cache, not Claude's. Wording only: no mode works differently.
 
 ### 0.283 → 0.284 (the limit bar: dismissed until the next 5 %, none for ACP agents and Codex)
 §6: the limit bar above the input has a × that hides it on the device until the window's next

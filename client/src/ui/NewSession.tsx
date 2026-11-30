@@ -711,7 +711,7 @@ export function NewSessionChips({
         onSelect: () => {
           // Auto and Allow all after a one-line confirmation of their own; Ask and the default
           // at once.
-          const line = mode && mode !== values.permission_mode ? modeConfirm(mode) : undefined;
+          const line = mode && mode !== values.permission_mode ? modeConfirm(mode, chosenAgent ? 'acp' : chosenCodex ? 'codex' : 'claude_code') : undefined;
           if (line && !confirm(line)) return;
           onChange({ permission_mode: mode });
         },

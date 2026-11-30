@@ -62,14 +62,6 @@ export function isDeny(o: ApprovalOption): boolean {
 export const UNPUBLISH_SESSION = 'Pages it published stop opening.';
 export const UNPUBLISH_PROJECT = 'Pages its sessions published stop opening.';
 
-/** The one line asked before a session goes to Auto (T38); Ask needs no confirmation. */
-export const AUTO_CONFIRM =
-  "Switch to Auto? Claude Code then runs tool calls without asking; the worker's deny list is the only limit.";
-
-/** The one line asked before a session goes to Allow all (SPEC 0.129), as for Auto. */
-export const ALLOW_ALL_CONFIRM =
-  "Switch to Allow all? Claude Code then runs every tool call without asking, with no classifier either; the worker's deny list, the ask rules of Claude Code's settings and its own safety checks are the only limits.";
-
 /** A permission mode's name in the UI (T38). */
 export const MODE_LABELS: Record<PermissionMode, string> = { ask: 'Ask', auto: 'Auto', allow_all: 'Allow all' };
 
@@ -82,9 +74,78 @@ export const ROOM_MODE_NOTES: Record<RoomMode, string> = {
   council: "Your message wakes every agent at once; they see the room's history",
 };
 
-/** The confirmation a switch to `mode` asks first; none for Ask. */
-export function modeConfirm(mode: PermissionMode): string | undefined {
-  return mode === 'auto' ? AUTO_CONFIRM : mode === 'allow_all' ? ALLOW_ALL_CONFIRM : undefined;
+/** The runtime a session's mode texts are about (SPEC §8.2, §8.6): a mode means something else
+ *  in each. Absent or unknown: Claude Code. */
+export type ModeRuntime = 'claude_code' | 'codex' | 'acp';
+
+export function modeRuntime(runtime: string | undefined): ModeRuntime {
+  return runtime === 'codex' || runtime === 'acp' ? runtime : 'claude_code';
+}
+
+/** What a permission mode does in each runtime (T38): `mark` the mode pill's tooltip, `pick` the
+ *  tooltip of its button in the switch, `confirm` the one line asked before a switch to it (none
+ *  for Ask). Claude Code: Auto is its classifier, Allow all skips it. Codex: the mode is its
+ *  approval policy and sandbox, and the worker sees only what Codex asks (SPEC §8.6). An ACP
+ *  agent: the mode is one of the agent's own, and hqc sees only what it asks (SPEC §8.2). */
+export const MODE_TEXTS: Record<ModeRuntime, Record<PermissionMode, { mark: string; pick: string; confirm?: string }>> = {
+  claude_code: {
+    ask: { mark: "Tool calls outside the worker's rules are asked about", pick: "Ask before tool calls outside the worker's rules" },
+    auto: {
+      mark: "Claude Code's classifier decides tool calls; only the worker's deny list stops one",
+      pick: "Claude Code's classifier decides tool calls; the worker's deny list is the only limit",
+      confirm: "Switch to Auto? Claude Code then runs tool calls without asking, by its classifier; the worker's deny list is the only limit.",
+    },
+    allow_all: {
+      mark: "Claude Code runs every tool call without asking, with no classifier either; only the worker's deny list, the ask rules of Claude Code's settings and its own safety checks limit it",
+      pick: "Claude Code runs every tool call without asking, with no classifier either; the worker's deny list, the ask rules of Claude Code's settings and its own safety checks are the only limits",
+      confirm:
+        "Switch to Allow all? Claude Code then runs every tool call without asking, with no classifier either; the worker's deny list, the ask rules of Claude Code's settings and its own safety checks are the only limits.",
+    },
+  },
+  codex: {
+    ask: {
+      mark: "Codex works read-only in its sandbox; what it asks beyond that is asked about unless the worker's rules decide",
+      pick: "Codex works read-only in its sandbox and asks before anything else outside the worker's rules",
+    },
+    auto: {
+      mark: "Codex edits and runs commands in the workspace without asking, in its sandbox; of what it asks beyond that, the worker's deny list declines, its rules allow, a card asks about the rest",
+      pick: "Codex edits and runs commands in the workspace without asking; the worker's rules check only what it asks beyond its sandbox",
+      confirm:
+        "Switch to Auto? Codex then edits and runs commands in the workspace without asking, in its sandbox; the worker's deny list checks only what it asks to do beyond that.",
+    },
+    allow_all: {
+      mark: "Codex runs everything without asking and without a sandbox; the worker's deny list sees none of it",
+      pick: "Codex runs everything without asking and without a sandbox; the worker's deny list sees none of it",
+      confirm: "Switch to Allow all? Codex then runs everything without asking and without its sandbox; the worker's deny list sees none of it.",
+    },
+  },
+  acp: {
+    ask: {
+      mark: "The agent asks before tool calls; the worker's rules answer what they cover, a card asks about the rest",
+      pick: "The agent asks before tool calls; the worker's rules answer what they cover, a card asks about the rest",
+    },
+    auto: {
+      mark: "The agent's own auto mode: it decides tool calls itself; hqc sees only what it asks, its own sandbox and settings limit the rest",
+      pick: "The agent's own auto mode: it decides tool calls itself; the worker's deny list checks only what it asks",
+      confirm:
+        "Switch to Auto? The agent then runs in its own auto mode and decides tool calls itself; the worker's deny list checks only what it asks, its own sandbox and settings limit the rest.",
+    },
+    allow_all: {
+      mark: "The agent runs tool calls without asking; hqc sees none of them, only its own sandbox and settings limit it",
+      pick: "The agent runs tool calls without asking; the worker's deny list sees none of them",
+      confirm:
+        "Switch to Allow all? The agent then runs tool calls without asking; the worker's deny list sees none of them, only the agent's own sandbox and settings limit it.",
+    },
+  },
+};
+
+/** The lines asked before a Claude Code session goes to Auto or Allow all. */
+export const AUTO_CONFIRM = MODE_TEXTS.claude_code.auto.confirm!;
+export const ALLOW_ALL_CONFIRM = MODE_TEXTS.claude_code.allow_all.confirm!;
+
+/** The confirmation a switch to `mode` asks first in `runtime`; none for Ask. */
+export function modeConfirm(mode: PermissionMode, runtime: ModeRuntime = 'claude_code'): string | undefined {
+  return MODE_TEXTS[runtime][mode].confirm;
 }
 
 /** The state of a session in its header pill and in the session list. */

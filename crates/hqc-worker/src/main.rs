@@ -267,18 +267,18 @@ async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
     }
     match p.mode {
         PermissionMode::Auto => {
-            tracing::warn!("[permissions] mode = \"auto\": Claude Code decides tool calls itself and never asks; only the deny list stops a call")
+            tracing::warn!("[permissions] mode = \"auto\": agents decide tool calls themselves (Claude Code by its classifier, Codex in its workspace sandbox, an ACP agent in its own auto mode); the deny list stops only what reaches the worker")
         }
         PermissionMode::AllowAll => {
-            tracing::warn!("[permissions] mode = \"allow_all\": Claude Code runs tool calls without asking and without its classifier; only the deny list and the ask rules of its settings stop a call")
+            tracing::warn!("[permissions] mode = \"allow_all\": agents run tool calls without asking (Claude Code without its classifier, Codex without its sandbox); only the deny list and Claude Code's ask rules stop a call that reaches the worker")
         }
         PermissionMode::Ask if p.allow_auto => {
-            tracing::info!("[permissions] allow_auto: a session switched to auto in hqc runs without asking; only the deny list stops a call")
+            tracing::info!("[permissions] allow_auto: a session switched to auto in hqc runs without asking; the deny list stops only what reaches the worker")
         }
         PermissionMode::Ask => {}
     }
     if p.allow_all && p.mode != PermissionMode::AllowAll {
-        tracing::warn!("[permissions] allow_all: a session switched to allow_all in hqc runs tool calls without asking and without Claude Code's classifier; only the deny list and the ask rules of its settings stop a call")
+        tracing::warn!("[permissions] allow_all: a session switched to allow_all in hqc runs tool calls without asking (Claude Code without its classifier, Codex without its sandbox); only the deny list and Claude Code's ask rules stop a call that reaches the worker")
     }
     // The agents' hqc MCP server is this binary (SPEC §7.2).
     let mcp_socket = hqc_worker::mcp::socket_path(&config::hqc_home()?);

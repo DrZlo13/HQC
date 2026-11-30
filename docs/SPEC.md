@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.290, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.291, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2626,6 +2626,14 @@ deleted: the empty main column); a phone's project screen stays its session list
 message typed into a session and not sent stays its draft on this device (the browser's storage,
 `hqc.drafts`): the input shows it again when the session is opened, and the session's row,
 unless it is the one open, says "Draft"; sending the message or clearing the input drops it.
+Since 0.291 what is chosen and typed on a request's card that can still be answered is kept the
+same way, by session and request (`hqc.answers`): on a question card (§10.1, the agent's questions
+and an MCP server's form) the choices and the text, on a permission card the reply to the agent
+while its form is open and the edited folder rules while theirs is. The card shows it again when
+it is drawn again (the session opened again, the page reloaded). It is dropped when the request
+is answered from this page (in the chat or on Requests) and when the card, drawn, shows the
+request closed (answered elsewhere, cancelled) or, a permission card, its time to answer run out;
+a request closed elsewhere whose card this page does not draw again keeps its entry.
 Since 0.89 the projects (since 0.114 the archived ones too), the sessions and the list orders
 the hub gave on this page load are kept on this device as well (the browser's storage,
 `hqc.list`, with the id of the personal project), written after each fetch of the list and when
@@ -2705,23 +2713,23 @@ another build the page reloads, at once if it can lose nothing and otherwise as 
 checked every second and when the page is hidden or shown again. It waits while the page's memory
 holds what nothing else keeps. Forms are found by the page, not by a list: any text field with text
 in it, focused or not, except a disabled or read-only field (it shows what is sent or stored
-already) and the chat's composer, whose draft is kept and survives a reload: that holds only while
-it has the focus in the focused window, on screen (a reload would cut the typing; on a computer the
-chat puts the caret there by itself), and any open dialog. The rest is work that is in no field:
-files attached to a message or being read (a draft's text is kept, files are not), a message the hub
-has not stored (on its way, or "Not sent" with Retry, until the hub's copy of it reaches the chat),
-the first message of a new session until the session is made (also when its window was left), a
-skill being uploaded, a Claude sign-in started and not finished, options chosen on a question card
-and not sent, an agent's name or prompt in a new room's window (its menu closed, they are in no
-field), and a download in a web app from an iPhone's home screen, loading, waiting for its Save or
-in the share sheet (§12). It waits as well, while the page is on screen, for 5 s after the user's
-last touch of it. A reload stores the build it was for in `sessionStorage`, and a page that finds
-the hub still serving that build does not reload again: a cache in front of the hub would make it
-loop; without the storage the page does not reload at all. A pending reload is dropped when the hub
-serves the page's own build again (a rollback). A client put into `HQC_CLIENT_DIR` without
-restarting the hub (RUNBOOK §1.3) reaches an open page only when the page is shown again. The hub
-image's build needs `docs/SPEC.md` and `--build-arg REVISION=<commit>` (RUNBOOK §1.8); without the
-argument the commit reads `unknown`.
+already) and the chat's composer and the fields of a question card or a permission card, whose text
+is kept and survives a reload: such a field holds only while it has the focus in the focused
+window, on screen (a reload would cut the typing; on a computer the chat puts the caret there by
+itself), and any open dialog. The rest is work that is in no field: files attached to a message or
+being read (a draft's text is kept, files are not), a message the hub has not stored (on its way, or
+"Not sent" with Retry, until the hub's copy of it reaches the chat), the first message of a new
+session until the session is made (also when its window was left), a skill being uploaded, a Claude
+sign-in started and not finished, an agent's name or prompt in a new room's window (its menu
+closed, they are in no field), and a download in a web app from an iPhone's home screen, loading,
+waiting for its Save or in the share sheet (§12). It waits as well, while the page is on screen,
+for 5 s after the user's last touch of it. A reload stores the build it was for in
+`sessionStorage`, and a page that finds the hub still serving that build does not reload again: a
+cache in front of the hub would make it loop; without the storage the page does not reload at
+all. A pending reload is dropped when the hub serves the page's own build again (a rollback). A
+client put into `HQC_CLIENT_DIR` without restarting the hub (RUNBOOK §1.3) reaches an open page
+only when the page is shown again. The hub image's build needs `docs/SPEC.md` and
+`--build-arg REVISION=<commit>` (RUNBOOK §1.8); without the argument the commit reads `unknown`.
 
 The project bar (since 0.51; since 0.114 its marks, search, menu and orders): Spacious, 72 px, a
 tile per project with its icon on its color at ~24 %, the current one more saturated with a pill
@@ -9146,6 +9154,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.290 → 0.291 (a request card's answers kept like the draft)
+§6: what was chosen and typed on an open question card, and the reply and the edited folder rules
+on a permission card, lived in the card alone, so leaving the session or the project lost them,
+while the composer's draft stayed. They are now kept on the device as the draft is
+(`hqc.answers`, by session and request), shown again when the card is drawn again, also after a
+reload, and dropped when the request is answered from this page or its drawn card shows it
+closed (or, a permission card, out of time). A reload onto a new client therefore no longer
+waits for options chosen on a question card; the cards' text fields, like the composer, hold it
+only while they have the focus.
 
 ### 0.289 → 0.290 (the worker trusts the machine's certificate store too)
 §20: the worker's HTTPS connections took only the roots built into `webpki-roots`, so a server

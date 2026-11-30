@@ -165,9 +165,24 @@ pub enum AdapterEvent {
     /// `session/set_config_option`, SPEC §8.2); sent as `session.state.agent_options`.
     /// Reported when they change.
     AgentOptions(Vec<hqc_proto::frame::AgentOption>),
-    /// The process ended by itself. Not required after `kill`.
+    /// The process ended by itself. Not required after `kill`. The adapter keeps nothing of
+    /// that process: the next `start`/`resume` starts a new one.
     Exited { error: Option<String> },
 }
+
+/// The error of an `input` whose agent process is gone (its connection ended): the input was
+/// not delivered, and an [`AdapterEvent::Exited`] follows, after which the supervisor starts
+/// the agent again and hands the input to it.
+#[derive(Debug)]
+pub struct AgentGone(pub String);
+
+impl std::fmt::Display for AgentGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the agent's process is gone: {}", self.0)
+    }
+}
+
+impl std::error::Error for AgentGone {}
 
 /// What a tool result carries beyond its `result_preview` ([`AdapterEvent::ToolResult`]).
 #[derive(Debug, Clone, PartialEq, Default)]

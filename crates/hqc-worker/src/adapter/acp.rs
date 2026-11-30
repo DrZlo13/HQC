@@ -43,7 +43,7 @@ use super::claude_code::engine::{preview, PREVIEW_LIMIT};
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
 use super::jsonrpc::{read_loop, Handler, NoHandler, Rpc, RpcError, METHOD_NOT_FOUND};
-use super::{new_event, Adapter, AdapterEvent, AdapterFactory, EventSink, ResultFiles};
+use super::{new_event, Adapter, AdapterEvent, AdapterFactory, AgentGone, EventSink, ResultFiles};
 use crate::config::{AcpAgent, Config, StartSpec};
 use crate::permissions::Policy;
 
@@ -227,6 +227,8 @@ struct Shared {
     policy: Policy,
     folder_rules: Option<crate::permissions::FolderRules>,
     workspace: PathBuf,
+    /// The MCP servers given in `mcpServers`, longest name first ([`mcp_tool`]).
+    mcp_names: Vec<String>,
     /// The agent's session id.
     acp_session: Option<String>,
     /// `session/load` replays the conversation: dropped, hqc has it.
@@ -687,6 +689,10 @@ impl Shared {
             })
         };
         let mut out = Vec::new();
+        let reject = || match pick(&["reject_once", "reject_always"]) {
+            Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
+            None => json!({"outcome": {"outcome": "cancelled"}}),
+        };
         // The worker's `deny` (SPEC §8.2, §14): the command of an `execute` call, as a `Bash`
         // call of Claude Code is checked.
         if let Some(cmd) = &command {
@@ -696,11 +702,7 @@ impl Shared {
                     POLICY_DENIED,
                     format!("Denied by the worker's rule {rule}: {}", preview(cmd, 200)),
                 ));
-                let answer = match pick(&["reject_once", "reject_always"]) {
-                    Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
-                    None => json!({"outcome": {"outcome": "cancelled"}}),
-                };
-                return (Some(answer), out);
+                return (Some(reject()), out);
             }
             // The worker's allow rules and hqc's of the folder: once, without a card. A call
             // whose command cannot be read, or whose `rawInput` says more than the command
@@ -713,6 +715,39 @@ impl Shared {
                             .folder_allows(f, &self.workspace, "Bash", &input)
                             .is_some()
                     });
+            if allowed {
+                if let Some(id) = pick(&["allow_once"]) {
+                    return (
+                        Some(json!({"outcome": {"outcome": "selected", "optionId": id}})),
+                        out,
+                    );
+                }
+            }
+        }
+        // A tool of one of the MCP servers the worker gave the agent, by its name as
+        // `mcp__<server>__<tool>` (SPEC §8.2): hqc's own server runs without a card, as
+        // `--allowedTools mcp__hqc` lets it for Claude Code; any server's tool goes through the
+        // worker's deny and allow rules and hqc's of the folder.
+        let mcp = command
+            .is_none()
+            .then(|| mcp_tool(tc, &self.mcp_names))
+            .flatten();
+        if let Some((server, tool)) = &mcp {
+            let input = json!({});
+            if let Some(rule) = self.policy.denied_by(tool, &input) {
+                out.push(self.system(
+                    POLICY_DENIED,
+                    format!("Denied by the worker's rule {rule}: {tool}"),
+                ));
+                return (Some(reject()), out);
+            }
+            let allowed = server == HQC_SERVER
+                || self.policy.allowed_by(tool, &input).is_some()
+                || self.folder_rules.as_ref().is_some_and(|f| {
+                    self.policy
+                        .folder_allows(f, &self.workspace, tool, &input)
+                        .is_some()
+                });
             if allowed {
                 if let Some(id) = pick(&["allow_once"]) {
                     return (
@@ -740,7 +775,10 @@ impl Shared {
                 grant: None,
             })
             .collect();
-        let tool = tool_name(&title, kind);
+        let tool = match mcp {
+            Some((_, tool)) => tool,
+            None => tool_name(&title, kind),
+        };
         out.push(self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
             tool,
@@ -766,6 +804,66 @@ impl Shared {
         self.asked.insert(request_id, Asked { rpc_id, options });
         (None, out)
     }
+}
+
+/// hqc's own MCP server: its tools run without a card (SPEC §8.2).
+const HQC_SERVER: &str = "hqc";
+
+/// The names of `mcpServers` entries, longest first: a name that holds another one and an
+/// `_` (`hqc_x` and `hqc`) is matched before it.
+fn mcp_server_names(servers: &[Value]) -> Vec<String> {
+    let mut names: Vec<String> = servers
+        .iter()
+        .filter_map(|s| s["name"].as_str().map(str::to_owned))
+        .collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    names
+}
+
+/// The MCP tool a permission request's `toolCall` names, of one of `servers` (longest first),
+/// as `(server, "mcp__<server>__<tool>")`. Agents name MCP tools in their own ways, so the
+/// candidates are the string values of `_meta` and the words of `title`, each read as
+/// `mcp__<server>__<tool>` or `mcp_<server>_<tool>` with a known server and a tool name of
+/// letters, digits, `_` and `-`. A call that edits, deletes or moves files names paths, not
+/// tools: never one.
+fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
+    if matches!(tc["kind"].as_str(), Some("edit" | "delete" | "move")) {
+        return None;
+    }
+    fn strings<'a>(v: &'a Value, depth: u8, out: &mut Vec<&'a str>) {
+        match v {
+            Value::String(s) => out.push(s),
+            Value::Object(o) if depth > 0 => o.values().for_each(|v| strings(v, depth - 1, out)),
+            Value::Array(a) if depth > 0 => a.iter().for_each(|v| strings(v, depth - 1, out)),
+            _ => {}
+        }
+    }
+    let mut candidates = Vec::new();
+    strings(&tc["_meta"], 3, &mut candidates);
+    let title = tc["title"].as_str().unwrap_or("");
+    candidates.extend(
+        title.split_whitespace().map(|w| {
+            w.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        }),
+    );
+    candidates.into_iter().find_map(|c| mcp_name(c, servers))
+}
+
+/// `word` as `(server, "mcp__<server>__<tool>")` when it is `mcp__<server>__<tool>` or
+/// `mcp_<server>_<tool>` of one of `servers`.
+fn mcp_name(word: &str, servers: &[String]) -> Option<(String, String)> {
+    let (rest, sep) = match word.strip_prefix("mcp__") {
+        Some(r) => (r, "__"),
+        None => (word.strip_prefix("mcp_")?, "_"),
+    };
+    servers.iter().find_map(|s| {
+        let tool = rest.strip_prefix(s.as_str())?.strip_prefix(sep)?;
+        let plain = !tool.is_empty()
+            && tool
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        plain.then(|| (s.clone(), format!("mcp__{s}__{tool}")))
+    })
 }
 
 /// The text of a content block; other blocks are not shown.
@@ -968,6 +1066,15 @@ pub struct AcpAdapter {
 
 impl AcpAdapter {
     async fn launch(&mut self, spec: &StartSpec) -> anyhow::Result<()> {
+        // A process that exited by itself leaves nothing to reuse: its connection and its
+        // session handle are dropped, and a new process continues the session (SPEC §8.2).
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.gone.load(Ordering::SeqCst))
+        {
+            self.kill().await?;
+        }
         if self.run.is_some() {
             return Ok(());
         }
@@ -1023,6 +1130,7 @@ impl AcpAdapter {
             policy: Policy::new(&spec.environment.permissions),
             folder_rules: spec.folder_rules.clone(),
             workspace: spec.workspace.clone(),
+            mcp_names: mcp_server_names(&mcp_servers(self.opts.mcp.as_ref(), spec)),
             acp_session: None,
             replaying: false,
             turn: None,
@@ -1456,6 +1564,9 @@ impl Adapter for AcpAdapter {
 
     async fn input(&mut self, input: &SessionInput) -> anyhow::Result<()> {
         let run = self.run.as_ref().context("no agent process")?;
+        if run.gone.load(Ordering::SeqCst) {
+            return Err(AgentGone("it exited".into()).into());
+        }
         let session = {
             let mut s = run.shared.lock().unwrap();
             s.turn = Some(Turn {
@@ -1480,6 +1591,22 @@ impl Adapter for AcpAdapter {
             Ok(rx) => rx,
             Err(e) => {
                 run.shared.lock().unwrap().turn = None;
+                if e == RpcError::closed() {
+                    // The connection ended: the process is gone or going. One that still runs is
+                    // ended, so that its `Exited` comes and the supervisor starts it again.
+                    if !run.gone.load(Ordering::SeqCst) {
+                        let (signal, gone, grace) =
+                            (run.signal.clone(), run.gone.clone(), self.opts.kill_grace);
+                        let _ = signal(Sig::Terminate);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(grace).await;
+                            if !gone.load(Ordering::SeqCst) {
+                                let _ = signal(Sig::Kill);
+                            }
+                        });
+                    }
+                    return Err(AgentGone(format!("session/prompt: {e}")).into());
+                }
                 bail!("session/prompt: {e}");
             }
         };

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.288, 2026-11-30. Status: the architecture agreed after six reviews and a survey of
+Version 0.289, 2026-11-30. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -6495,6 +6495,16 @@ the next `usage`. `session/cancel` is Stop; an agent that has not ended its turn
 ended. Images, side questions, quiet input, input into a running turn, moves, copies, subagent
 lists, the mirror (§9) and providers are not available to ACP agents.
 
+Exit (since 0.289): a process that exits by itself takes its run state with it (the process, the
+connection, the agent's session handle): the worker reports it stopped (a turn it was running
+ends with `system agent_exited`), and the next input starts the agent again as any start does,
+`session/resume` or `session/load` of the same `runtime_session_id` when the agent offers it,
+else `session/new` and `system acp_conversation_lost`, and is delivered there. A `session/prompt`
+whose connection ended (`-32099`) means the same: the process, if it still runs, is ended, the
+input goes back to the head of the queue (within the usual bound of requeues), and the agent is
+started again for it once its exit is in; the input is never retried on the dead connection. The
+Codex adapter (§8.6) starts a new process after such an exit the same way.
+
 Permissions: on `session/request_permission` the worker reads the command of an `execute` call
 (or one that names no kind) from `rawInput.command` or `rawInput.cmd` (a string, or an array of
 words joined as a shell reads them) and checks it as a `Bash` call: a `deny` hit is answered
@@ -6506,7 +6516,25 @@ the worker cannot read is always a card. Otherwise
 `approval.request` with the agent's **real** options by `optionId` and its names; `kind` only
 colours the card (`allow_always` shows as "this session"): agents disagree on what "always"
 keeps, so hqc writes no rule from it. Open requests are cancelled at the end of a turn, at Stop
-and when the process ends. **The worker sees only what the agent asks**: what it runs without a
+and when the process ends.
+
+MCP tools (since 0.289): agents name the tools of the servers in `mcpServers` in their own ways
+(`mcp__<server>__<tool>`, or `mcp_<server>_<tool>` with single underscores, as Antigravity CLI
+titles a request `Run mcp_hqc_hqc_read`). Only a permission request of kind `other` or none can
+be an MCP tool call (an `execute`, `fetch`, `read`, `search`, `edit`, `delete` or `move` call
+carries commands, queries and paths the model wrote; one whose command cannot be read stays a
+card), and its name is taken from a precise place only: the whole `title`, a `title` of one verb
+and the name (`Run mcp_hqc_hqc_read`), or `_meta.toolName`/`_meta.tool_name`, read as either form
+for a server the worker gave the agent (longest server name first, so `mcp_hqc_x_list` is server
+`hqc_x`; a tool name of letters, digits, `_` and `-`), as `mcp__<server>__<tool>`. A request that
+mentions more than one such name anywhere (`title`, `_meta`, `rawInput`) is a card. Each request
+is logged at info with its kind, title and the keys of `rawInput` and `_meta`, for a live check of
+an agent's shape. Then a `deny` rule naming it (`mcp__srv`, `mcp__srv__tool`) rejects
+it without a card (`system policy_denied`); hqc's own server `hqc` and what the allow rules or
+hqc's folder rules name are answered with `allow_once` without a card, as
+`--allowedTools mcp__hqc` lets `hqc` for Claude Code (§8.1) and its thread config for Codex
+(§8.6); else a card whose tool is the normalized name. A name of a server the worker did not
+give is the agent's own: a card as before. **The worker sees only what the agent asks**: what it runs without a
 request (reads, its own auto modes) never reaches `deny`, and the agent's own sandbox and
 settings are the boundary there (decided with the owner on 2026-11-27).
 
@@ -9108,6 +9136,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.288 → 0.289 (ACP: a new process after an exit; MCP tool names in permission requests)
+§8.2: an ACP agent that exited by itself (Antigravity CLI does between turns) kept its dead
+connection in the adapter, so every next input failed with `session/prompt: the agent's
+connection ended (-32099)`, retried by the hub on the same connection until it gave up, and a
+Retry failed the same way. The adapter now drops the run state at the exit and the next input
+starts the agent again (resume of the same session where offered, else a new one with
+`acp_conversation_lost`); a `-32099` on `session/prompt` ends the process if it still runs and
+the input waits at the head of the queue for the restart. The Codex adapter had the same reuse
+after an exit and starts a new process too. And Antigravity CLI names MCP tools
+`mcp_<server>_<tool>`, so the worker's `mcp__hqc` never matched and every call of hqc's own
+tools showed a card: a tool of a server the worker gave the agent is now read in either form as
+`mcp__<server>__<tool>`, from the whole title, a verb and the name, or `_meta.toolName` of a call
+of kind `other` or none, and only when the request names no other such tool (security review:
+a word of a shell command or a query never allows a call); `hqc` runs without a card, other
+servers go through the deny and allow rules.
 
 ### 0.287 → 0.288 (providers list: a stable row, Clone)
 §6 "Models": the rows wrapped their text and buttons as the lengths fell, so Edit and Delete

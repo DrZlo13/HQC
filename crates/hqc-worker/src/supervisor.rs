@@ -147,7 +147,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::adapter::claude_code::engine::{preview, text};
-use crate::adapter::{Adapter, AdapterEvent, AdapterFactory, ResultFiles};
+use crate::adapter::{Adapter, AdapterEvent, AdapterFactory, AgentGone, ResultFiles};
 use crate::config::{Config, StartSpec};
 use crate::inbox::{self, ArtifactClient, InboxFile};
 use crate::known_paths::KnownPaths;
@@ -2920,6 +2920,19 @@ impl Session {
                 });
                 if capped {
                     self.send_state();
+                }
+            }
+            // The process is gone and its `Exited` is on its way: the input waits for it at the
+            // head of the queue, and the new process it starts gets it (SPEC §8.2). Bounded as
+            // any requeue: a process that dies at every input does not loop.
+            Err(e) if e.is::<AgentGone>() && q.requeued < MAX_REQUEUES => {
+                tracing::warn!(session_id = %self.id, event_id = %q.input.event_id, "input not delivered, the agent's process is gone: it waits for the restart ({e:#})");
+                self.queue.push_front(Queued {
+                    requeued: q.requeued + 1,
+                    ..q
+                });
+                if self.state == ProcessState::Running {
+                    self.set_state(ProcessState::Stopping);
                 }
             }
             Err(e) => {

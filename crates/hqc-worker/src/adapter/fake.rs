@@ -79,6 +79,8 @@ struct State {
     calls: Vec<FakeCall>,
     created: usize,
     fail_start: bool,
+    /// The next inputs fail with [`super::AgentGone`], as for a process that died.
+    gone_inputs: usize,
     sinks: HashMap<Uuid, EventSink>,
     inputs: Vec<(SessionInput, Vec<InboxFile>)>,
     /// What [`Adapter::pid`] reports; the test process itself unless a test set another.
@@ -149,6 +151,12 @@ impl FakeAdapters {
     /// The agents' subagent transcripts are `agent-<task_id>.jsonl` in `dir` from now on.
     pub fn set_subagents_dir(&self, dir: std::path::PathBuf) {
         self.lock().subagents = Some(dir);
+    }
+
+    /// Make the next `n` inputs fail with [`super::AgentGone`], as for a process whose
+    /// connection ended; they are not recorded.
+    pub fn set_gone_inputs(&self, n: usize) {
+        self.lock().gone_inputs = n;
     }
 
     /// Make every following `start`/`resume` fail.
@@ -385,6 +393,13 @@ impl Adapter for FakeAdapter {
         input: &SessionInput,
         files: &[InboxFile],
     ) -> anyhow::Result<()> {
+        {
+            let mut st = self.shared.lock();
+            if st.gone_inputs > 0 {
+                st.gone_inputs -= 1;
+                return Err(super::AgentGone("the connection ended".into()).into());
+            }
+        }
         self.shared
             .lock()
             .inputs

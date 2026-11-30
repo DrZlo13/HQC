@@ -1214,6 +1214,14 @@ pub struct CodexAdapter {
 
 impl CodexAdapter {
     async fn launch(&mut self, spec: &StartSpec) -> anyhow::Result<()> {
+        // A process that exited by itself leaves nothing to reuse: a new one is started.
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.gone.load(Ordering::SeqCst))
+        {
+            self.kill().await?;
+        }
         if self.run.is_some() {
             return Ok(());
         }

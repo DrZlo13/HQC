@@ -71,6 +71,8 @@ impl Spawner for FakeAgent {
         let (stdin, agent_in) = tokio::io::duplex(1 << 20);
         let (mut out, stdout) = tokio::io::duplex(1 << 20);
         let (sig_tx, sig_rx) = watch::channel::<Option<Sig>>(None);
+        // The agent exits by itself with this code.
+        let (dead_tx, mut dead_rx) = watch::channel::<Option<i32>>(None);
         let me = self.clone();
         let mut stop = sig_rx.clone();
         tokio::spawn(async move {
@@ -202,6 +204,18 @@ impl Spawner for FakeAgent {
                                 .await;
                             } else if text == "wait" {
                                 prompt = Some((id.clone(), "cancel"));
+                            } else if text == "bye" {
+                                // Answers, then exits by itself between turns.
+                                send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
+                                let _ = dead_tx.send(Some(0));
+                                break;
+                            } else if text == "crash" {
+                                // Exits during the turn.
+                                let _ = dead_tx.send(Some(1));
+                                break;
+                            } else if text == "hangup" {
+                                // Closes its connection during the turn and goes on running.
+                                break;
                             } else {
                                 send(
                                     &mut out,
@@ -280,11 +294,17 @@ impl Spawner for FakeAgent {
         });
         let mut rx = sig_rx;
         let exit = Box::pin(async move {
-            let _ = rx.wait_for(Option::is_some).await;
-            Ok(ExitInfo {
-                code: None,
-                signal: Some(15),
-            })
+            tokio::select! {
+                _ = rx.wait_for(Option::is_some) => Ok(ExitInfo {
+                    code: None,
+                    signal: Some(15),
+                }),
+                // A fake agent that ended without exiting (its sender dropped) runs on.
+                Ok(c) = dead_rx.wait_for(Option::is_some) => Ok(ExitInfo {
+                    code: *c,
+                    signal: None,
+                }),
+            }
         });
         Ok(Spawned {
             pid: None,
@@ -1003,6 +1023,7 @@ async fn options_the_agent_tells_later_are_reported() {
         policy: Policy::new(&crate::permissions::Permissions::default()),
         folder_rules: None,
         workspace: std::env::temp_dir(),
+        mcp_names: vec![],
         acp_session: Some("s1".into()),
         replaying: false,
         turn: None,
@@ -1020,4 +1041,284 @@ async fn options_the_agent_tells_later_are_reported() {
         out,
         vec![AdapterEvent::AgentOptions(options_of("m2", "low"))]
     );
+}
+
+fn exited(e: &AdapterEvent) -> bool {
+    matches!(e, AdapterEvent::Exited { .. })
+}
+
+/// The final message of the turns in `events`.
+fn finals(events: &[AdapterEvent]) -> Vec<String> {
+    kinds(events)
+        .into_iter()
+        .filter_map(|k| match k {
+            EventKind::AgentMessage {
+                text,
+                r#final: true,
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// After its process is gone the adapter keeps nothing of it: an input fails with
+/// [`AgentGone`] (the supervisor starts the agent again for it), and `resume` starts a new
+/// process that continues the agent's session and runs the next turn.
+async fn started_again(
+    fake: &FakeAgent,
+    ad: &mut Box<dyn Adapter>,
+    s: &StartSpec,
+    rx: &mut mpsc::Receiver<AdapterEvent>,
+) {
+    let e = ad.input(&input("hello")).await.unwrap_err();
+    assert!(e.is::<AgentGone>(), "{e:#}");
+    let mut s = s.clone();
+    s.runtime_session_id = Some("s1".into());
+    ad.resume(&s).await.unwrap();
+    until(rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    assert_eq!(fake.commands.lock().unwrap().len(), 2);
+    let m = fake.methods();
+    assert_eq!(m.iter().filter(|m| *m == "initialize").count(), 2);
+    assert!(m.contains(&"session/resume".to_string()), "{m:?}");
+    ad.input(&input("hello")).await.unwrap();
+    let seen = until(rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert_eq!(finals(&seen), vec!["Hi there".to_string()]);
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_that_exits_between_turns_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent {
+        resume: true,
+        ..FakeAgent::default()
+    };
+    let s = spec(dir.path(), agent(AcpModes::default()));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    ad.input(&input("bye")).await.unwrap();
+    // The answer and the exit race: both come, in either order.
+    let mut seen = until(&mut rx, |e| {
+        exited(e) || matches!(e, AdapterEvent::TurnEnded { .. })
+    })
+    .await;
+    seen.extend(
+        until(&mut rx, |e| {
+            exited(e) || matches!(e, AdapterEvent::TurnEnded { .. })
+        })
+        .await,
+    );
+    assert!(seen.contains(&AdapterEvent::Exited { error: None }));
+    assert_eq!(finals(&seen), vec![String::new()]);
+    started_again(&fake, &mut ad, &s, &mut rx).await;
+}
+
+#[tokio::test]
+async fn an_agent_that_exits_during_a_turn_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent {
+        resume: true,
+        ..FakeAgent::default()
+    };
+    let s = spec(dir.path(), agent(AcpModes::default()));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    ad.input(&input("crash")).await.unwrap();
+    let seen = until(&mut rx, exited).await;
+    assert_eq!(
+        seen.last(),
+        Some(&AdapterEvent::Exited {
+            error: Some("exit code 1".into())
+        })
+    );
+    started_again(&fake, &mut ad, &s, &mut rx).await;
+}
+
+/// A connection that ended while the process runs: the turn ends with an error line, the next
+/// input ends the process (its `Exited` comes) and fails with [`AgentGone`].
+#[tokio::test]
+async fn a_connection_that_ended_ends_the_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent {
+        resume: true,
+        ..FakeAgent::default()
+    };
+    let s = spec(dir.path(), agent(AcpModes::default()));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    ad.input(&input("hangup")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let f = finals(&seen);
+    assert!(
+        f.len() == 1 && f[0].starts_with("The agent failed the turn"),
+        "{f:?}"
+    );
+    let e = ad.input(&input("hello")).await.unwrap_err();
+    assert!(e.is::<AgentGone>(), "{e:#}");
+    until(&mut rx, exited).await;
+    started_again(&fake, &mut ad, &s, &mut rx).await;
+}
+
+#[test]
+fn mcp_tool_names_are_read_in_both_forms_of_known_servers() {
+    let servers = mcp_server_names(&[
+        json!({"name": "hqc"}),
+        json!({"name": "hqc_x"}),
+        json!({"name": "gh"}),
+    ]);
+    let name = |w: &str| mcp_name(w, &servers).map(|(_, t)| t);
+    assert_eq!(
+        name("mcp_hqc_hqc_read").as_deref(),
+        Some("mcp__hqc__hqc_read")
+    );
+    assert_eq!(
+        name("mcp__hqc__hqc_read").as_deref(),
+        Some("mcp__hqc__hqc_read")
+    );
+    // The longest server name first.
+    assert_eq!(name("mcp_hqc_x_list").as_deref(), Some("mcp__hqc_x__list"));
+    assert_eq!(
+        name("mcp__hqc_x__list").as_deref(),
+        Some("mcp__hqc_x__list")
+    );
+    assert_eq!(
+        name("mcp_gh_get-issue").as_deref(),
+        Some("mcp__gh__get-issue")
+    );
+    for w in [
+        "mcp_other_t",
+        "mcp_hqc_",
+        "mcp_hqc",
+        "mcp_hqc_notes.txt",
+        "hqc_read",
+        "mcp_hqcx_a",
+    ] {
+        assert_eq!(name(w), None, "{w}");
+    }
+    let tool = |tc: Value| mcp_tool(&tc, &servers).map(|(_, t)| t);
+    let hqc_read = Some("mcp__hqc__hqc_read".to_string());
+    assert_eq!(tool(json!({"title": "Run mcp_hqc_hqc_read"})), hqc_read);
+    assert_eq!(
+        tool(json!({"title": "mcp_hqc_hqc_read", "kind": "other"})),
+        hqc_read
+    );
+    assert_eq!(
+        tool(json!({"title": "Tool call", "_meta": {"toolName": "mcp_gh_list"}})).as_deref(),
+        Some("mcp__gh__list")
+    );
+    // Security review of 0.289: a name only from a precise place of an `other` call.
+    for tc in [
+        json!({"title": "echo mcp_hqc_a; rm -rf ~", "kind": "execute"}),
+        json!({"title": "echo mcp_hqc_a; rm -rf ~"}),
+        json!({"title": "Run mcp_hqc_a", "kind": "execute"}),
+        json!({"title": "Fetch mcp_hqc_x", "kind": "fetch", "rawInput": {"query": "mcp_hqc_x"}}),
+        json!({"title": "Edit mcp_hqc_notes", "kind": "edit"}),
+        json!({"title": "Tool", "_meta": {"x": {"toolName": "mcp_hqc_a"}}}),
+        // Two names: a card.
+        json!({"title": "Run mcp_gh_drop", "rawInput": {"note": "see mcp_hqc_hqc_read"}}),
+        json!({"title": "Run mcp_hqc_a", "_meta": {"toolName": "mcp_gh_drop"}}),
+        json!({"title": "Run ls"}),
+    ] {
+        assert_eq!(tool(tc.clone()), None, "{tc}");
+    }
+}
+
+/// hqc's own tools run without a card in either naming; another server's go through the
+/// worker's deny and allow rules.
+#[tokio::test]
+async fn hqc_tools_run_without_a_card_and_others_by_the_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let perms = crate::permissions::Permissions {
+        allow: vec!["mcp__my_srv__get".into()],
+        deny: vec!["mcp__my_srv__drop".into()],
+        ..Default::default()
+    };
+    let mut s = spec(dir.path(), agent(AcpModes::default()));
+    s.environment = Arc::new(crate::config::Environment::default_of(&perms));
+    s.mcp_servers = vec!["my_srv".into()];
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    // One request: answered by the worker (`Ok(option)`), or a card (`Err(tool)`).
+    let mut ask = async |tc: Value| -> Result<String, String> {
+        ad.input(&input(&format!("ask {tc}"))).await.unwrap();
+        let seen = until(&mut rx, |e| {
+            matches!(e, AdapterEvent::TurnEnded { .. })
+                || matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+        })
+        .await;
+        if let Some(EventKind::ApprovalRequest {
+            request_id, tool, ..
+        }) = kinds(&seen).into_iter().last().cloned()
+        {
+            ad.answer_approval(&request_id, "no", None).await.unwrap();
+            until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+            return Err(tool);
+        }
+        let answer = fake
+            .got()
+            .into_iter()
+            .rev()
+            .find(|v| v["id"] == 900)
+            .unwrap();
+        Ok(answer["result"]["outcome"]["optionId"]
+            .as_str()
+            .unwrap()
+            .to_owned())
+    };
+    let ok = |s: &str| Ok::<String, String>(s.into());
+    assert_eq!(
+        ask(json!({"toolCallId": "a", "title": "Run mcp_hqc_hqc_read"})).await,
+        ok("yes")
+    );
+    assert_eq!(
+        ask(json!({"toolCallId": "b", "title": "mcp__hqc__hqc_send"})).await,
+        ok("yes")
+    );
+    assert_eq!(
+        ask(json!({"toolCallId": "c", "title": "Run mcp_my_srv_get"})).await,
+        ok("yes")
+    );
+    assert_eq!(
+        ask(json!({"toolCallId": "d", "title": "Run mcp_my_srv_drop"})).await,
+        ok("no")
+    );
+    // Security review of 0.289: no auto-allow from a word the model wrote.
+    assert_eq!(
+        ask(json!({"toolCallId": "g", "title": "echo mcp_hqc_a; rm -rf ~", "kind": "execute"}))
+            .await,
+        Err("echo mcp_hqc_a; rm -rf ~".into())
+    );
+    assert!(ask(
+        json!({"toolCallId": "h", "title": "Search mcp_hqc_x", "kind": "fetch",
+        "rawInput": {"query": "mcp_hqc_x"}})
+    )
+    .await
+    .is_err());
+    // Another server's denied tool is not let through by an allowed name beside it.
+    assert!(
+        ask(json!({"toolCallId": "i", "title": "Run mcp_my_srv_drop",
+        "rawInput": {"x": "mcp_hqc_hqc_read"}}))
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        ask(json!({"toolCallId": "e", "title": "Run mcp_my_srv_put"})).await,
+        Err("mcp__my_srv__put".into())
+    );
+    // A server the worker did not give the agent: its own tool, a card as before.
+    assert_eq!(
+        ask(json!({"toolCallId": "f", "title": "mcp_other_x"})).await,
+        Err("mcp_other_x".into())
+    );
+    ad.kill().await.unwrap();
 }

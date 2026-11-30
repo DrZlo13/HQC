@@ -2804,6 +2804,54 @@ async fn a_stopped_agent_starts_in_ask_for_a_capped_input() {
     w.stop().await;
 }
 
+// SPEC §8.2: an input whose agent process is gone (its connection ended) is not failed: it
+// waits for the process's exit, and the agent started again gets it.
+#[tokio::test]
+async fn an_input_for_a_gone_process_goes_to_the_restarted_agent() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    started_in(&mut c, &env, sid, "ask").await;
+    adapters.set_gone_inputs(1);
+    let e1 = Uuid::now_v7();
+    c.frame("session.input", input(sid, e1, "hello")).await;
+    state_where(&mut c, sid, |st| {
+        st["payload"]["process_state"] == "stopping"
+    })
+    .await;
+    assert!(!adapters
+        .calls()
+        .iter()
+        .any(|c| matches!(c, FakeCall::Input { .. })));
+    adapters
+        .emit(sid, AdapterEvent::Exited { error: None })
+        .await;
+    let calls = adapters
+        .wait_for("input after the restart", |c| {
+            c.contains(&FakeCall::Input {
+                session_id: sid,
+                event_id: e1,
+            })
+        })
+        .await;
+    assert_eq!(adapters.start_specs().len(), 2);
+    assert!(
+        index(&calls, &FakeCall::Resume(sid))
+            < index(
+                &calls,
+                &FakeCall::Input {
+                    session_id: sid,
+                    event_id: e1
+                }
+            )
+    );
+    w.stop().await;
+}
+
 // T43: `hello` reports the environments and bindings without the values of `env`; the worker
 // resolves a session's environment itself (an `environment` an older hub still sends is
 // ignored), and `permissions.inspect` shows the environment's rules under their own source.

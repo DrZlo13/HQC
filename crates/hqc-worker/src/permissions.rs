@@ -297,6 +297,46 @@ pub struct Part {
     pub words: Vec<String>,
 }
 
+/// Shells whose `-c` script is the command they run.
+const SHELLS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "mksh",
+    "ash",
+    "fish",
+    "csh",
+    "tcsh",
+    "pwsh",
+    "powershell",
+];
+
+/// Whether `word` (a path or a name) names a shell of [`SHELLS`].
+pub fn is_shell(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    SHELLS.contains(&name)
+}
+
+/// The script a command line runs, as a runtime that shell-quotes its argv shows it (Codex:
+/// `/bin/zsh -lc 'cargo test && git push'`): a shell with `-c` or `-lc` and one script gives the
+/// script, any other command itself. `None` when that cannot be told: a line [`split_command`]
+/// does not understand, more than one command, or a shell called another way.
+pub fn shell_script(cmd: &str, root: &Path) -> Option<String> {
+    let parts = split_command(cmd, root)?;
+    let [part] = parts.as_slice() else {
+        return None;
+    };
+    match part.words.as_slice() {
+        [shell, flag, script] if is_shell(shell) && (flag == "-c" || flag == "-lc") => {
+            Some(script.clone())
+        }
+        [first, ..] if is_shell(first) => None,
+        _ => Some(cmd.to_string()),
+    }
+}
+
 /// Split a command line into simple commands at `;`, `&&`, `||`, `|`, `&` and new lines,
 /// honouring quotes. `None` for anything the matcher does not understand, so that an allow
 /// rule never covers it: command substitution (`$( )`, backticks, `$` in double quotes),
@@ -1033,6 +1073,13 @@ impl FolderRules {
     }
 }
 
+/// [`Policy::mcp_server_rules`]: a tool's name, or `None` for every tool of the server.
+#[derive(Debug, Default, PartialEq)]
+pub struct McpServerRules {
+    pub deny: Vec<Option<String>>,
+    pub allow: Vec<Option<String>>,
+}
+
 /// The adapter's reading of `[permissions]` (see the module docs).
 #[derive(Debug, Default)]
 pub struct Policy {
@@ -1102,6 +1149,31 @@ impl Policy {
                 _ => false,
             })
             .map(|(s, _)| s.as_str())
+    }
+
+    /// What the rules say of the MCP server `server` as a whole: its tools the deny rules name
+    /// and those the allow rules name, `None` for the whole server (`mcp__srv`, `mcp__srv__*`).
+    /// For a runtime that takes them as its own server config (Codex, SPEC §8.6).
+    pub fn mcp_server_rules(&self, server: &str) -> McpServerRules {
+        let named = |rules: &[(String, Rule)]| -> Vec<Option<String>> {
+            let whole = format!("mcp__{server}");
+            rules
+                .iter()
+                .filter_map(|(_, r)| match r {
+                    Rule::Tool(n) if *n == whole => Some(None),
+                    Rule::Tool(n) => n
+                        .strip_prefix(&whole)
+                        .and_then(|t| t.strip_prefix("__"))
+                        .filter(|t| !t.is_empty())
+                        .map(|t| Some(t.to_string())),
+                    _ => None,
+                })
+                .collect()
+        };
+        McpServerRules {
+            deny: named(&self.deny),
+            allow: named(&self.allow),
+        }
     }
 
     pub fn hint(&self, tool: &str, input: &Value) -> Option<PolicyHint> {
@@ -1245,6 +1317,59 @@ mod tests {
             assert_eq!(p.denied_by("Bash", &bash(c)), None, "{c}");
         }
         assert_eq!(p.denied_by("Read", &json!({"file_path": "/etc"})), None);
+    }
+
+    #[test]
+    fn a_shell_wrapper_gives_its_script() {
+        let root = Path::new("/w");
+        let s = |c: &str| shell_script(c, root);
+        assert_eq!(
+            s("/bin/zsh -lc 'cargo test && git push'").as_deref(),
+            Some("cargo test && git push")
+        );
+        assert_eq!(
+            s(r#"bash -c 'echo '\''hi'\'''"#).as_deref(),
+            Some("echo 'hi'")
+        );
+        assert_eq!(s("git status").as_deref(), Some("git status"));
+        // A shell called another way, or a line that is not one command: unknown.
+        assert_eq!(s("/bin/bash script.sh"), None);
+        assert_eq!(s("/bin/zsh -lc 'a' extra"), None);
+        assert_eq!(s("a; /bin/sh -c b"), None);
+        assert_eq!(s("ls $(pwd)"), None);
+    }
+
+    #[test]
+    fn mcp_server_rules_name_tools_or_the_whole_server() {
+        let p = Policy::new(&Permissions {
+            allow: vec![
+                "mcp__hqc".into(),
+                "mcp__gh__get_issue".into(),
+                "Read".into(),
+            ],
+            deny: vec![
+                "mcp__gh__delete_repo".into(),
+                "mcp__ghx".into(),
+                "mcp__db__*".into(),
+                "Bash(gh:*)".into(),
+            ],
+            ..Permissions::default()
+        });
+        assert_eq!(
+            p.mcp_server_rules("gh"),
+            McpServerRules {
+                deny: vec![Some("delete_repo".into())],
+                allow: vec![Some("get_issue".into())],
+            }
+        );
+        assert_eq!(
+            p.mcp_server_rules("hqc"),
+            McpServerRules {
+                deny: vec![],
+                allow: vec![None],
+            }
+        );
+        assert_eq!(p.mcp_server_rules("db").deny, vec![None]);
     }
 
     #[test]

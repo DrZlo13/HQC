@@ -112,6 +112,31 @@ impl Spawner for FakeCodex {
                                     "item": {"type": "commandExecution", "id": "c1", "command": cmd, "commandActions": [], "cwd": "/w", "status": "inProgress"}}))).await;
                                 send(&mut out, json!({"id": 900, "method": "item/commandExecution/requestApproval",
                                     "params": {"threadId": "th1", "turnId": tid, "itemId": "c1", "startedAtMs": 1, "command": cmd}})).await;
+                            } else if let Some(rest) = text.strip_prefix("mcp ") {
+                                // `mcp <server> <tool>`: Codex asks to approve that call.
+                                let (server, tool) = rest.split_once(' ').unwrap();
+                                send(&mut out, json!({"id": 901, "method": "mcpServer/elicitation/request",
+                                    "params": {"threadId": "th1", "turnId": tid, "serverName": server, "mode": "form",
+                                        "message": format!("Allow the {server} MCP server to run tool \"{tool}\"?"),
+                                        "requestedSchema": {"type": "object", "properties": {}},
+                                        "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+                                            "tool_name": tool, "tool_params": {"title": "x"}}}})).await;
+                            } else if let Some(form) = text.strip_prefix("elicit ") {
+                                // `elicit <json>`: the server `deploy` asks with these params.
+                                let mut params: Value = serde_json::from_str(form).unwrap();
+                                params["threadId"] = json!("th1");
+                                params["serverName"] = json!("deploy");
+                                send(&mut out, json!({"id": 902, "method": "mcpServer/elicitation/request", "params": params})).await;
+                            } else if text == "net" {
+                                // A network approval: no command, only its context.
+                                send(&mut out, json!({"id": 900, "method": "item/commandExecution/requestApproval",
+                                    "params": {"threadId": "th1", "turnId": tid, "itemId": "c1", "startedAtMs": 1,
+                                        "networkApprovalContext": {"host": "example.com", "protocol": "https"}}})).await;
+                            } else if text == "patch" {
+                                // A patch that writes outside the writable roots.
+                                send(&mut out, json!({"id": 900, "method": "item/fileChange/requestApproval",
+                                    "params": {"threadId": "th1", "turnId": tid, "itemId": "f1", "startedAtMs": 1,
+                                        "reason": "write outside the workspace", "grantRoot": "/etc"}})).await;
                             } else if text == "wait" {
                                 // Runs until interrupted.
                             } else {
@@ -139,6 +164,9 @@ impl Spawner for FakeCodex {
                             send(&mut out, reply(json!({}))).await;
                             let tid = v["params"]["turnId"].clone();
                             send(&mut out, note("turn/completed", json!({"threadId": "th1", "turn": {"id": tid, "items": [], "status": "interrupted"}}))).await;
+                        }
+                        None if id == json!(901) || id == json!(902) => {
+                            send(&mut out, note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}}))).await;
                         }
                         None if id == json!(900) => {
                             let ok = v["result"]["decision"] != "decline";
@@ -512,6 +540,8 @@ async fn a_mode_goes_with_the_next_turn_and_only_when_it_changed() {
         turns[0]["params"]["sandboxPolicy"],
         json!({"type": "workspaceWrite"})
     );
+    // Never Codex's own reviewer: the worker answers what the sandbox asks.
+    assert_eq!(turns[0]["params"]["approvalsReviewer"], "user");
     assert!(turns[1]["params"].get("sandboxPolicy").is_none());
     // During a turn a switch is refused: the supervisor asks again before the next one.
     ad.input(&input("wait")).await.unwrap();
@@ -639,4 +669,350 @@ async fn a_refused_turn_leaves_its_mode_to_be_sent_again() {
         );
     }
     ad.kill().await.unwrap();
+}
+
+/// The adapter's answer to the App Server's request `id`.
+fn answer_to(fake: &FakeCodex, id: u64) -> Value {
+    fake.got()
+        .into_iter()
+        .find(|v| v["id"] == id && v.get("method").is_none())
+        .unwrap_or_else(|| panic!("no answer to {id}"))["result"]
+        .clone()
+}
+
+fn with_rules(s: &mut StartSpec, allow: &[&str], deny: &[&str]) {
+    s.environment = Arc::new(crate::config::Environment::default_of(
+        &crate::permissions::Permissions {
+            allow: allow.iter().map(|r| r.to_string()).collect(),
+            deny: deny.iter().map(|r| r.to_string()).collect(),
+            ..Default::default()
+        },
+    ));
+}
+
+#[tokio::test]
+async fn the_worker_rules_on_mcp_tools_go_into_codexs_server_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let mut s = spec(dir.path());
+    s.mcp_servers = vec!["gh".into(), "db".into()];
+    with_rules(
+        &mut s,
+        &["mcp__gh__get_issue"],
+        &["mcp__gh__delete_repo", "mcp__db"],
+    );
+    let (mut ad, _rx) = started(&fake, &s).await;
+    let start = &fake.calls("thread/start")[0]["params"];
+    assert_eq!(start["approvalsReviewer"], "user");
+    let servers = &start["config"]["mcp_servers"];
+    // hqc's own server runs without approval, as for Claude Code.
+    assert_eq!(servers["hqc"]["default_tools_approval_mode"], "approve");
+    assert!(servers["hqc"].get("disabled_tools").is_none());
+    let gh = &servers["gh"];
+    assert!(gh.get("default_tools_approval_mode").is_none(), "{gh}");
+    assert_eq!(gh["disabled_tools"], json!(["delete_repo"]));
+    assert_eq!(gh["tools"]["get_issue"]["approval_mode"], "approve");
+    // A server denied as a whole is not offered at all.
+    assert!(servers.get("db").is_none(), "{servers}");
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_mcp_tool_call_codex_asks_about_goes_through_the_rules_or_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec(dir.path());
+    s.mcp_servers = vec!["gh".into()];
+    with_rules(&mut s, &["mcp__gh__get_issue"], &["mcp__gh__delete_repo"]);
+
+    // Denied: declined at once, with a line and no card.
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&input("mcp gh delete_repo")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::System { code, .. } if code == POLICY_DENIED)));
+    assert!(!kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
+    assert_eq!(answer_to(&fake, 901), json!({"action": "decline"}));
+    ad.kill().await.unwrap();
+
+    // Allowed by a rule, and hqc's own server: accepted without a card.
+    for call in ["mcp gh get_issue", "mcp hqc hqc_rename"] {
+        let fake = FakeCodex::default();
+        let (mut ad, mut rx) = started(&fake, &s).await;
+        ad.input(&input(call)).await.unwrap();
+        let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        assert!(!kinds(&seen)
+            .iter()
+            .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
+        assert_eq!(
+            answer_to(&fake, 901),
+            json!({"action": "accept", "content": {}}),
+            "{call}"
+        );
+        ad.kill().await.unwrap();
+    }
+
+    // Neither, in `ask`: a card; "for this session" goes back as Codex's `persist`.
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&input("mcp gh list_issues")).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    let Some(EventKind::ApprovalRequest {
+        request_id,
+        tool,
+        description,
+        args_preview,
+        options,
+        ..
+    }) = kinds(&seen).into_iter().last().cloned()
+    else {
+        panic!("no card")
+    };
+    assert_eq!(tool, "mcp__gh__list_issues");
+    assert_eq!(
+        description,
+        "Allow the gh MCP server to run tool \"list_issues\"?"
+    );
+    assert_eq!(args_preview.as_deref(), Some(r#"{"title":"x"}"#));
+    assert_eq!(
+        options
+            .iter()
+            .map(|o| (o.id.as_str(), o.canonical))
+            .collect::<Vec<_>>(),
+        vec![
+            ("accept", ApprovalCanonical::Once),
+            ("acceptForSession", ApprovalCanonical::Session),
+            ("decline", ApprovalCanonical::Deny),
+        ]
+    );
+    ad.answer_approval(&request_id, "acceptForSession", None)
+        .await
+        .unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert_eq!(
+        answer_to(&fake, 901),
+        json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
+    );
+    ad.kill().await.unwrap();
+
+    // In `auto` the same call runs without a card, a denied one is still declined.
+    let mut auto = s.clone();
+    auto.permission_mode = PermissionMode::Auto;
+    for (call, answer) in [
+        (
+            "mcp gh list_issues",
+            json!({"action": "accept", "content": {}}),
+        ),
+        ("mcp gh delete_repo", json!({"action": "decline"})),
+    ] {
+        let fake = FakeCodex::default();
+        let (mut ad, mut rx) = started(&fake, &auto).await;
+        ad.input(&input(call)).await.unwrap();
+        let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        assert!(!kinds(&seen)
+            .iter()
+            .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
+        assert_eq!(answer_to(&fake, 901), answer, "{call}");
+        ad.kill().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn in_auto_the_worker_answers_every_request_unless_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec(dir.path());
+    s.permission_mode = PermissionMode::Auto;
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let start = &fake.calls("thread/start")[0]["params"];
+    assert_eq!(start["approvalsReviewer"], "user");
+    assert_eq!(start["sandbox"], "workspace-write");
+    // A denied command is declined, another one accepted: no card either way.
+    ad.input(&input("run sudo rm -rf /x")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::System { code, .. } if code == POLICY_DENIED)));
+    assert!(!kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
+    assert_eq!(answer_to(&fake, 900)["decision"], "decline");
+    ad.kill().await.unwrap();
+
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&input("runat /elsewhere curl example.com"))
+        .await
+        .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(!kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
+    assert_eq!(answer_to(&fake, 900)["decision"], "accept");
+    // A turn capped to `ask` (T39) keeps its cards.
+    ad.set_permission_mode(PermissionMode::Ask).await.unwrap();
+    ad.input(&input("run cargo build")).await.unwrap();
+    until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_mcp_servers_own_form_or_link_is_a_clarify_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let form = json!({"mode": "form", "message": "Deploy where?", "requestedSchema": {"type": "object",
+        "properties": {"env": {"type": "string", "enum": ["prod", "dev"], "title": "Environment"},
+            "force": {"type": "boolean", "title": "Force"}},
+        "required": ["env"]}});
+    ad.input(&input(&format!("elicit {form}"))).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ClarifyRequest { .. }))
+    })
+    .await;
+    let Some(EventKind::ClarifyRequest {
+        request_id,
+        questions,
+        server,
+        message,
+        url,
+        ..
+    }) = kinds(&seen).into_iter().last().cloned()
+    else {
+        panic!("no card")
+    };
+    assert_eq!(server.as_deref(), Some("deploy"));
+    assert_eq!(message.as_deref(), Some("Deploy where?"));
+    assert_eq!(url, None);
+    assert_eq!(questions.len(), 2);
+    assert_eq!(
+        questions[0].options,
+        Some(vec!["prod".to_string(), "dev".to_string()])
+    );
+    assert!(questions[0].required);
+    let answers = BTreeMap::from([
+        ("1".to_string(), ClarifyAnswer::One("dev".into())),
+        ("2".to_string(), ClarifyAnswer::One("Yes".into())),
+    ]);
+    ad.answer_clarify(&request_id, &answers, Some(ClarifyAction::Accept))
+        .await
+        .unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert_eq!(
+        answer_to(&fake, 902),
+        json!({"action": "accept", "content": {"env": "dev", "force": true}})
+    );
+    ad.kill().await.unwrap();
+
+    // A link: its URL on the card, declined by the person.
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let link = json!({"mode": "url", "message": "Sign in", "url": "https://example.com/login",
+        "elicitationId": "e1"});
+    ad.input(&input(&format!("elicit {link}"))).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ClarifyRequest { .. }))
+    })
+    .await;
+    let Some(EventKind::ClarifyRequest {
+        request_id,
+        questions,
+        url,
+        ..
+    }) = kinds(&seen).into_iter().last().cloned()
+    else {
+        panic!("no card")
+    };
+    assert!(questions.is_empty());
+    assert_eq!(url.as_deref(), Some("https://example.com/login"));
+    ad.answer_clarify(&request_id, &BTreeMap::new(), Some(ClarifyAction::Decline))
+        .await
+        .unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert_eq!(answer_to(&fake, 902), json!({"action": "decline"}));
+    ad.kill().await.unwrap();
+
+    // A form the card cannot ask: cancelled at once, with a line.
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let odd = json!({"mode": "openai/form", "message": "?", "requestedSchema": {}});
+    ad.input(&input(&format!("elicit {odd}"))).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::System { code, .. } if code == ELICITATION_UNSUPPORTED)));
+    assert_eq!(answer_to(&fake, 902), json!({"action": "cancel"}));
+    ad.kill().await.unwrap();
+}
+
+/// The answer to request 900 of a turn in `auto` for `text`, and whether a card was shown.
+async fn auto_answer(allow: &[&str], deny: &[&str], text: &str) -> (Value, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec(dir.path());
+    s.permission_mode = PermissionMode::Auto;
+    if !(allow.is_empty() && deny.is_empty()) {
+        with_rules(&mut s, allow, deny);
+    }
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&input(text)).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::TurnEnded { .. })
+            || matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    let card = kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::ApprovalRequest { .. }));
+    let answer = if card {
+        Value::Null
+    } else {
+        answer_to(&fake, 900)["decision"].clone()
+    };
+    ad.kill().await.unwrap();
+    (answer, card)
+}
+
+#[tokio::test]
+async fn in_auto_what_the_deny_rules_cannot_check_is_a_card() {
+    // A request without a command (network access): a card.
+    assert_eq!(auto_answer(&[], &[], "net").await, (Value::Null, true));
+    // A file change: a card, declined by a tool-wide `Edit` or `Write` deny.
+    assert_eq!(auto_answer(&[], &[], "patch").await, (Value::Null, true));
+    assert_eq!(
+        auto_answer(&[], &["Write"], "patch").await,
+        (json!("decline"), false)
+    );
+    // Codex's shell wrapper: the deny rules read its script, every part of it.
+    assert_eq!(
+        auto_answer(&[], &[], "run /bin/zsh -lc 'cd x && sudo rm -rf /y'").await,
+        (json!("decline"), false)
+    );
+    assert_eq!(
+        auto_answer(&[], &[], "run /bin/zsh -lc 'cargo build && git status'").await,
+        (json!("accept"), false)
+    );
+    // A script it cannot read, a nested shell, a shell called another way: a card.
+    for cmd in [
+        "run /bin/zsh -lc 'echo $(whoami)'",
+        "run /bin/zsh -lc 'bash -c \"sudo x\"'",
+        "run /bin/bash ./install.sh",
+    ] {
+        assert_eq!(
+            auto_answer(&[], &[], cmd).await,
+            (Value::Null, true),
+            "{cmd}"
+        );
+    }
 }

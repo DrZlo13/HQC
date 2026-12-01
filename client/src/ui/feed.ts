@@ -358,6 +358,20 @@ export function groupDuration(rows: ToolRow[]): number | undefined {
   return sum || undefined;
 }
 
+/** A result's text as an opened call shows it over its thumbnails, and as a quote of it is looked
+ *  for: the worker leaves an `[image]` line in place of each image (SPEC §8.1), and the thumbnail
+ *  under the text is that image, so as many such lines go as there are thumbnails, from the first;
+ *  one stays for each image that was not uploaded (which one is not known). A text of only those
+ *  lines is empty, and the result is its thumbnails alone. */
+export function besideImages(preview: string, images: number): string {
+  if (images === 0) return preview;
+  let left = images;
+  return preview
+    .split('\n')
+    .filter((l) => !(l === '[image]' && left-- > 0))
+    .join('\n');
+}
+
 /** How an `Artifact` call's result that names its page starts (the VS Code tab's list,
  *  extension 2.1.319). */
 const ARTIFACT_PAGE = [

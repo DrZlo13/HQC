@@ -4,7 +4,7 @@
 
 import type { HqcEvent } from '../proto';
 import { handoverRequest, type Timeline } from '../timeline';
-import { askResult, callArgs, foregroundEnd, hqcTool, peerArgs } from './feed';
+import { askResult, besideImages, callArgs, foregroundEnd, hqcTool, peerArgs } from './feed';
 import { LEFT_OUT, withoutQuoteLines } from './selection';
 
 /** The `system` lines the feed draws as text, not through Markdown. */
@@ -110,8 +110,10 @@ export function eventText(e: HqcEvent, t: Pick<Timeline, 'callFor'>): { text: st
     case 'tool.result': {
       const call = t.callFor(e.payload.call_id);
       if (call && hqcTool(call.payload.tool) === 'ask') return md(askResult(e).reply);
-      if (call && foregroundEnd(call, e)) return md([e.payload.error_text, e.payload.result_preview].filter(Boolean).join('\n'));
-      return plain([e.payload.error_text, e.payload.result_preview].filter(Boolean).join('\n'));
+      // The text the opened call shows, without the `[image]` lines of its thumbnails.
+      const shown = besideImages(e.payload.result_preview, e.payload.artifact_ids.length);
+      const text = [e.payload.error_text, shown].filter(Boolean).join('\n');
+      return call && foregroundEnd(call, e) ? md(text) : plain(text);
     }
     default:
       return plain('');

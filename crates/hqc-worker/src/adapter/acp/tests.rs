@@ -181,6 +181,23 @@ impl Spawner for FakeAgent {
                                             {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
                                             {"optionId": "no", "name": "Deny", "kind": "reject_once"}]}})).await;
                                 prompt = Some((id.clone(), "permission"));
+                            } else if let Some(tc) = text.strip_prefix("tool ") {
+                                // A tool call with these fields that the agent runs: its
+                                // result comes as an update, then the turn ends.
+                                let mut tc: Value = serde_json::from_str(tc).unwrap();
+                                tc["sessionUpdate"] = json!("tool_call");
+                                tc["toolCallId"] = json!("t1");
+                                tc["status"] = json!("in_progress");
+                                send(&mut out, update(tc)).await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call_update",
+                                    "toolCallId": "t1", "status": "completed",
+                                    "content": [{"type": "content", "content":
+                                        {"type": "text", "text": "{\"reply\":\"done\"}"}}]})),
+                                )
+                                .await;
+                                send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
                             } else if let Some(m) = text.strip_prefix("selfmode ") {
                                 // The agent moves itself (its own command, a tool).
                                 send(
@@ -810,6 +827,82 @@ async fn allow_all_by_a_start_flag_is_left_only_by_a_restart() {
         .contains(&"--yolo".to_string()));
     assert!(ad.set_permission_mode(PermissionMode::Ask).await.is_err());
     ad.kill().await.unwrap();
+}
+
+/// A call of a tool of a server the worker gave the agent goes by its name as Claude Code's
+/// (`mcp__hqc__hqc_ask`), with hqc's own tool's arguments only: the agent's `toolSummary` is
+/// dropped. The result keeps the call's id. Any other call keeps the agent's title and input.
+#[tokio::test]
+async fn an_mcp_tool_call_goes_by_its_mcp_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let s = spec(dir.path(), agent(AcpModes::default()));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    let mut call = async |tc: Value| -> (String, String, String) {
+        ad.input(&input(&format!("tool {tc}"))).await.unwrap();
+        let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        let ks = kinds(&seen);
+        let (id, tool, args) = ks
+            .iter()
+            .find_map(|k| match k {
+                EventKind::ToolCall {
+                    call_id,
+                    tool,
+                    args_preview,
+                } => Some((call_id.clone(), tool.clone(), args_preview.clone())),
+                _ => None,
+            })
+            .expect("tool.call");
+        let result = ks
+            .iter()
+            .find_map(|k| match k {
+                EventKind::ToolResult { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .expect("tool.result");
+        assert_eq!(result, id);
+        (tool, args, id)
+    };
+    let (tool, args, _) = call(json!({"title": "Run mcp_hqc_hqc_ask", "rawInput": {
+        "session": "p/s", "text": "hi", "toolSummary": "Asking p/s"}}))
+    .await;
+    assert_eq!(tool, "mcp__hqc__hqc_ask");
+    assert_eq!(args, r#"{"text":"hi","session":"p/s"}"#);
+    let (tool, args, _) = call(json!({"title": "Tool", "kind": "other",
+        "_meta": {"toolName": "mcp__hqc__hqc_send"}, "rawInput": {"session": "p/s", "text": "x"}}))
+    .await;
+    assert_eq!(tool, "mcp__hqc__hqc_send");
+    assert_eq!(args, r#"{"text":"x","session":"p/s"}"#);
+    // Ambiguous (another hqc tool in the input) or not an MCP tool: as the agent wrote it.
+    let raw = json!({"session": "p/s", "text": "use mcp__hqc__hqc_send", "toolSummary": "s"});
+    let (tool, args, _) =
+        call(json!({"title": "Run mcp_hqc_hqc_ask", "rawInput": raw.clone()})).await;
+    assert_eq!(tool, "Run mcp_hqc_hqc_ask");
+    assert_eq!(args, raw.to_string());
+    let (tool, _, _) = call(json!({"title": "Run mcp_hqc_hqc_ask", "kind": "execute",
+        "rawInput": {"command": "x"}}))
+    .await;
+    assert_eq!(tool, "Run mcp_hqc_hqc_ask");
+    ad.kill().await.unwrap();
+}
+
+#[test]
+fn mcp_args_keep_only_the_schema_keys_of_hqc_tools() {
+    let raw = json!({"session": "p/s", "text": "hi", "toolSummary": "x"});
+    assert_eq!(
+        mcp_args("hqc", "mcp__hqc__hqc_ask", &raw),
+        json!({"session": "p/s", "text": "hi"})
+    );
+    // A tool of another server, or one hqc does not list: as it is.
+    assert_eq!(mcp_args("gh", "mcp__gh__list", &raw), raw);
+    assert_eq!(mcp_args("hqc", "mcp__hqc__nope", &raw), raw);
+    assert_eq!(
+        mcp_args("hqc", "mcp__hqc__hqc_ask", &Value::Null),
+        json!({})
+    );
 }
 
 /// Security review of part 1: a request without `kind` is ACP's `other`, and one whose

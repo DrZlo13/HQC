@@ -20,6 +20,7 @@ import { ContextMenu } from './ContextMenu';
 import {
   artifactPage,
   askTarget,
+  besideImages,
   between,
   buildFeed,
   callArgs,
@@ -1587,6 +1588,7 @@ function ToolCallBody({
   const r = result?.payload;
   // An Edit, a MultiEdit or a Write shows its change, as its permission card does (SPEC §10.1).
   const change = call ? fileChange(call.payload.tool, call.payload.args_preview) : undefined;
+  const beside = r ? besideImages(r.result_preview, r.artifact_ids.length) : '';
   return (
     <div class="tool-row-body">
       {change ? (
@@ -1611,7 +1613,7 @@ function ToolCallBody({
           {/* The short error text, when it is just the start of the result below (Claude Code's
               worker cuts both from one text), would show it twice. */}
           {r.error_text && !r.result_preview.startsWith(r.error_text) && <div class="error-text">{r.error_text}</div>}
-          {r.result_preview && <pre class="pre">{withLinks(r.result_preview)}</pre>}
+          {beside && <pre class="pre">{withLinks(beside)}</pre>}
           {r.artifact_ids.length > 0 && (
             <div class="attachments tool-images">
               {r.artifact_ids.map((id) => (

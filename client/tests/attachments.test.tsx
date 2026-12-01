@@ -907,6 +907,41 @@ describe('rendering attachments', () => {
     await act(async () => thumb.click());
     expect(viewArtifact).toHaveBeenCalledWith({ id: 'shot', name: 'image.png', kind: 'image' });
   });
+
+  it("a tool result's [image] line is not printed over the thumbnail that is that image", async () => {
+    const store = new ArtifactStore(
+      fakeSource([meta('shot', 'image', 'image.png'), meta('bed', 'image', 'image.jpeg')]) as never,
+      vi.fn(async () => png()) as never,
+    );
+    const opened = async (preview: string, ids: string[]) => {
+      const { el } = chatWith(
+        [
+          ev('event.tool.call', (e) => (e.payload = { call_id: 'toolu_02', tool: 'Read', args_preview: '{"file_path":"/tmp/bed.jpg"}' })),
+          ev('event.tool.result.images', (e) => {
+            e.payload.result_preview = preview;
+            e.payload.artifact_ids = ids;
+          }),
+        ],
+        store,
+      );
+      await act(async () => el.querySelector<HTMLButtonElement>('.tool-group-head')!.click());
+      await settle();
+      const body = el.querySelector('.tool-row .tool-row-body')!;
+      const next = [...body.querySelectorAll('.label')].find((l) => l.textContent === 'Result')!.nextElementSibling;
+      return {
+        text: next?.tagName === 'PRE' ? next.textContent : null,
+        thumbs: body.querySelectorAll('.tool-images .attachment-image img').length,
+      };
+    };
+    // A Read of a picture: the result is the picture alone, no text box over it.
+    expect(await opened('[image]', ['bed'])).toEqual({ text: null, thumbs: 1 });
+    // Text and a screenshot: the text without the line that stood for the screenshot.
+    expect(await opened('Screenshot of the tab\n[image]', ['shot'])).toEqual({ text: 'Screenshot of the tab', thumbs: 1 });
+    // Two images, one not uploaded: the line of the one missing stays.
+    expect(await opened('Two\n[image]\n[image]', ['shot'])).toEqual({ text: 'Two\n[image]', thumbs: 1 });
+    // No image uploaded at all (an old event, a failed upload): the text as it is.
+    expect(await opened('[image]', [])).toEqual({ text: '[image]', thumbs: 0 });
+  });
 });
 
 describe('the viewer over the chat (SPEC §12)', () => {

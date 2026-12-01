@@ -52,6 +52,21 @@ describe('the source of a quote', () => {
     expect(quoteKey(eventText(e, none).text)).toBe('andmine');
   });
 
+  it("a result is the text its opened call shows: without the [image] line of each thumbnail", () => {
+    const shot = ev(1, 'tool.result', {
+      call_id: 'c',
+      result_preview: 'Camera main, 640x480 px.\n[image]\n[Image: source: /tmp/cam/a.png]',
+      error: false,
+      artifact_ids: ['img'],
+    });
+    expect(eventText(shot, none).text).toBe('Camera main, 640x480 px.\n[Image: source: /tmp/cam/a.png]');
+    // A quote taken across both parts of what the feed shows is found.
+    expect(findQuoteSource([shot], none, { full: quoteKey('640x480 px.\n[Image: source') })).toBe(1);
+    // Without a thumbnail the line is shown, and it is in the text.
+    const lost = ev(2, 'tool.result', { call_id: 'c', result_preview: 'A\n[image]\nB', error: false, artifact_ids: [] });
+    expect(eventText(lost, none).text).toBe('A\n[image]\nB');
+  });
+
   it('a call is its string values, not its raw JSON', () => {
     const e = ev(1, 'tool.call', { call_id: 'c', tool: 'Bash', args_preview: '{"command":"echo a\\nb","timeout":5}' });
     expect(eventText(e, none).text).toBe('echo a\nb');

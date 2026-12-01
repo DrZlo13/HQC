@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "test:scenario": "vitest run tests/scenario.test.ts tests/e2e.test.tsx",
     "test:browser": "vitest run --config vitest.browser.config.ts",
-    "icons": "node scripts/icons.mjs"
+    "icons": "node scripts/icons.mjs",
+    "gen:wire": "cd .. && HQC_WRITE_TS=1 cargo test -p hqc-proto --lib ts::generated_ts_is_current"
   },
   "dependencies": {
     "libheif-js": "1.23.5",

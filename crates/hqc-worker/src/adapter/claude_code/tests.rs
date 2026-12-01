@@ -7623,6 +7623,7 @@ fn a_refused_model_switch_is_a_line_and_the_kept_model() {
     assert_eq!(
         e.kind,
         EventKind::System {
+            level: None,
             text: "Model not switched: Model claude-nope is not available. The agent stays on claude-opus-5-5".into(),
             code: "model_not_switched".into(),
             call_id: None,

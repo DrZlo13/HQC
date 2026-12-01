@@ -790,6 +790,7 @@ fn task_notification_is_the_adapters_while_it_runs() {
     assert_eq!(
         kinds[2],
         EventKind::System {
+            level: None,
             text: "Background command \"Run background sleep and echo marker\" completed (exit \
                    code 0)"
                 .into(),
@@ -1289,6 +1290,7 @@ fn a_compaction_is_one_line_with_its_summary() {
     assert_eq!(
         e.event.kind,
         EventKind::System {
+            level: None,
             text: "This session is being continued from a previous conversation. Summary: the \
                    build."
                 .into(),

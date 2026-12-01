@@ -3915,6 +3915,7 @@ impl Session {
             self.id,
             hqc_proto::event::Author::System,
             EventKind::System {
+                level: None,
                 text: text.into(),
                 code: code.into(),
                 call_id: None,

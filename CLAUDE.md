@@ -25,7 +25,9 @@ server (`hqc_*` tools), the hub's remote MCP servers and skills, and the machine
 ## Layout
 - `crates/hqc-proto` — event and frame schema (SPEC §3–§5), hqc MCP tool definitions and
   instructions (§7). Dependency-light; shared by hub and worker; the client mirrors it in
-  `client/src/proto.ts`. Change it first, then the users.
+  `client/src/proto.ts`. Change it first, then the users. Its TS declarations are generated
+  into `client/src/wire.gen.ts` (`npm run gen:wire` in `client`; a test fails when stale), and
+  `client/src/wire-check.ts` makes `npm run typecheck` fail when `proto.ts` drifts from them.
 - `crates/hqc-claude-jsonl` — tolerant parser for Claude Code transcripts and stream-json
   (SPEC §8.1, §9). Fixtures in `fixtures/`, one set per CLI version.
 - `crates/hqc-hub` — axum + Postgres hub (SPEC §2, §5, §6, §10–§17); migrations in

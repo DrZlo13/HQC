@@ -18,6 +18,9 @@ import {
   parseMe,
   parseProject,
   parseProjectList,
+  parseRequestList,
+  parseSchedule,
+  parseScheduleList,
   parsePushMessage,
   parseSearchPage,
   parseServerFrame,
@@ -29,6 +32,8 @@ import {
   parseWorkspaceConflict,
   parseWorkspaceInspection,
   parseWorkspaceList,
+  parseWorkspacePermissions,
+  parseWorkspaceRuleList,
   ProtoError,
   type ClientFrame,
 } from '../src/proto';
@@ -540,5 +545,110 @@ describe('tolerance (SPEC §4)', () => {
 
   it('rejects unknown worker frames (frames are strict)', () => {
     expect(() => parseFrame({ id: 'x', type: 'session.dance', payload: {} })).toThrow(ProtoError);
+  });
+});
+
+// Every REST example (`api.*.json`, SPEC §6) is read here by the client's parser, or named as a
+// body the client only sends, one api.ts checks inline, or one of the worker's (enrollment). A new
+// example fails until it is listed.
+type ApiUse = ((v: unknown) => unknown) | 'sent' | 'inline' | 'worker';
+const API_EXAMPLES: Record<string, ApiUse> = {
+  'api.artifact.json': parseArtifact,
+  'api.artifact.site.json': parseArtifact,
+  'api.artifact.url.json': parseArtifactUrl,
+  'api.candidates.json': parseCandidateList,
+  'api.dirs.json': parseDirList,
+  'api.enroll.confirm.json': parseEnrollConfirmed,
+  'api.enroll.confirm.replace.json': parseEnrollConfirmed,
+  'api.enroll.confirm.replace.request.json': 'sent',
+  'api.enroll.confirm.request.json': 'sent',
+  'api.enroll.info.json': parseEnrollInfo,
+  'api.enroll.info.replace.json': parseEnrollInfo,
+  'api.enroll.json': 'worker',
+  'api.enroll.poll.json': 'worker',
+  'api.enroll.poll.replace.json': 'worker',
+  'api.enroll.poll.request.json': 'worker',
+  'api.enroll.request.json': 'worker',
+  'api.enroll.request.machine.json': 'worker',
+  'api.error.json': parseApiError,
+  'api.events.json': parseEventPage,
+  'api.input.json': parseInputResponse,
+  'api.input.request.json': 'sent',
+  'api.me.json': parseMe,
+  'api.me.patch.request.json': 'sent',
+  'api.project.json': parseProject,
+  'api.project.patch.request.json': 'sent',
+  'api.project.request.json': 'sent',
+  'api.project_order.request.json': 'sent',
+  'api.projects.archived.json': parseProjectList,
+  'api.projects.json': parseProjectList,
+  'api.push.json': parsePushMessage,
+  'api.push.subscribe.json': 'sent',
+  'api.requests.json': parseRequestList,
+  'api.room.request.json': 'sent',
+  'api.schedule.json': parseSchedule,
+  'api.schedule.patch.request.json': 'sent',
+  'api.schedule.request.json': 'sent',
+  'api.schedules.json': parseScheduleList,
+  'api.search.json': parseSearchPage,
+  'api.secret.json': 'inline',
+  'api.secret.request.json': 'sent',
+  'api.secret.request.key.json': 'sent',
+  'api.session.archived.json': parseSessionInfo,
+  'api.session.json': parseSessionInfo,
+  'api.session.request.json': 'sent',
+  'api.session.room.json': parseSessionInfo,
+  'api.session.room.member.json': parseSessionInfo,
+  'api.session.system.json': parseSessionInfo,
+  'api.session.vscode.json': parseSessionInfo,
+  'api.session.worktree.request.json': 'sent',
+  'api.session_order.json': parseSessionOrder,
+  'api.session_order.request.json': 'sent',
+  'api.side_question.json': parseInputResponse,
+  'api.side_question.request.json': 'sent',
+  'api.subagent_history.json': parseSubagentHistory,
+  'api.vapid.json': parseVapidKey,
+  'api.workspace.clone.json': parseWorkspace,
+  'api.workspace.clone.request.json': 'sent',
+  'api.workspace.conflict.json': (v) => parseWorkspaceConflict(v) ?? fail('not a workspace_conflict'),
+  'api.workspace.ephemeral.json': parseWorkspace,
+  'api.workspace.import.request.json': 'sent',
+  'api.workspace.inspect.json': parseWorkspaceInspection,
+  'api.workspace.json': parseWorkspace,
+  'api.workspace.keys.json': 'inline',
+  'api.workspace.missing.json': parseWorkspace,
+  'api.workspace.patch.mirror.request.json': 'sent',
+  'api.workspace.patch.request.json': 'sent',
+  'api.workspace.permissions.json': parseWorkspacePermissions,
+  'api.workspace.request.json': 'sent',
+  'api.workspace.rules.json': parseWorkspaceRuleList,
+  'api.workspace.rules.request.json': 'sent',
+  'api.workspace.worktree.json': parseWorkspace,
+  'api.workspace.worktree.request.json': 'sent',
+  'api.workspaces.json': parseWorkspaceList,
+};
+
+function fail(why: string): never {
+  throw new Error(why);
+}
+
+describe('examples/wire api', () => {
+  it('lists every REST example', () => {
+    expect(Object.keys(API_EXAMPLES).sort()).toEqual(files.filter((f) => f.startsWith('api.')).sort());
+  });
+
+  for (const [f, use] of Object.entries(API_EXAMPLES)) {
+    if (typeof use === 'function') it(`parses ${f}`, () => expect(use(load(f))).toBeTruthy());
+  }
+
+  it('reads the marks the hub writes into a stored input and a log line\'s level', () => {
+    const m = parseEvent(load('event.user.message.joined.json'));
+    expect(m.type === 'user.message' && [m.payload.joined, m.payload.joined_after, m.payload.human]).toEqual([true, 46, undefined]);
+    const h = parseEvent(load('event.user.message.human.json'));
+    expect(h.type === 'user.message' && h.payload.human).toBe(true);
+    const p = parseEvent(load('event.peer.message.joined.json'));
+    expect(p.type === 'peer.message' && [p.payload.joined, p.payload.joined_after]).toEqual([true, 49]);
+    const l = parseEvent(load('event.system.worker_log.json'));
+    expect(l.type === 'system' && [l.payload.code, l.payload.level]).toEqual(['worker_log', 'warn']);
   });
 });

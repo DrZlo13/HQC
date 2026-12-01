@@ -1,0 +1,12 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-00000000010f",
+  "seq": 47,
+  "ts": "2026-10-22T10:00:08Z",
+  "author": { "kind": "agent", "id": "0199f3a2-7c10-7000-8000-000000000002" },
+  "type": "peer.message",
+  "payload": { "from_session_id": "0199f3a2-7c10-7000-8000-000000000002", "from": "hqc/build-bot", "text": "The build is green.", "mode": "send", "joined": true, "joined_after": 49 },
+  "chain": { "chain_id": "0199f3a2-7c10-7000-8000-0000000000c1", "depth": 1, "hops": 2 },
+  "delivery": "delivered",
+  "delivered_at": "2026-10-22T10:00:09Z"
+}

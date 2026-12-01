@@ -354,6 +354,7 @@ fn system_at(uuid: Uuid, ts: DateTime<Utc>, index: usize, code: &str, text: Stri
         index,
         Author::System,
         EventKind::System {
+            level: None,
             text,
             code: code.into(),
             call_id: None,
@@ -401,6 +402,7 @@ fn notification(uuid: Uuid, ts: DateTime<Utc>, blocks: &[serde_json::Value]) -> 
         i,
         Author::System,
         EventKind::System {
+            level: None,
             text: text(tag(body, "summary").unwrap_or("Background task")),
             code: TASK_NOTIFICATION.into(),
             call_id: field("tool-use-id"),
@@ -483,6 +485,8 @@ fn user(m: &Message) -> Vec<Event> {
 
 fn user_message(t: &str) -> EventKind {
     EventKind::UserMessage {
+        human: false,
+        joined_after: None,
         text: text(t),
         artifact_ids: vec![],
         schedule_id: None,
@@ -785,6 +789,7 @@ mod tests {
         assert_eq!(
             evs.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
             [EventKind::System {
+                level: None,
                 text: "Background command \"Run background sleep and echo marker\" completed \
                        (exit code 0)"
                     .into(),
@@ -942,6 +947,7 @@ mod tests {
         assert_eq!(
             evs.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
             [EventKind::System {
+                level: None,
                 text: "Monitor event: \"build log\"".into(),
                 code: "task_notification".into(),
                 call_id: None,
@@ -1232,6 +1238,7 @@ mod tests {
         assert_eq!(
             evs.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
             [EventKind::System {
+                level: None,
                 text: "Agent \"Fix the nets\" completed".into(),
                 code: "task_notification".into(),
                 call_id: Some("toolu_01B2anRdzK42h65tA2gdwhb2".into()),

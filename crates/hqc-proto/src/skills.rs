@@ -18,6 +18,7 @@ pub const SKILL_MD: &str = "SKILL.md";
 /// A skill of `session.start.skills` (SPEC §5.3): its name and the sha256 of its archive,
 /// which the worker fetches once per hash (`GET /worker/skills/{sha256}`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SkillRef {
     pub name: String,
     pub sha256: String,

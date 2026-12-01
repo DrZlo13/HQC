@@ -553,6 +553,7 @@ fn local_failed(link: &HubLink, sid: Uuid, server: &str, code: &str, detail: &st
         sid,
         hqc_proto::event::Author::System,
         hqc_proto::event::EventKind::System {
+            level: None,
             text,
             code: code.into(),
             call_id: None,

@@ -12,3 +12,8 @@ uuid.workspace = true
 chrono.workspace = true
 unicode-normalization = "0.1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+
+[dev-dependencies]
+# TypeScript declarations of the wire types for the client (`client/src/wire.gen.ts`), written
+# by the `generated_ts` test; derived only in test builds, so the hub and worker never link it.
+ts-rs = { version = "12", features = ["chrono-impl", "uuid-impl", "serde-json-impl", "no-serde-warnings"] }

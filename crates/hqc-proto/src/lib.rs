@@ -1,7 +1,7 @@
 //! Shared schema for hqc. Source of truth: docs/SPEC.md §3 (Event), §4 (event types),
 //! §5 (worker <-> hub frames), §6 (client <-> hub: `/api/ws` frames in [`client_frame`],
 //! REST bodies in [`api`]). Keep this crate dependency-light: it is linked into the hub,
-//! the worker and (via generated TS types later) the client.
+//! the worker and, as TypeScript declarations generated in its tests (`ts`), the client.
 
 pub mod api;
 pub mod client_frame;
@@ -11,6 +11,9 @@ pub mod lookalike;
 pub mod mcp;
 pub mod rules;
 pub mod skills;
+
+#[cfg(test)]
+mod ts;
 
 /// Worker <-> hub protocol version (SPEC §5.1). Bump on any incompatible change.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -55,6 +58,28 @@ pub fn replace_nul_json(v: &mut serde_json::Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Every file of `examples/wire` is read by a test of this crate (the client's tests read
+    /// them all as well), so an example no Rust type checks cannot be added.
+    #[test]
+    fn every_wire_example_is_read() {
+        let sources = [
+            include_str!("api.rs"),
+            include_str!("client_frame.rs"),
+            include_str!("event.rs"),
+            include_str!("frame.rs"),
+        ]
+        .concat();
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/wire");
+        let mut unread = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".json") && !sources.contains(&format!("examples/wire/{name}\"")) {
+                unread.push(name);
+            }
+        }
+        assert!(unread.is_empty(), "wire examples no test reads: {unread:?}");
+    }
 
     #[test]
     fn nul_replaced_everywhere() {

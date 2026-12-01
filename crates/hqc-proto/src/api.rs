@@ -17,6 +17,7 @@ use crate::frame::{
 /// it (SPEC §3 Session, §6). `state`, `queue_len`, `last_read_seq` and `unread` are computed
 /// by the hub for the requesting user (SPEC §17.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Session {
     pub id: Uuid,
     pub project_id: Uuid,
@@ -141,6 +142,7 @@ pub struct Session {
 /// and every agent's post wake the room's other agents; in `council` only the owner's message
 /// wakes them, and each sees the posts since its last turn with its next input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RoomMode {
     Conversation,
@@ -165,6 +167,7 @@ impl RoomMode {
 /// `spawned_by` of a session: the spawning session and its address
 /// (`<project-slug>/<session-slug>`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SpawnedBy {
     pub session_id: Uuid,
     pub address: String,
@@ -201,6 +204,7 @@ impl Session {
 
 /// The agent embedded in a session (SPEC §3 Agent).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Agent {
     pub runtime: Runtime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +237,7 @@ pub struct Agent {
 
 /// The provider of a session's agent, as the session object names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderRef {
     pub id: Uuid,
     pub label: String,
@@ -242,6 +247,7 @@ pub struct ProviderRef {
 /// the reply to `POST` and `PATCH`. A worker runs it only if its `worker.toml` allows `name`
 /// with this `base_url`; `workers` are the owner's workers whose last `hello` allowed it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ModelProvider {
     pub id: Uuid,
     pub name: String,
@@ -258,6 +264,7 @@ pub struct ModelProvider {
 
 /// `GET /api/providers`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderList {
     pub providers: Vec<ModelProvider>,
 }
@@ -265,6 +272,7 @@ pub struct ProviderList {
 /// `POST /api/providers` and `PATCH /api/providers/{id}`: every field (a `PATCH` replaces
 /// them all).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ProviderRequest {
     pub name: String,
@@ -278,6 +286,7 @@ pub struct ProviderRequest {
 /// A remote MCP server the owner keeps on the hub (SPEC 0.235, iteration 7): `GET
 /// /api/mcp/servers`. Header values are never sent back, only their names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpServer {
     pub id: Uuid,
     /// The key the agents' CLI names its tools by: `mcp__<name>__<tool>`.
@@ -314,11 +323,13 @@ fn headers_auth() -> String {
 
 /// `POST /api/mcp/servers/{id}/sign_in`: the page to sign in on, opened in the browser.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpSignIn {
     pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpServerList {
     pub servers: Vec<McpServer>,
     /// The MCP servers of the owner's workers (SPEC 0.262, iteration 9), by name, as their last
@@ -329,6 +340,7 @@ pub struct McpServerList {
 
 /// An MCP server a worker's `worker.toml` declares for one of its environments (SPEC 0.262).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LocalMcpServer {
     pub name: String,
     pub worker_id: Uuid,
@@ -339,6 +351,7 @@ pub struct LocalMcpServer {
 /// A skill the owner keeps on the hub (SPEC 0.245, iteration 8): `GET /api/skills`. The
 /// content is the hub's normalized archive, whose sha256 sessions get in `session.start.skills`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Skill {
     pub id: Uuid,
     /// The folder the agents' CLI names it by: `hqc:<name>`, `/<name>`.
@@ -359,12 +372,14 @@ pub struct Skill {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SkillList {
     pub skills: Vec<Skill>,
 }
 
 /// A file of a skill: `GET /api/skills/{id}/files`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SkillFile {
     pub path: String,
     pub size: u64,
@@ -373,12 +388,14 @@ pub struct SkillFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SkillFiles {
     pub files: Vec<SkillFile>,
 }
 
 /// `PATCH /api/skills/{id}`: an absent field stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct SkillRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +406,7 @@ pub struct SkillRequest {
 
 /// One header of a server, as the owner gives it; the value is write-only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct McpHeader {
     pub name: String,
@@ -398,6 +416,7 @@ pub struct McpHeader {
 /// `POST /api/mcp/servers` and `PATCH /api/mcp/servers/{id}`. In a `PATCH` an absent field
 /// stays as it is, and `headers` replaces all of them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct McpServerRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +446,7 @@ pub struct McpServerRequest {
 
 /// `GET /api/projects/{id}/sessions`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionList {
     pub sessions: Vec<Session>,
 }
@@ -434,6 +454,7 @@ pub struct SessionList {
 /// The order of a project's session list (T50, SPEC §6): `GET` and `PUT
 /// /api/projects/{id}/session_order`, per user and project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionOrderMode {
     /// Needs you / Running / Idle.
@@ -465,6 +486,7 @@ impl SessionOrderMode {
 /// the project (the service sessions aside) in the user's order, those not placed yet first,
 /// newest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionOrder {
     pub mode: SessionOrderMode,
     pub session_ids: Vec<Uuid>,
@@ -483,6 +505,7 @@ pub const MAX_SECTION_NAME: usize = 64;
 /// one level deep. `session_ids` are its unarchived sessions in the order of `session_ids` of
 /// the [`SessionOrder`]; a session is in one section at most.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionSection {
     pub id: Uuid,
     pub name: String,
@@ -492,6 +515,7 @@ pub struct SessionSection {
 /// A section in `PUT /api/projects/{id}/session_order`: without `id` a new one, which the
 /// hub gives an id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PutSessionSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<Uuid>,
@@ -503,6 +527,7 @@ pub struct PutSessionSection {
 /// `PUT /api/projects/{id}/session_order`: either field or both. Ids that are not unarchived
 /// sessions of the project are ignored; the project's sessions missing from the list go first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PutSessionOrder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<SessionOrderMode>,
@@ -517,6 +542,7 @@ pub struct PutSessionOrder {
 /// project bar. Ids that are not the user's projects are ignored; projects missing from the
 /// list go last, oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PutProjectOrder {
     pub project_ids: Vec<Uuid>,
 }
@@ -529,6 +555,7 @@ pub struct PutProjectOrder {
 /// after the session when absent, new from `base` (the origin's `HEAD` when absent), or the
 /// existing `branch` with `existing_branch`. The request waits until the worker made it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CreateSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -575,6 +602,7 @@ pub struct CreateSessionRequest {
 /// each of `agents` (at least one), all in one workspace and folder, chosen as for
 /// [`CreateSessionRequest`], in `permission_mode`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CreateRoomRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -593,6 +621,7 @@ pub struct CreateRoomRequest {
 /// provider, as for [`CreateSessionRequest`], and the system prompt its runtime gets
 /// (`--append-system-prompt` for Claude Code).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoomAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -607,6 +636,7 @@ pub struct RoomAgent {
 /// A project (SPEC §3 Project, §6): `GET /api/projects/{id}`, an element of the list, the
 /// reply to `POST` and `PATCH`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Project {
     pub id: Uuid,
     pub owner_id: Uuid,
@@ -640,6 +670,7 @@ pub struct Project {
 /// A project's color (SPEC §3 Project, T49): the names of the client's `theme.ts`. No
 /// yellows: amber means "waiting for you" in every project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectColor {
     Teal,
@@ -696,6 +727,7 @@ impl ProjectColor {
 /// /api/projects/{id}/icon`; its `url` (`/api/projects/{id}/icon?v=<hash>`) changes with the
 /// image, so it may be cached for good.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProjectIcon {
     Emoji {
@@ -714,6 +746,7 @@ pub enum ProjectIcon {
 /// The app's base palette (SPEC §3 User, T49), the same on every device of the user: three
 /// dark ones and their light counterparts (since 0.88).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     #[default]
@@ -755,6 +788,7 @@ impl Theme {
 /// `compact` — the feed across the chat column in one column, the system font, a line per
 /// session and the projects' names on the project bar; `spacious` — none of that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Look {
     Compact,
@@ -782,6 +816,7 @@ impl Look {
 /// `folded` — everything between the agent's texts folds into one run of tool calls, its
 /// thinking inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum FeedThinking {
     #[default]
@@ -808,6 +843,7 @@ impl FeedThinking {
 /// favorite projects first in each: `custom` — the user's own (`PUT /api/me/project_order`);
 /// `name` — by the shown name; `recent` — by the latest activity of the project's sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectSort {
     #[default]
@@ -834,12 +870,14 @@ impl ProjectSort {
 
 /// `GET /api/projects`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectList {
     pub projects: Vec<Project>,
 }
 
 /// `POST /api/projects`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CreateProject {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -849,6 +887,7 @@ pub struct CreateProject {
 /// `PATCH /api/projects/{id}`: only the fields present change. `default_workspace_id` must
 /// be a workspace of this project.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PatchProject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -872,6 +911,7 @@ pub struct PatchProject {
 /// `path` is the canonical path the worker reported in `fs.stat` (for a clone: in
 /// `workspace.created`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Workspace {
     pub id: Uuid,
     pub project_id: Uuid,
@@ -916,6 +956,7 @@ pub struct Workspace {
 
 /// `Workspace.state` (T45, SPEC §3 Workspace).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceState {
     /// The worker is making the folder (a clone runs).
@@ -951,6 +992,7 @@ pub type WorkspaceInspection = crate::frame::WorkspaceInspectResult;
 
 /// One of hqc's allow rules of a workspace (T48, SPEC §3 Workspace).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceRule {
     pub id: Uuid,
     /// As [`crate::rules`] reads it.
@@ -960,6 +1002,7 @@ pub struct WorkspaceRule {
 
 /// `GET /api/workspaces/{id}/rules`, and the answer to `POST` (the whole list, newest first).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceRuleList {
     pub rules: Vec<WorkspaceRule>,
 }
@@ -967,6 +1010,7 @@ pub struct WorkspaceRuleList {
 /// `POST /api/workspaces/{id}/rules`: rules to add; ones the folder has already are kept as
 /// they are.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AddWorkspaceRules {
     pub rules: Vec<String>,
 }
@@ -979,6 +1023,7 @@ pub struct AddWorkspaceRules {
 /// password. Unknown fields are refused, so a misspelt `remember` is not a
 /// silent no.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct SecretRequest {
     pub kind: crate::frame::SecretKind,
@@ -1024,6 +1069,7 @@ pub type WorkspacePermissions = crate::frame::InspectResult;
 
 /// `GET /api/workspaces?project_id=`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceList {
     pub workspaces: Vec<Workspace>,
 }
@@ -1035,6 +1081,7 @@ pub struct WorkspaceList {
 /// (for a new folder: its parent) with `fs.stat` on the worker, which must be online (`409
 /// worker_offline`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CreateWorkspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -1064,6 +1111,7 @@ pub struct CreateWorkspace {
 
 /// `PATCH /api/workspaces/{id}`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PatchWorkspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -1076,6 +1124,7 @@ pub struct PatchWorkspace {
 /// `409 workspace_conflict`: on one worker a folder belongs to one project, so the new path
 /// may not equal, lie inside or contain an existing workspace (SPEC §3 Workspace).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceConflict {
     /// `workspace_conflict`.
     pub error: String,
@@ -1095,6 +1144,7 @@ pub type CandidateList = crate::frame::CandidatesResult;
 /// `mirror_enabled`, on by default since T21 (`false` turns it off). With it the hub sends the
 /// worker `mirror.set` and the worker imports the folder's transcripts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CreateWorkspaceImport {
     #[serde(flatten)]
     pub workspace: CreateWorkspace,
@@ -1109,6 +1159,7 @@ fn mirror_by_default() -> bool {
 
 /// `GET /api/sessions/{id}/events`: stored events as raw JSON, oldest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EventPage {
     pub events: Vec<serde_json::Value>,
     pub last_seq: u64,
@@ -1121,6 +1172,7 @@ pub type SubagentHistoryPage = crate::frame::SubagentHistoryResult;
 /// `GET /api/search` (SPEC §15): hits best first; `next_cursor` fetches the next page
 /// (`&cursor=`), absent on the last one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SearchPage {
     pub results: Vec<SearchHit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1137,6 +1189,7 @@ pub struct SearchPage {
 /// The hits and sessions of a query (SPEC §15): all of them (title hits too) and of each
 /// kind, whatever `kind` the query asked for.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SearchCounts {
     pub all: SearchCount,
     pub message: SearchCount,
@@ -1146,6 +1199,7 @@ pub struct SearchCounts {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SearchCount {
     pub hits: u64,
     pub sessions: u64,
@@ -1153,6 +1207,7 @@ pub struct SearchCount {
 
 /// One search hit: an event's text, or the session's title (no `seq`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SearchHit {
     pub session_id: Uuid,
     /// `<project-slug>/<session-slug>` (SPEC §7).
@@ -1175,6 +1230,7 @@ pub struct SearchHit {
 
 /// `POST /api/sessions/{id}/input`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct InputRequest {
     #[serde(default)]
     pub text: String,
@@ -1187,6 +1243,7 @@ pub struct InputRequest {
 /// `POST /api/sessions/{id}/side_question` (SPEC 0.232); the reply is an [`InputResponse`] with
 /// the stored `side.question`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SideQuestionRequest {
     pub text: String,
 }
@@ -1194,6 +1251,7 @@ pub struct SideQuestionRequest {
 /// Reply to `POST /api/sessions/{id}/input`: the stored `user.message` (201), or for a
 /// repeated `client_op_id` the event stored the first time (200).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct InputResponse {
     pub event: serde_json::Value,
 }
@@ -1201,6 +1259,7 @@ pub struct InputResponse {
 /// An artifact as `POST /api/artifacts` and `GET /api/artifacts/{id}` return it (SPEC §3
 /// Artifact, §6, §12). Events carry only `id`; the content is fetched by a signed link.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Artifact {
     pub id: Uuid,
     pub kind: crate::event::ArtifactKind,
@@ -1218,6 +1277,7 @@ pub struct Artifact {
 
 /// `GET /api/artifacts/{id}/url`: a signed link valid until `expires_at` (SPEC §12).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ArtifactUrl {
     pub url: String,
     pub expires_at: DateTime<Utc>,
@@ -1225,6 +1285,7 @@ pub struct ArtifactUrl {
 
 /// Error body of every REST endpoint, with the matching HTTP status (SPEC §6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ApiError {
     pub error: String,
     pub message: String,
@@ -1232,12 +1293,14 @@ pub struct ApiError {
 
 /// `GET /api/push/vapid`; `null` when the hub has no VAPID keys.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct VapidKey {
     pub public_key: Option<String>,
 }
 
 /// `POST /api/push/subscribe`: the browser's `PushSubscription.toJSON()`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PushSubscription {
     pub endpoint: String,
     #[serde(
@@ -1250,6 +1313,7 @@ pub struct PushSubscription {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PushKeys {
     pub p256dh: String,
     pub auth: String,
@@ -1259,6 +1323,7 @@ pub struct PushKeys {
 /// or `clarify` of a session, or a worker's own request (`worker_approval`, in its service
 /// session), with where it is and who waits on it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenRequest {
     pub session_id: Uuid,
     pub request_id: String,
@@ -1287,6 +1352,7 @@ pub struct OpenRequest {
 
 /// A session waiting on another through an open `hqc_ask`, directly or along a chain.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WaitingSession {
     pub session_id: Uuid,
     pub address: String,
@@ -1295,6 +1361,7 @@ pub struct WaitingSession {
 
 /// `GET /api/requests`: every open request of the user, oldest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RequestList {
     pub requests: Vec<OpenRequest>,
 }
@@ -1304,6 +1371,7 @@ pub struct RequestList {
 /// derives `title` / `body` from `type` and `payload` when they are absent and shows
 /// `approval.request` / `clarify.request` with `requireInteraction`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PushMessage {
     pub session_id: Uuid,
     /// The event type.
@@ -1327,6 +1395,7 @@ pub struct PushMessage {
 /// A scheduled message (SPEC §3 ScheduledMessage, §16) as `/api/schedules` returns it.
 /// Exactly one of `cron` and `at` is set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Schedule {
     pub id: Uuid,
     pub owner_id: Uuid,
@@ -1352,12 +1421,14 @@ pub struct Schedule {
 
 /// `GET /api/schedules?session_id=`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ScheduleList {
     pub schedules: Vec<Schedule>,
 }
 
 /// `POST /api/schedules`: `cron` or `at`; `timezone` defaults to the user's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CreateSchedule {
     pub session_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1373,6 +1444,7 @@ pub struct CreateSchedule {
 
 /// `PATCH /api/schedules/{id}`: pause (`enabled: false`) or resume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PatchSchedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -1380,6 +1452,7 @@ pub struct PatchSchedule {
 
 /// `GET /api/me`, and the reply to `PATCH /api/me`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Me {
     pub id: Uuid,
     pub email: String,
@@ -1418,6 +1491,7 @@ fn default_limit_notice_percent() -> u8 {
 
 /// `PATCH /api/me`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PatchMe {
     /// IANA name; the default zone of the user's schedules (SPEC §16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1446,6 +1520,7 @@ pub struct PatchMe {
 
 /// `POST /api/workers/enroll/confirm`; case and the dash of `code` do not matter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnrollConfirmRequest {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1460,6 +1535,7 @@ pub struct EnrollConfirmRequest {
 /// about itself, shown before the user confirms (SPEC §5.1, §6). `country` is Cloudflare's
 /// `CF-IPCountry` of the enrolling request, when there was one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnrollInfo {
     pub name: String,
     pub os: String,
@@ -1473,6 +1549,7 @@ pub struct EnrollInfo {
 
 /// A worker of [`EnrollInfo::replaceable`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReplaceableWorker {
     pub id: Uuid,
     pub name: String,
@@ -1492,6 +1569,7 @@ pub struct ReplaceableWorker {
 
 /// Reply to `POST /api/workers/enroll/confirm`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnrollConfirmed {
     pub worker_id: Uuid,
     pub name: String,
@@ -1502,6 +1580,7 @@ pub struct EnrollConfirmed {
 
 /// `POST /worker/enroll` (SPEC §5.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnrollRequest {
     pub name: String,
     #[serde(default)]
@@ -1516,6 +1595,7 @@ pub struct EnrollRequest {
 
 /// Reply to `POST /worker/enroll`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnrollStarted {
     /// `XXXX-XXXX`, shown to the user; confirmed with `POST /api/workers/enroll/confirm`.
     pub code: String,
@@ -1527,12 +1607,14 @@ pub struct EnrollStarted {
 
 /// `POST /worker/enroll/poll`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnrollPollRequest {
     pub poll_token: String,
 }
 
 /// Reply to `POST /worker/enroll/poll`; the token is handed out exactly once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum EnrollPoll {
     Pending,

@@ -270,6 +270,7 @@ impl Shared {
 
     fn system(&self, code: &str, text: String) -> AdapterEvent {
         self.event(EventKind::System {
+            level: None,
             text,
             code: code.into(),
             call_id: None,

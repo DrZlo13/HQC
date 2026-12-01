@@ -2,7 +2,11 @@
 
 Contract examples for SPEC §4, §5 and §6, read by `hqc-proto` tests via `include_str!`
 and by the TypeScript client tests (`client/tests/proto.test.ts`) as the same contract.
-Rust tests require that each file deserializes and serializes back to exactly the same JSON.
+Rust tests require that each file deserializes and serializes back to exactly the same JSON;
+`every_wire_example_is_read` fails on a file no Rust test reads, and the client's
+`API_EXAMPLES` in `proto.test.ts` must name every `api.*` file (its parser, or `sent` for a
+body the client only sends). The client's types are also checked against the Rust types
+themselves, not only these examples: `client/src/wire-check.ts`.
 
 - `event.<type>.json` — a stored event (SPEC §3 Event, §4), as the hub hands it out.
   `event.unknown.json` — an event of a type this build does not know: kept as is,
@@ -154,3 +158,8 @@ the owner took back, which no client shows. `hub.session.input.human.json` — a
 typed (`human`: the worker writes Claude Code's `origin: human` for such an input only; it is
 absent for a message of another session, a room's input, a run of a schedule, a note of the hub's
 own and an input with messages of other sessions in front of it).
+
+SPEC 0.298: `event.user.message.human.json` — a message the owner typed (`human`);
+`event.user.message.joined.json` has `joined_after`; `event.peer.message.joined.json` — a `send`
+the runtime took into its running turn; `event.system.worker_log.json` — a worker's log line
+with its `level`.

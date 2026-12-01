@@ -335,6 +335,7 @@ impl Mirror {
             ts,
             author: Author::System,
             kind: EventKind::System {
+                level: None,
                 text: fork::fork_text(hqc, f.orphaned_turns),
                 code: SESSION_FORKED.into(),
                 call_id: None,

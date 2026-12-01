@@ -567,6 +567,7 @@ export type Event = {
     quiet?: boolean,
     joined_after?: number | null,
     approval?: PeerApproval | null,
+    reply_to_ask?: string | null,
   },
 } | {
   "type": "usage",
@@ -794,6 +795,7 @@ export type EventKind = {
     quiet?: boolean,
     joined_after?: number | null,
     approval?: PeerApproval | null,
+    reply_to_ask?: string | null,
   },
 } | {
   "type": "usage",

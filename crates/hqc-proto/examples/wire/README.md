@@ -163,3 +163,6 @@ SPEC 0.298: `event.user.message.human.json` — a message the owner typed (`huma
 `event.user.message.joined.json` has `joined_after`; `event.peer.message.joined.json` — a `send`
 the runtime took into its running turn; `event.system.worker_log.json` — a worker's log line
 with its `level`.
+
+SPEC 0.302: `event.peer.message.reply_to_ask.json` — the `hqc_send` that answered an ask whose
+question joined the target's running turn, as stored in the asker (`reply_to_ask`, no `delivery`).

@@ -141,8 +141,9 @@ const agentText = (seq: number, text: string, final: boolean) =>
 describe("every example event renders", () => {
   // Transport only: the stream text, the subagents and the schedules above the input
   // (chat.test.tsx), and the token rate, which reaches the client as the session's
-  // `output_per_s`; a retraction and the agent's task list are stored but not drawn, and a side
-  // answer is drawn in its question's block.
+  // `output_per_s`; a retraction and the agent's task list are stored but not drawn, a side
+  // answer is drawn in its question's block, and the send that answered an ask whose question
+  // joined the target's turn is drawn as that ask's reply (SPEC 0.302, relay.test.tsx).
   const names = readdirSync(WIRE)
     .filter(
       (f) =>
@@ -154,6 +155,7 @@ describe("every example event renders", () => {
         f !== "event.retraction.json" &&
         f !== "event.tokens.rate.json" &&
         f !== "event.tasks.json" &&
+        f !== "event.peer.message.reply_to_ask.json" &&
         !f.startsWith("event.side.answer") &&
         f !== "event.schedules.live.json",
     )

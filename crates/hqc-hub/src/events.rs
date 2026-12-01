@@ -629,7 +629,15 @@ async fn after_store(
                 // pause, "No" to a permission request) is no reply: the turn's `status idle`
                 // fails the ask (`peers::turn_stopped`).
                 if let Some(input) = in_reply_to.as_ref().filter(|_| !*interrupted) {
-                    crate::peers::on_final(app, s, *input, text, (row.event_id, row.seq)).await?;
+                    // Boxed: forwarding a late reply stores a hub event, which comes back here.
+                    Box::pin(crate::peers::on_final(
+                        app,
+                        s,
+                        *input,
+                        text,
+                        (row.event_id, row.seq),
+                    ))
+                    .await?;
                 }
             }
             // An agent's answer to its room is its post there, unless an interruption cut it

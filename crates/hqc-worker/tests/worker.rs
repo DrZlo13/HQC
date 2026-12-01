@@ -4066,6 +4066,13 @@ fn ask_input(sid: Uuid, eid: Uuid) -> Value {
     v
 }
 
+/// A run of a schedule, which never joins a running turn (SPEC §17.2).
+fn scheduled_input(sid: Uuid, eid: Uuid, text: &str) -> Value {
+    let mut v = input(sid, eid, text);
+    v["schedule_id"] = json!(Uuid::now_v7());
+    v
+}
+
 /// The inputs written into a running turn so far.
 fn injected_calls(adapters: &FakeAdapters) -> Vec<FakeCall> {
     adapters
@@ -4203,10 +4210,154 @@ async fn a_send_during_a_persons_turn_joins_it() {
     w.stop().await;
 }
 
+// SPEC 0.302, §17.2: an `hqc_ask` goes into the running turn of a person's input as a `send`
+// does, with a header that says the first `hqc_send` to its sender is the reply, and its
+// acceptance is `ack {joined: true}`: it opens no turn.
+#[tokio::test]
+async fn an_ask_during_a_persons_turn_joins_it_with_the_joined_header() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, p) = (Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+
+    let fp = c.frame("session.input", ask_input(sid, p)).await;
+    adapters
+        .wait_for("the ask into the turn", has_call(inject_call(sid, p)))
+        .await;
+    adapters.accept_input(sid, p).await;
+    assert_eq!(
+        ack_of(&mut c, &fp).await["payload"],
+        json!({"event_id": p, "joined": true})
+    );
+    let (written, _) = adapters
+        .inputs()
+        .into_iter()
+        .find(|(i, _)| i.event_id == p)
+        .unwrap();
+    assert_eq!(
+        written.text,
+        "[hqc peer from hqc/y | mode=ask | request_id=r-1 | it joined your running turn: answer it with hqc_send to hqc/y, your first hqc_send to hqc/y is the reply; your final message does not reach hqc/y | return files in files of hqc_send]\n\
+         Is the build green?"
+    );
+    adapters.end_turn(sid).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !adapters.calls().contains(&input_call(sid, p)),
+        "{:?}",
+        adapters.calls()
+    );
+    w.stop().await;
+}
+
+// SPEC 0.302, §17.2: the turn of an `hqc_ask` takes no other ask either (its final message is
+// the answer to its own sender); the second ask waits and starts its own turn, with the
+// header of an ask that has one.
+#[tokio::test]
+async fn an_ask_does_not_join_a_turn_started_by_an_ask() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let (p, q) = (Uuid::now_v7(), Uuid::now_v7());
+    c.frame("session.input", ask_input(sid, p)).await;
+    adapters
+        .wait_for("the first ask as a turn", has_call(input_call(sid, p)))
+        .await;
+    adapters.accept_input(sid, p).await;
+    c.frame("session.input", ask_input(sid, q)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        injected_calls(&adapters).is_empty(),
+        "{:?}",
+        adapters.calls()
+    );
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("the second ask as a turn", has_call(input_call(sid, q)))
+        .await;
+    let (written, _) = adapters
+        .inputs()
+        .into_iter()
+        .find(|(i, _)| i.event_id == q)
+        .unwrap();
+    assert!(
+        written.text.contains("reply with your final message"),
+        "{}",
+        written.text
+    );
+    w.stop().await;
+}
+
+// SPEC 0.302, §17.2: an ask written into a running turn that the runtime ends before it takes
+// it runs it next, by itself, with the input written after it; the final message of that turn
+// names the last input, so the ask is acked `joined`.
+#[tokio::test]
+async fn an_ask_carried_into_the_next_turn_is_acked_joined() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, q, y) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+
+    let fq = c.frame("session.input", ask_input(sid, q)).await;
+    adapters
+        .wait_for("the ask into the turn", has_call(inject_call(sid, q)))
+        .await;
+    let fy = c.frame("session.input", input(sid, y, "and Y")).await;
+    adapters
+        .wait_for("Y into the turn", has_call(inject_call(sid, y)))
+        .await;
+    // The runtime ends the turn and runs both next, by itself; the ask becomes that turn.
+    adapters.end_turn_carrying(sid, vec![q, y], vec![]).await;
+    let before = c.skipped.len();
+    adapters.accept_input(sid, q).await;
+    assert_eq!(
+        ack_of(&mut c, &fq).await["payload"],
+        json!({"event_id": q, "joined": true})
+    );
+    // The engine sends no `status running` for this turn and a `joined` ack opens none on the
+    // hub: the worker sends one, named to no input, before the ack (it reached the connection
+    // first, as it was skipped on the way to the ack), once.
+    let running = |f: &Value| {
+        f["type"] == "event"
+            && f["payload"]["event"]["type"] == "status"
+            && f["payload"]["event"]["payload"]["state"] == "running"
+            && f["payload"]["event"]["payload"]["in_reply_to"].is_null()
+    };
+    assert_eq!(
+        c.skipped[before..].iter().filter(|f| running(f)).count(),
+        1,
+        "{:?}",
+        &c.skipped[before..]
+    );
+    adapters.accept_input(sid, y).await;
+    assert_eq!(
+        ack_of(&mut c, &fy).await["payload"],
+        json!({"event_id": y, "joined": true})
+    );
+    w.stop().await;
+}
+
 // SPEC 0.251: an input given as a turn of its own while the runtime runs one it started by
 // itself, and taken into that turn, is acked joined, also when it is resent, and so is a `send`;
-// an `hqc_ask` and a run of a schedule taken so cannot join and are acked as turns, as the hub
-// keeps them.
+// an `hqc_ask` taken so is acked as a turn (its header says to reply with the final message,
+// which answers it by `in_reply_to`), and so is a run of a schedule, which cannot join.
 #[tokio::test]
 async fn an_input_taken_into_the_runtimes_own_turn_is_joined() {
     let env = Env::new();
@@ -4264,10 +4415,10 @@ async fn an_input_taken_into_the_runtimes_own_turn_is_joined() {
 }
 
 // SPEC §17.2: a person's input goes past the waiting inputs in front of it that are no person's
-// and cannot join (an `hqc_ask`, a run of a schedule); they keep their places and run as turns
-// of their own after the turn, in order.
+// and cannot join (runs of schedules); they keep their places and run as turns of their own
+// after the turn, in order.
 #[tokio::test]
-async fn a_persons_input_passes_a_waiting_ask_and_a_schedule_run() {
+async fn a_persons_input_passes_waiting_schedule_runs() {
     let env = Env::new();
     let adapters = FakeAdapters::new();
     adapters.set_injectable(true);
@@ -4284,10 +4435,10 @@ async fn a_persons_input_passes_a_waiting_ask_and_a_schedule_run() {
     );
     turn_of(&mut c, &env, &adapters, sid, a).await;
 
-    c.frame("session.input", ask_input(sid, p)).await;
-    let mut scheduled = input(sid, s, "Check the build");
-    scheduled["schedule_id"] = json!(Uuid::now_v7());
-    c.frame("session.input", scheduled).await;
+    c.frame("session.input", scheduled_input(sid, p, "Check the logs"))
+        .await;
+    c.frame("session.input", scheduled_input(sid, s, "Check the build"))
+        .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         injected_calls(&adapters).is_empty(),
@@ -4306,7 +4457,7 @@ async fn a_persons_input_passes_a_waiting_ask_and_a_schedule_run() {
 
     adapters.end_turn(sid).await;
     adapters
-        .wait_for("the ask as a turn", has_call(input_call(sid, p)))
+        .wait_for("the first run as a turn", has_call(input_call(sid, p)))
         .await;
     adapters.accept_input(sid, p).await;
     adapters.end_turn(sid).await;
@@ -4753,6 +4904,58 @@ async fn an_approvers_denial_text_is_marked() {
     w.stop().await;
 }
 
+// SPEC 0.302, §17.2: an `hqc_ask` whose cap is below the session's own mode does not join a
+// running turn either (it would hold the turn's mode down); a person's input goes past it, and
+// an ask whose cap is the session's mode goes in.
+#[tokio::test]
+async fn an_ask_capped_below_the_session_does_not_join() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    started_in(&mut c, &env, sid, "auto").await;
+    let (a, p, u, m) = (
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+
+    let mut low = ask_input(sid, p);
+    low["permission_cap"] = json!("ask");
+    c.frame("session.input", low).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        injected_calls(&adapters).is_empty(),
+        "{:?}",
+        adapters.calls()
+    );
+    c.frame("session.input", input(sid, u, "mine")).await;
+    adapters
+        .wait_for("U past the capped ask", has_call(inject_call(sid, u)))
+        .await;
+    let mut level = ask_input(sid, m);
+    level["permission_cap"] = json!("auto");
+    c.frame("session.input", level).await;
+    adapters
+        .wait_for("the ask of the same mode", has_call(inject_call(sid, m)))
+        .await;
+    assert_eq!(
+        injected_calls(&adapters),
+        [inject_call(sid, u), inject_call(sid, m)]
+    );
+    w.stop().await;
+}
+
 // SPEC §17.2: a `send` joins only while the runtime is confirmed at or below its cap: an owner's
 // switch the runtime has not confirmed (or refused) leaves the turn above it.
 #[tokio::test]
@@ -5058,8 +5261,10 @@ async fn input_dropped_after_a_stop_fails() {
     adapters
         .wait_for("B into the turn", has_call(inject_call(sid, b)))
         .await;
-    // An ask does not join the turn: it waits in the queue, and a plain stop leaves it there.
-    c.frame("session.input", ask_input(sid, q)).await;
+    // A run of a schedule does not join the turn: it waits in the queue, and a plain stop leaves
+    // it there.
+    c.frame("session.input", scheduled_input(sid, q, "Check the build"))
+        .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let fs = c.frame("session.stop", json!({"session_id": sid})).await;
     assert_eq!(ack_of(&mut c, &fs).await["id"], fs.as_str());
@@ -5071,9 +5276,9 @@ async fn input_dropped_after_a_stop_fails() {
         }
     };
     assert_eq!(err["payload"]["retryable"], false, "{err}");
-    // The ask runs as the next turn, in the order it waited; nothing is written quiet.
+    // The run runs as the next turn, in the order it waited; nothing is written quiet.
     adapters
-        .wait_for("the ask as a turn", has_call(input_call(sid, q)))
+        .wait_for("the run as a turn", has_call(input_call(sid, q)))
         .await;
     let calls = adapters.calls();
     assert!(!calls.contains(&input_call(sid, b)), "{calls:?}");
@@ -5094,7 +5299,7 @@ async fn input_dropped_after_a_stop_fails() {
 
 // SPEC 0.231: a Stop ends the turn and writes everything that waited into the agent's history
 // without a turn, in the order the hub made the inputs (`event_id`): what the runtime dropped
-// (B and D, written into the turn), the queue (an `hqc_ask` P). A slash command K fails: it is
+// (B and D, written into the turn), the queue (a run of a schedule P). A slash command K fails: it is
 // no text for the history. Each is acked `quiet` when the runtime has taken it, and a resent one
 // is acked `quiet` again; an input of the next moment is a turn of its own, written at once.
 #[tokio::test]
@@ -5121,8 +5326,10 @@ async fn what_waits_at_a_stop_is_written_quiet() {
     adapters
         .wait_for("B into the turn", has_call(inject_call(sid, b)))
         .await;
-    // An ask does not join the turn: it waits in the queue; D joins past it.
-    let fp = c.frame("session.input", ask_input(sid, p)).await;
+    // A run of a schedule does not join the turn: it waits in the queue; D joins past it.
+    let fp = c
+        .frame("session.input", scheduled_input(sid, p, "Check the build"))
+        .await;
     let fd = c.frame("session.input", input(sid, d, "D")).await;
     adapters
         .wait_for("D into the turn", has_call(inject_call(sid, d)))
@@ -5812,16 +6019,18 @@ async fn a_message_from_a_session_that_starts_with_a_path_is_no_command_at_a_sto
     c.handshake().await;
     let (a, p) = (Uuid::now_v7(), Uuid::now_v7());
     turn_of(&mut c, &env, &adapters, sid, a).await;
-    // An ask waits in the queue (it does not join a turn).
+    // An ask joins the turn (SPEC 0.302) and is among what the runtime drops at the Stop.
     let mut ask = input(sid, p, "/var/log is full");
     ask["peer"] = json!({"from": "hqc/y", "mode": "ask", "request_id": "r-1"});
     let fp = c.frame("session.input", ask).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    adapters
+        .wait_for("the ask into the turn", has_call(inject_call(sid, p)))
+        .await;
     let fs = c
         .frame("session.stop", json!({"session_id": sid, "quiet": true}))
         .await;
     assert_eq!(ack_of(&mut c, &fs).await["id"], fs.as_str());
-    adapters.end_turn_carrying(sid, vec![], vec![]).await;
+    adapters.end_turn_carrying(sid, vec![], vec![p]).await;
     adapters
         .wait_for("the ask quiet", has_call(quiet_call(sid, p)))
         .await;

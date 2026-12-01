@@ -93,7 +93,9 @@ function relays(items: Item[], timeline: Timeline): Relays {
     if (e.type !== 'agent.message' || !e.payload.final || !e.payload.in_reply_to) return;
     const qi = questions.get(e.payload.in_reply_to);
     const question = qi === undefined ? undefined : evs[qi];
-    if (question?.type !== 'peer.message' || qi! > i) return;
+    // A question that joined a running turn is answered by a send, not by a final message
+    // (SPEC 0.302): one that names it, in a turn the runtime carried it into, is no reply.
+    if (question?.type !== 'peer.message' || qi! > i || question.payload.joined) return;
     const block: Extract<Block, { kind: 'reply-to' }> = { kind: 'reply-to', key: `e${e.seq}`, event: e, question, files: [], sends: [] };
     // What the hub gives the asker with the reply (SPEC §7.1): the turn's attachments and its
     // sends to the asker that went `with_reply`.
@@ -120,11 +122,12 @@ function relays(items: Item[], timeline: Timeline): Relays {
     const res = askResult(e);
     for (const part of splitReply(res.reply).slice(1)) joined.add(`${res.from}\n${part}`);
   }
-  if (joined.size) {
-    for (const e of evs) {
-      if (e.type === 'peer.message' && e.payload.mode === 'send' && !e.delivery && joined.has(`${e.payload.from}\n${e.payload.text}`))
-        r.folded.add(e.seq!);
-    }
+  for (const e of evs) {
+    if (e.type !== 'peer.message' || e.payload.mode !== 'send') continue;
+    // The send that answered an ask whose question joined the target's turn (SPEC 0.302): the
+    // hub marks it, and the ask's reply shows it.
+    if (e.payload.reply_to_ask) r.folded.add(e.seq!);
+    else if (joined.size && !e.delivery && joined.has(`${e.payload.from}\n${e.payload.text}`)) r.folded.add(e.seq!);
   }
   return r;
 }

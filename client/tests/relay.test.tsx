@@ -122,6 +122,18 @@ describe('the answering session (esp/session-5)', () => {
     expect(r.querySelectorAll('.attachment').length).toBe(1);
     expect(el.querySelector('.tool-group')).toBeNull();
   });
+
+  it('a question that joined a running turn has no "Reply to": a final that names it is no reply (SPEC 0.302)', async () => {
+    // The runtime carried the joined question into its next turn, whose final names it; the hub
+    // gave the asker only the send that answered it.
+    const raw = (JSON.parse(JSON.stringify(replySend.helper)) as { type: string; payload: Record<string, unknown> }[]).map((e) => {
+      if (e.type === 'peer.message' && e.payload.mode === 'ask') e.payload.joined = true;
+      return e;
+    });
+    const { el } = await feed(raw, { findSession: sessions(replySend, 'live/asker', 'live/helper') });
+    expect(blocks(el).map((b) => head(b)[0])).not.toContain('Reply to');
+    expect(el.querySelector('.msg-final')).not.toBeNull();
+  });
 });
 
 describe('the asking session (esp/session-4)', () => {
@@ -185,6 +197,19 @@ describe('the asking session (esp/session-4)', () => {
     expect(s.querySelector('.relay-file')!.textContent).toBe('hqc-xfer-test.txt');
   });
 
+  it('an ask that failed says no reply came: its question may well have been delivered', async () => {
+    const raw = JSON.parse(JSON.stringify(exchange.asker.slice(0, 7))) as { seq: number; payload: Record<string, unknown> }[];
+    const result = raw.find((e) => e.seq === 7)!;
+    const why = 'timeout: no reply from esp/session-5 in time; a reply that comes later reaches you as a message from esp/session-5';
+    result.payload = { call_id: 'toolu_a2', error: true, error_text: why, result_preview: why };
+    const { el } = await feed(raw, { findSession: sessions(exchange, 'esp/session-4', 'esp/session-5') });
+    const [s, ...rest] = blocks(el);
+    expect(rest).toEqual([]);
+    expect(s.querySelector('.relay-error')!.textContent).toBe(
+      'No reply: timeout: no reply from esp/session-5 in time; a reply that comes later reaches you as a message from esp/session-5',
+    );
+  });
+
   it('a send that went with the reply shows after its separator, not as a message of its own (T42)', async () => {
     const { el } = await feed(replySend.asker, { findSession: sessions(replySend, 'live/asker', 'live/helper') });
     const [s, r, ...rest] = blocks(el);
@@ -194,6 +219,24 @@ describe('the asking session (esp/session-4)', () => {
     const parts = [...r.querySelectorAll('.text, .relay-sep')].map((x) => x.textContent);
     expect(parts).toEqual(['done', 'sent with hqc_send while answering', 'fixed']);
     expect(r.querySelector('.attachment-name')!.textContent).toBe('report.txt');
+  });
+
+  it('a send the hub marked as the reply to an ask is not a message of its own (SPEC 0.302)', async () => {
+    // The ask joined the target's running turn and the send answered it: its text is the
+    // reply's, whatever it says, so the feed matches on the mark and not on the text.
+    const raw = (JSON.parse(JSON.stringify(replySend.asker)) as { type: string; payload: Record<string, unknown> }[]).map((e) => {
+      if (e.type === 'peer.message' && e.payload.mode === 'send') {
+        e.payload.text = 'a text the reply does not have';
+        e.payload.reply_to_ask = 'ask-1';
+      }
+      return e;
+    });
+    const { el } = await feed(raw, { findSession: sessions(replySend, 'live/asker', 'live/helper') });
+    const [s, r, ...rest] = blocks(el);
+    expect(head(s)[0]).toBe('Sent to');
+    expect(head(r)[0]).toBe('Reply from');
+    expect(rest).toEqual([]);
+    expect(el.textContent).not.toContain('a text the reply does not have');
   });
 
   it('the buttons of a reply with a send that went with it stand at the end of that send, the last text', async () => {

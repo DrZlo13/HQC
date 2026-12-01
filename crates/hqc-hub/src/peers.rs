@@ -25,6 +25,13 @@
 //!   ([`expire`]), `mcp.cancel` ([`cancelled`]) or a restart of the asking worker
 //!   ([`worker_restarted`]). The answer is an `mcp.result` frame kept in `result` until the
 //!   worker acks it, so an asking worker that was offline gets it after `hello`.
+//! - An ask may join the target's running turn as a send does (SPEC 0.302): its ack is `joined`
+//!   and the ask is marked `payload.joined_turn` ([`question_joined`]). The turn is not the
+//!   ask's, so no final message answers it: the reply is the target's first `hqc_send` to the
+//!   asker while the ask is open ([`answer_joined`]), and the ask ends at its timeout otherwise.
+//! - An ask of a turn of its own that timed out (`payload.late`) is answered by a message: the
+//!   final message that answers its question (`in_reply_to`) goes to the asker as a `send` from
+//!   the target ([`forward_late`]), once.
 //! - Files (T41): `artifact_ids` of a call are the owner's artifacts linked to the calling
 //!   session (uploaded by its worker from the agent's `files`, or given to it); the message
 //!   keeps them and links them to the target, whose worker downloads them into its inbox. A
@@ -256,7 +263,10 @@ async fn checked_target(
         ));
     }
     not_of_my_room(caller, &t, &to)?;
-    crate::approver::not_an_approver(app, caller, &t, &to).await?;
+    if ask {
+        // A send checks it itself: the reply to an approver's own ask may pass ([`send`]).
+        crate::approver::not_an_approver(app, caller, &t, &to).await?;
+    }
     if t.locked_by == "vscode" {
         // No silent queue for a session driven from VS Code (SPEC §9.3).
         return Err(err(
@@ -587,6 +597,12 @@ struct Message<'a> {
     ask: bool,
     /// A send that goes with the reply to an ask of the target (T42): never queued.
     with_reply: bool,
+    /// The id of the message, when it is not [`message_id`] of the call (a late reply, which is
+    /// the hub's own message and not the call of anyone).
+    id: Option<Uuid>,
+    /// The `request_id` of the ask this message is the reply to ([`answer_joined`]): the
+    /// asker's feed shows the reply of the ask and leaves the message out.
+    reply_to_ask: Option<&'a str>,
 }
 
 /// Stores the `peer.message` of a call, or finds the one stored by an earlier copy of it.
@@ -605,6 +621,8 @@ async fn store_message(
         files,
         ask,
         with_reply,
+        id,
+        reply_to_ask,
     } = m;
     let delivery = (ask || (t.wake_on_send && !with_reply)).then_some("pending");
     let from = address(app, caller).await.map_err(internal)?;
@@ -620,13 +638,16 @@ async fn store_message(
     if !files.is_empty() {
         payload["artifact_ids"] = json!(files);
     }
+    if let Some(r) = reply_to_ask {
+        payload["reply_to_ask"] = json!(r);
+    }
     // Before the message exists: once it does, its input may reach the target's worker,
     // which downloads the files at once.
     link_files(app, t.id, files).await.map_err(internal)?;
     events::store_peer_message(
         app,
         t,
-        message_id(caller.id, request_id),
+        id.unwrap_or_else(|| message_id(caller.id, request_id)),
         json!({"kind": "agent", "id": caller.id}),
         payload,
         serde_json::to_value(chain).map_err(internal)?,
@@ -667,6 +688,9 @@ pub async fn send(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         return Ok(Answer::Now(send_result(&to, how, row.seq)));
     }
     let (t, to) = checked_target(app, caller, &a.text, &a.session, false).await?;
+    // An approver takes no message of a session (SPEC 0.300); the reply to its own ask that
+    // joined the caller's turn is no message to it but the result of its call (SPEC 0.302).
+    let to_approver = crate::approver::not_an_approver(app, caller, &t, &to).await;
     let files = checked_files(app, caller, &a.artifact_ids).await?;
     let chain = outgoing_chain(app, caller, c, false).await?;
     admit(app, caller, &chain).await?;
@@ -680,13 +704,27 @@ pub async fn send(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         files: &files,
         ask: false,
         with_reply: true,
+        id: None,
+        reply_to_ask: None,
     };
-    if let Some((input, ..)) = call_input(app, caller, c).await.map_err(internal)? {
-        if let Some(seq) = join_reply(app, caller, &t, input, &c.request_id, m, &chain).await? {
-            tracing::info!(from = %caller.id, to = %t.id, "peer message goes with the reply");
-            return Ok(Answer::Now(send_result(&to, WITH_REPLY, seq)));
+    // A send from a turn on an ask of `t` goes with that turn's reply (T42), whichever other ask
+    // of `t` joined an earlier turn; only otherwise it may answer an ask that joined the turn
+    // (SPEC 0.302). Not to an approver: such a send is buffered into the asker when the ask
+    // fails, and an approver takes no message of a session, so for it a send can only answer
+    // its ask that joined the turn.
+    if to_approver.is_ok() {
+        if let Some((input, ..)) = call_input(app, caller, c).await.map_err(internal)? {
+            if let Some(seq) = join_reply(app, caller, &t, input, &c.request_id, m, &chain).await? {
+                tracing::info!(from = %caller.id, to = %t.id, "peer message goes with the reply");
+                return Ok(Answer::Now(send_result(&to, WITH_REPLY, seq)));
+            }
         }
     }
+    if let Some(seq) = answer_joined(app, caller, &t, &c.request_id, m, &chain).await? {
+        tracing::info!(from = %caller.id, to = %t.id, "peer message answers an ask that joined the turn");
+        return Ok(Answer::Now(send_result(&to, WITH_REPLY, seq)));
+    }
+    to_approver?;
     let wake = t.wake_on_send;
     let m = Message {
         with_reply: false,
@@ -767,7 +805,8 @@ fn send_result(to: &str, delivery: &str, message_seq: i64) -> Value {
 }
 
 /// A send of `caller` to `t` from the turn on input `input` (T42, SPEC §7.1): if that input
-/// is the question of an ask of `t` still open, the message is stored in `t` without
+/// is the question of an ask of `t` still open (and not one that joined a turn, whose reply is a
+/// send, [`answer_joined`]), the message is stored in `t` without
 /// `delivery`, kept on the ask (`payload.joined`) instead of the send buffer, and goes with
 /// the reply ([`on_final`]). The ask's row stays locked from the check until the message is
 /// on it, so the reply cannot close the ask in between and leave the message behind. The
@@ -786,6 +825,7 @@ async fn join_reply(
         "SELECT id FROM pending_requests
          WHERE kind = 'ask' AND closed_at IS NULL AND session_id = $1
            AND payload ->> 'target_session_id' = $2 AND payload ->> 'event_id' = $3
+           AND NOT payload @> '{\"joined_turn\": true}'
          FOR UPDATE",
     )
     .bind(t.id)
@@ -814,11 +854,89 @@ async fn join_reply(
     Ok(Some(row.seq))
 }
 
-/// Whether message `event_id` went with the reply to an ask of session `asker`.
+/// A send of `caller` to `t` while `t` has asked it something whose question joined the turn
+/// that runs now (`payload.joined_turn`, SPEC 0.302): the first one is the reply. The ask closes
+/// with the text as its reply and the files of the send, the message is stored in `t` without
+/// `delivery` as a send that goes with the reply is ([`join_reply`]), and the asking worker gets
+/// the answer. The ask's row stays locked from the check until it is closed. With two such asks
+/// open the oldest is answered, the next send answers the other. An ask that timed out is not
+/// answered: the send goes on as any send. The stored message's `seq`; `None`: no such open ask,
+/// nothing stored.
+async fn answer_joined(
+    app: &AppState,
+    caller: &SessionRow,
+    t: &SessionRow,
+    request_id: &str,
+    m: Message<'_>,
+    chain: &Chain,
+) -> Result<Option<i64>, McpError> {
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    let ask: Option<PendingRow> = sqlx::query_as(&format!(
+        r#"SELECT {PENDING_COLS} FROM pending_requests
+           WHERE kind = 'ask' AND session_id = $1 AND payload ->> 'target_session_id' = $2
+             AND payload @> '{{"joined_turn": true}}' AND closed_at IS NULL
+           ORDER BY created_at LIMIT 1 FOR UPDATE"#
+    ))
+    .bind(t.id)
+    .bind(caller.id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let Some(p) = ask else {
+        return Ok(None);
+    };
+    let m = Message {
+        reply_to_ask: Some(&p.request_id),
+        ..m
+    };
+    let row = store_message(app, caller, t, request_id, m, chain).await?;
+    let question = ask_question(&p.payload);
+    // Only the files of the send itself: the header of a joined ask says to return files in
+    // `files` of `hqc_send`.
+    let files = match question {
+        Some(q) => {
+            let rows = owned_artifacts(app, caller.owner_id, m.files)
+                .await
+                .map_err(internal)?;
+            reply_artifacts(app, caller.id, t.id, q, rows)
+                .await
+                .map_err(internal)?
+        }
+        None => Vec::new(),
+    };
+    let mut result = json!({"from": p.payload["to"], "reply": m.text});
+    if !files.is_empty() {
+        result["files"] = serde_json::to_value(&files).map_err(internal)?;
+    }
+    if let Some(q) = question {
+        if let Some(q) = db::event_by_id(&app.db, q).await.map_err(internal)? {
+            result["message_seq"] = json!(q.seq);
+        }
+    }
+    let frame = result_frame(McpResult::ok(&p.request_id, result));
+    sqlx::query(
+        "UPDATE pending_requests SET closed_at = now(), result = $2, updated_at = now(),
+                payload = payload || jsonb_build_object('reply_send_id', $3::text)
+         WHERE id = $1",
+    )
+    .bind(p.id)
+    .bind(&frame)
+    .bind(row.event_id.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    sent(app, p, frame).await;
+    Ok(Some(row.seq))
+}
+
+/// Whether message `event_id` went with the reply to an ask of session `asker`: kept on it
+/// ([`join_reply`]) or the reply itself ([`answer_joined`]).
 async fn joined(app: &AppState, asker: Uuid, event_id: Uuid) -> anyhow::Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pending_requests
-                        WHERE kind = 'ask' AND session_id = $1 AND payload -> 'joined' ? $2)",
+                        WHERE kind = 'ask' AND session_id = $1
+                          AND (payload -> 'joined' ? $2 OR payload ->> 'reply_send_id' = $2))",
     )
     .bind(asker)
     .bind(event_id.to_string())
@@ -903,6 +1021,8 @@ pub async fn ask(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Ans
         files: &files,
         ask: true,
         with_reply: false,
+        id: None,
+        reply_to_ask: None,
     };
     let row = store_message(app, caller, &t, &c.request_id, m, &chain).await?;
     let expires_at = Utc::now() + chrono::TimeDelta::seconds(timeout as i64);
@@ -1136,10 +1256,11 @@ pub async fn result_acked(app: &AppState, id: Uuid) -> anyhow::Result<()> {
 }
 
 /// Closes an open ask without a reply (`error`) and sends that to the asking worker; the
-/// messages joined to it go to the asker's send buffer after all ([`rebuffer`]).
-async fn fail(app: &AppState, p: PendingRow, error: McpError) -> anyhow::Result<()> {
+/// messages joined to it go to the asker's send buffer after all ([`rebuffer`]). `late`: it
+/// timed out, and the reply that comes later is forwarded as a message ([`forward_late`]).
+async fn fail(app: &AppState, p: PendingRow, error: McpError, late: bool) -> anyhow::Result<()> {
     let frame = result_frame(McpResult::err(&p.request_id, &error.code, error.message));
-    let Some(joined) = close_ask(app, p.id, Some(&frame)).await? else {
+    let Some(joined) = close_ask(app, p.id, Some(&frame), late).await? else {
         return Ok(());
     };
     rebuffer(app, p.session_id, &joined).await?;
@@ -1162,17 +1283,22 @@ async fn sent(app: &AppState, p: PendingRow, frame: Value) {
 
 /// Closes ask `id` with `result` unless it is closed already (`None`); the messages joined
 /// to it. The update waits for a [`join_reply`] holding the row and then sees its message.
+/// `late` marks it as waiting for a reply that is forwarded when it comes (`payload.late`).
 async fn close_ask(
     app: &AppState,
     id: Uuid,
     result: Option<&Value>,
+    late: bool,
 ) -> anyhow::Result<Option<Vec<Uuid>>> {
     let payload: Option<Value> = sqlx::query_scalar(
-        "UPDATE pending_requests SET closed_at = now(), result = $2, updated_at = now()
-         WHERE id = $1 AND closed_at IS NULL RETURNING payload",
+        r#"UPDATE pending_requests
+           SET closed_at = now(), result = $2, updated_at = now(),
+               payload = CASE WHEN $3 THEN payload || '{"late": true}'::jsonb ELSE payload END
+           WHERE id = $1 AND closed_at IS NULL RETURNING payload"#,
     )
     .bind(id)
     .bind(result)
+    .bind(late)
     .fetch_optional(&app.db)
     .await?;
     Ok(payload.as_ref().map(joined_of))
@@ -1201,11 +1327,15 @@ async fn rebuffer(app: &AppState, asker: Uuid, joined: &[Uuid]) -> anyhow::Resul
 /// during the answering turn (T42), and two such messages.
 pub const JOINED_SEPARATOR: &str = "\n\n--- sent with hqc_send while answering ---\n";
 
-/// A final `agent.message` of session `s` (at `seq`) answering input `in_reply_to`: the
-/// reply to the ask that delivered it, if one waits (SPEC §7.1), with the files of the
-/// answering turn ([`reply_files`]) and the messages the turn sent to the asker (T42), their
-/// texts after `text`. The ask's row is locked from reading its joined messages until it is
-/// closed, so a [`join_reply`] either comes before and is in the reply, or finds it closed.
+/// A final `agent.message` of session `s` (at `seq`) with `text`, `in_reply_to` the input of its
+/// turn: the reply to the ask of `s` that delivered `in_reply_to` as the question of a turn of its
+/// own (SPEC §7.1), with the files of the answering turn ([`reply_files`]) and the messages the
+/// turn sent to the asker (T42), their texts after `text`. An ask whose question joined a running
+/// turn (`payload.joined_turn`, SPEC 0.302) is not answered so, whatever input the final message
+/// names: its reply is a send ([`answer_joined`]). The ask's row is locked from reading its
+/// joined messages until it is closed, so a [`join_reply`] either comes before and is in the
+/// reply, or finds it closed. An ask of a turn of its own that timed out and waits for its reply
+/// (`payload.late`) is answered by a message instead ([`forward_late`]).
 ///
 /// The ask keeps the final message's id (`payload.reply_event_id`) for the time its result is
 /// acknowledged ([`result_acked`]), and the result has the question's `seq` in the target
@@ -1217,64 +1347,223 @@ pub async fn on_final(
     text: &str,
     reply: (Uuid, i64),
 ) -> anyhow::Result<()> {
-    let (reply_id, seq) = reply;
-    let open: Vec<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE kind = 'ask' AND closed_at IS NULL AND payload ->> 'event_id' = $1"
-    ))
-    .bind(in_reply_to.to_string())
-    .fetch_all(&app.db)
-    .await?;
-    for p in open {
-        if p.payload["target_session_id"].as_str() != Some(&s.id.to_string()) {
-            continue;
+    if let Some(p) = ask_of_question(app, in_reply_to).await? {
+        if p.payload["target_session_id"].as_str() == Some(&s.id.to_string())
+            && !is_joined_turn(&p.payload)
+            && (p.closed_at.is_none() || p.payload["late"] == true)
+        {
+            answer_ask(app, s, p, in_reply_to, text, reply).await?;
         }
-        let mut tx = app.db.begin().await?;
-        let payload: Option<Value> = sqlx::query_scalar(
-            "SELECT payload FROM pending_requests WHERE id = $1 AND closed_at IS NULL FOR UPDATE",
-        )
-        .bind(p.id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(payload) = payload else { continue };
-        let joined: Vec<(Value,)> =
-            sqlx::query_as("SELECT payload FROM events WHERE event_id = ANY($1) ORDER BY seq")
-                .bind(joined_of(&payload))
-                .fetch_all(&app.db)
-                .await?;
-        let mut reply = text.to_string();
-        let mut sent_files: Vec<Uuid> = Vec::new();
-        for (m,) in &joined {
-            reply.push_str(JOINED_SEPARATOR);
-            reply.push_str(m["text"].as_str().unwrap_or_default());
-            if let Some(ids) = m.get("artifact_ids") {
-                sent_files
-                    .extend(serde_json::from_value::<Vec<Uuid>>(ids.clone()).unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// The ask whose question is event `question` of its target (a `peer.message` of mode `ask`): its
+/// row is found by the asker and the call's `request_id`, which the question carries, through the
+/// unique index of `(session_id, kind, request_id)`, so no scan of the table is made for a final
+/// message that answers nothing. `None`: `question` is no ask's question, or its row is gone.
+async fn ask_of_question(app: &AppState, question: Uuid) -> anyhow::Result<Option<PendingRow>> {
+    let Some(q) = db::event_by_id(&app.db, question).await? else {
+        return Ok(None);
+    };
+    if q.kind != "peer.message" || q.payload["mode"] != "ask" {
+        return Ok(None);
+    }
+    let (Some(asker), Some(request_id)) = (
+        q.payload["from_session_id"]
+            .as_str()
+            .and_then(|a| a.parse::<Uuid>().ok()),
+        q.payload["request_id"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_as(&format!(
+        "SELECT {PENDING_COLS} FROM pending_requests
+         WHERE session_id = $1 AND kind = 'ask' AND request_id = $2
+           AND payload ->> 'event_id' = $3"
+    ))
+    .bind(asker)
+    .bind(request_id)
+    .bind(question.to_string())
+    .fetch_optional(&app.db)
+    .await?)
+}
+
+/// Whether the ask with `payload` has its question in a turn that is not its own
+/// (`payload.joined_turn`, SPEC 0.302).
+fn is_joined_turn(payload: &Value) -> bool {
+    payload["joined_turn"] == true
+}
+
+/// The final message `text` of session `s` (`reply`: its event id and `seq`; `in_reply_to`: the
+/// input of its turn) answers ask `p` of it, as [`on_final`] says. The row is read again under
+/// its lock, whatever [`on_final`] saw: the timeout may have closed it since, and then it is a
+/// late ask that the reply is forwarded to ([`forward_late`]), not one that waits for nothing.
+async fn answer_ask(
+    app: &AppState,
+    s: &SessionRow,
+    p: PendingRow,
+    in_reply_to: Uuid,
+    text: &str,
+    reply: (Uuid, i64),
+) -> anyhow::Result<()> {
+    let (reply_id, seq) = reply;
+    let mut tx = app.db.begin().await?;
+    let locked: Option<(Value, bool)> = sqlx::query_as(
+        "SELECT payload, closed_at IS NOT NULL FROM pending_requests WHERE id = $1 FOR UPDATE",
+    )
+    .bind(p.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((payload, closed)) = locked else {
+        return Ok(());
+    };
+    if closed {
+        tx.rollback().await?;
+        if payload.get("late").and_then(Value::as_bool) == Some(true) {
+            forward_late(app, s, &p, in_reply_to, text, seq).await?;
+        }
+        return Ok(());
+    }
+    let joined: Vec<(Value,)> =
+        sqlx::query_as("SELECT payload FROM events WHERE event_id = ANY($1) ORDER BY seq")
+            .bind(joined_of(&payload))
+            .fetch_all(&app.db)
+            .await?;
+    let mut reply = text.to_string();
+    let mut sent_files: Vec<Uuid> = Vec::new();
+    for (m,) in &joined {
+        reply.push_str(JOINED_SEPARATOR);
+        reply.push_str(m["text"].as_str().unwrap_or_default());
+        if let Some(ids) = m.get("artifact_ids") {
+            sent_files.extend(serde_json::from_value::<Vec<Uuid>>(ids.clone()).unwrap_or_default());
+        }
+    }
+    let to = p.payload["to"].as_str().unwrap_or_default().to_string();
+    let files = reply_files(app, s, p.session_id, in_reply_to, 0, seq, &sent_files).await?;
+    tracing::info!(session_id = %p.session_id, request_id = %p.request_id, files = files.len(), joined = joined.len(), "peer ask answered");
+    let mut result = json!({"from": to, "reply": reply});
+    if !files.is_empty() {
+        result["files"] = serde_json::to_value(&files)?;
+    }
+    if let Some(q) = db::event_by_id(&app.db, in_reply_to).await? {
+        result["message_seq"] = json!(q.seq);
+    }
+    let frame = result_frame(McpResult::ok(&p.request_id, result));
+    sqlx::query(
+        "UPDATE pending_requests SET closed_at = now(), result = $2, updated_at = now(),
+                payload = payload || jsonb_build_object('reply_event_id', $3::text)
+         WHERE id = $1",
+    )
+    .bind(p.id)
+    .bind(&frame)
+    .bind(reply_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    sent(app, p, frame).await;
+    Ok(())
+}
+
+/// The question of an ask (`payload.event_id`).
+fn ask_question(payload: &Value) -> Option<Uuid> {
+    payload["event_id"].as_str().and_then(|q| q.parse().ok())
+}
+
+/// The reply to ask `p`, which timed out (`payload.late`), has come as the final message `text`
+/// of its target `s` (at `seq`, its turn on input `in_reply_to`, the ask's question): it goes to
+/// the asker as a message from `s` (SPEC 0.302), a `send` delivered as any send is ([`send`]). It
+/// carries the chain the target's own `hqc_send` from that turn would carry (T39, as a room's
+/// post does): the question's chain (the turn's own, T40) moved on with the target's mode, so its
+/// cap is the lower of the asker's and the target's, and a target held down is not raised by
+/// what it answers. The message id comes from the ask, so a second forward stores and buffers
+/// nothing again. The ask waits no more. An asker that is archived or gone gets nothing, and so
+/// does one that takes no message of a session now, as [`send`] would refuse it: an approver
+/// (SPEC 0.300) or one driven from VS Code (§9.3).
+async fn forward_late(
+    app: &AppState,
+    s: &SessionRow,
+    p: &PendingRow,
+    in_reply_to: Uuid,
+    text: &str,
+    seq: i64,
+) -> anyhow::Result<()> {
+    let id = crate::mcp::once_id("peer.late_reply", p.session_id, &p.request_id);
+    if let (Some(question), Some(asker), None) = (
+        ask_question(&p.payload),
+        db::session(&app.db, p.session_id).await?,
+        db::event_by_id(&app.db, id).await?,
+    ) {
+        if !asker.archived
+            && asker.locked_by != "vscode"
+            && !db::is_approver(&app.db, asker.id).await?
+        {
+            if let Some(input) = db::event_by_id(&app.db, in_reply_to).await? {
+                let turn = Some(crate::rooms::turn_chain(app, s.id, &input).await?);
+                let from = address(app, s).await?;
+                let chain = moved_on(turn, false, sender_mode(s), &from);
+                let files: Vec<Uuid> = reply_files(app, s, asker.id, question, 0, seq, &[])
+                    .await?
+                    .iter()
+                    .map(|f| f.artifact_id)
+                    .collect();
+                let note = format!(
+                    "[hqc] Late reply to your hqc_ask (request_id={}), which timed out before \
+                     the answer came:\n\n{text}",
+                    p.request_id
+                );
+                let m = Message {
+                    text: &note,
+                    files: &files,
+                    ask: false,
+                    with_reply: false,
+                    id: Some(id),
+                    reply_to_ask: None,
+                };
+                let row = store_message(app, s, &asker, &p.request_id, m, &chain)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+                tracing::info!(session_id = %asker.id, request_id = %p.request_id, from = %s.id, "a late reply to an ask is forwarded as a message");
+                if asker.wake_on_send {
+                    delivery::kick(app, asker.id, false).await;
+                } else {
+                    buffer(app, &asker, &row, note.len()).await?;
+                }
             }
         }
-        let to = p.payload["to"].as_str().unwrap_or_default().to_string();
-        let files = reply_files(app, s, p.session_id, in_reply_to, 0, seq, &sent_files).await?;
-        tracing::info!(session_id = %p.session_id, request_id = %p.request_id, files = files.len(), joined = joined.len(), "peer ask answered");
-        let mut result = json!({"from": to, "reply": reply});
-        if !files.is_empty() {
-            result["files"] = serde_json::to_value(&files)?;
-        }
-        if let Some(q) = db::event_by_id(&app.db, in_reply_to).await? {
-            result["message_seq"] = json!(q.seq);
-        }
-        let frame = result_frame(McpResult::ok(&p.request_id, result));
+    }
+    clear_late(app, p.id).await
+}
+
+/// Ask `id` waits for a late reply no more.
+async fn clear_late(app: &AppState, id: Uuid) -> anyhow::Result<()> {
+    sqlx::query("UPDATE pending_requests SET payload = payload - 'late' WHERE id = $1")
+        .bind(id)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+/// The question of an ask joined a running turn (`mode` of `row`, a delivered `peer.message`, is
+/// `ask`; SPEC 0.302): the turn has no input of its own to carry the ask's reply, so the ask is
+/// marked (`payload.joined_turn`) for the reply to come as the target's first `hqc_send` to the
+/// asker ([`answer_joined`]). No final message answers it, so a reply that waited for a final
+/// message is not forwarded for it either: `late` is cleared. Whatever the hub thinks of the
+/// target's turn: the ack says the question is in a turn.
+pub async fn question_joined(app: &AppState, row: &EventRow) -> anyhow::Result<()> {
+    if row.payload["mode"] != "ask" {
+        return Ok(());
+    }
+    if let Some(p) = ask_of_question(app, row.event_id).await? {
         sqlx::query(
-            "UPDATE pending_requests SET closed_at = now(), result = $2, updated_at = now(),
-                    payload = payload || jsonb_build_object('reply_event_id', $3::text)
+            "UPDATE pending_requests
+             SET payload = (payload - 'late') || '{\"joined_turn\": true}'::jsonb,
+                 updated_at = now()
              WHERE id = $1",
         )
         .bind(p.id)
-        .bind(&frame)
-        .bind(reply_id.to_string())
-        .execute(&mut *tx)
+        .execute(&app.db)
         .await?;
-        tx.commit().await?;
-        sent(app, p, frame).await;
     }
     Ok(())
 }
@@ -1322,27 +1611,47 @@ pub async fn reply_files(
     .fetch_all(&app.db)
     .await?;
     if !sent.is_empty() {
-        // Checked by `hqc_send` already (the owner's, linked to the target); the owner again
-        // for the same reason as above.
-        let found: Vec<(Uuid, String, String)> = sqlx::query_as(
-            "SELECT id, name, kind FROM artifacts WHERE id = ANY($1) AND owner_id = $2",
-        )
-        .bind(sent)
-        .bind(s.owner_id)
-        .fetch_all(&app.db)
-        .await?;
-        rows.extend(
-            sent.iter()
-                .filter_map(|id| found.iter().find(|f| f.0 == *id).cloned()),
-        );
+        rows.extend(owned_artifacts(app, s.owner_id, sent).await?);
     }
+    reply_artifacts(app, s.id, asker, question, rows).await
+}
+
+/// `(id, name, kind)` of the artifacts among `ids` that belong to `owner`, in the order of
+/// `ids`. Their owner and link were checked by `hqc_send` already; the owner again, because an
+/// id from elsewhere must not reach the asking worker.
+async fn owned_artifacts(
+    app: &AppState,
+    owner: Uuid,
+    ids: &[Uuid],
+) -> anyhow::Result<Vec<(Uuid, String, String)>> {
+    let found: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT id, name, kind FROM artifacts WHERE id = ANY($1) AND owner_id = $2")
+            .bind(ids)
+            .bind(owner)
+            .fetch_all(&app.db)
+            .await?;
+    Ok(ids
+        .iter()
+        .filter_map(|id| found.iter().find(|f| f.0 == *id).cloned())
+        .collect())
+}
+
+/// The artifacts `rows` of a reply to `question` by session `from`, once each, at most
+/// [`MAX_FILES`], linked to the asking session `asker`.
+async fn reply_artifacts(
+    app: &AppState,
+    from: Uuid,
+    asker: Uuid,
+    question: Uuid,
+    rows: Vec<(Uuid, String, String)>,
+) -> anyhow::Result<Vec<ReplyArtifact>> {
     let mut files: Vec<ReplyArtifact> = Vec::new();
     for (id, name, kind) in rows {
         if files.iter().any(|f| f.artifact_id == id) {
             continue;
         }
         if files.len() == MAX_FILES {
-            tracing::warn!(session_id = %s.id, %question, "the files of a reply beyond {MAX_FILES} are left out");
+            tracing::warn!(session_id = %from, %question, "the files of a reply beyond {MAX_FILES} are left out");
             break;
         }
         files.push(ReplyArtifact {
@@ -1364,6 +1673,46 @@ pub async fn turn_lost(app: &AppState, s: &SessionRow) -> anyhow::Result<()> {
         format!("{to} lost its turn on the question (its agent stopped); ask again")
     })
     .await
+}
+
+/// Session `s` was archived (SPEC §17.4): its process is killed and no turn of it answers any
+/// ask, so every open ask on it fails now, whichever input it carried or whether its question
+/// joined a turn, and an ask that timed out waits for no late reply. The turn is closed by the
+/// archive itself, so no `turn_lost` comes after it.
+pub async fn archived(app: &AppState, s: &SessionRow) -> anyhow::Result<()> {
+    let open: Vec<PendingRow> = sqlx::query_as(&format!(
+        "SELECT {PENDING_COLS} FROM pending_requests
+         WHERE kind = 'ask' AND closed_at IS NULL AND payload ->> 'target_session_id' = $1"
+    ))
+    .bind(s.id.to_string())
+    .fetch_all(&app.db)
+    .await?;
+    for p in open {
+        let to = p.payload["to"]
+            .as_str()
+            .unwrap_or("the session")
+            .to_string();
+        tracing::info!(session_id = %p.session_id, request_id = %p.request_id, target = %s.id, "peer ask failed: the target was archived");
+        fail(
+            app,
+            p,
+            err(
+                error_code::UNAVAILABLE,
+                format!("{to} was archived before it answered"),
+            ),
+            false,
+        )
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE pending_requests SET payload = payload - 'late'
+         WHERE kind = 'ask' AND closed_at IS NOT NULL AND payload @> '{\"late\": true}'
+           AND payload ->> 'target_session_id' = $1",
+    )
+    .bind(s.id.to_string())
+    .execute(&app.db)
+    .await?;
+    Ok(())
 }
 
 /// The turn of session `s` on input `input` ended with `status idle` (SPEC §7.1). A final
@@ -1403,8 +1752,12 @@ pub async fn input_failed(
     .await
 }
 
-/// Fails the open asks that input `input` of session `s` carried (`None`: its last delivered
-/// input, by delivery time as [`last_delivered`]), with `unavailable` and `message(to)`.
+/// Fails the open ask that input `input` of session `s` carried (`None`: its last delivered
+/// input, by delivery time as [`last_delivered`]), with `unavailable` and `message(to)`, and ends
+/// the wait of one that timed out for a late reply ([`forward_late`]): the turn on that input
+/// is over, and a later turn that names it is not its answer. An ask whose question joined a
+/// turn (`payload.joined_turn`) is no turn's: it ends at its timeout, at the archive or with
+/// its send.
 async fn fail_turn(
     app: &AppState,
     s: &SessionRow,
@@ -1412,30 +1765,31 @@ async fn fail_turn(
     why: &str,
     message: impl Fn(&str) -> String,
 ) -> anyhow::Result<()> {
-    let open: Vec<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE kind = 'ask' AND closed_at IS NULL
-           AND payload ->> 'target_session_id' = $1
-           AND payload ->> 'event_id' = COALESCE($3::text,
-                                                 (SELECT event_id::text FROM events
-                                                  WHERE session_id = $2 AND delivery = 'delivered'
-                                                  ORDER BY COALESCE(delivered_at, ts) DESC,
-                                                           seq DESC LIMIT 1))"
-    ))
-    .bind(s.id.to_string())
-    .bind(s.id)
-    .bind(input.map(|i| i.to_string()))
-    .fetch_all(&app.db)
-    .await?;
-    for p in open {
-        let to = p.payload["to"]
-            .as_str()
-            .unwrap_or("the session")
-            .to_string();
-        tracing::info!(session_id = %p.session_id, request_id = %p.request_id, target = %s.id, why, "peer ask failed: the target's turn ended without a reply");
-        fail(app, p, err(error_code::UNAVAILABLE, message(&to))).await?;
+    let input = match input {
+        Some(i) => i,
+        None => match last_delivered(app, s.id).await? {
+            Some((i, ..)) => i,
+            None => return Ok(()),
+        },
+    };
+    let Some(p) = ask_of_question(app, input).await? else {
+        return Ok(());
+    };
+    if p.payload["target_session_id"].as_str() != Some(&s.id.to_string())
+        || is_joined_turn(&p.payload)
+    {
+        return Ok(());
     }
-    Ok(())
+    if p.closed_at.is_some() {
+        // No reply of this turn is coming for an ask that timed out either.
+        return clear_late(app, p.id).await;
+    }
+    let to = p.payload["to"]
+        .as_str()
+        .unwrap_or("the session")
+        .to_string();
+    tracing::info!(session_id = %p.session_id, request_id = %p.request_id, target = %s.id, why, "peer ask failed: the target's turn ended without a reply");
+    fail(app, p, err(error_code::UNAVAILABLE, message(&to)), false).await
 }
 
 /// Asks past their `expires_at` get `timeout`; called every `expiry_interval`.
@@ -1452,12 +1806,30 @@ pub async fn expire(app: &AppState) -> anyhow::Result<()> {
             .unwrap_or("the session")
             .to_string();
         tracing::info!(session_id = %p.session_id, request_id = %p.request_id, "peer ask timed out");
-        fail(
-            app,
-            p,
-            err(error_code::TIMEOUT, format!("no reply from {to} in time")),
-        )
-        .await?;
+        // A reply that comes later is forwarded only if the target can still write it: an ask of
+        // a turn of its own is answered by the final message of that turn ([`forward_late`]),
+        // and a target that is archived or gone writes none.
+        let target = match p.payload["target_session_id"]
+            .as_str()
+            .and_then(|t| t.parse().ok())
+        {
+            Some(t) => db::session(&app.db, t).await?,
+            None => None,
+        };
+        // An approver takes no message of a session (SPEC 0.300): no later reply reaches it.
+        let alive =
+            target.is_some_and(|t| !t.archived) && !db::is_approver(&app.db, p.session_id).await?;
+        // A joined ask has no final message to wait for: its reply, if any, is an ordinary send.
+        let late = alive && !is_joined_turn(&p.payload);
+        let message = if alive {
+            format!(
+                "no reply from {to} in time; a reply that comes later reaches you as a \
+                 message from {to}"
+            )
+        } else {
+            format!("no reply from {to} in time")
+        };
+        fail(app, p, err(error_code::TIMEOUT, message), late).await?;
     }
     Ok(())
 }
@@ -1485,7 +1857,7 @@ pub async fn cancelled(app: &AppState, worker_id: Uuid, c: &McpCancel) -> anyhow
         // Without a frame, as the ask: nobody waits for the call's result.
         return requests::cancel_without_frame(app, &p, CancelReason::Stopped).await;
     }
-    let Some(joined) = close_ask(app, p.id, None).await? else {
+    let Some(joined) = close_ask(app, p.id, None, false).await? else {
         return Ok(());
     };
     rebuffer(app, p.session_id, &joined).await?;
@@ -1525,7 +1897,7 @@ pub async fn worker_restarted(app: &AppState, worker_id: Uuid) -> anyhow::Result
             error_code::WORKER_RESTART,
             "the worker restarted while the call waited",
         ));
-        if let Some(joined) = close_ask(app, p.id, Some(&frame)).await? {
+        if let Some(joined) = close_ask(app, p.id, Some(&frame), false).await? {
             rebuffer(app, p.session_id, &joined).await?;
             db::result_delivered(&app.db, p.id).await?;
             requests::changed_in(app, p.session_id).await;

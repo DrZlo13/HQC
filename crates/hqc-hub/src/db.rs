@@ -3305,8 +3305,8 @@ pub async fn pending_inputs(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<I
 /// Mark delivered; `None` if it was not pending (already delivered, failed, unknown).
 /// `joined`: the worker took the input into the turn already running (SPEC §17.2). Kept on
 /// the message as `payload.joined`, only on an input that may join (SPEC §17.2): a person's
-/// message (a `user.message` that is not a run of a schedule), a room's input and a `send` of
-/// another session (a `peer.message` of mode `send`, no schedule). `quiet`: the worker wrote it
+/// message (a `user.message` that is not a run of a schedule), a room's input and a `send` or an
+/// `hqc_ask` of another session (a `peer.message` of mode `send` or `ask`, no schedule). `quiet`: the worker wrote it
 /// into the agent's history without a turn, at a Stop (SPEC 0.231); kept as `payload.quiet` on
 /// any input. A joined or a quiet message gets `payload.joined_after`: the greatest `seq` of the
 /// session's events that are not inputs, when it is past the message's own. The worker sends the
@@ -3321,7 +3321,7 @@ pub async fn mark_delivered(
     // An input that may join (SPEC §17.2).
     const MAY_JOIN: &str = "((type = 'user.message' AND payload->'schedule_id' IS NULL)
                             OR (type = 'peer.message' AND (payload ? 'room'
-                                OR (payload->>'mode' = 'send' AND payload->'schedule_id' IS NULL))))";
+                                OR (payload->>'mode' IN ('send', 'ask') AND payload->'schedule_id' IS NULL))))";
     sqlx::query_as(&format!(
         "UPDATE events SET delivery = 'delivered', delivered_at = now(),
            payload = CASE WHEN $2 AND {MAY_JOIN}

@@ -715,10 +715,11 @@ line to `hub.env` and restart the hub:
 HQC_APNS_RELAY_URL=https://iospush.hqc.one
 ```
 
-The hub then sends each notice for the app to that relay, which passes it to Apple. When the app
-registered a key of its own, the hub seals each notice with it: the relay and Apple see a
-generic alert, the device token, the ciphertext, an opaque collapse id and when a notice is
-sent, never the session, its title, the text or the request. Without the line the app works
+The hub then sends each notice for the app to that relay, which passes it to Apple. The app
+registers a key of its own with its device token, and the hub seals each notice with it: the
+relay and Apple see a generic alert, the device token, the ciphertext, an opaque collapse id and
+when a notice is sent, never the session, its title, the text or the request. A device without
+a key is refused, so no notice goes in the clear. Without the line the app works
 the same, without notifications.
 
 #### Your own APNs key (only if you build and sign the app yourself)

@@ -1423,6 +1423,49 @@ describe('header', () => {
     expect($('.menu .btn-rename')).toBeNull();
   });
 
+  it("copies the session's address, not its title, with the button after the pencil; where it is not renamed too; on a phone after the title, a tap on it not renaming", async () => {
+    const { app } = setup('idle');
+    app.projects.set('p1', { id: 'p1', name: 'hqc', slug: 'hqc-dev', description: '', is_personal: false, color: 'teal', quick_messages: [], created_at: '2026-10-01T00:00:00Z' });
+    await mount(app);
+    const write = vi.fn(async (_: string) => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: write }, configurable: true });
+    const copy = () => $('.chat-title .btn-copy');
+    expect($('.chat-title .btn-rename-title + .btn-copy'), 'right after the pencil').toBe(copy());
+    expect(copy()!.getAttribute('aria-label')).toBe('Copy the address hqc-dev/test-12');
+    await act(async () => {
+      copy()!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(write).toHaveBeenCalledWith('hqc-dev/test-12');
+    expect(copy()!.getAttribute('aria-label')).toBe('Copied');
+    render(null, root);
+    // Archived: no pencil, the address is still there to read the session by.
+    app.sessions.set('s1', { ...app.sessions.get('s1')!, archived: true, state: 'archived' });
+    await mount(app);
+    expect($('.btn-rename-title')).toBeNull();
+    expect(copy()!.getAttribute('aria-label')).toBe('Copy the address hqc-dev/test-12');
+    render(null, root);
+    // The worker's service session: no hub tool takes its address.
+    app.sessions.set('s1', { ...app.sessions.get('s1')!, archived: false, state: 'idle', system: true });
+    await mount(app);
+    expect($('.chat-system-note'), 'the service session').not.toBeNull();
+    expect(copy()).toBeNull();
+    render(null, root);
+    app.sessions.set('s1', { ...app.sessions.get('s1')!, system: false });
+    // A phone: the button after the title, whose tap renames; the button's own tap copies only.
+    write.mockClear();
+    await mount(app, true);
+    expect($('.chat-title .chat-title-text + .btn-copy'), 'right after the title').toBe(copy());
+    await act(async () => {
+      copy()!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(write).toHaveBeenCalledWith('hqc-dev/test-12');
+    expect($('.chat-title-input'), 'the tap on the button does not rename').toBeNull();
+    await act(async () => $('.chat-title-text')!.click());
+    expect($('.chat-title-input'), 'the tap on the title still does').not.toBeNull();
+  });
+
   it('on a phone a tap on the title edits it; a room is renamed in place too', async () => {
     const { app, api } = setup('idle', { room_mode: 'council', commands: [], history: [HISTORY[0]] });
     api.patchSession.mockImplementation(async (_id: string, patch: SessionPatch) => ({ ...app.sessions.get('s1')!, title: patch.title ?? '' }) as never);

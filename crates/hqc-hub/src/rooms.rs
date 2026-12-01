@@ -1396,7 +1396,11 @@ fn notice_text(address: &str, reason: &str, entries: &[BlockEntry]) -> String {
 
 /// The chain of the turn of agent `session_id` on its input `input` (SPEC §7.1): the input's
 /// own, capped by the send buffer the input carried when that was lower (T40, `input_caps`).
-async fn turn_chain(app: &AppState, session_id: Uuid, input: &EventRow) -> anyhow::Result<Chain> {
+pub(crate) async fn turn_chain(
+    app: &AppState,
+    session_id: Uuid,
+    input: &EventRow,
+) -> anyhow::Result<Chain> {
     let buffered: Option<(Option<String>, Option<String>)> =
         sqlx::query_as("SELECT permission_cap, capped_by FROM input_caps WHERE event_id = $1")
             .bind(input.event_id)

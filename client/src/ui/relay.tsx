@@ -310,7 +310,13 @@ export function SentBlock({ block, actions }: { block: Extract<Block, { kind: 's
         <>
           <Markdown class="text" text={args.text} tail={tail} />
           {msg ? <Files ids={msg.payload.artifact_ids} actions={actions} /> : <FileNames names={args.files} />}
-          {failed && <div class="relay-error">Not sent: {result.payload.error_text || result.payload.result_preview}</div>}
+          {/* An ask fails also after its question was delivered (a timeout, a lost turn), so
+              its error says no reply came, which is as true of one refused before it left. */}
+          {failed && (
+            <div class="relay-error">
+              {ask ? 'No reply' : 'Not sent'}: {result.payload.error_text || result.payload.result_preview}
+            </div>
+          )}
         </>
       )}
     </Relay>

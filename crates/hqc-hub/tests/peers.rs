@@ -954,11 +954,31 @@ async fn an_ask_times_out_and_a_cancelled_one_is_closed() {
         .unwrap()
         .contains("personal/helper"));
     w.reply(&r["id"], "ack", json!({})).await;
-    // The late reply goes nowhere.
-    w.event(final_answer(&b, &input, "too late")).await;
+    // The late reply comes to the asker as a message from the target (SPEC 0.302).
+    w.send(
+        "event",
+        json!({"event": final_answer(&b, &input, "too late")}),
+    )
+    .await;
+    let f = frames(&mut w, 2).await;
+    let late = pick(&f, "session.input").clone();
+    assert_eq!(late["payload"]["session_id"], a.as_str());
+    assert_eq!(
+        late["payload"]["peer"],
+        json!({"from": "personal/helper", "mode": "send"})
+    );
+    assert_eq!(
+        late["payload"]["text"],
+        format!(
+            "[hqc] Late reply to your hqc_ask (request_id={rid}), which timed out before the \
+             answer came:\n\ntoo late"
+        )
+    );
+    ack_input(&mut w, &late).await;
     w.expect_silence(Duration::from_millis(200)).await;
 
-    // `mcp.cancel`: closed, `system ask_cancelled` in the asking session, nothing to B.
+    // `mcp.cancel`: closed, `system ask_cancelled` in the asking session, nothing to B, and a
+    // reply after it goes nowhere.
     let (rid, input) = ask_same_worker(
         &mut w,
         &ta,

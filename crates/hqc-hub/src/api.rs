@@ -2905,6 +2905,9 @@ async fn archive_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
         // An ask it carried is answered at once, not at its timeout.
         crate::peers::input_failed(app, s, &row, "the session was archived").await?;
     }
+    // The kill ends the turn at once (`turn_open` is false, so its `stopped` fails nothing
+    // later): every ask still waiting on the session fails now, and none waits for a late reply.
+    crate::peers::archived(app, s).await?;
     app.session_changed(id);
     crate::approver::related_changed(app, id).await;
     Ok(())

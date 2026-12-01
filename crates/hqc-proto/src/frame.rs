@@ -62,7 +62,9 @@ pub struct Ack {
     pub seq: Option<u64>,
     /// To `session.input` (since SPEC 0.68): the input went into the turn already running
     /// (Claude Code takes what the user writes meanwhile at its next step, as the VS Code tab
-    /// does). It is delivered but opens no turn. Sent only when true.
+    /// does). It is delivered but opens no turn. Sent only when true. An `hqc_ask` the runtime
+    /// carried into its next turn (SPEC 0.302) is acked so after the worker's `status running`,
+    /// which opens that turn on the hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined: bool,
     /// To `session.input` (since SPEC 0.231): the input waited when the owner pressed Stop, and

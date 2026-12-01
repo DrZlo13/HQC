@@ -1,0 +1,16 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-000000000111",
+  "seq": 14,
+  "ts": "2026-12-01T10:00:02Z",
+  "author": { "kind": "agent", "id": "0199f3a2-7c10-7000-8000-000000000002" },
+  "type": "peer.message",
+  "payload": {
+    "from_session_id": "0199f3a2-7c10-7000-8000-000000000002",
+    "from": "ops/helper",
+    "text": "To build the docs.",
+    "mode": "send",
+    "reply_to_ask": "0199f3a2-7c10-7000-8000-0000000000a7"
+  },
+  "chain": { "chain_id": "0199f3a2-7c10-7000-8000-0000000000c3", "depth": 1, "hops": 2, "permission_cap": "auto", "capped_by": "ops/asker" }
+}

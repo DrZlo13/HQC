@@ -773,7 +773,7 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         during_text: bool,
         /// As on `user.message`: on a room's input and on a message of mode `send` (since SPEC
-        /// 0.172 and 0.174, §17.2). Absent when false.
+        /// 0.172 and 0.174, §17.2), and of mode `ask` (since SPEC 0.302). Absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         joined: bool,
         /// As on `user.message` (since SPEC 0.231). Absent when false.
@@ -786,6 +786,11 @@ pub enum EventKind {
         /// to decide a permission request of the sender; absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approval: Option<PeerApproval>,
+        /// Written by the hub (since SPEC 0.302) on a send stored in the asker: the `request_id`
+        /// of the ask this send answered while the ask's question joined the target's running
+        /// turn; the ask's reply shows it, the feed leaves it out. Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to_ask: Option<String>,
     },
     #[serde(rename = "usage")]
     Usage {
@@ -1657,6 +1662,18 @@ mod tests {
             panic!("not peer.message");
         };
         assert_eq!(approval.as_ref().unwrap().request_id, "req-2");
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+        // SPEC 0.302: the send that answered an ask whose question joined the target's turn.
+        let src = include_str!("../examples/wire/event.peer.message.reply_to_ask.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::PeerMessage { reply_to_ask, .. } = &e.kind else {
+            panic!("not peer.message");
+        };
+        assert_eq!(
+            reply_to_ask.as_deref(),
+            Some("0199f3a2-7c10-7000-8000-0000000000a7")
+        );
         assert_eq!(serde_json::to_value(&e).unwrap(), wire);
         let k = read(include_str!(
             "../examples/wire/event.system.worker_log.json"

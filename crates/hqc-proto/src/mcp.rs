@@ -155,8 +155,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: SEND,
         description: "Send a message to another hqc session of your owner without waiting for a \
-            reply: it starts a turn there (after the turn running now, if any), and the other \
-            agent may answer you later with hqc_send, which starts a turn here. When you need \
+            reply: it goes into the turn running there when that turn can take it, otherwise it \
+            starts a turn there, and the other agent may answer you later with hqc_send, \
+            which reaches you the same way. When you need \
             its answer or a file back to go on, use hqc_ask instead. Do not send only to thank \
             or acknowledge: every send costs the other session a turn. `session` is an address \
             from hqc_list_sessions (<project-slug>/<session-slug>) or a session id. To hand \
@@ -164,7 +165,11 @@ pub const TOOLS: &[Tool] = &[
             artifact ids from hqc_attach); never paste a file's content into `text`. The other \
             agent gets each file as a local path on its own machine. While you answer an \
             hqc_ask, a send to the asker goes back with your reply (its text after your final \
-            message, its files with the reply's files; `delivery: with_reply`). `session` may \
+            message, its files with the reply's files; `delivery: with_reply`); when the question \
+            joined your running turn instead, your first hqc_send to the asker is the reply \
+            (its text, its files). A session that decides other sessions' permissions takes \
+            no send but that reply: answer its question of your turn in your final message. \
+            `session` may \
             be a room too (a session with several agents): the message goes to its agents, \
             and their answers stay in the room; when the room's discussion ends, the room \
             sends you how it ended and its last two entries (read the rest with hqc_read), \
@@ -188,8 +193,12 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: ASK,
         description: "Ask another hqc session of your owner and wait for its answer: the \
-            message starts a turn there, and that turn's final message comes back as this \
-            tool's result (`reply`). Waits up to `timeout_s` (at most and by default 600 s). \
+            question goes into the turn running there when that turn can take it, and the \
+            agent's first hqc_send to you comes back as this tool's result (`reply`); \
+            otherwise it starts a turn there, and that turn's final message comes back. Waits \
+            up to `timeout_s` (at most and by default 600 s); a reply that comes later reaches \
+            you as a message from that session, unless this session decides other sessions' \
+            permissions. \
             Not to your own session. `session` is an address from hqc_list_sessions \
             (<project-slug>/<session-slug>) or a session id. To hand over files, list them in \
             `files` (paths in your workspace, at most 100 MB each, or artifact ids from \
@@ -197,7 +206,8 @@ pub const TOOLS: &[Tool] = &[
             file as a local path; the files it attaches with hqc_attach or sends to you with \
             hqc_send while answering come back in the result's `files`, each with a local \
             `path` on this machine (or an `error`), and the text of such a send follows its \
-            final message in `reply`.",
+            final message in `reply`; for a question that went into the running turn, only the \
+            files of the hqc_send that is the reply.",
         input_schema: || {
             json!({
                 "type": "object",

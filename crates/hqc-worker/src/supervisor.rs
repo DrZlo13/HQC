@@ -46,15 +46,20 @@
 //! - While a turn runs, the first waiting input that may join goes into it when the runtime
 //!   can take it ([`Adapter::can_inject`]) and the turn's own input is no `hqc_ask`: a
 //!   person's input (no `peer`, no `schedule_id`) that is no slash command and has no cap,
-//!   or a `send` of another session whose cap does not lower the session's mode and which
-//!   the runtime's confirmed mode is not above; it passes the waiting inputs before it that
+//!   or a `send` or `hqc_ask` of another session whose cap does not lower the session's mode
+//!   and which the runtime's confirmed mode is not above; it passes the waiting inputs before it that
 //!   are no person's and cannot join
 //!   ([`Session::inject_next`]), as the VS Code tab takes what the user types meanwhile.
 //!   Its acceptance is `ack {event_id, joined: true}`, also when it is resent; so is that of
 //!   an input given as a turn of its own while the runtime ran one it started by itself
-//!   ([`Adapter::runs_own_turn`]) and taken into that one, if it may join (no `schedule_id`;
-//!   no `peer`, or a `send`: what the hub keeps `joined`, SPEC 0.251); the first
-//!   input the turn carries to the next one becomes that turn, one the runtime will not take
+//!   ([`Adapter::runs_own_turn`]) and taken into that one, if it has no `schedule_id` and no
+//!   `peer`, or is a `send` (SPEC 0.251; an `hqc_ask` taken so is acked as a turn, its header
+//!   says to reply with the final message, which answers it by `in_reply_to`); the first
+//!   input the turn carries to the next one becomes that turn (an `hqc_ask` that was written
+//!   into the turn is acked `joined` all the same, SPEC 0.302: its header says to reply with
+//!   `hqc_send`, and the final message of that turn may name another carried input; the
+//!   worker sends `status running` before that ack, which opens the turn on the hub, as the
+//!   engine sends none for a turn of carried inputs), one the runtime will not take
 //!   goes back to the head of the queue, as does every one not taken when the process exits.
 //! - `subagents` (Claude Code: [`AdapterEvent::Subagents`]) and `background_tasks`
 //!   ([`AdapterEvent::BackgroundTasks`]) are repeated in every `session.state` like `title`,
@@ -1544,6 +1549,11 @@ struct Turn {
     /// The input has a cap (T39): the runtime confirmed the turn's mode before it got it,
     /// and the session's own mode waits for the end of the turn.
     capped: bool,
+    /// An `hqc_ask` that was written into a running turn (it got the header of one that joined,
+    /// [`peer::header`]) and became this turn, which the runtime ran next with the input before
+    /// it: its ack is `joined` all the same (SPEC 0.302), since the turn's final message answers
+    /// the last input the runtime took, not this one.
+    joined_ask: bool,
 }
 
 /// A capped input waiting for the runtime to confirm its turn's mode (T39), ready to hand
@@ -2576,7 +2586,7 @@ impl Session {
             let Some(q) = self.queue.pop_front() else {
                 return;
             };
-            let Some((input, files)) = self.prepared(&q).await else {
+            let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
             };
             let own = self.spec.permission_mode;
@@ -2629,7 +2639,7 @@ impl Session {
         }
         marked.sort_by_key(|q| (q.note, q.input.event_id));
         for q in marked {
-            let Some((input, files)) = self.prepared(&q).await else {
+            let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
             };
             match self.adapter.input_quiet_with(&input, &files).await {
@@ -2655,10 +2665,16 @@ impl Session {
     /// text (SPEC §12), messages from other sessions with headers and escaping (SPEC §7.1).
     /// `None`: the attachments failed, the hub has the error. (`&mut`: a `&Session` held
     /// across the await would need the adapter to be `Sync`.)
-    async fn prepared(&mut self, q: &Queued) -> Option<(SessionInput, Vec<InboxFile>)> {
+    /// `joined`: it is written into the running turn, not as a turn of its own (the header of
+    /// an `hqc_ask` tells the agent how to reply, [`peer::header`]).
+    async fn prepared(
+        &mut self,
+        q: &Queued,
+        joined: bool,
+    ) -> Option<(SessionInput, Vec<InboxFile>)> {
         match inbox::prepare(&self.artifacts, &self.spec, &q.input, &self.roots).await {
             Ok((input, files)) => {
-                let mut input = crate::peer::runtime_input(&input);
+                let mut input = crate::peer::runtime_input(&input, joined);
                 // An input that is no slash command (the runtime would not read it as one)
                 // tells the agent, until the runtime takes one (`InputAccepted`); not one
                 // written into a turn whose input tells it already (nothing was in flight at
@@ -2699,15 +2715,16 @@ impl Session {
     /// Writes the first waiting input that may join into the running turn (SPEC §17.2), as
     /// the VS Code tab does with what the user types meanwhile. May join: a person's input
     /// (no `peer`, no `schedule_id`) that is no slash command and has no cap (T39), and a
-    /// `send` of another session (`peer.mode` `send`, no `schedule_id`) whose cap does not
-    /// lower the session's own mode, which would not hold the turn's mode down, and which the
-    /// runtime is confirmed at or below (as `pump` requires of a capped turn). It goes
-    /// past the waiting inputs in front of it that are no person's and cannot join (an
-    /// `hqc_ask`, a schedule run, a send with a lower cap), which keep their places for after
-    /// the turn; a person's input that cannot join (a slash command, a capped one) stops the
-    /// search, so a person's own inputs keep their order. The turn takes nothing if its own
-    /// input is an `hqc_ask` (its result is the answer to its sender), the runtime asks
-    /// nothing now and no move waits (the input is for the agent in the new folder).
+    /// message of another session (`peer.mode` `send` or `ask`, no `schedule_id`) whose cap
+    /// does not lower the session's own mode, which would not hold the turn's mode down, and
+    /// which the runtime is confirmed at or below (as `pump` requires of a capped turn); an
+    /// `hqc_ask` that joins is answered by the agent's first `hqc_send` to its sender (SPEC
+    /// 0.302, [`peer::header`]). It goes past the waiting inputs in front of it that are no
+    /// person's and cannot join (a schedule run, a message with a lower cap), which keep their
+    /// places for after the turn; a person's input that cannot join (a slash command, a capped
+    /// one) stops the search, so a person's own inputs keep their order. The turn takes nothing
+    /// if its own input is an `hqc_ask` (its result is the answer to its sender), the runtime
+    /// asks nothing now and no move waits (the input is for the agent in the new folder).
     /// False: nothing goes, what waits waits for the end of the turn.
     async fn inject_next(&mut self) -> bool {
         if self.moving.is_some()
@@ -2742,7 +2759,11 @@ impl Session {
                     at = Some(i);
                     break;
                 }
-                Some(p) if p.mode == PeerMode::Send && cap(input) >= own && fits_cap(input) => {
+                Some(p)
+                    if matches!(p.mode, PeerMode::Send | PeerMode::Ask)
+                        && cap(input) >= own
+                        && fits_cap(input) =>
+                {
                     at = Some(i);
                     break;
                 }
@@ -2769,7 +2790,7 @@ impl Session {
     /// Writes input `q`, out of every list, into the running turn; `now` with priority now,
     /// as the runtime moves the call the agent is in to the background for it (SPEC 0.219).
     async fn write_into_turn(&mut self, q: Queued, now: bool) -> Injected {
-        let Some((input, files)) = self.prepared(&q).await else {
+        let Some((input, files)) = self.prepared(&q, true).await else {
             return Injected::Failed;
         };
         let written = if now {
@@ -2938,6 +2959,7 @@ impl Session {
                     accepted: false,
                     requeued: q.requeued,
                     capped,
+                    joined_ask: false,
                 });
                 if capped {
                     self.send_state();
@@ -3175,13 +3197,36 @@ impl Session {
                 {
                     t.accepted = true;
                     // Written as our turn while the runtime ran one of its own, it went into
-                    // that turn: an input the hub keeps `joined` on (no `schedule_id`; no
-                    // `peer`, or a `send`) is `joined` (SPEC 0.251), where the runtime took it;
-                    // another one opens its turn on the hub as before.
+                    // that turn: an input with no `schedule_id` and no `peer`, or a `send`, is
+                    // `joined` (SPEC 0.251), where the runtime took it. An `hqc_ask` taken so
+                    // keeps a plain ack: its header says to reply with the final message, which
+                    // answers it by `in_reply_to`, and the hub opens its turn as before. One
+                    // that went into a running turn first (`joined_ask`) and runs as the next
+                    // turn the runtime begins is acked `joined`: its header says to reply with
+                    // `hqc_send`, and the final message names the last input the runtime
+                    // carried, which may be another. The engine sends no `status running` for
+                    // a turn of carried inputs and a `joined` ack opens no turn on the hub, so
+                    // the worker sends that status first (the ack follows the session's
+                    // outbox entries): the hub then sees the turn open and the ask joined it.
+                    if t.joined_ask {
+                        let running = crate::adapter::new_event(
+                            self.id,
+                            hqc_proto::event::Author::Agent { id: self.id },
+                            EventKind::Status {
+                                state: hqc_proto::event::SessionState::Running,
+                                detail: None,
+                                in_reply_to: None,
+                            },
+                        );
+                        if let Err(e) = self.link.event(running) {
+                            tracing::error!(session_id = %self.id, "outbox write failed, status running lost: {e:#}");
+                        }
+                    }
                     let input = &t.input;
-                    let joined = into_running
-                        && input.schedule_id.is_none()
-                        && input.peer.as_ref().is_none_or(|p| p.mode == PeerMode::Send);
+                    let joined = t.joined_ask
+                        || (into_running
+                            && input.schedule_id.is_none()
+                            && input.peer.as_ref().is_none_or(|p| p.mode == PeerMode::Send));
                     self.link.reply_input(
                         self.id,
                         transcript.as_deref(),
@@ -3536,12 +3581,18 @@ impl Session {
                 self.link.mcp().set_turn(self.id, q.input.event_id);
                 // A send written into the turn carries its cap: the owner's raise stays at it.
                 let capped = capped(&q.input);
+                let joined_ask = q
+                    .input
+                    .peer
+                    .as_ref()
+                    .is_some_and(|p| p.mode == PeerMode::Ask);
                 next = Some(Turn {
                     frame_id: q.frame_id,
                     input: q.input,
                     accepted: false,
                     requeued: q.requeued,
                     capped,
+                    joined_ask,
                 });
             } else {
                 still.push(q);
@@ -3576,7 +3627,7 @@ impl Session {
     fn mark_quiet(&mut self, mut q: Queued) {
         // What the runtime gets decides: a message of another session that starts with a path
         // carries a header first and is no command.
-        if crate::peer::runtime_input(&q.input)
+        if crate::peer::runtime_input(&q.input, false)
             .text
             .trim_start()
             .starts_with('/')

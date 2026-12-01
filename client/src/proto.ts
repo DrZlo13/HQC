@@ -438,6 +438,9 @@ export interface PeerMessage {
   /** The hub's request to this session, an approver, to decide a request of the session in
    *  `from_session_id` (SPEC 0.300): not a message for the owner. */
   approval?: { session_id: Uuid; request_id: string };
+  /** The `request_id` of the ask this send answered while the ask's question joined the target's
+   *  running turn (SPEC 0.302): the reply of that ask shows it, the feed leaves it out. */
+  reply_to_ask?: string;
 }
 export const TASK_STATUSES = ['pending', 'in_progress', 'completed'] as const;
 /** How far a task of the agent's task list is (SPEC §4, since 0.223). */
@@ -834,6 +837,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     joined_after: optNum(p, 'joined_after'),
     quiet: optBool(p, 'quiet'),
     approval: present(p, 'approval') ? parseInputApproval(obj(p.approval, 'approval')) : undefined,
+    reply_to_ask: optStr(p, 'reply_to_ask'),
   }),
   usage: (p) => ({
     input_tokens: num(p, 'input_tokens'),

@@ -478,12 +478,16 @@ pub async fn on_input_ack(
         // outbox and may come after the turn's own events (SPEC §5.2): a turn that already
         // has its final answer stays closed, and a joined input's ack after that answer must
         // not open it again. A person's message, a room's input (which the worker gets
-        // without a peer header, §7.1.1) and a `send` of another session join (§17.2): a
-        // `joined` on another input (an `hqc_ask`, a run of a schedule) is the worker's
-        // mistake, it is not kept, and its turn opens.
+        // without a peer header, §7.1.1) and a `send` or an `hqc_ask` of another session join
+        // (§17.2, SPEC 0.302): a `joined` on another input (a run of a schedule) is the worker's
+        // mistake, it is not kept, and its turn opens. The ask that joined is marked: its reply is the
+        // target's first `hqc_send` to the asker ([`crate::peers::question_joined`]).
         let kept = is_joined(&row);
         if joined && !kept {
             tracing::warn!(%session_id, %event_id, kind = %row.kind, "a worker joined an input that cannot join a turn; its turn opens");
+        }
+        if kept {
+            crate::peers::question_joined(app, &row).await?;
         }
         // A quiet input has no turn at all: an `hqc_ask` it carried gets no answer, and fails
         // with its own words (SPEC §7.1); a room's input goes on as for one that joined (SPEC

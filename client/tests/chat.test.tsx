@@ -5003,6 +5003,12 @@ describe('ArrowUp recalls the own messages', () => {
   });
 });
 
+/** The listeners of `selectionchange` the chat registers (the Quote button's, the reactions' panel's), heard as one. */
+const hear = (before: (() => void) | undefined, now: () => void) => () => {
+  before?.();
+  now();
+};
+
 describe('Quote', () => {
   const area = () => $('.composer-input') as HTMLTextAreaElement;
   /** The text node of the feed (or of `scope`) that reads `text`. */
@@ -5162,7 +5168,7 @@ describe('Quote', () => {
       let heard: (() => void) | undefined;
       const add = document.addEventListener.bind(document);
       vi.spyOn(document, 'addEventListener').mockImplementation(((type: string, ...rest: [any]) => {
-        if (type === 'selectionchange') heard = rest[0];
+        if (type === 'selectionchange') heard = hear(heard, rest[0]);
         else add(type, ...rest);
       }) as typeof document.addEventListener);
       await mount(app, true);
@@ -5212,7 +5218,7 @@ describe('Quote', () => {
     let heard: (() => void) | undefined;
     const add = document.addEventListener.bind(document);
     vi.spyOn(document, 'addEventListener').mockImplementation(((type: string, ...rest: [any]) => {
-      if (type === 'selectionchange') heard = rest[0];
+      if (type === 'selectionchange') heard = hear(heard, rest[0]);
       else add(type, ...rest);
     }) as typeof document.addEventListener);
     try {
@@ -5248,7 +5254,7 @@ describe('Quote', () => {
     let heard: (() => void) | undefined;
     const add = document.addEventListener.bind(document);
     vi.spyOn(document, 'addEventListener').mockImplementation(((type: string, ...rest: [any]) => {
-      if (type === 'selectionchange') heard = rest[0];
+      if (type === 'selectionchange') heard = hear(heard, rest[0]);
       else add(type, ...rest);
     }) as typeof document.addEventListener);
     try {

@@ -2151,6 +2151,11 @@ pub struct SessionInput {
     /// the rules of `send`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<InputApproval>,
+    /// The worker writes the input into the agent's history without a turn, as it does for
+    /// what waited at the owner's Stop (SPEC 0.231), and acks it `quiet`. Only for a Claude
+    /// Code session; an old worker ignores it and runs a turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// `session.input.approval` (since SPEC 0.300).
@@ -2297,6 +2302,10 @@ mod tests {
         (
             "session.input",
             include_str!("../examples/wire/hub.session.input.human.json"),
+        ),
+        (
+            "session.input",
+            include_str!("../examples/wire/hub.session.input.quiet.json"),
         ),
         (
             "session.stop",
@@ -2966,6 +2975,25 @@ mod tests {
         let unknown = json!({"id": "x", "type": "approval.cancel", "payload": {}});
         assert!(serde_json::from_value::<Envelope<HubFrame>>(unknown.clone()).is_err());
         assert!(serde_json::from_value::<Envelope<WorkerFrame>>(unknown).is_err());
+    }
+
+    #[test]
+    fn an_input_can_ask_to_be_written_quiet() {
+        let quiet: Envelope<HubFrame> = serde_json::from_str(include_str!(
+            "../examples/wire/hub.session.input.quiet.json"
+        ))
+        .unwrap();
+        let HubFrame::SessionInput(i) = quiet.body else {
+            panic!("not session.input");
+        };
+        assert!(i.quiet);
+        let plain: Envelope<HubFrame> =
+            serde_json::from_str(include_str!("../examples/wire/hub.session.input.json")).unwrap();
+        let HubFrame::SessionInput(i) = plain.body else {
+            panic!("not session.input");
+        };
+        assert!(!i.quiet);
+        assert!(serde_json::to_value(&i).unwrap().get("quiet").is_none());
     }
 
     /// SPEC 0.231: `session.stop` carries `quiet` only for the owner's own Stop; a pause's Stop

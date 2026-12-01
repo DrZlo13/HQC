@@ -417,6 +417,7 @@ export type Event = {
     quiet?: boolean,
     joined_after?: number | null,
     human?: boolean,
+    reaction?: Reaction | null,
   },
 } | {
   "type": "agent.delta",
@@ -645,6 +646,7 @@ export type EventKind = {
     quiet?: boolean,
     joined_after?: number | null,
     human?: boolean,
+    reaction?: Reaction | null,
   },
 } | {
   "type": "agent.delta",
@@ -1113,6 +1115,7 @@ export type InputRequest = {
   text: string,
   artifact_ids: Array<string>,
   client_op_id?: string | null,
+  reaction?: Reaction | null,
 };
 
 export type InputResponse = {
@@ -1532,6 +1535,14 @@ export type PutSessionSection = {
   session_ids: Array<string>,
 };
 
+export type Reaction = {
+  emoji: string,
+  seq: number,
+  quote: string,
+  at: number,
+  len: number,
+};
+
 export type ReplaceableWorker = {
   id: string,
   name: string,
@@ -1806,6 +1817,7 @@ export type SessionInput = {
   schedule_id?: string | null,
   human?: boolean,
   approval?: InputApproval | null,
+  quiet?: boolean,
 };
 
 export type SessionList = {

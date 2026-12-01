@@ -497,7 +497,8 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
           </div>
         )}
         {page?.truncated && <div class="live-agents-note">Earlier steps are not shown.</div>}
-        <FeedBlocks blocks={feed.blocks} actions={{ ...history.actions, timeline: feed.timeline }} />
+        <FeedBlocks blocks={feed.blocks} // Its events are numbered by their place here, not the session's `seq`: no reactions on its text.
+        actions={{ ...history.actions, timeline: feed.timeline, react: undefined, reactionJump: undefined }} />
       </div>
     </div>
   );

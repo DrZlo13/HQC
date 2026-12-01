@@ -1,0 +1,13 @@
+{
+  "id": "f-15",
+  "type": "session.input",
+  "payload": {
+    "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+    "event_id": "0199f3a2-7c10-7000-8000-000000000105",
+    "text": "> the migration is idempotent\n\n👌",
+    "artifact_ids": [],
+    "peer_prefix": [],
+    "human": true,
+    "quiet": true
+  }
+}

@@ -64,6 +64,7 @@ export type WireChecks = [
   Ok<Fields<P.EventBase, Omit<W.Event, 'type' | 'payload'>>>,
   Ok<Fields<P.Author, W.Author>>,
   Ok<Fields<P.Chain, W.Chain>>,
+  Ok<Fields<P.Reaction, W.Reaction>>,
   Ok<Fields<P.LiveSubagent, W.LiveSubagent>>,
   Ok<Fields<P.ApiRetry, W.ApiRetry>>,
   Ok<Fields<P.Activity, W.Activity>>,

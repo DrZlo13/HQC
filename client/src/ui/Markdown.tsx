@@ -8,6 +8,11 @@
 // Code blocks marked `diff` or `patch` colour added and removed lines.
 // TeX between `$$…$$`, `\[…\]` (display) or `$…$`, `\(…\)` (inline) becomes MathML by
 // Temml, loaded on the first formula; until then, and if it fails, the source is shown.
+// Marks (SPEC 0.303): pieces of the text the owner reacted to are tinted, and a chip per
+// reaction stands after the piece's last character. A piece is told by the letters and digits of
+// the text, counted by the very traversal that builds the elements (`Walk`), so the count and
+// the drawing cannot differ; a formula is not counted, and what is in a code block is counted but
+// not tinted.
 
 import { Marked, type MarkedToken, type Token, type TokenizerExtension, type Tokens } from 'marked';
 import { Fragment, createContext, type ComponentChildren } from 'preact';
@@ -16,6 +21,7 @@ import { copyText } from '../clipboard';
 import { onMac } from '../keys';
 import { fileUrlPath, vscodeFileHref } from './vscode';
 import { IconCheck, IconCopy, IconCross } from './icons';
+import { keyChars, placePiece } from './keychars';
 
 interface MathToken {
   type: 'math';
@@ -138,9 +144,138 @@ function plain(tokens: Token[] | undefined, sep: string): string {
     .join(sep);
 }
 
+/** A reaction's mark on a piece of the text: the piece is `len` letters and digits from `at` of
+ *  the text's key, placed by `placePiece` with `key` (the quote's letters and digits); `emoji` is
+ *  the chip, `title` its tooltip. */
+export interface TextMark {
+  at: number;
+  len: number;
+  key: string;
+  emoji: string;
+  title: string;
+}
+
+/** A mark found in the text: the letters and digits `s` up to `e` (not including) are its piece. */
+interface Placed {
+  s: number;
+  e: number;
+  mark: TextMark;
+}
+
+/** Where each mark's piece is in `key`, the text's letters and digits. */
+function placeMarks(marks: readonly TextMark[], key: string): Placed[] {
+  const out: Placed[] = [];
+  for (const mark of marks) {
+    const at = placePiece(key, mark.at, mark.len, mark.key);
+    if (at) out.push({ s: at[0], e: at[1], mark });
+  }
+  return out;
+}
+
+/** The chips of the reactions that end at one place. */
+function chipGroup(marks: readonly TextMark[], key?: string | number) {
+  return (
+    <span key={key} class="rx-chips">
+      {marks.map((m, i) => (
+        <span key={i} class="rx-chip" title={m.title}>
+          {m.emoji}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** The count of letters and digits, which the traversal that builds the elements keeps as it goes;
+ *  with `placed` it also cuts the text it passes at the marks. */
+class Walk {
+  /** The letters and digits passed. */
+  n = 0;
+  key = '';
+  private readonly ends = new Map<number, TextMark[]>();
+  constructor(
+    private readonly placed: readonly Placed[] = [],
+    private readonly collect = false,
+  ) {
+    for (const p of placed) this.ends.set(p.e - 1, [...(this.ends.get(p.e - 1) ?? []), p.mark]);
+  }
+
+  /** `text`, counted; cut at the marks into tinted pieces and the chips after the pieces' ends. */
+  text(text: string): ComponentChildren {
+    const chars = [...keyChars(text)];
+    const from = this.n;
+    this.n += chars.length;
+    if (this.collect) for (const c of chars) this.key += c.ch;
+    if (!this.placed.length || !text) return text;
+    const to = this.n;
+    // The tinted stretches of `text` (the characters between a piece's first and last letter or
+    // digit, those in other text of the piece whole) and where chips stand.
+    const tints: [number, number][] = [];
+    for (const { s, e } of this.placed) {
+      if (s >= to || e <= from) continue;
+      const last = chars[e - 1 - from];
+      tints.push([s >= from ? chars[s - from].at : 0, last ? last.at + last.len : text.length]);
+    }
+    const chips = new Map<number, TextMark[]>();
+    for (let j = from; j < to; j++) {
+      const marks = this.ends.get(j);
+      if (marks) chips.set(chars[j - from].at + chars[j - from].len, marks);
+    }
+    if (!tints.length && !chips.size) return text;
+    const cuts = [...new Set([0, text.length, ...tints.flat(), ...chips.keys()])].sort((a, b) => a - b);
+    const out: ComponentChildren[] = [];
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const [a, b] = [cuts[i], cuts[i + 1]];
+      const piece = text.slice(a, b);
+      out.push(tints.some(([x, y]) => x <= a && b <= y) ? <span key={a} class="rx-tint">{piece}</span> : piece);
+      const marks = chips.get(b);
+      if (marks) out.push(chipGroup(marks, `c${b}`));
+    }
+    return out;
+  }
+
+  /** Counts `text` without tinting it (a code block), and gives the marks that end in it: their
+   *  chips stand after the block. */
+  skip(text: string): TextMark[] {
+    const from = this.n;
+    for (const c of keyChars(text)) {
+      this.n++;
+      if (this.collect) this.key += c.ch;
+    }
+    const out: TextMark[] = [];
+    for (let j = from; j < this.n; j++) out.push(...(this.ends.get(j) ?? []));
+    return out;
+  }
+}
+
+/** `text` as the walk counts it, if there is one. */
+const leaf = (w: Walk | undefined, text: string): ComponentChildren => (w ? w.text(text) : text);
+
+/** The letters and digits of what Markdown `src` shows as text, in the order it shows them: the
+ *  key a mark's `at` counts in and its `key` is looked for in. */
+export function markdownKey(src: string): string {
+  return tokensKey(parseMarkdown(src));
+}
+
+function tokensKey(tokens: Token[]): string {
+  const w = new Walk([], true);
+  blocks(tokens, w);
+  return w.key;
+}
+
 /** `tail` (a message's buttons) ends the text: inside its last block that holds a line of text,
- *  so that it stands at the end of the last line, else on a line of its own after the blocks. */
-export function Markdown({ text, class: cls, tail }: { text: string; class?: string; tail?: ComponentChildren }) {
+ *  so that it stands at the end of the last line, else on a line of its own after the blocks.
+ *  `marks`: the reactions on pieces of the text (SPEC 0.303). */
+export function Markdown({
+  text,
+  class: cls,
+  tail,
+  marks,
+}: {
+  text: string;
+  class?: string;
+  tail?: ComponentChildren;
+  marks?: readonly TextMark[];
+}) {
   const tokens = useMemo(() => {
     try {
       return parseMarkdown(text);
@@ -148,6 +283,9 @@ export function Markdown({ text, class: cls, tail }: { text: string; class?: str
       return null;
     }
   }, [text]);
+  // Found once per text and marks: the traversal that counts the text runs once more for it.
+  const marked = marks?.map((m) => `${m.at}\0${m.len}\0${m.key}\0${m.emoji}\0${m.title}`).join('\n') ?? '';
+  const placed = useMemo(() => (tokens && marks?.length ? placeMarks(marks, tokensKey(tokens)) : []), [tokens, marked]);
   const name = cls ? `md ${cls}` : 'md';
   // The lexer never failed on any input tried, but a chat must not break on one message.
   if (!tokens)
@@ -157,7 +295,7 @@ export function Markdown({ text, class: cls, tail }: { text: string; class?: str
         {tail}
       </div>
     );
-  return <div class={name}>{blocks(tokens, tail)}</div>;
+  return <div class={name}>{blocks(tokens, placed.length ? new Walk(placed) : undefined, tail)}</div>;
 }
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
@@ -179,12 +317,12 @@ const TAILED = new Set(['paragraph', 'heading', 'text', 'list']);
  *  (a paragraph, a heading, a list's last item, recursively); when the last block is something
  *  else (a code block, a table, a rule, a quote, a formula) or there is none, on a line of its
  *  own after the blocks. */
-function blocks(tokens: Token[], tail?: ComponentChildren): ComponentChildren[] {
+function blocks(tokens: Token[], w: Walk | undefined, tail?: ComponentChildren): ComponentChildren[] {
   // A `def` shows nothing, as a blank line.
   let last = tail ? tokens.length - 1 : -1;
   while (last >= 0 && (tokens[last].type === 'space' || tokens[last].type === 'def')) last--;
   const out = tokens.map((t, i) =>
-    isMath(t) ? <TeX key={i} token={t} /> : block(t as MarkedToken, i, i === last ? tail : undefined),
+    isMath(t) ? <TeX key={i} token={t} /> : block(t as MarkedToken, i, w, i === last ? tail : undefined),
   );
   if (tail && (last < 0 || isMath(tokens[last]) || !TAILED.has(tokens[last].type))) {
     out.push(
@@ -196,7 +334,7 @@ function blocks(tokens: Token[], tail?: ComponentChildren): ComponentChildren[] 
   return out;
 }
 
-function block(t: MarkedToken, key: number, tail?: ComponentChildren): ComponentChildren {
+function block(t: MarkedToken, key: number, w: Walk | undefined, tail?: ComponentChildren): ComponentChildren {
   switch (t.type) {
     case 'space':
     case 'def':
@@ -205,7 +343,7 @@ function block(t: MarkedToken, key: number, tail?: ComponentChildren): Component
       const H = `h${Math.min(Math.max(t.depth, 1), 6)}` as 'h1';
       return (
         <H key={key}>
-          {inline(t.tokens)}
+          {inline(t.tokens, w)}
           {tail}
         </H>
       );
@@ -213,7 +351,7 @@ function block(t: MarkedToken, key: number, tail?: ComponentChildren): Component
     case 'paragraph':
       return (
         <p key={key}>
-          {inline(t.tokens)}
+          {inline(t.tokens, w)}
           {tail}
         </p>
       );
@@ -221,18 +359,29 @@ function block(t: MarkedToken, key: number, tail?: ComponentChildren): Component
       // Block text of a tight list item.
       return (
         <span key={key}>
-          {t.tokens ? inline(t.tokens) : decodeEntities(t.text)}
+          {t.tokens ? inline(t.tokens, w) : leaf(w, decodeEntities(t.text))}
           {tail}
         </span>
       );
-    case 'code':
-      return <CodeBlock key={key} code={t.text} lang={t.lang?.trim().split(/\s+/)[0] ?? ''} />;
+    case 'code': {
+      const code = <CodeBlock key={key} code={t.text} lang={t.lang?.trim().split(/\s+/)[0] ?? ''} />;
+      // What is in a code block is counted, not tinted; a chip of a piece that ends in it stands after it.
+      const ends = w?.skip(t.text) ?? [];
+      return ends.length ? (
+        <Fragment key={key}>
+          {code}
+          <div class="rx-chips-line">{chipGroup(ends)}</div>
+        </Fragment>
+      ) : (
+        code
+      );
+    }
     case 'blockquote':
-      return <blockquote key={key}>{blocks(t.tokens)}</blockquote>;
+      return <blockquote key={key}>{blocks(t.tokens, w)}</blockquote>;
     case 'list': {
       const items = t.items.map((it, i) => (
         <li key={i} class={it.task ? 'md-task' : undefined}>
-          {blocks(it.tokens, i === t.items.length - 1 ? tail : undefined)}
+          {blocks(it.tokens, w, i === t.items.length - 1 ? tail : undefined)}
         </li>
       ));
       if (!t.ordered) return <ul key={key}>{items}</ul>;
@@ -250,7 +399,7 @@ function block(t: MarkedToken, key: number, tail?: ComponentChildren): Component
               <tr>
                 {t.header.map((c, i) => (
                   <th key={i} class={alignClass(c.align)}>
-                    {inline(c.tokens)}
+                    {inline(c.tokens, w)}
                   </th>
                 ))}
               </tr>
@@ -260,7 +409,7 @@ function block(t: MarkedToken, key: number, tail?: ComponentChildren): Component
                 <tr key={r}>
                   {row.map((c, i) => (
                     <td key={i} class={alignClass(c.align)}>
-                      {inline(c.tokens)}
+                      {inline(c.tokens, w)}
                     </td>
                   ))}
                 </tr>
@@ -272,13 +421,13 @@ function block(t: MarkedToken, key: number, tail?: ComponentChildren): Component
     case 'hr':
       return <hr key={key} />;
     default:
-      return inlineToken(t, key);
+      return inlineToken(t, key, w);
   }
 }
 
-function inline(tokens: Token[] | undefined): ComponentChildren[] {
+function inline(tokens: Token[] | undefined, w: Walk | undefined): ComponentChildren[] {
   return (tokens ?? []).map((t, i) =>
-    isMath(t) ? <TeX key={i} token={t} /> : inlineToken(t as MarkedToken, i),
+    isMath(t) ? <TeX key={i} token={t} /> : inlineToken(t as MarkedToken, i, w),
   );
 }
 
@@ -318,28 +467,28 @@ function TeX({ token }: { token: MathToken }) {
   );
 }
 
-function inlineToken(t: MarkedToken, key: number): ComponentChildren {
+function inlineToken(t: MarkedToken, key: number, w: Walk | undefined): ComponentChildren {
   switch (t.type) {
     case 'text':
-      return t.tokens ? <span key={key}>{inline(t.tokens)}</span> : decodeEntities(t.text);
+      return t.tokens ? <span key={key}>{inline(t.tokens, w)}</span> : leaf(w, decodeEntities(t.text));
     case 'escape':
-      return decodeEntities(t.text);
+      return leaf(w, decodeEntities(t.text));
     case 'strong':
-      return <strong key={key}>{inline(t.tokens)}</strong>;
+      return <strong key={key}>{inline(t.tokens, w)}</strong>;
     case 'em':
-      return <em key={key}>{inline(t.tokens)}</em>;
+      return <em key={key}>{inline(t.tokens, w)}</em>;
     case 'del':
-      return <del key={key}>{inline(t.tokens)}</del>;
+      return <del key={key}>{inline(t.tokens, w)}</del>;
     case 'codespan': {
       const path = filePath(t.text);
       if (path) {
         return (
           <FilePath key={key} path={path} code>
-            <code>{t.text}</code>
+            <code>{leaf(w, t.text)}</code>
           </FilePath>
         );
       }
-      return <code key={key}>{t.text}</code>;
+      return <code key={key}>{leaf(w, t.text)}</code>;
     }
     case 'br':
       return <br key={key} />;
@@ -353,7 +502,7 @@ function inlineToken(t: MarkedToken, key: number): ComponentChildren {
         if (file) {
           return (
             <FilePath key={key} path={file}>
-              {inline(t.tokens)}
+              {inline(t.tokens, w)}
             </FilePath>
           );
         }
@@ -361,17 +510,17 @@ function inlineToken(t: MarkedToken, key: number): ComponentChildren {
         if (path) {
           return (
             <FilePath key={key} path={path}>
-              {inline(t.tokens)}
+              {inline(t.tokens, w)}
             </FilePath>
           );
         }
         // Another scheme: the text alone, never its URL.
-        if (/^\s*[a-z][a-z0-9+.-]*:/i.test(t.href)) return <span key={key}>{inline(t.tokens)}</span>;
-        return t.raw;
+        if (/^\s*[a-z][a-z0-9+.-]*:/i.test(t.href)) return <span key={key}>{inline(t.tokens, w)}</span>;
+        return leaf(w, t.raw);
       }
       return (
         <a key={key} href={href} title={t.title ?? undefined} target="_blank" rel="noopener noreferrer">
-          {inline(t.tokens)}
+          {inline(t.tokens, w)}
         </a>
       );
     }
@@ -380,22 +529,22 @@ function inlineToken(t: MarkedToken, key: number): ComponentChildren {
       const href = safeHref(t.href);
       return (
         <span key={key} class="md-image">
-          <span class="md-image-alt">{decodeEntities(t.text) || 'image'}</span>{' '}
+          <span class="md-image-alt">{leaf(w, decodeEntities(t.text) || 'image')}</span>{' '}
           {href ? (
             <a href={href} target="_blank" rel="noopener noreferrer">
-              {t.href}
+              {leaf(w, t.href)}
             </a>
           ) : (
-            t.href
+            leaf(w, t.href)
           )}
         </span>
       );
     }
     case 'html':
-      return t.raw;
+      return leaf(w, t.raw);
     default:
       // Block tokens never appear inline; anything unexpected is shown as its source.
-      return (t as { raw?: string }).raw ?? '';
+      return leaf(w, (t as { raw?: string }).raw ?? '');
   }
 }
 

@@ -1,0 +1,166 @@
+// The panel of the five emoji at the text the owner selected in an agent's message (SPEC 0.303):
+// one press sends the reaction, and the composer's text, files and focus stay as they were.
+
+import type { RefObject } from 'preact';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { Reaction } from '../proto';
+import { placePanel, REACTION_EMOJI, REACTION_TIPS, reactionTarget, type ReactionTarget } from './reactions';
+
+/** As long after a mouse button's release as a double click's word selection may come. */
+const AFTER_RELEASE_MS = 400;
+/** A selection that holds still this long on a touch screen (no button to release) is settled. */
+const SETTLE_MS = 250;
+/** A tap's click comes right after its pointer's release; the press is over when it did not. */
+const PRESS_MS = 100;
+
+/** The panel over the selection in `scope` (the chat) while `react` is given (where the chat has an
+ *  input). It shows once the selection holds still: on the mouse's release (none while the button
+ *  is down), otherwise `SETTLE_MS` after the last change; it follows the piece while the feed or the
+ *  window moves and hides when the piece leaves the feed. A press takes what the selection was when
+ *  the panel stood (iOS clears the selection before the click). */
+export function ReactionPanel({
+  scope,
+  phone,
+  react,
+}: {
+  scope: RefObject<HTMLElement | null>;
+  phone: boolean;
+  react?: (reaction: Reaction) => void;
+}) {
+  const [target, setTarget] = useState<ReactionTarget | null>(null);
+  const el = useRef<HTMLDivElement>(null);
+  const touch = phone || (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);
+
+  // `react` is new on every render of the chat: the listeners follow whether there is one.
+  const enabled = !!react;
+  useEffect(() => {
+    if (!enabled) return;
+    const doc = scope.current?.ownerDocument ?? document;
+    // The mouse button is down (a drag selects): no panel until it is released.
+    let held = false;
+    let releasedAt = 0;
+    let pressing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The end of a press on the panel, after its click (the effect's cleanup clears it too).
+    let pressTimer: ReturnType<typeof setTimeout> | undefined;
+    const show = () => {
+      clearTimeout(timer);
+      releasedAt = 0;
+      if (!held) setTarget(reactionTarget(scope.current));
+    };
+    const sync = () => {
+      // A press on the panel clears the selection on iOS before its click: the panel stays for it.
+      if (pressing) return;
+      clearTimeout(timer);
+      setTarget(null);
+      if (held) return;
+      if (Date.now() - releasedAt < AFTER_RELEASE_MS) show();
+      else timer = setTimeout(show, SETTLE_MS);
+    };
+    const down = (e: PointerEvent) => {
+      if ((e.target as Element | null)?.closest?.('.rx-panel')) pressing = true;
+      else if (e.pointerType === 'mouse' && e.button === 0) held = true;
+    };
+    const up = (e: PointerEvent) => {
+      if (pressing) {
+        clearTimeout(pressTimer);
+        pressTimer = setTimeout(() => {
+          pressing = false;
+          sync();
+        }, PRESS_MS);
+      } else if (e.pointerType === 'mouse' && held) {
+        held = false;
+        releasedAt = Date.now();
+        show();
+      }
+    };
+    // A press the browser took over (a swipe that began on the panel) has no click.
+    const cancel = () => {
+      held = false;
+      pressing = false;
+      sync();
+    };
+    doc.addEventListener('selectionchange', sync);
+    doc.addEventListener('pointerdown', down, true);
+    doc.addEventListener('pointerup', up, true);
+    doc.addEventListener('pointercancel', cancel, true);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(pressTimer);
+      doc.removeEventListener('selectionchange', sync);
+      doc.removeEventListener('pointerdown', down, true);
+      doc.removeEventListener('pointerup', up, true);
+      doc.removeEventListener('pointercancel', cancel, true);
+      setTarget(null);
+    };
+  }, [scope, enabled]);
+
+  // Where the panel stands, set on the element itself: it follows the scroll without a render.
+  const place = useRef(() => {});
+  place.current = () => {
+    const node = el.current;
+    if (!node || !target) return;
+    const rects = [...target.range.getClientRects()].filter((r) => r.width > 1);
+    // The part of the chat that scrolls: what of the piece is on screen.
+    const feed = scope.current?.querySelector('.timeline');
+    const view = window.visualViewport?.height ?? innerHeight;
+    const at = feed
+      ? placePanel({
+          rects,
+          feed: feed.getBoundingClientRect(),
+          size: { w: node.offsetWidth, h: node.offsetHeight },
+          phone,
+          viewport: view,
+          screen: screen.height,
+        })
+      : null;
+    node.hidden = !at;
+    if (at) {
+      node.style.top = `${at.top}px`;
+      node.style.left = `${at.left}px`;
+    }
+  };
+  useLayoutEffect(() => place.current(), [target, phone]);
+  useEffect(() => {
+    if (!target) return;
+    const go = () => place.current();
+    document.addEventListener('scroll', go, true);
+    addEventListener('resize', go);
+    window.visualViewport?.addEventListener('resize', go);
+    return () => {
+      document.removeEventListener('scroll', go, true);
+      removeEventListener('resize', go);
+      window.visualViewport?.removeEventListener('resize', go);
+    };
+  }, [target]);
+
+  if (!target || !react) return null;
+  return (
+    <div
+      ref={el}
+      class={`rx-panel${touch ? ' rx-touch' : ''}`}
+      role="toolbar"
+      aria-label="React to the selected text"
+      // Keeps the selection and the focus where they are.
+      onPointerDown={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      {REACTION_EMOJI.map((emoji) => (
+        <button
+          key={emoji}
+          type="button"
+          class="rx-em"
+          title={REACTION_TIPS[emoji]}
+          aria-label={REACTION_TIPS[emoji]}
+          onClick={() => {
+            react({ emoji, seq: target.seq, quote: target.quote, at: target.at, len: target.len });
+            scope.current?.ownerDocument.getSelection()?.removeAllRanges();
+            setTarget(null);
+          }}
+        >
+          {emoji}
+        </button>
+      ))}
+    </div>
+  );
+}

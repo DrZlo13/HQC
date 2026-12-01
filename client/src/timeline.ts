@@ -14,6 +14,7 @@ import type {
   HqcEvent,
   LiveSchedule,
   LiveSubagent,
+  Reaction,
   RequestCancel,
 } from "./proto";
 
@@ -32,6 +33,16 @@ export interface PendingMessage {
   /** `sending` until the hub echoes it back; `failed` if the POST failed. */
   status: "sending" | "failed";
   error?: string;
+  /** The text is a reaction to a piece of an agent's message (SPEC 0.303). */
+  reaction?: Reaction;
+}
+
+/** A reaction of the owner to a piece of an agent's message, stored (with its `ts`) or not yet
+ *  (sending), for the mark on the piece. */
+export interface ReactionOn {
+  reaction: Reaction;
+  /** When the hub stored it; absent for a pending one. */
+  ts?: string;
 }
 
 export interface InvalidEvent {
@@ -126,6 +137,8 @@ export class Timeline {
    *  when they render, not by `buildFeed`), or the answers to requests (`markAnswered`, read by
    *  the header and the request cards), which only `version` follows. */
   revision = 0;
+  private reactionsAt = -1;
+  private reactionsCache = new Map<number, ReactionOn[]>();
   private itemsAt = -1;
   private itemsCache: Item[] = [];
 
@@ -641,6 +654,7 @@ export class Timeline {
     clientOpId: string,
     text: string,
     attachments?: PendingAttachment[],
+    reaction?: Reaction,
   ): void {
     if (this.echoed.has(clientOpId)) return;
     const p: PendingMessage = {
@@ -649,6 +663,7 @@ export class Timeline {
       status: "sending",
     };
     if (attachments?.length) p.attachments = attachments;
+    if (reaction) p.reaction = reaction;
     this.pending.set(clientOpId, p);
     this.revision++;
     this.changed();
@@ -716,6 +731,26 @@ export class Timeline {
         .filter((e) => e.type !== "retraction" && !this.retracted.has(e.event_id) && e.delivery !== "withdrawn")
         .sort((a, b) => a.seq! - b.seq!);
     return this.sorted;
+  }
+
+  /** The owner's reactions to pieces of the agent message at `seq`, stored ones in the order of
+   *  their events, then those not stored yet; the same arrays while `revision` stays. */
+  reactionsOn(seq: number): readonly ReactionOn[] {
+    if (this.reactionsAt !== this.revision) {
+      const by = new Map<number, ReactionOn[]>();
+      const add = (r: ReactionOn) => by.set(r.reaction.seq, [...(by.get(r.reaction.seq) ?? []), r]);
+      for (const e of this.events()) {
+        // A message that failed to send is no reaction (a failed POST marks nothing either).
+        if (e.type !== "user.message" || !e.payload.reaction || e.delivery === "failed") continue;
+        add({ reaction: e.payload.reaction, ts: e.ts });
+      }
+      for (const p of this.pending.values()) {
+        if (p.reaction && p.status === "sending") add({ reaction: p.reaction });
+      }
+      this.reactionsCache = by;
+      this.reactionsAt = this.revision;
+    }
+    return this.reactionsCache.get(seq) ?? [];
   }
 
   /** The feed's items; the same array while `revision` stays, so callers do not change it. */

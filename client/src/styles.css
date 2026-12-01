@@ -3533,9 +3533,9 @@ button.btn-mode-pill.perm-allow-all:hover,
    same out of Quote: its time and what stands by it, the head of a message from or to another
    session and of a room post, the line between a reply and the sends that went with it, a side
    question's caption and wait, a reasoning's "Thinking ·", the usage line, the buttons, a file's
-   kind and size and its buttons, why a message or a reply's file was not sent, and the notes of a
-   subagent's history. A drag that starts just above a message's first line selects from the
-   message's start, before the time (first in the markup, floated right), and WebKit took the time
+   kind and size and its buttons, why a message or a reply's file was not sent, the notes of a
+   subagent's history, the chips of the reactions on a text and the line of a reaction. A drag
+   that starts just above a message's first line selects from the message's start, before the time (first in the markup, floated right), and WebKit took the time
    into the selection and the clipboard; a drag across messages took the heads and usage lines
    between them. */
 .msg-time,
@@ -3551,6 +3551,8 @@ button.btn-mode-pill.perm-allow-all:hover,
 .attachment-meta,
 .attachment-buttons,
 .send-alert,
+.rx-chips,
+.rx-line,
 .live-agents-feed .live-agents-note {
   -webkit-user-select: none;
   user-select: none;
@@ -3786,6 +3788,131 @@ button.btn-mode-pill.perm-allow-all:hover,
 .msg-quote-lead {
   display: block;
   margin: 0 0 4px;
+}
+
+/* Reactions to pieces of an agent's text (SPEC 0.303). The piece the owner reacted to stays
+   tinted; the chips of the reactions stand after its last character, outside any selection. */
+.rx-tint {
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+  border-radius: 3px;
+}
+.rx-chips {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 4px;
+  vertical-align: 1px;
+  font-weight: 400;
+}
+/* The chips of a piece that ends in a code block, under it. */
+.rx-chips-line {
+  margin: 2px 0 6px;
+}
+.rx-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  font: 12px/1 var(--sans);
+  color: var(--text2);
+  white-space: nowrap;
+  cursor: default;
+}
+/* A reaction in the feed: one line, the emoji, the start of the piece, the time. */
+.rx-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--feed-line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.rx-line-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--accent-text);
+}
+.rx-frag {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rx-frag:disabled {
+  cursor: default;
+}
+.rx-frag:hover:not(:disabled) {
+  color: var(--text);
+  text-decoration: underline;
+}
+.rx-quiet {
+  flex: none;
+  padding: 0 5px;
+  border: 1px dashed color-mix(in srgb, var(--muted) 40%, transparent);
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.rx-line .msg-time {
+  flex: none;
+  float: none;
+  margin-left: auto;
+  height: auto;
+}
+.msg-pending .rx-line {
+  opacity: 0.7;
+}
+/* The panel of the five emoji at the selected text: a box as the menus are. */
+.rx-panel {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shade) 45%, transparent);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.rx-panel[hidden] {
+  display: none;
+}
+.rx-em {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: 19px/1 var(--sans);
+  cursor: pointer;
+}
+.rx-touch .rx-em {
+  width: 40px;
+  height: 36px;
+  font-size: 21px;
+}
+@media (hover: hover) {
+  .rx-em:hover {
+    background: var(--row-hover);
+  }
 }
 
 .delivery-failed {

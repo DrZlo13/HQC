@@ -43,13 +43,17 @@
 //!   ([`AdapterEvent::QuietCancelled`]) is written again. A normal input waits for their acks (the
 //!   CLI takes a "next" line before a "later" one), as do the idle unload and a move. A pause's
 //!   stop (no `quiet`), a Stop with no turn running and a `session.kill` mark and write nothing.
+//! - An input the hub sends `quiet` (the owner's 👌 reaction, SPEC 0.303) is written into the
+//!   agent's history the same way and acked `quiet`: at once when no turn runs, after the end of
+//!   a turn of ours or of one the runtime runs by itself; the inputs after it still join such a
+//!   turn.
 //! - While a turn runs, the first waiting input that may join goes into it when the runtime
 //!   can take it ([`Adapter::can_inject`]) and the turn's own input is no `hqc_ask`: a
 //!   person's input (no `peer`, no `schedule_id`) that is no slash command and has no cap,
 //!   or a `send` or `hqc_ask` of another session whose cap does not lower the session's mode
 //!   and which the runtime's confirmed mode is not above; it passes the waiting inputs before it that
-//!   are no person's and cannot join
-//!   ([`Session::inject_next`]), as the VS Code tab takes what the user types meanwhile.
+//!   are no person's and cannot join, and the quiet ones, which go into the history after the
+//!   turn ([`Session::inject_next`]), as the VS Code tab takes what the user types meanwhile.
 //!   Its acceptance is `ack {event_id, joined: true}`, also when it is resent; so is that of
 //!   an input given as a turn of its own while the runtime ran one it started by itself
 //!   ([`Adapter::runs_own_turn`]) and taken into that one, if it has no `schedule_id` and no
@@ -236,8 +240,9 @@ fn joined_ack(event_id: Uuid) -> WorkerFrame {
     })
 }
 
-/// `ack {event_id, quiet: true}`: the input was written into the agent's history on a Stop,
-/// without a turn.
+/// `ack {event_id, quiet: true}`: the input was written into the agent's history without a
+/// turn, at the owner's Stop or because the hub sent it `quiet` (an owner's 👌 reaction, SPEC
+/// 0.303).
 fn quiet_ack(event_id: Uuid) -> WorkerFrame {
     WorkerFrame::Ack(Ack {
         event_id: Some(event_id),
@@ -254,7 +259,8 @@ enum Taken {
     Turn,
     /// Into the turn already running: `joined`.
     Joined,
-    /// Into the history on a Stop: `quiet`.
+    /// Into the history without a turn, at the owner's Stop or for an input the hub sent
+    /// `quiet` (an owner's 👌 reaction, SPEC 0.303): `quiet`.
     Quiet,
 }
 
@@ -1532,8 +1538,9 @@ struct Queued {
     input: SessionInput,
     /// Times this input ended a turn without being taken and went back to the queue.
     requeued: u8,
-    /// A Stop came while it waited: it is written into the agent's history without a turn
-    /// ([`Session::write_quiet`]), never as an input of a turn.
+    /// A Stop came while it waited, or the hub asked for it (`session.input.quiet`): it is
+    /// written into the agent's history without a turn ([`Session::write_quiet`]), never as an
+    /// input of a turn.
     quiet: bool,
     /// Not an input of the hub but hqc's own note to the agent that an input was dropped at the
     /// Stop ([`Session::mark_quiet`]): it has no frame to ack or fail, and it is written after
@@ -2524,9 +2531,9 @@ impl Session {
         }
         self.queue.push_back(Queued {
             frame_id: id,
+            quiet: input.quiet,
             input,
             requeued: 0,
-            quiet: false,
             note: false,
         });
         if self.state == ProcessState::Stopped {
@@ -2572,7 +2579,9 @@ impl Session {
             }
             // What waited at a Stop goes first, also while the runtime runs a turn of its own:
             // a quiet line is written with `priority: "later"`, which the CLI never folds into a
-            // running turn.
+            // running turn. An input the hub sent quiet (SPEC 0.303) is no such line: while the
+            // runtime runs a turn of its own it waits in the queue, as during a turn of ours,
+            // so the inputs after it still join that turn.
             if self.write_quiet().await {
                 continue;
             }
@@ -2583,9 +2592,12 @@ impl Session {
             if !self.quiet_out.is_empty() {
                 return;
             }
-            let Some(q) = self.queue.pop_front() else {
+            // What is quiet and still queued now waits for the end of the turn of the runtime's
+            // own: the first input that is not quiet goes.
+            let Some(at) = self.queue.iter().position(|q| !q.quiet) else {
                 return;
             };
+            let q = self.queue.remove(at).expect("position is in the queue");
             let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
             };
@@ -2624,15 +2636,19 @@ impl Session {
         }
     }
 
-    /// Writes the inputs a Stop marked into the agent's history without a turn, in `event_id`
+    /// Writes the inputs a Stop marked, and those the hub sent `quiet` (an owner's 👌 reaction,
+    /// SPEC 0.303; not while the runtime runs a turn of its own: they wait for its end), into
+    /// the agent's history without a turn, in `event_id`
     /// order (the hub's creation order) and the notes of dropped inputs after them, to wait in
     /// [`Session::quiet_out`] for the runtime to take them; one whose attachments or write fail
     /// gets the error as any input (a note has no frame: it is only logged). `true`: there were
     /// some.
     async fn write_quiet(&mut self) -> bool {
+        // The hub's quiet input waits for the end of a turn the runtime runs by itself.
+        let own_turn = self.adapter.runs_own_turn();
         let (mut marked, rest): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut self.queue)
             .into_iter()
-            .partition(|q| q.quiet);
+            .partition(|q| q.quiet && !(own_turn && q.input.quiet));
         self.queue = rest.into();
         if marked.is_empty() {
             return false;
@@ -2644,7 +2660,7 @@ impl Session {
             };
             match self.adapter.input_quiet_with(&input, &files).await {
                 Ok(()) => {
-                    tracing::info!(session_id = %self.id, event_id = %q.input.event_id, "input written without a turn (stopped)");
+                    tracing::info!(session_id = %self.id, event_id = %q.input.event_id, "input written without a turn");
                     self.quiet_out.push(q);
                 }
                 Err(e) => {
@@ -2722,9 +2738,11 @@ impl Session {
     /// 0.302, [`peer::header`]). It goes past the waiting inputs in front of it that are no
     /// person's and cannot join (a schedule run, a message with a lower cap), which keep their
     /// places for after the turn; a person's input that cannot join (a slash command, a capped
-    /// one) stops the search, so a person's own inputs keep their order. The turn takes nothing
-    /// if its own input is an `hqc_ask` (its result is the answer to its sender), the runtime
-    /// asks nothing now and no move waits (the input is for the agent in the new folder).
+    /// one) stops the search, so a person's own inputs keep their order. A quiet one (the
+    /// owner's 👌, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
+    /// the turn, and the inputs behind it still join. The turn takes nothing if its own input
+    /// is an `hqc_ask` (its result is the answer to its sender), the runtime asks nothing now
+    /// and no move waits (the input is for the agent in the new folder).
     /// False: nothing goes, what waits waits for the end of the turn.
     async fn inject_next(&mut self) -> bool {
         if self.moving.is_some()
@@ -2749,7 +2767,8 @@ impl Session {
         let mut at = None;
         for (i, q) in self.queue.iter().enumerate() {
             let input = &q.input;
-            // Stopped: goes into the history, not into a turn.
+            // Quiet (a Stop marked it, or the owner's 👌): goes into the history, not into a
+            // turn.
             if q.quiet || input.schedule_id.is_some() {
                 continue;
             }
@@ -2880,7 +2899,8 @@ impl Session {
     /// meanwhile (the input waits as before); `None`: the turn cannot take input now (none
     /// runs, the runtime asks for an answer, a move waits, the turn answers an `hqc_ask`), or
     /// the input is no person's plain message (a slash command, a capped one, one of another
-    /// session), or this input is the turn's own, which the runtime starts by itself. An input
+    /// session, a quiet one that goes into the history without a turn), or this input is the
+    /// turn's own, which the runtime starts by itself. An input
     /// the runtime holds back is taken out of its queue first ([`Session::withdraw`]) and
     /// written again as it was, with a new `uuid` of the runtime's.
     async fn input_now(&mut self, event_id: Uuid) -> anyhow::Result<Option<bool>> {
@@ -2903,7 +2923,7 @@ impl Session {
             })
             && self.adapter.can_inject();
         if let Some(i) = self.queue.iter().position(|q| q.input.event_id == event_id) {
-            if !turn_takes || !may(&self.queue[i].input) {
+            if !turn_takes || self.queue[i].quiet || !may(&self.queue[i].input) {
                 return Ok(None);
             }
             let Some(q) = self.queue.remove(i) else {
@@ -3011,18 +3031,26 @@ impl Session {
         }
     }
 
-    /// The mode a new process starts in: for the input at the head of the queue, the lower
-    /// of its cap and the session's own mode (T39); the session's own without one.
+    /// The mode a new process starts in: for the next input that runs a turn (a quiet one
+    /// runs none), the lower of its cap and the session's own mode (T39); the session's own
+    /// without one.
     fn start_mode(&self) -> PermissionMode {
         let own = self.spec.permission_mode;
-        self.queue.front().map_or(own, |q| own.min(cap(&q.input)))
+        self.queue
+            .iter()
+            .find(|q| !q.quiet)
+            .map_or(own, |q| own.min(cap(&q.input)))
     }
 
     /// The capped turn is over (T39): the session's own mode again, unless the next input
-    /// is capped too.
+    /// that runs a turn is capped too.
     async fn after_capped_turn(&mut self) {
         if self.state != ProcessState::Running
-            || self.queue.front().is_some_and(|q| capped(&q.input))
+            || self
+                .queue
+                .iter()
+                .find(|q| !q.quiet)
+                .is_some_and(|q| capped(&q.input))
         {
             return;
         }
@@ -3657,6 +3685,7 @@ impl Session {
                     schedule_id: None,
                     human: false,
                     approval: None,
+                    quiet: false,
                 },
                 requeued: 0,
                 quiet: true,

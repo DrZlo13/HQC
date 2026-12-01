@@ -1,0 +1,16 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-000000000105",
+  "seq": 46,
+  "ts": "2026-10-22T10:00:08Z",
+  "author": { "kind": "user", "id": "0199f3a2-7c10-7000-8000-0000000000aa" },
+  "type": "user.message",
+  "payload": {
+    "text": "> the migration is idempotent\n\n👌",
+    "artifact_ids": [],
+    "human": true,
+    "reaction": { "emoji": "👌", "seq": 42, "quote": "the migration is idempotent", "at": 120, "len": 24 }
+  },
+  "client_op_id": "op-8",
+  "delivery": "pending"
+}

@@ -86,16 +86,18 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     rename it on one. Read the asking session with hqc_read, do not ask it with hqc_ask: its \
     turn stands on this request, so the question would wait until the request goes to the \
     owner in 5 minutes. \
+    A user message of a quote of your text and one emoji is a reaction to that text: 👍 done; \
+    👎 done badly or a decision the user disagrees with; ✋ stop doing this, it is garbage; ❓ \
+    explain it, the user did not understand; 👌 noted, do not remind of it again (no turn: read \
+    it with the next message). \
     Other sessions: hqc_list_sessions, hqc_send, hqc_ask, hqc_spawn, hqc_room (a room of several \
-    agents); history: hqc_search_history to find, hqc_read to read a session or a room in full, or \
-    what a subagent is doing; later or recurring messages: hqc_schedule; moving this session to \
-    another folder or project, only when the user asks (a folder that is not one of the user's \
-    workspaces in the same environment waits for the user to allow it): hqc_move; publishing a \
-    page or a file at a public link anyone can open, only when the user asks (the user allows it \
-    in the chat first), then give the link in your answer: hqc_publish; renaming a session: \
-    hqc_rename; where this machine allows it, a password or an ssh key from the user without it \
-    entering the conversation: hqc_secret, and an ssh key of your own for a device you set up: \
-    hqc_ssh_keygen.";
+    agents); history: hqc_search_history to find, hqc_read to read a session or a room in full; \
+    later or recurring messages: hqc_schedule; moving this session to another folder or project, \
+    only when the user asks: hqc_move; publishing a page or a file at a public link anyone can \
+    open, only when the user asks, then give the link in your answer: hqc_publish; renaming a \
+    session: hqc_rename; where this machine allows it, a password or an ssh key from the user \
+    without it entering the conversation: hqc_secret, and an ssh key of your own for a device \
+    you set up: hqc_ssh_keygen.";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -921,6 +923,25 @@ mod tests {
         assert!(INSTRUCTIONS.contains("`[hqc approval` header"));
         assert!(INSTRUCTIONS.contains("`[hqc room` or `[hqc approval` header"));
         assert!(INSTRUCTIONS.contains("do not rename it on one"));
+    }
+
+    /// The instructions give the meaning of each of the five reaction emoji.
+    #[test]
+    fn the_instructions_tell_the_reactions() {
+        assert!(INSTRUCTIONS.contains("is a reaction to that text"));
+        assert!(INSTRUCTIONS.contains("no turn: read it with the next message"));
+        for emoji in crate::event::REACTION_EMOJI {
+            assert!(INSTRUCTIONS.contains(&format!("{emoji} ")), "{emoji}");
+        }
+    }
+
+    /// Claude Code cuts an MCP server's instructions at `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`,
+    /// 4096 UTF-16 units by default for a stdio server (`R3`/`gF` in CLI 2.1.312), and appends
+    /// "… [truncated]": past that the agent never reads the end of these instructions.
+    #[test]
+    fn the_instructions_fit_claude_codes_cut() {
+        let units = INSTRUCTIONS.encode_utf16().count();
+        assert!(units <= 4096, "{units} UTF-16 units");
     }
 
     #[test]

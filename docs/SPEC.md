@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.295, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.296, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -8896,6 +8896,12 @@ is not asked, does not see the question or the answer, and does not work on it.
   Rust SDK), **[verify]** that it is current. Secure store for the worker token: Keychain
   on macOS (ssh keys of environments are 0600 files, §14); on Linux and Windows in the first version the worker token is a 0600 file (§5.1),
   libsecret and DPAPI later.
+  At start `hqc-worker run` raises its soft limit on open files to the hard one (on macOS at most
+  `kern.maxfilesperproc`, above which `setrlimit` fails) and goes on if it cannot: launchd starts
+  a job with 256, and the daemon holds a socket for every relay `hqc-worker mcp` of every agent
+  (the hqc server, `--upstream`, §5.3, and `--local`, §8.1) besides each agent's pipes, so a
+  dozen agents ran out of it and the next `claude` did not spawn (`Too many open files`). The
+  agents and the worker's other children inherit the raised limit.
 - Client: TypeScript, responsive web, PWA; Tauri on the same code later.
 - Shared crates: `hqc-proto` (event and frame schema, versioned),
   `hqc-claude-jsonl` (transcript parser), adapters as separate crates.
@@ -9195,6 +9201,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.295 → 0.296 (the worker raises its limit on open files)
+§18: a worker under launchd had a soft limit of 256 open files, and its daemon holds a socket for
+each MCP relay of each agent (about 16 an agent with the owner's remote servers, 0.235) besides
+the agents' pipes: with 12 agents it reached its 256 (201 unix sockets and 39 pipes among them)
+and the next agent failed with "spawning … claude: Too many open files (os error 24)". `hqc-worker run` now raises its soft limit to the hard one at
+start (on macOS at most `kern.maxfilesperproc`) and logs it; a failure is a warning. Worker only.
 
 ### 0.294 → 0.295 (thinking in the feed: separate or folded, picked in Settings)
 §3 User, §6: a thinking after a run's last call was drawn outside the run and moved into it when a

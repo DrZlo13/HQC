@@ -237,6 +237,14 @@ fn approve(path: &std::path::Path, key: &str, yes: bool) -> anyhow::Result<()> {
 }
 
 async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
+    // Before anything spawns a child or opens a socket: launchd's soft limit is 256.
+    match hqc_worker::limits::raise_open_files() {
+        Ok((before, after)) if after > before => {
+            tracing::info!(before, after, "open files limit raised")
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "could not raise the open files limit"),
+    }
     let config = Config::load(&config::config_path()?)?;
     let token = TokenStore::from_env(&config.hub_url)?
         .load()?

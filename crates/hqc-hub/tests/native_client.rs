@@ -315,7 +315,8 @@ async fn apns_notice_is_sealed_with_the_device_key() {
         assert!(tokio::time::Instant::now() < deadline, "no APNs push");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let (_, _, _, p): (String, bool, String, Value) = hub.apns.sent.lock().unwrap()[0].clone();
+    let (_, _, collapse, p): (String, bool, String, Value) =
+        hub.apns.sent.lock().unwrap()[0].clone();
     let text = p.to_string();
     for leak in [
         "deploy to prod",
@@ -325,7 +326,12 @@ async fn apns_notice_is_sealed_with_the_device_key() {
         "APPROVAL",
     ] {
         assert!(!text.contains(leak), "{leak} is readable on the way");
+        assert!(
+            !collapse.contains(leak),
+            "{leak} is readable in the collapse id"
+        );
     }
+    assert_eq!(collapse.len(), 64, "the collapse id is an HMAC in hex");
     assert_eq!(p["aps"]["mutable-content"], 1);
     let boxed = STANDARD.decode(p["enc"].as_str().unwrap()).unwrap();
     let (nonce, ct) = boxed.split_at(12);

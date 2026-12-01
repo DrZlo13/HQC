@@ -423,10 +423,19 @@ async fn send_apns(
     if devices.is_empty() {
         return;
     }
-    let collapse = crate::apns::collapse_id(payload["tag"].as_str().unwrap_or_default());
+    let tag = payload["tag"].as_str().unwrap_or_default();
     for d in devices {
-        // Sealed for each device with its own key, where it has one (SPEC 0.301).
-        let bytes = crate::apns::payload(payload, d.notice_key.as_deref());
+        // Sealed for each device with its own key, where it has one (SPEC 0.301): the content,
+        // and the collapse id, whose tag names the session.
+        let key = d
+            .notice_key
+            .as_deref()
+            .filter(|k| k.len() == crate::apns::NOTICE_KEY_LEN);
+        let collapse = match key {
+            Some(k) => crate::apns::sealed_collapse_id(k, tag),
+            None => crate::apns::collapse_id(tag),
+        };
+        let bytes = crate::apns::payload(payload, key);
         match apns.send(&d.token, d.sandbox, &collapse, &bytes).await {
             Ok(()) => tracing::debug!(%user, "APNs push sent"),
             Err(PushError::Gone) => {

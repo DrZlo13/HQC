@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use hmac::{Hmac, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -112,7 +113,8 @@ impl ApnsSender for ApnsClient {
                 .body(payload.to_vec())
                 .send()
                 .await
-                .map_err(|e| other(&e))?;
+                // The URL carries the device token: keep it out of the logs.
+                .map_err(|e| other(&e.without_url()))?;
             let status = resp.status().as_u16();
             if (200..300).contains(&status) {
                 return Ok(());
@@ -158,17 +160,31 @@ pub fn collapse_id(tag: &str) -> String {
     }
 }
 
+/// `apns-collapse-id` of a notice for a device with a notice key (SPEC 0.301): the tag (the
+/// session's id, the event or the request) under an HMAC with that key, in hex (64 bytes), so
+/// Apple and a relay cannot read it, while the same tag still collapses on the device.
+pub fn sealed_collapse_id(key: &[u8], tag: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(tag.as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The length of a device's notice key: AES-256 (SPEC 0.301).
+pub const NOTICE_KEY_LEN: usize = 32;
+
 /// The APNs payload of a notice built from the Web Push message ([`crate::push::message`]):
 /// the alert, the session's thread, a category the app hangs its actions on, and what the app
 /// needs to open the session or answer a request from the notification: `session_id`,
 /// `open_session_id`, `type`, `request_id` and, for an approval, its options.
-/// The length of a device's notice key: AES-256 (SPEC 0.301).
-pub const NOTICE_KEY_LEN: usize = 32;
-
-/// The notice as Apple gets it. With the device's key (SPEC 0.301) the content (title, text,
-/// category, session, request and its options) is sealed with AES-256-GCM, and Apple, and a
-/// relay, see only a generic alert with `mutable-content`: the app's notification extension
-/// opens it on the device. Without one, as before: the notice in the clear.
+///
+/// With the device's key (SPEC 0.301) the content (title, text, category, session, request and
+/// its options) is sealed with AES-256-GCM, and Apple, and a relay, see only a generic alert
+/// with `mutable-content`: the app's notification extension opens it on the device. Without
+/// one, as before: the notice in the clear.
 pub fn payload(web: &Value, key: Option<&[u8]>) -> Vec<u8> {
     match key {
         Some(k) if k.len() == NOTICE_KEY_LEN => sealed(web, k),

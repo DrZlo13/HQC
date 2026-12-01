@@ -16,8 +16,12 @@
 //!      (the verified ID token) when no cookies were forwarded;
 //!    - Dev mode: `{token: ""}`.
 //!
-//! The credential never travels in a URL: another app that claims the `hqc-app` scheme and catches
-//! the redirect holds a code it cannot exchange without the verifier, which never leaves the app.
+//! The credential never travels in a URL: an app that catches the redirect of a sign-in another
+//! app started holds a code it cannot exchange without that app's verifier. The hub does not ask
+//! the person before it hands out a code, though: on a device whose browser is signed in, any
+//! program that claims the `hqc-app` scheme can start a sign-in of its own and get the credential
+//! (the browser only asks whether to open the app). So the routes are served only with
+//! `HQC_NATIVE_SIGN_IN=1`.
 
 use std::time::Duration;
 

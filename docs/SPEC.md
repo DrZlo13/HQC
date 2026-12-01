@@ -2691,12 +2691,16 @@ the rest is marked "later"):
   verified OIDC ID token) when no cookies were forwarded; in dev mode `{token: ""}` (every
   request is let in). The code is taken out on the first exchange, also one whose verifier does
   not match (`400 bad_code`, as for an unknown or expired code), so the credential never travels
-  in a URL and another app that catches the redirect cannot use it. The app sends the stored
+  in a URL and an app that catches the redirect of a sign-in another app started cannot use it.
+  The hub does not ask the person before it hands out a code: on a device whose browser is
+  signed in, any program that claims the `hqc-app` scheme can start a sign-in of its own and get
+  the credential (the browser only asks whether to open the app). The app sends the stored
   cookies (or bearer token) on every request and on the WebSocket upgrade, and merges
   `Set-Cookie` headers returned by the hub's host into its stored cookies, so the proxy's cookie
   refreshes (oauth2-proxy's `OAUTH2_PROXY_COOKIE_REFRESH` with Traefik `addAuthCookiesToResponse`,
   RUNBOOK §1.9) keep the session alive. The flag is off by default because the exchange hands an
-  app the front proxy's credential, which may be good for more than the hub.
+  app the front proxy's credential, which may be good for more than the hub, and hands it to
+  whatever program on the device claims the scheme.
 - `/api/schedules` (since 0.38, T35; §3 ScheduledMessage, §16): `GET
   /api/schedules?session_id=` → `{schedules[]}` (`api.schedules.json`; without `session_id`:
   all of the user's), the next due first, finished ones last; `POST /api/schedules`
@@ -8619,8 +8623,10 @@ payload above says (`title`, `body`, `category`, `session_id`, `open_session_id?
 `request_id?`, `options?`) into a JSON object, seals it with AES-256-GCM under the device's key
 and a random 12-byte nonce, and sends
 `{aps: {alert: {title: "hqc", body: "New notice. Open hqc to read it."}, sound, "mutable-content": 1}, enc, v: 1}`,
-`enc` being base64 of nonce ‖ ciphertext ‖ 16-byte tag. Apple and a relay see only that generic
-alert and the device token; the app opens `enc` on the device (on iOS in its notification
+`enc` being base64 of nonce ‖ ciphertext ‖ 16-byte tag; `apns-collapse-id` is then the HMAC-SHA256
+of the push body's `tag` under the device's key, in hex. Apple and a relay see only that generic
+alert, the device token, that opaque collapse id, whether the device is `sandbox` and when a
+notice is sent; the app opens `enc` on the device (on iOS in its notification
 extension) and shows the notice, its category, thread and fields restored, or the generic alert
 if it cannot. The text is cut, as above, until the sealed payload fits 4 KB. A device that
 registered no key gets its notices in the clear.
@@ -9220,9 +9226,9 @@ is not asked, does not see the question or the answer, and does not work on it.
   proxy's sign-in, the hub verifying the provider's ID token, §6); `/worker/*` is outside
   Access, worker tokens only, rate limit on enroll;
   `/worker/native/token` (since 0.301, with `HQC_NATIVE_SIGN_IN=1`, §6) is there too: it gives
-  the Access or OIDC proxy credential only for a one-time code with its verifier, and shares the
-  rate limit of enroll; so is `/worker/push/relay` (§16), on a hub that relays, limited per
-  address;
+  the Access or OIDC proxy credential only for a one-time code with its verifier, and has the
+  per-address limit of enroll (10 a minute), counted on its own; so is `/worker/push/relay`
+  (§16), on a hub that relays, limited per address;
   `artifacts.<hub-domain>` is public, signed links with a TTL only; the publication domain
   (`HQC_PUBLISH_BASE`, since 0.209) is public too, published files only (§12).
 - The hub's dev mode (`HQC_DEV=1`, no Access) is allowed only on a loopback
@@ -9449,7 +9455,8 @@ code and a verifier, behind Cloudflare Access or an OIDC proxy, so identity prov
 refuse an embedded login page (Google) work; served only with `HQC_NATIVE_SIGN_IN=1`, since the
 exchange hands an app the front proxy's credential. `/api/push/apns` for the app's device token
 and notice key. §16: the notices of Web Push also go over APNs (`HQC_APNS_*`), with the
-approval's options, sealed end to end with the device's key when it registered one; a hub
+approval's options, sealed end to end with the device's key when it registered one (and the
+collapse id an HMAC under it: in #171 it carried the session's id in the clear); a hub
 without a key sends through another hub's relay (`HQC_APNS_RELAY_URL`, `POST
 /worker/push/relay`, served with `HQC_APNS_RELAY=1`); APNs waits only for the app's own sockets
 (`/api/ws?client=native`; `client=ios` in #171). §20: `/worker/native/token` and

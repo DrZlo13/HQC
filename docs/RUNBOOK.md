@@ -91,7 +91,7 @@ The hub is configured by environment variables only; it takes a single command-l
 | `HQC_NATIVE_SIGN_IN` | no | `1`: the sign-in of a native client through the system browser, `/api/native/login` and `/worker/native/token` (§1.10, SPEC §6). Off by default: the exchange hands the app the credential of the front proxy |
 | `HQC_APNS_RELAY_URL` | no | a hub that sends Apple push to native clients for this one, e.g. `https://iospush.hqc.one` (§1.10); `https://`, `http://` only to a loopback host. With `HQC_APNS_KEY*` the hub does not start |
 | `HQC_APNS_KEY`, `HQC_APNS_KEY_FILE`, `HQC_APNS_KEY_ID`, `HQC_APNS_TEAM_ID`, `HQC_APNS_TOPIC` | no | the hub's own APNs key (§1.10): the `.p8` PEM (`HQC_APNS_KEY`, `\n` for line breaks) or a file with it, its key id, the team id and the app's bundle id; all or none, otherwise the hub does not start |
-| `HQC_APNS_RELAY` | no | `1`: with its own key, the hub also relays other hubs' Apple push at `/worker/push/relay` (§1.10) |
+| `HQC_APNS_RELAY` | no | `1`: with its own key, the hub also relays other hubs' Apple push at `/worker/push/relay` (§1.10); without the key the hub does not start |
 | `HQC_CLIENT_DIR` | no | directory of the built client (`client/dist`). If set, the hub serves the client at `/` on the same domain; without an `index.html` in it the hub does not start. If unset, the hub serves only `/api/*`, `/worker/*` and `/health` |
 | `HQC_DEV` | no | `1`: dev mode **without Access**; all `/api/*` requests come from `HQC_DEV_USER`. For local development only: the hub refuses to start if any `HQC_ACCESS_*` is also set or `HQC_HUB_LISTEN` is not loopback (`127.0.0.0/8`, `[::1]`, `localhost`). Do not use in the DMZ |
 | `HQC_DEV_USER` | with `HQC_DEV=1` | email of the dev-mode user; without `HQC_DEV=1` it is ignored with a warning |
@@ -701,9 +701,12 @@ both the `hqc-worker` Bypass application of §1.6 and the `hqc-worker` router of
 through without sign-in (SPEC §6). The exchange hands the app the credential that gets requests
 past the front proxy: the Access JWT, or in OIDC mode the proxy's session cookies (or the ID
 token when the proxy forwards no cookies), good for whatever else that proxy and its cookie
-guard. In OIDC mode the app stores the cookies and updates them from `Set-Cookie` headers whenever
-the proxy refreshes them (`addAuthCookiesToResponse` in §1.9). Without the variable neither route
-is served (`404`), and the app cannot sign in on its own.
+guard. The hub does not ask before it hands out the code: on a device whose browser is signed in
+to the hub, any program that registers the `hqc-app` scheme can start a sign-in of its own and
+get that credential; the browser only asks whether to open the app. In OIDC mode the app stores
+the cookies and updates them from `Set-Cookie` headers whenever the proxy refreshes them
+(`addAuthCookiesToResponse` in §1.9). Without the variable neither route is served (`404`), and
+the app cannot sign in on its own.
 
 **Notifications.** The published app gets Apple push through the relay of its publisher. Add one
 line to `hub.env` and restart the hub:
@@ -714,9 +717,9 @@ HQC_APNS_RELAY_URL=https://iospush.hqc.one
 
 The hub then sends each notice for the app to that relay, which passes it to Apple. When the app
 registered a key of its own, the hub seals each notice with it: the relay and Apple see a
-generic alert, the device token and ciphertext, never the session's title, the text or the
-request. Nothing else leaves the hub. Without the line the app works the same, without
-notifications.
+generic alert, the device token, the ciphertext, an opaque collapse id and when a notice is
+sent, never the session, its title, the text or the request. Without the line the app works
+the same, without notifications.
 
 #### Your own APNs key (only if you build and sign the app yourself)
 

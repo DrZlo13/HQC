@@ -16,6 +16,7 @@ pub mod fs;
 pub mod hub_skills;
 pub mod inbox;
 pub mod known_paths;
+pub mod limits;
 pub mod link;
 pub mod machine;
 pub mod mcp;

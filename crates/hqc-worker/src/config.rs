@@ -1035,6 +1035,10 @@ pub struct StartSpec {
     /// allows it (T38, [`crate::permissions::Permissions::mode_for`]); a later
     /// `session.permission_mode` changes it.
     pub permission_mode: PermissionMode,
+    /// `session.start.approver` (SPEC 0.300), which a later `session.permission_mode` changes:
+    /// the session's permission requests go to an approver session. The runtime still runs in
+    /// `permission_mode`; the worker ranks the session by [`StartSpec::ranked_mode`].
+    pub approver: bool,
     /// hqc's allow rules of the workspace (T48), shared by every session in it; `None` for a
     /// session without workspace.
     pub folder_rules: Option<crate::permissions::FolderRules>,
@@ -1079,6 +1083,13 @@ pub struct StartSpec {
 }
 
 impl StartSpec {
+    /// The mode that ranks the session where modes are compared (the rule of joining a running
+    /// turn, whether a cap holds the session down): [`PermissionMode::ranked`]. Where the
+    /// runtime is asked for a mode, `permission_mode` is used as it is.
+    pub fn ranked_mode(&self) -> PermissionMode {
+        self.permission_mode.ranked(self.approver)
+    }
+
     /// The working directory still exists and still resolves inside the workspace: a symlink
     /// may have been swapped since `session.start` (SPEC §2.1).
     pub fn recheck_workdir(&self) -> anyhow::Result<()> {
@@ -1458,6 +1469,7 @@ impl Config {
                 self.permission_mode(s.session_id, s.permission_mode),
                 provider.is_some(),
             ),
+            approver: s.approver,
             // The supervisor gives a session in a workspace the folder's shared list.
             folder_rules: None,
             fork: s.fork.clone(),

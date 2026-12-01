@@ -9,6 +9,9 @@
 //! clarify it writes `clarify.cancel` and sends `clarify.response` with empty `answers`
 //! (SPEC §5.3).
 //!
+//! A request given to an approver session (SPEC 0.300, [`crate::approver`]) is the owner's only
+//! once [`hand_over`] took it back; until then the owner's lists leave it out.
+//!
 //! A worker's own request (`worker.approval.request`, kind `worker_approval`, SPEC §10.2)
 //! lives in its service session: `approval.request` with the options `once` / `deny`, the
 //! answer or the hub's cancellation goes back as `worker.approval.response`.
@@ -26,7 +29,10 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::Utc;
 use hqc_proto::{
     api::{OpenRequest, WaitingSession},
-    event::{ApprovalOption, CancelReason, ClarifyAction, ClarifyAnswer, OPTION_SERVER_ALWAYS},
+    event::{
+        ApprovalOption, CancelReason, ClarifyAction, ClarifyAnswer, HandoverWhy,
+        OPTION_SERVER_ALWAYS,
+    },
     frame::{worker_approval, WorkerApprovalRequest},
 };
 use serde::Deserialize;
@@ -57,7 +63,7 @@ pub const MAX_ANSWER_MESSAGE: usize = 16 * 1024;
 
 /// The `message` of an approval answer, checked: only with a `deny`/`deny_always` option,
 /// not blank, not over [`MAX_ANSWER_MESSAGE`]; NUL replaced (SPEC §4).
-fn answer_message(
+pub(crate) fn answer_message(
     message: Option<String>,
     option: &ApprovalOption,
 ) -> Result<Option<String>, ApiError> {
@@ -79,7 +85,7 @@ fn answer_message(
     Ok(Some(hqc_proto::replace_nul(&m).into_owned()))
 }
 
-fn options(payload: &Value) -> Vec<ApprovalOption> {
+pub(crate) fn options(payload: &Value) -> Vec<ApprovalOption> {
     payload
         .get("options")
         .and_then(|o| serde_json::from_value(o.clone()).ok())
@@ -522,6 +528,76 @@ fn worker_response(request_id: &str, option_id: &str) -> Value {
            "payload": {"request_id": request_id, "option_id": option_id}})
 }
 
+/// Gives an open request from its approver back to the owner (SPEC 0.300): the row's approver is
+/// taken off, an `approval.handover` with `why` (and the approver's `note`, for `declined`) goes
+/// into the session's feed, which pushes and shows the card, and the owner's Requests list is
+/// sent again. `false`, and nothing written, when the request is closed or not with an approver:
+/// a decision, the sweep and a change of mode may race for one request, and only one hands it
+/// over.
+pub async fn hand_over(
+    app: &AppState,
+    p: &PendingRow,
+    why: HandoverWhy,
+    note: Option<&str>,
+) -> anyhow::Result<bool> {
+    hand_over_as(app, p, why, note, None).await
+}
+
+/// [`hand_over`] writing its event under `event_id`, so that a repeated `hqc_decide` writes it
+/// once.
+pub async fn hand_over_as(
+    app: &AppState,
+    p: &PendingRow,
+    why: HandoverWhy,
+    note: Option<&str>,
+    event_id: Option<Uuid>,
+) -> anyhow::Result<bool> {
+    let Some(approver) = p.approver_id else {
+        return Ok(false);
+    };
+    let Some(row) = db::hand_over_request(&app.db, p.id, approver).await? else {
+        return Ok(false);
+    };
+    let Some(s) = db::session(&app.db, row.session_id).await? else {
+        return Ok(true);
+    };
+    // The card is built from this event alone: the fields of the request, without what is about
+    // who answers it.
+    let mut request = row.payload.clone();
+    if let Some(o) = request.as_object_mut() {
+        for k in [
+            "request_id",
+            "approver",
+            "handover",
+            "turn_cap",
+            "approver_mode",
+        ] {
+            o.remove(k);
+        }
+    }
+    let mut payload = json!({
+        "request_id": row.request_id,
+        "why": why,
+        "approver": crate::approver::reference(app, approver).await?,
+        "request": request,
+    });
+    if let Some(n) = note {
+        payload["note"] = json!(n);
+    }
+    let author = json!({"kind": "system"});
+    match event_id {
+        Some(id) => {
+            events::store_hub_event_once(app, &s, id, author, "approval.handover", payload).await?;
+        }
+        None => {
+            events::store_hub_event(app, &s, author, "approval.handover", payload, None, None)
+                .await?;
+        }
+    }
+    tracing::info!(session_id = %s.id, request_id = %row.request_id, approver_id = %approver, ?why, "request handed over to the owner");
+    Ok(true)
+}
+
 /// Longest `description` of a worker request kept, in characters.
 const MAX_WORKER_DESCRIPTION: usize = 2000;
 /// Longest `description` accepted, in bytes (SPEC §20); longer is refused, not cut.
@@ -709,6 +785,9 @@ pub async fn expiry_loop(app: AppState) {
         if let Err(e) = crate::peers::expire(&app).await {
             tracing::error!(error = %e, "expired asks");
         }
+        if let Err(e) = crate::approver::sweep(&app).await {
+            tracing::error!(error = %e, "requests due to go from their approver to the owner");
+        }
     }
 }
 
@@ -789,7 +868,7 @@ struct OpenRow {
 }
 
 /// Every open `approval`, `clarify`, `worker_approval`, `move`, `follow` and `publish` in the
-/// sessions of `owner`, oldest first, each with its event and the sessions waiting on it (SPEC
+/// sessions of `owner` that no approver has (SPEC 0.300), oldest first, each with its event and the sessions waiting on it (SPEC
 /// §6 `GET /api/requests`). Only the owner's sessions: another user's requests are never listed.
 pub async fn open_of(app: &AppState, owner: Uuid) -> anyhow::Result<Vec<OpenRequest>> {
     let rows: Vec<OpenRow> = sqlx::query_as(
@@ -806,6 +885,7 @@ pub async fn open_of(app: &AppState, owner: Uuid) -> anyhow::Result<Vec<OpenRequ
          LEFT JOIN workers w ON w.id = s.worker_id
          WHERE p.closed_at IS NULL
            AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish')
+           AND p.approver_id IS NULL
            AND s.owner_id = $1 AND NOT s.archived
          ORDER BY p.created_at, p.id",
     )

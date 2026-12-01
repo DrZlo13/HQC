@@ -15,6 +15,7 @@ use sqlx::PgPool;
 
 pub mod api;
 pub mod app;
+pub mod approver;
 pub mod artifacts;
 pub mod auth;
 pub mod claude_login;

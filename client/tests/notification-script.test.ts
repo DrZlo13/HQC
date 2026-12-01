@@ -1,0 +1,171 @@
+// The page script of the macOS app's notifications (macos/Sources/HQC/NotificationScript.swift)
+// run against a fake page: which events it posts as cards and which it leaves out. SPEC 0.300: a
+// session whose permission requests go to an approver is quiet about them, the owner gets the
+// request when it is handed to him and a note when an approver stopped the session.
+
+import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import vm from 'node:vm';
+
+const SWIFT = readFileSync(join(import.meta.dirname, '../../macos/Sources/HQC/NotificationScript.swift'), 'utf8');
+/** The script as the page gets it: the Swift string without its escapes. */
+const SOURCE = SWIFT.slice(SWIFT.indexOf('static let source = """') + 'static let source = """'.length).split('\n        """')[0].replace(/\\\\/g, '\\');
+
+const S1 = '0199f3a2-7c10-7000-8000-000000000001';
+const REVIEWER = { session_id: '0199f3a2-7c10-7000-8000-000000000002', address: 'ops/approver' };
+const OPTIONS = [
+  { id: 'allow', label: 'Allow once', canonical: 'once' },
+  { id: 'deny', label: 'Deny', canonical: 'deny' },
+];
+
+type Posted = Record<string, unknown>;
+type Ev = Record<string, unknown>;
+
+/** The script on a fake page: `events` are what `GET /api/sessions/<id>/events` gives. */
+function page(events: Ev[], room = false) {
+  const posted: Posted[] = [];
+  const handler = { postMessage: (m: Posted) => posted.push(m) };
+  const listeners: ((m: { data: unknown }) => void)[] = [];
+  class Native {
+    addEventListener(type: string, fn: (m: { data: unknown }) => void) {
+      if (type === 'message') listeners.push(fn);
+    }
+  }
+  const json = (v: unknown) => ({ ok: true, json: async () => v });
+  const sandbox: Record<string, unknown> = {
+    location: { hash: '', href: 'http://hqc.test/' },
+    URL,
+    TextEncoder,
+    Request: class {},
+    console,
+    fetch: async (url: string) => {
+      if (url.startsWith('/api/sessions/')) return json({ events });
+      if (url.startsWith('/api/sessions')) return json({ sessions: [{ id: S1, ...(room ? { room_mode: 'council' } : {}) }] });
+      return json({ projects: [{ id: 'p1', name: 'Ops', color: 'blue', is_personal: false }] });
+    },
+    addEventListener: () => {},
+    WebSocket: Native,
+    webkit: { messageHandlers: { hqcNotify: handler, hqcChrome: { postMessage: () => {} } } },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(SOURCE, sandbox);
+  const socket = new (sandbox.WebSocket as new (url: string) => object)('wss://hqc.test/api/ws');
+  void socket;
+  const send = (f: unknown) => listeners.forEach((l) => l({ data: JSON.stringify(f) }));
+  const summary = (unread: number, last_seq: number) => ({
+    session_id: S1,
+    project_id: 'p1',
+    title: 'Deploy notes',
+    state: 'idle',
+    queue_len: 0,
+    unread,
+    last_seq,
+    last_read_seq: 0,
+  });
+  return {
+    // The baseline, then the session's unread count and last seq grow: the script reads the events.
+    async run() {
+      send({ type: 'summary', sessions: [summary(0, 3)] });
+      await tick();
+      send({ type: 'session.summary', session: summary(1, 9) });
+      await tick();
+      return posted.filter((m) => 'session_id' in m);
+    },
+  };
+}
+const tick = () => new Promise((r) => setTimeout(r, 30));
+const event = (seq: number, type: string, payload: Ev, extra: Ev = {}): Ev => ({
+  session_id: S1,
+  event_id: `e${seq}`,
+  seq,
+  ts: '2026-11-30T10:00:00Z',
+  author: { kind: 'agent', id: S1 },
+  type,
+  payload,
+  ...extra,
+});
+const request = (seq: number, extra: Ev = {}) =>
+  event(seq, 'approval.request', { request_id: 'req-2', tool: 'Bash', description: 'rm -rf /tmp/build', args_preview: '{"command":"rm -rf /tmp/build"}', options: OPTIONS, ...extra });
+
+afterEach(() => void 0);
+
+describe('the notification script of the macOS app', () => {
+  it('posts the card of an ordinary permission request, with Allow and Deny', async () => {
+    const posted = await page([request(5)]).run();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ type: 'approval.request', tool: 'Bash', request_id: 'req-2', allow_option: 'allow', deny_option: 'deny', tag: `${S1}:req-2` });
+  });
+
+  it('posts nothing for a request an approver has', async () => {
+    expect(await page([request(5, { approver: REVIEWER })]).run()).toEqual([]);
+  });
+
+  it('posts nothing for the request the hub gives an approver as a message, nor for its reply', async () => {
+    const posted = await page([
+      event(5, 'peer.message', { from_session_id: S1, text: 'Decide this', mode: 'send', approval: { session_id: S1, request_id: 'req-2' } }),
+      event(6, 'agent.message', { text: 'Allowed it', final: true, approval_turn: true }),
+    ]).run();
+    expect(posted).toEqual([]);
+  });
+
+  it('a room\'s post is posted, the request to an approver in a room is not', async () => {
+    const post = (extra: Ev) => event(5, 'peer.message', { from_session_id: S1, text: 'Decide this', mode: 'send', ...extra });
+    expect(await page([post({})], true).run()).toHaveLength(1);
+    expect(await page([post({ approval: { session_id: S1, request_id: 'req-2' } })], true).run()).toEqual([]);
+  });
+
+  it('still posts the final reply of an ordinary turn', async () => {
+    const posted = await page([event(6, 'agent.message', { text: 'Done', final: true })]).run();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ type: 'agent.message', body: 'Done' });
+  });
+
+  it('posts the card of a request handed to the owner, built from the event\'s own request', async () => {
+    const posted = await page([
+      request(5, { approver: REVIEWER }),
+      event(
+        6,
+        'approval.handover',
+        { request_id: 'req-2', why: 'declined', note: 'Your call.', approver: REVIEWER, request: { tool: 'Bash', description: 'rm -rf /tmp/build', args_preview: '{"command":"rm -rf /tmp/build"}', options: OPTIONS } },
+        { author: { kind: 'system' } },
+      ),
+    ]).run();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      type: 'approval.request',
+      tool: 'Bash',
+      body: 'rm -rf /tmp/build',
+      request_id: 'req-2',
+      allow_option: 'allow',
+      deny_option: 'deny',
+      tag: `${S1}:req-2`,
+    });
+  });
+
+  it('posts a note when an approver stopped the session, naming the call', async () => {
+    const posted = await page([
+      request(5, { approver: REVIEWER }),
+      event(6, 'approval.response', { request_id: 'req-2', option_id: 'deny', by: 'approver', approver: REVIEWER, stopped: true }, { author: { kind: 'system' } }),
+    ]).run();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ type: 'approval.response', body: 'ops/approver stopped Deploy notes: Bash rm -rf /tmp/build' });
+  });
+
+  it('says a subagent\'s request was denied, not that the session stopped', async () => {
+    const posted = await page([
+      request(5, { approver: REVIEWER, subagent: { task_id: 'a1', description: 'Fix power nets' } }),
+      event(6, 'approval.response', { request_id: 'req-2', option_id: 'deny', by: 'approver', approver: REVIEWER, stopped: true }, { author: { kind: 'system' } }),
+    ]).run();
+    expect(posted[0]).toMatchObject({ body: 'ops/approver denied Bash of subagent "Fix power nets" in Deploy notes' });
+  });
+
+  it('posts nothing for an approver\'s allow or its denial with text', async () => {
+    const posted = await page([
+      request(5, { approver: REVIEWER }),
+      event(6, 'approval.response', { request_id: 'req-2', option_id: 'allow', by: 'approver', approver: REVIEWER }, { author: { kind: 'system' } }),
+      event(7, 'approval.response', { request_id: 'req-3', option_id: 'deny', by: 'approver', approver: REVIEWER, message: 'No' }, { author: { kind: 'system' } }),
+    ]).run();
+    expect(posted).toEqual([]);
+  });
+});

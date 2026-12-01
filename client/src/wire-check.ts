@@ -42,6 +42,9 @@ type WirePayloads = { [T in WireEventType]: T extends 'system' ? WireSystem : Wi
 type PayloadIgnored = {
   // Not shown: the agent that passed in a room, where a fork of the transcript began.
   system: 'from_session_id' | keyof W.SessionForked;
+  // The worker's own marks on the request (what it knew of the turn and of the call): the hub
+  // routes by them, the card does not show them.
+  'approval.request': 'turn_cap' | 'approver_mode' | 'ask_rule' | 'safety_check';
 };
 type IgnoredOf<T> = T extends keyof PayloadIgnored ? PayloadIgnored[T] : never;
 
@@ -69,6 +72,10 @@ export type WireChecks = [
   Ok<Fields<P.OptionGrant, W.OptionGrant>>,
   Ok<Fields<P.SecretAsked, W.SecretAsk>>,
   Ok<Fields<P.RequestSubagent, W.RequestSubagent>>,
+  Ok<Fields<P.ApproverRef, W.ApproverRef>>,
+  Ok<Fields<P.RequestHandover, W.RequestHandover>>,
+  Ok<Fields<NonNullable<P.PeerMessage['approval']>, W.PeerApproval>>,
+  Ok<Fields<P.ApproverInfo, W.ApproverInfo>>,
   Ok<Fields<P.RuleSuggestion, W.RuleSuggestion>>,
   Ok<Fields<P.ClarifyQuestion, W.ClarifyQuestion>>,
   Ok<Fields<P.AgentTask, W.AgentTask>>,
@@ -129,6 +136,7 @@ export type WireChecks = [
   Ok<Values<P.CancelReason, W.CancelReason>>,
   Ok<Values<P.ClarifyAction, W.ClarifyAction>>,
   Ok<Values<P.PeerMode, W.PeerMode>>,
+  Ok<Values<P.HandoverWhy, W.HandoverWhy>>,
   Ok<Values<P.ArtifactKind, W.ArtifactKind>>,
   Ok<Values<P.Delivery, W.Delivery>>,
   Ok<Values<P.ProcessState, W.ProcessState>>,

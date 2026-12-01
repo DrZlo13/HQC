@@ -15,8 +15,8 @@ use hqc_proto::{
     client_frame::ServerFrame,
     event::{Chain, PeerMode},
     frame::{
-        error_code, HubFrame, PeerHeader, PermissionMode, Runtime, SessionInput, SessionStart,
-        StartMode, WireError,
+        error_code, HubFrame, InputApproval, PeerHeader, PermissionMode, Runtime, SessionInput,
+        SessionStart, StartMode, WireError,
     },
 };
 use serde_json::Value;
@@ -107,9 +107,47 @@ async fn kick_inner(
         StartState::Started => {
             // The note of a resume goes ahead of the inputs typed during the pause (SPEC §17.3).
             pending.sort_by_key(|p| p.payload.get("resume") != Some(&Value::Bool(true)));
+            // Requests whose input was taken back because their approver's worker cannot take
+            // them: handed to the owner once the connection's lock is let go.
+            let mut unavailable = Vec::new();
             for p in pending {
                 if sc.inflight.contains(&p.event_id) || sc.withdrawing.contains(&p.event_id) {
                     continue;
+                }
+                // The hub's request to an approver (SPEC 0.300) goes only while its worker takes
+                // it, and while its request is open and this session's, unless it was handed to
+                // the worker before (below).
+                if let Some((asker, request_id)) = approval_of(&p.payload) {
+                    let fate = approval_fate(app, &s, conn.worker_id, asker, &request_id).await?;
+                    if fate != Fate::Go {
+                        // Rolled: a worker that does not take it is another binary, a process that
+                        // holds nothing, so it is taken back even if it was handed. Stale: taken
+                        // back if no worker got it yet; one handed before may be held by the
+                        // worker, and the hub alone never takes back what a worker may hold (SPEC
+                        // 0.219), so it goes again and the approver learns from `hqc_decide` that
+                        // it is closed.
+                        let rolled = fate == Fate::Rolled;
+                        let withdrawn =
+                            db::mark_input_withdrawn(&app.db, p.event_id, !rolled).await?;
+                        if let Some(row) = &withdrawn {
+                            notify_delivery(app, row);
+                            app.session_changed(session_id);
+                        }
+                        if rolled {
+                            // Its request, while open and this session's, is the owner's now.
+                            unavailable.extend(
+                                db::request_by_id(&app.db, asker, "approval", &request_id)
+                                    .await?
+                                    .filter(|r| {
+                                        r.closed_at.is_none() && r.approver_id == Some(session_id)
+                                    }),
+                            );
+                            continue;
+                        }
+                        if withdrawn.is_some() {
+                            continue;
+                        }
+                    }
                 }
                 // Marked as handed before anything else of it is done, and not sent if it is no
                 // longer pending: the owner took it back since `pending_inputs` read it. From
@@ -125,19 +163,23 @@ async fn kick_inner(
                     frame.peer = None;
                     frame.human = false;
                 }
-                let prefix = crate::peers::take_prefix(app, session_id, p.event_id).await?;
-                // Messages of other sessions in front of the owner's text: the line is no longer
-                // what the owner typed.
-                if !prefix.messages.is_empty() {
-                    frame.human = false;
-                }
-                frame.peer_prefix = prefix.messages;
-                // Buffered text never runs above the mode of the session that sent it (T40).
-                if let Some(cap) = prefix
-                    .cap
-                    .filter(|c| *c < frame.permission_cap.unwrap_or(PermissionMode::AllowAll))
-                {
-                    frame.permission_cap = Some(cap);
+                // The buffer of messages of other sessions goes with the next other input, not over
+                // the hub's request to an approver, which no text of theirs may stand in front of.
+                if frame.approval.is_none() {
+                    let prefix = crate::peers::take_prefix(app, session_id, p.event_id).await?;
+                    // Messages of other sessions in front of the owner's text: the line is no
+                    // longer what the owner typed.
+                    if !prefix.messages.is_empty() {
+                        frame.human = false;
+                    }
+                    frame.peer_prefix = prefix.messages;
+                    // Buffered text never runs above the mode of the session that sent it (T40).
+                    if let Some(cap) = prefix
+                        .cap
+                        .filter(|c| *c < frame.permission_cap.unwrap_or(PermissionMode::AllowAll))
+                    {
+                        frame.permission_cap = Some(cap);
+                    }
                 }
                 // A fork's agent learns it is a copy with its first input (SPEC §6), unless it is
                 // a slash command, which text in front of it would turn into a plain message; the
@@ -157,12 +199,68 @@ async fn kick_inner(
                     },
                 );
             }
+            drop(guard);
+            for p in unavailable {
+                // Boxed: handing over stores an event, which comes back to the delivery.
+                Box::pin(requests::hand_over(
+                    app,
+                    &p,
+                    hqc_proto::event::HandoverWhy::Unavailable,
+                    None,
+                ))
+                .await?;
+            }
         }
     }
     Ok(())
 }
 
-/// The input without `peer_prefix`; `peer` for a `peer.message` (SPEC §7.1); the cap of
+/// What becomes of the hub's request to an approver that is about to be handed to its worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// It goes.
+    Go,
+    /// Its request is closed, or with the owner or another session: not asked any more, unless
+    /// it was handed to the worker before, which may hold it.
+    Stale,
+    /// The worker was rolled back to one that does not take it, whatever became of its request:
+    /// an old worker would give it as a message of another session to be done as the owner asks.
+    Rolled,
+}
+
+/// The session and request of an input that is the hub's request to an approver
+/// (`payload.approval`).
+fn approval_of(payload: &Value) -> Option<(Uuid, String)> {
+    let a = payload.get("approval")?;
+    Some((
+        a.get("session_id")?.as_str()?.parse().ok()?,
+        a.get("request_id")?.as_str()?.to_string(),
+    ))
+}
+
+async fn approval_fate(
+    app: &AppState,
+    approver: &SessionRow,
+    worker_id: Uuid,
+    asker: Uuid,
+    request_id: &str,
+) -> anyhow::Result<Fate> {
+    // Asked first, whatever became of the request: such a worker would read the input as a
+    // message of another session to be done as the owner asks.
+    let takes = db::worker(&app.db, worker_id)
+        .await?
+        .is_some_and(|w| w.capabilities["approver"] == true);
+    if !takes {
+        return Ok(Fate::Rolled);
+    }
+    let open = db::request_by_id(&app.db, asker, "approval", request_id)
+        .await?
+        .is_some_and(|p| p.closed_at.is_none() && p.approver_id == Some(approver.id));
+    Ok(if open { Fate::Go } else { Fate::Stale })
+}
+
+/// The input without `peer_prefix`; `approval` for the hub's request to an approver (SPEC 0.300);
+/// `peer` for a `peer.message` (SPEC §7.1); the cap of
 /// its chain, if it has one (T39); `schedule_id` of a run of a schedule (§16, §17.2); `human`
 /// only for what the owner typed in the input route (`payload.human`, SPEC 0.219) and no
 /// message of another session or schedule run. The hub's own notes, which are `user.message`
@@ -214,6 +312,13 @@ fn input_frame(
             .get("schedule_id")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
         human,
+        approval: payload
+            .get("approval")
+            .and_then(|a| a.get("request_id"))
+            .and_then(Value::as_str)
+            .map(|r| InputApproval {
+                request_id: r.to_string(),
+            }),
     }
 }
 
@@ -294,6 +399,7 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         } else {
             crate::skills::refs_for(&app.db, s.owner_id, s.project_id).await?
         },
+        approver: s.approver_id.is_some(),
     })
 }
 

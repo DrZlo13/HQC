@@ -14,12 +14,13 @@ import type { OutgoingFile } from '../session';
 import { Timeline, type Item } from '../timeline';
 import { holdReload } from '../version';
 import { ModelName, isTypedModel, modelMenuItems } from './agentSettings';
+import { ApproverPicker } from './ApproverPicker';
 import { ChatItems, type ChatActions } from './cards';
 import { Composer, SessionsButton, toOutgoing, type SessionsToggle } from './Chat';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { useSubscription } from './hooks';
 import { IconBack, IconChevronUp, IconFolder, IconFork, IconModel, IconPlus, IconRoom, IconShield, IconWorkspace } from './icons';
-import { AUTO_NEEDS_ANTHROPIC, ROOM_MODE_LABELS, ROOM_MODE_NOTES, homePath, modeConfirm, modelName } from './labels';
+import { APPROVER_MINUTES, AUTO_NEEDS_ANTHROPIC, ROOM_MODE_LABELS, approverConfirm, ROOM_MODE_NOTES, homePath, modeConfirm, modelName } from './labels';
 import { workspaceName } from './ProjectSettings';
 
 /** The first message: shown as being sent until the session exists. */
@@ -407,7 +408,7 @@ export const PERMISSIONS: [PermissionMode | undefined, string][] = [
 ];
 
 /** What the chips choose, as a new session's draft keeps it. */
-export type ChipValues = Pick<NewSessionDraft, 'workspace_id' | 'cwd' | 'permission_mode' | 'model' | 'provider_id' | 'worktree' | 'acp_agent' | 'codex'>;
+export type ChipValues = Pick<NewSessionDraft, 'workspace_id' | 'cwd' | 'permission_mode' | 'approver' | 'model' | 'provider_id' | 'worktree' | 'acp_agent' | 'codex'>;
 
 /** Where a chip's menu opens: its top left corner, and the chip that toggles it. */
 export interface ChipAt {
@@ -492,7 +493,7 @@ export function NewSessionChips({
   /** The first message is on its way: it takes what was chosen then. */
   disabled: boolean;
 }) {
-  const [open, setOpen] = useState<(ChipAt & { chip: Chip; custom?: boolean }) | null>(null);
+  const [open, setOpen] = useState<(ChipAt & { chip: Chip; custom?: boolean; approver?: boolean }) | null>(null);
   const project = app.project(projectId);
   const list = app.workspaces.get(projectId);
   const id = app.newSessionWorkspace({ projectId, ...values });
@@ -663,7 +664,7 @@ export function NewSessionChips({
                 checked: chosenCodex,
                 disabled: !!codexNotAllowed,
                 title: codexNotAllowed || "OpenAI's Codex on this machine, signed in there",
-                onSelect: () => onChange({ codex: true, acp_agent: undefined, model: undefined, provider_id: undefined }),
+                onSelect: () => onChange({ codex: true, acp_agent: undefined, model: undefined, provider_id: undefined, approver: undefined }),
               } as MenuEntry,
             ]
           : []),
@@ -677,7 +678,7 @@ export function NewSessionChips({
               title: why || "An agent of this machine's worker.toml, signed in on the machine",
               disabled: !!why,
               checked: chosenAgent?.name === a.name,
-              onSelect: () => onChange({ acp_agent: a.name, codex: undefined, model: undefined, provider_id: undefined }),
+              onSelect: () => onChange({ acp_agent: a.name, codex: undefined, model: undefined, provider_id: undefined, approver: undefined }),
             };
           },
         ),
@@ -700,13 +701,27 @@ export function NewSessionChips({
           </label>
         </ContextMenu>
       );
+    } else if (open.chip === 'permissions' && open.approver) {
+      // SPEC 0.300: the session that answers the permission requests, one-line confirmed as Auto.
+      menu = (
+        <ContextMenu {...at} label="Approver">
+          <ApproverPicker
+            candidates={app.approverCandidates()}
+            currentId={values.approver?.id}
+            onPick={(c) => {
+              close();
+              if (c.id !== values.approver?.id && confirm(approverConfirm(c.title))) onChange({ approver: { id: c.id, title: c.title }, permission_mode: undefined });
+            }}
+          />
+        </ContextMenu>
+      );
     } else if (open.chip === 'permissions') {
       // Auto does not work on a model provider (#194).
       const noAuto = !!values.provider_id;
       const items: MenuEntry[] = PERMISSIONS.map(([mode, label]) => ({
         label,
         cls: `btn-permissions-${mode ?? 'default'}`,
-        checked: values.permission_mode === mode,
+        checked: !values.approver && values.permission_mode === mode,
         disabled: noAuto && mode === 'auto',
         title: noAuto && mode === 'auto' ? AUTO_NEEDS_ANTHROPIC : undefined,
         onSelect: () => {
@@ -714,9 +729,20 @@ export function NewSessionChips({
           // at once.
           const line = mode && mode !== values.permission_mode ? modeConfirm(mode, chosenAgent ? 'acp' : chosenCodex ? 'codex' : 'claude_code') : undefined;
           if (line && !confirm(line)) return;
-          onChange({ permission_mode: mode });
+          onChange({ permission_mode: mode, approver: undefined });
         },
       }));
+      // A room's agents have no approver; a Claude Code session may (SPEC 0.300).
+      if (!room && !chosenAgent && !chosenCodex) {
+        items.push({
+          label: 'Approver…',
+          cls: 'btn-permissions-approver',
+          checked: !!values.approver,
+          keepOpen: true,
+          title: `Another session of yours answers the permission requests; what it does not decide in ${APPROVER_MINUTES} minutes comes to you`,
+          onSelect: () => setOpen({ ...open, approver: true }),
+        });
+      }
       menu = <ContextMenu {...at} label="Permissions" items={items} />;
     } else if (open.chip === 'model' && agentModels) {
       const items: MenuEntry[] = [
@@ -817,7 +843,7 @@ export function NewSessionChips({
         'permissions',
         <IconShield size={14} />,
         <span class="new-chip-text">
-          Permissions: <b>{values.permission_mode ? permission : "worker's default"}</b>
+          Permissions: <b>{values.approver ? `Approver: ${values.approver.title}` : values.permission_mode ? permission : "worker's default"}</b>
         </span>,
       )}
       {(agents.length > 0 || !!codex) &&

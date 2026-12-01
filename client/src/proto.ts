@@ -242,6 +242,9 @@ export interface AgentMessage {
   /** The runtime's reply to a model refusal (`stop_reason: "refusal"`; since SPEC 0.168): the
    *  feed offers another model under it. Absent = false. */
   refusal?: boolean;
+  /** The turn this ends was an approver's, deciding a request of another session (SPEC 0.300):
+   *  not a message for the owner. Absent = false. */
+  approval_turn?: boolean;
 }
 export interface AgentThinking {
   text: string;
@@ -298,6 +301,37 @@ export interface ApprovalRequest {
   human_only?: boolean;
   /** The subagent whose call it is (since 0.181); absent for the agent itself. */
   subagent?: RequestSubagent;
+  /** Written by the hub (SPEC 0.300): the request is given to another session of the owner, the
+   *  session's approver, and is not the owner's until it is handed over. */
+  approver?: ApproverRef;
+  /** Written by the hub (SPEC 0.300): the approver could not be asked, so the request is the
+   *  owner's from the start. */
+  handover?: RequestHandover;
+}
+/** The session that decides a session's permission requests: its id and address
+ *  `<project-slug>/<session-slug>` (SPEC 0.300). */
+export interface ApproverRef {
+  session_id: Uuid;
+  address: string;
+}
+/** Why a request that was with an approver is the owner's now (SPEC 0.300): the approver sent
+ *  it back (`declined`, with its note), did not answer in 5 minutes (`timeout`), could not be
+ *  asked or was lost (`unavailable`), or the owner changed the session's mode or approver. */
+export const HANDOVER_WHYS = ['declined', 'timeout', 'unavailable', 'mode_changed'] as const;
+export type HandoverWhy = (typeof HANDOVER_WHYS)[number] | Unknown;
+export interface RequestHandover {
+  why: HandoverWhy;
+  approver: ApproverRef;
+}
+/** The request an approver had is the owner's now (SPEC 0.300): `request` is the card's
+ *  `approval.request` fields, which the card is built from. */
+export interface ApprovalHandover {
+  request_id: string;
+  why: HandoverWhy;
+  /** What the approver told the owner when it sent the request back. */
+  note?: string;
+  approver: ApproverRef;
+  request: ApprovalRequest;
 }
 /** The secret an `hqc_secret` card asks for: its name and kind are the agent's, fixed. */
 export interface SecretAsked {
@@ -330,6 +364,10 @@ export interface ApprovalResponse {
   by: string;
   /** The user's text instead of the call, with a deny option (SPEC §10.1). */
   message?: string;
+  /** With `by: "approver"` (SPEC 0.300): the session that answered. */
+  approver?: ApproverRef;
+  /** An approver's deny without text: the turn was stopped (SPEC 0.300). */
+  stopped?: boolean;
 }
 export interface RequestCancel {
   request_id: string;
@@ -397,6 +435,9 @@ export interface PeerMessage {
   joined_after?: number;
   /** As `UserMessage.quiet` (SPEC 0.231). */
   quiet?: boolean;
+  /** The hub's request to this session, an approver, to decide a request of the session in
+   *  `from_session_id` (SPEC 0.300): not a message for the owner. */
+  approval?: { session_id: Uuid; request_id: string };
 }
 export const TASK_STATUSES = ['pending', 'in_progress', 'completed'] as const;
 /** How far a task of the agent's task list is (SPEC §4, since 0.223). */
@@ -515,6 +556,7 @@ export interface PayloadByType {
   'tool.result': ToolResult;
   'approval.request': ApprovalRequest;
   'approval.response': ApprovalResponse;
+  'approval.handover': ApprovalHandover;
   'approval.cancel': RequestCancel;
   'clarify.request': ClarifyRequest;
   'clarify.response': ClarifyResponse;
@@ -688,6 +730,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     runtime: optBool(p, 'runtime'),
     interrupted: optBool(p, 'interrupted'),
     refusal: optBool(p, 'refusal'),
+    approval_turn: optBool(p, 'approval_turn'),
   }),
   'agent.thinking': (p) => ({ text: str(p, 'text') }),
   'tool.call': (p) => ({
@@ -726,12 +769,24 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     display_name: optStr(p, 'display_name'),
     human_only: optBool(p, 'human_only'),
     subagent: parseSubagent(p),
+    approver: parseApproverRef(p, 'approver'),
+    handover: present(p, 'handover') ? parseRequestHandover(obj(p.handover, 'handover')) : undefined,
   }),
   'approval.response': (p) => ({
     request_id: str(p, 'request_id'),
     option_id: str(p, 'option_id'),
     by: str(p, 'by'),
     message: optStr(p, 'message'),
+    approver: parseApproverRef(p, 'approver'),
+    stopped: optBool(p, 'stopped'),
+  }),
+  'approval.handover': (p) => ({
+    request_id: str(p, 'request_id'),
+    why: tolerantEnum(p, 'why', HANDOVER_WHYS),
+    note: optStr(p, 'note'),
+    approver: requiredApproverRef(p, 'approver'),
+    // The card's fields; its `request_id` is the event's.
+    request: PAYLOAD_PARSERS['approval.request']({ request_id: str(p, 'request_id'), ...obj(p.request, 'request') }),
   }),
   'approval.cancel': cancel,
   'clarify.request': (p) => ({
@@ -778,6 +833,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     joined: optBool(p, 'joined'),
     joined_after: optNum(p, 'joined_after'),
     quiet: optBool(p, 'quiet'),
+    approval: present(p, 'approval') ? parseInputApproval(obj(p.approval, 'approval')) : undefined,
   }),
   usage: (p) => ({
     input_tokens: num(p, 'input_tokens'),
@@ -856,6 +912,23 @@ function parseSubagent(p: Obj): RequestSubagent | undefined {
   if (!present(p, 'subagent')) return undefined;
   const s = obj(p.subagent, 'subagent');
   return { task_id: str(s, 'task_id'), description: str(s, 'description') };
+}
+
+function requiredApproverRef(o: Obj, k: string): ApproverRef {
+  const a = obj(o[k], k);
+  return { session_id: str(a, 'session_id'), address: str(a, 'address') };
+}
+
+function parseApproverRef(o: Obj, k: string): ApproverRef | undefined {
+  return present(o, k) ? requiredApproverRef(o, k) : undefined;
+}
+
+function parseRequestHandover(h: Obj): RequestHandover {
+  return { why: tolerantEnum(h, 'why', HANDOVER_WHYS), approver: requiredApproverRef(h, 'approver') };
+}
+
+function parseInputApproval(a: Obj): { session_id: Uuid; request_id: string } {
+  return { session_id: str(a, 'session_id'), request_id: str(a, 'request_id') };
 }
 
 function parseGoal(g: Obj): GoalNote {
@@ -1303,6 +1376,15 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
   },
 };
 
+/** A session's approver (SPEC 0.300): absent — unchanged (a summary that does not name it), `null`
+ *  — none, `address` and `title` `null` — a deleted session. */
+function parseApproverInfo(o: Obj): ApproverInfo | null | undefined {
+  if (o.approver === undefined) return undefined;
+  if (o.approver === null) return null;
+  const a = obj(o.approver, 'approver');
+  return { id: str(a, 'id'), address: optStr(a, 'address') ?? null, title: optStr(a, 'title') ?? null };
+}
+
 /** An optional permission mode; an unknown one reads as absent. */
 function optPermissionMode(o: Obj, k: string): PermissionMode | undefined {
   if (!present(o, k)) return undefined;
@@ -1353,6 +1435,9 @@ export interface SessionSummary {
   held_by?: HeldBy;
   permission_mode?: PermissionMode;
   effective_permission_mode?: PermissionMode;
+  /** As on the session object; a summary names them only when the hub does. */
+  approver?: ApproverInfo | null;
+  approver_for?: number;
   permission_capped_by?: string;
   /** Subagents the agent runs now; absent is 0. */
   subagents?: number;
@@ -1475,6 +1560,8 @@ export function parseSummary(v: unknown): SessionSummary {
     held_by: optHeldBy(s),
     permission_mode: optPermissionMode(s, 'permission_mode'),
     effective_permission_mode: optPermissionMode(s, 'effective_permission_mode'),
+    approver: parseApproverInfo(s),
+    approver_for: optNum(s, 'approver_for'),
     permission_capped_by: optStr(s, 'permission_capped_by'),
     subagents: optNum(s, 'subagents'),
     background_tasks: optNum(s, 'background_tasks'),
@@ -1613,6 +1700,12 @@ export interface SessionInfo {
   permission_mode?: PermissionMode;
   /** The mode the agent runs in, as the worker last reported it; absent until reported. */
   effective_permission_mode?: PermissionMode;
+  /** The session that answers this session's permission requests instead of the owner (SPEC
+   *  0.300; the mode is `ask` meanwhile); `null` when none, and its `address` and `title` `null`
+   *  when that session was deleted. */
+  approver?: ApproverInfo | null;
+  /** How many sessions, not archived, give their permission requests to this one; absent is 0. */
+  approver_for?: number;
   /** While the current turn runs below the session's own mode under a peer message's cap
    *  (T39): the address of the session up the chain whose mode set it. */
   permission_capped_by?: string;
@@ -1660,6 +1753,13 @@ export interface SessionInfo {
   room_mode?: RoomMode;
   /** Only on a room's member session: the room. */
   room_id?: Uuid;
+}
+
+/** A session's approver as the session object names it (SPEC 0.300). */
+export interface ApproverInfo {
+  id: Uuid;
+  address: string | null;
+  title: string | null;
 }
 
 /** A session's provider as the session object names it. */
@@ -1918,6 +2018,8 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     spawned_by: optSpawnedBy(o),
     permission_mode: optPermissionMode(o, 'permission_mode'),
     effective_permission_mode: optPermissionMode(o, 'effective_permission_mode'),
+    approver: parseApproverInfo(o),
+    approver_for: optNum(o, 'approver_for'),
     permission_capped_by: optStr(o, 'permission_capped_by'),
     subagents: optNum(o, 'subagents'),
     background_tasks: optNum(o, 'background_tasks'),

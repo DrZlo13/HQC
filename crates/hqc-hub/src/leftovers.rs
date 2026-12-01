@@ -245,7 +245,7 @@ fn restart_note(l: &LostWork, at: chrono::DateTime<chrono::Utc>) -> String {
 /// line from a room or from another session escaped too (as `rooms.rs` does in a room's input):
 /// a model's text in the hub's note can end neither the quote nor the line, nor pass for such a
 /// line.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let json = serde_json::Value::from(text).to_string();
     hqc_proto::lookalike::escape(&crate::rooms::escape(&json), PEER_MARK, PEER_ESCAPED)
 }

@@ -48,11 +48,16 @@ macro_rules! types {
         v.visit::<crate::event::EventKind>();
         v.visit::<crate::event::Event>();
         v.visit::<crate::event::GoalStatus>();
+        v.visit::<crate::event::ApproverRef>();
+        v.visit::<crate::event::HandoverWhy>();
+        v.visit::<crate::event::PeerApproval>();
+        v.visit::<crate::event::RequestHandover>();
         v.visit::<crate::event::SessionForked>();
         v.visit::<crate::event::ContextCompacted>();
         v.visit::<crate::api::Session>();
         v.visit::<crate::api::RoomMode>();
         v.visit::<crate::api::SpawnedBy>();
+        v.visit::<crate::api::ApproverInfo>();
         v.visit::<crate::api::Agent>();
         v.visit::<crate::api::ProviderRef>();
         v.visit::<crate::api::ModelProvider>();
@@ -182,6 +187,7 @@ macro_rules! types {
         v.visit::<crate::frame::ProviderProbe>();
         v.visit::<crate::frame::ProbedModel>();
         v.visit::<crate::frame::ProviderProbeResult>();
+        v.visit::<crate::frame::InputApproval>();
         v.visit::<crate::frame::InputRef>();
         v.visit::<crate::frame::InputNowResult>();
         v.visit::<crate::frame::InputWithdrawnResult>();

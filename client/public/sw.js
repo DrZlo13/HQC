@@ -49,7 +49,8 @@ self.addEventListener('push', (event) => {
       icon: '/icon-192.png',
       badge: '/icon-192.png',
       data: { hash },
-      requireInteraction: d.type === 'approval.request' || d.type === 'clarify.request',
+      // A request handed over by an approver is the owner's request from then on (SPEC 0.300).
+      requireInteraction: ['approval.request', 'approval.handover', 'clarify.request'].includes(d.type),
     }),
   );
 });

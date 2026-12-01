@@ -84,7 +84,7 @@ import {
 } from './labels';
 import { activityOf, elapsed, stats, Stats } from './LiveSubagents';
 import { CodeBlock, CopyButton, Markdown, markdownLine, safeHref } from './Markdown';
-import { asker, CallArgs, PermissionBlock } from './permission';
+import { ApproverLink, asker, CallArgs, PermissionBlock } from './permission';
 import { QUOTE_LINE, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
 
@@ -459,10 +459,14 @@ export function ActivityLine({
   foreground,
   activity,
   onBackground,
+  approverTitle,
 }: {
   state: SessionState;
   timeline: Timeline;
   name?: string;
+  /** The title of the approver session `id`, for "Waiting for <title>"; its address without it
+   *  (SPEC 0.300). */
+  approverTitle?: (id: string) => string | undefined;
   now?: () => number;
   /** The session's folder: paths under it are shown relative to it, as in the feed. */
   root?: string;
@@ -485,7 +489,16 @@ export function ActivityLine({
   let right = '';
   let callId: string | undefined;
   const tone = busy ? '' : ` live-agents-lead-${state}`;
-  if (call && t - timeline.runSince(call) >= CALL_SHOWN_AFTER_MS) {
+  // A request of the agent itself that an approver decides: the owner sees no card, only this.
+  const approver = timeline.requestsAtApprover().find((r) => !r.payload.subagent)?.payload.approver;
+  if (approver && (state === 'running' || state === 'waiting')) {
+    body = (
+      <>
+        {lead}
+        <span class="live-agents-lead">Waiting for {approverTitle?.(approver.session_id) || approver.address}</span>
+      </>
+    );
+  } else if (call && t - timeline.runSince(call) >= CALL_SHOWN_AFTER_MS) {
     const asked = askTarget(call.payload.tool, call.payload.args_preview);
     right = elapsed(t - Date.parse(call.ts));
     if (asked !== undefined) {
@@ -574,12 +587,23 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       return <PermissionBlock event={event} actions={actions} />;
     case 'approval.response': {
       const p = event.payload;
-      // A text answer is the user's message (SPEC §10.1).
-      if (p.message) return <TextAnswer event={event} />;
+      // A text answer is the user's message (SPEC §10.1); an approver's is not (SPEC 0.300).
+      if (p.message && p.by !== 'approver') return <TextAnswer event={event} />;
       // Otherwise the request's row says it; alone (its request not loaded) it is a line.
       if (actions.timeline.request(p.request_id)) return null;
+      if (p.by === 'approver' && p.approver) {
+        return (
+          <Line kind="approval">
+            Answered by <ApproverLink approver={p.approver} />
+            {p.message ? `: ${p.message}` : p.stopped ? ': stopped' : `: ${p.option_id}`}
+          </Line>
+        );
+      }
       return <Line kind="approval">Answer to the request: {p.option_id}</Line>;
     }
+    case 'approval.handover':
+      // The request it hands over is a card (feed.ts).
+      return null;
     case 'approval.cancel':
     case 'clarify.cancel':
       if (actions.timeline.request(event.payload.request_id)) return null;

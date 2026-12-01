@@ -196,6 +196,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     }
 }
 
@@ -260,6 +261,7 @@ impl Harness {
                 permission_cap: None,
                 schedule_id: None,
                 human: false,
+                approval: None,
             })
             .await
             .unwrap();
@@ -1881,6 +1883,7 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -1920,6 +1923,7 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .is_err());
@@ -1954,6 +1958,7 @@ async fn stop_escalates_to_sigterm_when_sigint_does_not_end_the_turn() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -2032,6 +2037,7 @@ fn another_input(h: &Harness, event_id: Uuid) -> SessionInput {
         permission_cap: None,
         schedule_id: None,
         human: true,
+        approval: None,
     }
 }
 
@@ -2235,6 +2241,7 @@ async fn start_the_turn(h: &mut Harness) {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -3346,6 +3353,75 @@ fn an_ask_rule_names_itself_on_the_card() {
     assert!(p.get("reason").is_none(), "{p}");
 }
 
+/// SPEC 0.300: a request an ask rule of the owner raised says so (`ask_rule`), whichever of the
+/// CLI's two signs it has; any other request does not.
+#[test]
+fn an_ask_rule_marks_the_request() {
+    let fx = fixture!("permission-allow");
+    let mut core = Core::new(Uuid::now_v7(), false);
+    let rule = approval_wire(&core.on_line(&patched(&fx, "r1", |r| {
+        r["decision_reason_type"] = json!("rule");
+    })));
+    let matched = approval_wire(&core.on_line(&patched(&fx, "r2", |r| {
+        r["decision_reason_type"] = json!("subcommandResults");
+        r["matched_ask_rule"] = json!({"source": "userSettings", "tool_name": "Bash"});
+    })));
+    assert_eq!(
+        (&rule["ask_rule"], &matched["ask_rule"]),
+        (&json!(true), &json!(true))
+    );
+    for (i, ty) in [None, Some("mode"), Some("classifier")]
+        .into_iter()
+        .enumerate()
+    {
+        let p = approval_wire(&core.on_line(&patched(&fx, &format!("p{i}"), |r| {
+            if let Some(ty) = ty {
+                r["decision_reason_type"] = json!(ty);
+            }
+        })));
+        assert!(p.get("ask_rule").is_none(), "{ty:?}: {p}");
+    }
+}
+
+/// SPEC 0.300: a call the runtime marks a safety check says so (`safety_check`): by its type, or
+/// by `classifier_approvable`, which Claude Code sets when one sits anywhere in the reason, also
+/// in a compound command; any other request does not.
+#[test]
+fn a_safety_check_marks_the_request() {
+    let fx = fixture!("permission-allow");
+    let mut core = Core::new(Uuid::now_v7(), false);
+    let typed = approval_wire(&core.on_line(&patched(&fx, "r1", |r| {
+        r["decision_reason_type"] = json!("safetyCheck");
+    })));
+    let nested_false = approval_wire(&core.on_line(&patched(&fx, "r2", |r| {
+        r["decision_reason_type"] = json!("subcommandResults");
+        r["classifier_approvable"] = json!(false);
+    })));
+    let nested_true = approval_wire(&core.on_line(&patched(&fx, "r3", |r| {
+        r["decision_reason_type"] = json!("subcommandResults");
+        r["classifier_approvable"] = json!(true);
+    })));
+    assert_eq!(
+        (
+            &typed["safety_check"],
+            &nested_false["safety_check"],
+            &nested_true["safety_check"]
+        ),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    for (i, ty) in [None, Some("other"), Some("rule"), Some("subcommandResults")]
+        .into_iter()
+        .enumerate()
+    {
+        let p = approval_wire(&core.on_line(&patched(&fx, &format!("p{i}"), |r| {
+            if let Some(ty) = ty {
+                r["decision_reason_type"] = json!(ty);
+            }
+        })));
+        assert!(p.get("safety_check").is_none(), "{ty:?}: {p}");
+    }
+}
+
 /// `approval.cancel` / `clarify.cancel` events of `actions`: kind, request id, reason.
 fn cancels(actions: &[Action]) -> Vec<(&'static str, String, CancelReason)> {
     actions
@@ -3796,6 +3872,7 @@ fn deny_is_the_tabs_no() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     });
     core.on_line(&can_use_tool_line(&fx, "r1", None));
     let w = writes(&core.answer_approval("r1", "deny", None).unwrap());
@@ -4694,6 +4771,7 @@ async fn image_attachments_are_image_blocks() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     };
     let a = core.input_with_images(&input, images);
     assert!(
@@ -4723,6 +4801,7 @@ fn held_text_is_not_final_before_a_tool_call() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     });
     core.on_line(&echo(&Uuid::new_v4().to_string(), "x"));
     let u1 = Uuid::new_v4();
@@ -4751,6 +4830,7 @@ fn held_text_is_not_final_before_a_tool_call() {
                 runtime: false,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             }
         )
     );
@@ -4777,6 +4857,7 @@ fn nul_never_reaches_an_event() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     });
     let lines = [
         json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta",
@@ -5008,6 +5089,7 @@ async fn takeover_records_are_registered_as_own() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     })
     .await
     .unwrap();
@@ -6386,6 +6468,7 @@ fn written(core: &mut Core, sid: Uuid, text: &str) -> Uuid {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     });
     input
 }
@@ -8036,6 +8119,7 @@ fn synthetic_reply_is_a_runtime_agent_message() {
                 runtime: true,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             }
         )
     );
@@ -8103,6 +8187,7 @@ fn synthetic_refusal_is_a_refusal_agent_message() {
             runtime: true,
             interrupted: false,
             refusal: true,
+            approval_turn: false,
         }]
     );
 }
@@ -8387,6 +8472,7 @@ fn a_goal_behind_a_dropped_text_is_still_sent() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     };
     assert_eq!(goal_shape(core.input(&input)), ["goal:met"]);
     assert!(core.on_exit().is_empty(), "nothing left behind");
@@ -8461,6 +8547,7 @@ fn user_input(sid: Uuid, text: &str) -> SessionInput {
         permission_cap: None,
         schedule_id: None,
         human: true,
+        approval: None,
     }
 }
 
@@ -10495,6 +10582,7 @@ async fn task_lists_after_input(
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     })
     .await
     .unwrap();
@@ -12208,6 +12296,7 @@ async fn after_clear_the_process_writes_the_new_transcript() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     };
     a.input(&input("x")).await.unwrap();
     let mut titles = Vec::new();
@@ -12293,6 +12382,7 @@ async fn a_cleared_folder_is_marked_until_init() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     })
     .await
     .unwrap();
@@ -12499,6 +12589,7 @@ async fn a_title_written_during_a_turn_is_reported_before_its_end() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();

@@ -322,6 +322,7 @@ impl Shared {
                 runtime: false,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             }));
         }
     }
@@ -597,6 +598,7 @@ impl Shared {
                 runtime: true,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             })),
             // SPEC §8.2: a cancelled turn has no final message.
             Ok(_) if stop == "cancelled" => {
@@ -608,6 +610,7 @@ impl Shared {
                         runtime: false,
                         interrupted: true,
                         refusal: false,
+                        approval_turn: false,
                     }));
                 }
             }
@@ -618,6 +621,7 @@ impl Shared {
                 runtime: false,
                 interrupted: false,
                 refusal: stop == "refusal",
+                approval_turn: false,
             })),
         }
         // The turn's tokens where the agent reports them (`usage` of the answer, not yet part
@@ -828,6 +832,12 @@ impl Shared {
             display_name: None,
             human_only: false,
             subagent: None,
+            turn_cap: None,
+            approver_mode: false,
+            ask_rule: false,
+            safety_check: false,
+            approver: None,
+            handover: None,
         }));
         self.asked.insert(request_id, Asked { rpc_id, options });
         (None, out)

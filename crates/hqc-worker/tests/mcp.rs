@@ -200,7 +200,8 @@ async fn a_call_goes_to_the_hub_and_back() {
             "hqc_schedule",
             "hqc_move",
             "hqc_publish",
-            "hqc_rename"
+            "hqc_rename",
+            "hqc_decide"
         ],
         "only tools that landed"
     );

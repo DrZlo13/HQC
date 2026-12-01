@@ -143,6 +143,10 @@ pub const REGISTRY: &[HubTool] = &[
         name: hqc_proto::mcp::RENAME,
         run: |app, caller, c| Box::pin(now(rename(app, caller, c.args.clone()))),
     },
+    HubTool {
+        name: hqc_proto::mcp::DECIDE,
+        run: |app, caller, c| Box::pin(crate::approver::tool(app, caller, c)),
+    },
 ];
 
 /// The shape `new_secret("hqcs_")` gives session tokens; anything else never reaches the
@@ -774,6 +778,7 @@ async fn rename(app: &AppState, caller: &SessionRow, v: Value) -> ToolResult {
         .await
         .map_err(internal)?;
     app.session_changed(id);
+    crate::approver::related_changed(app, id).await;
     Ok(json!({ "address": address, "title": title }))
 }
 

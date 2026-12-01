@@ -49,7 +49,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{AppState, Notice},
-    db::{self, EventRow, PendingRow, SessionRow},
+    db::{self, EventRow, PendingRow, SessionRow, PENDING_COLS},
     delivery, events,
     mcp::{args, internal, Answer},
     requests,
@@ -256,6 +256,7 @@ async fn checked_target(
         ));
     }
     not_of_my_room(caller, &t, &to)?;
+    crate::approver::not_an_approver(app, caller, &t, &to).await?;
     if t.locked_by == "vscode" {
         // No silent queue for a session driven from VS Code (SPEC §9.3).
         return Err(err(
@@ -342,7 +343,10 @@ type TurnInput = (Uuid, Option<Value>, Option<String>, Option<String>);
 /// to it, by the time it was delivered (ties by `seq`): an input that joined the running
 /// turn past a waiting one has a higher `seq` than that one, which runs after it. `None`: no
 /// turn yet.
-async fn last_delivered(app: &AppState, session_id: Uuid) -> anyhow::Result<Option<TurnInput>> {
+pub(crate) async fn last_delivered(
+    app: &AppState,
+    session_id: Uuid,
+) -> anyhow::Result<Option<TurnInput>> {
     Ok(sqlx::query_as(
         "SELECT e.event_id, e.chain, c.permission_cap, c.capped_by
          FROM events e LEFT JOIN input_caps c ON c.event_id = e.event_id
@@ -493,7 +497,9 @@ pub(crate) async fn outgoing_chain(
 
 /// The mode of session `s` for a cap: the lower of what the user asked for (T38) and what its
 /// worker last reported, so a switch to a lower mode counts at once, before the worker
-/// confirms it; `ask` before any report: what the hub does not know cannot lift a cap (T39).
+/// confirms it; `ask` before any report: what the hub does not know cannot lift a cap (T39). A
+/// session whose permission requests an approver decides ranks as `auto`, though it runs in `ask`
+/// (SPEC 0.300, [`PermissionMode::ranked`]).
 pub fn sender_mode(s: &SessionRow) -> PermissionMode {
     let asked = s.permission_mode.as_deref().and_then(PermissionMode::parse);
     let runs = s
@@ -501,7 +507,9 @@ pub fn sender_mode(s: &SessionRow) -> PermissionMode {
         .as_deref()
         .and_then(PermissionMode::parse)
         .unwrap_or(PermissionMode::Ask);
-    asked.map_or(runs, |a| a.min(runs))
+    asked
+        .map_or(runs, |a| a.min(runs))
+        .ranked(s.approver_id.is_some())
 }
 
 /// The cap of a message sent in `mode` by `from` from a turn with chain `turn` (T39, SPEC
@@ -1189,9 +1197,6 @@ async fn rebuffer(app: &AppState, asker: Uuid, joined: &[Uuid]) -> anyhow::Resul
     Ok(())
 }
 
-const ASK_COLS: &str =
-    "id, kind, session_id, request_id, payload, expires_at, worker_id, result, closed_at";
-
 /// Separates the final message of a reply from a message the target sent with `hqc_send`
 /// during the answering turn (T42), and two such messages.
 pub const JOINED_SEPARATOR: &str = "\n\n--- sent with hqc_send while answering ---\n";
@@ -1214,7 +1219,7 @@ pub async fn on_final(
 ) -> anyhow::Result<()> {
     let (reply_id, seq) = reply;
     let open: Vec<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {ASK_COLS} FROM pending_requests
+        "SELECT {PENDING_COLS} FROM pending_requests
          WHERE kind = 'ask' AND closed_at IS NULL AND payload ->> 'event_id' = $1"
     ))
     .bind(in_reply_to.to_string())
@@ -1408,7 +1413,7 @@ async fn fail_turn(
     message: impl Fn(&str) -> String,
 ) -> anyhow::Result<()> {
     let open: Vec<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {ASK_COLS} FROM pending_requests
+        "SELECT {PENDING_COLS} FROM pending_requests
          WHERE kind = 'ask' AND closed_at IS NULL
            AND payload ->> 'target_session_id' = $1
            AND payload ->> 'event_id' = COALESCE($3::text,
@@ -1436,7 +1441,7 @@ async fn fail_turn(
 /// Asks past their `expires_at` get `timeout`; called every `expiry_interval`.
 pub async fn expire(app: &AppState) -> anyhow::Result<()> {
     let rows: Vec<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {ASK_COLS} FROM pending_requests
+        "SELECT {PENDING_COLS} FROM pending_requests
          WHERE kind = 'ask' AND closed_at IS NULL AND expires_at <= now()"
     ))
     .fetch_all(&app.db)
@@ -1464,7 +1469,7 @@ pub async fn expire(app: &AppState) -> anyhow::Result<()> {
 /// here.
 pub async fn cancelled(app: &AppState, worker_id: Uuid, c: &McpCancel) -> anyhow::Result<()> {
     let open: Option<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {ASK_COLS} FROM pending_requests
+        "SELECT {PENDING_COLS} FROM pending_requests
          WHERE kind IN ('ask', 'move', 'secret', 'publish') AND request_id = $1 AND worker_id = $2
            AND closed_at IS NULL"
     ))
@@ -1508,7 +1513,7 @@ pub async fn cancelled(app: &AppState, worker_id: Uuid, c: &McpCancel) -> anyhow
 /// closed with an error that is never sent (SPEC §7.1).
 pub async fn worker_restarted(app: &AppState, worker_id: Uuid) -> anyhow::Result<()> {
     let rows: Vec<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {ASK_COLS} FROM pending_requests
+        "SELECT {PENDING_COLS} FROM pending_requests
          WHERE kind = 'ask' AND worker_id = $1 AND closed_at IS NULL"
     ))
     .bind(worker_id)
@@ -1534,7 +1539,7 @@ pub async fn worker_restarted(app: &AppState, worker_id: Uuid) -> anyhow::Result
 /// worker routes `mcp.result` itself).
 pub async fn after_hello(app: &AppState, worker_id: Uuid) -> anyhow::Result<()> {
     let rows: Vec<PendingRow> = sqlx::query_as(&format!(
-        "SELECT {ASK_COLS} FROM pending_requests
+        "SELECT {PENDING_COLS} FROM pending_requests
          WHERE kind IN ('ask', 'move', 'secret', 'publish') AND worker_id = $1 AND result IS NOT NULL
            AND result_delivered_at IS NULL
          ORDER BY closed_at"

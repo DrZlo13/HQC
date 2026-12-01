@@ -4,7 +4,9 @@
 //! Postgres refuses and which becomes U+FFFD (worker frames in `worker_ws`, hub events in
 //! [`store_hub_event`]; SPEC §5.2), and `joined`, which the hub sets on an input
 //! (a person's `user.message`, a `peer.message`) when it is delivered into the running turn
-//! (SPEC §4, §17.2); the typed
+//! (SPEC §4, §17.2), `approver` or `handover` on an `approval.request` (SPEC 0.300: who the
+//! request is given to, or that its approver could not be asked) and `approval_turn` on the final
+//! `agent.message` of a turn a request to an approver started; the typed
 //! [`EventKind`] drives only the hub's own logic (open requests, turn bookkeeping, push).
 
 use chrono::{DateTime, Utc};
@@ -60,8 +62,8 @@ pub enum Ingested {
 const MAX_RETRACTED: usize = 1024;
 
 /// Event types only the hub writes (SPEC §4): input of users, answers to requests and
-/// messages between sessions, `schedules.live` and `side.question`. A worker sending one is
-/// refused.
+/// messages between sessions, `approval.handover`, `schedules.live` and `side.question`. A
+/// worker sending one is refused.
 fn hub_only(kind: &EventKind) -> bool {
     matches!(
         kind,
@@ -71,6 +73,7 @@ fn hub_only(kind: &EventKind) -> bool {
             | EventKind::PeerMessage { .. }
             | EventKind::SchedulesLive { .. }
             | EventKind::SideQuestion { .. }
+            | EventKind::ApprovalHandover { .. }
     )
 }
 
@@ -175,11 +178,30 @@ pub async fn ingest_worker_event(
     }
     let str_field = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_string);
     let mut payload = raw.get("payload").cloned().unwrap_or(Value::Null);
-    // Only the hub's own card asks the owner for a secret (SPEC 0.147).
+    // Only the hub's own card asks the owner for a secret (SPEC 0.147), and only the hub says who a
+    // request is given to or that it came back (SPEC 0.300).
     if matches!(ev.kind, EventKind::ApprovalRequest { .. }) {
         if let Some(p) = payload.as_object_mut() {
-            if p.remove("secret").is_some() {
-                tracing::warn!(session_id = %s.id, "a worker's approval.request carried `secret`: dropped");
+            for k in ["secret", "approver", "handover"] {
+                if p.remove(k).is_some() {
+                    tracing::warn!(session_id = %s.id, "a worker's approval.request carried `{k}`: dropped");
+                }
+            }
+        }
+    }
+    // Whether a final reply answers a turn of an approver is the hub's to say (SPEC 0.300).
+    if let EventKind::AgentMessage {
+        r#final: true,
+        in_reply_to,
+        ..
+    } = &ev.kind
+    {
+        if let Some(p) = payload.as_object_mut() {
+            p.remove("approval_turn");
+        }
+        if let Some(input) = in_reply_to {
+            if crate::approver::is_approval_turn(app, s.id, *input).await? {
+                payload["approval_turn"] = json!(true);
             }
         }
     }
@@ -202,7 +224,7 @@ pub async fn ingest_worker_event(
             return Ok(dropped);
         }
     }
-    let new = NewEvent {
+    let mut new = NewEvent {
         event_id: ev.event_id,
         session_id: ev.session_id,
         ts: ev.ts,
@@ -218,6 +240,38 @@ pub async fn ingest_worker_event(
     // request of another kind in the session holds is not stored at all: an answer names its
     // request by the id alone, so the owner's answer to that card would answer the other one
     // (a publication, SPEC §10.1). A repeat of the same request is stored as before.
+    // The request an approver decides goes to it (SPEC 0.300): worked out here, before the card is
+    // stored, which clients and push then leave out.
+    let mut approver = None;
+    if let EventKind::ApprovalRequest {
+        request_id,
+        human_only,
+        ask_rule,
+        safety_check,
+        args_preview,
+        approver_mode,
+        turn_cap,
+        ..
+    } = &ev.kind
+    {
+        approver = crate::approver::route(
+            app,
+            &s,
+            request_id,
+            &mut new.payload,
+            &crate::approver::Asked {
+                human_only: *human_only,
+                ask_rule: *ask_rule,
+                safety_check: *safety_check,
+                args_cut: args_preview
+                    .as_deref()
+                    .is_some_and(|a| !a.is_empty() && serde_json::from_str::<Value>(a).is_err()),
+                approver_mode: *approver_mode,
+                turn_cap: *turn_cap,
+            },
+        )
+        .await?;
+    }
     let opens = match &ev.kind {
         EventKind::ApprovalRequest {
             request_id,
@@ -234,7 +288,7 @@ pub async fn ingest_worker_event(
         _ => None,
     };
     if let Some((kind, request_id, expires_at)) = opens {
-        let opened = db::open_request_as(
+        let opened = db::open_request_for(
             &app.db,
             kind,
             s.id,
@@ -242,6 +296,7 @@ pub async fn ingest_worker_event(
             &new.payload,
             expires_at,
             s.worker_id,
+            approver.as_ref().map(|a| a.session.id),
         )
         .await?;
         if opened == db::Opened::Taken {
@@ -276,6 +331,14 @@ pub async fn ingest_worker_event(
                 conn.side_closed(s.id, *question);
             }
             after_store(app, &s, &row, &ev.kind, Source::Worker).await?;
+            // The approver is asked once the request is stored (SPEC 0.300). One that is not
+            // asked leaves the request to its time (`approver::TIMEOUT`), not the event unstored.
+            if let (Some(a), EventKind::ApprovalRequest { request_id, .. }) = (&approver, &ev.kind)
+            {
+                if let Err(e) = crate::approver::ask(app, &s, a, request_id, &row.payload).await {
+                    tracing::error!(session_id = %s.id, %request_id, error = %e, "the approver was not asked");
+                }
+            }
             // Here rather than in after_store: auto_approve stores an event itself.
             if let EventKind::ApprovalRequest { request_id, .. } = &ev.kind {
                 if s.auto_approve {
@@ -632,6 +695,7 @@ async fn after_store(
         kind,
         EventKind::ApprovalRequest { .. }
             | EventKind::ApprovalResponse { .. }
+            | EventKind::ApprovalHandover { .. }
             | EventKind::ApprovalCancel { .. }
             | EventKind::ClarifyRequest { .. }
             | EventKind::ClarifyResponse { .. }

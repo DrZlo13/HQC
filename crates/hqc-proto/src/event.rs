@@ -391,6 +391,49 @@ pub struct RequestSubagent {
     pub description: String,
 }
 
+/// The session that decides a session's permission requests (since SPEC 0.300): its id and
+/// address `<project-slug>/<session-slug>`. In `approval.request` and `approval.response` the
+/// hub writes it from its own state, never from a worker's event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ApproverRef {
+    pub session_id: Uuid,
+    pub address: String,
+}
+
+/// `peer.message.approval` (since SPEC 0.300): the hub's request to an approver, written for
+/// the permission request `request_id` of the session `session_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PeerApproval {
+    pub session_id: Uuid,
+    pub request_id: String,
+}
+
+/// Why a request that was with an approver went to the owner (since SPEC 0.300).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HandoverWhy {
+    /// The approver sent it back (`hqc_decide owner`).
+    Declined,
+    /// The approver did not answer in time.
+    Timeout,
+    /// The approver could not be asked, or was lost while the request was with it.
+    Unavailable,
+    /// The owner changed the session's mode or its approver.
+    ModeChanged,
+}
+
+/// `approval.request.handover` (since SPEC 0.300): the request was with `approver` and is the
+/// owner's now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RequestHandover {
+    pub why: HandoverWhy,
+    pub approver: ApproverRef,
+}
+
 /// What a background task spent, in `system task_notification` (SPEC §4, since 0.181; Claude
 /// Code: the `usage` of its `task_notification`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,6 +575,11 @@ pub enum EventKind {
         /// 0.168); absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         refusal: bool,
+        /// Written by the hub (since SPEC 0.300): the turn this reply ends was started by a
+        /// request to an approver (`session.input.approval`), so the reply is not a message for
+        /// the owner; absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approval_turn: bool,
     },
     #[serde(rename = "agent.thinking")]
     AgentThinking { text: String },
@@ -599,17 +647,65 @@ pub enum EventKind {
         /// for a subagent the worker does not know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent: Option<RequestSubagent>,
+        /// The cap of the running turn the worker set when it forwarded the request (since SPEC
+        /// 0.300): `ask` or `auto` when the main agent or one of its subagents runs a turn lowered
+        /// by a message of another session; absent when no turn is lowered (a turn of the owner,
+        /// one the runtime began itself, background work after the turn).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_cap: Option<crate::frame::PermissionMode>,
+        /// The session has an approver on the worker now (since SPEC 0.300); the hub gives a
+        /// request to the approver only when this is set. Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approver_mode: bool,
+        /// An ask rule of the owner's `permissions.ask` raised the request (since SPEC 0.300:
+        /// the runtime's `decision_reason_type: "rule"` or `matched_ask_rule`); absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ask_rule: bool,
+        /// The runtime marks the call a safety check (since SPEC 0.300): Claude Code's
+        /// `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends
+        /// when a safety check sits anywhere in the reason, also nested in a compound command
+        /// whose type is `subcommandResults`; absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        safety_check: bool,
+        /// Written by the hub (since SPEC 0.300): the session the request is given to. The hub
+        /// drops it from a worker's event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approver: Option<ApproverRef>,
+        /// Written by the hub (since SPEC 0.300): the request went back from an approver to the
+        /// owner. The hub drops it from a worker's event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handover: Option<RequestHandover>,
     },
     #[serde(rename = "approval.response")]
     ApprovalResponse {
         request_id: String,
         option_id: String,
-        /// A user id or `auto`.
+        /// A user id, `auto` or (since SPEC 0.300) `approver`.
         by: String,
         /// The user's text with a deny option: "Reply with text instead" (T26). It
         /// goes to the runtime with the denial; the client shows it as the user's message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// The session that answered, with `by: "approver"` (since SPEC 0.300).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approver: Option<ApproverRef>,
+        /// The approver denied without a `message`, so the turn stops (since SPEC 0.300);
+        /// absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
+    },
+    /// The hub's own event (since SPEC 0.300): the request `request_id` went from an approver
+    /// back to the owner; `request` is a copy of the card fields of its `approval.request` (tool,
+    /// description, arguments, options), so a client builds the card from this event alone.
+    #[serde(rename = "approval.handover")]
+    ApprovalHandover {
+        request_id: String,
+        why: HandoverWhy,
+        /// The approver's text for the owner (`hqc_decide owner`); absent for the other reasons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        approver: ApproverRef,
+        request: serde_json::Value,
     },
     #[serde(rename = "approval.cancel")]
     ApprovalCancel {
@@ -686,6 +782,10 @@ pub enum EventKind {
         /// As on `user.message` (since SPEC 0.221).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         joined_after: Option<i64>,
+        /// Written by the hub (since SPEC 0.300): the message is the hub's request to an approver
+        /// to decide a permission request of the sender; absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<PeerApproval>,
     },
     #[serde(rename = "usage")]
     Usage {
@@ -844,6 +944,7 @@ impl EventKind {
         "tool.result",
         "approval.request",
         "approval.response",
+        "approval.handover",
         "approval.cancel",
         "clarify.request",
         "clarify.response",
@@ -1018,6 +1119,7 @@ mod tests {
         "tool.result",
         "approval.request",
         "approval.response",
+        "approval.handover",
         "approval.cancel",
         "clarify.request",
         "clarify.response",
@@ -1080,6 +1182,10 @@ mod tests {
             include_str!("../examples/wire/event.approval.response.json"),
         ),
         (
+            "approval.handover",
+            include_str!("../examples/wire/event.approval.handover.json"),
+        ),
+        (
             "approval.cancel",
             include_str!("../examples/wire/event.approval.cancel.json"),
         ),
@@ -1137,6 +1243,7 @@ mod tests {
             EventKind::ToolResult { .. } => "tool.result",
             EventKind::ApprovalRequest { .. } => "approval.request",
             EventKind::ApprovalResponse { .. } => "approval.response",
+            EventKind::ApprovalHandover { .. } => "approval.handover",
             EventKind::ApprovalCancel { .. } => "approval.cancel",
             EventKind::ClarifyRequest { .. } => "clarify.request",
             EventKind::ClarifyResponse { .. } => "clarify.response",
@@ -1168,6 +1275,94 @@ mod tests {
             Some("Leave the root alone, look only at ~/work/hqc")
         );
         assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+    }
+
+    /// SPEC 0.300: the fields a request carries for an approver, the hub's `approver` and
+    /// `handover`, an approver's answer and the handover event round-trip; a plain request,
+    /// answer and reply have none of them.
+    #[test]
+    fn approver_fields_roundtrip_and_are_absent_by_default() {
+        for src in [
+            include_str!("../examples/wire/event.approval.request.approver.json"),
+            include_str!("../examples/wire/event.approval.response.approver.json"),
+            include_str!("../examples/wire/event.approval.handover.json"),
+        ] {
+            let wire: Value = serde_json::from_str(src).unwrap();
+            let e: Event = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+        }
+        let e: Event = serde_json::from_str(include_str!(
+            "../examples/wire/event.approval.request.approver.json"
+        ))
+        .unwrap();
+        let EventKind::ApprovalRequest {
+            turn_cap,
+            approver_mode,
+            ask_rule,
+            safety_check,
+            approver,
+            handover,
+            ..
+        } = &e.kind
+        else {
+            panic!("not approval.request");
+        };
+        assert_eq!(*turn_cap, Some(crate::frame::PermissionMode::Ask));
+        assert!(*approver_mode && *ask_rule && *safety_check);
+        assert_eq!(approver.as_ref().unwrap().address, "ops/approver");
+        assert_eq!(handover.as_ref().unwrap().why, HandoverWhy::Timeout);
+        let e: Event = serde_json::from_str(include_str!(
+            "../examples/wire/event.approval.response.approver.json"
+        ))
+        .unwrap();
+        let EventKind::ApprovalResponse {
+            by,
+            approver,
+            stopped,
+            ..
+        } = &e.kind
+        else {
+            panic!("not approval.response");
+        };
+        assert_eq!(by, "approver");
+        assert!(approver.is_some() && *stopped);
+
+        for src in [
+            include_str!("../examples/wire/event.approval.request.json"),
+            include_str!("../examples/wire/event.approval.response.json"),
+            include_str!("../examples/wire/event.agent.message.json"),
+        ] {
+            let wire: Value = serde_json::from_str(src).unwrap();
+            let p = &wire["payload"];
+            for key in [
+                "turn_cap",
+                "approver_mode",
+                "ask_rule",
+                "safety_check",
+                "approver",
+                "handover",
+                "stopped",
+                "approval_turn",
+            ] {
+                assert!(p.get(key).is_none(), "{key}");
+            }
+            let e: Event = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+        }
+        let reply: Event = serde_json::from_value(json!({
+            "session_id": Uuid::nil(), "event_id": Uuid::nil(), "seq": 1,
+            "ts": "2026-11-30T10:00:00Z", "author": {"kind": "agent", "id": Uuid::nil()},
+            "type": "agent.message",
+            "payload": {"text": "ok", "final": true, "approval_turn": true}
+        }))
+        .unwrap();
+        assert!(matches!(
+            reply.kind,
+            EventKind::AgentMessage {
+                approval_turn: true,
+                ..
+            }
+        ));
     }
 
     /// SPEC 0.180: a request only a person may answer, with the runtime's reason and tool
@@ -1455,6 +1650,14 @@ mod tests {
                 ..
             }
         ));
+        let src = include_str!("../examples/wire/event.peer.message.approval.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::PeerMessage { approval, .. } = &e.kind else {
+            panic!("not peer.message");
+        };
+        assert_eq!(approval.as_ref().unwrap().request_id, "req-2");
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
         let k = read(include_str!(
             "../examples/wire/event.system.worker_log.json"
         ));

@@ -47,6 +47,9 @@ export interface NewSessionDraft {
   workspace_id?: string;
   cwd: string;
   permission_mode?: PermissionMode;
+  /** The session that answers the new session's permission requests instead of the owner (SPEC
+   *  0.300), with the title the chip shows; the mode is `ask` and `permission_mode` is unset. */
+  approver?: { id: string; title: string };
   model?: string;
   /** A provider instead of a Claude model (SPEC 0.144). */
   provider_id?: string;
@@ -712,6 +715,9 @@ export class AppState {
         held_by: s.held_by,
         permission_mode: s.permission_mode,
         effective_permission_mode: s.effective_permission_mode,
+        // Only when the hub's summary names them: the session object has them either way.
+        approver: s.approver !== undefined ? s.approver : known.approver,
+        approver_for: s.approver_for !== undefined ? s.approver_for : known.approver_for,
         permission_capped_by: s.permission_capped_by,
         subagents: s.subagents,
         background_tasks: s.background_tasks,
@@ -1570,6 +1576,7 @@ export class AppState {
       workspace_id: workspaceId,
       cwd: d.cwd.trim(),
       permission_mode: d.permission_mode,
+      approver: d.approver?.id,
       // A model picked for an agent left out is not Claude Code's.
       model: acp ? acpModel : provider || (d.acp_agent && !acp) || (d.codex && !codex) ? undefined : d.model,
       provider_id: provider,
@@ -1633,6 +1640,28 @@ export class AppState {
     const s = await this.api.patchSession(sessionId, { permission_mode: mode });
     this.sessions.set(s.id, s);
     this.edited();
+  }
+
+  /** Gives the session's permission requests to session `approver` (an id or address), or with
+   *  `null` takes them back (to Ask); the hub's refusal (`invalid_approver`) is thrown with its
+   *  message (SPEC 0.300). */
+  async setApprover(sessionId: string, approver: string | null): Promise<void> {
+    const s = await this.api.patchSession(sessionId, { approver });
+    this.sessions.set(s.id, s);
+    this.edited();
+  }
+
+  /** The sessions that may be given the decisions of session `exceptId`: the owner's live ones
+   *  that run an agent of their own, not a room, a worker's service session or an archived one;
+   *  by title. The hub checks the rest (`invalid_approver`). */
+  approverCandidates(exceptId?: string): { id: string; address: string; title: string }[] {
+    const out: { id: string; address: string; title: string }[] = [];
+    for (const s of this.sessions.values()) {
+      if (s.id === exceptId || s.archived || s.system || s.room_mode || s.room_id) continue;
+      const found = this.findSession(s.id);
+      if (found) out.push(found);
+    }
+    return out.sort((a, b) => a.title.localeCompare(b.title));
   }
 
   /** Changes the session's model (`null`: the runtime's default) or provider (`null`: the

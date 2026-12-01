@@ -306,7 +306,9 @@ pub async fn ingest(
         Inserted::UnknownSession => dropped,
     };
     if let Some(t) = &title {
-        db::set_runtime_title(&app.db, s.id, t).await?;
+        if db::set_runtime_title(&app.db, s.id, t).await? {
+            crate::approver::related_changed(app, s.id).await;
+        }
     }
     app.session_changed(s.id);
     Ok(ack.into())
@@ -438,6 +440,8 @@ async fn moved(
     .await?;
     tracing::info!(session_id = %s.id, runtime_session_id = ?s.runtime_session_id, from = ?s.workspace_id, workspace = %ws.path, %cwd, "session follows its transcript into another workspace");
     app.session_changed(s.id);
+    // A moved approver has another address: the headers of the sessions it decides for.
+    crate::approver::related_changed(app, s.id).await;
     Ok(())
 }
 

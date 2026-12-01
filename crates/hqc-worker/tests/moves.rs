@@ -811,6 +811,7 @@ async fn the_answer_goes_before_the_stop() {
                 runtime: false,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             },
         );
         let answer_id = answer.event_id;

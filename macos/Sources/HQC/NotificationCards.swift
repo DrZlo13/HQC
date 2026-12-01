@@ -488,6 +488,7 @@ private final class CardView: NSView {
         case "clarify.request": return "Question"
         case "agent.message": return "Reply"
         case "peer.message": return "Message"
+        case "approval.response": return "Stopped"
         case "system": return "Failed"
         default: return ""
         }

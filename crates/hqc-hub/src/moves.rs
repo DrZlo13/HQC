@@ -696,6 +696,8 @@ pub async fn move_session(
     }
     delivery::kick(app, s.id, s.process_state != "stopped").await;
     app.session_changed(s.id);
+    // A moved approver has another address: the headers of the sessions it decides for.
+    crate::approver::related_changed(app, s.id).await;
     let session = db::session(&app.db, s.id)
         .await?
         .ok_or(ApiError::NotFound)?;

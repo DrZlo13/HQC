@@ -54,6 +54,7 @@ async fn derive(app: &AppState, session_id: Uuid, worker_id: Option<Uuid>) -> an
     if db::set_generated_title(&app.db, session_id, &title).await? {
         tracing::info!(%session_id, %title, "session titled");
         app.session_changed(session_id);
+        crate::approver::related_changed(app, session_id).await;
     }
     Ok(())
 }

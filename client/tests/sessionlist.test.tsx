@@ -3534,6 +3534,63 @@ describe('a new session', () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
+  // SPEC 0.300: "Approver…" on the permissions chip lists the owner's sessions with a search; the
+  // pick is confirmed in one line and starts the session with that approver, not with a mode.
+  it('Approver… on the permissions chip starts the session with an approver', async () => {
+    const { app, api } = draftApp();
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    try {
+      await click(root.querySelector('.btn-chip-permissions'));
+      expect(root.querySelector('.ctx-menu .btn-permissions-approver')!.textContent).toContain('Approver…');
+      await click(root.querySelector('.ctx-menu .btn-permissions-approver'));
+      // The owner's live sessions, not the workers' own ones.
+      const listed = () => [...root.querySelectorAll('.ctx-menu .btn-approver-session .menu-label')].map((l) => l.textContent);
+      expect(listed()).toEqual(['Cave scene port', 'Collision profiling', 'Network sync', 'Step determinism', 'Stone textures']);
+      await typeInMenu('approver-search', 'determ');
+      expect(listed()).toEqual(['Step determinism']);
+      await click(root.querySelector('.ctx-menu .btn-approver-session'));
+      expect(confirm).toHaveBeenCalledWith(
+        "Step determinism answers this session's permission requests instead of you; what it does not decide in 5 minutes comes to you",
+      );
+      expect(chips()[2]).toBe('Permissions: Approver: Step determinism');
+      await typeMessage('Go');
+      await sendMessage();
+      const opts = (api.createSession.mock.calls as unknown[][])[0][2] as Record<string, unknown>;
+      expect(opts.approver).toBe('det');
+      expect(opts.permission_mode).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a mode picked after an approver takes the approver away', async () => {
+    const { app, api } = draftApp();
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    vi.stubGlobal('confirm', () => true);
+    try {
+      await click(root.querySelector('.btn-chip-permissions'));
+      await click(root.querySelector('.ctx-menu .btn-permissions-approver'));
+      await click(root.querySelector('.ctx-menu .btn-approver-session'));
+      expect(chips()[2]).toMatch(/^Permissions: Approver: /);
+      await click(root.querySelector('.btn-chip-permissions'));
+      await click(root.querySelector('.ctx-menu .btn-permissions-ask'));
+      expect(chips()[2]).toBe('Permissions: Ask');
+      await typeMessage('Go');
+      await sendMessage();
+      const opts = (api.createSession.mock.calls as unknown[][])[0][2] as Record<string, unknown>;
+      expect(opts.approver).toBeUndefined();
+      expect(opts.permission_mode).toBe('ask');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // SPEC 0.129: Allow all on the permissions chip, after a one-line confirmation of its own;
   // declined, the chip keeps what it had.
   it('Allow all from the permissions chip after its own confirmation', async () => {
@@ -3580,7 +3637,7 @@ describe('a new session', () => {
     await typeInMenu('cwd', 'net');
     expect(root.querySelector('.ctx-menu')).toBeNull();
     await click(root.querySelector('.btn-chip-permissions'));
-    expect(menuItems()).toEqual(["The worker's default", 'Ask', 'Auto', 'Allow all']);
+    expect(menuItems()).toEqual(["The worker's default", 'Ask', 'Auto', 'Allow all', 'Approver…']);
     await click(root.querySelector('.ctx-menu .btn-permissions-ask'));
     await click(root.querySelector('.btn-chip-model'));
     expect(menuItems()).toEqual(["Claude Code's default", 'Opus', 'Sonnet', 'Haiku', 'Fable', 'Another model…']);

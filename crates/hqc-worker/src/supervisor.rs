@@ -385,10 +385,12 @@ enum Cmd {
     Kill {
         id: String,
     },
-    /// The mode the session runs in from now on, already decided by the config (T38).
+    /// The mode the session runs in from now on, already decided by the config (T38), and
+    /// whether its requests go to an approver session (SPEC 0.300).
     PermissionMode {
         id: String,
         mode: PermissionMode,
+        approver: bool,
     },
     /// The session's model from now on; `None` — the runtime's default.
     Model {
@@ -772,6 +774,7 @@ impl Supervisor {
             HubFrame::SessionPermissionMode {
                 session_id,
                 permission_mode,
+                approver,
             } => {
                 if !self.sessions.contains_key(&session_id) {
                     // Nothing runs: the next `session.start` carries the mode.
@@ -779,7 +782,7 @@ impl Supervisor {
                     return;
                 }
                 let mode = self.cfg.permission_mode(session_id, Some(permission_mode));
-                (session_id, Cmd::PermissionMode { id, mode })
+                (session_id, Cmd::PermissionMode { id, mode, approver })
             }
             // Checked as in `session.start`: the value ends up on the agent's command line.
             HubFrame::SessionModel { session_id, model } => {
@@ -814,13 +817,18 @@ impl Supervisor {
                 request_id,
                 option_id,
                 message,
+                approver,
             } => (
                 session_id,
                 Cmd::Approval {
                     id,
                     request_id,
                     option_id,
-                    message,
+                    // An approver session's reason says whose it is (SPEC 0.300).
+                    message: match (approver, message) {
+                        (Some(a), Some(m)) => Some(crate::peer::approver_reason(&a, &m)),
+                        (_, m) => m,
+                    },
                 },
             ),
             HubFrame::ClarifyResponse {
@@ -1762,7 +1770,7 @@ impl Session {
                     self.link.mcp().set_hub_token(self.id, &spec.session_token);
                     self.spec.session_token = spec.session_token.clone();
                     // Switches the worker missed while it was offline (T38).
-                    self.switch_mode(spec.permission_mode).await;
+                    self.switch_mode(spec.permission_mode, spec.approver).await;
                     self.switch_model(spec.model.clone()).await;
                     self.switch_agent_config(spec.agent_config.clone()).await;
                     // Another folder is a move (SPEC §5.3): the agent goes there once no turn
@@ -1967,8 +1975,8 @@ impl Session {
                 }
                 self.link.reply(&id, ack(None));
             }
-            Cmd::PermissionMode { id, mode } => {
-                self.switch_mode(mode).await;
+            Cmd::PermissionMode { id, mode, approver } => {
+                self.switch_mode(mode, approver).await;
                 self.link.reply(&id, ack(None));
             }
             Cmd::Model { id, model } => {
@@ -2075,13 +2083,19 @@ impl Session {
     ///
     /// Under a cap (T39) the runtime goes no higher than the cap: a lower mode comes at once,
     /// the rest when the capped turn ends.
-    async fn switch_mode(&mut self, mode: PermissionMode) {
+    ///
+    /// With `approver` (SPEC 0.300) the session's requests go to an approver session: the
+    /// runtime runs in `mode` as ever, only the rank of the session ([`StartSpec::ranked_mode`])
+    /// changes, so a flag alone is a switch too.
+    async fn switch_mode(&mut self, mode: PermissionMode, approver: bool) {
         let mode = crate::config::auto_off_provider(self.id, mode, self.spec.provider.is_some());
-        if self.spec.permission_mode == mode {
+        if self.spec.permission_mode == mode && self.spec.approver == approver {
             return;
         }
-        tracing::info!(session_id = %self.id, mode = mode.as_str(), "permission mode switched");
+        tracing::info!(session_id = %self.id, mode = mode.as_str(), approver, "permission mode switched");
+        let approver_changed = self.spec.approver != approver;
         self.spec.permission_mode = mode;
+        self.spec.approver = approver;
         if self.state == ProcessState::Stopped {
             return;
         }
@@ -2091,6 +2105,10 @@ impl Session {
             self.send_state();
             self.ask_runtime(mode.min(c)).await;
             return;
+        }
+        if approver_changed {
+            // Whether a cap holds the session down depends on the rank.
+            self.send_state();
         }
         // A runtime that cannot switch now runs a new process in the mode: at once when it is
         // idle, else before the next turn (`pump` asks again and restarts on a refusal).
@@ -2349,6 +2367,7 @@ impl Session {
         self.spec = StartSpec {
             session_token: self.spec.session_token.clone(),
             permission_mode: self.spec.permission_mode,
+            approver: self.spec.approver,
             model: self.spec.model.clone(),
             agent_config: self.spec.agent_config.clone(),
             ..*next
@@ -2702,7 +2721,9 @@ impl Session {
         {
             return false;
         }
-        let own = self.spec.permission_mode;
+        // The rank, not the mode the runtime runs in: a session whose requests go to an approver
+        // ranks as `auto`, so a `send` capped at `ask` waits for a turn of its own.
+        let own = self.spec.ranked_mode();
         // The runtime is confirmed at or below the input's cap, as `pump` requires of a capped
         // turn: a switch it refused or has not confirmed yet leaves the turn above the cap.
         let (asked, running) = (self.asked_mode, self.permission_mode);
@@ -3104,7 +3125,18 @@ impl Session {
 
     async fn on_event(&mut self, ev: AdapterEvent) {
         match ev {
-            AdapterEvent::Event(e) => {
+            AdapterEvent::Event(mut e) => {
+                // A request the approver may decide (SPEC 0.300): the cap of the lowered turn
+                // it comes in, and whether the session has an approver now.
+                if let EventKind::ApprovalRequest {
+                    turn_cap,
+                    approver_mode,
+                    ..
+                } = &mut e.kind
+                {
+                    *turn_cap = self.turn_cap();
+                    *approver_mode = self.spec.approver;
+                }
                 // The runtime's own reply that it is signed out (SPEC 0.185): the feed says how
                 // to sign it in again.
                 let signed_out = matches!(&e.kind, EventKind::AgentMessage { runtime: true, text, .. } if crate::claude_auth::says_signed_out(text));
@@ -3573,6 +3605,7 @@ impl Session {
                     permission_cap: None,
                     schedule_id: None,
                     human: false,
+                    approval: None,
                 },
                 requeued: 0,
                 quiet: true,
@@ -3882,7 +3915,7 @@ impl Session {
     fn capped_input(&self) -> Option<Uuid> {
         self.turn
             .as_ref()
-            .filter(|t| t.capped && cap(&t.input) < self.spec.permission_mode)
+            .filter(|t| t.capped && cap(&t.input) < self.spec.ranked_mode())
             .map(|t| t.input.event_id)
     }
 

@@ -418,12 +418,21 @@ pub async fn delete_project(
     }
     // The inbox folders of its sessions go too (T21); computed before the events are gone.
     let mut cleanups = vec![];
-    for s in db::sessions_of_project(&app.db, id).await? {
-        if let Some(f) = cleanup_frame(&app, &s).await? {
+    let sessions = db::sessions_of_project(&app.db, id).await?;
+    for s in &sessions {
+        if let Some(f) = cleanup_frame(&app, s).await? {
             cleanups.push((s.worker_id, f));
         }
     }
     let killed = db::delete_project(&app.db, id).await?;
+    // As for one session deleted (SPEC 0.300): the counts of their approvers, and the headers of
+    // the sessions of other projects they decided for ("deleted session").
+    for s in &sessions {
+        if let Some(a) = s.approver_id {
+            app.session_changed(a);
+        }
+        crate::approver::related_changed(&app, s.id).await;
+    }
     for (session_id, worker_id) in &killed {
         if let Some(conn) = app.workers.get(*worker_id) {
             conn.send(HubFrame::SessionKill {
@@ -1355,7 +1364,7 @@ pub(crate) async fn session_place<'b>(
     owner: Uuid,
     project: &db::ProjectRow,
     b: &'b CreateSessionRequest,
-) -> ApiResult<(db::WorkspaceRow, db::WorkerRow, &'b str)> {
+) -> ApiResult<(db::WorkspaceRow, db::WorkerRow, &'b str, Option<Uuid>)> {
     if let Some(m) = &b.model {
         check_model(m)?;
     }
@@ -1374,6 +1383,28 @@ pub(crate) async fn session_place<'b>(
     if let Some(p) = b.provider_id {
         crate::providers::check(app, owner, &worker, p).await?;
     }
+    let approver = match &b.approver {
+        Some(a) => {
+            if b.permission_mode.is_some() {
+                return Err(ApiError::BadRequest(
+                    "approver and permission_mode are not set together: the mode is ask with an approver".into(),
+                ));
+            }
+            if !matches!(
+                (b.runtime, b.acp_agent.as_deref()),
+                (None | Some(hqc_proto::frame::Runtime::ClaudeCode), None)
+            ) {
+                return Err(crate::approver::claude_code_only());
+            }
+            Some(
+                crate::approver::chosen(app, None, &worker, a)
+                    .await?
+                    .session
+                    .id,
+            )
+        }
+        None => None,
+    };
     let cwd = b
         .cwd
         .as_deref()
@@ -1385,7 +1416,7 @@ pub(crate) async fn session_place<'b>(
             "cwd must be a relative path inside the workspace".into(),
         ));
     }
-    Ok((ws, worker, cwd))
+    Ok((ws, worker, cwd, approver))
 }
 
 /// `runtime` and `acp_agent` of a new session (SPEC §8.2, §8.6): Claude Code by default, an ACP
@@ -1476,7 +1507,7 @@ async fn insert_session(
     member: Option<db::Member<'_>>,
     number: Option<i64>,
 ) -> ApiResult<Uuid> {
-    let (ws, worker, cwd) = session_place(app, owner, project, b).await?;
+    let (ws, worker, cwd, approver) = session_place(app, owner, project, b).await?;
     // No title: "Session N" (SPEC §3 Session), which the runtime's title may replace.
     let title = b.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let title = title.map(hqc_proto::replace_nul);
@@ -1493,14 +1524,23 @@ async fn insert_session(
             // Only the worker owner may enable it (SPEC §10.1); here that is the creator.
             auto_approve: b.auto_approve && worker.owner_id == owner,
             // The creator owns the worker (above), so `auto` and `allow_all` are theirs to
-            // choose (T38).
-            permission_mode: b.permission_mode,
+            // choose (T38). With an approver the mode is `ask` (SPEC 0.300).
+            permission_mode: b
+                .approver
+                .as_ref()
+                .map(|_| PermissionMode::Ask)
+                .or(b.permission_mode),
         },
         spawn,
         member,
         number,
     )
     .await?;
+    // Before the first start, which carries it.
+    if let Some(a) = approver {
+        db::set_session_approver(&app.db, id, Some(a)).await?;
+        app.session_changed(a);
+    }
     if b.provider_id.is_some() {
         // Before the first start, which carries it.
         db::set_session_provider(&app.db, id, b.provider_id).await?;
@@ -1620,7 +1660,7 @@ pub async fn new_room(
     // The room's agents work in one workspace and folder: checked before the room exists, and
     // every agent's session is created in the workspace found here. So is each agent's provider
     // on that workspace's worker, the first one's in `session_place`.
-    let (ws, worker, _) = session_place(app, owner, project, &agents[0].0).await?;
+    let (ws, worker, _, _) = session_place(app, owner, project, &agents[0].0).await?;
     for (req, _) in &agents[1..] {
         if let Some(p) = req.provider_id {
             crate::providers::check(app, owner, &worker, p).await?;
@@ -1696,6 +1736,15 @@ pub struct PatchSession {
     /// restarts a running agent.
     #[serde(default)]
     pub browser: Option<bool>,
+    /// A session (id or address) of the worker owner that decides the session's permission
+    /// requests instead of the owner (SPEC 0.300); the mode is `ask` then. `null`: the owner
+    /// again, in `ask`. Absent: unchanged. Not together with `permission_mode`, which takes the
+    /// approver off.
+    #[serde(
+        default,
+        deserialize_with = "hqc_proto::frame::maybe_null::deserialize"
+    )]
+    pub approver: Option<Option<String>>,
     /// Settings of the agent other than its model (SPEC 0.281), category -> value merged into
     /// the session's; `null` drops a category (the agent's default from its next start). Only
     /// a category of the agents' menus other than `model`: `thought_level`.
@@ -1710,9 +1759,15 @@ pub async fn patch_session(
     Json(b): Json<PatchSession>,
 ) -> ApiResult<Json<Value>> {
     let s = session_for(&app, &user, id, Action::Manage).await?;
+    if b.approver.is_some() && b.permission_mode.is_some() {
+        return Err(ApiError::BadRequest(
+            "approver and permission_mode are not set together: the mode is ask with an approver, and a mode of its own takes the approver off".into(),
+        ));
+    }
     if s.room_mode.is_some()
         && (b.model.is_some()
             || b.permission_mode.is_some()
+            || b.approver.is_some()
             || b.browser.is_some()
             || b.agent_config.is_some())
     {
@@ -1724,6 +1779,7 @@ pub async fn patch_session(
     if s.system
         && (b.model.is_some()
             || b.provider_id.is_some()
+            || b.approver.is_some()
             || b.browser.is_some()
             || b.agent_config.is_some())
     {
@@ -1745,6 +1801,7 @@ pub async fn patch_session(
         check_title(t)?;
         // The slug stays: it is the session's address (SPEC §7).
         db::set_user_title(&app.db, id, &hqc_proto::replace_nul(t)).await?;
+        crate::approver::related_changed(&app, id).await;
     }
     if let Some(a) = b.auto_approve {
         let owner = match s.worker_id {
@@ -1791,6 +1848,11 @@ pub async fn patch_session(
             ));
         }
         db::set_permission_mode(&app.db, id, m).await?;
+        // A mode of its own takes the approver off: what it had open is the owner's now.
+        if let Some(approver) = s.approver_id {
+            crate::approver::hand_over_all(&app, id).await?;
+            app.session_changed(approver);
+        }
         // A stopped agent starts in it; an offline worker gets it with `session.start`.
         send_to_worker(
             &app,
@@ -1798,8 +1860,12 @@ pub async fn patch_session(
             HubFrame::SessionPermissionMode {
                 session_id: id,
                 permission_mode: m,
+                approver: false,
             },
         );
+    }
+    if let Some(approver) = b.approver {
+        change_approver(&app, &user, &s, approver).await?;
     }
     if let Some(p) = b.provider_id {
         if let Some(p) = p {
@@ -1887,6 +1953,61 @@ pub async fn patch_session(
     Ok(Json(json!(state::view(&app, user.id, s).await?)))
 }
 
+/// `approver` of a `PATCH` (SPEC 0.300): session `s` gives its permission requests to the session
+/// `approver` names (id or address), or, with `null`, takes them back, the mode staying `ask`. Only
+/// the worker owner does it, as they alone switch a session to `auto` or `allow_all`; the approver
+/// must pass [`crate::approver::approver_ok`] (`422 invalid_approver` says why not). What the
+/// previous approver had open goes to the owner.
+async fn change_approver(
+    app: &AppState,
+    user: &CurrentUser,
+    s: &SessionRow,
+    approver: Option<String>,
+) -> ApiResult<()> {
+    let worker = match s.worker_id {
+        Some(w) => db::worker(&app.db, w).await?,
+        None => None,
+    };
+    let chosen = match approver {
+        Some(text) => {
+            let Some(worker) = worker.filter(|w| w.owner_id == user.id && s.owner_id == user.id)
+            else {
+                return Err(ApiError::Forbidden(
+                    "only the worker owner gives a session's permission requests to an approver"
+                        .into(),
+                ));
+            };
+            if s.runtime != "claude_code" {
+                return Err(crate::approver::claude_code_only());
+            }
+            Some(crate::approver::chosen(app, Some(s.id), &worker, &text).await?)
+        }
+        None => None,
+    };
+    let id = chosen.as_ref().map(|a| a.session.id);
+    if id == s.approver_id {
+        return Ok(());
+    }
+    db::set_session_approver(&app.db, s.id, id).await?;
+    // What the old approver had open is the owner's now.
+    crate::approver::hand_over_all(app, s.id).await?;
+    // A stopped agent starts with it; an offline worker gets it with `session.start`.
+    send_to_worker(
+        app,
+        s,
+        HubFrame::SessionPermissionMode {
+            session_id: s.id,
+            permission_mode: PermissionMode::Ask,
+            approver: id.is_some(),
+        },
+    );
+    // The headers of both approvers say for how many sessions they decide.
+    for a in [s.approver_id, id].into_iter().flatten() {
+        app.session_changed(a);
+    }
+    Ok(())
+}
+
 /// `agent_config` of a `PATCH` (SPEC 0.281): a category of the agents' menus other than the
 /// model, a value of at most 256 characters without control characters.
 fn check_agent_config(c: &std::collections::BTreeMap<String, Option<String>>) -> ApiResult<()> {
@@ -1951,6 +2072,11 @@ async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     // A text or thinking it was writing would otherwise stay in memory.
     app.end_live_text(id);
     app.session_changed(id);
+    // Its approver's count, and the headers of the sessions it decided for ("deleted session").
+    if let Some(a) = s.approver_id {
+        app.session_changed(a);
+    }
+    crate::approver::related_changed(app, id).await;
     Ok(())
 }
 
@@ -2780,6 +2906,7 @@ async fn archive_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
         crate::peers::input_failed(app, s, &row, "the session was archived").await?;
     }
     app.session_changed(id);
+    crate::approver::related_changed(app, id).await;
     Ok(())
 }
 
@@ -2804,6 +2931,7 @@ pub async fn unarchive(
         .execute(&app.db)
         .await?;
     app.session_changed(id);
+    crate::approver::related_changed(&app, id).await;
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     Ok(Json(json!(state::view(&app, user.id, s).await?)))
 }

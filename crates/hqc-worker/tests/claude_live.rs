@@ -159,6 +159,7 @@ async fn live_repo_settings_ignored() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -174,6 +175,7 @@ async fn live_repo_settings_ignored() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -304,6 +306,7 @@ async fn live_environment_ssh() {
                 skill_dir: None,
                 acp_agent: None,
                 fork: None,
+                approver: false,
             };
             println!("--- {dir}: environment {}", spec.environment.name);
             let (tx, mut rx) = mpsc::channel(4096);
@@ -323,6 +326,7 @@ async fn live_environment_ssh() {
                     permission_cap: None,
                     schedule_id: None,
                     human: false,
+                    approval: None,
                 })
                 .await
                 .unwrap();
@@ -540,6 +544,7 @@ async fn live_environment_ssh_keys() {
                 skill_dir: None,
                 acp_agent: None,
                 fork: None,
+                approver: false,
             };
             println!("--- {dir}: environment {}", spec.environment.name);
             let (tx, mut rx) = mpsc::channel(4096);
@@ -559,6 +564,7 @@ async fn live_environment_ssh_keys() {
                     permission_cap: None,
                     schedule_id: None,
                     human: false,
+                    approval: None,
                 })
                 .await
                 .unwrap();
@@ -696,6 +702,7 @@ async fn live_folder_rules() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -711,6 +718,7 @@ async fn live_folder_rules() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -809,6 +817,7 @@ async fn live_permission_mode_switch() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -832,6 +841,7 @@ async fn live_permission_mode_switch() {
                 permission_cap: None,
                 schedule_id: None,
                 human: false,
+                approval: None,
             })
             .await
             .unwrap();
@@ -971,6 +981,7 @@ async fn live_bash_turn_with_approval() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -988,6 +999,7 @@ async fn live_bash_turn_with_approval() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -1223,6 +1235,7 @@ async fn live_permission_policy() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1241,6 +1254,7 @@ async fn live_permission_policy() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -1365,6 +1379,7 @@ async fn live_ai_title() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1382,6 +1397,7 @@ async fn live_ai_title() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();
@@ -1557,6 +1573,7 @@ async fn live_input_joins_turn() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1571,6 +1588,7 @@ async fn live_input_joins_turn() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     };
     let first = Uuid::now_v7();
     adapter
@@ -1717,6 +1735,7 @@ async fn live_move_resumes_in_the_new_folder() {
         skill_dir: None,
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let input = |text: &str| SessionInput {
         session_id,
@@ -1728,6 +1747,7 @@ async fn live_move_resumes_in_the_new_folder() {
         permission_cap: None,
         schedule_id: None,
         human: false,
+        approval: None,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1859,6 +1879,7 @@ async fn live_hub_skill() {
         skill_dir: Some(plugin.canonicalize().unwrap()),
         acp_agent: None,
         fork: None,
+        approver: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1874,6 +1895,7 @@ async fn live_hub_skill() {
             permission_cap: None,
             schedule_id: None,
             human: false,
+            approval: None,
         })
         .await
         .unwrap();

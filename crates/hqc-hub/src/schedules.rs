@@ -358,6 +358,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         None => {
             let (t, to) = crate::peers::target(app, caller, &a.session).await?;
             crate::peers::not_of_my_room(caller, &t, &to)?;
+            crate::approver::not_an_approver(app, caller, &t, &to).await?;
             (t.id, to)
         }
     };
@@ -685,6 +686,12 @@ async fn send(app: &AppState, r: &ScheduleRow, due: DateTime<Utc>) -> anyhow::Re
     if s.archived || s.system || s.locked_by == "vscode" {
         tracing::warn!(id = %r.id, session_id = %s.id, archived = s.archived, locked_by = %s.locked_by,
             "scheduled run skipped: the session takes no input");
+        return Ok(None);
+    }
+    // An approver takes no message of another session, and a run is the owner's message to it: one
+    // an agent set, other than the approver itself, is skipped (SPEC 0.300).
+    if r.chain.is_some() && r.created_by != Some(s.id) && db::is_approver(&app.db, s.id).await? {
+        tracing::warn!(id = %r.id, session_id = %s.id, "scheduled run skipped: the session decides other sessions' permissions and takes no messages from sessions");
         return Ok(None);
     }
     if s.paused_at.is_some() && r.cron.is_some() {

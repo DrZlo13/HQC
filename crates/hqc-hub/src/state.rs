@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use hqc_proto::{
-    api::{Agent, RoomMode, Session, SpawnedBy},
+    api::{Agent, ApproverInfo, RoomMode, Session, SpawnedBy},
     event::SessionState,
     frame::{LockedBy, PermissionMode, ProcessState, Runtime, SlashCommand, TitleSource},
 };
@@ -58,10 +58,18 @@ pub fn compute_state(i: StateInputs) -> SessionState {
 
 /// Events that count as unread (SPEC §6): the final `agent.message`, requests, peer
 /// messages and `system`, except the worker's log lines in its service session (SPEC
-/// §10.2): they would keep the badge lit.
-const UNREAD_FILTER: &str = "((e.type IN ('approval.request', 'clarify.request', 'peer.message')
+/// §10.2): they would keep the badge lit. Where approvers decide permission requests (SPEC
+/// 0.300) the owner is told of what comes to him: a request given to an approver, the hub's
+/// request to an approver and the approver's reply do not count; a request handed over
+/// (`approval.handover`) and a session an approver stopped do.
+const UNREAD_FILTER: &str = "((((e.type = 'approval.request' AND e.payload->'approver' IS NULL)
+        OR e.type IN ('clarify.request', 'approval.handover'))
+    OR (e.type = 'peer.message' AND e.payload->'approval' IS NULL)
+    OR (e.type = 'approval.response' AND e.payload->>'by' = 'approver'
+        AND e.payload->>'stopped' = 'true')
     OR (e.type = 'system' AND e.payload->>'code' IS DISTINCT FROM 'worker_log'))
-    OR (e.type = 'agent.message' AND e.payload->>'final' = 'true'))";
+    OR (e.type = 'agent.message' AND e.payload->>'final' = 'true'
+        AND e.payload->>'approval_turn' IS DISTINCT FROM 'true'))";
 
 #[derive(Debug, FromRow)]
 struct Aggregates {
@@ -77,6 +85,11 @@ struct Aggregates {
     favorite_at: Option<DateTime<Utc>>,
     /// The label of the session's provider (SPEC 0.144).
     provider_label: Option<String>,
+    /// The address and the title of the session's approver (SPEC 0.300), none for a deleted one.
+    approver_address: Option<String>,
+    approver_title: Option<String>,
+    /// How many sessions that are not archived give their permission requests to this one.
+    approver_for: i64,
 }
 
 /// `sessions.commands` as stored: names before SPEC 0.162, `SlashCommand`s since.
@@ -122,6 +135,7 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
             (SELECT count(*) FROM events e WHERE e.session_id = s.id AND e.delivery = 'pending') AS queue_len,
             {UNANSWERED_FAILED_INPUT} AS has_failed,
             EXISTS (SELECT 1 FROM pending_requests p WHERE p.session_id = s.id AND p.closed_at IS NULL
+                    AND p.approver_id IS NULL
                     AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish')) AS has_open_request,
             COALESCE(r.last_read_seq, 0) AS last_read_seq,
             (SELECT count(*) FROM events e WHERE e.session_id = s.id
@@ -129,7 +143,11 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
             (SELECT p.slug || '/' || sp.slug FROM sessions sp JOIN projects p ON p.id = sp.project_id
                 WHERE sp.id = s.spawned_by) AS spawned_by_address,
             f.created_at AS favorite_at,
-            (SELECT pr.label FROM providers pr WHERE pr.id = s.provider_id) AS provider_label
+            (SELECT pr.label FROM providers pr WHERE pr.id = s.provider_id) AS provider_label,
+            (SELECT p.slug || '/' || ap.slug FROM sessions ap JOIN projects p ON p.id = ap.project_id
+                WHERE ap.id = s.approver_id) AS approver_address,
+            (SELECT ap.title FROM sessions ap WHERE ap.id = s.approver_id) AS approver_title,
+            (SELECT count(*) FROM sessions ap WHERE ap.approver_id = s.id AND NOT ap.archived) AS approver_for
          FROM sessions s
          LEFT JOIN read_cursors r ON r.session_id = s.id AND r.user_id = $1
          LEFT JOIN session_favorites f ON f.session_id = s.id AND f.user_id = $1
@@ -256,6 +274,12 @@ async fn build(
                 paused_at: s.paused_at,
                 room_mode: s.room_mode.as_deref().and_then(RoomMode::parse),
                 room_id: s.room_id,
+                approver: s.approver_id.map(|id| ApproverInfo {
+                    id,
+                    address: a.approver_address.clone(),
+                    title: a.approver_title.clone(),
+                }),
+                approver_for: count(a.approver_for) as u32,
             })
         })
         .collect())

@@ -736,6 +736,12 @@ pub enum HubFrame {
     SessionPermissionMode {
         session_id: Uuid,
         permission_mode: PermissionMode,
+        /// Since SPEC 0.300: the session's permission requests are given to another session
+        /// (the approver); only `true` is sent. Claude Code still runs in `permission_mode`
+        /// (`ask`), the flag only makes the worker rank the session as [`PermissionMode::Auto`]
+        /// where it compares modes ([`PermissionMode::ranked`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approver: bool,
     },
     /// The user changed the session's model: a running agent switches at once, mid-turn too
     /// (Claude Code: from its next model call); `null` is the runtime's default, which a
@@ -765,6 +771,12 @@ pub enum HubFrame {
         /// the reason of the denial.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// Since SPEC 0.300: the address of the approver session that answered the request (the
+        /// `approval.response` event has `by: "approver"`); with a deny `message` the adapter
+        /// puts `[approver session <address>] ` before the text. Absent: the owner (or the
+        /// hub's `auto`) answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approver: Option<String>,
     },
     /// Empty `answers` without `action` means the hub cancelled the request; the adapter
     /// answers the runtime with `deny` and the turn goes on without answers.
@@ -1690,6 +1702,20 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
+    /// The mode that ranks the session where modes are compared (since SPEC 0.300): a session
+    /// whose requests go to an approver ranks as `Auto` though Claude Code runs it in `Ask`; any
+    /// other session ranks as its own mode. The worker and the hub both use this, never the raw
+    /// mode, where a session's own mode meets a cap: the rule of joining a running turn, whether
+    /// a cap holds the session down (the header's lowered turn) and the mode a message leaves
+    /// with. The runtime is still asked for the raw mode.
+    pub fn ranked(self, approver: bool) -> PermissionMode {
+        if approver {
+            Self::Auto
+        } else {
+            self
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ask => "ask",
@@ -1802,6 +1828,10 @@ pub struct SessionStart {
     /// `session.state.permission_mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    /// Since SPEC 0.300: the session's permission requests are given to another session (the
+    /// approver); see [`HubFrame::SessionPermissionMode`]. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approver: bool,
     /// hqc's allow rules of the session's workspace (since SPEC 0.52, T48), as
     /// [`crate::rules`] writes them; later changes come as `workspace.rules`. Absent when
     /// empty.
@@ -2112,6 +2142,21 @@ pub struct SessionInput {
     /// tasks a move stopped in front of the first input after it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub human: bool,
+    /// Since SPEC 0.300: the input is the hub's request to an approver session to decide a
+    /// permission request of the session in `peer.from`. The worker puts its own header
+    /// `[hqc approval request <request_id> from <address>]` before `text` instead of the
+    /// `[hqc peer …]` one; `peer` stays on it, so queueing and joining a running turn follow
+    /// the rules of `send`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<InputApproval>,
+}
+
+/// `session.input.approval` (since SPEC 0.300).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct InputApproval {
+    /// The `request_id` of the permission request the approver is asked to decide.
+    pub request_id: String,
 }
 
 /// `session.input.peer` (SPEC §5.3, §7.1).
@@ -2300,6 +2345,10 @@ mod tests {
             include_str!("../examples/wire/hub.session.permission_mode.json"),
         ),
         (
+            "session.permission_mode",
+            include_str!("../examples/wire/hub.session.permission_mode.approver.json"),
+        ),
+        (
             "session.model",
             include_str!("../examples/wire/hub.session.model.json"),
         ),
@@ -2318,6 +2367,10 @@ mod tests {
         (
             "approval.response",
             include_str!("../examples/wire/hub.approval.response.message.json"),
+        ),
+        (
+            "approval.response",
+            include_str!("../examples/wire/hub.approval.response.approver.json"),
         ),
         (
             "clarify.response",
@@ -3251,6 +3304,83 @@ mod tests {
         assert!(Ask < Auto && Auto < AllowAll);
         assert_eq!(AllowAll.min(Auto), Auto);
         assert_eq!(Auto.min(Ask), Ask);
+    }
+
+    /// SPEC 0.300: a session whose requests go to an approver ranks as `auto`, any other as its
+    /// own mode.
+    #[test]
+    fn an_approver_ranks_the_session_as_auto() {
+        use PermissionMode::{AllowAll, Ask, Auto};
+        for m in [Ask, Auto, AllowAll] {
+            assert_eq!(m.ranked(false), m);
+        }
+        assert_eq!(Ask.ranked(true), Auto);
+    }
+
+    /// SPEC 0.300: the approver flag of `session.start` and `session.permission_mode` and the
+    /// approval of `session.input` are on the wire only when set.
+    #[test]
+    fn the_approver_fields_are_on_the_wire_only_when_set() {
+        let f: Envelope<HubFrame> = serde_json::from_str(include_str!(
+            "../examples/wire/hub.session.permission_mode.approver.json"
+        ))
+        .unwrap();
+        let HubFrame::SessionPermissionMode {
+            permission_mode,
+            approver,
+            ..
+        } = f.body
+        else {
+            panic!("not session.permission_mode");
+        };
+        assert_eq!((permission_mode, approver), (PermissionMode::Ask, true));
+        let plain: Envelope<HubFrame> = serde_json::from_str(include_str!(
+            "../examples/wire/hub.session.permission_mode.json"
+        ))
+        .unwrap();
+        let HubFrame::SessionPermissionMode { approver, .. } = &plain.body else {
+            panic!("not session.permission_mode");
+        };
+        assert!(!approver);
+        assert!(serde_json::to_value(&plain).unwrap()["payload"]
+            .get("approver")
+            .is_none());
+
+        let start: Envelope<HubFrame> =
+            serde_json::from_str(include_str!("../examples/wire/hub.session.start.json")).unwrap();
+        let HubFrame::SessionStart(mut s) = start.body else {
+            panic!("not session.start");
+        };
+        assert!(!s.approver);
+        assert!(serde_json::to_value(&s).unwrap().get("approver").is_none());
+        s.approver = true;
+        assert_eq!(serde_json::to_value(&s).unwrap()["approver"], true);
+
+        let input: SessionInput = serde_json::from_value(json!({
+            "session_id": Uuid::nil(), "event_id": Uuid::nil(), "text": "t",
+            "approval": {"request_id": "req-2"}
+        }))
+        .unwrap();
+        assert_eq!(input.approval.as_ref().unwrap().request_id, "req-2");
+        let mut plain = input.clone();
+        plain.approval = None;
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("approval")
+            .is_none());
+        assert_eq!(
+            serde_json::to_value(&input).unwrap()["approval"],
+            json!({"request_id": "req-2"})
+        );
+
+        let resp: Envelope<HubFrame> = serde_json::from_str(include_str!(
+            "../examples/wire/hub.approval.response.approver.json"
+        ))
+        .unwrap();
+        let HubFrame::ApprovalResponse { approver, .. } = &resp.body else {
+            panic!("not approval.response");
+        };
+        assert_eq!(approver.as_deref(), Some("ops/approver"));
     }
 
     /// T30: a call and its answer share the frame `id` and `request_id`; an error has the one

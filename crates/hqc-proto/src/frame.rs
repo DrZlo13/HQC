@@ -22,6 +22,7 @@ use crate::event::{ClarifyAction, ClarifyAnswer, Event, LiveKind};
 
 /// `{id, type, payload}`; `body` supplies `type` and `payload`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Envelope<T> {
     pub id: String,
     #[serde(flatten)]
@@ -53,6 +54,7 @@ impl<T> Envelope<T> {
 ///   wrote it into the agent's history without a turn (a Stop, SPEC §8.1);
 /// - otherwise `{}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Ack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<Uuid>,
@@ -79,6 +81,7 @@ pub(crate) fn is_zero(n: &u32) -> bool {
 /// `session.state.activity` (since SPEC 0.179): what the agent waits on now, shown in the
 /// chat's activity line instead of "Agent is working" (SPEC §5.4, §17.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Activity {
     /// A request to the model API failed and will be retried.
@@ -97,6 +100,7 @@ pub enum Activity {
 /// option, SPEC §8.2): `session.state.agent_options`, and per agent in the worker's
 /// `capabilities.acp_agents[].config`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AgentOption {
     /// The agent's id of the option, as `session/set_config_option` takes it.
     pub id: String,
@@ -114,6 +118,7 @@ pub struct AgentOption {
 
 /// A value of an [`AgentOption`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AgentOptionValue {
     pub value: String,
     /// The agent's name of it. Absent — `value`.
@@ -128,6 +133,7 @@ pub const AGENT_OPTION_CATEGORIES: [&str; 2] = ["model", "thought_level"];
 
 /// `error {code, message, retryable, details?}` (SPEC §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WireError {
     /// One of [`error_code`]; the list is open, an unknown code is treated as `internal`.
     pub code: String,
@@ -160,6 +166,7 @@ pub mod error_code {
 
 /// Frames sent by the worker (SPEC §5.4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", content = "payload")]
 pub enum WorkerFrame {
     #[serde(rename = "hello")]
@@ -184,6 +191,7 @@ pub enum WorkerFrame {
         /// `session_id` the frame is only a holder report: the hub finds the session by
         /// `runtime_session_id` and ignores `process_state` and `locked_by`.
         #[serde(default, skip_serializing_if = "Option::is_none", with = "maybe_null")]
+        #[cfg_attr(test, ts(optional, as = "Option<HeldBy>"))]
         held_by: Option<Option<HeldBy>>,
         /// Slash commands the runtime offers, without the `/` (Claude Code: the answer to
         /// `initialize`, `system/commands_changed`, `system/init`, SPEC §8.1). Absent — not
@@ -296,6 +304,7 @@ pub enum WorkerFrame {
 /// commands it started that the runtime still lists (Claude Code, §8.1). The hub tells the agent
 /// with a note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SubagentLeftovers {
     pub session_id: Uuid,
     /// The subagent's task (Claude Code: the `description` of its `task_started`).
@@ -307,6 +316,7 @@ pub struct SubagentLeftovers {
 
 /// One command of [`SubagentLeftovers`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LeftoverCommand {
     /// The runtime's id of the task, which its own tool for stopping a task takes.
     pub task_id: String,
@@ -320,6 +330,7 @@ pub struct LeftoverCommand {
 /// subagents of the session's agent that have just run through another `long_run_note` of the
 /// worker (55 minutes unless written). The hub tells the agent with a note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LongRuns {
     pub session_id: Uuid,
     pub tasks: Vec<LongRun>,
@@ -327,6 +338,7 @@ pub struct LongRuns {
 
 /// One task of [`LongRuns`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LongRun {
     /// The runtime's id of the task, which its own tool for stopping a task takes.
     pub task_id: String,
@@ -343,6 +355,7 @@ pub struct LongRun {
 /// `session.start`, which the hub checks together with the worker that runs the session. A
 /// fast tool is answered at once with `mcp.result` under the same frame `id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpCall {
     pub request_id: String,
     pub session_token: String,
@@ -363,6 +376,7 @@ pub struct McpCall {
 /// token or sign-in it keeps. `method` is `initialize`, `tools/list` or `tools/call`. The
 /// answer is `mcp.result` whose `result` is [`UpstreamAnswer`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpUpstream {
     pub request_id: String,
     pub session_token: String,
@@ -375,6 +389,7 @@ pub struct McpUpstream {
 /// The `result` of the `mcp.result` that answers [`McpUpstream`]: the server's JSON-RPC result
 /// itself, or (a result over [`crate::mcp::UPSTREAM_INLINE`]) the artifact the hub stored it as.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum UpstreamAnswer {
     Upstream(serde_json::Value),
@@ -383,6 +398,7 @@ pub enum UpstreamAnswer {
 
 /// A large upstream result, stored by the hub as a short-lived artifact of the owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct UpstreamArtifact {
     pub id: Uuid,
     pub size: u64,
@@ -391,6 +407,7 @@ pub struct UpstreamArtifact {
 
 /// `mcp.cancel {request_id, reason}` (SPEC §5.2, §7.2): one of [`crate::mcp::cancel_reason`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpCancel {
     pub request_id: String,
     pub reason: String,
@@ -398,6 +415,7 @@ pub struct McpCancel {
 
 /// `mcp.result {request_id, result | error}` (SPEC §5.2, §5.3): exactly one of the two.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpResult {
     pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -439,6 +457,7 @@ impl McpResult {
 /// The one shape of every tool error (SPEC §7): `code` is one of
 /// [`crate::mcp::error_code`], the list is open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpError {
     pub code: String,
     pub message: String,
@@ -458,6 +477,7 @@ impl McpError {
 /// options [`worker_approval::ONCE`] / [`worker_approval::DENY`]. Sent again with the same
 /// `request_id` after a reconnect while the worker still waits; the hub stores it once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkerApprovalRequest {
     pub request_id: String,
     /// One of [`worker_approval`]'s kinds; the list is open.
@@ -486,6 +506,7 @@ pub mod worker_approval {
 /// the nil uuid). `author` is replaced by the hub too: the workspace owner for
 /// `user.message`, the session's agent otherwise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MirrorEvent {
     /// The mirrored workspace (`mirror.set`) the transcript's `cwd` lies in.
     pub workspace_path: String,
@@ -504,6 +525,7 @@ pub struct MirrorEvent {
     /// As in `session.state`: absent without registry data, `null` when no process
     /// outside hqc holds the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "maybe_null")]
+    #[cfg_attr(test, ts(optional, as = "Option<HeldBy>"))]
     pub held_by: Option<Option<HeldBy>>,
 }
 
@@ -513,6 +535,7 @@ pub const MIRROR_RECENT_S: u64 = 30;
 /// A slash command of the runtime (since SPEC 0.162; Claude Code: the `commands` of its
 /// answer to `initialize` and of `system/commands_changed`, SPEC §8.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SlashCommand {
     /// Without the `/`.
     pub name: String,
@@ -527,6 +550,7 @@ pub struct SlashCommand {
 /// A live Claude Code process outside hqc that holds a transcript open (SPEC §9.3): an entry
 /// of `<claude config>/sessions/<pid>.json` whose process exists and is not the worker's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HeldBy {
     /// `entrypoint` of the entry: `claude-vscode` for the VS Code extension, `cli`,
     /// `sdk-cli` and others; the list is open.
@@ -560,6 +584,7 @@ pub mod maybe_null {
 /// `workspace.list_candidates {request_id}` -> `result` [`CandidatesResult`] (SPEC §5.3,
 /// §9.1). `request_id` equals the frame `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ListCandidates {
     pub request_id: String,
 }
@@ -568,6 +593,7 @@ pub struct ListCandidates {
 /// every workspace with `mirror_enabled` after `hello` and when one is created; the worker
 /// mirrors only paths inside its `allowed_roots`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MirrorSet {
     pub workspace_path: String,
     pub enabled: bool,
@@ -581,6 +607,7 @@ pub struct MirrorSet {
 
 /// One element of [`MirrorSet::sessions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MirrorSince {
     pub runtime_session_id: String,
     pub since_ts: DateTime<Utc>,
@@ -592,6 +619,7 @@ pub struct MirrorSince {
 /// and the workspace), or, for a session without workspace (`null`), its scratch folder
 /// `<scratch_root>/<session_id>`. Nothing else is deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionCleanup {
     pub session_id: Uuid,
     pub workspace_path: Option<String>,
@@ -604,11 +632,13 @@ pub struct SessionCleanup {
 /// Result of `workspace.list_candidates`: working directories (from the records' `cwd`)
 /// that have Claude Code transcripts, inside the worker's `allowed_roots`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CandidatesResult {
     pub candidates: Vec<Candidate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Candidate {
     pub path: String,
     pub sessions_count: u32,
@@ -627,6 +657,7 @@ pub struct Candidate {
 // size is not worth a box at every construction and match.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", content = "payload")]
 pub enum HubFrame {
     /// Reply to `hello`; a rejected `hello` gets `error` `protocol_version_unsupported`.
@@ -830,6 +861,7 @@ pub enum HubFrame {
 /// checks it itself (inside `allowed_roots` after resolving its parent, not existing, not
 /// overlapping a workspace it knows) and creates it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceCreate {
     pub request_id: String,
     pub path: String,
@@ -839,6 +871,7 @@ pub struct WorkspaceCreate {
 
 /// What a new workspace is made from (`kind`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkspaceSource {
     /// `git clone [--branch <branch>] -- <url> <path>` in the environment of `path`; `url` as
@@ -870,6 +903,7 @@ pub enum WorkspaceSource {
 /// `canonical`, or it was not made (`error`, a message for the user; the worker removed what it
 /// had created).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceCreated {
     pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -881,6 +915,7 @@ pub struct WorkspaceCreated {
 /// `workspace.inspect {request_id, path}` -> `result` [`WorkspaceInspectResult`] (T45, SPEC
 /// §5.3). `request_id` equals the frame `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspacePath {
     pub request_id: String,
     pub path: String,
@@ -891,6 +926,7 @@ pub struct WorkspacePath {
 /// uncommitted files, so a worktree is removed with `git worktree remove --force`; a clone's
 /// folder is deleted either way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceDelete {
     pub request_id: String,
     pub path: String,
@@ -900,6 +936,7 @@ pub struct WorkspaceDelete {
 
 /// Result of `workspace.inspect`: what deleting the folder would lose.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceInspectResult {
     /// The folder is a git work tree (it has a `.git`); otherwise the lists are empty.
     pub git: bool,
@@ -914,6 +951,7 @@ pub struct WorkspaceInspectResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Unpushed {
     pub branch: String,
     pub commits: u32,
@@ -926,6 +964,7 @@ pub const MAX_UNPUSHED: usize = 100;
 
 /// Result of `workspace.delete`: `removed: false` when the folder was gone already.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceDeleteResult {
     pub removed: bool,
 }
@@ -1045,6 +1084,7 @@ pub fn is_branch_exists(error: &str) -> bool {
 /// first final answer of the session, each cut by the hub to [`MAX_TITLE_INPUT`] characters.
 /// `request_id` equals the frame `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TitleRequest {
     pub request_id: String,
     pub session_id: Uuid,
@@ -1054,6 +1094,7 @@ pub struct TitleRequest {
 
 /// Result of `title.request`: one line of at most [`MAX_TITLE`] characters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TitleResult {
     pub title: String,
 }
@@ -1066,6 +1107,7 @@ pub const MAX_TITLE: usize = 60;
 /// `fs.stat {request_id, path}` -> `result` [`FsStatResult`]. `request_id` equals the frame
 /// `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FsStat {
     pub request_id: String,
     /// Absolute path on the worker.
@@ -1081,6 +1123,7 @@ pub struct FsStat {
 /// `allowed_roots`, a path its subfolders. A path outside `allowed_roots` is answered with
 /// `error {invalid_frame}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FsListDirs {
     pub request_id: String,
     pub path: Option<String>,
@@ -1088,6 +1131,7 @@ pub struct FsListDirs {
 
 /// `result {request_id, ...}`: the body depends on the request it answers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RequestResult {
     pub request_id: String,
     #[serde(flatten)]
@@ -1095,6 +1139,7 @@ pub struct RequestResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum ResultBody {
     FsStat(FsStatResult),
@@ -1118,6 +1163,7 @@ pub enum ResultBody {
 
 /// `provider.probe {request_id, base_url}` -> `result {provider_probe}` (since SPEC 0.236).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderProbeRequest {
     pub request_id: String,
     pub base_url: String,
@@ -1125,6 +1171,7 @@ pub struct ProviderProbeRequest {
 
 /// What the endpoint said of itself; `error` when it could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderProbe {
     pub models: Vec<ProbedModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1133,6 +1180,7 @@ pub struct ProviderProbe {
 
 /// A model the endpoint lists, with its context window when the endpoint gives one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProbedModel {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1140,6 +1188,7 @@ pub struct ProbedModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderProbeResult {
     pub provider_probe: ProviderProbe,
 }
@@ -1148,6 +1197,7 @@ pub struct ProviderProbeResult {
 /// 0.219): `event_id` is the input of an earlier `session.input`; `request_id` equals the frame
 /// `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct InputRef {
     pub request_id: String,
     pub session_id: Uuid,
@@ -1157,6 +1207,7 @@ pub struct InputRef {
 /// Result of `session.input_now`: `false` when the agent had taken the input already, so
 /// nothing moved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct InputNowResult {
     pub sent_now: bool,
 }
@@ -1164,6 +1215,7 @@ pub struct InputNowResult {
 /// Result of `session.withdraw`: `true` when the input is gone from the worker and the agent
 /// will never see it, `false` when the agent had taken it already.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct InputWithdrawnResult {
     pub withdrawn: bool,
 }
@@ -1171,6 +1223,7 @@ pub struct InputWithdrawnResult {
 /// `claude.auth {request_id}` -> `result {claude_auth}`; `claude.login {request_id}` ->
 /// `result {login}` (since SPEC 0.185). `request_id` equals the frame `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeAuthRequest {
     pub request_id: String,
 }
@@ -1178,6 +1231,7 @@ pub struct ClaudeAuthRequest {
 /// How the worker's own Claude Code is signed in, as `claude auth status` reports it in the
 /// worker's environment (since SPEC 0.185). Nothing secret: no token.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeAuthStatus {
     pub logged_in: bool,
     /// `claude.ai` (a subscription), `console` (API billing), …; absent when signed out.
@@ -1199,18 +1253,21 @@ pub struct ClaudeAuthStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeAuthResult {
     pub claude_auth: ClaudeAuthStatus,
 }
 
 /// A sign-in under way: the page the owner signs in on, which gives the code to send back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeLogin {
     pub login_id: String,
     pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeLoginResult {
     pub login: ClaudeLogin,
 }
@@ -1218,6 +1275,7 @@ pub struct ClaudeLoginResult {
 /// `claude.login_code {request_id, login_id, code}` -> `result {login_done}` (since SPEC
 /// 0.185). The code is used once and never logged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeLoginCode {
     pub request_id: String,
     pub login_id: String,
@@ -1226,6 +1284,7 @@ pub struct ClaudeLoginCode {
 
 /// `claude.login_cancel {request_id, login_id}` -> `ack`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeLoginCancel {
     pub request_id: String,
     pub login_id: String,
@@ -1233,6 +1292,7 @@ pub struct ClaudeLoginCancel {
 
 /// How a sign-in ended: `ok`, the CLI's words when it did not, and the status after it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeLoginDone {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1241,6 +1301,7 @@ pub struct ClaudeLoginDone {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClaudeLoginDoneResult {
     pub login_done: ClaudeLoginDone,
 }
@@ -1248,6 +1309,7 @@ pub struct ClaudeLoginDoneResult {
 /// A value that is never printed: `Debug` shows its length only, so a frame that is logged
 /// with `{:?}` does not carry it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(transparent)]
 pub struct SecretValue(pub String);
 
@@ -1259,6 +1321,7 @@ impl std::fmt::Debug for SecretValue {
 
 /// What `secret.put` gives (SPEC §5.3, since 0.147).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SecretKind {
     /// A file `$HQC_SECRETS/<name>` of the agent's process.
@@ -1323,6 +1386,7 @@ fn check_vault_line(what: &str, s: &str) -> Result<(), String> {
 /// `passphrase` decrypts a key and is not kept; `remember` keeps an `ssh_key` for the session's
 /// workspace (`ssh_keygen` always does); `comment` is the comment of a made key. Never logged, never in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SecretPut {
     pub request_id: String,
     pub session_id: Uuid,
@@ -1344,11 +1408,13 @@ pub struct SecretPut {
 
 /// Result of `secret.put`: `{secret: {...}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SecretPutResult {
     pub secret: SecretOutcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SecretOutcome {
     /// What the agent is told: where the secret is, or that the key is loaded. Never the value.
     pub note: String,
@@ -1368,18 +1434,21 @@ pub struct SecretOutcome {
 
 /// `workspace.keys {request_id, path}` -> `result` [`WorkspaceKeysResult`] (since SPEC 0.147).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceKeysRequest {
     pub request_id: String,
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceKeysResult {
     pub keys: Vec<WorkspaceKey>,
 }
 
 /// A key remembered for a workspace: its name and fingerprint, never the key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceKey {
     pub name: String,
     pub fingerprint: String,
@@ -1387,6 +1456,7 @@ pub struct WorkspaceKey {
 
 /// `workspace.key_delete {request_id, path, name}` -> `result` [`WorkspaceKeyDeleteResult`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceKeyDelete {
     pub request_id: String,
     pub path: String,
@@ -1394,6 +1464,7 @@ pub struct WorkspaceKeyDelete {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceKeyDeleteResult {
     pub key_deleted: bool,
 }
@@ -1403,6 +1474,7 @@ pub struct WorkspaceKeyDeleteResult {
 /// not tell whether the path exists: `{exists: false, is_dir: false,
 /// inside_allowed_roots: false}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FsStatResult {
     pub exists: bool,
     pub is_dir: bool,
@@ -1419,11 +1491,13 @@ pub struct FsStatResult {
 /// Result of `fs.list_dirs`: folders only, no hidden ones, sorted by name, at most
 /// [`MAX_DIR_ENTRIES`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FsListDirsResult {
     pub entries: Vec<DirEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DirEntry {
     pub name: String,
     /// Absolute path, to pass back as `fs.list_dirs.path` or as a workspace path.
@@ -1434,6 +1508,7 @@ pub struct DirEntry {
 pub const MAX_DIR_ENTRIES: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Hello {
     pub protocol_version: u32,
     /// A fresh uuid per worker process (SPEC §5.4, §17.3). The hub treats only a change of
@@ -1483,6 +1558,7 @@ pub const DEFAULT_ENVIRONMENT: &str = "default";
 /// A plain name (`"default"`, as workers before 0.56 send) reads as an environment without
 /// rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(from = "EnvironmentWire")]
 pub struct EnvironmentInfo {
     pub name: String,
@@ -1498,6 +1574,7 @@ pub struct EnvironmentInfo {
 
 /// `[environments.<name>.permissions]` (SPEC §14).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnvPermissions {
     /// Rules of the worker's `deny` lifted for this environment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1554,6 +1631,7 @@ impl From<EnvironmentWire> for EnvironmentInfo {
 /// `[[env_bindings]]` (SPEC §14): the folders of an environment. `path` is canonical on the
 /// worker when it existed at start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnvBinding {
     pub path: String,
     pub environment: String,
@@ -1577,6 +1655,7 @@ pub fn binding_for<'a>(bindings: &'a [EnvBinding], path: &str) -> Option<&'a Env
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Runtime {
     ClaudeCode,
@@ -1596,6 +1675,7 @@ pub enum Runtime {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     /// Ask the worker owner (`approval.request`).
@@ -1629,6 +1709,7 @@ impl PermissionMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessState {
     Stopped,
@@ -1642,6 +1723,7 @@ pub enum ProcessState {
 /// creation, `PATCH` or an agent's `hqc_rename`. The hub
 /// replaces a `default` or `runtime` title with the runtime's, never a `user` one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TitleSource {
     #[default]
@@ -1661,6 +1743,7 @@ impl TitleSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LockedBy {
     None,
@@ -1671,6 +1754,7 @@ pub enum LockedBy {
 /// `session.start.mode` (SPEC §5.3): `new` if the hub has never sent `session.start` for the
 /// session, else `resume`. The worker calls `start` or `resume` of the adapter accordingly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum StartMode {
     New,
@@ -1680,6 +1764,7 @@ pub enum StartMode {
 /// `session.start` (SPEC §5.3). Optional fields are omitted when absent;
 /// `workspace_path` is explicitly `null` for a session without workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionStart {
     pub session_id: Uuid,
     pub mode: StartMode,
@@ -1767,6 +1852,7 @@ pub struct SessionStart {
 /// model behind it. Nothing in it is secret; a key, if the endpoint needs one, is only in the
 /// worker's `worker.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Provider {
     /// The owner's name of it, the `[providers.<name>]` a worker allows.
     pub name: String,
@@ -1783,6 +1869,7 @@ pub struct Provider {
 /// Usage limits of the worker's account (SPEC §5.4 `worker.limits`): Claude Code's
 /// `rate_limit_event`, its `unifiedWindows`. A window it does not name is absent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Limits {
     /// The 5-hour window ("Current session" of `/usage`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1803,6 +1890,7 @@ pub struct Limits {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LimitWindow {
     /// Used share, 0..1.
     pub utilization: f64,
@@ -1814,6 +1902,7 @@ pub struct LimitWindow {
 /// `runtime_session_id` in the session's folder, up to and including the record of the first
 /// of `at_event_ids` (events of the source session, newest first) found in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ForkFrom {
     pub runtime_session_id: String,
     pub at_event_ids: Vec<Uuid>,
@@ -1826,6 +1915,7 @@ pub struct ForkFrom {
 /// exist (or is not a directory) is answered with `error` `workspace_missing` (SPEC 0.282);
 /// another refused path with `invalid_frame`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceRules {
     pub workspace_path: String,
     #[serde(default)]
@@ -1836,6 +1926,7 @@ pub struct WorkspaceRules {
 /// (since SPEC 0.52, T48): the rules that decide tool calls in a workspace, and optionally
 /// how the worker would decide one command or tool. `request_id` equals the frame `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PermissionsInspect {
     pub request_id: String,
     pub path: String,
@@ -1850,6 +1941,7 @@ pub struct PermissionsInspect {
 /// `request_id` equals the frame `id`. A `task_id` that is not [`valid_history_task_id`] is
 /// answered with `error {invalid_frame}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SubagentHistory {
     pub request_id: String,
     pub session_id: Uuid,
@@ -1868,6 +1960,7 @@ pub struct SubagentHistory {
 /// [`MAX_SUBAGENT_HISTORY`] and [`MAX_SUBAGENT_HISTORY_BYTES`], oldest first, without `seq`;
 /// `truncated` when any was left out. No transcript: no events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SubagentHistoryResult {
     pub events: Vec<Event>,
     pub truncated: bool,
@@ -1919,6 +2012,7 @@ pub mod rule_source {
 
 /// Result of `permissions.inspect`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct InspectResult {
     /// `[permissions] mode` of the worker: the mode of a session that asks for none.
     pub mode: PermissionMode,
@@ -1935,6 +2029,7 @@ pub struct InspectResult {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RuleSource {
     /// One of [`rule_source`].
     pub source: String,
@@ -1950,6 +2045,7 @@ pub struct RuleSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// Not run, not asked about.
@@ -1962,6 +2058,7 @@ pub enum Verdict {
 
 /// How the worker's matcher decides a command or tool in the folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CheckResult {
     pub verdict: Verdict,
     /// The deciding rule and its source: the deny rule, or the allow rule of a command of one
@@ -1981,6 +2078,7 @@ pub struct CheckResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionInput {
     pub session_id: Uuid,
     /// `event_id` of the `user.message` / `peer.message` being delivered.
@@ -2018,6 +2116,7 @@ pub struct SessionInput {
 
 /// `session.input.peer` (SPEC §5.3, §7.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PeerHeader {
     /// `<project-slug>/<session-slug>` of the sender.
     pub from: String,
@@ -2029,6 +2128,7 @@ pub struct PeerHeader {
 
 /// An earlier side question with its answer, in `session.side_question.history` (SPEC 0.232).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SideExchange {
     pub question: String,
     pub response: String,
@@ -2036,6 +2136,7 @@ pub struct SideExchange {
 
 /// One buffered `send` message in `session.input.peer_prefix` (SPEC §5.3, §7.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PeerPrefix {
     /// `<project-slug>/<session-slug>` of the sender.
     pub from: String,

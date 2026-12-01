@@ -13,6 +13,7 @@ use crate::event::{Delivery, SessionState};
 
 /// Client -> hub.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type")]
 pub enum ClientFrame {
     /// Stored events with `seq > after_seq` (default 0), then `subscribed`, then the live
@@ -34,6 +35,7 @@ pub enum ClientFrame {
 
 /// Hub -> client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type")]
 pub enum ServerFrame {
     /// The event exactly as stored (SPEC §3 Event, raw JSON, SPEC §5.2); `agent.delta`
@@ -91,6 +93,7 @@ pub enum ServerFrame {
 
 /// The compact session line of `summary` / `session.summary` (SPEC §6, §17.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionSummary {
     pub session_id: Uuid,
     pub project_id: Uuid,

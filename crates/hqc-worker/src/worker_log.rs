@@ -225,9 +225,7 @@ impl RateLimit {
     }
 }
 
-/// The `system` event of a log line, as JSON: `level` is not a field of the typed
-/// [`EventKind::System`], so it is added to the payload here (SPEC §4: unknown payload fields
-/// are kept and ignored by readers that do not know them).
+/// The `system` event of a log line, as JSON.
 pub fn event(session_id: Uuid, line: &LogLine) -> serde_json::Value {
     let text: String = hqc_proto::replace_nul(&line.text)
         .chars()
@@ -237,6 +235,7 @@ pub fn event(session_id: Uuid, line: &LogLine) -> serde_json::Value {
         session_id,
         Author::System,
         EventKind::System {
+            level: Some(line.level.into()),
             text,
             code: CODE.into(),
             call_id: None,
@@ -251,9 +250,7 @@ pub fn event(session_id: Uuid, line: &LogLine) -> serde_json::Value {
         },
     );
     ev.ts = line.ts;
-    let mut v = serde_json::to_value(&ev).expect("events serialize");
-    v["payload"]["level"] = line.level.into();
-    v
+    serde_json::to_value(&ev).expect("events serialize")
 }
 
 fn skipped(n: u64) -> LogLine {

@@ -662,6 +662,7 @@ pub const MAX_FILES: usize = 32;
 /// artifact the target attached during its answering turn. The asking worker downloads it
 /// into its own inbox and gives the agent a [`ReplyFile`] instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReplyArtifact {
     pub artifact_id: Uuid,
     pub name: String,
@@ -672,6 +673,7 @@ pub struct ReplyArtifact {
 /// the `error` that stopped it. `artifact_id` (T51): the hub's copy, which the asker's client
 /// opens and which the agent may pass on in `files`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReplyFile {
     pub artifact_id: Uuid,
     pub name: String,
@@ -688,6 +690,7 @@ pub struct ReplyFile {
 /// (`PUT /worker/artifacts`, SPEC §12) and sends the artifact instead of the path; `name`
 /// and `kind` went with the upload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct AttachCall {
     pub artifact_id: Uuid,
@@ -699,6 +702,7 @@ pub struct AttachCall {
 /// zip itself and uploads it as an artifact of kind `site` (`PUT /worker/artifacts`, SPEC §12);
 /// `path` is the canonical path it packed, for the card that asks the owner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct PublishCall {
     pub artifact_id: Uuid,

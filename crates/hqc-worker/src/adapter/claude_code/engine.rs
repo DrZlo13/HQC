@@ -2073,6 +2073,7 @@ impl Core {
                 None => format!("Model not switched: {why}"),
             };
             let mut out = vec![self.emit_new(EventKind::System {
+                level: None,
                 text: t,
                 code: MODEL_NOT_SWITCHED.into(),
                 call_id: None,
@@ -3851,6 +3852,7 @@ impl Core {
             self.session_id,
             Author::System,
             EventKind::System {
+                level: None,
                 text: t,
                 code: TASK_NOTIFICATION.into(),
                 call_id: v["tool_use_id"].as_str().map(str::to_owned).or(started),
@@ -4019,6 +4021,7 @@ impl Core {
             self.session_id,
             Author::System,
             EventKind::System {
+                level: None,
                 text,
                 code: code.into(),
                 call_id: None,
@@ -4069,6 +4072,7 @@ impl Core {
         self.model = Some(kept.clone());
         vec![
             self.emit_new(EventKind::System {
+                level: None,
                 text: t,
                 code: MODEL_NOT_SWITCHED.into(),
                 call_id: None,
@@ -4899,6 +4903,7 @@ pub fn goal_event(session_id: Uuid, g: &GoalRecord) -> Event {
         session_id,
         Author::System,
         EventKind::System {
+            level: None,
             text: t,
             code: GOAL.into(),
             call_id: None,

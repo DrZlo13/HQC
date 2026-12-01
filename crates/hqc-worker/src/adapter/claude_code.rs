@@ -1202,6 +1202,7 @@ impl ClaudeCodeAdapter {
                 self.session_id,
                 Author::System,
                 EventKind::System {
+                    level: None,
                     text: format!("{why}: the agent runs without the browser"),
                     code: BROWSER_REFUSED.into(),
                     call_id: None,
@@ -1223,6 +1224,7 @@ impl ClaudeCodeAdapter {
                 self.session_id,
                 Author::System,
                 EventKind::System {
+                    level: None,
                     text: format!("{why}: the agent runs on Claude Code's own endpoint"),
                     code: PROVIDER_REFUSED.into(),
                     call_id: None,
@@ -1247,6 +1249,7 @@ impl ClaudeCodeAdapter {
                 self.session_id,
                 Author::System,
                 EventKind::System {
+                    level: None,
                     text: TRANSCRIPT_MISSING_TEXT.into(),
                     code: TRANSCRIPT_MISSING.into(),
                     call_id: None,

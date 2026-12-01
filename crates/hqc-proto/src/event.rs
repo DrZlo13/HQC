@@ -19,6 +19,7 @@ pub const CLAUDE_RECORD_NS: Uuid = Uuid::from_bytes([
 
 /// `{kind: user|agent|system, id}`; a system author has no `id` (SPEC §3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Author {
     User {
@@ -33,6 +34,7 @@ pub enum Author {
 
 /// Chain bookkeeping for agent->agent traffic (SPEC §7.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Chain {
     pub chain_id: Uuid,
     pub depth: u8,
@@ -53,6 +55,7 @@ pub struct Chain {
 /// Delivery of `user.message` / `peer.message` to the runtime (SPEC §3 Event, §5.2).
 /// The timestamp is the sibling field `Event::delivered_at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
     Pending,
@@ -66,6 +69,7 @@ pub enum Delivery {
 /// Session state as computed by the hub (SPEC §17.1), also used in `status` events.
 /// Variants are listed in priority order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
     Archived,
@@ -84,6 +88,7 @@ pub enum SessionState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalCanonical {
     Once,
@@ -102,6 +107,7 @@ pub const OPTION_SERVER_SESSION: &str = "server_session";
 pub const OPTION_SERVER_ALWAYS: &str = "server_always";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ApprovalOption {
     pub id: String,
     pub label: String,
@@ -114,6 +120,7 @@ pub struct ApprovalOption {
 
 /// `approval.option.grant`: where a standing allowance is kept and the rules it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OptionGrant {
     pub place: GrantPlace,
     /// The rules, as Claude Code writes a rule: `toolName` or `toolName(ruleContent)`; at most
@@ -127,6 +134,7 @@ pub struct OptionGrant {
 
 /// `OptionGrant.place`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum GrantPlace {
     /// The worker's memory, until the agent's process ends.
@@ -141,6 +149,7 @@ pub enum GrantPlace {
 /// `approval.request.policy_hint`: a rule of the worker's `[permissions]` matches the call
 /// (SPEC §8.1, §14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyHint {
     Allow,
@@ -152,6 +161,7 @@ pub enum PolicyHint {
 /// One simple part of a command and the hqc rule the worker suggests for it (T48); `rule`
 /// absent: none (an unknown first word, `git -C` with a path outside the workspace).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RuleSuggestion {
     pub part: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +170,7 @@ pub struct RuleSuggestion {
 
 /// Why an open approval or clarify request was closed without an answer (SPEC §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CancelReason {
     Timeout,
@@ -176,6 +187,7 @@ pub enum CancelReason {
 /// `clarify.response.action` (since SPEC 0.180): what the person did with an MCP server's
 /// request (`clarify.request.server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ClarifyAction {
     /// The answers are the input, also none (the link's Done).
@@ -186,6 +198,7 @@ pub enum ClarifyAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PeerMode {
     Send,
@@ -195,6 +208,7 @@ pub enum PeerMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactKind {
     File,
@@ -212,6 +226,7 @@ pub enum ArtifactKind {
 /// One question of `clarify.request` (SPEC §4). The Claude Code adapter maps `id` to the
 /// question text that `AskUserQuestion` expects in `answers` (SPEC §8.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ClarifyQuestion {
     pub id: String,
     pub text: String,
@@ -241,6 +256,7 @@ pub struct ClarifyQuestion {
 
 /// The kind of a free-text answer of an MCP server's form field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AnswerInput {
     Integer,
@@ -251,6 +267,7 @@ pub enum AnswerInput {
 
 /// The secret an `hqc_secret` card asks for (SPEC §4, since 0.147).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SecretAsk {
     pub name: String,
     pub kind: crate::frame::SecretKind,
@@ -276,6 +293,7 @@ pub struct SecretAsk {
 /// cron job of the agent (`task_id` its job id, `description` its prompt, `activity` its
 /// schedule in words, `call_id` of its `CronCreate`, `due_in_ms`), neither `stoppable`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LiveSubagent {
     pub task_id: String,
     /// Its task (Claude Code: `description` of its `task_started`).
@@ -318,6 +336,7 @@ pub struct LiveSubagent {
 /// One schedule of `schedules.live` (SPEC §4, since 0.169): an enabled schedule of the session
 /// with a next run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LiveSchedule {
     pub schedule_id: Uuid,
     pub message: String,
@@ -334,6 +353,7 @@ pub struct LiveSchedule {
 
 /// What a row of `subagents.live` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LiveKind {
     Agent,
@@ -351,6 +371,7 @@ pub enum LiveKind {
 /// A request to the model API that failed and will be retried (SPEC §4, §5.4; Claude Code:
 /// `system/api_retry`, a subagent's `subagent_retry`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ApiRetry {
     pub attempt: u32,
     pub max_retries: u32,
@@ -364,6 +385,7 @@ pub struct ApiRetry {
 /// The subagent that asks in `approval.request` and `clarify.request` (SPEC §4, since 0.181):
 /// its `task_id` as `subagents.live` names it, and its task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RequestSubagent {
     pub task_id: String,
     pub description: String,
@@ -372,6 +394,7 @@ pub struct RequestSubagent {
 /// What a background task spent, in `system task_notification` (SPEC §4, since 0.181; Claude
 /// Code: the `usage` of its `task_notification`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TaskUsage {
     pub total_tokens: u64,
     pub tool_uses: u64,
@@ -380,6 +403,7 @@ pub struct TaskUsage {
 
 /// The tokens behind a `usage`'s `cost_usd` (SPEC §4, since 0.285).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CostTokens {
     pub input: u64,
     pub output: u64,
@@ -389,6 +413,7 @@ pub struct CostTokens {
 
 /// How far a task of the agent's task list is (SPEC §4, since 0.223).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Pending,
@@ -400,6 +425,7 @@ pub enum TaskStatus {
 
 /// One task of the agent's task list in `tasks` (SPEC §4, since 0.223).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AgentTask {
     pub subject: String,
     pub status: TaskStatus,
@@ -411,6 +437,7 @@ pub struct AgentTask {
 
 /// An answer in `clarify.response.answers`: one string, or several for `multi` questions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum ClarifyAnswer {
     One(String),
@@ -419,6 +446,7 @@ pub enum ClarifyAnswer {
 
 /// Event payloads, SPEC §4. The `type` discriminator uses the spec's dotted names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", content = "payload")]
 pub enum EventKind {
     #[serde(rename = "user.message")]
@@ -444,6 +472,15 @@ pub enum EventKind {
         /// when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         quiet: bool,
+        /// With `joined` or `quiet` (since SPEC 0.221): the `seq` of the last event of the
+        /// session that is no input, stored before the hub took the ack; set by the hub in the
+        /// same write (SPEC §6). Absent when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joined_after: Option<i64>,
+        /// The owner typed it in the input route (since SPEC 0.219): the only kind of message
+        /// that can be taken back or sent now. Set by the hub; absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        human: bool,
     },
     /// Transport only, never stored (SPEC §4, §5.2).
     #[serde(rename = "agent.delta")]
@@ -639,6 +676,16 @@ pub enum EventKind {
         /// 0.108); absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         during_text: bool,
+        /// As on `user.message`: on a room's input and on a message of mode `send` (since SPEC
+        /// 0.172 and 0.174, §17.2). Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        joined: bool,
+        /// As on `user.message` (since SPEC 0.231). Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
+        /// As on `user.message` (since SPEC 0.221).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joined_after: Option<i64>,
     },
     #[serde(rename = "usage")]
     Usage {
@@ -702,6 +749,9 @@ pub enum EventKind {
     System {
         text: String,
         code: String,
+        /// Only with `worker_log`, a log line of the worker (SPEC §10.2): `warn` or `error`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<String>,
         /// Only with `task_notification`: `call_id` of the `tool.call` that started the task
         /// (since SPEC 0.135); absent when the runtime does not name it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -723,10 +773,14 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<TaskUsage>,
         /// Only with [`SESSION_FORKED`]: its fields sit next to `text` and `code`.
+        // ts-rs cannot flatten an `Option`: client/src/wire-check.ts adds these fields.
+        #[cfg_attr(test, ts(skip))]
         #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
         fork: Option<SessionForked>,
         /// Only with `context_compacted`, when the runtime said (since SPEC 0.179): its fields
         /// sit next to `text` and `code`.
+        // ts-rs cannot flatten an `Option`: client/src/wire-check.ts adds these fields.
+        #[cfg_attr(test, ts(skip))]
         #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
         compaction: Option<ContextCompacted>,
         /// Only with `model_not_switched` (since SPEC 0.179): the model the runtime kept, which
@@ -824,6 +878,7 @@ fn unknown_type<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 /// For the hub's logic only: the hub stores and serves the payload as received and never
 /// writes it back from this type, since `Unknown` enum values do not round-trip (SPEC §5.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Event {
     pub session_id: Uuid,
     pub event_id: Uuid,
@@ -863,6 +918,7 @@ pub const GOAL: &str = "goal";
 /// The goal of a session and how it stands (SPEC §4, since 0.218): the condition the runtime
 /// keeps the agent working until it holds, and the runtime's own check of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GoalStatus {
     pub condition: String,
     /// `set`, `unmet` (a check that did not pass), `met`, `failed` (the runtime judged the
@@ -882,6 +938,7 @@ pub struct GoalStatus {
 
 /// Extra payload of `system session_forked` (SPEC §4, §9.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionForked {
     /// The record that got a second line of turns.
     pub at_uuid: Uuid,
@@ -894,6 +951,7 @@ pub struct SessionForked {
 /// Extra payload of `system context_compacted` (SPEC §4, since 0.179; Claude Code: the
 /// `compact_metadata` of `system/compact_boundary`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ContextCompacted {
     /// `auto` | `manual` (`/compact`).
     pub trigger: String,
@@ -1350,6 +1408,59 @@ mod tests {
             .is_none());
     }
 
+    /// What the hub writes into a stored input's payload: `joined_after` with `joined` (SPEC
+    /// 0.221), `human` on what the owner typed (SPEC 0.219), the same on a `peer.message`;
+    /// `level` on a worker's log line (SPEC §10.2).
+    #[test]
+    fn delivery_marks_and_log_levels_roundtrip() {
+        let read = |src: &str| {
+            let wire: Value = serde_json::from_str(src).unwrap();
+            let e: Event = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+            e.kind
+        };
+        let k = read(include_str!(
+            "../examples/wire/event.user.message.joined.json"
+        ));
+        assert!(matches!(
+            k,
+            EventKind::UserMessage {
+                joined: true,
+                joined_after: Some(46),
+                human: false,
+                ..
+            }
+        ));
+        let k = read(include_str!(
+            "../examples/wire/event.user.message.human.json"
+        ));
+        assert!(matches!(
+            k,
+            EventKind::UserMessage {
+                human: true,
+                joined: false,
+                joined_after: None,
+                ..
+            }
+        ));
+        let k = read(include_str!(
+            "../examples/wire/event.peer.message.joined.json"
+        ));
+        assert!(matches!(
+            k,
+            EventKind::PeerMessage {
+                joined: true,
+                quiet: false,
+                joined_after: Some(49),
+                ..
+            }
+        ));
+        let k = read(include_str!(
+            "../examples/wire/event.system.worker_log.json"
+        ));
+        assert!(matches!(k, EventKind::System { level: Some(l), .. } if l == "warn"));
+    }
+
     /// SPEC 0.231: a message written into the history at a Stop carries `quiet: true`; any other
     /// leaves it out.
     #[test]
@@ -1454,6 +1565,19 @@ mod tests {
             panic!("not subagents.live");
         };
         assert!(agents.iter().all(|a| a.retry.is_none()));
+    }
+
+    /// SPEC 0.232: a side question without an answer carries why in `error`, and no `text`.
+    #[test]
+    fn a_side_answer_error_roundtrips() {
+        let src = include_str!("../examples/wire/event.side.answer.error.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::SideAnswer { text, error, .. } = &e.kind else {
+            panic!("not side.answer");
+        };
+        assert!(text.is_none() && error.as_deref() == Some("Side question cancelled"));
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
     }
 
     /// SPEC 0.179: a compaction carries its `trigger`, `pre_tokens` and `post_tokens` next to
@@ -1639,6 +1763,7 @@ mod tests {
         assert_eq!(
             e.kind,
             EventKind::System {
+                level: None,
                 text: "t".into(),
                 code: "c".into(),
                 call_id: None,

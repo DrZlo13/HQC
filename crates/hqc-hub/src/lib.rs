@@ -14,6 +14,7 @@ use axum::{
 use sqlx::PgPool;
 
 pub mod api;
+pub mod apns;
 pub mod app;
 pub mod approver;
 pub mod artifacts;
@@ -33,6 +34,7 @@ pub mod mcp;
 pub mod mcp_servers;
 pub mod mirror;
 pub mod moves;
+pub mod native;
 pub mod pause;
 pub mod peers;
 pub mod providers;
@@ -58,7 +60,7 @@ pub use app::AppState;
 pub use config::Config;
 
 pub fn router(app: AppState) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/api/me", get(api::me).patch(api::patch_me))
         .route("/api/me/project_order", put(api::put_project_order))
@@ -220,6 +222,13 @@ pub fn router(app: AppState) -> Router {
         .route("/api/sessions/{id}/fork", post(api::fork_session))
         .route("/api/push/vapid", get(api::vapid))
         .route(
+            "/api/push/apns",
+            get(api::apns_status)
+                .post(api::apns_register)
+                .delete(api::apns_unregister),
+        )
+        .route("/worker/push/relay", post(apns::relay))
+        .route(
             "/api/push/subscribe",
             post(api::push_subscribe).delete(api::push_unsubscribe),
         )
@@ -254,7 +263,16 @@ pub fn router(app: AppState) -> Router {
         .route("/api/ws", get(client_ws::handler))
         .route("/worker/enroll", post(api::worker_enroll))
         .route("/worker/enroll/poll", post(api::worker_enroll_poll))
-        .route("/worker/ws", get(worker_ws::handler))
+        .route("/worker/ws", get(worker_ws::handler));
+    // The native client's sign-in hands the front proxy's credential to an app: off unless asked.
+    let routes = if app.config.native_sign_in {
+        routes
+            .route("/api/native/login", get(native::login))
+            .route("/worker/native/token", post(native::token))
+    } else {
+        routes
+    };
+    routes
         .fallback(client_files::handler)
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -274,7 +292,20 @@ pub fn service(
 /// so before the hub serves anything, it finds the moves and the publications the previous
 /// process left ([`moves::left_on_start`], [`publish::left_on_start`]).
 pub async fn start(db: PgPool, config: Config, push: Arc<dyn push::PushSender>) -> AppState {
-    let app = AppState::new(db, config, push);
+    run(AppState::new(db, config, push)).await
+}
+
+/// As [`start`] with the Apple push sender given (tests record instead of sending).
+pub async fn start_with_apns(
+    db: PgPool,
+    config: Config,
+    push: Arc<dyn push::PushSender>,
+    apns: Option<Arc<dyn apns::ApnsSender>>,
+) -> AppState {
+    run(AppState::with_apns(db, config, push, apns)).await
+}
+
+async fn run(app: AppState) -> AppState {
     moves::left_on_start(&app).await;
     publish::left_on_start(&app).await;
     tokio::spawn(requests::expiry_loop(app.clone()));

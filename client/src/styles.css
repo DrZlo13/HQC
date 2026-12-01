@@ -3422,7 +3422,8 @@ button.btn-mode-pill.perm-allow-all:hover,
 :root.feed-column .feed-block > :is(.relay, .perm-card, .subagent) ~ .feed-mark {
   top: 15px;
 }
-:root.feed-column .feed-block > details[open] ~ .feed-mark .icon {
+:root.feed-column .feed-block > details[open] ~ .feed-mark .icon,
+:root.feed-column .feed-block > .tool-group.is-open ~ .feed-mark-fold .icon {
   transform: rotate(90deg);
 }
 :root.feed-column .feed-block > :is(.tool-group, .thinking, .line-fold) {
@@ -3433,6 +3434,7 @@ button.btn-mode-pill.perm-allow-all:hover,
   padding: 0 8px 0 6px;
 }
 :root.feed-column .feed-block > .tool-group > .tool-group-head > :is(.mark, .pulse-dot),
+:root.feed-column .feed-block > .tool-group.tool-thoughts > .tool-group-head > .chevron,
 :root.feed-column .feed-block > :is(.thinking, .line-fold) > summary > .icon,
 :root.feed-column .feed-block > .relay > .relay-head > .relay-arrow {
   display: none;

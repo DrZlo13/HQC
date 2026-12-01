@@ -1176,6 +1176,7 @@ async fn only_the_owner_answers_a_move() {
         personal_project_id: other.personal_project_id.unwrap(),
         theme: Default::default(),
         look: Default::default(),
+        thinking: Default::default(),
         project_sort: Default::default(),
         new_session_project_id: None,
         quick_messages: Vec::new(),

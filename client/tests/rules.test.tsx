@@ -76,6 +76,7 @@ describe('permission card: Allow in this folder', () => {
     t.apply(request());
     const actions: ChatActions = {
       timeline: t,
+      thinking: 'separate',
       approve: vi.fn(async () => {}),
       answer: vi.fn(async () => {}),
       resend: vi.fn(),

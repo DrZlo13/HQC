@@ -21,7 +21,7 @@ afterEach(() => {
   vi.doUnmock('../src/app');
 });
 
-const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', project_sort: 'custom', new_session_project_id: null, quick_messages: [] };
+const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [] };
 const socket = { onState: () => {}, onRequests: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 const project = (id: string, name: string, more: Partial<Project> = {}): Project => ({
   id,
@@ -75,7 +75,7 @@ it('Settings: the select lists the projects, shows the effective one and a pick 
   document.body.appendChild(root);
   await act(async () => render(<Settings app={app} />, root));
   const heads = [...root.querySelectorAll('.page-body h2')].map((h) => h.textContent);
-  expect(heads.slice(0, 3)).toEqual(['Theme', 'Look', 'New session']);
+  expect(heads.slice(0, 4)).toEqual(['Theme', 'Look', 'Thinking', 'New session']);
   const select = root.querySelector<HTMLSelectElement>('select.settings-new-session')!;
   expect([...select.options].map((o) => o.textContent)).toEqual(['Personal', 'boards', 'kiln']);
   expect(select.value).toBe('p0');

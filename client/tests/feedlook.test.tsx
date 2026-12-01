@@ -61,6 +61,7 @@ function show(events: HqcEvent[], over: Partial<ChatActions> = {}) {
   for (const e of events) timeline.apply(e);
   const actions: ChatActions = {
     timeline,
+    thinking: 'separate',
     approve: vi.fn(async () => {}),
     answer: vi.fn(async () => {}),
     resend: vi.fn(),
@@ -129,7 +130,7 @@ describe('the text of a clipped selection', () => {
     const timeline = new Timeline();
     for (const e of events) timeline.apply(e);
     prepare(timeline);
-    const actions: ChatActions = { timeline, approve: vi.fn(async () => {}), answer: vi.fn(async () => {}), resend: vi.fn(), discard: vi.fn(), openArtifact: vi.fn(), ...over };
+    const actions: ChatActions = { timeline, thinking: 'separate', approve: vi.fn(async () => {}), answer: vi.fn(async () => {}), resend: vi.fn(), discard: vi.fn(), openArtifact: vi.fn(), ...over };
     root = document.createElement('div');
     document.body.appendChild(root);
     await act(() =>
@@ -296,7 +297,7 @@ describe('the text of a clipped selection', () => {
     Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
     const timeline = new Timeline();
     timeline.apply(thinking(text));
-    const actions: ChatActions = { timeline, approve: vi.fn(async () => {}), answer: vi.fn(async () => {}), resend: vi.fn(), discard: vi.fn(), openArtifact: vi.fn() };
+    const actions: ChatActions = { timeline, thinking: 'separate', approve: vi.fn(async () => {}), answer: vi.fn(async () => {}), resend: vi.fn(), discard: vi.fn(), openArtifact: vi.fn() };
     root = document.createElement('div');
     document.body.appendChild(root);
     await act(() => render(<ChatItems items={timeline.items()} actions={actions} />, root));
@@ -347,6 +348,28 @@ describe('the text of a clipped selection', () => {
       (r) => [textOf(r, 'next'), 2],
     );
     expect(through).toBe('First.\n\nne');
+  });
+
+  it('leaves the "Thinking · " of a run of reasoning only (folded) out, as the browser does', async () => {
+    const got = await quoted(
+      [
+        agent(1, 'First.', 0),
+        ev('event.agent.thinking', (e) => {
+          e.seq = 2;
+          e.event_id = id(2);
+          e.ts = at(2);
+          e.payload = { text: 'Idea one.' };
+        }),
+        user(3, 'next'),
+      ],
+      (r) => [textOf(r, 'First.'), 0],
+      (r) => [textOf(r, 'next'), 2],
+      { thinking: 'folded' },
+    );
+    expect(root.querySelector('.tool-group .thinking-label')).not.toBeNull();
+    expect(got).toContain('First.');
+    expect(got).toContain('Idea one.');
+    expect(got).not.toContain('Thinking');
   });
 
   it("leaves the head of a message from another session out too", async () => {
@@ -981,10 +1004,13 @@ describe('the one-column gutter', () => {
     expect(rule(':root.feed-column .feed-mark')).toMatch(/position: absolute;/);
     expect(rule(':root.feed-column .feed-block')).toMatch(/padding-left: 22px;/);
     expect(CSS).toMatch(
-      /:root\.feed-column \.feed-block > \.tool-group > \.tool-group-head > :is\(\.mark, \.pulse-dot\),\s*:root\.feed-column \.feed-block > :is\(\.thinking, \.line-fold\) > summary > \.icon,\s*:root\.feed-column \.feed-block > \.relay > \.relay-head > \.relay-arrow \{\s*display: none;/,
+      /:root\.feed-column \.feed-block > \.tool-group > \.tool-group-head > :is\(\.mark, \.pulse-dot\),\s*:root\.feed-column \.feed-block > \.tool-group\.tool-thoughts > \.tool-group-head > \.chevron,\s*:root\.feed-column \.feed-block > :is\(\.thinking, \.line-fold\) > summary > \.icon,\s*:root\.feed-column \.feed-block > \.relay > \.relay-head > \.relay-arrow \{\s*display: none;/,
     );
-    // A fold's chevron turns with it: the mark comes after the block.
-    expect(CSS).toMatch(/:root\.feed-column \.feed-block > details\[open\] ~ \.feed-mark \.icon \{\s*transform: rotate\(90deg\);/);
+    // A fold's chevron turns with it: the mark comes after the block; a run of thinking only
+    // (folded) is marked with a thinking's chevron, which turns as the run opens.
+    expect(CSS).toMatch(
+      /:root\.feed-column \.feed-block > details\[open\] ~ \.feed-mark \.icon,\s*:root\.feed-column \.feed-block > \.tool-group\.is-open ~ \.feed-mark-fold \.icon \{\s*transform: rotate\(90deg\);/,
+    );
   });
 });
 

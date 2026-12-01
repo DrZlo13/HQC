@@ -448,8 +448,8 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
     const events = (page?.events ?? []).map((e, i) => ({ ...e, seq: i + 1 }));
     tl.applyAll(events);
     const items = events.map((e): Item => ({ kind: 'event', key: e.event_id, event: e }));
-    return { timeline: tl, blocks: buildFeed(items, tl) };
-  }, [page]);
+    return { timeline: tl, blocks: buildFeed(items, tl, history.actions.thinking) };
+  }, [page, history.actions.thinking]);
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const lastTop = useRef(0);

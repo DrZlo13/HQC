@@ -105,6 +105,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     personal_project_id: '0199f3a2-7c10-7000-8000-0000000000d1',
     theme: 'warm',
     look: 'spacious',
+    thinking: 'separate',
     project_sort: 'custom',
     new_session_project_id: null,
     quick_messages: [],
@@ -1001,7 +1002,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     workspaceKeys.set(p.id, keys.filter((k) => k.name !== p.name));
     return withStatus(204, null);
   });
-  // T49: the app theme; the look and the project bar's order (SPEC §3 User); the project's color
+  // T49: the app theme; the look, the thinking look and the project bar's order (SPEC §3 User); the project's color
   // and icon, the icon image (checked loosely: the hub checks the magic bytes and the size in
   // pixels).
   route('PATCH', '/api/me', (_, body) => {
@@ -1014,6 +1015,10 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     if (body?.look !== undefined) {
       if (!['compact', 'spacious'].includes(body.look)) throw fail(422, 'unprocessable', 'unknown look');
       me.look = body.look;
+    }
+    if (body?.thinking !== undefined) {
+      if (!['separate', 'folded'].includes(body.thinking)) throw fail(422, 'unprocessable', 'unknown thinking look');
+      me.thinking = body.thinking;
     }
     if (body?.project_sort !== undefined) {
       if (!['custom', 'name', 'recent'].includes(body.project_sort)) throw fail(422, 'unprocessable', 'unknown project order');

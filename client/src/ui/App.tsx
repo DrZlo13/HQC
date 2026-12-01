@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { AppState } from '../app';
 import { keyMatches } from '../keys';
 import { replaceHash } from '../nav';
-import { applyLook, applyTheme } from '../theme';
+import { applyLook, applyTheme, rememberThinking } from '../theme';
 import { Chat, SessionsButton, type SessionsToggle } from './Chat';
 import { Enroll } from './Enroll';
 import { useIsNarrow, useIsPhone, useSubscription } from './hooks';
@@ -135,6 +135,9 @@ export function App({ app }: { app: AppState }) {
   // The look (SPEC §3 User): the user's, Compact or Spacious, with this device's column width.
   const look = app.lookName();
   useLayoutEffect(() => applyLook(document.documentElement, look, app.device), [look, app.device]);
+  // The thinking look (SPEC §3 User): remembered on this device for the next first paint.
+  const thinking = app.thinkingName();
+  useLayoutEffect(() => rememberThinking(thinking), [thinking]);
 
   // A window 900–1079 px wide: the session column is out of the layout; "Sessions" in the
   // header, or its key (⌘\ on a Mac, Ctrl+\ elsewhere, until another is picked), slides it out over

@@ -4,9 +4,9 @@ import { KEY_ACTIONS, defaultKey, keyFromEvent, keyLabel, sameKey, type KeyActio
 import { onBack } from '../nav';
 import type { AppState } from '../app';
 import { ApiError, type WorkerInfo } from '../api';
-import type { LookName, Theme } from '../proto';
+import type { FeedThinking, LookName, Theme } from '../proto';
 import { pushStatus, subscribePush, type PushStatus } from '../push';
-import { BASES, LOOKS, THEMES } from '../theme';
+import { BASES, LOOKS, THEMES, THINKING_LOOKS } from '../theme';
 import { CLIENT_VERSION } from '../version';
 import { WEB_SEARCHES } from '../websearch';
 import { projectName } from './Appearance';
@@ -121,6 +121,7 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
   const [themeError, setThemeError] = useState<string | null>(null);
   const [newSessionError, setNewSessionError] = useState<string | null>(null);
   const [lookError, setLookError] = useState<string | null>(null);
+  const [thinkingError, setThinkingError] = useState<string | null>(null);
   const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
   const [forgetting, setForgetting] = useState<'idle' | 'busy' | 'done'>('idle');
   // The action whose key is being recorded: one at a time.
@@ -192,6 +193,16 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
     }
   };
 
+  /** How the feed draws thinking, for every device: applied as soon as the hub has it. */
+  const pickThinking = async (t: FeedThinking) => {
+    setThinkingError(null);
+    try {
+      await app.setThinkingName(t);
+    } catch (e) {
+      setThinkingError((e as Error).message);
+    }
+  };
+
   /** The project of the quick-start button, for every device: kept as soon as the hub has it. */
   const pickNewSessionProject = async (id: string) => {
     setNewSessionError(null);
@@ -216,6 +227,7 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
 
   const theme = app.theme();
   const look = app.lookName();
+  const thinking = app.thinkingName();
   return (
     <section class="page">
       <header class="bar">
@@ -276,6 +288,27 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
           session and a tile per project. The same on every device.
         </p>
         {lookError && <div class="error-text">{lookError}</div>}
+
+        <h2>Thinking</h2>
+        <div class="seg-group settings-look" role="group" aria-label="Thinking">
+          {THINKING_LOOKS.map((l) => (
+            <button
+              type="button"
+              key={l.id}
+              class={`seg ${thinking === l.id ? 'is-on' : ''}`}
+              aria-pressed={thinking === l.id}
+              onClick={() => void pickThinking(l.id)}
+            >
+              {l.label}
+            </button>
+          ))}
+        </div>
+        <p class="muted">
+          Separate: each thinking on a line of its own, splitting a run of tool calls. Folded:
+          everything between the agent's texts folds into one run of tool calls, its thinking
+          inside, and a thinking never stands on a line of its own. The same on every device.
+        </p>
+        {thinkingError && <div class="error-text">{thinkingError}</div>}
 
         <h2>New session</h2>
         <select

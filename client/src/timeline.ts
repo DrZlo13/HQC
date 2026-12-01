@@ -115,8 +115,9 @@ export class Timeline {
   version = 0;
   /** Grows with every change of what `items()` and the feed built from them (`buildFeed`) read:
    *  a stored event (new, or one whose fields changed), the thinking being written, the invalid
-   *  events, the messages not stored yet. It does not grow with the answer's text
-   *  (`streaming`, drawn on its own), `subagents.live` or `schedules.live` (read by the cards
+   *  events, the messages not stored yet, the answer's text beginning while a thinking is
+   *  written (`buildFeed` reads `streaming` then). It does not grow with the rest of the answer's
+   *  text (`streaming`, drawn on its own), `subagents.live` or `schedules.live` (read by the cards
    *  when they render, not by `buildFeed`), or the answers to requests (`markAnswered`, read by
    *  the header and the request cards), which only `version` follows. */
   revision = 0;
@@ -160,8 +161,12 @@ export class Timeline {
         if (this.thinking) this.revision++;
         this.streaming = "";
         this.thinking = null;
-      } else if (!ev.payload.thinking) this.streaming += ev.payload.text;
-      else {
+      } else if (!ev.payload.thinking) {
+        // The text begun while a thinking is written ends the run that thinking is in: the feed
+        // reads `streaming` for that (folded), so it is built again; later chunks change nothing.
+        if (!this.streaming && this.thinking) this.revision++;
+        this.streaming += ev.payload.text;
+      } else {
         this.revision++;
         if (!this.thinking) this.thinkingKey = `t${++this.thinkings}`;
         const text = (this.thinking?.payload.text ?? "") + ev.payload.text;

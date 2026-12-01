@@ -46,6 +46,7 @@ async function feed(raw: unknown[], over: Partial<ChatActions> = {}) {
   t.applyAll(raw.map(parseEvent));
   const actions: ChatActions = {
     timeline: t,
+    thinking: 'separate',
     approve: async () => {},
     answer: async () => {},
     resend: () => {},

@@ -19,6 +19,7 @@ function requestActions(app: AppState, r: OpenRequest, timeline: Timeline): Chat
   return {
     timeline,
     answerDrafts: app,
+    thinking: app.thinkingName(),
     approve: (_id, o, m) => app.approveRequest(r, o, m),
     answer: (_id, a, x) => app.answerRequest(r, a, x),
     resend: () => {},

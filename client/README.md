@@ -119,7 +119,9 @@ A 12-megapixel photo takes about a second. libheif is LGPL-3.0; its license is i
   - `cards.tsx` — messages, tool groups, service lines, the agent's question;
     `permission.tsx` — the permission card (Enter/Esc, reply with text, collapsed line);
   - `Settings` (the app theme first: a row of dark and a row of light tiles, applied on a
-    click; the look, Compact or Spacious, the user's like the theme; the user's own quick
+    click; the look, Compact or Spacious, and the thinking look, Separate or Folded (each
+    thinking on a line of its own, or folded into the run of tool calls), the user's like the
+    theme; the user's own quick
     messages; the keys of the actions,
     Keys, kept on the device by `keys.ts`; notifications; workers), `Enroll` — pages; `Markdown.tsx` — markdown and code blocks with
     "Copy"; `icons.tsx` — icons; `labels.ts` — labels and formats.

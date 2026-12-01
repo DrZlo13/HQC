@@ -76,6 +76,10 @@ export type Theme = (typeof THEME_NAMES)[number];
 /** The client's look (SPEC §3 User): everything dense, or the roomy default. */
 export const LOOK_NAMES = ['compact', 'spacious'] as const;
 export type LookName = (typeof LOOK_NAMES)[number];
+/** How the feed draws the agent's thinking (SPEC §3 User): each on a line of its own, or
+ *  folded into the run of tool calls it comes in. */
+export const FEED_THINKING_NAMES = ['separate', 'folded'] as const;
+export type FeedThinking = (typeof FEED_THINKING_NAMES)[number];
 /** The project bar's order (SPEC §3 User): the user's own, by name, or by the latest activity. */
 export const PROJECT_SORT_NAMES = ['custom', 'name', 'recent'] as const;
 export type ProjectSort = (typeof PROJECT_SORT_NAMES)[number];
@@ -1558,6 +1562,8 @@ export interface Me {
   theme: Theme;
   /** The client's look, the same on every device. */
   look: LookName;
+  /** How the feed draws the agent's thinking, the same on every device. */
+  thinking: FeedThinking;
   /** The project bar's order, the same on every device. */
   project_sort: ProjectSort;
   /** The project a new session is quick-started in, the same on every device; null: not picked. */
@@ -1832,6 +1838,7 @@ export function parseMe(v: unknown): Me {
     timezone: optStr(o, 'timezone'),
     theme: oneOf(o, 'theme', THEME_NAMES) ?? 'warm',
     look: oneOf(o, 'look', LOOK_NAMES) ?? 'spacious',
+    thinking: oneOf(o, 'thinking', FEED_THINKING_NAMES) ?? 'separate',
     project_sort: oneOf(o, 'project_sort', PROJECT_SORT_NAMES) ?? 'custom',
     new_session_project_id: optStr(o, 'new_session_project_id') ?? null,
     quick_messages: optStrArr(o, 'quick_messages') ?? [],

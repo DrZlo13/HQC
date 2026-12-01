@@ -261,6 +261,7 @@ describe('the agent’s hqc_secret card', () => {
     for (const e of more) t.apply(e);
     const actions: ChatActions = {
       timeline: t,
+      thinking: 'separate',
       approve: vi.fn(async () => {}),
       answer: vi.fn(async () => {}),
       resend: vi.fn(),
@@ -312,6 +313,7 @@ describe('the agent’s hqc_secret card', () => {
       t.apply(asksVault(secret));
       const actions: ChatActions = {
         timeline: t,
+        thinking: 'separate',
         approve: vi.fn(async () => {}),
         answer: vi.fn(async () => {}),
         resend: vi.fn(),

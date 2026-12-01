@@ -249,6 +249,7 @@ export function NewChatWindow({
   const shown = useMemo(() => new Timeline(), []);
   const actions: ChatActions = {
     timeline: shown,
+    thinking: app.thinkingName(),
     approve: async () => {},
     answer: async () => {},
     resend: () => {},

@@ -2943,7 +2943,7 @@ describe('quick messages', () => {
       area().dispatchEvent(new Event('input', { bubbles: true }));
     });
   /** The user, with `own` as their own quick messages. */
-  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own });
+  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own });
   /** A chat whose project has `messages` and whose user has `own`; sending reaches the hub as
    *  `api.input`. */
   async function chat(messages: string[], own: string[] = [], phone = false) {
@@ -4379,6 +4379,44 @@ describe('read cursor', () => {
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(app.sessions.get('s1')).toMatchObject({ unread: 0, last_read_seq: 7 });
+  });
+});
+
+describe('folded, the thinking written during a text stands under the text (SPEC 0.295)', () => {
+  it('a text begun after the thinking rebuilds the feed: the thinking leaves its run for one under the text', async () => {
+    const history = [
+      ev('event.user.message', 1, (e) => (e.payload.artifact_ids = [])),
+      ev('event.tool.call', 2, (e) => (e.payload = { call_id: 'c1', tool: 'Bash', args_preview: '{"command":"ls"}' })),
+      ev('event.tool.result', 3, (e) => (e.payload = { ...e.payload, call_id: 'c1', error: false, result_preview: 'out' })),
+    ];
+    const { app } = setup('running', { history });
+    Object.assign(app, { thinkingName: () => 'folded' });
+    let push!: (e: HqcEvent) => void;
+    (app.socket as unknown as { subscribe: unknown }).subscribe = (_id: string, s: SessionSubscriber) => {
+      push = s.onEvent;
+      s.onSubscribed?.();
+      return () => {};
+    };
+    await mount(app);
+    const delta = (text: string, thinking: boolean) =>
+      ev('event.agent.delta', 0, (e) => {
+        delete e.seq;
+        e.payload = { text, thinking };
+      });
+    const heads = () => [...root.querySelectorAll('.tool-group-head')].map((h) => h.textContent);
+    await act(async () => push(delta('Weighing it', true)));
+    // The thinking joins the run of the call before it.
+    expect(heads()).toHaveLength(1);
+    expect(root.querySelector('.msg-streaming')).toBeNull();
+    // The text begins: the thinking is a run of its own, under the text, and nothing else moved.
+    await act(async () => push(delta('It is fine.', false)));
+    const text = $('.msg-streaming')!;
+    const groups = [...root.querySelectorAll('.tool-group-head')];
+    expect(groups.map((h) => h.textContent)).toHaveLength(2);
+    expect(groups[0].textContent).toContain('1 tool call');
+    expect(groups[1].textContent).toContain('Thinking · Weighing it');
+    expect(text.compareDocumentPosition(groups[0]) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(text.compareDocumentPosition(groups[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 

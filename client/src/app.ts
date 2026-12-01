@@ -7,6 +7,7 @@ import { Api, ApiError, type AcpAgentInfo, type CodexInfo, type EnvBinding, type
 import type {
   ClarifyAction,
   ClarifyAnswer,
+  FeedThinking,
   ListMode,
   LookName,
   Me,
@@ -27,7 +28,7 @@ import { PROJECT_SORT_NAMES, optAgentOptions } from './proto';
 import { deleteDeviceArtifacts, deviceArtifactCache, laterArtifactCache, noArtifactCache, type ArtifactCache } from './artifactcache';
 import { deleteDeviceHistory, deviceHistoryCache, laterHistoryCache, noHistoryCache, type HistoryCache } from './historycache';
 import { ChatSession, type OutgoingFile } from './session';
-import { storedLook, storedTheme, type DeviceLayout } from './theme';
+import { storedLook, storedTheme, storedThinking, type DeviceLayout } from './theme';
 import { projectName } from './ui/Appearance';
 import { arrange, bucketOf, moveIntoSection, sectionNameError, sectionOf } from './ui/sessions';
 import { HubSocket, hubSocketUrl, type ConnState } from './ws';
@@ -1782,6 +1783,18 @@ export class AppState {
   async setLookName(look: LookName): Promise<void> {
     if (look === this.lookName()) return;
     this.me = await this.api.setLook(look);
+    this.changed();
+  }
+
+  /** How the feed draws the agent's thinking (SPEC §3 User): the user's; until `/api/me`
+   *  answers, the one last applied on this device (Separate without one). */
+  thinkingName(): FeedThinking {
+    return this.me?.thinking ?? storedThinking();
+  }
+
+  async setThinkingName(thinking: FeedThinking): Promise<void> {
+    if (thinking === this.thinkingName()) return;
+    this.me = await this.api.setThinking(thinking);
     this.changed();
   }
 

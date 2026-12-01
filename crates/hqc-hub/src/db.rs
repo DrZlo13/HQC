@@ -4340,7 +4340,7 @@ pub async fn push_subs_of(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<PushSubRo
 pub struct ApnsDeviceRow {
     pub token: String,
     pub sandbox: bool,
-    /// The device's key for sealing its notices (SPEC 0.259); absent for an older app.
+    /// The device's key for sealing its notices (SPEC 0.301); absent for an older app.
     pub notice_key: Option<Vec<u8>>,
 }
 

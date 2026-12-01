@@ -3459,7 +3459,7 @@ pub struct ApnsDevice {
     pub token: String,
     #[serde(default)]
     pub sandbox: bool,
-    /// The device's 32-byte key for its notices, in base64 (SPEC 0.259).
+    /// The device's 32-byte key for its notices, in base64 (SPEC 0.301).
     #[serde(default)]
     pub key: Option<String>,
 }

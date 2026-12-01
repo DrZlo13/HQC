@@ -295,6 +295,7 @@ impl TestHub {
             apns: None,
             apns_relay_url: None,
             apns_relay_serve: false,
+            native_sign_in: true,
             client_dir: None,
             timing,
             limits,
@@ -1056,9 +1057,9 @@ impl FakeClient {
         Self::connect_origin(hub, jwt, Some(&hub.base)).await
     }
 
-    /// The iOS app's socket (`/api/ws?client=ios`, SPEC §16), with the hub's `Origin`.
-    pub async fn connect_ios(hub: &TestHub) -> Self {
-        Self::connect_path(hub, "/api/ws?client=ios", None, Some(&hub.base))
+    /// A native client's socket (`/api/ws?client=native`, SPEC §16), with the hub's `Origin`.
+    pub async fn connect_native(hub: &TestHub) -> Self {
+        Self::connect_path(hub, "/api/ws?client=native", None, Some(&hub.base))
             .await
             .unwrap()
     }

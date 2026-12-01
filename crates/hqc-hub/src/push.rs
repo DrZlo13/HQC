@@ -257,13 +257,13 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
             }
         }
         for u in users {
-            // Web Push waits while any client shows the session; APNs only while the iOS app
+            // Web Push waits while any client shows the session; APNs only while the native app
             // itself does (SPEC §16): a web tab left open must not keep the phone quiet.
             let chained = u == session_owner && !waiting.is_empty();
-            let seen = |on_ios: bool| {
+            let seen = |in_native_app: bool| {
                 let watching = |sid| {
-                    if on_ios {
-                        app.is_watching_on_ios(u, sid)
+                    if in_native_app {
+                        app.is_watching_in_native_app(u, sid)
                     } else {
                         app.is_watching(u, sid)
                     }
@@ -406,7 +406,7 @@ async fn send_web(app: &AppState, user: Uuid, payload: &Value) {
     }
 }
 
-/// The same notice over APNs to the user's iOS devices (SPEC §16).
+/// The same notice over APNs to the user's Apple devices (SPEC §16).
 async fn send_apns(
     app: &AppState,
     apns: &dyn crate::apns::ApnsSender,
@@ -425,7 +425,7 @@ async fn send_apns(
     }
     let collapse = crate::apns::collapse_id(payload["tag"].as_str().unwrap_or_default());
     for d in devices {
-        // Sealed for each device with its own key, where it has one (SPEC 0.259).
+        // Sealed for each device with its own key, where it has one (SPEC 0.301).
         let bytes = crate::apns::payload(payload, d.notice_key.as_deref());
         match apns.send(&d.token, d.sandbox, &collapse, &bytes).await {
             Ok(()) => tracing::debug!(%user, "APNs push sent"),

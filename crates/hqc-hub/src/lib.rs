@@ -60,7 +60,7 @@ pub use app::AppState;
 pub use config::Config;
 
 pub fn router(app: AppState) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/api/me", get(api::me).patch(api::patch_me))
         .route("/api/me/project_order", put(api::put_project_order))
@@ -227,8 +227,6 @@ pub fn router(app: AppState) -> Router {
                 .post(api::apns_register)
                 .delete(api::apns_unregister),
         )
-        .route("/api/native/login", get(native::login))
-        .route("/worker/native/token", post(native::token))
         .route("/worker/push/relay", post(apns::relay))
         .route(
             "/api/push/subscribe",
@@ -265,7 +263,16 @@ pub fn router(app: AppState) -> Router {
         .route("/api/ws", get(client_ws::handler))
         .route("/worker/enroll", post(api::worker_enroll))
         .route("/worker/enroll/poll", post(api::worker_enroll_poll))
-        .route("/worker/ws", get(worker_ws::handler))
+        .route("/worker/ws", get(worker_ws::handler));
+    // The native client's sign-in hands the front proxy's credential to an app: off unless asked.
+    let routes = if app.config.native_sign_in {
+        routes
+            .route("/api/native/login", get(native::login))
+            .route("/worker/native/token", post(native::token))
+    } else {
+        routes
+    };
+    routes
         .fallback(client_files::handler)
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),

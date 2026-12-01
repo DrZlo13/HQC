@@ -1,4 +1,4 @@
-//! The native iOS client's hub side (SPEC 0.258–0.261): its sign-in through the system browser
+//! The native client's hub side (SPEC 0.301): its sign-in through the system browser
 //! and Apple push next to Web Push.
 
 mod common;
@@ -117,7 +117,7 @@ async fn native_sign_in_exchanges_a_code_once_with_its_verifier() {
     hub.finish().await;
 }
 
-/// SPEC §16: a registered iOS device gets the notice a Web Push gets, over APNs, with what the
+/// SPEC §16: a registered Apple device gets the notice a Web Push gets, over APNs, with what the
 /// app needs to answer an approval from the notification.
 #[tokio::test]
 async fn apns_device_gets_the_approval() {
@@ -195,10 +195,10 @@ async fn apns_device_gets_the_approval() {
     hub.finish().await;
 }
 
-/// SPEC 0.260: APNs goes out whoever else shows the session (a web tab left open must not
-/// keep the phone quiet), and is held back only while the iOS app itself shows it.
+/// SPEC 0.301: APNs goes out whoever else shows the session (a web tab left open must not
+/// keep the phone quiet), and is held back only while the native app itself shows it.
 #[tokio::test]
-async fn apns_skips_only_while_the_ios_app_watches() {
+async fn apns_skips_only_while_the_native_app_watches() {
     let hub = TestHub::start().await;
     let (s, _) = hub
         .post(
@@ -239,19 +239,20 @@ async fn apns_skips_only_while_the_ios_app_watches() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // The iOS app shows it too: nothing more over APNs.
-    let mut ios = FakeClient::connect_ios(&hub).await;
-    ios.subscribe(&sid, 0).await;
+    // The native app shows it too: nothing more over APNs.
+    let mut native_app = FakeClient::connect_native(&hub).await;
+    native_app.subscribe(&sid, 0).await;
     w.event(ask(2)).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(
         sent(&hub),
         1,
-        "APNs went out while the iOS app showed the session"
+        "APNs went out while the native app showed the session"
     );
 
     // The app leaves it (backgrounded): the phone is told again.
-    ios.send(json!({"type": "unsubscribe", "session_id": sid}))
+    native_app
+        .send(json!({"type": "unsubscribe", "session_id": sid}))
         .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     w.event(ask(3)).await;
@@ -266,7 +267,7 @@ async fn apns_skips_only_while_the_ios_app_watches() {
     hub.finish().await;
 }
 
-/// SPEC 0.259: a device that registered a key gets its notices sealed: Apple and a relay see
+/// SPEC 0.301: a device that registered a key gets its notices sealed: Apple and a relay see
 /// only a generic alert; the key opens the content, request and options included.
 #[tokio::test]
 async fn apns_notice_is_sealed_with_the_device_key() {
@@ -338,6 +339,29 @@ async fn apns_notice_is_sealed_with_the_device_key() {
     assert_eq!(inner["request_id"], "req-9");
     assert_eq!(inner["options"][0]["id"], "allow");
     assert!(inner["body"].as_str().unwrap().contains("deploy to prod"));
+    hub.finish().await;
+}
+
+/// SPEC §6: without `HQC_NATIVE_SIGN_IN` the native sign-in routes do not exist (not found, as
+/// any unrouted path), while the push registration is unaffected.
+#[tokio::test]
+async fn native_sign_in_routes_exist_only_when_enabled() {
+    let hub = TestHub::start_config(|c| c.native_sign_in = false).await;
+    let path = format!(
+        "/api/native/login?challenge={}&state=state-1234",
+        challenge(&"v".repeat(64))
+    );
+    let (s, _) = location(&hub, &path).await;
+    assert_eq!(s, 404);
+    let (s, _) = hub
+        .post(
+            "/worker/native/token",
+            json!({"code": "c", "verifier": "v".repeat(64)}),
+        )
+        .await;
+    assert_eq!(s, 404);
+    let (s, _) = hub.get("/api/push/apns").await;
+    assert_eq!(s, 200);
     hub.finish().await;
 }
 
@@ -442,7 +466,7 @@ fn extract_code(loc: &str) -> String {
         .to_string()
 }
 
-/// SPEC 0.261: native sign-in works behind an OIDC reverse proxy (Keycloak + oauth2-proxy,
+/// SPEC 0.301: native sign-in works behind an OIDC reverse proxy (Keycloak + oauth2-proxy,
 /// RUNBOOK §1.9), returning the proxy's cookies (or bearer token when no cookies were sent).
 #[tokio::test]
 async fn native_sign_in_works_in_oidc_and_access_modes() {

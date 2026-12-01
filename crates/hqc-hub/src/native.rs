@@ -1,4 +1,4 @@
-//! Sign-in of the native iOS client (SPEC §6 "Native client sign-in"). The app cannot read the
+//! Sign-in of the native client (SPEC §6 "Native client sign-in"). The app cannot read the
 //! session cookies of the system browser, and identity providers such as Google refuse a login
 //! page embedded in the app, so the app signs in through the system browser
 //! (`ASWebAuthenticationSession`) with a PKCE-style exchange:

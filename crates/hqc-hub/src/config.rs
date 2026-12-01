@@ -10,13 +10,17 @@ pub struct Config {
     pub listen: String,
     pub auth: AuthConfig,
     pub vapid: Option<VapidConfig>,
-    /// Apple push to the native iOS client (SPEC §16): `HQC_APNS_*`, all or none.
+    /// Apple push to the native client (SPEC §16): `HQC_APNS_*`, all or none.
     pub apns: Option<ApnsConfig>,
     /// `HQC_APNS_RELAY_URL`: a hub that sends Apple push for this one (its
     /// `/worker/push/relay`), for a hub without a key of its own (SPEC §16).
     pub apns_relay_url: Option<String>,
     /// `HQC_APNS_RELAY=1`: this hub, which has the key, relays other hubs' Apple push.
     pub apns_relay_serve: bool,
+    /// `HQC_NATIVE_SIGN_IN=1`: the routes of the native client's sign-in
+    /// (`/api/native/login`, `/worker/native/token`, SPEC §6). Off by default: the exchange hands
+    /// the front proxy's credential to an app.
+    pub native_sign_in: bool,
     /// The built web client (`client/dist`) served on `/`; `None`: the hub serves only the APIs.
     pub client_dir: Option<PathBuf>,
     pub timing: Timing,
@@ -342,7 +346,7 @@ impl std::fmt::Debug for VapidConfig {
 }
 
 /// An APNs token-based key (SPEC §16): the `.p8` key from the Apple Developer account, its
-/// key id, the team id, and the topic (the iOS app's bundle id).
+/// key id, the team id, and the topic (the native app's bundle id).
 #[derive(Clone)]
 pub struct ApnsConfig {
     pub key_pem: String,
@@ -549,6 +553,7 @@ impl Config {
             None => None,
         };
         let apns_relay_serve = var("HQC_APNS_RELAY").as_deref() == Some("1");
+        let native_sign_in = var("HQC_NATIVE_SIGN_IN").as_deref() == Some("1");
         if apns_relay_serve && apns.is_none() {
             bail!("HQC_APNS_RELAY=1 needs the APNs key (HQC_APNS_KEY*, HQC_APNS_KEY_ID, HQC_APNS_TEAM_ID, HQC_APNS_TOPIC)");
         }
@@ -598,6 +603,7 @@ impl Config {
             apns,
             apns_relay_url,
             apns_relay_serve,
+            native_sign_in,
             client_dir,
             timing: Timing {
                 turn_watchdog: turn_watchdog_from(var("HQC_TURN_WATCHDOG_S").as_deref())?,

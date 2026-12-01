@@ -109,6 +109,8 @@ export interface AnswerDraft {
   /** A question card's choices and its Other fields. */
   answers?: Record<string, ClarifyAnswer>;
   others?: Record<string, { on: boolean; text: string }>;
+  /** A question card's options as edited in place, by question and option index. */
+  edits?: Record<string, Record<number, { label: string; desc: string }>>;
   /** A permission card's reply to the agent, while its form is open. */
   reply?: string;
   /** A permission card's folder rules as edited, while their form is open. */

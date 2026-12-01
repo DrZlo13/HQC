@@ -88,6 +88,10 @@ The hub is configured by environment variables only; it takes a single command-l
 | `HQC_VAPID_PRIVATE` | no | VAPID private key for Web Push: a 32-byte P-256 scalar, base64url without `=` (§1.5). Set together with `HQC_VAPID_PUBLIC` or not at all; otherwise the hub does not start |
 | `HQC_VAPID_PUBLIC` | no | VAPID public key: an uncompressed P-256 point (65 bytes), base64url without `=`. Served by `GET /api/push/vapid`. Without the key pair push is off, and the client says "VAPID keys are not configured on the hub" |
 | `HQC_VAPID_SUBJECT` | no, `mailto:hqc@localhost` | `sub` in the VAPID signature: `mailto:` or `https:`. Set a real address: push services (Apple especially) may reject signatures with a made-up one |
+| `HQC_NATIVE_SIGN_IN` | no | `1`: the sign-in of a native client through the system browser, `/api/native/login` and `/worker/native/token` (§1.10, SPEC §6). Off by default: the exchange hands the app the credential of the front proxy |
+| `HQC_APNS_RELAY_URL` | no | a hub that sends Apple push to native clients for this one, e.g. `https://iospush.hqc.one` (§1.10); `https://`, `http://` only to a loopback host. With `HQC_APNS_KEY*` the hub does not start |
+| `HQC_APNS_KEY`, `HQC_APNS_KEY_FILE`, `HQC_APNS_KEY_ID`, `HQC_APNS_TEAM_ID`, `HQC_APNS_TOPIC` | no | the hub's own APNs key (§1.10): the `.p8` PEM (`HQC_APNS_KEY`, `\n` for line breaks) or a file with it, its key id, the team id and the app's bundle id; all or none, otherwise the hub does not start |
+| `HQC_APNS_RELAY` | no | `1`: with its own key, the hub also relays other hubs' Apple push at `/worker/push/relay` (§1.10) |
 | `HQC_CLIENT_DIR` | no | directory of the built client (`client/dist`). If set, the hub serves the client at `/` on the same domain; without an `index.html` in it the hub does not start. If unset, the hub serves only `/api/*`, `/worker/*` and `/health` |
 | `HQC_DEV` | no | `1`: dev mode **without Access**; all `/api/*` requests come from `HQC_DEV_USER`. For local development only: the hub refuses to start if any `HQC_ACCESS_*` is also set or `HQC_HUB_LISTEN` is not loopback (`127.0.0.0/8`, `[::1]`, `localhost`). Do not use in the DMZ |
 | `HQC_DEV_USER` | with `HQC_DEV=1` | email of the dev-mode user; without `HQC_DEV=1` it is ignored with a warning |
@@ -678,6 +682,72 @@ curl -s -o /dev/null -w '%{http_code}\n' https://hqc.example.com/worker/enroll
 ```
 
 In the browser, after the sign-in the client opens and Settings shows the signed-in address.
+
+### 1.10 Native clients: sign-in and Apple push
+
+A native client is an app kept outside this repository, such as the hqc app for iPhone and iPad;
+it uses the same API as the web client, and the hub gives it two things more.
+
+**Sign-in**, off by default. With
+
+```sh
+HQC_NATIVE_SIGN_IN=1
+```
+
+in `hub.env` the app opens `/api/native/login` in the system browser, where Cloudflare Access
+(§1.6) or an OIDC reverse proxy such as Traefik + oauth2-proxy + Keycloak (§1.9) signs the person
+in with any identity provider, and exchanges the one-time code at `/worker/native/token`, which
+both the `hqc-worker` Bypass application of §1.6 and the `hqc-worker` router of §1.9 already let
+through without sign-in (SPEC §6). The exchange hands the app the credential that gets requests
+past the front proxy: the Access JWT, or in OIDC mode the proxy's session cookies (or the ID
+token when the proxy forwards no cookies), good for whatever else that proxy and its cookie
+guard. In OIDC mode the app stores the cookies and updates them from `Set-Cookie` headers whenever
+the proxy refreshes them (`addAuthCookiesToResponse` in §1.9). Without the variable neither route
+is served (`404`), and the app cannot sign in on its own.
+
+**Notifications.** The published app gets Apple push through the relay of its publisher. Add one
+line to `hub.env` and restart the hub:
+
+```sh
+HQC_APNS_RELAY_URL=https://iospush.hqc.one
+```
+
+The hub then sends each notice for the app to that relay, which passes it to Apple. When the app
+registered a key of its own, the hub seals each notice with it: the relay and Apple see a
+generic alert, the device token and ciphertext, never the session's title, the text or the
+request. Nothing else leaves the hub. Without the line the app works the same, without
+notifications.
+
+#### Your own APNs key (only if you build and sign the app yourself)
+
+A build of the app under your own Apple Developer team and bundle id needs push sent with your
+own key instead of the relay:
+
+1. developer.apple.com → Certificates, IDs & Profiles → **Keys** → "+", with **Apple Push
+   Notifications service (APNs)**. Download the `.p8` (once only); note the **Key ID** and your
+   **Team ID**.
+2. In `hub.env` (the key as a read-only file in the container):
+
+   ```sh
+   HQC_APNS_KEY_FILE=/run/secrets/apns.p8   # or HQC_APNS_KEY with the PEM, \n for line breaks
+   HQC_APNS_KEY_ID=ABC123DEFG
+   HQC_APNS_TEAM_ID=DEF456GHIJ
+   HQC_APNS_TOPIC=<your bundle id>
+   # HQC_APNS_RELAY=1   # also relay other hubs' notices with this key, as the publisher's relay does
+   ```
+
+   ```yaml
+   # compose.yml, service hqc-hub
+   volumes:
+     - ./apns.p8:/run/secrets/apns.p8:ro
+   ```
+
+   All four or none; with a key the hub cannot sign with, it logs `HQC_APNS_*: Apple push
+   disabled`. A key and `HQC_APNS_RELAY_URL` together keep the hub from starting.
+
+A debug build from Xcode registers as `sandbox` and is sent through APNs' sandbox host; a
+TestFlight or App Store build through the production host. The hub that holds the key needs
+outbound HTTPS (HTTP/2) to `api.push.apple.com` and `api.sandbox.push.apple.com`.
 
 ## 2. Worker on macOS
 

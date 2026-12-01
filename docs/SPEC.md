@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.300, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.301, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -50,7 +50,9 @@ outbound only, over WebSocket. Inside: a native Claude Code adapter, a generic A
 for Hermes and any agent from the ACP registry, the hqc MCP server, the VS Code session mirror,
 workspace operations, a local config with restrictions and environments.
 
-**Client** — a web app, later Tauri and mobile. Talks only to the hub.
+**Client** — a web app, later Tauri. Talks only to the hub. Native clients kept outside this
+repository (an iOS app) use the same API, with a sign-in and Apple push of their own (§6, §16,
+since 0.301).
 
 Deployment: the hub sits in the home DMZ behind Cloudflare Tunnel. People sign in through
 Cloudflare Access (SSO), workers through a separate route with their own tokens (§6, §20).
@@ -646,6 +648,13 @@ hub carries out at once every such row closed without a `result` that carries th
 `allowed_by`, as a `move` does (a publication needs no worker); the result goes to the worker
 when it is connected, or after its `hello`. A publication done before the stop answers from its
 `attachment` with the link the artifact has then.
+
+### ApnsDevice
+Since 0.301 (§16): a user's Apple device that takes notices over APNs: `id`, `user_id`,
+`token` (the APNs device token in hex, unique), `sandbox` (a development build), `notice_key`
+(the 32-byte AES key the device made for its notices, absent when it registered none),
+`created_at`, `updated_at`. Written by `POST /api/push/apns`, deleted by `DELETE` or when APNs
+says the token is gone (hub migrations `0059`, `0060`).
 
 ### ScheduledMessage
 `owner_id`, `session_id` or (`project_id`, `workspace_id`, template), `cron` or `at`,
@@ -2656,6 +2665,38 @@ the rest is marked "later"):
   body itself: §16. `endpoint`: only `https://` on push service hosts (§20), otherwise `400`;
   at most 10 subscriptions per user (`409 push_limit`); someone else's `endpoint`: `409
   conflict`, not a takeover; a repeated request for one's own subscription updates it.
+- `/api/push/apns` (since 0.301, §16): Apple push to a native client. `GET` → `{enabled}` (the
+  hub has `HQC_APNS_*` or `HQC_APNS_RELAY_URL`); `POST {token, sandbox?, key?}` stores the
+  device token the app got from the system (hex, 64 to 200 characters, kept in lower case;
+  `sandbox: true` for a development build, sent through APNs' sandbox host; `key`: the device's
+  notice key, 32 bytes in base64, `400` otherwise; a later `POST` replaces it) → `201 {id}`;
+  `400` for another token; the limit and the rules of a push subscription apply (`409
+  push_limit`, someone else's token `409 conflict`); `DELETE {token}` → `204`, the device takes
+  no more notices.
+- Native client sign-in (since 0.301, `crates/hqc-hub/src/native.rs`), only with
+  `HQC_NATIVE_SIGN_IN=1`; without it neither route is served. A native app cannot read the
+  session cookies of the system browser, and identity providers such as Google refuse a login
+  page embedded in an app. The app opens
+  `GET /api/native/login?challenge=<base64url SHA-256 of a verifier>&state=<s>` in the system
+  browser (on iOS `ASWebAuthenticationSession`); like every `/api/*` route it is behind
+  Cloudflare Access or the OIDC reverse proxy, so the person signs in there first. The hub keeps
+  the credential that gets requests past the front proxy under a random one-time code for 120 s
+  and answers `302 hqc-app://signed-in?code=<code>&state=<s>` (a fixed scheme: the route
+  redirects nowhere else; `challenge` must be 43 base64url characters, `state` 8 to 128 of
+  `[A-Za-z0-9._-]`, else `400`; at most 256 codes wait, the oldest goes first). The app then
+  posts `{code, verifier}` to `POST /worker/native/token`, outside auth as every `/worker/*`
+  (§20), and gets the credential: in Access mode `{token, cookie}` (the verified Access JWT and
+  `CF_Authorization=<jwt>`); in OIDC mode `{cookie}` (all `Cookie` headers the proxy forwarded on
+  `/api/native/login`, joined with `"; "`, capped at 64 KB, else `400`), or `{bearer}` (the
+  verified OIDC ID token) when no cookies were forwarded; in dev mode `{token: ""}` (every
+  request is let in). The code is taken out on the first exchange, also one whose verifier does
+  not match (`400 bad_code`, as for an unknown or expired code), so the credential never travels
+  in a URL and another app that catches the redirect cannot use it. The app sends the stored
+  cookies (or bearer token) on every request and on the WebSocket upgrade, and merges
+  `Set-Cookie` headers returned by the hub's host into its stored cookies, so the proxy's cookie
+  refreshes (oauth2-proxy's `OAUTH2_PROXY_COOKIE_REFRESH` with Traefik `addAuthCookiesToResponse`,
+  RUNBOOK §1.9) keep the session alive. The flag is off by default because the exchange hands an
+  app the front proxy's credential, which may be good for more than the hub.
 - `/api/schedules` (since 0.38, T35; §3 ScheduledMessage, §16): `GET
   /api/schedules?session_id=` → `{schedules[]}` (`api.schedules.json`; without `session_id`:
   all of the user's), the next due first, finished ones last; `POST /api/schedules`
@@ -3770,7 +3811,7 @@ client fetches the session object when it opens an idle chat without `command_in
 from a list among them) and shows, after each command's name in the list, its argument hint
 and then its description, muted, in the same line.
 
-WebSocket `/api/ws` (upgrade only with the hub's `Origin`, §20; messages up to 1 MiB; since 0.230 the query `?deflate=raw` asks for compression, below): the client sends `subscribe {session_id, after_seq}` and receives
+WebSocket `/api/ws` (upgrade only with the hub's `Origin`, §20; messages up to 1 MiB; since 0.230 the query `?deflate=raw` asks for compression, below; since 0.301 a native app connects with `client=native`, which only decides whom Apple push waits for, §16): the client sends `subscribe {session_id, after_seq}` and receives
 events with `seq > after_seq`, then the live stream; `agent.delta` has no `seq`. Since 0.72
 the answer being written comes right after those events, before `subscribed`, as one
 `agent.delta` with its text so far, and the stream carries only the deltas after it. Since 0.161
@@ -8554,6 +8595,45 @@ pushes nothing; the agent's post in the room, a `peer.message` there, pushes wit
 `session_id`, so the click opens the room, the room's title and the body "<agent's title>:
 <text>".
 
+Since 0.301 the same notices also go over APNs to the user's Apple devices that a native app
+registered (`/api/push/apns`, §6), when the hub has a token-based APNs key (`HQC_APNS_KEY` or
+`HQC_APNS_KEY_FILE`, `HQC_APNS_KEY_ID`, `HQC_APNS_TEAM_ID`, `HQC_APNS_TOPIC` = the app's bundle
+id; all or none; RUNBOOK §1.10) or a relay (below): to the same users. APNs has its own rule: it
+is skipped only while one of the user's native app sockets (`/api/ws?client=native`) subscribes
+to the session (or, for a request others wait on, to a session of the chain), whatever web
+clients show it, so a web tab left open on a session does not keep the phone quiet; Web Push
+keeps the rule of any live subscription. The app is expected to close its socket when it goes to
+the background and to open it again, resubscribing from the last `seq`, when it returns, so a
+phone in a pocket is told. The APNs payload carries `aps.alert` `{title, body}` from the push
+body (the body cut until the payload fits 4 KB), `aps.thread-id` the session, `aps.category`
+`APPROVAL`, `QUESTION` or `MESSAGE`, and `session_id`, `open_session_id?`, `type`, `request_id?`
+and, for an approval, its `options[{id, canonical, label}]` (at most 6), so the app can answer an
+approval from the notification's "Allow once" (the `once` option, else `session`) and "Deny"
+(`deny`) buttons without opening, and a tap opens `open_session_id` or `session_id`;
+`apns-collapse-id` is the push body's `tag` (its SHA-256 in hex when longer than 64 bytes). APNs
+answering `410`, `BadDeviceToken`, `Unregistered` or `DeviceTokenNotForTopic` deletes the
+device, as a gone Web Push subscription is deleted.
+
+A device that registered a `key` gets its notices sealed end to end. The hub puts what the
+payload above says (`title`, `body`, `category`, `session_id`, `open_session_id?`, `type`,
+`request_id?`, `options?`) into a JSON object, seals it with AES-256-GCM under the device's key
+and a random 12-byte nonce, and sends
+`{aps: {alert: {title: "hqc", body: "New notice. Open hqc to read it."}, sound, "mutable-content": 1}, enc, v: 1}`,
+`enc` being base64 of nonce ‖ ciphertext ‖ 16-byte tag. Apple and a relay see only that generic
+alert and the device token; the app opens `enc` on the device (on iOS in its notification
+extension) and shows the notice, its category, thread and fields restored, or the generic alert
+if it cannot. The text is cut, as above, until the sealed payload fits 4 KB. A device that
+registered no key gets its notices in the clear.
+
+A hub without a key sends through another hub that has one (`HQC_APNS_RELAY_URL`; for the
+published iOS app its publisher's relay, `https://iospush.hqc.one`): `POST
+<relay>/worker/push/relay {token, sandbox, collapse_id, payload}` with the APNs payload above.
+The relay (`HQC_APNS_RELAY=1`, only with its own key) sends an alert notice only (an object with
+`aps.alert`, at most 4 KB) to a token in the APNs form, at most 120 a minute from one address,
+and answers `{result: "sent"}` or `{result: "gone"}` (the hub then deletes the device);
+`400 no_relay` from a hub that does not relay. A key and a relay URL together keep the hub from
+starting.
+
 Push body (JSON, `hqc_proto::api::PushMessage`, example `examples/wire/api.push.json`):
 `{session_id, type, title?, body?, tag?, payload?}`, where `type` is the event type and
 `payload` is the §4 event itself as stored. The hub sets `title` (the session title), `body`
@@ -9139,6 +9219,10 @@ is not asked, does not see the question or the answer, and does not work on it.
   it); `/api/*` is behind Cloudflare Access with JWT verification (in OIDC mode, behind the
   proxy's sign-in, the hub verifying the provider's ID token, §6); `/worker/*` is outside
   Access, worker tokens only, rate limit on enroll;
+  `/worker/native/token` (since 0.301, with `HQC_NATIVE_SIGN_IN=1`, §6) is there too: it gives
+  the Access or OIDC proxy credential only for a one-time code with its verifier, and shares the
+  rate limit of enroll; so is `/worker/push/relay` (§16), on a hub that relays, limited per
+  address;
   `artifacts.<hub-domain>` is public, signed links with a TTL only; the publication domain
   (`HQC_PUBLISH_BASE`, since 0.209) is public too, published files only (§12).
 - The hub's dev mode (`HQC_DEV=1`, no Access) is allowed only on a loopback
@@ -9356,6 +9440,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.300 → 0.301 (native clients: sign-in through the browser, Apple push)
+The hub part of #171 (Drewnja), for which 0.257–0.261 were held; the iOS app itself and its demo
+hub stay with their author, outside this repository. §6: `GET /api/native/login` and `POST
+/worker/native/token`, a native client's sign-in through the system browser with a one-time
+code and a verifier, behind Cloudflare Access or an OIDC proxy, so identity providers that
+refuse an embedded login page (Google) work; served only with `HQC_NATIVE_SIGN_IN=1`, since the
+exchange hands an app the front proxy's credential. `/api/push/apns` for the app's device token
+and notice key. §16: the notices of Web Push also go over APNs (`HQC_APNS_*`), with the
+approval's options, sealed end to end with the device's key when it registered one; a hub
+without a key sends through another hub's relay (`HQC_APNS_RELAY_URL`, `POST
+/worker/push/relay`, served with `HQC_APNS_RELAY=1`); APNs waits only for the app's own sockets
+(`/api/ws?client=native`; `client=ios` in #171). §20: `/worker/native/token` and
+`/worker/push/relay` outside Access. §3: the table `apns_devices` (hub migrations `0059`,
+`0060`). RUNBOOK §1.2, §1.10.
 
 ### 0.299 → 0.300 (a session's permission requests decided by another session, its approver)
 Issue #216. §2.1, §10.1: the owner gives a session's permission requests to another session of

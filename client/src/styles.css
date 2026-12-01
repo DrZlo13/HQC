@@ -3521,6 +3521,33 @@ button.btn-mode-pill.perm-allow-all:hover,
   font-variant-numeric: tabular-nums;
 }
 
+/* What a message shows around its text is not selectable, and `LEFT_OUT` (selection.ts) leaves the
+   same out of Quote: its time and what stands by it, the head of a message from or to another
+   session and of a room post, the line between a reply and the sends that went with it, a side
+   question's caption and wait, a reasoning's "Thinking ·", the usage line, the buttons, a file's
+   kind and size and its buttons, why a message or a reply's file was not sent, and the notes of a
+   subagent's history. A drag that starts just above a message's first line selects from the
+   message's start, before the time (first in the markup, floated right), and WebKit took the time
+   into the selection and the clipboard; a drag across messages took the heads and usage lines
+   between them. */
+.msg-time,
+.relay-head,
+.room-post-head,
+.relay-sep,
+.relay-error,
+.side-question-head,
+.side-wait,
+.thinking-label,
+.feed .meta,
+.msg-buttons,
+.attachment-meta,
+.attachment-buttons,
+.send-alert,
+.live-agents-feed .live-agents-note {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* A message's time at the right end of its first line, as Telegram has it; in a bubble or a
    plate, inside it. */
 .msg-time {

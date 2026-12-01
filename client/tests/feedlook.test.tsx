@@ -9,6 +9,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ArtifactStore } from '../src/artifacts';
 import { parseEvent, type HqcEvent } from '../src/proto';
 import { Timeline } from '../src/timeline';
 import { ChatItems, type ChatActions } from '../src/ui/cards';
@@ -116,10 +117,18 @@ describe('the time on the first line', () => {
 
 describe('the text of a clipped selection', () => {
   /** Draws `events` in a chat's feed, selects from `from` to `to(root)`: the text of the selection
-   *  (selection.ts: what the Quote button over the composer and the right-click menu take). */
-  async function quoted(events: HqcEvent[], from: (r: HTMLElement) => [Node, number], to: (r: HTMLElement) => [Node, number], over: Partial<ChatActions> = {}) {
+   *  (selection.ts: what the Quote button over the composer and the right-click menu take).
+   *  `prepare` adds to the feed what is no event (a message not sent). */
+  async function quoted(
+    events: HqcEvent[],
+    from: (r: HTMLElement) => [Node, number],
+    to: (r: HTMLElement) => [Node, number],
+    over: Partial<ChatActions> = {},
+    prepare: (t: Timeline) => void = () => {},
+  ) {
     const timeline = new Timeline();
     for (const e of events) timeline.apply(e);
+    prepare(timeline);
     const actions: ChatActions = { timeline, approve: vi.fn(async () => {}), answer: vi.fn(async () => {}), resend: vi.fn(), discard: vi.fn(), openArtifact: vi.fn(), ...over };
     root = document.createElement('div');
     document.body.appendChild(root);
@@ -353,6 +362,99 @@ describe('the text of a clipped selection', () => {
       (r) => [textOf(r, 'Is the build green?'), 6],
     );
     expect(got).toBe('Is the');
+  });
+
+  // A file the owner attached, whose record answers at once: the card has its name, kind and size
+  // in the render that draws it, before the range is set.
+  const FILE = { id: id(90), name: 'glaze-log.txt', size: 3277 };
+  const artifacts = {
+    meta: () => ({
+      then: (ok: (a: object) => void) => ok({ id: FILE.id, kind: 'text', name: FILE.name, mime: 'text/plain', size: FILE.size, sha256: '', created_at: at(1) }),
+    }),
+  } as unknown as ArtifactStore;
+  const withFile = (seq: number, text: string) => user(seq, text, (e) => (e.payload.artifact_ids = [FILE.id]));
+  const send = (seq: number, session: string, text: string) =>
+    ev('event.tool.call', (e) => {
+      e.seq = seq;
+      e.event_id = id(seq);
+      e.ts = at(seq);
+      e.payload = { call_id: `toolu_${seq}`, tool: 'mcp__hqc__hqc_send', args_preview: JSON.stringify({ session, text }) };
+    });
+  const sent = (seq: number, payload: object) =>
+    ev('event.tool.result', (e) => {
+      e.seq = seq;
+      e.event_id = id(seq);
+      e.ts = at(seq);
+      e.payload = { call_id: `toolu_${seq - 1}`, result_preview: '', error: false, ...payload };
+    });
+
+  it("leaves a file's kind, size and buttons, the line before a send that went with a reply and why a send failed out too", async () => {
+    const question = ev('event.peer.message', (e) => {
+      e.seq = 2;
+      e.event_id = id(2);
+      e.ts = at(2);
+      e.delivery = 'delivered';
+      e.payload = { ...e.payload, text: 'Which cone did it reach?' };
+    });
+    const got = await quoted(
+      [
+        withFile(1, 'Fire the tiles.'),
+        question,
+        // Sent to the asker while answering: it goes with the reply, after a line of its own.
+        send(3, 'hqc/build-bot', 'The witness cones are photographed.'),
+        sent(4, { result_preview: JSON.stringify({ to: 'hqc/build-bot', delivery: 'with_reply', message_seq: 12 }) }),
+        agent(5, 'It reached cone six.', 2, true),
+        // A send the hub refused: "Not sent" and why under its text.
+        send(6, 'hqc/nowhere', 'Leave the tiles.'),
+        sent(7, { error: true, error_text: 'no session hqc/nowhere' }),
+        user(8, 'Next step'),
+      ],
+      (r) => [textOf(r, 'Fire the tiles.'), 0],
+      (r) => [textOf(r, 'Next step'), 4],
+      { artifacts },
+    );
+    for (const text of ['Fire the tiles.', FILE.name, 'Which cone did it reach?', 'It reached cone six.', 'The witness cones are photographed.', 'Leave the tiles.', 'Next'])
+      expect(got).toContain(text);
+    // All of what is left out is drawn: none of it is missing for want of being there.
+    for (const drawn of ['sent with hqc_send while answering', 'Not sent: no session hqc/nowhere', 'text · 3.2 KB', 'Open', 'Download'])
+      expect(root.textContent).toContain(drawn);
+    expect(got, '.relay-sep').not.toContain('sent with hqc_send');
+    expect(got, '.relay-error').not.toContain('Not sent');
+    expect(got, '.attachment-meta').not.toContain('text · ');
+    expect(got, '.attachment-buttons').not.toContain('Open');
+    expect(got, '.attachment-buttons').not.toContain('Download');
+  });
+
+  it('leaves the alert under a message that was not sent out too', async () => {
+    const got = await quoted(
+      [agent(1, 'The kiln is cooling.', 0, true)],
+      (r) => [textOf(r, 'The kiln is cooling.'), 0],
+      (r) => [r.querySelector('.send-alert')!, r.querySelector('.send-alert')!.childNodes.length],
+      {},
+      (t) => {
+        t.addPending('op-1', 'Keep the damper half closed.');
+        t.failPending('op-1', 'The hub is restarting');
+      },
+    );
+    expect(got).toContain('The kiln is cooling.');
+    expect(got).toContain('Keep the damper half closed.');
+    // The alert is drawn: its words are missing from the quote for being left out, not absent.
+    for (const drawn of ['Not sent', 'The hub is restarting', 'Retry', 'Discard']) {
+      expect(root.querySelector('.send-alert')!.textContent).toContain(drawn);
+      expect(got, '.send-alert').not.toContain(drawn);
+    }
+  });
+
+  it("leaves a file's kind and size out of a copy of a range inside its card, the selection cleared", () => {
+    show([withFile(1, 'Fire the tiles.')], { artifacts });
+    const range = document.createRange();
+    range.setStart(root.querySelector('.attachment-name')!.firstChild!, 0);
+    // Into the kind and size: "text · 3…".
+    range.setEnd(root.querySelector('.attachment-meta')!.lastChild!, 4);
+    expect(range.toString()).toContain('text · 3');
+    // A press has cleared the selection: the copy has no layout and is read by lines.
+    document.getSelection()!.removeAllRanges();
+    expect(selectedText(root, range)).toBe(FILE.name);
   });
 });
 

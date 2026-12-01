@@ -129,12 +129,12 @@ function FileCard({
     <div class="card card-attachment">
       <div class="card-title">
         <span class="attachment-name">{name}</span>{' '}
-        <span class="muted">
+        <span class="muted attachment-meta">
           {KIND_LABELS[kind]}
           {meta ? ` · ${formatSize(meta.size)}` : ''}
         </span>
       </div>
-      <div class="actions">
+      <div class="actions attachment-buttons">
         {openable && (
           <button type="button" class="btn btn-small" onClick={open}>
             Open
@@ -181,13 +181,13 @@ function SiteCard({
     <div class="card card-attachment">
       <div class="card-title">
         <span class="attachment-name">{name}</span>{' '}
-        <span class="muted">
+        <span class="muted attachment-meta">
           {KIND_LABELS.site}
           {meta && !link ? ' · not published' : ''}
         </span>
       </div>
       {link && (
-        <div class="actions">
+        <div class="actions attachment-buttons">
           <a class="btn btn-small" href={link} target="_blank" rel="noopener noreferrer">
             Open
           </a>
@@ -457,7 +457,7 @@ function HtmlView({
     <div class="card card-attachment">
       <div class="card-title">
         <span class="attachment-name">{name}</span>{' '}
-        <button type="button" class="btn btn-small" onClick={() => actions.openArtifact(id)}>
+        <button type="button" class="btn btn-small attachment-buttons" onClick={() => actions.openArtifact(id)}>
           Open
         </button>
       </div>

@@ -1383,7 +1383,10 @@ function Thinking({ event }: { event: EventOf<'agent.thinking' | 'agent.delta'> 
       <summary>
         <IconChevron size={12} />
         {/* Cut where the line ends: 2000 characters are wider than any window. */}
-        <span class="thinking-peek">Thinking · {oneLine(event.payload.text.slice(0, 2000), 2000)}</span>
+        <span class="thinking-peek">
+          <span class="thinking-label">Thinking · </span>
+          {oneLine(event.payload.text.slice(0, 2000), 2000)}
+        </span>
         {/* Folded, the buttons stand in the summary; open, at the end of the text (the CSS hides these). */}
         <MessageButtons>{copy}</MessageButtons>
       </summary>

@@ -227,7 +227,7 @@ struct Shared {
     policy: Policy,
     folder_rules: Option<crate::permissions::FolderRules>,
     workspace: PathBuf,
-    /// The MCP servers given in `mcpServers`, longest name first ([`mcp_tool`]).
+    /// The MCP servers given in `mcpServers` ([`mcp_tool`]).
     mcp_names: Vec<String>,
     /// The agent's session id.
     acp_session: Option<String>,
@@ -823,25 +823,23 @@ impl Shared {
 /// hqc's own MCP server: its tools run without a card (SPEC §8.2).
 const HQC_SERVER: &str = "hqc";
 
-/// The names of `mcpServers` entries, longest first: a name that holds another one and an
-/// `_` (`hqc_x` and `hqc`) is matched before it.
+/// The names of `mcpServers` entries.
 fn mcp_server_names(servers: &[Value]) -> Vec<String> {
-    let mut names: Vec<String> = servers
+    servers
         .iter()
         .filter_map(|s| s["name"].as_str().map(str::to_owned))
-        .collect();
-    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-    names
+        .collect()
 }
 
-/// The MCP tool a permission request's `toolCall` names, of one of `servers` (longest first),
+/// The MCP tool a permission request's `toolCall` names, of one of `servers`,
 /// as `(server, "mcp__<server>__<tool>")` (security review of 0.289). Only a call of kind
 /// `other` or none is one: an `execute`, `fetch`, `read`, `search`, `edit`, `delete` or `move`
 /// call carries commands, queries and paths the model wrote. The name is taken from a precise
 /// place only: the whole title, or a title of a verb and the name (`Run mcp_hqc_hqc_read`), or
 /// `_meta.toolName` / `_meta.tool_name`; each read as `mcp__<server>__<tool>` or
 /// `mcp_<server>_<tool>`. When the request mentions more than one such name anywhere (the
-/// title, `_meta`, `rawInput`), it is none: a card.
+/// title, `_meta`, `rawInput`), or a name reads as a tool of more than one server
+/// ([`mcp_name`]), it is none: a card.
 fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
     if !matches!(tc["kind"].as_str(), None | Some("other")) {
         return None;
@@ -873,26 +871,42 @@ fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
     let distinct = texts
         .iter()
         .flat_map(|t| t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')))
-        .filter_map(|w| mcp_name(w, servers))
+        .flat_map(|w| mcp_names(w, servers))
         .all(|(_, n)| n == found.1);
     distinct.then_some(found)
 }
 
 /// `word` as `(server, "mcp__<server>__<tool>")` when it is `mcp__<server>__<tool>` or
-/// `mcp_<server>_<tool>` of one of `servers`.
+/// `mcp_<server>_<tool>` of exactly one of `servers`. A name that reads as a tool of two servers
+/// (`mcp_gh_admin_list` with `gh` and `gh_admin`, `mcp_hqc_x_list` with `hqc` and `hqc_x`) is
+/// none: the agent's naming cannot tell which one it calls (SPEC §8.2).
 fn mcp_name(word: &str, servers: &[String]) -> Option<(String, String)> {
+    match <[_; 1]>::try_from(mcp_names(word, servers)) {
+        Ok([one]) => Some(one),
+        Err(_) => None,
+    }
+}
+
+/// Every reading of `word` as `(server, "mcp__<server>__<tool>")` of one of `servers`.
+fn mcp_names(word: &str, servers: &[String]) -> Vec<(String, String)> {
     let (rest, sep) = match word.strip_prefix("mcp__") {
         Some(r) => (r, "__"),
-        None => (word.strip_prefix("mcp_")?, "_"),
+        None => match word.strip_prefix("mcp_") {
+            Some(r) => (r, "_"),
+            None => return vec![],
+        },
     };
-    servers.iter().find_map(|s| {
-        let tool = rest.strip_prefix(s.as_str())?.strip_prefix(sep)?;
-        let plain = !tool.is_empty()
-            && tool
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        plain.then(|| (s.clone(), format!("mcp__{s}__{tool}")))
-    })
+    servers
+        .iter()
+        .filter_map(|s| {
+            let tool = rest.strip_prefix(s.as_str())?.strip_prefix(sep)?;
+            let plain = !tool.is_empty()
+                && tool
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            plain.then(|| (s.clone(), format!("mcp__{s}__{tool}")))
+        })
+        .collect()
 }
 
 /// The text of a content block; other blocks are not shown.

@@ -172,7 +172,7 @@ impl Spawner for FakeCodex {
                             let ok = v["result"]["decision"] != "decline";
                             send(&mut out, note("item/completed", json!({"threadId": "th1", "turnId": "u1", "completedAtMs": 2,
                                 "item": {"type": "commandExecution", "id": "c1", "command": "x", "commandActions": [], "cwd": "/w",
-                                    "status": if ok { "completed" } else { "declined" }, "aggregatedOutput": "done", "exitCode": 0}}))).await;
+                                    "status": if ok { "completed" } else { "declined" }, "aggregatedOutput": "done", "exitCode": 0, "durationMs": 4321}}))).await;
                             send(&mut out, note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}}))).await;
                         }
                         _ => {}
@@ -483,6 +483,42 @@ async fn a_denied_command_is_declined_and_another_is_asked() {
         .find(|v| v["id"] == 900 && v.get("result").is_some())
         .unwrap();
     assert_eq!(answer["result"]["decision"], "acceptForSession");
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_command_card_shows_the_script_and_codexs_duration() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&input("run /bin/zsh -lc 'cargo test'"))
+        .await
+        .unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    assert!(kinds(&seen).iter().any(|k| matches!(
+        k,
+        EventKind::ToolCall { tool, args_preview, .. } if tool == "Bash" && args_preview == "cargo test"
+    )));
+    let Some(EventKind::ApprovalRequest { request_id, .. }) =
+        kinds(&seen).into_iter().last().cloned()
+    else {
+        panic!("no card")
+    };
+    ad.answer_approval(&request_id, "accept", None)
+        .await
+        .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen).iter().any(|k| matches!(
+        k,
+        EventKind::ToolResult {
+            duration_ms: Some(4321),
+            ..
+        }
+    )));
     ad.kill().await.unwrap();
 }
 

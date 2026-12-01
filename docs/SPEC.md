@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.290, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.291, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4937,8 +4937,8 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   other tool by its use (`hqc_proto::mcp::INSTRUCTIONS`, a test checks each tool is named). The
   requirements: in every session the agent calls `hqc_rename` without `session` (its own
   session) with a short title the moment it understands what the work is, usually on the first
-  message and before it answers, and again whenever the work turns to something substantially
-  different, always without `session`, also when it thinks it knows its address (since 0.133;
+  message and before it answers, and again only when the topic clearly changes to other work,
+  not on every request and not for follow-ups of the same work (since 0.291), always without `session`, also when it thinks it knows its address (since 0.133;
   the description of `hqc_rename` says the same): a fork (§6) carries the history of its
   source, and an agent in a fork passed the source's address it saw there and renamed the
   source; and
@@ -6525,9 +6525,11 @@ be an MCP tool call (an `execute`, `fetch`, `read`, `search`, `edit`, `delete` o
 carries commands, queries and paths the model wrote; one whose command cannot be read stays a
 card), and its name is taken from a precise place only: the whole `title`, a `title` of one verb
 and the name (`Run mcp_hqc_hqc_read`), or `_meta.toolName`/`_meta.tool_name`, read as either form
-for a server the worker gave the agent (longest server name first, so `mcp_hqc_x_list` is server
-`hqc_x`; a tool name of letters, digits, `_` and `-`), as `mcp__<server>__<tool>`. A request that
-mentions more than one such name anywhere (`title`, `_meta`, `rawInput`) is a card. Each request
+for a server the worker gave the agent (a tool name of letters, digits, `_` and `-`), as
+`mcp__<server>__<tool>`. A name that reads as a tool of more than one such server (since 0.291;
+`mcp_gh_admin_list` with `gh` and `gh_admin`, `mcp_hqc_x_list` with `hqc` and `hqc_x`) is none,
+and a request that mentions more than one such name, or any ambiguous one, anywhere (`title`,
+`_meta`, `rawInput`) is a card. Each request
 is logged at info with its kind, title and the keys of `rawInput` and `_meta`, for a live check of
 an agent's shape. Then a `deny` rule naming it (`mcp__srv`, `mcp__srv__tool`) rejects
 it without a card (`system policy_denied`); hqc's own server `hqc` and what the allow rules or
@@ -6662,7 +6664,10 @@ Turns: `turn/start` per input (`ack` once sent); `turn/completed` ends it: `comp
 one if text was written), `failed` → a runtime message with Codex's error (`unauthorized`:
 `agent_signed_out`). Items: `item/agentMessage/delta` → `agent.delta`, reasoning summaries →
 thinking, `commandExecution` → `tool.call` `Bash` and its output, `fileChange` → `Edit` and its
-diffs, `mcpToolCall` → `mcp__<server>__<tool>`, `webSearch`; `turn/plan/updated` → `tasks`;
+diffs, `mcpToolCall` → `mcp__<server>__<tool>`, `webSearch`; a `Bash` call's `args_preview` is
+the script of Codex's `/bin/zsh -lc '<script>'` wrapper (since 0.291; the whole line when it is not
+such a wrapper, `permissions::shell_script`), and a result's `duration_ms` is the completed item's
+`durationMs`, else the time since `item/started`; `turn/plan/updated` → `tasks`;
 `thread/tokenUsage/updated` → `usage` (the last response's tokens, the context and the model's
 window, the thread's total); `thread/name/updated` → the runtime title. A notification of
 another thread (a subagent's) is not the session's. An input written during a turn goes in by
@@ -9146,6 +9151,20 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.290 → 0.291 (Codex tool cards, the rename rule, ambiguous ACP MCP names)
+§8.6: Codex runs every command as `/bin/zsh -lc '<script>'`, so a `Bash` card read
+`/bin/zsh -lc "cargo test"`; its `args_preview` is now the script (the same unwrapping as the
+approval rules, the whole line when it is not such a wrapper). A command's result showed
+`duration_ms: 0` though it ran for seconds, the time being taken between notifications that reach
+the worker together; it is now the completed item's `durationMs`, else the time since
+`item/started`. §7.2: GPT-based agents called `hqc_rename` on nearly every message under "again
+whenever the work turns to something substantially different"; `INSTRUCTIONS` now say to rename
+again only when the topic clearly changes to other work, not on every request and not for
+follow-ups of the same work. §8.2 (re-review of 0.289): the single-underscore form
+`mcp_<server>_<tool>` took the longest matching server, so with `gh` and `gh_admin` (or `hqc` and
+`hqc_x`) passed, `mcp_gh_admin_list` was `gh_admin`'s; a name that reads as a tool of more than one
+passed server is now none, and a request mentioning one is a card.
 
 ### 0.289 → 0.290 (the worker trusts the machine's certificate store too)
 §20: the worker's HTTPS connections took only the roots built into `webpki-roots`, so a server

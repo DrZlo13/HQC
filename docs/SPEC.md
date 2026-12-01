@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.301, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.302, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -527,8 +527,8 @@ first sent the input to a worker (set before the `session.input` goes, and kept)
 ever handed over may be held by the worker across a reconnect, so the hub alone withdraws only one with
 no `handed_at` (§6). Since 0.112
 the hub also sets `payload.joined: true` on a person's `user.message`, since 0.172 on a
-room's input to its agent (§7.1.1) and since 0.174 on a `peer.message` of mode `send`, when it
-is delivered into the turn already running (§17.2), with `delivery`; no other field of a stored
+room's input to its agent (§7.1.1), since 0.174 on a `peer.message` of mode `send` and since 0.302 of
+mode `ask`, when it is delivered into the turn already running (§17.2), with `delivery`; no other field of a stored
 payload changes.
 
 ### ReadCursor
@@ -695,10 +695,10 @@ the client renders only them. The "source" column is the component that produces
 | `clarify.response` | `request_id`, `answers` (`{<question id>: string \| [string]}`), `action?` (since 0.180, only for a request with `server`: `accept` — the answers, also none, are the input; `decline` — the person declined, `answers` empty; the client shows "Declined"). Since 0.246 the event of an answer to a request with `server` keeps `answers: {}`: a server's form may ask for a token, so its answers go to the worker in the frame only, and the hub's copy of the frame forgets them once the worker acknowledges it; the card says that the answers go to the server only, and "Answers sent to <server>" | client |
 | `clarify.cancel` | `request_id`, `reason` (the same set as for `approval.cancel`) | adapter, worker or hub |
 | `attachment` | `artifact_id`, `kind`, `name`, `caption?` | the agent via `hqc_attach` (since 0.34, T31): the hub writes it, `author: {kind: agent, id: <session id>}`, `kind` and `name` of the artifact; since 0.181 also the worker after a background task's end, the task's output file (§8.1), with the same `author`, `kind: text`; since 0.209 also a publication the owner allowed (`hqc_publish`, §7), with `kind: site` (`event.attachment.site.json`); the user's files go into `user.message.artifact_ids` (rule below) |
-| `peer.message` | `from_session_id`, `from?` (the sender's address `<project-slug>/<session-slug>` when it sent, since 0.35), `text`, `mode` (send/ask), `request_id?` (for ask: the `mcp.call`'s), `artifact_ids[]?` (since 0.46, T41: the files the sender gave with `files`, artifacts of the owner; absent when none; the target's worker downloads them like a user's attachments, §5.3, §12), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the message came; absent when false; §6), `room?` (since 0.172: `{session_id, seq}`, on an input from a room to its agent, the room and the `seq` there of the message it carries, §7.1.1), `joined?` (since 0.172, on such an input, and since 0.174 on a message of mode `send`: as on a `user.message`, §17.2), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`: as on a `user.message`), `quiet?` (since 0.231: as on a `user.message`), `aside?` (since 0.172, on an agent's post in a room: `true` for the final message of a turn the CLI started itself, which moves no circle, §7.1.1; absent when false), `notice_seq?` (since 0.172, on a room's notice to a session that wrote in it: the room's last `seq` when the round ended, §7.1.1) | the hub on `hqc_send`/`hqc_ask`/`hqc_spawn` (since 0.37, the new session's first input) and, since 0.172, for a room (§7.1.1: the owner's message and a post to its agents, an agent's post in the room, a message of a session that is not one of its agents — `hqc_room`'s first message, an `hqc_send` to the room — and the room's notice to such a session when a round ends); `author` is `{kind: agent, id: <the sending session>}` (for the owner's message in a room, the room), `chain` is set (§7.1); `delivery: pending` in the input queue, none while in the send buffer (§7.1) or (since 0.47, T42) when it goes with the reply to the target's ask instead (§7.1); since 0.54 (T51) a buffered one gets `delivered_at` (still without `delivery`) when the input that carried it is acknowledged; since 0.300 `approval?{session_id, request_id}` — the hub's own message to an approver with a request of that session (§10.1); it pushes nothing and is not unread |
+| `peer.message` | `from_session_id`, `from?` (the sender's address `<project-slug>/<session-slug>` when it sent, since 0.35), `text`, `mode` (send/ask), `request_id?` (for ask: the `mcp.call`'s), `artifact_ids[]?` (since 0.46, T41: the files the sender gave with `files`, artifacts of the owner; absent when none; the target's worker downloads them like a user's attachments, §5.3, §12), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the message came; absent when false; §6), `room?` (since 0.172: `{session_id, seq}`, on an input from a room to its agent, the room and the `seq` there of the message it carries, §7.1.1), `joined?` (since 0.172, on such an input, since 0.174 on a message of mode `send` and since 0.302 `ask`: as on a `user.message`, §17.2), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`: as on a `user.message`), `quiet?` (since 0.231: as on a `user.message`), `reply_to_ask?` (since 0.302, on a send stored in the asker: the `request_id` of the ask this send answered while the ask's question joined the target's running turn, §7.1; the feed leaves such a send out, as the ask's reply shows it), `aside?` (since 0.172, on an agent's post in a room: `true` for the final message of a turn the CLI started itself, which moves no circle, §7.1.1; absent when false), `notice_seq?` (since 0.172, on a room's notice to a session that wrote in it: the room's last `seq` when the round ended, §7.1.1) | the hub on `hqc_send`/`hqc_ask`/`hqc_spawn` (since 0.37, the new session's first input) and, since 0.172, for a room (§7.1.1: the owner's message and a post to its agents, an agent's post in the room, a message of a session that is not one of its agents — `hqc_room`'s first message, an `hqc_send` to the room — and the room's notice to such a session when a round ends); `author` is `{kind: agent, id: <the sending session>}` (for the owner's message in a room, the room), `chain` is set (§7.1); `delivery: pending` in the input queue, none while in the send buffer (§7.1) or (since 0.47, T42) when it goes with the reply to the target's ask instead (§7.1); since 0.54 (T51) a buffered one gets `delivered_at` (still without `delivery`) when the input that carried it is acknowledged; since 0.300 `approval?{session_id, request_id}` — the hub's own message to an approver with a request of that session (§10.1); it pushes nothing and is not unread |
 | `usage` | `input_tokens`, `output_tokens`, `cache_read?`, `cache_write?`, `cost_usd?`, `cost_tokens?`, `session_cost_usd?`, `session_tokens?`, `model?`, `context_tokens?`, `context_limit?`, `cache_ttl_s?` | Claude Code adapter on `result` (since 0.69 not on one with `num_turns: 0`, no tokens and no cost; since 0.115 one with `num_turns: 0` and no tokens, since 0.161 any with no tokens, unless a compaction came in it, carries no tokens, no `cost_usd` and the grown `session_cost_usd`, and the feed draws no line for it, §8.1; since 0.170 the `usage` of a compaction carries the growth of `modelUsage` as its tokens); for ACP agents (since 0.266) at the end of a turn when the agent reported its context (`usage_update`: `context_tokens`, `context_limit`, a USD `cost` as `session_cost_usd`) or the turn's tokens in the answer to `session/prompt`, never `cost_usd`. Since 0.28 (T27): `cost_usd` is the cost of this turn (since 0.115 with what background subagents spent after the previous `usage` with a `cost_usd` of the same process, since 0.161 also with what a turn with no tokens before it cost, §8.1); `session_cost_usd` is the runtime's own running total of the whole runtime session after the turn (Claude Code: `result.total_cost_usd`, carried over `--resume`), absent if the runtime has none (§8.1). The client's header shows the latest `session_cost_usd`, else the sum of `cost_usd`; since 0.162 plus the last `session_cost_usd` before each `system conversation_cleared` (after `/clear` the runtime counts from 0 again, §8.1), so it shows the whole session's cost. Since 0.229 `session_tokens` is the runtime's cumulative tokens of the whole runtime session after the turn — input, output, cache reads and cache writes summed (Claude Code: `result.modelUsage` summed over its models), on every `usage` the adapter sends (the turn's, the compaction's and the total-only one) whose `result` has a `modelUsage`, absent otherwise; the client's header shows the latest one plus the last one before each `system conversation_cleared`, as it does the cost, but with no fallback to summing turns (§6). Since 0.222 a `usage` that carries tokens (not the one with the total only) also says how full the main agent's context is and how long its prompt cache lives: `context_tokens` is the context after the turn's last API response of the main agent (§8.1), `context_limit` the tokens it may hold before the runtime compacts it by itself, `cache_ttl_s` the seconds the session's cache has left when the turn ends, counted from the request of the response (3600 or 300, less the seconds since the response started, 0 at the least); each is absent when the runtime does not say it. `context_limit` is the threshold of the model's window; an override of the auto-compaction window or a disabled auto-compaction is not seen in the stream (§8.1). The client's header shows them (§6). Since 0.285 `input_tokens` is, for every runtime, the input neither read from the cache nor written to it (Codex counts `cachedInputTokens` and `cacheWriteInputTokens` inside its `inputTokens`, so its adapter takes both out; an ACP agent whose `inputTokens + outputTokens` is its `totalTokens` has `cachedReadTokens` and `cachedWriteTokens` taken out likewise), and a Claude Code `usage` whose `cost_usd` stands for more than the turn's own tokens (what background subagents spent, a turn with no tokens before it) carries `cost_tokens` (`input`, `output`, `cache_read`, `cache_write`): the growth of the summed `modelUsage` over the same span as the cost. The feed draws a turn's `usage` as `863k (459k cached) → 941 tokens · $3.340 (94% - uncached)`: the input is `input_tokens + cache_read + cache_write`, the reads in brackets, and after the cost the part that made most of it, "uncached" (the input and the cache writes), "cached input" or "output", weighed over `cost_tokens` when there are some, else over the turn's own tokens, by the usual ratios of a model's prices to its input's: output 5, a cache read 0.1, a cache write 2 when `cache_ttl_s` is above 300, else 1.25. A model priced otherwise gets an approximate share: Opus 5.5 reads the cache at 0.05, and a turn its prices put at 97% uncached shows 94% |
 | `tasks` | `items[{subject, status, active_form?}]` | Claude Code adapter (since 0.223), stored: the agent's task list after a change, the whole list each time, empty when it has none. `status` is `pending`, `in_progress` or `completed` (another value reads as "unknown", shown as pending); `subject` and `active_form` are at most 512 bytes and the list at most 200 tasks; `active_form` is what the agent is doing while the task is in progress, as the runtime names it (Claude Code: `activeForm`), absent when it names none. The latest one is the list, the client shows it as a row above the input (§6), never as a feed item; the adapter sends one only when the list changed (§8.1) |
-| `status` | `state` (§17.1), `detail?`, `in_reply_to?` (since 0.69: on the `idle` that ends a turn, the event_id of the turn's input once the runtime echoed it (§8.1; in 0.69 the input the adapter sent last once echoed), as on `agent.message`; a turn the runtime starts by itself after a background task carries the input before it; absent on other statuses and from older workers; the hub fails an `hqc_ask` by it, §7.1) | worker or hub; the Claude Code adapter sends `idle` with `in_reply_to` on `result` (§8.1; since 0.161 without `detail`: why a turn ended early is a `system` line, `turn_interrupted` or `turn_ended_early`, below), and since 0.121 `running` on the `system/init` of a turn the CLI starts by itself (§8.1) |
+| `status` | `state` (§17.1), `detail?`, `in_reply_to?` (since 0.69: on the `idle` that ends a turn, the event_id of the turn's input once the runtime echoed it (§8.1; in 0.69 the input the adapter sent last once echoed), as on `agent.message`; a turn the runtime starts by itself after a background task carries the input before it; absent on other statuses and from older workers; the hub fails an `hqc_ask` by it, §7.1) | worker or hub; the Claude Code adapter sends `idle` with `in_reply_to` on `result` (§8.1; since 0.161 without `detail`: why a turn ended early is a `system` line, `turn_interrupted` or `turn_ended_early`, below), and since 0.121 `running` on the `system/init` of a turn the CLI starts by itself (§8.1), since 0.302 also the worker's `running` before the `joined` ack of an `hqc_ask` the runtime carried into its next turn (§17.2) |
 | `system` | `text`, `code`, `level?` (`warn` \| `error`, only on `worker_log`), `call_id?`, `status?`, `task_id?` (since 0.135, only on `task_notification`), `usage?{total_tokens, tool_uses, duration_ms}` (since 0.181, only on `task_notification`), `from_session_id?` (since 0.172, only on `room_passed`: the agent that passed), `trigger?`, `pre_tokens?`, `post_tokens?` (since 0.179, only on `context_compacted`), `model?` (since 0.179, only on `model_not_switched`) | hub or worker; codes below |
 | `retraction` | `event_ids[]` | adapter (since 0.179): events of the session the runtime took back — Claude Code's answer of a model that refused, replaced by another model's answer (§8.1). The hub keeps of `event_ids` only the session's own `agent.message`, `agent.thinking`, `tool.call` and `tool.result` of the agent, at most 1024, and stores it with those; nothing is deleted: clients do not show the events it names, also ones loaded after it, nor the retraction itself; search (§15) still finds them |
 | `side.question` | `text`, `during_text?` (set by the hub as on a `user.message`: the agent's text or thinking was being written when it was asked; absent when false; §6) | hub only (since 0.232): a side question the owner asked the session's agent with `POST /api/sessions/{id}/side_question` (§6, §17.5), authored by the owner, stored and sent to clients like any event; it has no `delivery`, and the agent is given neither it nor its answer as input. The feed shows it with its answer as one block |
@@ -813,7 +813,7 @@ Rules:
 - History is never rewritten: besides an input's `delivery` and `delivered_at` (§3 Event), the
 one change of a stored event is `joined` (and, since 0.221, `joined_after`) of a person's
 `user.message` (since 0.112, §17.2), since 0.172 of a room's input to its agent (§7.1.1) and
-since 0.174 of a `send`'s `peer.message`, and since 0.231 `quiet` (with `joined_after`) of any
+since 0.174 of a `send`'s `peer.message`, since 0.302 of an `ask`'s, and since 0.231 `quiet` (with `joined_after`) of any
 input the worker acks `quiet` (§5.2, §17.2).
 A `retraction` (since 0.179) hides events in clients and deletes none.
   Protection against forged peer-message headers is applied on delivery to the runtime (§7.1).
@@ -3608,7 +3608,9 @@ tooltip (since 0.64; plain address text when the user has no such session: delet
 `agent.message` whose `in_reply_to` is a question is "↗ Reply to X · delivered <time>"
 (`reply_delivered_at`) with the turn's `attachment`s and token line inside the block; a send
 of that turn that went `with_reply` (§7.1) follows the text after the separator line "sent
-with hqc_send while answering". In the asking session the agent's own `hqc_send` / `hqc_ask`
+with hqc_send while answering". A question that joined a running turn (`joined`, since 0.302) has
+no "Reply to": its reply is a send, and a final message that names it is drawn as any other. In
+the asking session the agent's own `hqc_send` / `hqc_ask`
 call is "↗ Sent to X · delivered <time>" with the call's `text` and files: the `delivered_at`
 and `artifact_ids` of the `peer.message` in X, which the client reads at `message_seq` of the
 result (`GET .../events?after_seq=<message_seq - 1>&limit=1`), else the names in `files`, and
@@ -3616,7 +3618,9 @@ until then "waiting for a reply" (an ask), "queued", "waits for its next turn" (
 "goes with the reply"; the ask's result is "↙ Reply from X" with `reply` (the parts after the
 separator under the same separator line) and `files` (Open / Download by `artifact_id`, the
 local `path` under each). Such a send is also a `peer.message` in the asker; the client leaves
-it out there, as the reply shows it.
+it out there, as the reply shows it: one that went with the reply of an own-turn ask by its text
+(the parts after the separator), one that was the reply of an ask that joined a turn by its
+`reply_to_ask` (since 0.302).
 
 Session object (`GET /api/sessions/{id}`, list, create, `PATCH`, `archive`):
 `{id, project_id, owner_id, workspace_id?, worker_id?, cwd, title, title_source, slug, agent: {runtime,
@@ -3871,7 +3875,7 @@ text being written, before the messages not stored yet), its time
 followed by "· queued" while it is `pending` ("· awaiting delivery" stays for an input that came
 while no turn ran), as the VS Code tab holds what is typed during a turn. Meanwhile the worker
 may write it into the running turn (§17.2: a person's input or, since 0.174, a `send` of another
-session, at once or after an answer to a permission request): once the agent takes it after its
+session and, since 0.302, an `hqc_ask`, at once or after an answer to a permission request): once the agent takes it after its
 current calls (`joined`) it stands where the agent took it (since 0.221; before, at its `seq`,
 one with `during_text` under that text as above): right behind the last event of the session
 that is no input stored before the hub took the worker's `joined` ack (`payload.joined_after`),
@@ -4173,7 +4177,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   session: an immediate error. Since 0.35 (T32): the result is `{from, reply}` — the
   target's address and the text of its final answer; `timeout_s` is at least 1 and at most
   `ask_timeout_s` (a larger value is cut to it), by default `ask_timeout_s`. Since 0.54 (T51)
-  the result also has `message_seq`, the `seq` of the question in the target (§6).
+  the result also has `message_seq`, the `seq` of the question in the target (§6). Since 0.302
+  the question goes into the target's running turn when that turn can take it (§17.2), and the
+  reply is then the target's first `hqc_send` to the asker; a reply that comes after the timeout
+  comes as a message from the target (§7.1). While the target exists and is not archived the
+  timeout error says so: "no reply from <address> in time; a reply that comes later reaches you as
+  a message from <address>", else "no reply from <address> in time".
 - Files between sessions (since 0.46, T41): `hqc_send(text, session, files?)` and
   `hqc_ask(text, session, timeout_s?, files?)`. `files` is a list of at most 32 strings, each
   a path or an artifact id (a uuid, e.g. from an `hqc_attach` result). The sender's worker
@@ -4510,8 +4519,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   other sessions do not write to an approver. While a session is the approver of a session that
   is not archived, `hqc_send`, `hqc_ask` and `hqc_schedule` of another session aimed at it get
   `invalid_args` ("<address> decides other sessions' permissions and takes no messages from
-  sessions"); its own schedules pass, the owner writes to it as always, a run of a schedule an
-  agent of another session set in it is skipped, and a room does not send it the end of a round.
+  sessions"), except the `hqc_send` that answers the approver's own ask that joined the sender's
+  turn, the result of the approver's call (0.302, §7.1); its own schedules pass, the owner writes
+  to it as always, a run of a schedule an agent of another session set in it is skipped, and a
+  room does not send it the end of a round.
 - `hqc_publish(path, caption?)` (since 0.209) — publish a page or a file at a public link.
   `path` (absolute, or relative to the session's working directory) is a folder with
   `index.html` at its top, or one file. The worker daemon packs it itself (§2.1): its canonical
@@ -4601,7 +4612,14 @@ Delivery:
   answer]`: a send wakes its target, which should neither stop to ask the user nor answer
   every message (the turn's permission cap still holds). Since 0.47
   (T42) the ask's header ends `| reply with your final message | return files with hqc_attach
-  or in files of hqc_send]`: both reach the asker with the reply (below).
+  or in files of hqc_send]`: both reach the asker with the reply (below). Since 0.302 an ask the
+  worker writes into the target's running turn (§17.2) has the header `[hqc peer from <address> |
+  mode=ask | request_id=... | it joined your running turn: answer it with hqc_send to <address>, your
+  first hqc_send to <address> is the reply; your final message does not reach <address> | return
+  files in files of hqc_send]`: the turn is not the ask's own, so its final message is not the
+  reply. Such an ask keeps this header when the runtime carries it into its next turn. An ask that
+  starts a turn of its own keeps the header above: one sent as a turn while the runtime ran a turn
+  of its own, and one the runtime did not take, which goes back to the queue and is written again.
 - Spoofing protection: when building `session.input`, the worker escapes every place that reads as
   `[hqc peer` (anywhere in the text) to `[hqc-peer-text`: since 0.175 "reads as" is what a model
   reads, not the bytes: invisible characters (category Cf, and the other
@@ -4648,7 +4666,7 @@ Delivery:
 Queues (two different ones):
 - The session's **input queue** (§17.2): `user.message` and `peer.message` with `mode=ask`.
   Each item starts its own turn in `seq` order, except one that joins the running turn (a
-  person's input, and since 0.174 a `send`, §17.2). The prompt of `hqc_spawn` (§7) is a
+  person's input, since 0.174 a `send`, and since 0.302 an `ask`, §17.2). The prompt of `hqc_spawn` (§7) is a
   `peer.message` with `mode=send` that goes to this queue too.
 - The **send buffer**: a `peer.message` with `mode=send` under `wake_on_send: false` does not
   start a turn; the hub accumulates such messages and passes them in the `peer_prefix` of the
@@ -4676,7 +4694,8 @@ Queues (two different ones):
 
 The reply to an ask:
 - The reply is the `agent.message` with `final: true` and `in_reply_to` equal to the
-  `event_id` of that `peer.message`. It is returned as `mcp.result` to the blocking call.
+  `event_id` of that `peer.message`. It is returned as `mcp.result` to the blocking call. An ask
+  that joined a running turn has another reply (since 0.302, below).
 - Target session `locked_vscode`: an immediate error. `worker_offline`: waits until the
   timeout. The default timeout is 10 minutes (`ask_timeout_s` in `session.start`).
 - The worker sets the runtime's tool timeout to no less than `ask_timeout_s` plus a
@@ -4703,7 +4722,8 @@ The reply to an ask:
   local paths (§7, §5.2). The final message has no files of its own: what the target wants to
   hand back it attaches with `hqc_attach` (or, since 0.47, sends to the asker with `hqc_send`
   and `files`, below). The timeout gives
-  `error {code: timeout}`; a reply after it, or after `mcp.cancel`, goes nowhere. Since 0.54
+  `error {code: timeout}` (with the words that a reply that comes later reaches the asker as a message,
+  since 0.302, below); a reply after `mcp.cancel` goes nowhere. Since 0.54
   (T51) the ask keeps the reply's `event_id` (`payload.reply_event_id`), and the asking
   worker's `ack` of the `mcp.result` (or a repeat of the ask answered from the stored result)
   is when the reply was delivered: the first such time is kept on the ask
@@ -4711,8 +4731,12 @@ The reply to an ask:
   worker's `error` for the frame and the results dropped after its restart are not a
   delivery. A target
   whose turn on the question is lost (`system turn_lost`: its process stopped, its worker
-  restarted, the watchdog) gives no reply; since 0.39 (T36) the ask then fails at once with
-  `unavailable` instead of waiting for its timeout (the question is not delivered again).
+  restarted) gives no reply; since 0.39 (T36) the ask then fails at once with
+  `unavailable` instead of waiting for its timeout (the question is not delivered again). Since
+  0.302 so does every open ask on a session the owner archives (`<target> was archived before it
+  answered`, whichever input it carried or whether its question joined a turn: the archive kills
+  the process and closes the turn, and no `turn_lost` follows), and an ask that timed out waits
+  for no late reply then.
   Since 0.241 so does an ask whose input fails for good: the worker refuses it (§5.2; among
   others an input dropped at the owner's Stop, §17.2), the agent does not start, the session
   continues in VS Code (§9.3) or is archived: `unavailable`, "<session> did not take the
@@ -4752,6 +4776,53 @@ The reply to an ask:
   (timeout, the target's turn lost, `mcp.cancel`, the asking worker's restart) puts its joined
   sends into the asker's send buffer, so they still reach the agent with its next input. A
   repeated send acts once and answers `with_reply` again (§5.2).
+- Since 0.302 an ask may join the target's running turn as a send does (§17.2: no turn of the
+  target's open for it, its ack is `joined`, the message keeps `payload.joined`). The hub then marks
+  the ask (`payload.joined_turn`, whatever it thinks of the target's turn; a wait for a late reply
+  ends), since the turn is not the ask's own and no final message of it answers the ask, also one
+  that names the question in `in_reply_to`. The reply is the target's first `hqc_send` to the
+  asker made while the ask is open: the hub stores that message in the asker without `delivery`
+  and with `payload.reply_to_ask` (the ask's `request_id`), closes the ask with `{from, reply: the
+  send's text, files?: the send's own files, message_seq: the question's}` (what the target handed
+  over with `hqc_attach` is not part of it: the header says to return files in `files` of
+  `hqc_send`), and answers the send `with_reply`; with several such asks open the oldest is
+  answered; a send of a third session answers none. A send from the target's turn on an ask of a
+  turn of its own (the input of that turn is the open ask's question) goes with that ask's reply
+  (T42), whichever joined ask of the same asker is open. A joined ask that gets no such
+  send ends at its timeout, at the archive of the target, at its asker's cancel, or at the asking
+  worker's restart; no turn end fails it, also one that names the question (the CLI can carry the
+  ask alone into a turn). A quiet ack is unchanged: no turn, the ask fails. The reply is a send
+  of the target's chain (T39), so the hop and message limits of the chain (below) apply to it as
+  to any send: a target whose chain is at a limit cannot answer, and the ask ends at its timeout.
+  An approver (0.300) takes no message of a session, but its own ask that joined the target's
+  turn is answered so: the target's `hqc_send` to the approver answers that ask as above, the
+  result of its call and no input of it; with no such ask open the send is refused as before. A
+  send to an approver never goes with the reply of its ask of a turn of its own (T42), since such
+  a send is buffered into the asker when the ask fails: that ask is answered by the final message
+  only.
+  After its timeout the target's `hqc_send` to
+  the asker is a send like any other, which is how its reply comes as a message. Limitation: if
+  the `joined` ack is lost on a reconnect, the outbox may deliver the target's `hqc_send` before
+  the resent ack; that send is then an ordinary message to the asker and the ask waits for its
+  timeout.
+- Since 0.302 the reply of an ask of a turn of its own that comes after the timeout reaches the
+  asker as a message: the ask (closed with `timeout`) keeps `payload.late` when its target exists
+  and is not archived and the asker is no approver (otherwise the timeout says only "no reply from
+  <address> in time"); the
+  final message whose `in_reply_to` is the question goes to the asker as a `peer.message` of mode
+  `send` from the target, with the text `[hqc] Late reply to your hqc_ask (request_id=<id>),
+  which timed out before the answer came:` and the reply after an empty line, its files linked to
+  the asker, delivered as any send is (`wake_on_send`, else the send buffer). It carries the chain
+  the target's own `hqc_send` from the answering turn would carry (§7.1, T39: that turn's chain
+  moved on with the target's mode, no chain limit is checked, the cap the lower of the target's
+  mode and the question's): a target held down is not raised by what it answers. Its id comes from the asking session and the ask's `request_id`, so it is stored and
+  buffered once; a final message that finds the ask closed by the timeout only now still forwards.
+  An asker that is archived or gone gets nothing, and the wait ends, and so does one that takes no
+  message of a session when the reply comes, as a send to it would be refused: an approver (0.300)
+  or one driven from VS Code (§9.3). So does a turn on the
+  question that ends without its answer (`status idle` naming the question after a Stop, an
+  interrupted text, a lost turn, a refused input): a later turn that names the same input is not
+  its reply. Archiving the target ends the wait too. Only a timeout waits so: an `mcp.cancel` and the asking worker's restart do not.
 
 Chains:
 - `chain_id` is created on the first `ask`/`send` from a turn started by a human; `depth`
@@ -8763,7 +8834,8 @@ The hub tracks "a turn is in progress" itself: a turn is opened by the worker's 
 a running turn, §17.2: its `ack` has `joined: true` and opens none, since 0.70), since 0.121
 also by `status running` from the worker while the session's `process_state` is `running` (a
 turn the runtime starts by itself, with no input: Claude Code after a background task's end,
-§8.1), and closed by
+§8.1; since 0.302 also the worker's, before the `joined` ack of an `hqc_ask` the runtime carried
+into its next turn, §17.2), and closed by
 `agent.message` with `final: true`, `status` with `idle` or `error` (the latter means "the turn
 ended with an error"), the process stopping or the watchdog (§17.3, also "the turn ended with
 an error").
@@ -8778,16 +8850,18 @@ takes a person's input as the VS Code tab does: while a turn runs, the worker wr
 waiting input that may join into it. A person's input may join when it has no `peer` and no
 `schedule_id` (a run of a schedule, §16), its `text` does not start with `/` after leading
 whitespace (a slash command; since 0.71) and it is not capped to `ask` (§5.3; since 0.129 to
-`auto` either: no cap below `allow_all`). Since 0.174 a `send` of another session may join too:
-a `peer` of mode `send` (not `ask`) with no `schedule_id`, whose cap (`permission_cap`, §7.1)
+`auto` either: no cap below `allow_all`). Since 0.174 a `send` of another session may join too, and
+since 0.302 an `hqc_ask` under the same rules: a `peer` of mode `send` or `ask` with no
+`schedule_id`, whose cap (`permission_cap`, §7.1)
 is not below the session's own mode (since 0.300 a session with an approver ranks as `auto`
-here, so a `send` capped at `ask` waits for a turn of its own, §10.1)
+here, so one capped at `ask` waits for a turn of its own, §10.1)
 and which the runtime's mode, as it confirmed it, is not
 above (a switch it refused or has not confirmed yet leaves the turn above the cap, as for a
 capped turn, §5.3), so that it does not hold the turn's mode down; it goes in with its peer
-header like any input of another session (§7.1). It goes past the waiting inputs in front of it
-that are no person's and cannot join (an `hqc_ask`, a run of a schedule, a send that does not
-fit its cap), which keep their places and run as turns of their own after this one; a person's
+header like any input of another session (§7.1; an ask has the header of one that joined, which
+says how to reply). It goes past the waiting inputs in front of it
+that are no person's and cannot join (a run of a schedule, a message of another session that does
+not fit its cap), which keep their places and run as turns of their own after this one; a person's
 input that cannot join (a slash command, a capped one) stops the search, so a person's own
 inputs keep their order. Of several that may join the worker writes the first one, then the
 next. The turn takes nothing only when its own input is an `hqc_ask`, or another `peer` input
@@ -8800,7 +8874,7 @@ may join: the cap of §7.1 caps it whenever one of them comes from a session in 
 0.129) `auto`, and the worker never writes a capped person's input into a running turn. The hub
 honours `joined` only for a `user.message` without `schedule_id`, a room's input to its agent
 (since 0.172), which the worker gets without `peer` (§7.1.1), and (since 0.174) a `peer.message`
-of mode `send` without `schedule_id`; a `joined` on any other input is the worker's mistake, logged, not kept, and the
+of mode `send` or (since 0.302) `ask` without `schedule_id`; a `joined` on any other input is the worker's mistake, logged, not kept, and the
 input's turn opens (since 0.71). Since 0.112 the hub keeps an honoured one on the message,
 `payload.joined: true` (§4) and, since 0.221, `payload.joined_after`, where the agent took it
 (§4, §6), and sends them with the `delivery` frame (§6); the client marks the first line of a person's message with an icon before the time, "Joined the turn" its tooltip (since 0.178; the words in the line before; a send's bubble has no such note).
@@ -8815,7 +8889,12 @@ before that (the input came during the final answer, or before an interrupt), th
 as the next turn by itself (§8.1): the first such input becomes that turn, its echo gives a
 plain `ack`; the others stay written into it and are acked with `joined: true` when the CLI
 takes them (that turn's `in_reply_to` is then the last of them the CLI took; such inputs are a
-person's or a send, which nothing answers by `in_reply_to`). A send that becomes the next turn
+person's, a send or (since 0.302) an ask, which nothing answers by `in_reply_to`). An `hqc_ask`
+that was written into the turn (its header says to reply with `hqc_send`, §7.1) and becomes the
+next turn this way is acked `joined: true` all the same (the ask is no turn's input, §7.1); the
+engine sends no `status running` for a turn of carried inputs and a `joined` ack opens no turn on
+the hub, so the worker sends `status running` (no `in_reply_to`) first, which opens the turn there:
+the session shows Running while it works. A send that becomes the next turn
 this way keeps its cap on that turn (since 0.174): an owner's raise of the session's mode
 during it stays at the cap, as for a send that waited in the queue. The runtime is then moved to
 the mode of that turn at once (the lower of the cap and the session's mode; to the session's own
@@ -8831,7 +8910,7 @@ the turn it began (the echo comes before that turn's `result`), since 0.251 the 
 `joined: true` when the hub honours `joined` on it (no `schedule_id`; no `peer`, or a `send`; a
 slash command or a capped input too: the worker gave it as a turn of its own, in its cap's mode,
 and the CLI took it into its turn), so the hub keeps its `joined_after` and the feed stands it
-where the agent took it; an `hqc_ask` or a run of a schedule taken so gets a plain `ack`. The
+where the agent took it; a run of a schedule taken so gets a plain `ack`, and so does an `hqc_ask`, whose header says to reply with the final message: that final message answers it by `in_reply_to`, which the plain ack leaves to the turn it opens. The
 CLI's `result` still ends that turn, and an input the CLI runs after it gets a plain `ack`. Before
 0.251 both got a plain `ack`, and the message stood at its own `seq`, above the steps the agent
 made before it took it. An input
@@ -9446,6 +9525,45 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.301 → 0.302 (an hqc_ask joins the running turn, a late reply comes as a message)
+§7, §7.1, §17.2: an ask never joined a running turn; one sent to a session in a long turn waited
+for its end, timed out first, was delivered after the timeout, and its answer went nowhere (session
+186 asked 185 in a 600 s ask while 185 ran a long turn: the ask timed out at 00:57:38, the turn ended
+00:58:03, the dead question was delivered at 00:58:04, 185 answered at 00:58:13). Now an ask joins
+under the rules of a send: `inject_next` writes it into the running turn when its cap does not
+lower the session's mode and the runtime is at or below it; a turn whose own input is an ask still
+takes nothing. The worker's header for such an ask says it joined the turn, that the first
+`hqc_send` to the asker is the reply and that the final message does not reach the asker
+(`peer::header(.., joined)`), also when the runtime carries it into its next turn; an ask that
+starts a turn of its own keeps the old header. The hub honours `joined` on an ask (`payload.joined`, `joined_after`,
+no turn opens) and marks its pending request `joined_turn`. The reply is the target's first
+`hqc_send` to the asker (`peers::answer_joined`); no final message answers such an ask, since the
+turn's final is addressed to whoever started the turn, and no turn end fails it: it ends at its
+timeout. A worker that carries an ask into its next turn sends `status running` before the `joined`
+ack, so the turn shows Running. The reply of an ask that joined a turn has the send's own files,
+and the send that was the reply is marked `reply_to_ask` for the asker's feed to leave it out. An ask of a turn of its own that timed out keeps `late` when its
+target exists and is not archived, and the final message whose `in_reply_to` is its question is
+forwarded to the asker as a message from the target (`forward_late`), once, in the chain the
+target's own `hqc_send` from that turn would carry (T39: the question's chain moved on with the
+target's mode, the cap the lower of the two, so a target in Ask is not lifted to Allow all), unless the asker is archived or
+gone; the timeout error says so. A turn on the question that ends without an answer ends the wait.
+An approver (0.300) still takes no message of a session: the target's `hqc_send` to it passes only
+as the reply of its own joined ask, it gets no late reply and its timeout promises none; an asker
+driven from VS Code when the reply comes gets none either. The reply of a joined ask is a send of
+the target's chain, so at the chain's hop or message limit it is refused and the ask times out.
+The limitation of 0.300 on an approver switched on mid-turn after a `send` capped at `ask` joined
+the turn holds for a joined `hqc_ask` too.
+Archiving a session fails every open ask on it at once
+(`peers::archived`) and ends the wait of the timed-out ones, as the archive kills the process with
+no `turn_lost` after it. The tool descriptions of `hqc_ask` and `hqc_send` say how an ask is
+answered and that a send goes into the running turn (a send has done so since 0.174; "starts a
+turn there (after the turn running now)" was false). Worker, hub and `hqc-proto` (`reply_to_ask` of
+`EventKind::PeerMessage`, the wire example `event.peer.message.reply_to_ask.json`), no migration; the
+client leaves out the send marked `reply_to_ask`, and under a failed ask it says "No reply:" and
+not "Not sent:", since the question may have been delivered. Update the hub before the workers: a
+new worker on an old hub writes the ask into the turn with the `hqc_send` header, the old hub drops
+`joined` on an ask, and every such ask times out.
 
 ### 0.300 → 0.301 (native clients: sign-in through the browser, Apple push)
 The hub part of #171 (Drewnja), for which 0.257–0.261 were held; the iOS app itself and its demo

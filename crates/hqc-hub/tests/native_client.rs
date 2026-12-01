@@ -12,6 +12,19 @@ use sha2::{Digest, Sha256};
 
 const WS_PATH: &str = "/Users/home-mac/work/hqc";
 
+/// Opens a sealed APNs notice (`enc`: base64 of nonce ‖ AES-256-GCM ciphertext) into its JSON.
+fn open_sealed(p: &Value, key: &[u8; 32]) -> Value {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use base64::engine::general_purpose::STANDARD;
+    let boxed = STANDARD.decode(p["enc"].as_str().unwrap()).unwrap();
+    let (nonce, ct) = boxed.split_at(12);
+    let inner = aes_gcm::Aes256Gcm::new_from_slice(key)
+        .unwrap()
+        .decrypt(nonce.into(), ct)
+        .unwrap();
+    serde_json::from_slice(&inner).unwrap()
+}
+
 fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
@@ -121,21 +134,23 @@ async fn native_sign_in_exchanges_a_code_once_with_its_verifier() {
 /// app needs to answer an approval from the notification.
 #[tokio::test]
 async fn apns_device_gets_the_approval() {
+    use base64::engine::general_purpose::STANDARD;
     let hub = TestHub::start().await;
+    let key = [5u8; 32];
     let (s, v) = hub.get("/api/push/apns").await;
     assert_eq!((s, v["enabled"].as_bool()), (200, Some(true)));
     let device = "ab".repeat(32);
     let (s, _) = hub
         .post(
             "/api/push/apns",
-            json!({"token": "nothex", "sandbox": true}),
+            json!({"token": "nothex", "sandbox": true, "key": STANDARD.encode(key)}),
         )
         .await;
     assert_eq!(s, 400);
     let (s, _) = hub
         .post(
             "/api/push/apns",
-            json!({"token": device.to_uppercase(), "sandbox": true}),
+            json!({"token": device.to_uppercase(), "sandbox": true, "key": STANDARD.encode(key)}),
         )
         .await;
     assert_eq!(s, 201);
@@ -171,15 +186,17 @@ async fn apns_device_gets_the_approval() {
         hub.apns.sent.lock().unwrap()[0].clone();
     assert_eq!(tok, device);
     assert!(sandbox);
-    assert_eq!(collapse, format!("{sid}:req-1"));
-    assert_eq!(p["aps"]["category"], "APPROVAL");
-    assert_eq!(p["session_id"], sid.as_str());
-    assert_eq!(p["request_id"], "req-1");
-    assert_eq!(p["options"][0]["id"], "allow");
-    assert!(p["aps"]["alert"]["body"]
-        .as_str()
-        .unwrap()
-        .contains("cargo test"));
+    assert_eq!(
+        collapse,
+        hqc_hub::apns::sealed_collapse_id(&key, &format!("{sid}:req-1"))
+    );
+    assert_eq!(p["aps"]["mutable-content"], 1);
+    let inner = open_sealed(&p, &key);
+    assert_eq!(inner["category"], "APPROVAL");
+    assert_eq!(inner["session_id"], sid.as_str());
+    assert_eq!(inner["request_id"], "req-1");
+    assert_eq!(inner["options"][0]["id"], "allow");
+    assert!(inner["body"].as_str().unwrap().contains("cargo test"));
 
     // Unregistered: no more APNs pushes.
     let r = hub
@@ -203,7 +220,7 @@ async fn apns_skips_only_while_the_native_app_watches() {
     let (s, _) = hub
         .post(
             "/api/push/apns",
-            json!({"token": "ef".repeat(32), "sandbox": false}),
+            json!({"token": "ef".repeat(32), "sandbox": false, "key": base64::engine::general_purpose::STANDARD.encode([6u8; 32])}),
         )
         .await;
     assert_eq!(s, 201);
@@ -267,11 +284,10 @@ async fn apns_skips_only_while_the_native_app_watches() {
     hub.finish().await;
 }
 
-/// SPEC 0.301: a device that registered a key gets its notices sealed: Apple and a relay see
-/// only a generic alert; the key opens the content, request and options included.
+/// SPEC 0.305: every notice is sealed with the device's key: Apple and a relay see only a
+/// generic alert; the key opens the content, request and options included.
 #[tokio::test]
 async fn apns_notice_is_sealed_with_the_device_key() {
-    use aes_gcm::aead::{Aead, KeyInit};
     use base64::engine::general_purpose::STANDARD;
     let hub = TestHub::start().await;
     let device = "cd".repeat(32);
@@ -333,18 +349,75 @@ async fn apns_notice_is_sealed_with_the_device_key() {
     }
     assert_eq!(collapse.len(), 64, "the collapse id is an HMAC in hex");
     assert_eq!(p["aps"]["mutable-content"], 1);
-    let boxed = STANDARD.decode(p["enc"].as_str().unwrap()).unwrap();
-    let (nonce, ct) = boxed.split_at(12);
-    let inner = aes_gcm::Aes256Gcm::new_from_slice(&key)
-        .unwrap()
-        .decrypt(nonce.into(), ct)
-        .unwrap();
-    let inner: Value = serde_json::from_slice(&inner).unwrap();
+    let inner = open_sealed(&p, &key);
     assert_eq!(inner["category"], "APPROVAL");
     assert_eq!(inner["session_id"], sid.as_str());
     assert_eq!(inner["request_id"], "req-9");
     assert_eq!(inner["options"][0]["id"], "allow");
     assert!(inner["body"].as_str().unwrap().contains("deploy to prod"));
+    hub.finish().await;
+}
+
+/// SPEC 0.305: a device is registered only with its notice key; there are no notices in the
+/// clear, so a registration without one (absent or null) is refused.
+#[tokio::test]
+async fn apns_refuses_a_device_without_a_key() {
+    use base64::engine::general_purpose::STANDARD;
+    let hub = TestHub::start().await;
+    let device = "ab".repeat(32);
+    let (s, _) = hub
+        .post("/api/push/apns", json!({"token": device, "sandbox": false}))
+        .await;
+    assert_eq!(s, 400, "no key");
+    let (s, _) = hub
+        .post(
+            "/api/push/apns",
+            json!({"token": device, "sandbox": false, "key": null}),
+        )
+        .await;
+    assert_eq!(s, 400, "a null key");
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM apns_devices WHERE token = $1")
+        .bind(&device)
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "a refused device is not stored");
+    let (s, _) = hub
+        .post(
+            "/api/push/apns",
+            json!({"token": device, "sandbox": false, "key": STANDARD.encode([9u8; 32])}),
+        )
+        .await;
+    assert_eq!(s, 201, "the same device with a key");
+    hub.finish().await;
+}
+
+/// Migration 0068 (SPEC 0.305): a device stored without a notice key before the upgrade is
+/// deleted, one with a key stays, and the key is required from then on.
+#[tokio::test]
+async fn migration_deletes_the_devices_without_a_key() {
+    const SEED: &str = r#"
+        INSERT INTO users (id, email, display_name) VALUES
+            ('0199f3a2-7c10-7000-8000-0000000000aa', '{email}', 'me');
+        INSERT INTO apns_devices (id, user_id, token, sandbox, notice_key) VALUES
+            ('0199f3a2-7c10-7000-8000-0000000000e1', '0199f3a2-7c10-7000-8000-0000000000aa',
+             repeat('aa', 32), false, NULL),
+            ('0199f3a2-7c10-7000-8000-0000000000e2', '0199f3a2-7c10-7000-8000-0000000000aa',
+             repeat('bb', 32), true, decode(repeat('05', 32), 'hex'));
+    "#;
+    let hub = TestHub::start_upgrading(68, SEED).await;
+    let left: Vec<String> = sqlx::query_scalar("SELECT token FROM apns_devices ORDER BY token")
+        .fetch_all(&hub.app.db)
+        .await
+        .unwrap();
+    assert_eq!(left, vec!["bb".repeat(32)]);
+    let keyless = sqlx::query(
+        "INSERT INTO apns_devices (id, user_id, token, sandbox, notice_key)
+         VALUES (gen_random_uuid(), '0199f3a2-7c10-7000-8000-0000000000aa', repeat('cc', 32), false, NULL)",
+    )
+    .execute(&hub.app.db)
+    .await;
+    assert!(keyless.is_err(), "notice_key is required");
     hub.finish().await;
 }
 

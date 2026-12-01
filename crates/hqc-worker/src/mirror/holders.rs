@@ -2,7 +2,8 @@
 //!
 //! Claude Code keeps a registry of its running sessions in `<config>/sessions/<pid>.json`
 //! (2.1.308): `pid`, `sessionId`, `cwd`, `entrypoint` (`claude-vscode` for the VS Code
-//! extension, `sdk-cli` for `claude -p` and our adapter, others), `kind`, `status`
+//! extension and for our adapter under `show_in_vscode`, `sdk-cli` for `claude -p` and our
+//! adapter without it, others), `kind`, `status`
 //! (`idle`/`busy`), `updatedAt` (ms since the epoch), `version` and more. Next to them lie
 //! `<pid>.<hash>.key` files, which are not read. An entry is live while its process exists
 //! (`kill -0`); a process that crashed leaves its file behind.
@@ -10,8 +11,9 @@
 //! The mirror reads the folder once per poll. Entries of the worker's own agent processes
 //! are left out by pid (and process group: the adapter starts the CLI as a group leader);
 //! an `sdk-cli` entry for a transcript the worker's own process runs is left out too, in
-//! case the CLI runs under a wrapper with another pid. Unknown fields and unreadable files
-//! are skipped.
+//! case the CLI runs under a wrapper with another pid. A `claude-vscode` entry of our own
+//! agent is told from VS Code by its pid alone, so the adapter names the pid own as soon as it
+//! spawns the CLI. Unknown fields and unreadable files are skipped.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

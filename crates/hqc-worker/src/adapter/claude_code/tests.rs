@@ -5042,6 +5042,63 @@ async fn takeover_records_are_registered_as_own() {
     assert!(!own.is_live(runtime));
 }
 
+/// [`ScriptedClaude`] whose process has a pid, as a real one has.
+struct WithPid(ScriptedClaude, u32);
+
+impl super::process::Spawner for WithPid {
+    fn spawn(&self, cmd: &CommandSpec) -> std::io::Result<super::process::Spawned> {
+        let mut s = super::process::Spawner::spawn(&self.0, cmd)?;
+        s.pid = Some(self.1);
+        Ok(s)
+    }
+}
+
+/// SPEC §9.3: the agent's pid is the worker's own from its spawn on, before the start waits
+/// on anything after it. The CLI writes its entry in the sessions registry as it starts, with
+/// `entrypoint: claude-vscode` under `show_in_vscode`; while the start read a 757 MB
+/// transcript before naming the pid own, the mirror took the entry for VS Code and released
+/// the session. Here the start waits on a full event channel right after the spawn.
+#[tokio::test]
+async fn the_agent_pid_is_own_from_its_spawn() {
+    let runtime = Uuid::new_v4();
+    let work = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let claude = ScriptedClaude::new("");
+    let opts = options(config.path());
+    let own = opts.own_records.clone();
+    let factory = ClaudeCodeAdapters::new(opts, Arc::new(WithPid(claude.clone(), 4242)));
+    let mut s = spec(Uuid::now_v7(), work.path(), runtime);
+    // A feed line the start sends after the spawn.
+    s.browser_refused = Some("no browser on this machine".into());
+    let (tx, mut events) = mpsc::channel(1);
+    tx.try_send(AdapterEvent::RuntimeSessionId("filler".into()))
+        .unwrap();
+    let mut a = factory.create(&s, tx);
+    let check = {
+        let own = own.clone();
+        async move {
+            while claude.commands().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let at_spawn = own.pids();
+            tokio::spawn(async move { while events.recv().await.is_some() {} });
+            at_spawn
+        }
+    };
+    let (started, at_spawn) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(a.start(&s), check)
+    })
+    .await
+    .expect("the start never spawned the CLI");
+    started.unwrap();
+    assert!(
+        at_spawn.contains(&4242),
+        "own pids while the start waits after the spawn: {at_spawn:?}"
+    );
+    a.kill().await.unwrap();
+    assert!(!own.pids().contains(&4242));
+}
+
 /// The record the CLI writes for our `set_model`, `<command-name>/model</command-name> …
 /// <command-args>name</command-args>` (seen on 2.1.312), is the adapter's: the mirror does not
 /// import it as a prompt of someone else.

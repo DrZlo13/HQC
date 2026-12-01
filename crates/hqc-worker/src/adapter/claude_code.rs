@@ -1172,6 +1172,13 @@ impl ClaudeCodeAdapter {
             .spawner
             .spawn(&cmd)
             .with_context(|| format!("spawning {}", cmd.program.display()))?;
+        // The process is the worker's own from its spawn on (SPEC §9.3), before anything the
+        // start awaits after it: the CLI writes its entry in the sessions registry as it starts
+        // (`claude-vscode` under `show_in_vscode`, as the VS Code extension's), and an entry
+        // the mirror does not know as own is VS Code holding the session. Reading a long
+        // transcript below takes seconds.
+        let pid = spawned.pid;
+        let live = Live::new(self.opts.own_records.clone(), uuid, pid);
         tracing::info!(
             session_id = %self.session_id,
             runtime_session_id = %uuid,
@@ -1307,8 +1314,6 @@ impl ClaudeCodeAdapter {
             let ev = engine::goal_event(self.session_id, &g);
             let _ = self.events.send(AdapterEvent::Event(ev)).await;
         }
-        let pid = spawned.pid;
-        let live = Live::new(self.opts.own_records.clone(), uuid, pid);
         let killing = Arc::new(AtomicBool::new(false));
         let (exit_tx, exited) = watch::channel(None);
         let stderr_tail = Arc::new(Mutex::new(String::new()));

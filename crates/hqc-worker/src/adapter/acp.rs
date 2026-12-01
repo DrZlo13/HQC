@@ -366,10 +366,23 @@ impl Shared {
                     t.tools.insert(id.clone(), std::time::Instant::now());
                 }
                 let title = u["title"].as_str().unwrap_or("");
+                // A tool of a server the worker gave the agent goes by its name as Claude
+                // Code's does, so the client draws hqc's own tools as their blocks (SPEC §8.2).
+                let (tool, args_preview) = match mcp_tool(u, &self.mcp_names) {
+                    Some((server, tool)) => {
+                        let args = mcp_args(&server, &tool, &u["rawInput"]);
+                        let preview = super::claude_code::engine::args_preview(&tool, &args);
+                        (tool, preview)
+                    }
+                    None => (
+                        tool_name(title, u["kind"].as_str()),
+                        args_preview(title, u.get("rawInput")),
+                    ),
+                };
                 out.push(self.event(EventKind::ToolCall {
                     call_id: id.clone(),
-                    tool: tool_name(title, u["kind"].as_str()),
-                    args_preview: args_preview(title, u.get("rawInput")),
+                    tool,
+                    args_preview,
                 }));
                 if let s @ ("completed" | "failed") = u["status"].as_str().unwrap_or("") {
                     out.push(self.tool_result(
@@ -831,7 +844,7 @@ fn mcp_server_names(servers: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The MCP tool a permission request's `toolCall` names, of one of `servers`,
+/// The MCP tool a `tool_call` or a permission request's `toolCall` names, of one of `servers`,
 /// as `(server, "mcp__<server>__<tool>")` (security review of 0.289). Only a call of kind
 /// `other` or none is one: an `execute`, `fetch`, `read`, `search`, `edit`, `delete` or `move`
 /// call carries commands, queries and paths the model wrote. The name is taken from a precise
@@ -874,6 +887,31 @@ fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
         .flat_map(|w| mcp_names(w, servers))
         .all(|(_, n)| n == found.1);
     distinct.then_some(found)
+}
+
+/// The arguments of a call of MCP tool `tool` (`mcp__<server>__<tool>`) from the agent's
+/// `rawInput`. For a tool of hqc's own server, whose input schema the worker knows, only the
+/// keys of that schema: an agent adds bookkeeping of its own (a `toolSummary`) that is not the
+/// tool's argument. Any other tool's `rawInput` as it is; none: `{}`.
+fn mcp_args(server: &str, tool: &str, raw: &Value) -> Value {
+    let known = (server == HQC_SERVER)
+        .then(|| tool.strip_prefix(&format!("mcp__{server}__")))
+        .flatten()
+        .and_then(hqc_proto::mcp::tool)
+        .map(|t| (t.input_schema)());
+    match (raw, known) {
+        (Value::Object(o), Some(schema)) => {
+            let props = &schema["properties"];
+            Value::Object(
+                o.iter()
+                    .filter(|(k, _)| props.get(k.as_str()).is_some())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            )
+        }
+        (Value::Null, _) => json!({}),
+        (v, _) => v.clone(),
+    }
 }
 
 /// `word` as `(server, "mcp__<server>__<tool>")` when it is `mcp__<server>__<tool>` or

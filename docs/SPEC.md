@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.297, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.298, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -6585,7 +6585,13 @@ it without a card (`system policy_denied`); hqc's own server `hqc` and what the 
 hqc's folder rules name are answered with `allow_once` without a card, as
 `--allowedTools mcp__hqc` lets `hqc` for Claude Code (§8.1) and its thread config for Codex
 (§8.6); else a card whose tool is the normalized name. A name of a server the worker did not
-give is the agent's own: a card as before. **The worker sees only what the agent asks**: what it runs without a
+give is the agent's own: a card as before. A `tool_call` of such a tool (since 0.298), by the
+same rules (kind, precise place, one unambiguous name), is a `tool.call` whose `tool` is the
+normalized name and whose `args_preview` is built as Claude Code's (§4): for a tool of hqc's own
+server only the keys of its input schema (hqc-proto's tool list), so the agent's bookkeeping in
+`rawInput` (Antigravity CLI's `toolSummary`) is dropped; any other server's `rawInput` as it is.
+The client then draws hqc's tools as their blocks (§7) for every agent; any other call keeps the
+agent's title and `rawInput`. **The worker sees only what the agent asks**: what it runs without a
 request (reads, its own auto modes) never reaches `deny`, and the agent's own sandbox and
 settings are the boundary there (decided with the owner on 2026-11-27).
 
@@ -9206,6 +9212,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+
+### 0.297 → 0.298 (ACP calls of MCP tools by their names)
+§8.2: an ACP agent's call of an MCP tool went to the feed under the agent's title (Antigravity CLI:
+`Run mcp_hqc_hqc_ask`) with its raw input, the agent's `toolSummary` among the arguments, so the
+client drew hqc's own `hqc_ask`/`hqc_send` as generic tool cards and the activity row read "Running
+Run mcp_hqc_hqc_ask". A `tool_call` the permission rules read as a tool of a passed server is now
+`tool.call` with `tool` = `mcp__<server>__<tool>` and, for hqc's own tools, only the arguments of
+the tool's schema. Worker only.
 
 ### 0.296 → 0.297 (Codex tool cards, the rename rule, ambiguous ACP MCP names)
 §8.6: Codex runs every command as `/bin/zsh -lc '<script>'`, so a `Bash` card read

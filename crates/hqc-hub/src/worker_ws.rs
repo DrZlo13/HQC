@@ -906,7 +906,9 @@ async fn on_session_state(
     }
     // Unless the user renamed the session (SPEC §3 Session).
     if let Some(t) = title.as_deref().and_then(runtime_title) {
-        db::set_runtime_title(&app.db, session_id, &t).await?;
+        if db::set_runtime_title(&app.db, session_id, &t).await? {
+            crate::approver::related_changed(app, session_id).await;
+        }
     }
     // With what the runtime says of each since SPEC 0.162; an older worker sends the names.
     let commands = command_info.or_else(|| {

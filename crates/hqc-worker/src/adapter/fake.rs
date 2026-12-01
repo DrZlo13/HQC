@@ -281,6 +281,7 @@ pub fn agent_message(session_id: Uuid, text: &str) -> Event {
             runtime: false,
             interrupted: false,
             refusal: false,
+            approval_turn: false,
         },
     )
 }

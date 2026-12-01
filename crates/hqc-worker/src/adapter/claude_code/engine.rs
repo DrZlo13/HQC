@@ -3602,6 +3602,13 @@ impl Core {
         };
         let call_args = args_preview(&tool, &input);
         let reason = field("decision_reason", REASON_LIMIT).or_else(|| ask_rule_reason(req, &tool));
+        // An ask rule of the owner raised the request (SPEC 0.300): 2.1.329 names the type only,
+        // `matched_ask_rule` comes with no version seen, so either says it.
+        let ask_rule = req["decision_reason_type"] == "rule" || !req["matched_ask_rule"].is_null();
+        // The runtime marks a safety check by its type, or by `classifier_approvable`, which it
+        // sets when one sits anywhere in the reason, also nested in `subcommandResults`.
+        let safety_check = req["decision_reason_type"] == "safetyCheck"
+            || req["classifier_approvable"].is_boolean();
         tracing::info!(session_id = %self.session_id, %tool, human_only, "approval requested");
         self.pending.insert(
             request_id.clone(),
@@ -3628,6 +3635,13 @@ impl Core {
             display_name: field("display_name", DISPLAY_NAME_LIMIT),
             human_only,
             subagent: self.subagent_of(req),
+            // Set by the supervisor, which knows the turn and the session's approver.
+            turn_cap: None,
+            approver_mode: false,
+            ask_rule,
+            safety_check,
+            approver: None,
+            handover: None,
         })]
     }
 
@@ -3922,6 +3936,7 @@ impl Core {
                 runtime,
                 interrupted,
                 refusal,
+                approval_turn: false,
             },
         ))
     }

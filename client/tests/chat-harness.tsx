@@ -33,6 +33,10 @@ export interface ChatSetupOptions {
   permission_mode?: PermissionMode;
   effective_permission_mode?: PermissionMode;
   permission_capped_by?: string;
+  /** SPEC 0.300: the session that answers this one's permission requests, and how many sessions
+   *  give theirs to this one. */
+  approver?: SessionInfo['approver'];
+  approver_for?: number;
   subagents?: number;
   background_tasks?: number;
   foreground_calls?: string[];
@@ -70,8 +74,12 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     // model is stored as sent (`null`: the runtime's default).
     patchSession: vi.fn(async (_id: string, patch: SessionPatch) => ({
       ...info,
-      permission_mode: patch.permission_mode,
-      effective_permission_mode: patch.permission_mode,
+      permission_mode: patch.approver ? 'ask' : patch.permission_mode,
+      effective_permission_mode: patch.approver ? 'ask' : patch.permission_mode,
+      // SPEC 0.300: an approver is stored as given, found among the sessions; a mode clears it.
+      approver: patch.approver
+        ? { id: patch.approver, address: app.findSession(patch.approver)?.address ?? null, title: app.findSession(patch.approver)?.title ?? null }
+        : null,
       model: patch.model === undefined ? info.model : (patch.model ?? undefined),
       // SPEC 0.144: the provider as the hub names it.
       provider:
@@ -154,6 +162,8 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     permission_mode: opts.permission_mode,
     effective_permission_mode: opts.effective_permission_mode,
     permission_capped_by: opts.permission_capped_by,
+    approver: opts.approver,
+    approver_for: opts.approver_for,
     subagents: opts.subagents,
     background_tasks: opts.background_tasks,
     foreground_calls: opts.foreground_calls,

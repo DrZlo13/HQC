@@ -102,7 +102,10 @@ pub struct SessionSummary {
     /// Inputs with `delivery: pending`.
     pub queue_len: u64,
     /// Events after `last_read_seq` that count as unread (SPEC §6): `agent.message` with
-    /// `final: true`, `approval.request`, `clarify.request`, `peer.message`, `system`.
+    /// `final: true`, `approval.request`, `clarify.request`, `peer.message`, `system`; since SPEC
+    /// 0.300 also `approval.handover` and an approver's stop (`approval.response` with `stopped`),
+    /// and not what is about a request an approver decides: the request given to it, the hub's
+    /// message to the approver and the approver's reply to it.
     pub unread: u64,
     pub last_seq: u64,
     pub last_read_seq: u64,
@@ -151,6 +154,18 @@ pub struct SessionSummary {
     /// "Pausing after this turn" while the turn runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_at: Option<DateTime<Utc>>,
+    /// As in the session object (SPEC 0.300), named by the hub always, `null` when the session
+    /// has none: a client keeps what it knows where a summary names nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::frame::maybe_null"
+    )]
+    #[cfg_attr(test, ts(optional, as = "Option<crate::api::ApproverInfo>"))]
+    pub approver: Option<Option<crate::api::ApproverInfo>>,
+    /// As in the session object (SPEC 0.300), named by the hub always, `0` too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_for: Option<u32>,
 }
 
 #[cfg(test)]

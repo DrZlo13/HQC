@@ -169,7 +169,7 @@ describe('permission mode', () => {
     vi.stubGlobal('confirm', confirm);
     try {
       let items = await menu();
-      expect(items.map((b) => b.textContent)).toEqual(['Ask', 'Auto', 'Allow all']);
+      expect(items.map((b) => b.textContent)).toEqual(['Ask', 'Auto', 'Allow all', 'Approver…']);
       expect(pressed()).toEqual(['Ask']);
       await act(async () => items.find((b) => b.textContent === 'Auto')!.click());
       expect(confirm).toHaveBeenCalledWith(AUTO_CONFIRM);

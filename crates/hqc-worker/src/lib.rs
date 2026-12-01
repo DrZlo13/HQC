@@ -119,6 +119,10 @@ impl Worker {
         // it and start from the origin's `HEAD`.
         if let Some(o) = capabilities.as_object_mut() {
             o.insert("worktree_base".into(), true.into());
+            // The worker keeps a session's approver flag and writes `turn_cap` and
+            // `approver_mode` on its requests (SPEC 0.300); without it the hub hands no request
+            // of the session to an approver.
+            o.insert("approver".into(), true.into());
         }
         // Workspaces are hub objects (SPEC §3); only `allowed_roots` bounds them here.
         Hello {

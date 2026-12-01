@@ -6,9 +6,11 @@
 import type {
   AgentTask,
   ApprovalResponse,
+  ApproverRef,
   ClarifyResponse,
   DeliveryChange,
   EventOf,
+  HandoverWhy,
   HqcEvent,
   LiveSchedule,
   LiveSubagent,
@@ -80,6 +82,9 @@ export class Timeline {
     string,
     EventOf<"approval.request" | "clarify.request">
   >();
+  /** The `approval.handover` of each request that went from its approver to the owner (SPEC
+   *  0.300), by request id. */
+  private readonly handovers = new Map<string, EventOf<"approval.handover">>();
   private readonly listeners = new Set<() => void>();
   /** `seq` of a stored `agent.thinking` that ended a thinking being written -> that thinking's
    *  item key, so the feed keeps its block and a block the user opened stays open. */
@@ -280,6 +285,11 @@ export class Timeline {
       case "approval.request":
       case "clarify.request":
         this.requests.set(ev.payload.request_id, ev);
+        break;
+      case "approval.handover":
+        earliest(this.handovers, ev.payload.request_id, ev);
+        // A request whose own event is on a page not loaded: the card's fields are in the event.
+        if (!this.requests.has(ev.payload.request_id)) this.requests.set(ev.payload.request_id, handoverRequest(ev));
         break;
       case "approval.response":
       case "clarify.response":
@@ -492,8 +502,39 @@ export class Timeline {
     return 0;
   }
 
-  /** Requests with neither an answer nor a cancellation, oldest first. */
+  /** Why a request is the owner's after its approver had it (SPEC 0.300): the hub's
+   *  `approval.handover`, else the `handover` a request carries when the approver could not be
+   *  asked at all; undefined for a request that never was an approver's. */
+  handoverFor(requestId: string): { why: HandoverWhy; note?: string; approver: ApproverRef } | undefined {
+    const h = this.handovers.get(requestId)?.payload;
+    if (h) return { why: h.why, note: h.note, approver: h.approver };
+    const r = this.requests.get(requestId);
+    return r?.type === "approval.request" ? r.payload.handover : undefined;
+  }
+
+  /** Whether the hub's `approval.handover` of the request is here: its card stands there. */
+  handedOver(requestId: string): boolean {
+    return this.handovers.has(requestId);
+  }
+
+  /** Whether the request is with its approver: it names one and has not been handed over. */
+  private atApprover(r: EventOf<"approval.request" | "clarify.request">): boolean {
+    return r.type === "approval.request" && !!r.payload.approver && !this.handoverFor(r.payload.request_id);
+  }
+
+  /** Requests with neither an answer nor a cancellation that are the owner's, oldest first: one
+   *  an approver has is not (SPEC 0.300). */
   openRequests(): EventOf<"approval.request" | "clarify.request">[] {
+    return this.unanswered().filter((r) => !this.atApprover(r));
+  }
+
+  /** The open requests an approver decides now, oldest first (SPEC 0.300): the owner sees no
+   *  card for them, only that the agent waits. */
+  requestsAtApprover(): EventOf<"approval.request">[] {
+    return this.unanswered().filter((r): r is EventOf<"approval.request"> => this.atApprover(r));
+  }
+
+  private unanswered(): EventOf<"approval.request" | "clarify.request">[] {
     return [...this.requests.values()]
       .filter((r) => {
         const f = this.requestFate(r.payload.request_id);
@@ -1002,6 +1043,20 @@ function withFlags(e: HqcEvent, joined: boolean, quiet: boolean, after?: number)
   if (after !== undefined && e.payload.joined_after !== after) add.joined_after = after;
   if (Object.keys(add).length === 0) return e;
   return { ...e, payload: { ...e.payload, ...add } } as HqcEvent;
+}
+
+/** The request an `approval.handover` hands to the owner as an `approval.request` event of the
+ *  handover's place, carrying the handover: what a card is built from (SPEC 0.300). Its author is
+ *  the session's agent, as of every request an approver gets: the hub's own authorship of the
+ *  handover would make it a worker's request. */
+export function handoverRequest(ev: EventOf<"approval.handover">): EventOf<"approval.request"> {
+  const { request_id, why, approver, request } = ev.payload;
+  return {
+    ...ev,
+    type: "approval.request",
+    author: { kind: "agent", id: ev.session_id },
+    payload: { ...request, request_id, approver: undefined, handover: { why, approver } },
+  };
 }
 
 /** `ev` under `key` in `m` unless an earlier one (by `seq`) is there: an older page may load

@@ -136,6 +136,26 @@ pub struct Session {
     /// sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_id: Option<Uuid>,
+    /// The session that decides this session's permission requests instead of the owner (since
+    /// SPEC 0.300); the mode is `ask` meanwhile. Absent — none. A deleted approver stays, with
+    /// `address` and `title` absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<ApproverInfo>,
+    /// How many sessions that are not archived give their permission requests to this one (since
+    /// SPEC 0.300). Absent — 0.
+    #[serde(default, skip_serializing_if = "crate::frame::is_zero")]
+    pub approver_for: u32,
+}
+
+/// `approver` of a session (SPEC 0.300): its id, and its address and title unless it was deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ApproverInfo {
+    pub id: Uuid,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// How a room's agents wake (SPEC §7.1.1, since 0.172): in `conversation` the owner's message
@@ -198,6 +218,9 @@ impl Session {
             agent_options: self.agent_options.clone(),
             favorite_at: self.favorite_at,
             paused_at: self.paused_at,
+            // Named always, `null` for none: a client that has an approver learns it is gone.
+            approver: Some(self.approver.clone()),
+            approver_for: Some(self.approver_for),
         }
     }
 }
@@ -596,6 +619,11 @@ pub struct CreateSessionRequest {
     /// With `runtime: acp`: the agent's name from the worker's `worker.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_agent: Option<String>,
+    /// A session (id, or address `<project-slug>/<session-slug>`) of the worker owner on their
+    /// machine that decides the new session's permission requests (since SPEC 0.300); the mode
+    /// is `ask`, so not together with `permission_mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<String>,
 }
 
 /// `POST /api/projects/{id}/rooms` (SPEC §6, §7.1.1, since 0.172): a room and a session for

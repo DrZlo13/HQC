@@ -19,6 +19,7 @@ import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, dr
 import { peerMessages } from './relay';
 import { buildFeed } from './feed';
 import { useNow, useSubscription } from './hooks';
+import { ApproverPicker, type ApproverCandidate } from './ApproverPicker';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { homeOf, vscodeHref } from './vscode';
 import { ComposerSecret } from './secrets';
@@ -42,7 +43,7 @@ import {
   IconSend,
   IconStop,
 } from './icons';
-import { AUTO_NEEDS_ANTHROPIC, MODE_LABELS, MODE_TEXTS, ROOM_MODE_LABELS, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modeRuntime, modelName, shownModel, spendLabel } from './labels';
+import { APPROVER_MINUTES, AUTO_NEEDS_ANTHROPIC, MODE_LABELS, MODE_TEXTS, ROOM_MODE_LABELS, approverConfirm, approverForLabel, approverName, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modeRuntime, modelName, shownModel, spendLabel } from './labels';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
@@ -911,9 +912,18 @@ export function Chat({
             foreground={info?.foreground_calls}
             activity={info?.activity}
             onBackground={toBackground}
+            approverTitle={(id) => app.findSession(id)?.title}
           />,
         ]
       : [];
+  // The subagents an open request names, with what their row says they wait for: the owner's
+  // permission, or (SPEC 0.300) the approver that decides the request.
+  const asking = new Map<string, string>();
+  for (const r of [...open, ...t.requestsAtApprover()]) {
+    if (r.type !== 'approval.request' || !r.payload.subagent) continue;
+    const a = r.payload.approver && !t.handoverFor(r.payload.request_id) ? r.payload.approver : undefined;
+    asking.set(r.payload.subagent.task_id, a ? `waiting for ${app.findSession(a.session_id)?.title || a.address}` : 'waiting for permission');
+  }
   // Pause beside Stop (SPEC §17.3): a running turn is stopped now and the agent's process ends
   // with it; Resume in its place starts it again. Restart in "More" kills the process and
   // starts it on the same history.
@@ -921,6 +931,11 @@ export function Chat({
   const resume = () => act(() => app.api.resumeSession(sessionId), 'Not resumed');
   const restart = () => act(() => app.api.restartSession(sessionId), 'Not restarted');
   const rename = (title: string) => act(() => app.renameSession(sessionId, title), 'Not renamed');
+  // SPEC 0.300: the hub's refusal (`invalid_approver`) shows with its reason.
+  const setApprover = (c: ApproverCandidate) => {
+    if (!confirm(approverConfirm(c.title))) return;
+    void act(() => app.setApprover(sessionId, c.id), 'Not switched');
+  };
   // T38: Ask at once, Auto and Allow all after a one-line confirmation.
   const setMode = (mode: PermissionMode) => {
     const line = modeConfirm(mode, modeRuntime(info?.runtime));
@@ -980,6 +995,8 @@ export function Chat({
   const context = room || locked ? undefined : t.contextUse();
   const cached = !info?.provider && shown !== 'running';
   const agents = agentsLabel(info?.subagents);
+  // The session is the approver of others (SPEC 0.300).
+  const approverFor = info?.approver_for ? approverForLabel(info.approver_for) : undefined;
   const conn = app.offline && <span class="conn-lost">offline</span>;
   // In the meta row on a computer; on a phone after the pills, on their line.
   const spawned = info?.spawned_by && (
@@ -1021,6 +1038,8 @@ export function Chat({
         phone={phone}
         frozen={archived}
         onMode={setMode}
+        onApprover={claude ? setApprover : undefined}
+        approvers={() => app.approverCandidates(sessionId)}
         onBrowser={claude && app.givesBrowser(info.worker_id) ? setBrowser : undefined}
       />
       {info.runtime === 'codex' ? (
@@ -1083,6 +1102,11 @@ export function Chat({
       {agents && (
         <span class="chat-agents" title="Subagents the agent runs now">
           {agents}
+        </span>
+      )}
+      {approverFor && (
+        <span class="chat-agents chat-approver-for" title="Sessions that give their permission requests to this one">
+          {approverFor}
         </span>
       )}
       {!phone && pills}
@@ -1452,7 +1476,7 @@ export function Chat({
             schedules ? <SchedulesList api={app.api} sessionId={sessionId} refresh={t.liveSchedulesAt} /> : undefined
           }
           onStop={stopTask}
-          asking={new Set(open.flatMap((r) => (r.type === 'approval.request' && r.payload.subagent ? [r.payload.subagent.task_id] : [])))}
+          asking={asking}
           history={{
             load: (taskId, after) => app.api.subagentHistory(sessionId, taskId, after),
             actions,
@@ -1723,6 +1747,20 @@ function modeFace(info: SessionInfo): { cls: string; title: string; text: Compon
   const runs = info.effective_permission_mode;
   const asked = info.permission_mode;
   const by = info.permission_capped_by;
+  // Claude Code asks about every call (Ask); the hub gives the requests to the approver (SPEC 0.300).
+  if (info.approver) {
+    const name = approverName(info.approver);
+    const text = `Approver: ${name}`;
+    return {
+      cls: 'perm-approver',
+      title: info.approver.address
+        ? `${name} (${info.approver.address}) answers this session's permission requests instead of you; what it does not decide in ${APPROVER_MINUTES} minutes, or hands back, comes to you`
+        : "The session that answered this session's permission requests was deleted: they all come to you until you change the mode",
+      text,
+      label: text,
+      known: true,
+    };
+  }
   if (by) {
     const now = runs ?? 'ask';
     // Without a mode of its own the session runs the worker's default, which is not known here.
@@ -1868,16 +1906,24 @@ function ModePill({
   phone,
   frozen,
   onMode,
+  onApprover,
+  approvers,
   onBrowser,
 }: {
   info: SessionInfo;
   phone: boolean;
   frozen: boolean;
   onMode: (mode: PermissionMode) => void;
+  /** Gives the permission requests to the session (SPEC 0.300); absent — no "Approver…": only a
+   *  Claude Code session has one. */
+  onApprover?: (c: ApproverCandidate) => void;
+  /** The sessions "Approver…" lists, read when it opens. */
+  approvers: () => ApproverCandidate[];
   onBrowser?: (on: boolean) => void;
 }) {
   const btn = useRef<HTMLButtonElement>(null);
-  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  // `picking`: the step of "Approver…" stands in place of the items.
+  const [at, setAt] = useState<{ x: number; y: number; picking?: boolean } | null>(null);
   const face = modeFace(info);
   if (frozen) {
     return face.known ? (
@@ -1886,8 +1932,9 @@ function ModePill({
       </span>
     ) : null;
   }
-  // The mode a switch goes from: hqc's choice, else what the agent runs in.
-  const own = info.permission_mode ?? info.effective_permission_mode;
+  // The mode a switch goes from: hqc's choice, else what the agent runs in; with an approver
+  // (the mode is Ask then) none of the three.
+  const own = info.approver ? undefined : info.permission_mode ?? info.effective_permission_mode;
   const items: MenuEntry[] = !onBrowser
     ? []
     : info.browser
@@ -1908,7 +1955,19 @@ function ModePill({
         <span class="pill-text">{face.text}</span>
         <IconChevronDown size={10} />
       </button>
-      {at && (
+      {at?.picking && (
+        <ContextMenu x={at.x} y={at.y} label="Approver" anchor={btn.current} backdrop={phone} onClose={() => setAt(null)}>
+          <ApproverPicker
+            candidates={approvers()}
+            currentId={info.approver?.id}
+            onPick={(c) => {
+              setAt(null);
+              if (c.id !== info.approver?.id) onApprover?.(c);
+            }}
+          />
+        </ContextMenu>
+      )}
+      {at && !at.picking && (
         <ContextMenu
           x={at.x}
           y={at.y}
@@ -1935,6 +1994,19 @@ function ModePill({
                   {MODE_LABELS[m]}
                 </button>
               ))}
+              {onApprover && (
+                <button
+                  type="button"
+                  class="btn-mode-approver"
+                  aria-pressed={!!info.approver}
+                  aria-haspopup="menu"
+                  title={`Another session of yours answers the permission requests; what it does not decide in ${APPROVER_MINUTES} minutes comes to you`}
+                  data-focus={info.approver ? '' : undefined}
+                  onClick={() => setAt({ ...at, picking: true })}
+                >
+                  Approver…
+                </button>
+              )}
             </div>
           }
           items={items}

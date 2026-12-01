@@ -1621,6 +1621,9 @@ pub struct SessionRow {
     pub room_mode: Option<String>,
     /// The room this session is an agent of (SPEC §7.1.1).
     pub room_id: Option<Uuid>,
+    /// The session that decides this one's permission requests (SPEC 0.300); no foreign key: a
+    /// deleted approver stays here. The mode is `ask` while it is set.
+    pub approver_id: Option<Uuid>,
 }
 
 const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.worker_id, s.cwd, \
@@ -1630,7 +1633,7 @@ const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.wo
     s.start_sent, s.system, s.vscode_active_at, s.held_by, s.vscode_held_at, s.commands, s.created_at, \
     s.updated_at, s.spawned_by, s.permission_mode, s.effective_permission_mode, \
     s.permission_capped_by, s.subagents, s.background_tasks, s.provider_id, s.browser, s.paused_at, \
-    s.room_mode, s.room_id";
+    s.room_mode, s.room_id, s.approver_id";
 
 pub async fn session(db: &PgPool, id: Uuid) -> sqlx::Result<Option<SessionRow>> {
     sqlx::query_as(&format!(
@@ -2139,13 +2142,17 @@ pub async fn set_permission_capped_by(
     Ok(())
 }
 
-/// The mode hqc asks the worker for (T38, `PATCH /api/sessions/{id}`).
+/// The mode hqc asks the worker for (T38, `PATCH /api/sessions/{id}`); it takes the session's
+/// approver off (SPEC 0.300).
 pub async fn set_permission_mode(db: &PgPool, id: Uuid, mode: PermissionMode) -> sqlx::Result<()> {
-    sqlx::query("UPDATE sessions SET permission_mode = $2, updated_at = now() WHERE id = $1")
-        .bind(id)
-        .bind(mode.as_str())
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE sessions SET permission_mode = $2, approver_id = NULL, updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(mode.as_str())
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -2347,8 +2354,8 @@ pub async fn set_runtime(
 }
 
 /// A title from the runtime (`session.state.title`), applied unless the user set one.
-pub async fn set_runtime_title(db: &PgPool, id: Uuid, title: &str) -> sqlx::Result<()> {
-    sqlx::query(
+pub async fn set_runtime_title(db: &PgPool, id: Uuid, title: &str) -> sqlx::Result<bool> {
+    let r = sqlx::query(
         "UPDATE sessions SET title = $2, title_source = 'runtime', updated_at = now()
          WHERE id = $1 AND title_source <> 'user' AND (title <> $2 OR title_source <> 'runtime')",
     )
@@ -2356,7 +2363,7 @@ pub async fn set_runtime_title(db: &PgPool, id: Uuid, title: &str) -> sqlx::Resu
     .bind(title)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(r.rows_affected() > 0)
 }
 
 /// A title the hub derived itself (T21, SPEC §3 Session): only over the default "Session N",
@@ -3412,10 +3419,12 @@ pub struct PendingRow {
     pub worker_id: Option<Uuid>,
     pub result: Option<Value>,
     pub closed_at: Option<DateTime<Utc>>,
+    /// The session the request is given to (SPEC 0.300); `None`: the owner's.
+    pub approver_id: Option<Uuid>,
 }
 
-const PENDING_COLS: &str =
-    "id, kind, session_id, request_id, payload, expires_at, worker_id, result, closed_at";
+pub(crate) const PENDING_COLS: &str =
+    "id, kind, session_id, request_id, payload, expires_at, worker_id, result, closed_at, approver_id";
 
 /// What [`open_request_as`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3483,6 +3492,25 @@ pub async fn open_request_as(
     expires_at: Option<DateTime<Utc>>,
     worker_id: Option<Uuid>,
 ) -> sqlx::Result<Opened> {
+    open_request_for(
+        db, kind, session_id, request_id, payload, expires_at, worker_id, None,
+    )
+    .await
+}
+
+/// [`open_request_as`] for a request given to session `approver_id` (SPEC 0.300); `None`: the
+/// owner's.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_request_for(
+    db: &PgPool,
+    kind: &str,
+    session_id: Uuid,
+    request_id: &str,
+    payload: &Value,
+    expires_at: Option<DateTime<Utc>>,
+    worker_id: Option<Uuid>,
+    approver_id: Option<Uuid>,
+) -> sqlx::Result<Opened> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/' || $2, 0))")
         .bind(session_id)
@@ -3494,8 +3522,8 @@ pub async fn open_request_as(
              SELECT EXISTS (SELECT 1 FROM pending_requests
                  WHERE session_id = $3 AND request_id = $4 AND kind <> $2 AND closed_at IS NULL) AS t
          ), ins AS (
-             INSERT INTO pending_requests (id, kind, session_id, request_id, payload, expires_at, worker_id)
-             SELECT $1, $2, $3, $4, $5, $6, $7 WHERE NOT (SELECT t FROM taken)
+             INSERT INTO pending_requests (id, kind, session_id, request_id, payload, expires_at, worker_id, approver_id)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE NOT (SELECT t FROM taken)
              ON CONFLICT (session_id, kind, request_id) DO NOTHING
              RETURNING 1
          )
@@ -3508,6 +3536,7 @@ pub async fn open_request_as(
     .bind(payload)
     .bind(expires_at)
     .bind(worker_id)
+    .bind(approver_id)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -3601,6 +3630,101 @@ pub async fn close_request(db: &PgPool, id: Uuid, result: Option<&Value>) -> sql
     .execute(db)
     .await?;
     Ok(r.rows_affected() > 0)
+}
+
+/// Close an open request that session `approver` answers (SPEC 0.300): open, given to it, and
+/// the session still names it as its approver, so an answer cannot close a request handed to the
+/// owner, one a change of mode took back or one that was cancelled; `false` then.
+pub async fn close_request_by_approver(
+    db: &PgPool,
+    id: Uuid,
+    approver: Uuid,
+    result: &Value,
+) -> sqlx::Result<bool> {
+    let r = sqlx::query(
+        "UPDATE pending_requests SET closed_at = now(), result = $3, updated_at = now()
+         WHERE id = $1 AND closed_at IS NULL AND approver_id = $2
+           AND (SELECT s.approver_id FROM sessions s WHERE s.id = session_id) = $2",
+    )
+    .bind(id)
+    .bind(approver)
+    .bind(result)
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// Give an open request from session `approver` back to the owner (SPEC 0.300): the row, handed
+/// over; `None` if it is not open or not given to `approver` any more, so one hand-over happens
+/// however many callers (a decision, the sweep, a change of mode) race for it.
+pub async fn hand_over_request(
+    db: &PgPool,
+    id: Uuid,
+    approver: Uuid,
+) -> sqlx::Result<Option<PendingRow>> {
+    sqlx::query_as(&format!(
+        "UPDATE pending_requests SET approver_id = NULL, updated_at = now()
+         WHERE id = $1 AND closed_at IS NULL AND approver_id = $2
+         RETURNING {PENDING_COLS}"
+    ))
+    .bind(id)
+    .bind(approver)
+    .fetch_optional(db)
+    .await
+}
+
+/// Open requests an approver has had for `secs` seconds already, counted from their opening.
+pub async fn approver_timeouts(db: &PgPool, secs: i64) -> sqlx::Result<Vec<PendingRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {PENDING_COLS} FROM pending_requests
+         WHERE closed_at IS NULL AND approver_id IS NOT NULL AND kind = 'approval'
+           AND created_at + make_interval(secs => $1) <= now()"
+    ))
+    .bind(secs as f64)
+    .fetch_all(db)
+    .await
+}
+
+/// Open requests given to an approver the session no longer names (the mode changed while the
+/// request was being opened).
+pub async fn approver_changed(db: &PgPool) -> sqlx::Result<Vec<PendingRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {PENDING_COLS} FROM pending_requests p
+         WHERE closed_at IS NULL AND approver_id IS NOT NULL AND kind = 'approval'
+           AND approver_id IS DISTINCT FROM (SELECT s.approver_id FROM sessions s WHERE s.id = p.session_id)"
+    ))
+    .fetch_all(db)
+    .await
+}
+
+/// Some session that is not archived gives its permission requests to `id` (SPEC 0.300).
+pub async fn is_approver(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE approver_id = $1 AND NOT archived)",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+}
+
+/// The session's approver (SPEC 0.300); `Some` also sets the mode `ask`, which stays when it is
+/// taken off.
+pub async fn set_session_approver(
+    db: &PgPool,
+    id: Uuid,
+    approver: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions SET approver_id = $2,
+            permission_mode = CASE WHEN $2::uuid IS NULL THEN permission_mode ELSE 'ask' END,
+            updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(approver)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Close an open `move` or `publish` request the owner allowed, without a result, and mark it

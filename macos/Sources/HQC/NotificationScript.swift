@@ -9,7 +9,11 @@
 // as unread, crates/hqc-hub/src/state.rs UNREAD_FILTER) to the `hqcNotify` handler for the
 // app's card: the project's name, colour and tile letters, the session's title (sw.js
 // describe() for an untitled one) and the event's whole text. A session mirrored from a CLI
-// outside hqc (`held_by`) gets no push from the hub and none here. On every `requests` frame
+// outside hqc (`held_by`) gets no push from the hub and none here. A session whose permission
+// requests go to an approver (SPEC 0.300) is quiet about them: a request the approver has, the
+// request the hub gives it as a message and its reply are not posted; an `approval.handover`
+// is the card of the request it hands to the owner, and an approver's stop of a session (an
+// `approval.response` with `stopped`) a notification naming it. On every `requests` frame
 // it posts the tags of all the open requests, `{open: [tag]}`: the app takes away the
 // permission requests not among them.
 //
@@ -67,17 +71,54 @@ enum NotificationScript {
             return c.length <= n ? c.join('') : c.slice(0, n).join('') + '…';
           };
 
-          // The body of the hub's push (push.rs on_event); null where the hub sends no push.
-          const hubBody = (e) => {
+          // The requests the events read named, by id, for the stop of one by an approver to name
+          // the call it stopped; the oldest go first past 200.
+          const requestsSeen = new Map();
+          const remember = (e) => {
+            const p = e.payload || {};
+            const r = e.type === 'approval.handover' ? { ...(p.request || {}), request_id: p.request_id } : p;
+            if (!(e.type === 'approval.request' || e.type === 'approval.handover') || !r.request_id) return;
+            requestsSeen.set(r.request_id, { tool: r.tool, args: r.args_preview, description: r.description, subagent: r.subagent });
+            if (requestsSeen.size > 200) requestsSeen.delete(requestsSeen.keys().next().value);
+          };
+
+          // What a call is about, in a line: its command or path, else the last line of its description.
+          const whatOf = (r) => {
+            const own = callArgs(r.args);
+            const mine = WHAT_KEYS.map((key) => own[key]).find((v) => typeof v === 'string' && v);
+            if (mine) return mine;
+            const lines = String(r.description || '').split('\\n').filter(Boolean);
+            return lines.length ? lines[lines.length - 1] : '';
+          };
+
+          // The body of the hub's push (push.rs on_event); null where the hub sends no push. With
+          // an approver (SPEC 0.300) the owner is told only when a request comes to him
+          // (`approval.handover`) or an approver stopped the session; a request an approver has,
+          // the approver's own turn (its request and its final reply) are not for him.
+          // `title`: the session's, for the stop.
+          const hubBody = (e, title) => {
             const p = e.payload || {};
             switch (e.type) {
               case 'approval.request':
-                return `Approval needed: ${p.tool} ${clip(p.description, 120)}`;
+                return p.approver && !p.handover ? null : `Approval needed: ${p.tool} ${clip(p.description, 120)}`;
+              case 'approval.handover':
+                return `Approval needed: ${(p.request || {}).tool} ${clip((p.request || {}).description, 120)}`;
+              case 'approval.response': {
+                if (p.by !== 'approver' || p.stopped !== true) return null;
+                const who = (p.approver && p.approver.address) || 'The approver';
+                const r = requestsSeen.get(p.request_id);
+                const session = title || 'the session';
+                if (!r) return `${who} stopped ${session}`;
+                // A background subagent's denial does not stop the session.
+                if (r.subagent) return `${who} denied ${r.tool} of subagent "${r.subagent.description}" in ${session}`;
+                return `${who} stopped ${session}: ${r.tool} ${clip(visible(whatOf(r)), 120)}`;
+              }
               case 'clarify.request':
                 return p.questions && p.questions[0] ? `Question: ${clip(p.questions[0].text, 140)}` : 'The agent has a question';
               case 'agent.message':
+                return p.approval_turn ? null : clip(p.text, 160);
               case 'peer.message':
-                return clip(p.text, 160);
+                return p.approval ? null : clip(p.text, 160);
               case 'system':
                 return p.code === 'agent_start_failed' || p.code === 'input_rejected' ? clip(p.text, 160) : null;
               default:
@@ -89,11 +130,20 @@ enum NotificationScript {
           // the final reply (not of a room's agent), a post in a room and a `system` line about
           // input that failed. The other unread ones get no push.
           const pushed = (e, id) => {
-            if (hubBody(e) === null) return false;
+            if (hubBody(e, '') === null) return false;
             if (e.type === 'agent.message') return (e.payload || {}).final === true && !members.has(id);
             if (e.type === 'peer.message') return rooms.has(id);
             return true;
           };
+
+          // The request an `approval.handover` makes the owner's, as the `approval.request` the card
+          // is built from: the hub's copy of its fields, by the agent that asked.
+          const asRequest = (e) => ({
+            ...e,
+            type: 'approval.request',
+            author: { kind: 'agent', id: e.session_id },
+            payload: { ...((e.payload || {}).request || {}), request_id: (e.payload || {}).request_id },
+          });
 
           // sw.js describe(), on the event itself.
           const describe = (e) => {
@@ -107,6 +157,8 @@ enum NotificationScript {
                 return { title: 'Agent reply', body: p.text || '' };
               case 'peer.message':
                 return { title: 'Message from another session', body: p.text || '' };
+              case 'approval.response':
+                return { title: 'Stopped by an approver', body: '' };
               case 'system':
                 return { title: 'HQC', body: p.text || '' };
               default:
@@ -420,6 +472,7 @@ enum NotificationScript {
               glyph: project ? project.glyph : initials(subtitle, false),
               viewing: openSession() === id,
             };
+            if (e.type === 'approval.response') m.body = clip(hubBody(e, title) || '', 600);
             if (e.type === 'approval.request') m.tool = String(p.tool || 'tool');
             if (e.type === 'approval.request') m.body = clip(visible(p.tool === 'hqc_publish' ? publication(p.description || '') : commandFirst(e, calls)), 600);
             if (e.type === 'clarify.request' && Array.isArray(p.questions)) m.more = Math.max(0, p.questions.length - 1);
@@ -456,9 +509,11 @@ enum NotificationScript {
                 const p = e.payload || {};
                 if (e.type === 'tool.call') pending.set(p.call_id, e);
                 if (e.type === 'tool.result') pending.delete(p.call_id);
+                remember(e);
                 if (!(e.seq > Math.max(after, posted.get(id) || 0))) continue;
                 posted.set(id, e.seq);
-                if (pushed(e, id)) fresh.push([e, [...pending.values()]]);
+                // A handover is the card of the request it hands to the owner.
+                if (pushed(e, id)) fresh.push([e.type === 'approval.handover' ? asRequest(e) : e, [...pending.values()]]);
               }
               if (!fresh.length) return;
               const project = await projectOf(projectId);

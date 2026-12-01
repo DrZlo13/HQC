@@ -1,6 +1,9 @@
 //! Web Push (SPEC §16): VAPID-signed, aes128gcm-encrypted notifications on
 //! `approval.request`, `clarify.request`, the final `agent.message` and undelivered input,
-//! unless the user has a live WebSocket subscription to that session. The body is
+//! unless the user has a live WebSocket subscription to that session. A request given to an
+//! approver session pushes nothing, nor does the approver's own turn on it; the owner hears of the
+//! request when it is handed over (`approval.handover`) and when the approver stopped the session
+//! (SPEC 0.300). The body is
 //! [`PushMessage`]; `client/public/sw.js` shows it.
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -132,11 +135,38 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
 
 /// Decide whether a stored event is worth a push and to whom; sending is spawned.
 pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind) {
+    // The stop an approver made of the session: who, and which request (the body is made with
+    // what the request was).
+    let mut stopped_by = None;
     let body = match kind {
+        // Given to an approver: not the owner's until it is handed over (the event's own payload
+        // says so; the typed `kind` is what the worker sent).
+        EventKind::ApprovalRequest { .. } if row.payload.get("approver").is_some() => return,
         EventKind::ApprovalRequest {
             tool, description, ..
         } => {
             format!("Approval needed: {tool} {}", clip(description, 120))
+        }
+        EventKind::ApprovalHandover { request, .. } => format!(
+            "Approval needed: {} {}",
+            request["tool"].as_str().unwrap_or("tool"),
+            clip(request["description"].as_str().unwrap_or_default(), 120)
+        ),
+        // An approver's denial without a text stops the session's turn (SPEC 0.300).
+        EventKind::ApprovalResponse {
+            by,
+            stopped: true,
+            approver,
+            request_id,
+            ..
+        } if by == "approver" => {
+            stopped_by = Some((
+                approver
+                    .as_ref()
+                    .map_or_else(|| "The approver".to_string(), |a| a.address.clone()),
+                request_id.clone(),
+            ));
+            String::new()
         }
         EventKind::ClarifyRequest { questions, .. } => questions
             .first()
@@ -148,7 +178,11 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
             text,
             r#final: true,
             ..
-        } if s.room_id.is_none() => clip(text, 160),
+        } if s.room_id.is_none()
+            && row.payload.get("approval_turn") != Some(&Value::Bool(true)) =>
+        {
+            clip(text, 160)
+        }
         EventKind::PeerMessage { text, .. } if s.room_mode.is_some() => clip(text, 160),
         EventKind::System { code, text, .. }
             if code == "agent_start_failed" || code == "input_rejected" =>
@@ -159,6 +193,7 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
     };
     let request_id = match kind {
         EventKind::ApprovalRequest { request_id, .. }
+        | EventKind::ApprovalHandover { request_id, .. }
         | EventKind::ClarifyRequest { request_id, .. } => Some(request_id),
         _ => None,
     };
@@ -193,6 +228,10 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
                 })
         } else {
             Vec::new()
+        };
+        let body = match stopped_by {
+            Some((who, request_id)) => stop_body(&app, &s, &who, &request_id).await,
+            None => body,
         };
         let body = match post_author {
             Some(a) => match db::session(&app.db, a).await {
@@ -235,6 +274,54 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
             send_to_user(&app, u, &payload).await;
         }
     });
+}
+
+/// What an approver's denial without a text tells the owner (SPEC 0.300): `who` stopped the
+/// session, with what the request was; a background subagent's request stops no turn, so it is a
+/// denial of its call.
+async fn stop_body(app: &AppState, s: &SessionRow, who: &str, request_id: &str) -> String {
+    let request = match db::request_by_id(&app.db, s.id, "approval", request_id).await {
+        Ok(r) => r.map(|r| r.payload),
+        Err(e) => {
+            tracing::error!(session_id = %s.id, error = %e, "push: the request an approver stopped");
+            None
+        }
+    };
+    let Some(p) = request else {
+        return format!("{who} stopped {}", s.title);
+    };
+    let tool = p["tool"].as_str().unwrap_or("tool");
+    if let Some(sub) = p.get("subagent").filter(|v| v.is_object()) {
+        return format!(
+            "{who} denied {tool} of subagent \"{}\" in {}",
+            sub["description"].as_str().unwrap_or_default(),
+            s.title
+        );
+    }
+    format!(
+        "{who} stopped {}: {tool} {}",
+        s.title,
+        clip(&args_start(&p), 120)
+    )
+}
+
+/// The start of what a call does, for a line: the `command` of its arguments, else their first
+/// text, else the runtime's description.
+fn args_start(p: &Value) -> String {
+    let args: Option<Value> = p["args_preview"]
+        .as_str()
+        .and_then(|a| serde_json::from_str(a).ok());
+    let text = args.as_ref().and_then(|a| {
+        a["command"]
+            .as_str()
+            .or_else(|| a.as_object()?.values().find_map(Value::as_str))
+    });
+    text.or_else(|| p["description"].as_str())
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// A worker's own requests push at most once per this interval (SPEC §20): a worker cannot

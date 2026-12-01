@@ -3,7 +3,7 @@
 // them), then in the DOM of its block.
 
 import type { HqcEvent } from '../proto';
-import type { Timeline } from '../timeline';
+import { handoverRequest, type Timeline } from '../timeline';
 import { askResult, callArgs, foregroundEnd, hqcTool, peerArgs } from './feed';
 import { LEFT_OUT, withoutQuoteLines } from './selection';
 
@@ -90,6 +90,9 @@ export function eventText(e: HqcEvent, t: Pick<Timeline, 'callFor'>): { text: st
       const { description, reason, args_preview } = e.payload;
       return plain([description, reason, ...stringValues(args_preview)].filter(Boolean).join('\n'));
     }
+    // The card of a request handed to the owner reads as that request does.
+    case 'approval.handover':
+      return eventText(handoverRequest(e), t);
     case 'clarify.request':
       return plain(
         [

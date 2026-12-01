@@ -152,6 +152,8 @@ async fn enroll_then_run_says_hello() {
     );
     // Workspaces are hub objects since T14: the worker announces only allowed_roots.
     assert!(p["capabilities"].get("workspace_path").is_none(), "{p}");
+    // SPEC 0.300: this worker keeps the approver flag and writes `turn_cap` on requests.
+    assert_eq!(p["capabilities"]["approver"], true, "{p}");
     assert!(p["boot_id"].as_str().unwrap().parse::<Uuid>().is_ok());
     // Give the worker a moment to log the ack, then stop it like launchd would.
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -4469,6 +4471,284 @@ async fn a_send_capped_below_the_session_does_not_join() {
     assert_eq!(
         injected_calls(&adapters),
         [inject_call(sid, u), inject_call(sid, m)]
+    );
+    w.stop().await;
+}
+
+/// `session.start` of `sid` in `ask` with the approver flag (SPEC 0.300).
+async fn started_with_approver(c: &mut HubConn, env: &Env, sid: Uuid) {
+    let mut start = env.start_payload(sid);
+    start["permission_mode"] = json!("ask");
+    start["approver"] = json!(true);
+    c.frame("session.start", start).await;
+    c.expect("ack").await;
+    state_with_mode(c, sid, "ask").await;
+}
+
+/// The `send` of a session in `ask` (cap `ask`) into the running turn of `sid`: whether it
+/// went in. A person's input first, as the turn that runs.
+async fn ask_send_joins(adapters: &FakeAdapters, c: &mut HubConn, sid: Uuid) -> bool {
+    let (a, s) = (Uuid::now_v7(), Uuid::now_v7());
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    let mut low = send_input(sid, s, "from a session in ask");
+    low["permission_cap"] = json!("ask");
+    c.frame("session.input", low).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let joined = adapters.calls().contains(&inject_call(sid, s));
+    adapters.end_turn(sid).await;
+    joined
+}
+
+// SPEC 0.300: a session whose requests go to an approver ranks as `auto`: a `send` capped at
+// `ask` does not go into its running turn, as in an `auto` session; the runtime still runs in
+// `ask` throughout. A session in `ask` without the flag takes the same send in.
+#[tokio::test]
+async fn an_approver_session_ranks_as_auto_for_joining_a_turn() {
+    use PermissionMode::Auto;
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let (plain, flagged) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut c = hub.accept().await;
+    c.handshake().await;
+
+    started_in(&mut c, &env, plain, "ask").await;
+    assert!(
+        ask_send_joins(&adapters, &mut c, plain).await,
+        "a plain session in ask takes a send capped at ask: {:?}",
+        adapters.calls()
+    );
+
+    started_with_approver(&mut c, &env, flagged).await;
+    assert!(
+        !ask_send_joins(&adapters, &mut c, flagged).await,
+        "{:?}",
+        adapters.calls()
+    );
+    // The capped send ran as a turn of its own, in the raw mode: nothing asked the runtime for
+    // `auto`, and the process started in `ask`.
+    adapters
+        .wait_for("the send as a turn", |calls| {
+            calls
+                .iter()
+                .filter(
+                    |c| matches!(c, FakeCall::Input { session_id, .. } if *session_id == flagged),
+                )
+                .count()
+                == 2
+        })
+        .await;
+    assert!(!switches(&adapters.calls()).contains(&Auto));
+    assert!(adapters
+        .start_modes()
+        .iter()
+        .all(|(_, m)| *m == PermissionMode::Ask));
+    w.stop().await;
+}
+
+// SPEC 0.300: the flag arrives on a running session in `session.permission_mode` and in a
+// repeated `session.start`; a flag alone with the same mode is a switch (no early exit), and
+// asks the runtime for nothing.
+#[tokio::test]
+async fn the_approver_flag_switches_a_running_session() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let (by_mode, by_start) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut c = hub.accept().await;
+    c.handshake().await;
+
+    started_in(&mut c, &env, by_mode, "ask").await;
+    let id = c
+        .frame(
+            "session.permission_mode",
+            json!({"session_id": by_mode, "permission_mode": "ask", "approver": true}),
+        )
+        .await;
+    ack_of(&mut c, &id).await;
+    assert!(
+        !ask_send_joins(&adapters, &mut c, by_mode).await,
+        "{:?}",
+        adapters.calls()
+    );
+
+    started_in(&mut c, &env, by_start, "ask").await;
+    let mut again = env.start_payload(by_start);
+    again["permission_mode"] = json!("ask");
+    again["approver"] = json!(true);
+    let id = c.frame("session.start", again).await;
+    ack_of(&mut c, &id).await;
+    // Both frames only record the flag: the runtime is asked for no mode.
+    assert!(
+        !ask_send_joins(&adapters, &mut c, by_start).await,
+        "{:?}",
+        adapters.calls()
+    );
+    assert!(switches(&adapters.calls()).is_empty());
+    w.stop().await;
+}
+
+/// The next `approval.request` event frame of the hub's connection, as its payload.
+async fn request_payload(c: &mut HubConn) -> Value {
+    loop {
+        let f = c.expect("event").await;
+        if f["payload"]["event"]["type"] == "approval.request" {
+            return f["payload"]["event"]["payload"].clone();
+        }
+    }
+}
+
+fn request_event(sid: Uuid, request_id: &str) -> AdapterEvent {
+    AdapterEvent::Event(agent_event(
+        sid,
+        EventKind::ApprovalRequest {
+            request_id: request_id.into(),
+            tool: "Bash".into(),
+            description: "ls".into(),
+            args_preview: None,
+            options: vec![],
+            expires_at: None,
+            policy_hint: None,
+            rule_suggestions: None,
+            secret: None,
+            reason: None,
+            display_name: None,
+            human_only: false,
+            subagent: None,
+            turn_cap: None,
+            approver_mode: false,
+            ask_rule: false,
+            safety_check: false,
+            approver: None,
+            handover: None,
+        },
+    ))
+}
+
+// SPEC 0.300: every `approval.request` the worker forwards says whether the session has an
+// approver and, inside a lowered turn, the cap of that turn.
+#[tokio::test]
+async fn a_forwarded_request_carries_the_turn_cap_and_the_approver_flag() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let (flagged, plain) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    started_with_approver(&mut c, &env, flagged).await;
+
+    // A turn lowered by a message of another session in `ask`.
+    let k = Uuid::now_v7();
+    c.frame("session.input", capped_input(flagged, k, "ask"))
+        .await;
+    adapters
+        .wait_for("the capped turn", has_call(input_call(flagged, k)))
+        .await;
+    adapters.accept_input(flagged, k).await;
+    // By its rank (`auto`) the cap holds the session down, which the header shows.
+    state_where(&mut c, flagged, |st| {
+        st["payload"]["capped_input"] == json!(k)
+    })
+    .await;
+    adapters.emit(flagged, request_event(flagged, "r1")).await;
+    let p = request_payload(&mut c).await;
+    assert_eq!(
+        (&p["turn_cap"], &p["approver_mode"]),
+        (&json!("ask"), &json!(true)),
+        "{p}"
+    );
+    adapters.end_turn(flagged).await;
+
+    // A turn of the owner: no cap.
+    let o = Uuid::now_v7();
+    c.frame("session.input", input(flagged, o, "mine")).await;
+    adapters
+        .wait_for("the turn of the owner", has_call(input_call(flagged, o)))
+        .await;
+    adapters.accept_input(flagged, o).await;
+    adapters.emit(flagged, request_event(flagged, "r2")).await;
+    let p = request_payload(&mut c).await;
+    assert!(
+        p.get("turn_cap").is_none() && p["approver_mode"] == true,
+        "{p}"
+    );
+
+    // A session without the flag: no `approver_mode`, a cap all the same.
+    started_in(&mut c, &env, plain, "ask").await;
+    let k = Uuid::now_v7();
+    c.frame("session.input", capped_input(plain, k, "auto"))
+        .await;
+    adapters
+        .wait_for("the capped turn", has_call(input_call(plain, k)))
+        .await;
+    adapters.accept_input(plain, k).await;
+    adapters.emit(plain, request_event(plain, "r3")).await;
+    let p = request_payload(&mut c).await;
+    assert!(
+        p.get("approver_mode").is_none() && p["turn_cap"] == "auto",
+        "{p}"
+    );
+    w.stop().await;
+}
+
+// SPEC 0.300: the denial of an approver session carries its mark before the text; a denial
+// without text and an answer of the owner are as they were.
+#[tokio::test]
+async fn an_approvers_denial_text_is_marked() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    for (request_id, extra) in [
+        (
+            "r1",
+            json!({"message": "not this directory", "approver": "ops/approver"}),
+        ),
+        ("r2", json!({"approver": "ops/approver"})),
+        ("r3", json!({"message": "owner's words"})),
+    ] {
+        let mut payload = json!({"session_id": sid, "request_id": request_id, "option_id": "deny"});
+        for (k, v) in extra.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        let fr = c.frame("approval.response", payload).await;
+        ack_of(&mut c, &fr).await;
+    }
+    let answers: Vec<(String, Option<String>)> = adapters
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Approval {
+                request_id,
+                message,
+                ..
+            } => Some((request_id, message)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (
+                "r1".to_string(),
+                Some("[approver session ops/approver] not this directory".to_string())
+            ),
+            ("r2".to_string(), None),
+            ("r3".to_string(), Some("owner's words".to_string())),
+        ]
     );
     w.stop().await;
 }

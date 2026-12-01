@@ -142,6 +142,11 @@ pub async fn fork(app: &AppState, s: &SessionRow, event_id: Uuid) -> ApiResult<S
         },
     )
     .await?;
+    // The copy behaves as its source (SPEC 0.300): its permission requests go to the same approver.
+    if let Some(a) = s.approver_id {
+        db::set_session_approver(&app.db, id, Some(a)).await?;
+        app.session_changed(a);
+    }
     if let Some(source) = source {
         let f = json!({"runtime_session_id": source, "at_event_ids": cuts});
         db::set_session_fork(&app.db, id, &f).await?;

@@ -127,8 +127,9 @@ function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open
  *  latest `schedules.live`, which came at `schedulesAt`; `onSchedules` opens and closes the
  *  schedules' list, `schedulesList` is that list while it is open (it holds the block, and shows
  *  "Scheduled: none waiting" while no message is scheduled);
- *  `asking`: the `task_id`s an open permission request names (since 0.181), whose row says it
- *  waits for it instead of what it does; `history`: the lines that open what their subagent has
+ *  `asking`: the `task_id`s an open permission request names (since 0.181) with what each
+ *  waits for ("waiting for permission", or "waiting for <approver>", SPEC 0.300), which its row
+ *  says instead of what it does; `history`: the lines that open what their subagent has
  *  done (one at a time; it goes with its line); `now`: the clock (tests). Nothing when both
  *  lists are empty, `lead` has no row and the schedules' list is not open. A `stoppable` row
  *  (a subagent's, a command's or a Monitor's) gets a stop button, which calls `onStop` with its
@@ -160,7 +161,7 @@ export function LiveSubagents({
   schedulesAt: number;
   onSchedules: () => void;
   schedulesList?: ComponentChildren;
-  asking?: ReadonlySet<string>;
+  asking?: ReadonlyMap<string, string>;
   history?: SubagentHistoryOpener;
   now?: () => number;
   onStop?: (taskId: string) => Promise<void>;
@@ -348,7 +349,7 @@ function RowText({ row }: { row: Row }) {
 }
 
 /** `age`: how long the list has been here; `asking`: as for `LiveSubagents`. */
-function agentRow(a: LiveSubagent, age: number, asking?: ReadonlySet<string>): Row {
+function agentRow(a: LiveSubagent, age: number, asking?: ReadonlyMap<string, string>): Row {
   const waits = a.kind === 'wakeup' || a.kind === 'cron';
   const activity = activityOf(a);
   return {
@@ -357,7 +358,7 @@ function agentRow(a: LiveSubagent, age: number, asking?: ReadonlySet<string>): R
     task: a.description,
     // A cron job's schedule is a part of what it is, not what it does now.
     after: asking?.has(a.task_id)
-      ? ': waiting for permission'
+      ? `: ${asking.get(a.task_id)}`
       : a.retry
         ? `: ${retryLabel(a.retry)}`
         : activity

@@ -118,6 +118,9 @@ export interface NewSessionOptions {
   cwd?: string;
   /** Absent: the worker's `[permissions] mode` (T38). */
   permission_mode?: PermissionMode;
+  /** The session (id or address) that answers the new session's permission requests instead of
+   *  the owner (SPEC 0.300); the mode is `ask` then, and not sent with it. */
+  approver?: string;
   /** Absent: the runtime's default model. */
   model?: string;
   /** A provider the workspace's worker allows (SPEC 0.144); absent: the runtime's own
@@ -172,6 +175,9 @@ export interface SearchOptions {
 export interface SessionPatch {
   title?: string;
   permission_mode?: PermissionMode;
+  /** The session (id or address) that answers the session's permission requests instead of the
+   *  owner, or `null` to take them back (SPEC 0.300); not together with `permission_mode`. */
+  approver?: string | null;
   model?: string | null;
   /** `null`: back to the runtime's own endpoint; a change restarts a running agent. */
   provider_id?: string | null;
@@ -505,7 +511,8 @@ export class Api {
     if (title) body.title = title;
     if (opts.workspace_id) body.workspace_id = opts.workspace_id;
     if (opts.cwd && opts.cwd !== '.') body.cwd = opts.cwd;
-    if (opts.permission_mode) body.permission_mode = opts.permission_mode;
+    if (opts.approver) body.approver = opts.approver;
+    else if (opts.permission_mode) body.permission_mode = opts.permission_mode;
     if (opts.model) body.model = opts.model;
     if (opts.provider_id) body.provider_id = opts.provider_id;
     if (opts.acp_agent) {

@@ -590,7 +590,7 @@ pub async fn isolated_session(
             "existing_branch needs branch and no base".into(),
         ));
     }
-    let (origin, worker, _) = api::session_place(app, owner, &project, &b).await?;
+    let (origin, worker, _, _) = api::session_place(app, owner, &project, &b).await?;
     let id = db::new_id();
     let number = {
         // Held until the worktree is stored: a parallel default branch counts it.

@@ -387,6 +387,7 @@ impl Shared {
                 runtime: false,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             }));
         }
     }
@@ -640,6 +641,7 @@ impl Shared {
                         runtime: false,
                         interrupted: true,
                         refusal: false,
+                        approval_turn: false,
                     }));
                 }
             }
@@ -657,6 +659,7 @@ impl Shared {
                         runtime: true,
                         interrupted: false,
                         refusal: false,
+                        approval_turn: false,
                     }));
                 }
             }
@@ -667,6 +670,7 @@ impl Shared {
                 runtime: false,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             })),
         }
         let last = &self.usage["last"];
@@ -891,6 +895,12 @@ impl Shared {
             display_name: None,
             human_only: false,
             subagent: None,
+            turn_cap: None,
+            approver_mode: false,
+            ask_rule: false,
+            safety_check: false,
+            approver: None,
+            handover: None,
         }));
         self.asked.insert(
             request_id,
@@ -1106,6 +1116,12 @@ impl Shared {
             display_name: None,
             human_only: false,
             subagent: None,
+            turn_cap: None,
+            approver_mode: false,
+            ask_rule: false,
+            safety_check: false,
+            approver: None,
+            handover: None,
         });
         self.asked.insert(
             request_id,

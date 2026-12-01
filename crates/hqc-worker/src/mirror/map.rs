@@ -631,6 +631,7 @@ fn assistant(m: &Message, in_reply_to: Option<Uuid>) -> Vec<Event> {
                     runtime: synthetic,
                     interrupted: false,
                     refusal,
+                    approval_turn: false,
                 }
             }
             Some("tool_use") => EventKind::ToolCall {
@@ -836,6 +837,7 @@ mod tests {
                 runtime: true,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             }]
         );
         assert_eq!(evs[0].author, agent());
@@ -876,6 +878,7 @@ mod tests {
                 runtime: true,
                 interrupted: false,
                 refusal: true,
+                approval_turn: false,
             }]
         );
     }
@@ -909,6 +912,7 @@ mod tests {
                 runtime: true,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             }]
         );
 
@@ -927,6 +931,7 @@ mod tests {
                 runtime: false,
                 interrupted: false,
                 refusal: false,
+                approval_turn: false,
             }]
         );
     }

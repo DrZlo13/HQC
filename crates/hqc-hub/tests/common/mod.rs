@@ -840,6 +840,13 @@ impl FakeWorker {
         self.seen.push_back(f.clone());
     }
 
+    /// Puts `frames` back in front of the queue, in order: the next `recv` returns them.
+    pub fn unread(&mut self, frames: Vec<Value>) {
+        for f in frames.into_iter().rev() {
+            self.queue.push_front(f);
+        }
+    }
+
     pub async fn recv_within(&mut self, d: Duration) -> Option<Value> {
         let deadline = tokio::time::Instant::now() + d;
         loop {

@@ -1,0 +1,15 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-00000000010c",
+  "seq": 46,
+  "ts": "2026-11-30T10:00:03Z",
+  "author": { "kind": "system" },
+  "type": "approval.response",
+  "payload": {
+    "request_id": "req-2",
+    "option_id": "deny",
+    "by": "approver",
+    "approver": { "session_id": "0199f3a2-7c10-7000-8000-000000000002", "address": "ops/approver" },
+    "stopped": true
+  }
+}

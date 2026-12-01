@@ -17,7 +17,7 @@
 // no DOM.
 
 import type { EventOf, FeedThinking, HqcEvent, LiveSubagent, ToolResult } from '../proto';
-import type { Item, Timeline } from '../timeline';
+import { handoverRequest, type Item, type Timeline } from '../timeline';
 import { oneLine } from './labels';
 
 export type ToolRow =
@@ -155,6 +155,34 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
     ended.add(call.payload.call_id);
   };
   const turnEnd = timeline.lastTurnEnd();
+  // A request's card; it takes the call it is for out of the run of calls before it.
+  const card = (key: string, e: EventOf<'approval.request'>) => {
+    let g = group as Extract<Block, { kind: 'tools' }> | null;
+    // The calls of one batch run together: a subagent's card or the card of a subagent's end
+    // may stand between a call and its request; the group before them.
+    for (let i = out.length - 1; !g && i >= 0; i--) {
+      const b = out[i];
+      if (b.kind === 'tools') g = b;
+      else if (b.kind !== 'subagent' && b.kind !== 'subagent-end') break;
+    }
+    const last = g?.rows.at(-1);
+    let call: EventOf<'tool.call'> | undefined;
+    // Not a call whose result came before the request: the request is another's, such as
+    // a subagent's (its calls are not in the feed, its requests are).
+    const fits =
+      last?.kind === 'call' &&
+      last.call?.payload.tool === e.payload.tool &&
+      !(last.result && last.result.seq! < e.seq!);
+    if (g && last?.kind === 'call' && fits) {
+      call = last.call;
+      g.rows.pop();
+      // A run left with no row at all is no run; one left with thinking stays before the card.
+      const at = out.indexOf(g);
+      if (!g.rows.length && at >= 0) out.splice(at, 1);
+    }
+    close();
+    out.push({ kind: 'approval', key, event: e, call });
+  };
 
   for (const it of items) {
     if (it.kind !== 'event') {
@@ -222,33 +250,21 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
         }
         break;
       case 'approval.request': {
-        let g = group as Extract<Block, { kind: 'tools' }> | null;
-        // The calls of one batch run together: a subagent's card or the card of a subagent's end
-        // may stand between a call and its request; the group before them.
-        for (let i = out.length - 1; !g && i >= 0; i--) {
-          const b = out[i];
-          if (b.kind === 'tools') g = b;
-          else if (b.kind !== 'subagent' && b.kind !== 'subagent-end') break;
+        // With an approver: no card while it decides, nor once the owner has it by an
+        // `approval.handover` (the card stands there); answered or cancelled at the approver, the
+        // row of the answer; handed over by the request itself, its card (SPEC 0.300).
+        const id = e.payload.request_id;
+        if (e.payload.approver) {
+          const f = timeline.requestFate(id);
+          if (timeline.handedOver(id) || (!f.response && !f.cancel && !e.payload.handover)) continue;
         }
-        const last = g?.rows.at(-1);
-        let call: EventOf<'tool.call'> | undefined;
-        // Not a call whose result came before the request: the request is another's, such as
-        // a subagent's (its calls are not in the feed, its requests are).
-        const fits =
-          last?.kind === 'call' &&
-          last.call?.payload.tool === e.payload.tool &&
-          !(last.result && last.result.seq! < e.seq!);
-        if (g && last?.kind === 'call' && fits) {
-          call = last.call;
-          g.rows.pop();
-          // A run left with no row at all is no run; one left with thinking stays before the card.
-          const at = out.indexOf(g);
-          if (!g.rows.length && at >= 0) out.splice(at, 1);
-        }
-        close();
-        out.push({ kind: 'approval', key: it.key, event: e, call });
+        card(it.key, e);
         continue;
       }
+      // The request an approver had is the owner's now: its card stands here.
+      case 'approval.handover':
+        card(it.key, handoverRequest(e));
+        continue;
       case 'usage': {
         // The session's total only (what background subagents spent between turns, SPEC
         // §8.1): the header counts it, the feed draws no `0 → 0 tokens` line for it.

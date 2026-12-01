@@ -6,7 +6,7 @@
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { ApprovalOption, EventOf, RequestSubagent, RuleSuggestion } from '../proto';
+import type { ApprovalOption, ApproverRef, EventOf, RequestSubagent, RuleSuggestion } from '../proto';
 import { ruleError } from '../rules';
 import type { ChatActions, FolderActions } from './cards';
 import { CHANGE_TOOLS, argsText, callLine, callLineText, callPaths, cutJson, fileChange, isRecord, outsidePath, relativePaths, toolLabel } from './feed';
@@ -18,6 +18,7 @@ import {
   CANCEL_LABELS,
   WORKER_REQUEST_LABELS,
   formatTimer,
+  APPROVER_MINUTES,
   homePath,
   isDeny,
   optionLabel,
@@ -215,8 +216,59 @@ function noteText(event: EventOf<'approval.request'>, outside: string | undefine
   return null;
 }
 
+/** What became of a request: `text`, and when an approver answered (SPEC 0.300) the approver,
+ *  whose address is a link to its chat after `text`, and `tail` after the link. */
+export interface Outcome {
+  ok: boolean;
+  text: string;
+  approver?: ApproverRef;
+  tail?: string;
+}
+
+/** An outcome as the card says it. */
+export function OutcomeText({ outcome }: { outcome: Outcome }) {
+  const a = outcome.approver;
+  if (!a) return <>{outcome.text}</>;
+  return (
+    <>
+      {outcome.text} <ApproverLink approver={a} />
+      {outcome.tail}
+    </>
+  );
+}
+
+/** The approver's address as a link to its chat. */
+export function ApproverLink({ approver }: { approver: ApproverRef }) {
+  return (
+    <a class="mono approver-link" href={`#/s/${approver.session_id}`} title={approver.address}>
+      {approver.address}
+    </a>
+  );
+}
+
+/** The line above the buttons of a request that was an approver's and is the owner's now (SPEC
+ *  0.300); none when the owner took it by changing the mode. */
+function handoverText(h: { why: string; note?: string; approver: ApproverRef } | undefined): ComponentChildren {
+  if (!h) return null;
+  const who = <ApproverLink approver={h.approver} />;
+  switch (h.why) {
+    case 'declined':
+      return (
+        <>
+          {who} passed it to you{h.note ? `: ${h.note}` : ''}
+        </>
+      );
+    case 'timeout':
+      return <>{who} did not answer in {APPROVER_MINUTES} minutes</>;
+    case 'unavailable':
+      return <>{who} is unavailable</>;
+    default:
+      return null;
+  }
+}
+
 /** An answered or cancelled request: what became of it. */
-export function outcomeText(event: EventOf<'approval.request'>, actions: ChatActions): { ok: boolean; text: string } | null {
+export function outcomeText(event: EventOf<'approval.request'>, actions: ChatActions): Outcome | null {
   const fate = actions.timeline.requestFate(event.payload.request_id);
   if (fate.cancel) return { ok: false, text: `cancelled: ${CANCEL_LABELS[fate.cancel.reason]}` };
   const r = fate.response;
@@ -225,6 +277,13 @@ export function outcomeText(event: EventOf<'approval.request'>, actions: ChatAct
   if (r.option_id === SECRET_GIVEN) return { ok: true, text: 'given' };
   const opt = event.payload.options.find((o) => o.id === r.option_id);
   const deny = opt ? isDeny(opt) : false;
+  // The approver decided (SPEC 0.300). A denial without text stopped the turn; a subagent's
+  // request does not (SPEC §8.1), so it only says "denied".
+  if (r.by === 'approver' && r.approver) {
+    if (r.message) return { ok: false, text: 'denied by', approver: r.approver, tail: `: ${r.message}` };
+    if (r.stopped) return { ok: false, text: event.payload.subagent ? 'denied by' : 'stopped by', approver: r.approver };
+    return { ok: !deny, text: deny ? 'denied by' : 'allowed by', approver: r.approver };
+  }
   let text = opt ? optionOutcome(opt, event.payload.tool) : r.option_id;
   if (r.message) text = 'denied, replied with text';
   else if (r.by === 'auto') text = `${text} automatically`;
@@ -266,7 +325,9 @@ export function PermissionBlock({
                   .filter(Boolean)
                   .join(' ')}
         </span>
-        <span class="perm-done-outcome outcome">· {outcome.text}</span>
+        <span class="perm-done-outcome outcome">
+          · <OutcomeText outcome={outcome} />
+        </span>
         <button type="button" class="btn-link" aria-expanded={again} onClick={() => setAgain(!again)}>
           {again ? 'Hide the request' : 'Show the request again'}
         </button>
@@ -459,6 +520,7 @@ function PermissionCard({
   const frameScrolls = useScrolls(frameBox, v.frame);
   const outside = outsidePath(v.paths, actions.workspaceRoot);
   const note = v.worker ? null : noteText(event, outside, actions.workspaceRoot);
+  const handover = handoverText(actions.timeline.handoverFor(p.request_id) ?? p.handover);
   const once = p.options.find((o) => o.canonical === 'once');
   const deny = p.options.find((o) => o.canonical === 'deny') ?? p.options.find((o) => o.canonical === 'deny_always');
   const answer = (o: ApprovalOption, message?: string) =>
@@ -612,6 +674,12 @@ function PermissionCard({
           <span>{note}</span>
         </div>
       )}
+      {live && handover && (
+        <div class="perm-note perm-handover">
+          <IconInfo />
+          <span>{handover}</span>
+        </div>
+      )}
       {live && !replying && (
         <div class="perm-actions">
           {once && (
@@ -730,7 +798,11 @@ function PermissionCard({
         </form>
       )}
       {open && expired && <div class="perm-status muted">The time to answer has run out</div>}
-      {outcome && <div class="perm-status outcome">Answer: {outcome.text}</div>}
+      {outcome && (
+        <div class="perm-status outcome">
+          Answer: <OutcomeText outcome={outcome} />
+        </div>
+      )}
       {error && <div class="error-text">{error}</div>}
     </section>
   );
@@ -753,7 +825,9 @@ function SecretCard({ event, actions, sheet }: { event: EventOf<'approval.reques
             {outcome.ok ? <IconCheck /> : <IconCross />}
           </span>
           <span class="perm-done-what mono">{what}</span>
-          <span class="perm-done-outcome outcome">· {outcome.text}</span>
+          <span class="perm-done-outcome outcome">
+            · <OutcomeText outcome={outcome} />
+          </span>
         </div>
       </div>
     );

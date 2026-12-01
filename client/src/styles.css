@@ -2955,6 +2955,7 @@ button.btn-model-pill:hover,
   text-overflow: ellipsis;
 }
 .btn-mode-pill.perm-auto,
+.btn-mode-pill.perm-approver,
 .btn-mode-pill.perm-allow-all {
   border-color: var(--permission-border);
   background: var(--permission-bg);
@@ -2962,12 +2963,15 @@ button.btn-model-pill:hover,
   font-weight: 600;
 }
 .btn-mode-pill.perm-auto .icon,
+.btn-mode-pill.perm-approver .icon,
 .btn-mode-pill.perm-allow-all .icon {
   color: inherit;
 }
 button.btn-mode-pill.perm-auto:hover,
+button.btn-mode-pill.perm-approver:hover,
 button.btn-mode-pill.perm-allow-all:hover,
 .btn-mode-pill.perm-auto[aria-expanded='true'],
+.btn-mode-pill.perm-approver[aria-expanded='true'],
 .btn-mode-pill.perm-allow-all[aria-expanded='true'] {
   border-color: var(--waiting);
 }
@@ -2977,7 +2981,8 @@ button.btn-mode-pill.perm-allow-all:hover,
   opacity: 0.7;
 }
 
-/* The mode pill's switch over its menu: Ask | Auto | Allow all, the session's own pressed. */
+/* The mode pill's switch over its menu: Ask | Auto | Allow all | Approver…, the session's own
+   pressed. */
 .mode-switch {
   display: flex;
   gap: 2px;
@@ -3010,6 +3015,7 @@ button.btn-mode-pill.perm-allow-all:hover,
   box-shadow: 0 1px 3px color-mix(in srgb, var(--shade) 30%, transparent);
 }
 .mode-switch .btn-mode-auto[aria-pressed='true'],
+.mode-switch .btn-mode-approver[aria-pressed='true'],
 .mode-switch .btn-mode-allow_all[aria-pressed='true'] {
   color: var(--waiting);
 }
@@ -5938,6 +5944,18 @@ a.relay-peer {
   flex-direction: column;
   gap: 4px;
   padding: 4px 6px 6px;
+}
+/* The approver's picker (SPEC 0.300): the search field over the owner's sessions, which scroll. */
+.approver-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.approver-empty {
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text2);
 }
 /* A new session's worktree (SPEC 0.265): the existing branch's switch, and Done beside "No
    worktree". */

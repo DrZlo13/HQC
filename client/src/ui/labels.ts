@@ -143,6 +143,25 @@ export const MODE_TEXTS: Record<ModeRuntime, Record<PermissionMode, { mark: stri
 export const AUTO_CONFIRM = MODE_TEXTS.claude_code.auto.confirm!;
 export const ALLOW_ALL_CONFIRM = MODE_TEXTS.claude_code.allow_all.confirm!;
 
+/** How long an approver has for a request before it comes to the owner (SPEC 0.300). */
+export const APPROVER_MINUTES = 5;
+
+/** What the owner is asked first when a session's permission requests are given to `title`. */
+export function approverConfirm(title: string): string {
+  return `${title} answers this session's permission requests instead of you; what it does not decide in ${APPROVER_MINUTES} minutes comes to you`;
+}
+
+/** The header of a session that others give their permission requests to. */
+export function approverForLabel(n: number): string {
+  return n === 1 ? 'Approver for 1 session' : `Approver for ${n} sessions`;
+}
+
+/** The approver's name where the session object knows it: its title, else its address; a
+ *  deleted session has neither. */
+export function approverName(a: { title: string | null; address: string | null }): string {
+  return a.title || a.address || 'deleted session';
+}
+
 /** The confirmation a switch to `mode` asks first in `runtime`; none for Ask. */
 export function modeConfirm(mode: PermissionMode, runtime: ModeRuntime = 'claude_code'): string | undefined {
   return MODE_TEXTS[runtime][mode].confirm;

@@ -364,13 +364,16 @@ fn entries_cap<'a>(
 }
 
 /// The mode agent `s` runs a turn in without a cap: the one the user asked for, else the one its
-/// worker reported (its default); `allow_all` while neither is known.
+/// worker reported (its default); `allow_all` while neither is known. Where an approver decides
+/// its permission requests, `auto`.
 fn own_mode(s: &SessionRow) -> PermissionMode {
     s.permission_mode
         .as_deref()
         .or(s.effective_permission_mode.as_deref())
         .and_then(PermissionMode::parse)
         .unwrap_or(PermissionMode::AllowAll)
+        // A session whose requests an approver decides ranks as `auto` (SPEC 0.300).
+        .ranked(s.approver_id.is_some())
 }
 
 /// The chain of message `id` of room session `s`: `chain` gone on, or a person's, as an input of
@@ -532,13 +535,17 @@ fn named(title: Option<&str>, address: &str) -> String {
     }
 }
 
-/// `text` with every place that reads as `[hqc room` replaced by `[hqc-room-text`: every line of
+/// `text` with every place that reads as `[hqc room` replaced by `[hqc-room-text`, and as
+/// `[hqc approval` by `[hqc-approval-text`: every line of
 /// the hub's own that opens the block, a post or the input from a room starts with the mark, so a
 /// text the hub puts there cannot make one. Any case, fullwidth or other compatibility forms,
 /// any run of Unicode whitespace between the words and invisible characters inside count
 /// ([`hqc_proto::lookalike::escape`]).
 pub(crate) fn escape(text: &str) -> String {
-    hqc_proto::lookalike::escape(text, MARK, ESCAPED)
+    use hqc_proto::lookalike::{APPROVAL_ESCAPED, APPROVAL_MARK};
+    let text = hqc_proto::lookalike::escape(text, MARK, ESCAPED);
+    // The hub's line that asks an approver (SPEC 0.300) cannot be made of a text either.
+    hqc_proto::lookalike::escape(&text, APPROVAL_MARK, APPROVAL_ESCAPED)
 }
 
 /// A `peer.message` of a room (`e.session_id = $1`) from a session that is not one of its
@@ -1214,6 +1221,11 @@ pub async fn round_ended(app: &AppState, room: &SessionRow, reason: &str) -> any
         let Some(sender) = db::session(&app.db, id).await?.filter(|s| !s.archived) else {
             continue;
         };
+        // An approver takes no message of another session, the room's notice among them (SPEC
+        // 0.300).
+        if db::is_approver(&app.db, sender.id).await? {
+            continue;
+        }
         notify(app, room, &sender, &address, &reason, notice_seq).await?;
     }
     Ok(())

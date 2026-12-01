@@ -380,6 +380,7 @@ fn spec(workdir: &std::path::Path, agent: Arc<AcpAgent>) -> StartSpec {
         skill_dir: None,
         acp_agent: Some(agent),
         fork: None,
+        approver: false,
     }
 }
 
@@ -411,6 +412,7 @@ fn input(text: &str) -> SessionInput {
         permission_cap: None,
         schedule_id: None,
         human: true,
+        approval: None,
     }
 }
 

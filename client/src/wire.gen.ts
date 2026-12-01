@@ -83,6 +83,17 @@ export type ApprovalOption = {
   grant?: OptionGrant | null,
 };
 
+export type ApproverInfo = {
+  id: string,
+  address: string | null,
+  title: string | null,
+};
+
+export type ApproverRef = {
+  session_id: string,
+  address: string,
+};
+
 export type Artifact = {
   id: string,
   kind: ArtifactKind,
@@ -273,6 +284,7 @@ export type CreateSessionRequest = {
   existing_branch?: boolean,
   runtime?: Runtime | null,
   acp_agent?: string | null,
+  approver?: string | null,
 };
 
 export type CreateWorkspace = {
@@ -437,6 +449,7 @@ export type Event = {
     runtime?: boolean,
     interrupted?: boolean,
     refusal?: boolean,
+    approval_turn?: boolean,
   },
 } | {
   "type": "agent.thinking",
@@ -477,6 +490,12 @@ export type Event = {
     display_name?: string | null,
     human_only?: boolean,
     subagent?: RequestSubagent | null,
+    turn_cap?: PermissionMode | null,
+    approver_mode?: boolean,
+    ask_rule?: boolean,
+    safety_check?: boolean,
+    approver?: ApproverRef | null,
+    handover?: RequestHandover | null,
   },
 } | {
   "type": "approval.response",
@@ -485,6 +504,17 @@ export type Event = {
     option_id: string,
     by: string,
     message?: string | null,
+    approver?: ApproverRef | null,
+    stopped?: boolean,
+  },
+} | {
+  "type": "approval.handover",
+  "payload": {
+    request_id: string,
+    why: HandoverWhy,
+    note?: string | null,
+    approver: ApproverRef,
+    request: JsonValue,
   },
 } | {
   "type": "approval.cancel",
@@ -536,6 +566,7 @@ export type Event = {
     joined?: boolean,
     quiet?: boolean,
     joined_after?: number | null,
+    approval?: PeerApproval | null,
   },
 } | {
   "type": "usage",
@@ -645,6 +676,7 @@ export type EventKind = {
     runtime?: boolean,
     interrupted?: boolean,
     refusal?: boolean,
+    approval_turn?: boolean,
   },
 } | {
   "type": "agent.thinking",
@@ -685,6 +717,12 @@ export type EventKind = {
     display_name?: string | null,
     human_only?: boolean,
     subagent?: RequestSubagent | null,
+    turn_cap?: PermissionMode | null,
+    approver_mode?: boolean,
+    ask_rule?: boolean,
+    safety_check?: boolean,
+    approver?: ApproverRef | null,
+    handover?: RequestHandover | null,
   },
 } | {
   "type": "approval.response",
@@ -693,6 +731,17 @@ export type EventKind = {
     option_id: string,
     by: string,
     message?: string | null,
+    approver?: ApproverRef | null,
+    stopped?: boolean,
+  },
+} | {
+  "type": "approval.handover",
+  "payload": {
+    request_id: string,
+    why: HandoverWhy,
+    note?: string | null,
+    approver: ApproverRef,
+    request: JsonValue,
   },
 } | {
   "type": "approval.cancel",
@@ -744,6 +793,7 @@ export type EventKind = {
     joined?: boolean,
     quiet?: boolean,
     joined_after?: number | null,
+    approval?: PeerApproval | null,
   },
 } | {
   "type": "usage",
@@ -856,6 +906,8 @@ export type GoalStatus = {
 
 export type GrantPlace = "session" | "local_settings" | "unknown";
 
+export type HandoverWhy = "declined" | "timeout" | "unavailable" | "mode_changed";
+
 export type HeldBy = {
   entrypoint: string,
   status: string,
@@ -936,6 +988,7 @@ export type HubFrame = {
   "payload": {
     session_id: string,
     permission_mode: PermissionMode,
+    approver?: boolean,
   },
 } | {
   "type": "session.model",
@@ -956,6 +1009,7 @@ export type HubFrame = {
     request_id: string,
     option_id: string,
     message?: string | null,
+    approver?: string | null,
   },
 } | {
   "type": "clarify.response",
@@ -1037,6 +1091,10 @@ export type HubFrame = {
 } | {
   "type": "error",
   "payload": WireError,
+};
+
+export type InputApproval = {
+  request_id: string,
 };
 
 export type InputNowResult = {
@@ -1316,6 +1374,11 @@ export type PatchWorkspace = {
   mirror_enabled?: boolean | null,
 };
 
+export type PeerApproval = {
+  session_id: string,
+  request_id: string,
+};
+
 export type PeerHeader = {
   from: string,
   mode: PeerMode,
@@ -1490,6 +1553,11 @@ export type ReplyFile = {
   path?: string | null,
   size?: number | null,
   error?: string | null,
+};
+
+export type RequestHandover = {
+  why: HandoverWhy,
+  approver: ApproverRef,
 };
 
 export type RequestList = {
@@ -1708,6 +1776,8 @@ export type Session = {
   paused_at?: string | null,
   room_mode?: RoomMode | null,
   room_id?: string | null,
+  approver?: ApproverInfo | null,
+  approver_for?: number,
 };
 
 export type SessionCleanup = {
@@ -1733,6 +1803,7 @@ export type SessionInput = {
   permission_cap?: PermissionMode | null,
   schedule_id?: string | null,
   human?: boolean,
+  approval?: InputApproval | null,
 };
 
 export type SessionList = {
@@ -1772,6 +1843,7 @@ export type SessionStart = {
   ask_timeout_s: number,
   requested_by_owner?: boolean,
   permission_mode?: PermissionMode | null,
+  approver?: boolean,
   allow_rules?: Array<string>,
   fork?: ForkFrom | null,
   has_history?: boolean,
@@ -1806,6 +1878,8 @@ export type SessionSummary = {
   agent_options?: Array<AgentOption>,
   favorite_at?: string | null,
   paused_at?: string | null,
+  approver?: ApproverInfo,
+  approver_for?: number | null,
 };
 
 export type SideExchange = {

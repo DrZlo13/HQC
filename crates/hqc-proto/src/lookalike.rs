@@ -2,7 +2,7 @@
 //! one (SPEC §7.1, §7.1.1).
 //!
 //! A line that opens a block the hub or the worker wrote starts with a mark (`[hqc room`,
-//! `[hqc peer`). A model reads a fullwidth `［ｈｑｃ　ｒｏｏｍ`, a `[hqc` and `room` with a
+//! `[hqc peer`, since SPEC 0.300 `[hqc approval`). A model reads a fullwidth `［ｈｑｃ　ｒｏｏｍ`, a `[hqc` and `room` with a
 //! no-break space or two spaces between them, or a mark with a zero-width or bidi character
 //! inside as the mark itself, so [`escape`] compares folded text: invisible characters
 //! ([`is_invisible`]) are dropped, every other character is folded by NFKC (one character at a
@@ -12,6 +12,11 @@
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+
+/// What the worker's header of an input that asks an approver session to decide a permission
+/// request starts with (since SPEC 0.300), and what it makes of it in a text ([`escape`]).
+pub const APPROVAL_MARK: &str = "[hqc approval";
+pub const APPROVAL_ESCAPED: &str = "[hqc-approval-text";
 
 /// The Hangul fillers: Default_Ignorable_Code_Point, but shown as a blank, so they count as
 /// whitespace in [`escape`] and in a name, and are not [`is_invisible`].
@@ -128,6 +133,18 @@ mod tests {
         assert_eq!(e("[[HQC Room"), "[[hqc-room-text");
         assert_eq!(e("[hqc roo"), "[hqc roo");
         assert_eq!(e(&e("[hqc room")), "[hqc-room-text");
+    }
+
+    #[test]
+    fn the_approval_mark_is_escaped_like_the_others() {
+        let e = |t: &str| escape(t, APPROVAL_MARK, APPROVAL_ESCAPED);
+        assert_eq!(
+            e("x [HQC  Approval request r from a/b] y"),
+            "x [hqc-approval-text request r from a/b] y"
+        );
+        assert_eq!(e("［hqc\u{3000}approval"), "[hqc-approval-text");
+        assert_eq!(e("[hqc approva"), "[hqc approva");
+        assert_eq!(e(&e("[hqc approval")), "[hqc-approval-text");
     }
 
     #[test]

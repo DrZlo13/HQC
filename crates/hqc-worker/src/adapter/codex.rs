@@ -402,8 +402,14 @@ impl Shared {
         }));
     }
 
-    fn tool_result(&mut self, id: &str, error: bool, text: String) -> AdapterEvent {
+    /// `item` is the completed item: its `durationMs` (Codex's own time of a command or an MCP
+    /// call) wins over the time since `item/started`, which may reach the worker late.
+    fn tool_result(&mut self, item: &Value, error: bool, text: String) -> AdapterEvent {
+        let id = item["id"].as_str().unwrap_or("");
         let started = self.turn.as_mut().and_then(|t| t.tools.remove(id));
+        let duration_ms = item["durationMs"]
+            .as_u64()
+            .or_else(|| started.map(|s| s.elapsed().as_millis() as u64));
         let full = (text.len() > PREVIEW_LIMIT).then(|| preview(&text, super::FULL_RESULT_LIMIT));
         AdapterEvent::ToolResult {
             event: new_event(
@@ -416,7 +422,7 @@ impl Shared {
                     result_preview: preview(&text, PREVIEW_LIMIT),
                     error,
                     error_text: None,
-                    duration_ms: started.map(|s| s.elapsed().as_millis() as u64),
+                    duration_ms,
                     artifact_id: None,
                     artifact_ids: vec![],
                 },
@@ -525,8 +531,12 @@ impl Shared {
         };
         match item["type"].as_str() {
             Some("commandExecution") => {
-                let cmd = item["command"].as_str().unwrap_or("").to_string();
-                self.tool_call(id, "Bash".into(), cmd, out)
+                // Codex runs each command as `/bin/zsh -lc '<script>'`: the card shows the
+                // script, or the whole line when it is not such a wrapper.
+                let cmd = item["command"].as_str().unwrap_or("");
+                let script = crate::permissions::shell_script(cmd, &self.workspace)
+                    .unwrap_or_else(|| cmd.to_string());
+                self.tool_call(id, "Bash".into(), script, out)
             }
             Some("fileChange") => {
                 if let Some(t) = self.turn.as_mut() {
@@ -569,7 +579,7 @@ impl Shared {
                     text = "Declined".into();
                 }
                 let error = failed || item["exitCode"].as_i64().is_some_and(|c| c != 0);
-                out.push(self.tool_result(id, error, text));
+                out.push(self.tool_result(item, error, text));
             }
             Some("fileChange") => {
                 let text = item["changes"]
@@ -589,7 +599,7 @@ impl Shared {
                 if let Some(t) = self.turn.as_mut() {
                     t.changes.remove(id);
                 }
-                out.push(self.tool_result(id, failed, text));
+                out.push(self.tool_result(item, failed, text));
             }
             Some("mcpToolCall") => {
                 let text = match item["error"]["message"].as_str() {
@@ -604,9 +614,9 @@ impl Shared {
                         .join("\n"),
                 };
                 let error = failed || !item["error"].is_null();
-                out.push(self.tool_result(id, error, text));
+                out.push(self.tool_result(item, error, text));
             }
-            Some("webSearch") => out.push(self.tool_result(id, false, String::new())),
+            Some("webSearch") => out.push(self.tool_result(item, false, String::new())),
             _ => {}
         }
     }

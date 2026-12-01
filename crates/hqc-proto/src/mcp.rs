@@ -51,8 +51,9 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     reads this session in the hqc chat. Required in every session, also for a one-line question \
     and a task from another session: the moment you understand what the work in this session \
     is, usually on the first message and before you answer, call hqc_rename without `session` \
-    with a short title for that work; call it again whenever the work turns to something \
-    substantially different. Rename this session always without `session`, also when you think \
+    with a short title for that work. Rename it again only when the topic clearly changes to \
+    other work, not on every request and not for follow-ups, fixes or next steps of the same \
+    work. Rename this session always without `session`, also when you think \
     you know its address: a copied session carries the history of its source, and an address of \
     this session seen there (an hqc_rename result, `current: true` in hqc_list_sessions) is the \
     source's. Required as well: every file you make for the user to look at (an \

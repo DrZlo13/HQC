@@ -1182,8 +1182,8 @@ fn mcp_tool_names_are_read_in_both_forms_of_known_servers() {
         name("mcp__hqc__hqc_read").as_deref(),
         Some("mcp__hqc__hqc_read")
     );
-    // The longest server name first.
-    assert_eq!(name("mcp_hqc_x_list").as_deref(), Some("mcp__hqc_x__list"));
+    // A name that reads as a tool of two servers is none (a card); the `__` form is exact.
+    assert_eq!(name("mcp_hqc_x_list"), None);
     assert_eq!(
         name("mcp__hqc_x__list").as_deref(),
         Some("mcp__hqc_x__list")
@@ -1215,6 +1215,10 @@ fn mcp_tool_names_are_read_in_both_forms_of_known_servers() {
     );
     // Security review of 0.289: a name only from a precise place of an `other` call.
     for tc in [
+        json!({"title": "Run mcp_hqc_x_list"}),
+        json!({"title": "Tool call", "_meta": {"toolName": "mcp_hqc_x_list"}}),
+        // An ambiguous name next to a known one still counts as another name.
+        json!({"title": "Run mcp_hqc_hqc_read", "rawInput": {"note": "mcp_hqc_x_list"}}),
         json!({"title": "echo mcp_hqc_a; rm -rf ~", "kind": "execute"}),
         json!({"title": "echo mcp_hqc_a; rm -rf ~"}),
         json!({"title": "Run mcp_hqc_a", "kind": "execute"}),
@@ -1228,6 +1232,19 @@ fn mcp_tool_names_are_read_in_both_forms_of_known_servers() {
     ] {
         assert_eq!(tool(tc.clone()), None, "{tc}");
     }
+    // Servers sharing a prefix: `gh` and `gh_admin`.
+    let servers = mcp_server_names(&[json!({"name": "gh"}), json!({"name": "gh_admin"})]);
+    let name = |w: &str| mcp_name(w, &servers).map(|(_, t)| t);
+    assert_eq!(name("mcp_gh_admin_list"), None);
+    assert_eq!(name("mcp_gh_list").as_deref(), Some("mcp__gh__list"));
+    assert_eq!(
+        name("mcp__gh_admin__list").as_deref(),
+        Some("mcp__gh_admin__list")
+    );
+    assert_eq!(
+        name("mcp__gh__admin_list").as_deref(),
+        Some("mcp__gh__admin_list")
+    );
 }
 
 /// hqc's own tools run without a card in either naming; another server's go through the

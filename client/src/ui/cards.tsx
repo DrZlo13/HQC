@@ -8,12 +8,12 @@
 // and invalid events render as a collapsed row and never throw.
 
 import type { SecretFields } from '../api';
+import type { AppState } from '../app';
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, GoalNote, HqcEvent, ModelProvider, SessionState, Usage } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
-import { holdReload } from '../version';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
 import { AttachmentView, PendingAttachments, type ViewedArtifact } from './attachments';
 import { ContextMenu } from './ContextMenu';
@@ -119,6 +119,10 @@ export interface RoomAgent {
 
 export interface ChatActions {
   timeline: Timeline;
+  /** Keeps what is picked and typed on an open request's card (a question card's choices and
+   *  text, a permission card's reply and edited folder rules) past leaving the chat; without it
+   *  they live in the card only. */
+  answerDrafts?: Pick<AppState, 'answerDraft' | 'setAnswerDraft'>;
   approve(requestId: string, optionId: string, message?: string): Promise<void>;
   /** `action`: the person's choice on an MCP server's request. */
   answer(requestId: string, answers: Record<string, ClarifyAnswer>, action?: ClarifyAction): Promise<void>;
@@ -1826,15 +1830,18 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
   const answeredLater = !!replayed && !after!.failed;
   const later = earlier && !after && !!actions.send;
   const open = (!fate.response && !fate.cancel) || later;
-  const [answers, setAnswers] = useState<Record<string, ClarifyAnswer>>({});
-  const [others, setOthers] = useState<Record<string, OtherAnswer>>({});
-  // Options chosen (or Other) and not sent: the choices live in this card only, and a field's
-  // text is covered by the page's own rule (`unsavedInput`) but a checked option is not.
+  const drafts = actions.answerDrafts;
+  const [kept] = useState(() => drafts?.answerDraft(event.session_id, p.request_id));
+  const [answers, setAnswers] = useState<Record<string, ClarifyAnswer>>(kept?.answers ?? {});
+  const [others, setOthers] = useState<Record<string, OtherAnswer>>(kept?.others ?? {});
+  // Options chosen (or Other) and not sent are kept while the card is open, so leaving the chat
+  // or reloading the page does not lose them; a closed card keeps nothing.
   const chosen =
     Object.values(answers).some((v) => (Array.isArray(v) ? v.length > 0 : v.trim() !== '')) ||
     Object.values(others).some((o) => o.on || o.text.trim() !== '');
-  const unsent = open && chosen;
-  useEffect(() => (unsent ? holdReload() : undefined), [unsent]);
+  useEffect(() => {
+    drafts?.setAnswerDraft(event.session_id, p.request_id, open && chosen ? { answers, others } : null);
+  }, [open, answers, others]);
   // Per question, the option under the pointer or the keyboard focus (desktop previews).
   const [pointed, setPointed] = useState<Record<string, number>>({});
   const { busy, error, run } = useAction();
@@ -2009,6 +2016,7 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
                   type="text"
                   placeholder="Other"
                   aria-label="Other answer"
+                  data-kept={drafts ? '' : undefined}
                   value={s.other.text}
                   onInput={(e) => {
                     const text = (e.currentTarget as HTMLInputElement).value;
@@ -2054,6 +2062,7 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
               <input
                 class="input"
                 type="text"
+                data-kept={drafts ? '' : undefined}
                 value={String((given ?? answers)[q.id] ?? '')}
                 onInput={(e) => set(q, (e.currentTarget as HTMLInputElement).value, true)}
               />

@@ -274,6 +274,7 @@ export function Chat({
   const sheetRequest = phone && !requestsOnly ? firstApproval?.payload.request_id : undefined;
   const actions: ChatActions = {
     timeline: t,
+    answerDrafts: app,
     // Answered here: the Requests list drops it now, as when answered there (`App.closing`).
     approve: async (r, o, m) => {
       await chat.approve(r, o, m);
@@ -1471,7 +1472,15 @@ export function Chat({
       )}
       {sheet && (
         <div class="sheet-wrap">
-          <PermissionBlock event={sheet} call={approvalCall(built.blocks, sheet.payload.request_id)} actions={actions} sheet />
+          {/* One card per request: the next request's card starts from its own kept reply, not
+              from the state of the one answered before it. */}
+          <PermissionBlock
+            key={sheet.payload.request_id}
+            event={sheet}
+            call={approvalCall(built.blocks, sheet.payload.request_id)}
+            actions={actions}
+            sheet
+          />
         </div>
       )}
       {inputShown && (

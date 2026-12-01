@@ -100,6 +100,20 @@ async function settleDeviceUser(userId: string | null): Promise<void> {
 /** Unsent messages by session id, on this device: a convenience, so storage that fails or is
  *  empty only loses them on a reload. */
 const DRAFTS_KEY = 'hqc.drafts';
+/** What is picked and typed on a request's card still open, by session and request, on this
+ *  device: kept like the drafts. */
+const ANSWERS_KEY = 'hqc.answers';
+
+/** What an open request's card holds, as the person has picked and typed it. */
+export interface AnswerDraft {
+  /** A question card's choices and its Other fields. */
+  answers?: Record<string, ClarifyAnswer>;
+  others?: Record<string, { on: boolean; text: string }>;
+  /** A permission card's reply to the agent, while its form is open. */
+  reply?: string;
+  /** A permission card's folder rules as edited, while their form is open. */
+  patterns?: string[];
+}
 /** A promise with its resolver at hand. */
 /** The environment of folder `path` by a worker's `bindings`, as the worker resolves it
  *  (SPEC §14, `environment_for`): the binding with the longest path that contains it, by whole
@@ -129,6 +143,19 @@ function loadDrafts(): Map<string, string> {
   try {
     const v = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? '{}');
     return new Map(Object.entries(v ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return new Map();
+  }
+}
+
+function loadAnswerDrafts(): Map<string, AnswerDraft> {
+  try {
+    const v = JSON.parse(localStorage.getItem(ANSWERS_KEY) ?? '{}');
+    return new Map(
+      Object.entries(v ?? {}).filter(
+        (e): e is [string, AnswerDraft] => typeof e[1] === 'object' && e[1] !== null && !Array.isArray(e[1]),
+      ),
+    );
   } catch {
     return new Map();
   }
@@ -287,6 +314,7 @@ export class AppState {
   private handover: { id: string; files: OutgoingFile[]; caret: boolean } | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly drafts = loadDrafts();
+  private readonly answerDrafts = loadAnswerDrafts();
   private refreshing: Promise<void> | null = null;
   /** The sessions the hub pushed a summary of while the lists were on their way. */
   private pushedWhileRefreshing = new Set<string>();
@@ -344,6 +372,26 @@ export class AppState {
   /** The message typed into session `id` and not sent yet; `''` when none. */
   draft(id: string): string {
     return this.drafts.get(id) ?? '';
+  }
+
+  /** What was picked and typed on the open card of request `requestId` of session `sessionId`. */
+  answerDraft(sessionId: string, requestId: string): AnswerDraft | undefined {
+    return this.answerDrafts.get(`${sessionId} ${requestId}`);
+  }
+
+  /** Keeps what is picked and typed on a request's card until it closes; `null` drops it. */
+  setAnswerDraft(sessionId: string, requestId: string, d: AnswerDraft | null): void {
+    const key = `${sessionId} ${requestId}`;
+    if (d === null) {
+      if (!this.answerDrafts.delete(key)) return;
+    } else {
+      this.answerDrafts.set(key, d);
+    }
+    try {
+      localStorage.setItem(ANSWERS_KEY, JSON.stringify(Object.fromEntries(this.answerDrafts)));
+    } catch {
+      // Not kept past a reload.
+    }
   }
 
   /** Keeps what is typed into session `id` until it is sent; the list learns only when the
@@ -741,6 +789,8 @@ export class AppState {
   }
 
   dropRequest(r: Pick<OpenRequest, 'session_id' | 'request_id'>): void {
+    // Answered or closed: what its card kept goes too, also when the card is not on screen.
+    this.setAnswerDraft(r.session_id, r.request_id, null);
     const left = this.requests.filter((x) => x.session_id !== r.session_id || x.request_id !== r.request_id);
     if (left.length !== this.requests.length) this.setRequests(left);
   }

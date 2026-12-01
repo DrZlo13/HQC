@@ -287,6 +287,7 @@ function FolderForm({
   busy,
   error,
   canSave,
+  kept,
   onChange,
   onSave,
   onCancel,
@@ -299,6 +300,8 @@ function FolderForm({
   busy: boolean;
   error: string | null;
   canSave: boolean;
+  /** The edited rules are kept by the card (`data-kept`). */
+  kept: boolean;
   onChange: (i: number, value: string) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -328,6 +331,7 @@ function FolderForm({
             aria-label={`Rule for part ${i + 1}`}
             placeholder={s.rule ? '' : 'No pattern: write one or leave empty'}
             value={patterns[i]}
+            data-kept={kept ? '' : undefined}
             disabled={busy}
             onInput={(e) => onChange(i, (e.currentTarget as HTMLInputElement).value)}
           />
@@ -420,15 +424,31 @@ function PermissionCard({
   const now = useNow(1000, open, actions.now);
   const expired = p.expires_at !== undefined && Date.parse(p.expires_at) <= now;
   const live = open && !expired;
-  const [replying, setReplying] = useState(false);
-  const [reply, setReply] = useState('');
+  // The reply and the edited folder rules are kept while the card can be answered, as a
+  // question card's answers are, so leaving the chat or reloading the page does not lose them.
+  const drafts = actions.answerDrafts;
+  const [kept] = useState(() => drafts?.answerDraft(event.session_id, p.request_id));
+  const [replying, setReplying] = useState(kept?.reply !== undefined);
+  const [reply, setReply] = useState(kept?.reply ?? '');
   // "Allow in this folder" (T48): the worker's suggestion per part, editable.
-  const [folderOpen, setFolderOpen] = useState(false);
-  const [patterns, setPatterns] = useState<string[]>(() => (p.rule_suggestions ?? []).map((s) => s.rule ?? ''));
+  const suggested = (p.rule_suggestions ?? []).map((s) => s.rule ?? '');
+  const [folderOpen, setFolderOpen] = useState(kept?.patterns !== undefined);
+  const [patterns, setPatterns] = useState<string[]>(() => kept?.patterns ?? suggested);
+  const edited = patterns.some((x, i) => x !== suggested[i]);
+  useEffect(() => {
+    const d = {
+      ...(replying && reply.trim() ? { reply } : {}),
+      ...(folderOpen && edited ? { patterns } : {}),
+    };
+    drafts?.setAnswerDraft(event.session_id, p.request_id, live && Object.keys(d).length > 0 ? d : null);
+  }, [live, replying, reply, folderOpen, patterns]);
   const card = useRef<HTMLElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  // The reply's field takes the focus when the person opens it, not when a kept reply is shown.
+  const drawn = useRef(false);
   useEffect(() => {
-    if (replying) field.current?.focus();
+    if (replying && drawn.current) field.current?.focus();
+    drawn.current = true;
   }, [replying]);
   const v = requestView(event, call);
   const name = toolName(p.tool, p.display_name);
@@ -524,6 +544,7 @@ function PermissionCard({
       busy={busy}
       error={sheet ? error : null}
       canSave={rules.length > 0 && patternErrors.every((e) => !e)}
+      kept={!!drafts}
       onChange={(i, value) => setPatterns(patterns.map((x, j) => (j === i ? value : x)))}
       onSave={saveAndAllow}
       onCancel={() => setFolderOpen(false)}
@@ -684,6 +705,7 @@ function PermissionCard({
             placeholder="What to do instead?"
             aria-label="Reply to the agent"
             value={reply}
+            data-kept={drafts ? '' : undefined}
             disabled={busy}
             ref={field}
             onInput={(e) => setReply((e.currentTarget as HTMLTextAreaElement).value)}

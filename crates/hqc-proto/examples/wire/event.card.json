@@ -1,0 +1,16 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-0000000001c1",
+  "seq": 60,
+  "ts": "2026-12-02T10:00:00Z",
+  "author": { "kind": "agent", "id": "0199f3a2-7c10-7000-8000-000000000001" },
+  "type": "card",
+  "payload": {
+    "card_id": "0199f3a2-7c10-7000-8000-0000000000c1",
+    "request_id": "toolu_01CardCall",
+    "title": "Bench: heightmap",
+    "command": "/usr/bin/python3 scan.py",
+    "artifact_id": "0199f3a2-7c10-7000-8000-0000000000d1",
+    "boot_id": "0199f3a2-7c10-7000-8000-0000000000b1"
+  }
+}

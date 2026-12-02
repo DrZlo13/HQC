@@ -1,0 +1,13 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-0000000001c6",
+  "ts": "2026-12-02T10:06:00Z",
+  "author": { "kind": "agent", "id": "0199f3a2-7c10-7000-8000-000000000001" },
+  "type": "card.state",
+  "payload": {
+    "card_id": "0199f3a2-7c10-7000-8000-0000000000c1",
+    "values": { "status": "wait", "progress": 0.4, "log": ["scan 1/2"] },
+    "full": true,
+    "error_tail": "hqc: bad channel line"
+  }
+}

@@ -16,6 +16,9 @@
 //! lives in its service session: `approval.request` with the options `once` / `deny`, the
 //! answer or the hub's cancellation goes back as `worker.approval.response`.
 //!
+//! An agent's `hqc_card` that needs the owner (kind `card`, SPEC §7, §10.1) lives in the calling
+//! session as `hqc_publish` does; the worker owner answers it ([`crate::cards`]).
+//!
 //! An agent's `hqc_move` that needs the owner (kind `move`, SPEC §7, §10.1) lives in the
 //! calling session: `approval.request` with the options `once` / `deny`; the session owner
 //! answers it, the call gets the outcome as its `mcp.result` ([`crate::moves`]).
@@ -162,17 +165,24 @@ pub async fn answer(
                 event,
             )
         }
-        kind @ ("move" | crate::mirror::FOLLOW | "publish") => {
+        kind @ ("move" | crate::mirror::FOLLOW | "publish" | "card") => {
             let publish = kind == crate::publish::KIND;
+            let card = kind == crate::cards::KIND;
             if body.message.is_some() {
                 return Err(ApiError::BadRequest(format!(
                     "a {} request takes no message",
-                    if publish { kind } else { "move" }
+                    if publish || card { kind } else { "move" }
                 )));
             }
             // Only the session owner, whose session moves or whose files go public (SPEC §7,
-            // §9.2, §10.1).
-            if s.owner_id != user.id {
+            // §9.2, §10.1); a card runs a command on the worker's machine: its owner.
+            if card {
+                if worker_owner(app, s).await? != Some(user.id) {
+                    return Err(ApiError::Forbidden(
+                        "only the worker owner answers a live card's request".into(),
+                    ));
+                }
+            } else if s.owner_id != user.id {
                 return Err(ApiError::Forbidden(if publish {
                     "only the session owner answers a publication from it".into()
                 } else {
@@ -191,6 +201,8 @@ pub async fn answer(
             // published: none here. A follow has no call to answer.
             let denied = if publish {
                 crate::publish::denied
+            } else if card {
+                crate::cards::denied
             } else {
                 crate::moves::denied
             };
@@ -326,9 +338,13 @@ pub async fn answer(
         _ => return Err(ApiError::NotFound),
     };
     let once = ev_payload["option_id"] == worker_approval::ONCE;
-    // An allowed move or publication is closed with the owner's mark: only a marked request is
-    // carried out after a restart.
-    let closed = if once && (p.kind == crate::moves::KIND || p.kind == crate::publish::KIND) {
+    // An allowed move, publication or card is closed with the owner's mark: only a marked request
+    // is carried out after a restart.
+    let closed = if once
+        && (p.kind == crate::moves::KIND
+            || p.kind == crate::publish::KIND
+            || p.kind == crate::cards::KIND)
+    {
         db::close_allowed(&app.db, p.id, user.id).await?
     } else {
         db::close_request(&app.db, p.id, frame.as_ref()).await?
@@ -366,8 +382,10 @@ pub async fn answer(
                 crate::mirror::allowed(app, p);
             }
         }
-        // An allowed move or publication: the hub carries it out now and answers the call then.
+        // An allowed move, publication or card: the hub carries it out now and answers the call
+        // then.
         None if p.kind == crate::publish::KIND => crate::publish::allowed(app, p),
+        None if p.kind == crate::cards::KIND => crate::cards::allowed(app, p),
         None => crate::moves::allowed(app, p),
     }
     Ok(EventRowOut {
@@ -407,9 +425,12 @@ async fn cancel_inner(
         return Ok(());
     };
     let ev_type = match p.kind.as_str() {
-        "approval" | "worker_approval" | "move" | "publish" | crate::secrets::KIND => {
-            "approval.cancel"
-        }
+        "approval"
+        | "worker_approval"
+        | "move"
+        | "publish"
+        | crate::cards::KIND
+        | crate::secrets::KIND => "approval.cancel",
         "clarify" => "clarify.cancel",
         _ => return Ok(()),
     };
@@ -438,6 +459,7 @@ async fn cancel_inner(
         "move" => Some(crate::moves::cancelled(&p.request_id, reason)),
         crate::secrets::KIND => Some(crate::secrets::cancelled(&p.request_id, reason)),
         "publish" => Some(crate::publish::cancelled(&p.request_id, reason)),
+        crate::cards::KIND => Some(crate::cards::cancelled(&p.request_id, reason)),
         _ => Some(json!({"type": "clarify.response",
                          "payload": {"session_id": s.id, "request_id": p.request_id, "answers": {}}})),
     };
@@ -867,9 +889,10 @@ struct OpenRow {
     event_id: Option<Uuid>,
 }
 
-/// Every open `approval`, `clarify`, `worker_approval`, `move`, `follow` and `publish` in the
-/// sessions of `owner` that no approver has (SPEC 0.300), oldest first, each with its event and the sessions waiting on it (SPEC
-/// §6 `GET /api/requests`). Only the owner's sessions: another user's requests are never listed.
+/// Every open `approval`, `clarify`, `worker_approval`, `move`, `follow`, `publish` and `card` in
+/// the sessions of `owner` that no approver has (SPEC 0.300), oldest first, each with its event
+/// and the sessions waiting on it (SPEC §6 `GET /api/requests`). Only the owner's sessions:
+/// another user's requests are never listed.
 pub async fn open_of(app: &AppState, owner: Uuid) -> anyhow::Result<Vec<OpenRequest>> {
     let rows: Vec<OpenRow> = sqlx::query_as(
         "SELECT p.session_id, p.request_id, p.kind, pr.slug || '/' || s.slug AS address,
@@ -884,7 +907,7 @@ pub async fn open_of(app: &AppState, owner: Uuid) -> anyhow::Result<Vec<OpenRequ
          JOIN projects pr ON pr.id = s.project_id
          LEFT JOIN workers w ON w.id = s.worker_id
          WHERE p.closed_at IS NULL
-           AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish')
+           AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card')
            AND p.approver_id IS NULL
            AND s.owner_id = $1 AND NOT s.archived
          ORDER BY p.created_at, p.id",

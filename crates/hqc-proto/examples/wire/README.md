@@ -166,3 +166,10 @@ with its `level`.
 
 SPEC 0.302: `event.peer.message.reply_to_ask.json` — the `hqc_send` that answered an ask whose
 question joined the target's running turn, as stored in the asker (`reply_to_ask`, no `delivery`).
+
+SPEC 0.313: the live card. `event.card.json` and `event.card.ended*.json` (`done`; `failed` with
+a `code` and the error tail; `failed` with a `signal`) are stored; `event.card.state.json` (a
+partial update, a `null` deletes its key) and `event.card.state.full.json` (every value, with the
+error tail) are transport only, no `seq`. `hub.card.press.json` and `hub.card.stop.json` go to the
+worker, answered with `ack`. `client.cards.json` lists the live cards, `client.card.state.json` is
+one card's values changing; `api.card.press.request.json` is `POST /api/cards/{id}/press`.

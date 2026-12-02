@@ -37,6 +37,8 @@ pub const ROOM: &str = "hqc_room";
 pub const SCHEDULE: &str = "hqc_schedule";
 pub const MOVE: &str = "hqc_move";
 pub const PUBLISH: &str = "hqc_publish";
+/// Since SPEC 0.313: a live card in the chat that a script of the agent keeps up to date.
+pub const CARD: &str = "hqc_card";
 pub const RENAME: &str = "hqc_rename";
 /// Since SPEC 0.300: the answer of an approver session to a permission request given to it.
 pub const DECIDE: &str = "hqc_decide";
@@ -88,14 +90,14 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     request, so a question would wait until the request goes to the owner in 5 minutes. \
     A user message of a quote of your text, then an emoji and what it means, is a reaction to \
     that text; one sent without a turn is read with the next message. \
-    Other sessions: hqc_list_sessions, hqc_send, hqc_ask, hqc_spawn, hqc_room (a room of several \
-    agents); history: hqc_search_history to find, hqc_read to read a session or a room in full; \
-    later or recurring messages: hqc_schedule; moving this session to another folder or project, \
-    only when the user asks: hqc_move; publishing a page or a file at a public link, only when \
-    the user asks, then give the link in your answer: hqc_publish; renaming a \
+    Other sessions: hqc_list_sessions, hqc_send, hqc_ask, hqc_spawn, hqc_room; history: \
+    hqc_search_history to find, hqc_read to read a session or a room in full; later or recurring \
+    messages: hqc_schedule; moving this session to another folder or project, only when the user \
+    asks: hqc_move; publishing a page or a file at a public link, only when the user asks, then \
+    give the link in your answer: hqc_publish; a live card a script updates: hqc_card; renaming a \
     session: hqc_rename; where this machine allows it, a password or an ssh key from the user \
-    without it entering the conversation: hqc_secret, and an ssh key of your own for a device \
-    you set up: hqc_ssh_keygen.";
+    without it entering the conversation: hqc_secret, and an ssh key of your own for a device you \
+    set up: hqc_ssh_keygen.";
 
 /// What [`instructions`] adds after the sentence on the owner's reactions while the owner lets
 /// agents react (SPEC 0.311).
@@ -732,6 +734,77 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: CARD,
+        description: "Show the user a live card in the hqc chat: a page of yours that a script keeps \
+            up to date without you, for a state the user wants to watch change (a ride, a \
+            device on the bench, a build). The worker runs `command` with `sh -c` in your \
+            working directory and keeps it running after your turn, after you are unloaded \
+            or restarted; the card stays above the chat's input while it runs, and in the \
+            feed with its last state when it ends. Only in a Claude Code session of the \
+            worker's owner, not for a room agent. In ask mode the user is asked first, \
+            with the command; one such request waits at a time, a second call meanwhile is \
+            `unavailable`. Returns `{card}`.\n\n\
+            The script gets the worker's PATH and no shell rc files: call interpreters by \
+            absolute path (find it with `command -v python3`). It gets no hqc_secret \
+            files: read such a file once at start and keep the value, it goes away when \
+            you are unloaded. Never put a secret value into `command`: the user and \
+            hqc_read see it. Do not send the command to the background: the card lives \
+            while it runs. Its stdout is dropped; the last 4 KiB of its stderr are the \
+            card's error tail.\n\n\
+            Channel: write lines of JSON to file descriptor 3, `{\"set\": {\"key\": \
+            value}}`, `null` deletes a key; flush after every line (Python: `os.fdopen(3, \
+            'w', buffering=1)`; give a subprocess `pass_fds=(3, 4)`). From the shell: \
+            `hqc-card set status=ok count:=3 shot=@frame.jpg` (`k=v` a string, `k:=json`, \
+            `k=@file` an image as a data: URL). A value is at most 256 KiB and all values \
+            512 KiB, as JSON; a log or a series is one array value you resend whole. The \
+            card shows at most 5 updates a second, always the last. Pressed buttons arrive \
+            on file descriptor 4 as their id and a newline: `while read -r id <&4; do …; \
+            done`. Exit 0 ends the card as done; another code or a signal marks it failed \
+            and wakes you with the error tail, so fix it and call again; ■ on the card \
+            stops the script without waking you.\n\n\
+            The page (`page_file`, at most 256 KiB) is the body of an HTML document with \
+            hqc's styles and binding before it, shown in a sandboxed frame without \
+            network: inline <style> and <script> only, images as data: URLs. hqc's set: \
+            `.hqc-card`; `.hqc-row` with `.hqc-mark`; `dl.hqc-fields`; `.hqc-big`; \
+            `.hqc-progress` (0..1); `.hqc-log` (an array, its last `data-hqc-max` lines); \
+            `.hqc-btn`, `.hqc-btn-primary`, `.hqc-btn-danger`; `.hqc-img`. Binding: \
+            `data-hqc=\"key\"` shows a value (text; on img its src; on .hqc-progress its \
+            fill; on .hqc-mark ok, wait or error; on .hqc-log the lines); \
+            `data-hqc-show=\"key\"` shows an element while the value is truthy; \
+            `data-hqc-send=\"id\"` makes a button send its id to the script. In your own \
+            script: `hqc.values`, `hqc.onSet((changes, all) => …)`, `hqc.send(id)`. Your \
+            styles come after hqc's and override them; colours follow the user's theme \
+            through CSS variables `--hqc-*`.\n\n\
+            `replaces`: a live card of this session to stop once the new one runs, for a \
+            fixed script or page. Read your cards' values and error tail with hqc_read.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "description": "The card's title, one line, at most 80 characters, without control or text-direction characters."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "The command `sh -c` runs in your working directory. It writes the card's values to file descriptor 3 and reads pressed buttons from file descriptor 4."
+                    },
+                    "page_file": {
+                        "type": "string",
+                        "description": "A file in the session's workspace, at most 256 KiB: the body of the card's HTML page; absolute or relative to the working directory."
+                    },
+                    "replaces": {
+                        "type": "string",
+                        "description": "The id of a live card of this session to stop once the new one runs."
+                    }
+                },
+                "required": ["title", "command", "page_file"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
         name: RENAME,
         description: "Rename an hqc session of your owner: this one when `session` is absent, \
             otherwise the session at that address (<project-slug>/<session-slug>) or id. Leave \
@@ -873,6 +946,21 @@ pub struct PublishCall {
     pub caption: Option<String>,
 }
 
+/// `args` of the `mcp.call` for [`CARD`] (since SPEC 0.313): the worker uploads `page_file` as an
+/// artifact itself (`PUT /worker/artifacts`, SPEC §12) and adds it as `artifact_id`; `page_file`
+/// is the canonical path it read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct CardCall {
+    pub artifact_id: Uuid,
+    pub title: String,
+    pub command: String,
+    pub page_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
 /// The limits of a published archive (SPEC §12, §20), the same on the worker that packs it and
 /// on the hub that opens it: files in it, their size unpacked, the length of a name in it.
 pub const MAX_SITE_FILES: usize = 10_000;
@@ -996,6 +1084,7 @@ mod tests {
         assert!(tool(READ).is_some());
         assert!(tool(MOVE).is_some());
         assert!(tool(PUBLISH).is_some());
+        assert!(tool(CARD).is_some());
         assert!(tool(RENAME).is_some());
         assert!(tool(DECIDE).is_some());
     }
@@ -1039,6 +1128,49 @@ mod tests {
     fn the_instructions_fit_claude_codes_cut() {
         let units = INSTRUCTIONS.encode_utf16().count();
         assert!(units <= 4096, "{units} UTF-16 units");
+    }
+
+    /// SPEC 0.313: `hqc_card` takes a title, a command and a page file, and an optional card to
+    /// replace, nothing else; its description is the agent's whole contract and must fit the
+    /// same cut of Claude Code as the instructions (4096 UTF-16 units, `gF` in CLI 2.1.312).
+    #[test]
+    fn hqc_card_schema_and_description() {
+        let t = tool(CARD).unwrap();
+        let schema = t.listing()["inputSchema"].clone();
+        assert_eq!(schema["required"], json!(["title", "command", "page_file"]));
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(schema["properties"]["title"]["maxLength"], json!(80));
+        let mut keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["command", "page_file", "replaces", "title"]);
+        let units = t.description.encode_utf16().count();
+        assert!(units <= 4096, "{units} UTF-16 units");
+        assert!(t.description.contains("\n\n"), "paragraphs");
+        assert!(INSTRUCTIONS.contains("hqc_card"));
+    }
+
+    /// The call the worker forwards: its page's artifact next to the agent's arguments; the
+    /// agent's own `artifact_id` or any other extra argument is refused.
+    #[test]
+    fn a_card_call_carries_its_page() {
+        let wire = json!({
+            "artifact_id": "0199f3a2-7c10-7000-8000-0000000000d1",
+            "title": "Bench: heightmap",
+            "command": "/usr/bin/python3 scan.py",
+            "page_file": "/work/.hqc/out/card.html",
+        });
+        let c: CardCall = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(c.replaces, None);
+        assert_eq!(serde_json::to_value(&c).unwrap(), wire);
+        let mut with = wire.clone();
+        with["replaces"] = json!("0199f3a2-7c10-7000-8000-0000000000c1");
+        let c: CardCall = serde_json::from_value(with.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&c).unwrap(), with);
+        with["extra"] = json!(1);
+        assert!(serde_json::from_value::<CardCall>(with).is_err());
+        let mut no_page = wire;
+        no_page.as_object_mut().unwrap().remove("artifact_id");
+        assert!(serde_json::from_value::<CardCall>(no_page).is_err());
     }
 
     #[test]

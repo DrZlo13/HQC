@@ -20,6 +20,7 @@ pub mod app;
 pub mod approver;
 pub mod artifacts;
 pub mod auth;
+pub mod cards;
 pub mod claude_login;
 pub mod client_files;
 pub mod client_ws;
@@ -126,6 +127,8 @@ pub fn router(app: AppState) -> Router {
         .route("/api/sessions/{id}/input", post(api::input))
         .route("/api/sessions/{id}/stop", post(api::stop))
         .route("/api/sessions/{id}/background", post(api::background))
+        .route("/api/cards/{id}/press", post(cards::press))
+        .route("/api/cards/{id}/stop", post(cards::stop))
         .route(
             "/api/sessions/{id}/inputs/{event_id}/withdraw",
             post(api::withdraw),
@@ -309,6 +312,7 @@ pub async fn start_with_apns(
 async fn run(app: AppState) -> AppState {
     moves::left_on_start(&app).await;
     publish::left_on_start(&app).await;
+    cards::left_on_start(&app).await;
     tokio::spawn(requests::expiry_loop(app.clone()));
     if let Some(limit) = app.config.timing.turn_watchdog {
         tokio::spawn(watchdog::turn_watchdog_loop(app.clone(), limit));

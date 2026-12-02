@@ -774,6 +774,8 @@ async fn after_hello(app: &AppState, conn: &Arc<WorkerConn>, restarted: bool) {
             for p in db::open_requests_of_worker(&app.db, conn.worker_id).await? {
                 requests::cancel_without_frame(app, &p, CancelReason::WorkerRestart).await?;
             }
+            // The scripts of its live cards died with it (SPEC 0.313).
+            crate::cards::worker_gone(app, conn.worker_id).await?;
             // Its `hqc_ask` calls died with it (SPEC §7.1).
             crate::peers::worker_restarted(app, conn.worker_id).await?;
             // What the restart took from each agent, read before it is forgotten (#220).

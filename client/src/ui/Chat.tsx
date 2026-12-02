@@ -10,6 +10,7 @@ import { keyMatches, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
 import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
+import { cardTheme, colorHex } from '../theme';
 import { duringText, type Timeline } from '../timeline';
 import { holdReload } from '../version';
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
@@ -44,6 +45,7 @@ import {
   IconStop,
 } from './icons';
 import { APPROVER_MINUTES, AUTO_NEEDS_ANTHROPIC, MODE_LABELS, MODE_TEXTS, ROOM_MODE_LABELS, approverConfirm, approverForLabel, approverName, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modeRuntime, modelName, shownModel, spendLabel } from './labels';
+import { LiveCardsBlock, type CardHost } from './LiveCard';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
@@ -184,6 +186,13 @@ export function Chat({
   // The worker's service session (SPEC §10.2): requests and log lines, no input.
   const system = info?.system ?? false;
   const t = chat.timeline;
+  // The session's live cards (SPEC 0.313) and what their pages need: the theme of this chat.
+  const liveCards = system ? [] : app.cards.of(sessionId);
+  const cardHost: CardHost = {
+    artifacts,
+    theme: cardTheme(colorHex(project?.color ?? 'teal'), app.theme()),
+    marks: app.hangMarks,
+  };
   // How the feed draws the agent's thinking (SPEC §3 User): the user's setting.
   const thinking = app.thinkingName();
   // The state comes over the socket, late after an answer of this client: the request is
@@ -299,6 +308,7 @@ export function Chat({
     resend: (op) => chat.resend(op),
     discard: (op) => chat.discard(op),
     artifacts,
+    cardHost,
     workspaceRoot: path,
     system,
     folder: rulesHref && workspace
@@ -1466,7 +1476,8 @@ export function Chat({
       {/* The list also holds the agent's background commands, which only background_tasks counts. */}
       {/* The wakeups and cron jobs of the agent and the session's schedules wait while it is idle. */}
       {/* The task list while a task is not done. */}
-      {(goal !== null ||
+      {(liveCards.length > 0 ||
+        goal !== null ||
         lead.length > 0 ||
         hasOpenTasks(t.tasks) ||
         (info?.subagents ?? 0) > 0 ||
@@ -1475,6 +1486,20 @@ export function Chat({
         t.liveSchedules.length > 0 ||
         schedules) && (
         <LiveSubagents
+          cards={
+            liveCards.length > 0 ? (
+              <LiveCardsBlock
+                cards={liveCards}
+                actions={{
+                  ...cardHost,
+                  cards: app.cards,
+                  press: (card, id) => app.api.pressCard(card, id),
+                  stop: (card) => app.api.stopCard(card),
+                  offline: state === 'worker_offline',
+                }}
+              />
+            ) : undefined
+          }
           goal={goal ? { ...goal, running: STOPPABLE.has(state), onClear: inputShown ? clearGoal : undefined } : undefined}
           tasks={t.tasks}
           lead={lead}

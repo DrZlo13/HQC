@@ -829,14 +829,16 @@ async fn save(
     Ok((row, created))
 }
 
-/// Stores `bytes` as an artifact of `owner` linked to `session_id`, so that the session's worker
-/// may download it: a large result of a remote MCP server for its relay (SPEC 0.235).
+/// Stores `bytes` as an artifact of `kind` of `owner` linked to `session_id`, so that the
+/// session's worker may download it: a large result of a remote MCP server for its relay (SPEC
+/// 0.235), the page of a live card (SPEC 0.313).
 pub async fn store_for_session(
     app: &AppState,
     owner: Uuid,
     session_id: Uuid,
     name: &str,
     mime: &str,
+    kind: ArtifactKind,
     bytes: Vec<u8>,
 ) -> ApiResult<ArtifactRow> {
     let mut w = Writer::new(&app.config.artifacts).await?;
@@ -849,7 +851,7 @@ pub async fn store_for_session(
         stored,
         clean_name(name),
         mime.to_string(),
-        Some(ArtifactKind::File),
+        Some(kind),
     )
     .await?;
     sqlx::query(

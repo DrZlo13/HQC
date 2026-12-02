@@ -6,6 +6,8 @@
 
 pub mod adapter;
 pub mod capabilities;
+pub mod card_cmd;
+pub mod cards;
 pub mod claude_auth;
 pub mod cleanup;
 pub mod config;
@@ -188,6 +190,19 @@ impl Worker {
             });
         }
         let (link, direct) = HubLink::new(outbox);
+        // The script of a live card calls `hqc-card` (SPEC 0.313): the worker's own binary.
+        let program = match self.adapters.mcp_program() {
+            Some(p) => p,
+            None => std::env::current_exe()?,
+        };
+        link.cards().configure(
+            cards::CardEnv {
+                ssh: self.config.ssh.clone(),
+                bin_dir: self.known_paths_file.with_file_name("bin"),
+                boot_id: self.boot_id,
+            },
+            &program,
+        )?;
         let artifacts = inbox::ArtifactClient::new(&self.config.hub_url, self.token.clone())
             .with_inboxes(inboxes);
         // Bound before anything can start an agent whose MCP server would connect to it.

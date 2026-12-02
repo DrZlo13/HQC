@@ -127,7 +127,7 @@ impl Drop for Clearing {
     }
 }
 
-const KILL_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const KILL_GRACE: Duration = Duration::from_secs(5);
 /// How often a Stop looks for the CLI's answer to its `interrupt`.
 const INTERRUPT_POLL: Duration = Duration::from_millis(100);
 /// How long the output of an exited process is still read when its stdout stays open
@@ -153,6 +153,12 @@ const ARTIFACT_OFF_ENV: &str = "CLAUDE_CODE_DISABLE_ARTIFACT";
 /// Credentials of the worker's own environment that a session with a provider does not get:
 /// the CLI would send them to the provider's endpoint.
 const PROVIDER_DROPS: &[&str] = &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+
+/// Takes the worker's own Anthropic credentials out of the environment of a process of a session
+/// on a model provider: the agent's, and the script of a live card's (SPEC 0.313).
+pub fn drop_provider_credentials(env: &mut Vec<(String, String)>) {
+    env.retain(|(k, _)| !PROVIDER_DROPS.contains(&k.as_str()));
+}
 
 /// The CLI's variables for a provider (SPEC §8.1, since 0.144), on top of the environment's:
 /// the endpoint, its key (a placeholder when it needs none: the CLI then sends no OAuth token
@@ -973,7 +979,7 @@ impl ClaudeCodeAdapter {
                 let mut env = spec.environment.process_env();
                 if let Some(p) = &spec.provider {
                     // The worker's own Anthropic credentials never reach another endpoint.
-                    env.retain(|(k, _)| !PROVIDER_DROPS.contains(&k.as_str()));
+                    drop_provider_credentials(&mut env);
                     for (k, v) in provider_env(p) {
                         env.retain(|(x, _)| *x != k);
                         env.push((k, v));

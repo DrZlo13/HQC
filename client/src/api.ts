@@ -355,6 +355,11 @@ export interface SecretGiven {
   remembered?: boolean;
 }
 
+/** What `POST /api/cards/{id}/press` sends (SPEC 0.313): the id of the button pressed. */
+export interface CardPress {
+  id: string;
+}
+
 /** An ssh key the worker keeps for a workspace (SPEC 0.147). */
 export interface WorkspaceKey {
   name: string;
@@ -856,6 +861,18 @@ export class Api {
   /** Stops the agent's task `taskId` alone, a `stoppable` row of its `subagents.live`. */
   async stopTask(id: string, taskId: string): Promise<void> {
     await this.req('POST', `/api/sessions/${enc(id)}/tasks/${enc(taskId)}/stop`);
+  }
+
+  /** A button of live card `cardId` pressed (SPEC 0.313); `409` when the card is not live or its
+   *  worker is offline. */
+  async pressCard(cardId: string, id: string): Promise<void> {
+    const body: CardPress = { id };
+    await this.req('POST', `/api/cards/${enc(cardId)}/press`, body);
+  }
+
+  /** Stops live card `cardId`, its ■ (SPEC 0.313); `409` when the card is not live. */
+  async stopCard(cardId: string): Promise<void> {
+    await this.req('POST', `/api/cards/${enc(cardId)}/stop`);
   }
 
   /** What subagent `taskId` (a `task_id` of `subagents.live`) has done, read from its

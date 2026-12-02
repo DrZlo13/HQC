@@ -1280,6 +1280,14 @@ pub struct SideQuestionRequest {
     pub text: String,
 }
 
+/// `POST /api/cards/{id}/press` (since SPEC 0.313): the owner pressed the button `id` of a live
+/// card; one line of at most 256 bytes, else `400`. `POST /api/cards/{id}/stop` has no body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CardPressRequest {
+    pub id: String,
+}
+
 /// Reply to `POST /api/sessions/{id}/input`: the stored `user.message` (201), or for a
 /// repeated `client_op_id` the event stored the first time (200).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1798,6 +1806,7 @@ mod tests {
         roundtrip::<SideQuestionRequest>(include_str!(
             "../examples/wire/api.side_question.request.json"
         ));
+        roundtrip::<CardPressRequest>(include_str!("../examples/wire/api.card.press.request.json"));
         let r: InputResponse = roundtrip(include_str!("../examples/wire/api.side_question.json"));
         let ev: crate::event::Event = serde_json::from_value(r.event).unwrap();
         assert!(matches!(

@@ -97,6 +97,9 @@ pub struct Inner {
     /// The MCP sessions open to the owners' remote MCP servers and the relay requests in
     /// flight (SPEC 0.235).
     pub mcp_upstream: crate::mcp_servers::Upstreams,
+    /// Live card -> the values its script last sent, in memory only (SPEC 0.313,
+    /// [`crate::cards`]).
+    pub cards: Mutex<HashMap<Uuid, crate::cards::Slot>>,
 }
 
 /// A session's `agent.delta` text since its last `agent.message` or `status` other than
@@ -175,6 +178,16 @@ pub enum Notice {
     /// An open request of the user's sessions, or an `hqc_ask` between them, opened or
     /// closed (SPEC §6 `requests`).
     RequestsChanged { owner_id: Uuid },
+    /// A live card of the user's started or ended (SPEC 0.313 `cards`).
+    CardsChanged { owner_id: Uuid },
+    /// The values of live card `card_id` changed: the keys, never the values, so a client reads
+    /// the latest ones when it sends (SPEC 0.313 `card.state`).
+    CardValues {
+        card_id: Uuid,
+        owner_id: Uuid,
+        keys: Vec<String>,
+        full: bool,
+    },
 }
 
 impl AppState {
@@ -228,6 +241,7 @@ impl AppState {
             agent_cwd: Mutex::default(),
             agent_options: Mutex::default(),
             mcp_upstream: Default::default(),
+            cards: Mutex::default(),
             config,
         }))
     }

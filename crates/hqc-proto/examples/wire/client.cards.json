@@ -1,0 +1,13 @@
+{
+  "type": "cards",
+  "cards": [
+    {
+      "card_id": "0199f3a2-7c10-7000-8000-0000000000c1",
+      "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+      "title": "Bench: heightmap",
+      "artifact_id": "0199f3a2-7c10-7000-8000-0000000000d1",
+      "values": { "status": "wait", "progress": 0.4, "log": ["scan 1/2"] },
+      "started_at": "2026-12-02T10:00:00Z"
+    }
+  ]
+}

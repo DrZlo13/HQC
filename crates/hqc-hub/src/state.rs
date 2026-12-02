@@ -138,7 +138,7 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
             {UNANSWERED_FAILED_INPUT} AS has_failed,
             EXISTS (SELECT 1 FROM pending_requests p WHERE p.session_id = s.id AND p.closed_at IS NULL
                     AND p.approver_id IS NULL
-                    AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish')) AS has_open_request,
+                    AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card')) AS has_open_request,
             COALESCE(r.last_read_seq, 0) AS last_read_seq,
             (SELECT count(*) FROM events e WHERE e.session_id = s.id
                 AND e.seq > COALESCE(r.last_read_seq, 0) AND {UNREAD_FILTER}) AS unread,

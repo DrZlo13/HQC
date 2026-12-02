@@ -511,15 +511,20 @@ pub(crate) async fn outgoing_chain(
 /// session whose permission requests an approver decides ranks as `auto`, though it runs in `ask`
 /// (SPEC 0.300, [`PermissionMode::ranked`]).
 pub fn sender_mode(s: &SessionRow) -> PermissionMode {
+    session_mode(s).ranked(s.approver_id.is_some())
+}
+
+/// The mode the session's agent runs in for the rights of its own actions: the lower of the one
+/// the owner asked for and the one the worker reported, `ask` until it reported (SPEC 0.313, a
+/// live card's run).
+pub fn session_mode(s: &SessionRow) -> PermissionMode {
     let asked = s.permission_mode.as_deref().and_then(PermissionMode::parse);
     let runs = s
         .effective_permission_mode
         .as_deref()
         .and_then(PermissionMode::parse)
         .unwrap_or(PermissionMode::Ask);
-    asked
-        .map_or(runs, |a| a.min(runs))
-        .ranked(s.approver_id.is_some())
+    asked.map_or(runs, |a| a.min(runs))
 }
 
 /// The cap of a message sent in `mode` by `from` from a turn with chain `turn` (T39, SPEC
@@ -587,6 +592,48 @@ pub fn moved_on(turn: Option<Chain>, ask: bool, mode: PermissionMode, from: &str
             capped_by,
         },
     }
+}
+
+/// What the stored chain `stored` of something that runs later (a schedule's run, a failed live
+/// card's wake) becomes when it runs: its cap lowered to the mode of `creator`, the session that
+/// made it, now (T40, SPEC §16), `capped_by` the creator's address. A stored `ask` cap stays; a
+/// creator that is gone (`None`) counts as `ask`. An `auto` cap stored before 0.129 names no
+/// session: the creator stands for it.
+pub(crate) async fn capped_chain(
+    app: &AppState,
+    stored: &Value,
+    creator: Option<&SessionRow>,
+) -> anyhow::Result<Value> {
+    let mut c: Chain = serde_json::from_value(stored.clone())?;
+    let stored_cap = c.permission_cap.unwrap_or(PermissionMode::AllowAll);
+    if stored_cap == PermissionMode::Ask {
+        return Ok(stored.clone());
+    }
+    let lower = match creator {
+        None => Some((
+            PermissionMode::Ask,
+            crate::schedules::GONE_CREATOR.to_string(),
+        )),
+        Some(s) => {
+            let mode = sender_mode(s);
+            if mode < stored_cap {
+                Some((mode, address(app, s).await?))
+            } else {
+                None
+            }
+        }
+    };
+    match (lower, creator) {
+        (Some((mode, by)), _) => {
+            c.permission_cap = Some(mode);
+            c.capped_by = Some(by);
+        }
+        (None, Some(s)) if stored_cap < PermissionMode::AllowAll && c.capped_by.is_none() => {
+            c.capped_by = Some(address(app, s).await?);
+        }
+        _ => {}
+    }
+    Ok(serde_json::to_value(c)?)
 }
 
 /// What a `peer.message` says.
@@ -1837,13 +1884,13 @@ pub async fn expire(app: &AppState) -> anyhow::Result<()> {
 
 /// `mcp.cancel` from `worker_id`: an open ask of that call is closed and the asking
 /// session gets `system ask_cancelled`; the target's turn goes on (SPEC §5.2). An open request
-/// of an `hqc_move` or an `hqc_publish` that waits for the owner gets `approval.cancel
-/// {stopped}`, and nothing moves or is published (SPEC §7, §10.1). A fast call has nothing open
-/// here.
+/// of an `hqc_move`, an `hqc_publish` or an `hqc_card` that waits for the owner gets
+/// `approval.cancel {stopped}`, and nothing moves, is published or runs (SPEC §7, §10.1). A fast
+/// call has nothing open here.
 pub async fn cancelled(app: &AppState, worker_id: Uuid, c: &McpCancel) -> anyhow::Result<()> {
     let open: Option<PendingRow> = sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE kind IN ('ask', 'move', 'secret', 'publish') AND request_id = $1 AND worker_id = $2
+         WHERE kind IN ('ask', 'move', 'secret', 'publish', 'card') AND request_id = $1 AND worker_id = $2
            AND closed_at IS NULL"
     ))
     .bind(&c.request_id)
@@ -1853,6 +1900,7 @@ pub async fn cancelled(app: &AppState, worker_id: Uuid, c: &McpCancel) -> anyhow
     let Some(p) = open else { return Ok(()) };
     if p.kind == crate::moves::KIND
         || p.kind == crate::publish::KIND
+        || p.kind == crate::cards::KIND
         || p.kind == crate::secrets::KIND
     {
         // Without a frame, as the ask: nobody waits for the call's result.
@@ -1907,13 +1955,13 @@ pub async fn worker_restarted(app: &AppState, worker_id: Uuid) -> anyhow::Result
     Ok(())
 }
 
-/// Answers to asks and to `hqc_move`s and `hqc_publish`es that asked the owner (SPEC §7) of
+/// Answers to asks and to `hqc_move`s, `hqc_publish`es and `hqc_card`s that asked the owner (SPEC §7) of
 /// `worker_id` it has not acknowledged: sent after `hello`, no `session.start` needed (the
 /// worker routes `mcp.result` itself).
 pub async fn after_hello(app: &AppState, worker_id: Uuid) -> anyhow::Result<()> {
     let rows: Vec<PendingRow> = sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE kind IN ('ask', 'move', 'secret', 'publish') AND worker_id = $1 AND result IS NOT NULL
+         WHERE kind IN ('ask', 'move', 'secret', 'publish', 'card') AND worker_id = $1 AND result IS NOT NULL
            AND result_delivered_at IS NULL
          ORDER BY closed_at"
     ))

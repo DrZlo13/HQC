@@ -23,7 +23,7 @@
 //! An `event` frame carries the event exactly as stored (SPEC §3 Event); `client_op_id`
 //! echoes the input that created it. Errors: `error {code, message, session_id?}`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use axum::{
     extract::{
@@ -86,6 +86,9 @@ struct Client {
     deflate: Option<Compress>,
     /// The native app's socket (`?client=native`).
     native: bool,
+    /// Live card -> the keys of its values that changed since the last `card.state` sent, and
+    /// whether the whole set is wanted: sent once the bus is empty, with the values then.
+    cards_pending: HashMap<Uuid, (BTreeSet<String>, bool)>,
 }
 
 /// Compresses one frame into the connection's stream and ends it with a sync flush, so the
@@ -130,6 +133,7 @@ async fn run(
         summary: false,
         deflate,
         native,
+        cards_pending: HashMap::new(),
     };
     loop {
         let ok = tokio::select! {
@@ -145,7 +149,9 @@ async fn run(
                 Err(RecvError::Closed) => false,
             },
         };
-        if !ok {
+        // The values of a live card are sent when nothing else waits on the bus: a client slower
+        // than a card gets fewer frames, never stale ones.
+        if !ok || (!c.cards_pending.is_empty() && rx.is_empty() && !c.flush_cards().await) {
             break;
         }
     }
@@ -376,6 +382,25 @@ impl Client {
                 }
                 self.send_requests().await
             }
+            Notice::CardsChanged { owner_id } => {
+                if !self.summary || *owner_id != self.user.id {
+                    return true;
+                }
+                self.send_cards().await
+            }
+            Notice::CardValues {
+                card_id,
+                owner_id,
+                keys,
+                full,
+            } => {
+                if self.summary && *owner_id == self.user.id {
+                    let p = self.cards_pending.entry(*card_id).or_default();
+                    p.0.extend(keys.iter().cloned());
+                    p.1 |= *full;
+                }
+                true
+            }
             Notice::SessionChanged { session_id } => {
                 if !self.summary {
                     return true;
@@ -409,7 +434,9 @@ impl Client {
         match views {
             Ok(v) => {
                 let sessions = v.iter().map(|v| v.summary()).collect();
-                self.send(ServerFrame::Summary { sessions }).await && self.send_requests().await
+                self.send(ServerFrame::Summary { sessions }).await
+                    && self.send_requests().await
+                    && self.send_cards().await
             }
             Err(e) => {
                 tracing::error!(error = %e, "summary");
@@ -427,6 +454,38 @@ impl Client {
                 self.error("internal", "internal error", None).await
             }
         }
+    }
+
+    /// Every live card of the user, whole (SPEC 0.313 `cards`); what waited to be sent of their
+    /// values is in it.
+    async fn send_cards(&mut self) -> bool {
+        self.cards_pending.clear();
+        match crate::cards::live_of(&self.app, self.user.id).await {
+            Ok(cards) => self.send(ServerFrame::Cards { cards }).await,
+            Err(e) => {
+                tracing::error!(error = %e, "cards");
+                self.error("internal", "internal error", None).await
+            }
+        }
+    }
+
+    /// The `card.state` frames of the cards whose values changed, each with the values now.
+    async fn flush_cards(&mut self) -> bool {
+        for (card_id, (keys, full)) in std::mem::take(&mut self.cards_pending) {
+            let keys: Vec<String> = keys.into_iter().collect();
+            let values = crate::cards::values_for(&self.app, card_id, &keys, full);
+            if !self
+                .send(ServerFrame::CardState {
+                    card_id,
+                    values,
+                    full,
+                })
+                .await
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// The session's `schedules.live`, from the database; an empty one only when

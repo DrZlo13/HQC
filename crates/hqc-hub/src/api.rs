@@ -509,7 +509,16 @@ pub async fn delete_project(
             cleanups.push((s.worker_id, f));
         }
     }
+    let mut card_owners: Vec<Uuid> = Vec::new();
+    for s in &sessions {
+        if crate::cards::session_deleted(&app, s).await? && !card_owners.contains(&s.owner_id) {
+            card_owners.push(s.owner_id);
+        }
+    }
     let killed = db::delete_project(&app.db, id).await?;
+    for owner in card_owners {
+        crate::cards::changed(&app, owner);
+    }
     // As for one session deleted (SPEC 0.300): the counts of their approvers, and the headers of
     // the sessions of other projects they decided for ("deleted session").
     for s in &sessions {
@@ -2138,6 +2147,7 @@ pub async fn delete_session(
 async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     let id = s.id;
     let cleanup = cleanup_frame(app, s).await?;
+    let had_cards = crate::cards::session_deleted(app, s).await?;
     send_to_worker(app, s, HubFrame::SessionKill { session_id: id });
     if let Some(f) = cleanup {
         send_to_worker(app, s, f);
@@ -2146,6 +2156,9 @@ async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
         .bind(id)
         .execute(&app.db)
         .await?;
+    if had_cards {
+        crate::cards::changed(app, s.owner_id);
+    }
     // The empty list and the 0 rate its killed agent sends are dropped with the session unknown
     // (SPEC §4).
     app.drop_live_agents(id);
@@ -3027,6 +3040,7 @@ async fn archive_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     if let Some(f) = cleanup_frame(app, s).await? {
         send_to_worker(app, s, f);
     }
+    crate::cards::session_archived(app, s).await?;
     requests::cancel_open_of_session(app, id, CancelReason::Archived).await?;
     for row in db::move_inputs(&app.db, id, "pending", "failed").await? {
         delivery::notify_delivery(app, &row);
@@ -3370,6 +3384,8 @@ pub async fn delete_worker(
     if !db::revoke_worker(&app.db, id, user.id).await? {
         return Err(ApiError::NotFound);
     }
+    // A revoked worker never says `hello` again: the scripts of its cards are not heard of.
+    crate::cards::worker_gone(&app, id).await?;
     if let Some(c) = app.workers.get(id) {
         c.close();
     }

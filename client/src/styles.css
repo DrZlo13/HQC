@@ -3376,6 +3376,7 @@ button.btn-mode-pill.perm-allow-all:hover,
 :root.feed-wide .feed,
 :root.feed-wide .composer,
 :root.feed-wide .lockbar,
+:root.feed-wide .livecards,
 :root.feed-wide .live-agents-list {
   max-width: none;
 }
@@ -5399,13 +5400,123 @@ a.relay-peer {
 
 /* ---- composer and the VS Code strip ---- */
 
-/* The subagents running now, pinned above the input (LiveSubagents, SPEC §6). */
+/* The subagents running now, pinned above the input (LiveSubagents, SPEC §6); the session's live
+   cards over them. */
 .live-agents {
   flex: none;
   padding: 8px 28px 6px;
   border-top: 1px solid var(--border);
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* The live cards of the chat (LiveCard.tsx, SPEC 0.313): all of them at most 45 % of the chat's
+   height (set inline), scrolling inside; a card does not shrink to fit. */
+.livecards {
+  width: 100%;
+  max-width: 780px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.livecards + .live-agents-list {
+  margin-top: 6px;
+}
+.livecard {
+  flex: none;
+  min-width: 0;
+  border: 1px solid var(--accent-line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.livecard-ended {
+  border-color: var(--border);
+}
+.livecard-failed {
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
+}
+.livecard-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 5px 4px 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.livecard-head:not(:last-child) {
+  border-bottom: 1px solid var(--border);
+}
+.livecard-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 600;
+}
+.livecard-state {
+  flex: none;
+}
+.livecard-live {
+  color: var(--accent-text);
+}
+.livecard-state-error {
+  color: var(--danger);
+  font-weight: 600;
+}
+.livecard-time {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.livecard-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.livecard-note-error {
+  color: var(--danger);
+}
+.livecard-stop {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+.livecard-stop:hover:not(:disabled) {
+  color: var(--danger);
+}
+.livecard-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: var(--surface);
+}
+.livecard-hung {
+  padding: 10px 12px;
+}
+.livecard-tail {
+  margin: 0;
+  padding: 8px 12px 10px;
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+  font: 11.5px/1.5 var(--mono);
+  color: var(--text2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.livecard-tail:not(:last-child) {
+  border-bottom: 1px solid var(--border);
+}
+.livecard-line-title {
+  color: var(--text2);
 }
 
 .live-agents-list {

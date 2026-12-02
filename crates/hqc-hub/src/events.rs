@@ -106,7 +106,8 @@ fn ends_live_text(kind: &EventKind) -> bool {
 /// An `event` frame from a worker: `ack {event_id, seq}`; a duplicate gets the stored
 /// `seq`; an event for a session the hub does not know (or that is not this worker's)
 /// gets `ack` without `seq` and is dropped (SPEC §5.2). So is an event for an archived
-/// session, unless it closes the turn. Events only the hub writes, and in the worker's
+/// session, unless it closes the turn or is a `card` or `card.ended` (the hub ends such a card
+/// itself, [`crate::cards::on_event`]). Events only the hub writes, and in the worker's
 /// service session anything but `system worker_log`, are refused (SPEC §10.2, §20). `chain`
 /// and `delivery` belong to inputs, which only the hub writes: a worker's are dropped, so
 /// that it can neither reset the chain of its session's turn nor queue input (SPEC §7.1).
@@ -121,6 +122,9 @@ pub async fn ingest_worker_event(
         seq: None,
         ..Ack::default()
     });
+    if matches!(ev.kind, EventKind::CardState { .. }) {
+        return crate::cards::on_state(app, conn, ev).await;
+    }
     let Some(s) = db::session(&app.db, ev.session_id).await? else {
         tracing::debug!(session_id = %ev.session_id, "event for unknown session dropped");
         return Ok(dropped);
@@ -141,6 +145,14 @@ pub async fn ingest_worker_event(
         return Ok(Ingested::Refused(
             "the service session takes only `system worker_log` from the worker".into(),
         ));
+    }
+    // A live card's frames are not the agent's: they do not reach the turn watchdog, or a card
+    // that updates five times a second would hold a hung turn forever (SPEC 0.313).
+    if matches!(
+        ev.kind,
+        EventKind::Card { .. } | EventKind::CardEnded { .. }
+    ) {
+        return crate::cards::on_event(app, conn, &s, ev, &raw).await;
     }
     if let EventKind::SubagentsLive { agents } = &ev.kind {
         // Transport only, like `agent.delta` (SPEC §4). An archived session's too: the empty
@@ -180,10 +192,11 @@ pub async fn ingest_worker_event(
     let str_field = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_string);
     let mut payload = raw.get("payload").cloned().unwrap_or(Value::Null);
     // Only the hub's own card asks the owner for a secret (SPEC 0.147), and only the hub says who a
-    // request is given to or that it came back (SPEC 0.300).
+    // request is given to or that it came back (SPEC 0.300), or that it asks to run a live card
+    // (SPEC 0.313).
     if matches!(ev.kind, EventKind::ApprovalRequest { .. }) {
         if let Some(p) = payload.as_object_mut() {
-            for k in ["secret", "approver", "handover"] {
+            for k in ["secret", "approver", "handover", "card"] {
                 if p.remove(k).is_some() {
                     tracing::warn!(session_id = %s.id, "a worker's approval.request carried `{k}`: dropped");
                 }
@@ -581,7 +594,7 @@ pub fn elapsed(secs: i64) -> String {
     }
 }
 
-async fn after_store(
+pub(crate) async fn after_store(
     app: &AppState,
     s: &SessionRow,
     row: &EventRow,

@@ -558,10 +558,13 @@ impl Supervisor {
             })
             .collect();
         let all = futures_util::future::join_all(tasks);
-        if tokio::time::timeout(self.shutdown_timeout, all)
-            .await
-            .is_err()
-        {
+        // The scripts of the live cards end at once and together (SPEC 0.313), each `lost`: one
+        // that is deaf to SIGTERM must not make the others wait for it.
+        let (agents, ()) = tokio::join!(
+            tokio::time::timeout(self.shutdown_timeout, all),
+            self.link.cards().stop_all()
+        );
+        if agents.is_err() {
             tracing::warn!("some agents did not stop in time");
         }
     }
@@ -1117,6 +1120,18 @@ impl Supervisor {
                     };
                     link.reply(&id, frame);
                 });
+                return;
+            }
+            // SPEC 0.313: the owner's button and ■ of a live card, answered at once with the common
+            // `ack`, whether the worker runs the card or not.
+            HubFrame::CardPress { card_id, id: press } => {
+                self.link.cards().press(card_id, press);
+                self.link.reply(&id, ack(None));
+                return;
+            }
+            HubFrame::CardStop { card_id } => {
+                self.link.cards().stop(card_id);
+                self.link.reply(&id, ack(None));
                 return;
             }
             HubFrame::ClaudeLoginCancel(r) => {
@@ -3811,6 +3826,11 @@ impl Session {
             crate::mcp::attach::Folders {
                 workspace: self.spec.workspace.clone(),
                 workdir: self.spec.workdir.clone(),
+            },
+            crate::mcp::card::CardHome {
+                environment: self.spec.environment.clone(),
+                restricted: self.spec.restricted,
+                provider: self.spec.provider.is_some(),
             },
         );
         // SPEC 0.235: the relays of the hub's MCP servers may ask for these only.

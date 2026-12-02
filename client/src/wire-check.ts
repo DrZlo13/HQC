@@ -48,9 +48,16 @@ type PayloadIgnored = {
 };
 type IgnoredOf<T> = T extends keyof PayloadIgnored ? PayloadIgnored[T] : never;
 
+/** Payload fields the client reads that hqc-proto does not type yet, by event type. */
+type PayloadClientOnly = {
+  // The hub's card of an agent's `hqc_card` (SPEC 0.313) writes `card` into its request.
+  'approval.request': 'card';
+};
+type ClientOnlyOf<T> = T extends keyof PayloadClientOnly ? PayloadClientOnly[T] : never;
+
 type PayloadFields = {
   [T in P.EventType]: T extends WireEventType
-    ? Fields<P.PayloadByType[T], WirePayloads[T], IgnoredOf<T> & KeysOf<WirePayloads[T]>>
+    ? Fields<P.PayloadByType[T], WirePayloads[T], IgnoredOf<T> & KeysOf<WirePayloads[T]>, ClientOnlyOf<T>>
     : [T, never];
 }[P.EventType];
 
@@ -72,6 +79,8 @@ export type WireChecks = [
   Ok<Fields<P.ApiRetry, W.ApiRetry>>,
   Ok<Fields<P.Activity, W.Activity>>,
   Ok<Fields<P.LiveSchedule, W.LiveSchedule>>,
+  Ok<Fields<P.LiveCard, W.LiveCard>>,
+  Ok<Fields<A.CardPress, W.CardPressRequest>>,
   Ok<Fields<P.ApprovalOption, W.ApprovalOption>>,
   Ok<Fields<P.OptionGrant, W.OptionGrant>>,
   Ok<Fields<P.SecretAsked, W.SecretAsk>>,
@@ -133,6 +142,8 @@ export type WireChecks = [
   // `event.invalid` and `other` are the client's own: a bad event, a frame it does not know.
   Ok<Values<Exclude<P.ServerFrame['type'], 'event.invalid' | 'other'>, W.ServerFrame['type']>>,
   Ok<Fields<P.DeliveryChange, Omit<Extract<W.ServerFrame, { type: 'delivery' }>, 'type'>>>,
+  Ok<Fields<Omit<Extract<P.ServerFrame, { type: 'card.state' }>, 'type'>, Omit<Extract<W.ServerFrame, { type: 'card.state' }>, 'type'>>>,
+  Ok<Values<P.CardState, W.CardState>>,
   Ok<Values<P.SessionState, W.SessionState>>,
   Ok<Values<P.ApprovalCanonical, W.ApprovalCanonical>>,
   Ok<Values<P.GrantPlace, W.GrantPlace>>,

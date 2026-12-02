@@ -3,7 +3,8 @@
 //! Stored events and `mcp.call` go through the outbox (SPEC §5.2): written first, then the
 //! connection is woken to send them. Everything else (`agent.delta`, `subagents.live`,
 //! `tokens.rate`, replies to hub frames, `session.state`, `mcp.cancel`) is sent directly when
-//! connected and dropped otherwise: the hub resends pending inputs after `hello` and the
+//! connected and dropped otherwise (the values of a live card are not queued at all: the
+//! connection reads them from [`Cards`] when its direct queue is empty): the hub resends pending inputs after `hello` and the
 //! supervisor resends `session.state` on connect. A session's state and every reply to its
 //! `session.input` (the `ack`, the joined ack, an `error`) keep their place among the outbox
 //! entries: after the last entry of the session's stream and of its transcript's
@@ -17,6 +18,7 @@ use hqc_proto::frame::{McpCancel, McpError, McpUpstream, WorkerFrame};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use uuid::Uuid;
 
+use crate::cards::Cards;
 use crate::mcp::{McpCalls, Outcome};
 use crate::outbox::Outbox;
 
@@ -46,6 +48,9 @@ pub struct HubLink {
     /// The hub connection is up: a direct frame sent now reaches it (SPEC 0.235's
     /// `mcp.upstream` fails at once otherwise).
     online: Arc<AtomicBool>,
+    /// The live cards of the worker (SPEC 0.313): their values go to the hub by the connection,
+    /// not through the queue of direct frames.
+    cards: Cards,
 }
 
 impl HubLink {
@@ -58,12 +63,17 @@ impl HubLink {
             system_session: Arc::new(watch::channel(None).0),
             mcp: Arc::default(),
             online: Arc::default(),
+            cards: Cards::default(),
         };
         (link, rx)
     }
 
     pub fn mcp(&self) -> &McpCalls {
         &self.mcp
+    }
+
+    pub fn cards(&self) -> &Cards {
+        &self.cards
     }
 
     /// Queue `mcp.call` for a tool call of `session_id` (SPEC §5.2): through the outbox,

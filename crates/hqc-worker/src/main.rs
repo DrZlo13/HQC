@@ -87,8 +87,28 @@ enum EnvCmd {
     },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // The link `hqc-card` in the worker's folder points here (SPEC 0.313): started under that
+    // name, this binary is the command a card's script sets values with. Before any runtime is
+    // built: its epoll or kqueue descriptor could take 3, where the script's channel is, when the
+    // caller did not pass one.
+    if std::env::args_os()
+        .next()
+        .is_some_and(|a| hqc_worker::card_cmd::invoked_as(&a))
+    {
+        let args: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(hqc_worker::card_cmd::run(&args));
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run_worker())
+}
+
+async fn run_worker() -> anyhow::Result<()> {
     use tracing_subscriber::layer::{Layer, SubscriberExt};
     use tracing_subscriber::util::SubscriberInitExt;
 

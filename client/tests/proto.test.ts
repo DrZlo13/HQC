@@ -557,6 +557,7 @@ const API_EXAMPLES: Record<string, ApiUse> = {
   'api.artifact.site.json': parseArtifact,
   'api.artifact.url.json': parseArtifactUrl,
   'api.candidates.json': parseCandidateList,
+  'api.card.press.request.json': 'sent',
   'api.dirs.json': parseDirList,
   'api.enroll.confirm.json': parseEnrollConfirmed,
   'api.enroll.confirm.replace.json': parseEnrollConfirmed,

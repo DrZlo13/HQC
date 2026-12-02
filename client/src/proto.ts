@@ -288,6 +288,63 @@ export interface LiveSchedule {
 export interface SchedulesLive {
   schedules: LiveSchedule[];
 }
+
+/** How a live card stands (SPEC 0.313): `live` while its script runs; `done` (exit 0),
+ *  `stopped` (■, an archive, a replacement), `failed` (another code or a signal), `lost` (it died
+ *  with the worker). */
+export const CARD_STATES = ['live', 'done', 'stopped', 'failed', 'lost'] as const;
+export type CardState = (typeof CARD_STATES)[number] | Unknown;
+/** A live card's values by key: the last one the script set for each. */
+export type CardValues = Record<string, unknown>;
+/** A live card started (SPEC 0.313): the page `artifact_id` (an `html` artifact) its script keeps
+ *  up to date; the feed shows the card at this place. */
+export interface CardStarted {
+  card_id: Uuid;
+  /** The `hqc_card` call. */
+  request_id: string;
+  title: string;
+  command: string;
+  artifact_id: Uuid;
+  /** The worker's start the script runs under. */
+  boot_id: Uuid;
+}
+/** A live card ended (SPEC 0.313) with its last values; `code` or `signal` of a script that
+ *  failed, `error_tail` the last of its stderr. */
+export interface CardEnded {
+  card_id: Uuid;
+  state: CardState;
+  code?: number;
+  signal?: string;
+  error_tail: string;
+  values: CardValues;
+  artifact_id: Uuid;
+}
+/** The values of a live card, worker to hub (SPEC 0.313). Transport only, never sent to a
+ *  client: the hub sends it on as the `card.state` frame. */
+export interface CardStateChange {
+  card_id: Uuid;
+  values: CardValues;
+  full: boolean;
+  error_tail?: string;
+}
+/** A live card of the `cards` frame (SPEC 0.313): its values now; its page is the `html`
+ *  artifact `artifact_id`, opened by a signed link of the client's own. */
+export interface LiveCard {
+  card_id: Uuid;
+  session_id: Uuid;
+  title: string;
+  artifact_id: Uuid;
+  values: CardValues;
+  started_at: string;
+}
+/** The hub's card of an agent's `hqc_card` (SPEC 0.313): the card asked for and the live card
+ *  of the session it stops once it runs, with that one's title. */
+export interface CardAsk {
+  title: string;
+  command: string;
+  replaces?: Uuid;
+  replaces_title?: string;
+}
 /** Output tokens per second of the agent and its subagents. Transport only: the hub keeps it
  *  as the session's `output_per_s`. */
 export interface TokensRate {
@@ -358,6 +415,8 @@ export interface ApprovalRequest {
   rule_suggestions?: RuleSuggestion[];
   /** The hub's card of an agent's `hqc_secret` (SPEC 0.147): what it asks for. */
   secret?: SecretAsked;
+  /** The hub's card of an agent's `hqc_card` (SPEC 0.313): the live card it runs. */
+  card?: CardAsk;
   /** Why the runtime asks (since 0.180). */
   reason?: string;
   /** The runtime's name of the tool (since 0.180). */
@@ -641,6 +700,9 @@ export interface PayloadByType {
   'side.question': SideQuestion;
   'side.answer': SideAnswer;
   'agent.reaction': AgentReaction;
+  card: CardStarted;
+  'card.ended': CardEnded;
+  'card.state': CardStateChange;
 }
 export type EventType = keyof PayloadByType;
 
@@ -848,6 +910,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     policy_hint: present(p, 'policy_hint') ? tolerantEnum(p, 'policy_hint', POLICY_HINTS) : undefined,
     rule_suggestions: present(p, 'rule_suggestions') ? parseSuggestions(p, 'rule_suggestions') : undefined,
     secret: present(p, 'secret') ? parseSecretAsked(obj(p.secret, 'secret')) : undefined,
+    card: present(p, 'card') ? parseCardAsk(obj(p.card, 'card')) : undefined,
     reason: optStr(p, 'reason'),
     display_name: optStr(p, 'display_name'),
     human_only: optBool(p, 'human_only'),
@@ -981,7 +1044,51 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     from_session_id: str(p, 'from_session_id'),
     from: optStr(p, 'from'),
   }),
+  card: (p) => ({
+    card_id: str(p, 'card_id'),
+    request_id: str(p, 'request_id'),
+    title: str(p, 'title'),
+    command: str(p, 'command'),
+    artifact_id: str(p, 'artifact_id'),
+    boot_id: str(p, 'boot_id'),
+  }),
+  'card.ended': (p) => ({
+    card_id: str(p, 'card_id'),
+    state: tolerantEnum(p, 'state', CARD_STATES),
+    code: optNum(p, 'code'),
+    signal: optStr(p, 'signal'),
+    error_tail: str(p, 'error_tail'),
+    values: obj(p.values, 'values'),
+    artifact_id: str(p, 'artifact_id'),
+  }),
+  'card.state': (p) => ({
+    card_id: str(p, 'card_id'),
+    values: obj(p.values, 'values'),
+    full: bool(p, 'full'),
+    error_tail: optStr(p, 'error_tail'),
+  }),
 };
+
+function parseCardAsk(c: Obj): CardAsk {
+  return {
+    title: str(c, 'title'),
+    command: str(c, 'command'),
+    replaces: optStr(c, 'replaces'),
+    replaces_title: optStr(c, 'replaces_title'),
+  };
+}
+
+function parseLiveCard(v: unknown, i: number): LiveCard {
+  const c = obj(v, `cards[${i}]`);
+  return {
+    card_id: str(c, 'card_id'),
+    session_id: str(c, 'session_id'),
+    title: str(c, 'title'),
+    artifact_id: str(c, 'artifact_id'),
+    values: obj(c.values, 'values'),
+    started_at: str(c, 'started_at'),
+  };
+}
 
 function parseApiRetry(o: Obj): ApiRetry {
   return {
@@ -1423,6 +1530,12 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     str(p, 'request_id');
     str(p, 'login_id');
   },
+  // SPEC 0.313: a button pressed on a live card, and its ■.
+  'card.press': (p) => {
+    str(p, 'card_id');
+    str(p, 'id');
+  },
+  'card.stop': (p) => void str(p, 'card_id'),
   'session.kill': (p) => void str(p, 'session_id'),
   'session.permission_mode': (p) => {
     str(p, 'session_id');
@@ -1647,6 +1760,11 @@ export type ServerFrame =
   | { type: 'summary'; sessions: SessionSummary[] }
   | { type: 'session.summary'; session: SessionSummary }
   | { type: 'requests'; requests: OpenRequest[] }
+  /** Every live card of the sessions the user sees, whole each time (SPEC 0.313). */
+  | { type: 'cards'; cards: LiveCard[] }
+  /** The values of live card `card_id` that changed (`null` deletes a key), or with `full` all
+   *  of them (SPEC 0.313). */
+  | { type: 'card.state'; card_id: Uuid; values: CardValues; full: boolean }
   | { type: 'pong' }
   | { type: 'error'; code: string; message: string; session_id?: Uuid }
   | { type: 'other'; wire_type: string };
@@ -1726,6 +1844,10 @@ export function parseServerFrame(json: unknown): ServerFrame {
       return { type, session: parseSummary(f.session) };
     case 'requests':
       return { type, requests: parseRequestList(f) };
+    case 'cards':
+      return { type, cards: arr(f, 'cards').map(parseLiveCard) };
+    case 'card.state':
+      return { type, card_id: str(f, 'card_id'), values: obj(f.values, 'values'), full: bool(f, 'full') };
     case 'pong':
       return { type };
     case 'error':

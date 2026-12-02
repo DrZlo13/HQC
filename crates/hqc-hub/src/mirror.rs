@@ -164,6 +164,11 @@ pub async fn ingest(
             // The adapter's alone (SPEC §4): stored only through the worker's `event`, which
             // keeps of its ids the agent's own output.
             | EventKind::Retraction { .. }
+            // A live card is the worker's own (SPEC 0.313): taken only through `event`, where
+            // the hub checks the card against the request that allowed it.
+            | EventKind::Card { .. }
+            | EventKind::CardEnded { .. }
+            | EventKind::CardState { .. }
     ) {
         return Ok(dropped.into());
     }

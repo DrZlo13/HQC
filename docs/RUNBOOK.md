@@ -1370,6 +1370,7 @@ args = ["acp"]
 environments = ["default"]              # the environments whose folders may run it
 modes = { ask = "default", auto = "auto", ask_also = ["plan"] }   # agy's modes for Ask and Auto; `plan` (read-only) counts as Ask too
 allow_all_args = ["--dangerously-skip-permissions"]   # Allow all, only with [permissions] allow_all
+steer = "prompt"                        # what you send during a turn goes into it (see below)
 warning = "Google's consumer terms lean against third-party clients of Antigravity; accounts were suspended for it in Feb 2026. Use at your own risk; a spare Google account is safer."
 ```
 
@@ -1379,6 +1380,14 @@ any mode the table does not name. agy offers its models and thinking levels as c
 the chat's header lists them once a session of it has started, and the new session window offers
 the models agy offered in its last session on the worker (none before the first). agy reports no
 account limits over ACP, so the client shows none for it.
+
+`steer = "prompt"` lets a message you send while agy works go into its running turn, as for
+Claude Code: agy 1.5.22 takes a second prompt during a turn and answers both in one. Leave the
+line out (or `steer = "off"`, the default) and messages wait for the end of the turn; give it to
+no other agent unless you know it takes a prompt during a turn. When agy starts a daemon command
+it goes on by itself once the command ends, after its turn: hqc shows that as a turn of its own
+(the session is busy until agy goes quiet), and a session with a daemon still running is not
+stopped by `idle_timeout`.
 
 **The terms.** Running `agy` from hqc on a Google AI Pro, Ultra or free account is at the owner's
 risk: Antigravity's Additional Terms §6 forbid "using third party software, tools, or services

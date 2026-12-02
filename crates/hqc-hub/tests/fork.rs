@@ -1389,3 +1389,83 @@ async fn a_forks_copy_of_a_reaction_names_its_message_in_the_forks_seq() {
     );
     hub.finish().await;
 }
+
+/// SPEC 0.311: a copied agent reaction names the copy's `seq` of the message it is on (a fork
+/// leaves out `usage`, so the `seq` differ), and one whose message is not copied is left out.
+#[tokio::test]
+async fn a_forks_copy_of_an_agent_reaction_names_its_message_in_the_forks_seq() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("box").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Words").await;
+    let start = ack_start(&mut w, &sid).await;
+    let session_token = start["payload"]["session_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A `usage` first: no fork copies it, so the message's `seq` is not its copy's.
+    let usage = w
+        .event(agent_event(
+            &sid,
+            "usage",
+            json!({"input_tokens": 1, "output_tokens": 1}),
+        ))
+        .await;
+    let m1 = input(&hub, &mut w, &sid, "Remember APPLE and PEAR.").await;
+    let react = |quote: &str| {
+        let rid = uuid::Uuid::now_v7().to_string();
+        let args = json!({"message": "user", "quote": quote, "emoji": "✅"});
+        (rid, args)
+    };
+    for quote in ["APPLE", "PEAR"] {
+        let (rid, args) = react(quote);
+        w.send(
+            "mcp.call",
+            json!({"request_id": rid, "session_token": session_token, "tool": "hqc_react", "args": args}),
+        )
+        .await;
+        let r = w.expect("mcp.result").await;
+        assert_eq!(r["payload"]["result"]["message_seq"], m1["seq"], "{r}");
+    }
+    reply(&mut w, &sid, "OK.").await;
+    // The second reaction made to name a message no fork copies.
+    sqlx::query(
+        "UPDATE events SET payload = jsonb_set(payload, '{seq}', $2)
+         WHERE session_id = $1 AND type = 'agent.reaction' AND payload ->> 'quote' = 'PEAR'",
+    )
+    .bind(sid.parse::<uuid::Uuid>().unwrap())
+    .bind(usage["seq"].clone())
+    .execute(&hub.app.db)
+    .await
+    .unwrap();
+    let m2 = input(&hub, &mut w, &sid, "And BANANA.").await;
+
+    let f = fork(&hub, &sid, &m2).await;
+    ack_start(&mut w, &f).await;
+    let copied = hub.events(&f).await;
+    let m1_copy = copied
+        .iter()
+        .find(|e| e["payload"]["text"] == "Remember APPLE and PEAR.")
+        .expect("the message is copied");
+    assert_ne!(m1_copy["seq"], m1["seq"], "the test needs differing seq");
+    let reactions: Vec<&Value> = copied
+        .iter()
+        .filter(|e| e["type"] == "agent.reaction")
+        .collect();
+    assert_eq!(reactions.len(), 1, "{copied:?}");
+    let p = &reactions[0]["payload"];
+    assert_eq!(
+        (&p["seq"], &p["quote"], &p["emoji"], &p["meaning"]),
+        (
+            &m1_copy["seq"],
+            &json!("APPLE"),
+            &json!("✅"),
+            &json!("Done")
+        ),
+        "{copied:?}"
+    );
+    // The copy's `seq` run without a gap.
+    let seqs: Vec<i64> = copied.iter().filter_map(|e| e["seq"].as_i64()).collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+    hub.finish().await;
+}

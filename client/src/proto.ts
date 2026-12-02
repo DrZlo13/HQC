@@ -46,7 +46,8 @@ export type CancelReason = (typeof CANCEL_REASONS)[number] | Unknown;
 export const CLARIFY_ACTIONS = ['accept', 'decline'] as const;
 export type ClarifyAction = (typeof CLARIFY_ACTIONS)[number] | Unknown;
 
-export const PEER_MODES = ['send', 'ask'] as const;
+/** `reaction`: another session's reaction to a message this one sent it (SPEC 0.311). */
+export const PEER_MODES = ['send', 'ask', 'reaction'] as const;
 export type PeerMode = (typeof PEER_MODES)[number] | Unknown;
 
 /** `site`: the archive of a page or a file an agent publishes with `hqc_publish` (SPEC 0.209). */
@@ -148,6 +149,40 @@ export interface Reaction {
   at: number;
   /** The letters and digits of the piece, counted as `at` is (so a formula in it is not). */
   len: number;
+}
+
+/** One entry of the user's list of agent reactions (SPEC 0.311): an emoji an agent may put on a
+ *  message of the owner or of another session with `hqc_react`, and what it means. */
+export interface AgentReactionOption {
+  emoji: string;
+  meaning: string;
+}
+
+/** What a `peer.message` of mode `reaction` carries (SPEC 0.311): the sender's reaction to a piece
+ *  of a message this session sent it; no `emoji` when the sender took it back. */
+export interface PeerReaction {
+  emoji?: string;
+  meaning?: string;
+  /** The piece, at most 100 characters. */
+  quote: string;
+}
+
+/** The session's agent reacted to a piece of a message of the owner or of another session in this
+ *  session (`hqc_react`, SPEC 0.311). The latest one for the same `seq`, `at` and `len` counts; one
+ *  without `emoji` takes the reaction back. */
+export interface AgentReaction {
+  /** The `seq` of the `user.message` or `peer.message`. */
+  seq: number;
+  /** As `Reaction.at` and `.len`; 0 and the message's count for the whole message. */
+  at: number;
+  len: number;
+  /** The piece as the agent quoted it; absent for the whole message. */
+  quote?: string;
+  emoji?: string;
+  /** The meaning of `emoji` in the list when the agent reacted. */
+  meaning?: string;
+  from_session_id: Uuid;
+  from?: string;
 }
 
 export interface UserMessage {
@@ -471,6 +506,8 @@ export interface PeerMessage {
   /** The `request_id` of the ask this send answered while the ask's question joined the target's
    *  running turn (SPEC 0.302): the reply of that ask shows it, the feed leaves it out. */
   reply_to_ask?: string;
+  /** Only for `mode: reaction` (SPEC 0.311). */
+  reaction?: PeerReaction;
 }
 export const TASK_STATUSES = ['pending', 'in_progress', 'completed'] as const;
 /** How far a task of the agent's task list is (SPEC §4, since 0.223). */
@@ -603,6 +640,7 @@ export interface PayloadByType {
   retraction: Retraction;
   'side.question': SideQuestion;
   'side.answer': SideAnswer;
+  'agent.reaction': AgentReaction;
 }
 export type EventType = keyof PayloadByType;
 
@@ -880,6 +918,12 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     quiet: optBool(p, 'quiet'),
     approval: present(p, 'approval') ? parseInputApproval(obj(p.approval, 'approval')) : undefined,
     reply_to_ask: optStr(p, 'reply_to_ask'),
+    reaction: present(p, 'reaction')
+      ? (() => {
+          const r = obj(p.reaction, 'reaction');
+          return { emoji: optStr(r, 'emoji'), meaning: optStr(r, 'meaning'), quote: str(r, 'quote') };
+        })()
+      : undefined,
   }),
   usage: (p) => ({
     input_tokens: num(p, 'input_tokens'),
@@ -927,6 +971,16 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
   retraction: (p) => ({ event_ids: strArr(p, 'event_ids') }),
   'side.question': (p) => ({ text: str(p, 'text'), during_text: optBool(p, 'during_text') }),
   'side.answer': (p) => ({ question: str(p, 'question'), text: optStr(p, 'text'), error: optStr(p, 'error') }),
+  'agent.reaction': (p) => ({
+    seq: num(p, 'seq'),
+    at: num(p, 'at'),
+    len: num(p, 'len'),
+    quote: optStr(p, 'quote'),
+    emoji: optStr(p, 'emoji'),
+    meaning: optStr(p, 'meaning'),
+    from_session_id: str(p, 'from_session_id'),
+    from: optStr(p, 'from'),
+  }),
 };
 
 function parseApiRetry(o: Obj): ApiRetry {
@@ -1384,6 +1438,11 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     str(p, 'session_id');
     obj(p.agent_config, 'agent_config');
   },
+  // SPEC 0.311: absent `agent_reactions`: the agent may not react.
+  'session.agent_reactions': (p) => {
+    str(p, 'session_id');
+    if (present(p, 'agent_reactions')) arr(obj(p.agent_reactions, 'agent_reactions'), 'list');
+  },
   'session.steer': (p) => {
     str(p, 'session_id');
     str(p, 'text');
@@ -1707,6 +1766,11 @@ export interface Me {
   /** The user's reactions to pieces of an agent's text, in the panel's order, the same on every
    *  device; empty from hubs before them (SPEC 0.306). */
   reactions: ReactionOption[];
+  /** The emoji the user's agents may react with (`hqc_react`, SPEC 0.311); empty from hubs before
+   *  it. */
+  agent_reactions: AgentReactionOption[];
+  /** The user lets agents react (SPEC 0.311); true from hubs before it. */
+  agent_reactions_enabled: boolean;
   /** The share of a usage window, in percent, from which the chat shows the limit bar above the
    *  input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, 0 no bar; absent from hubs before it (70). */
   limit_notice_percent?: number;
@@ -1992,6 +2056,8 @@ export function parseMe(v: unknown): Me {
     new_session_project_id: optStr(o, 'new_session_project_id') ?? null,
     quick_messages: optStrArr(o, 'quick_messages') ?? [],
     reactions: (present(o, 'reactions') ? arr(o, 'reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning, quiet: r.quiet === true }] : [])),
+    agent_reactions: (present(o, 'agent_reactions') ? arr(o, 'agent_reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning }] : [])),
+    agent_reactions_enabled: optBool(o, 'agent_reactions_enabled') ?? true,
     limit_notice_percent: optNum(o, 'limit_notice_percent'),
   };
 }

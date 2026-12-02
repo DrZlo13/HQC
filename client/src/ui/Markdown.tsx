@@ -247,6 +247,27 @@ class Walk {
   }
 }
 
+/** Plain text (an owner's message, SPEC 0.311) with the marks whose piece is in it: tinted, the
+ *  chips after each piece. `done` gets the marks placed, so the caller can put the others (a
+ *  whole-message reaction, a piece in a quote) at the end. */
+export function markPlain(text: string, marks: readonly TextMark[], done: Set<TextMark>): ComponentChildren {
+  const key = [...keyChars(text)].map((c) => c.ch).join('');
+  const placed: Placed[] = [];
+  for (const mark of marks) {
+    if (done.has(mark) || !mark.key || !key.includes(mark.key)) continue;
+    const at = placePiece(key, mark.at, mark.len, mark.key);
+    if (!at) continue;
+    placed.push({ s: at[0], e: at[1], mark });
+    done.add(mark);
+  }
+  return placed.length ? new Walk(placed).text(text) : text;
+}
+
+/** The chips of marks that stand on no piece of the text: after it. */
+export function markChips(marks: readonly TextMark[]): ComponentChildren {
+  return marks.length ? chipGroup(marks, 'rest') : null;
+}
+
 /** `text` as the walk counts it, if there is one. */
 const leaf = (w: Walk | undefined, text: string): ComponentChildren => (w ? w.text(text) : text);
 
@@ -286,6 +307,10 @@ export function Markdown({
   // Found once per text and marks: the traversal that counts the text runs once more for it.
   const marked = marks?.map((m) => `${m.at}\0${m.len}\0${m.key}\0${m.emoji}\0${m.title}`).join('\n') ?? '';
   const placed = useMemo(() => (tokens && marks?.length ? placeMarks(marks, tokensKey(tokens)) : []), [tokens, marked]);
+  // A mark on no piece found (an agent's reaction to the whole message, SPEC 0.311): its chip
+  // ends the text, before the buttons.
+  const loose = marks?.filter((m) => !m.key && m.len > 0) ?? [];
+  if (loose.length) tail = [chipGroup(loose, 'loose'), tail];
   const name = cls ? `md ${cls}` : 'md';
   // The lexer never failed on any input tried, but a chat must not break on one message.
   if (!tokens)

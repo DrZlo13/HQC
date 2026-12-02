@@ -165,7 +165,8 @@ async fn kick_inner(
                 }
                 // An owner's reaction set to go without a turn goes into the history of a Claude
                 // Code agent quietly (SPEC 0.303, 0.306); other runtimes cannot write quietly, so
-                // for them it is a message.
+                // for them it is a message. Another session's reaction (SPEC 0.311) is never
+                // queued: it waits in the send buffer, under the cap of its chain.
                 frame.quiet = s.runtime == "claude_code" && is_quiet_reaction(&p.payload);
                 // The buffer of messages of other sessions goes with the next other input, not over
                 // the hub's request to an approver, which no text of theirs may stand in front of,
@@ -225,6 +226,12 @@ async fn kick_inner(
 /// it from the owner's list when it stored the input (SPEC 0.306).
 fn is_quiet_reaction(payload: &Value) -> bool {
     payload.pointer("/reaction/quiet") == Some(&Value::Bool(true))
+}
+
+/// The message is another session's reaction (`peer.message` of mode `reaction`, SPEC 0.311),
+/// which waits in the send buffer and is marked so in `peer_prefix`.
+pub(crate) fn is_peer_reaction(payload: &Value) -> bool {
+    payload.get("mode").and_then(Value::as_str) == Some("reaction")
 }
 
 /// What becomes of the hub's request to an approver that is about to be handed to its worker.
@@ -413,6 +420,9 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
             crate::skills::refs_for(&app.db, s.owner_id, s.project_id).await?
         },
         approver: s.approver_id.is_some(),
+        // SPEC 0.311: while the owner lets agents react; later changes go as
+        // `session.agent_reactions`.
+        agent_reactions: crate::agent_reactions::for_start(app, s).await?,
     })
 }
 

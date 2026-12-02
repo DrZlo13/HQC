@@ -77,6 +77,48 @@ pub struct Reaction {
     pub len: u32,
 }
 
+/// One entry of the user's list of agent reactions (SPEC 0.311): an emoji an agent may put on a
+/// message of the owner or of another session with `hqc_react`, and what it means. An agent
+/// reaction never starts a turn, so there is no `quiet`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AgentReactionOption {
+    pub emoji: String,
+    /// What the emoji says, as the reacting agent means it; it travels with the reaction.
+    pub meaning: String,
+}
+
+/// The agent reactions of a user who has not changed the list (SPEC 0.311).
+pub fn default_agent_reactions() -> Vec<AgentReactionOption> {
+    [
+        ("✅", "Done"),
+        ("👀", "Seen, working on it"),
+        ("❓", "Unclear, need details"),
+        ("⚠️", "Concern, see my message"),
+        ("👌", "Accepted"),
+    ]
+    .into_iter()
+    .map(|(emoji, meaning)| AgentReactionOption {
+        emoji: emoji.into(),
+        meaning: meaning.into(),
+    })
+    .collect()
+}
+
+/// What a `peer.message` of mode `reaction` carries (SPEC 0.311): the sender's reaction to a
+/// piece of a message the target sent it. `emoji` and `meaning` are absent when the sender took
+/// its reaction back; `meaning` is the sender's, fixed when it reacted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PeerReaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning: Option<String>,
+    /// The piece reacted to, at most 100 characters (cut with `…`).
+    pub quote: String,
+}
+
 /// `{kind: user|agent|system, id}`; a system author has no `id` (SPEC §3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -263,6 +305,9 @@ pub enum ClarifyAction {
 pub enum PeerMode {
     Send,
     Ask,
+    /// Since SPEC 0.311: the sender's reaction to a message the target sent it
+    /// ([`PeerReaction`]); it never starts a turn.
+    Reaction,
     #[serde(other)]
     Unknown,
 }
@@ -855,6 +900,9 @@ pub enum EventKind {
         /// turn; the ask's reply shows it, the feed leaves it out. Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to_ask: Option<String>,
+        /// Only for `mode: reaction` (since SPEC 0.311).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reaction: Option<PeerReaction>,
     },
     #[serde(rename = "usage")]
     Usage {
@@ -988,6 +1036,30 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The session's agent reacted to a piece of a message of the owner or of another session
+    /// in this session (`hqc_react`, SPEC 0.311), written by the hub only. The latest one for
+    /// the same `seq`, `at` and `len` counts; one without `emoji` takes the reaction back.
+    #[serde(rename = "agent.reaction")]
+    AgentReaction {
+        /// The `seq` of the `user.message` or `peer.message` the piece is in.
+        seq: u64,
+        /// Letters and digits in the message before the piece, and in the piece (as an owner's
+        /// reaction counts them); 0 and the message's count for the whole message.
+        at: u32,
+        len: u32,
+        /// The piece as the agent quoted it; absent for the whole message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quote: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emoji: Option<String>,
+        /// The meaning of `emoji` in the list when the agent reacted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meaning: Option<String>,
+        /// The reacting session, and its address then.
+        from_session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
     /// An event type this build does not know; stored and passed on as is, not rendered.
     /// Never matches a known type: a known type with a bad payload is an error.
     #[serde(untagged)]
@@ -1027,6 +1099,7 @@ impl EventKind {
         "retraction",
         "side.question",
         "side.answer",
+        "agent.reaction",
     ];
 }
 
@@ -1202,6 +1275,7 @@ mod tests {
         "retraction",
         "side.question",
         "side.answer",
+        "agent.reaction",
     ];
 
     /// Wire examples shared with the TS client (`examples/wire/event.<type>.json`).
@@ -1294,6 +1368,10 @@ mod tests {
             "side.answer",
             include_str!("../examples/wire/event.side.answer.json"),
         ),
+        (
+            "agent.reaction",
+            include_str!("../examples/wire/event.agent.reaction.json"),
+        ),
     ];
 
     const UNKNOWN_EXAMPLE: &str = include_str!("../examples/wire/event.unknown.json");
@@ -1326,6 +1404,7 @@ mod tests {
             EventKind::Retraction { .. } => "retraction",
             EventKind::SideQuestion { .. } => "side.question",
             EventKind::SideAnswer { .. } => "side.answer",
+            EventKind::AgentReaction { .. } => "agent.reaction",
             EventKind::Unknown { .. } => return None,
         })
     }
@@ -1632,6 +1711,39 @@ mod tests {
         };
         assert_eq!(tool, crate::mcp::PUBLISH);
         assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+    }
+
+    /// SPEC 0.311: an agent's reaction keeps the meaning it was sent with; a peer's reaction is
+    /// a `peer.message` of mode `reaction`.
+    #[test]
+    fn agent_reactions_roundtrip() {
+        let src = include_str!("../examples/wire/event.agent.reaction.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::AgentReaction {
+            seq,
+            emoji,
+            meaning,
+            ..
+        } = &e.kind
+        else {
+            panic!("not agent.reaction");
+        };
+        assert_eq!(
+            (*seq, emoji.as_deref(), meaning.as_deref()),
+            (46, Some("✅"), Some("Done"))
+        );
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+        let src = include_str!("../examples/wire/event.peer.message.reaction.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::PeerMessage { mode, reaction, .. } = &e.kind else {
+            panic!("not peer.message");
+        };
+        assert_eq!(*mode, PeerMode::Reaction);
+        assert_eq!(reaction.as_ref().unwrap().meaning.as_deref(), Some("Done"));
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+        assert_eq!(default_agent_reactions().len(), 5);
     }
 
     /// SPEC 0.303: the owner's reaction is stored next to `text` and comes back as it was.

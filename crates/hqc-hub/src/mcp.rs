@@ -144,6 +144,10 @@ pub const REGISTRY: &[HubTool] = &[
         run: |app, caller, c| Box::pin(now(rename(app, caller, c.args.clone()))),
     },
     HubTool {
+        name: hqc_proto::mcp::REACT,
+        run: |app, caller, c| Box::pin(crate::agent_reactions::tool(app, caller, c)),
+    },
+    HubTool {
         name: hqc_proto::mcp::DECIDE,
         run: |app, caller, c| Box::pin(crate::approver::tool(app, caller, c)),
     },

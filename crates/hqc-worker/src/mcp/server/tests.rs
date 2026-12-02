@@ -112,6 +112,120 @@ async fn initialize_and_malformed_input() {
         .unwrap();
 }
 
+type DaemonEnd = (
+    Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    tokio::net::unix::OwnedWriteHalf,
+);
+
+/// The next connection to the scripted daemon, its hello checked and answered `ready`.
+async fn accept_hello(listener: &UnixListener) -> DaemonEnd {
+    let (s, _) = tokio::time::timeout(WAIT, listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let (rd, mut wr) = s.into_split();
+    let mut rd = BufReader::new(rd).lines();
+    match read_msg(&mut rd).await.unwrap() {
+        ToDaemon::Hello {
+            token,
+            protocol_version,
+            client,
+        } => {
+            assert!(token.starts_with("hqcs_"));
+            assert_eq!(protocol_version.as_deref(), Some("2025-06-18"));
+            assert_eq!(client.unwrap()["name"], "claude-code");
+        }
+        other => panic!("{other:?}"),
+    }
+    wr.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
+    (rd, wr)
+}
+
+/// The scripted daemon answers request `id` with `result`.
+async fn answer(wr: &mut tokio::net::unix::OwnedWriteHalf, id: u64, result: Value) {
+    let a = FromDaemon::Result {
+        id,
+        result: Some(result),
+        error: None,
+    };
+    wr.write_all(format!("{}\n", serde_json::to_string(&a).unwrap()).as_bytes())
+        .await
+        .unwrap();
+}
+
+/// SPEC 0.311: `hqc_react` is listed with the daemon's reactions as `emoji`'s enum and the lines
+/// in the instructions; a change the daemon reports is a `tools/list_changed`, and the next list
+/// is built anew: without reactions there is no `hqc_react`.
+#[tokio::test]
+async fn hqc_react_follows_the_reactions_the_daemon_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("d.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let mut p = serve(Some("hqcs_r"), sock);
+    p.send_raw(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}})
+        .to_string(),
+    )
+    .await;
+    let (mut rd, mut wr) = accept_hello(&listener).await;
+    let list = json!({"list": [{"emoji": "✅", "meaning": "Done"}, {"emoji": "🚧", "meaning": "Blocked"}]});
+    let Some(ToDaemon::Reactions { id }) = read_msg(&mut rd).await else {
+        panic!("reactions asked");
+    };
+    answer(&mut wr, id, list.clone()).await;
+    let r = p.recv().await;
+    assert_eq!(r["result"]["capabilities"]["tools"]["listChanged"], true);
+    let instructions = r["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains(hqc_proto::mcp::REACT_INSTRUCTIONS));
+
+    p.send_raw(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string())
+        .await;
+    let Some(ToDaemon::Reactions { id }) = read_msg(&mut rd).await else {
+        panic!("reactions asked");
+    };
+    answer(&mut wr, id, list).await;
+    let r = p.recv().await;
+    let react = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "hqc_react")
+        .expect("listed")
+        .clone();
+    assert_eq!(
+        react["inputSchema"]["properties"]["emoji"]["enum"],
+        json!(["✅", "🚧", null])
+    );
+    assert!(react["description"]
+        .as_str()
+        .unwrap()
+        .ends_with("✅ Done; 🚧 Blocked."));
+
+    // The owner turned reactions off: the daemon says the tools changed.
+    wr.write_all(b"{\"type\":\"tools_changed\"}\n")
+        .await
+        .unwrap();
+    let n = p.recv().await;
+    assert_eq!(n["method"], "notifications/tools/list_changed");
+    assert!(n.get("id").is_none());
+    p.send_raw(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string())
+        .await;
+    let Some(ToDaemon::Reactions { id }) = read_msg(&mut rd).await else {
+        panic!("reactions asked");
+    };
+    answer(&mut wr, id, Value::Null).await;
+    let r = p.recv().await;
+    let names: Vec<&str> = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"hqc_react"), "{names:?}");
+    assert!(names.contains(&"hqc_send"));
+}
+
 /// What a scripted daemon reads, line by line.
 async fn read_msg(r: &mut Lines<BufReader<tokio::net::unix::OwnedReadHalf>>) -> Option<ToDaemon> {
     let l = tokio::time::timeout(WAIT, r.next_line())
@@ -127,12 +241,26 @@ async fn the_token_goes_only_to_the_daemon_and_a_lost_daemon_is_reconnected() {
     let sock = dir.path().join("d.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     let mut p = serve(Some("hqcs_secret"), sock);
-    p.request(
-        1,
-        "initialize",
-        json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}),
+    p.send_raw(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}})
+        .to_string(),
     )
     .await;
+    // `initialize` connects to learn the agent's reactions (SPEC 0.311); the first call goes over
+    // that connection.
+    let mut conn = Some(accept_hello(&listener).await);
+    let (rd, wr) = conn.as_mut().unwrap();
+    let Some(ToDaemon::Reactions { id }) = read_msg(rd).await else {
+        panic!("reactions asked");
+    };
+    answer(wr, id, Value::Null).await;
+    let r = p.recv().await;
+    assert_eq!(r["id"], 1);
+    assert!(!r["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("hqc_react"));
 
     for round in 0..2 {
         p.send_raw(
@@ -141,25 +269,10 @@ async fn the_token_goes_only_to_the_daemon_and_a_lost_daemon_is_reconnected() {
             .to_string(),
         )
         .await;
-        let (s, _) = tokio::time::timeout(WAIT, listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let (rd, mut wr) = s.into_split();
-        let mut rd = BufReader::new(rd).lines();
-        match read_msg(&mut rd).await.unwrap() {
-            ToDaemon::Hello {
-                token,
-                protocol_version,
-                client,
-            } => {
-                assert_eq!(token, "hqcs_secret");
-                assert_eq!(protocol_version.as_deref(), Some("2025-06-18"));
-                assert_eq!(client.unwrap()["name"], "claude-code");
-            }
-            other => panic!("{other:?}"),
-        }
-        wr.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
+        let (mut rd, mut wr) = match conn.take() {
+            Some(c) => c,
+            None => accept_hello(&listener).await,
+        };
         let Some(ToDaemon::Call { id, tool, args }) = read_msg(&mut rd).await else {
             panic!("a call");
         };
@@ -285,8 +398,8 @@ fn secret_tools_only_where_secrets_are_given() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
-    let off = names(listed_tools(false));
-    let on = names(listed_tools(true));
+    let off = names(listed_tools(false, None));
+    let on = names(listed_tools(true, None));
     for t in hqc_proto::mcp::SECRET_TOOLS {
         assert!(
             !off.iter().any(|n| n == t) && on.iter().any(|n| n == t),
@@ -294,4 +407,12 @@ fn secret_tools_only_where_secrets_are_given() {
         );
     }
     assert_eq!(on.len(), off.len() + hqc_proto::mcp::SECRET_TOOLS.len());
+    // SPEC 0.311: `hqc_react` only with reactions.
+    assert!(!off.iter().any(|n| n == "hqc_react"));
+    let r = AgentReactions {
+        list: hqc_proto::event::default_agent_reactions(),
+    };
+    let with = names(listed_tools(false, Some(&r)));
+    assert_eq!(with.len(), off.len() + 1);
+    assert!(with.iter().any(|n| n == "hqc_react"));
 }

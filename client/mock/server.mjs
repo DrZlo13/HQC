@@ -116,6 +116,15 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       { emoji: '❓', meaning: 'Explain, I did not understand', quiet: false },
       { emoji: '👌', meaning: 'Noted: do not remind me of it again, I remember', quiet: true },
     ],
+    // SPEC 0.311: the emoji agents react with, and whether they may.
+    agent_reactions: [
+      { emoji: '✅', meaning: 'Done' },
+      { emoji: '👀', meaning: 'Seen, working on it' },
+      { emoji: '❓', meaning: 'Unclear, need details' },
+      { emoji: '⚠️', meaning: 'Concern, see my message' },
+      { emoji: '👌', meaning: 'Accepted' },
+    ],
+    agent_reactions_enabled: true,
   };
   const workerId = ex['hub.hello.ack'].payload.worker_id;
   const now = () => new Date().toISOString();
@@ -1049,6 +1058,14 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       if (new Set(reactions.map((o) => o.emoji.trim())).size < reactions.length) throw fail(400, 'bad_request', 'a reaction is in the list twice');
       me.reactions = reactions.map((o) => ({ emoji: o.emoji.trim(), meaning: o.meaning.trim(), quiet: o.quiet }));
     }
+    const agentList = body?.agent_reactions;
+    if (agentList !== undefined) {
+      if (agentList.length > 8) throw fail(400, 'bad_request', 'more than 8 agent reactions');
+      if (agentList.some((o) => !o.emoji.trim() || !o.meaning.trim() || o.meaning.trim().length > 80)) throw fail(400, 'bad_request', 'an agent reaction emoji or meaning is blank or too long');
+      if (new Set(agentList.map((o) => o.emoji.trim())).size < agentList.length) throw fail(400, 'bad_request', 'an agent reaction is in the list twice');
+      me.agent_reactions = agentList.map((o) => ({ emoji: o.emoji.trim(), meaning: o.meaning.trim() }));
+    }
+    if (typeof body?.agent_reactions_enabled === 'boolean') me.agent_reactions_enabled = body.agent_reactions_enabled;
     if (body?.timezone !== undefined) me.timezone = body.timezone;
     return me;
   });

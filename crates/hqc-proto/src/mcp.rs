@@ -40,6 +40,9 @@ pub const PUBLISH: &str = "hqc_publish";
 pub const RENAME: &str = "hqc_rename";
 /// Since SPEC 0.300: the answer of an approver session to a permission request given to it.
 pub const DECIDE: &str = "hqc_decide";
+/// Since SPEC 0.311: the agent's reaction to a message of the owner or of another session;
+/// listed only while the owner lets agents react, with the owner's emoji ([`react_listing`]).
+pub const REACT: &str = "hqc_react";
 /// Since SPEC 0.147, listed only to an agent whose worker has `session_secrets`
 /// ([`SECRET_TOOLS`]).
 pub const SECRET: &str = "hqc_secret";
@@ -96,6 +99,94 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     session: hqc_rename; where this machine allows it, a password or an ssh key from the user \
     without it entering the conversation: hqc_secret, and an ssh key of your own for a device \
     you set up: hqc_ssh_keygen.";
+
+/// What [`instructions`] adds after the sentence on the owner's reactions while the owner lets
+/// agents react (SPEC 0.311).
+pub const REACT_INSTRUCTIONS: &str = "hqc_react: an emoji on the user's or another session's \
+    message; it replaces a short reply (ok, done), never adds to one; never react just to be \
+    polite. ";
+
+/// Where [`REACT_INSTRUCTIONS`] goes in [`INSTRUCTIONS`].
+const REACT_AFTER: &str = "one sent without a turn is read with the next message. ";
+
+/// `instructions` of `initialize`: [`INSTRUCTIONS`], with [`REACT_INSTRUCTIONS`] when the agent
+/// is given `hqc_react` (SPEC 0.311).
+pub fn instructions(react: bool) -> String {
+    if !react {
+        return INSTRUCTIONS.to_string();
+    }
+    INSTRUCTIONS.replacen(
+        REACT_AFTER,
+        &format!("{REACT_AFTER}{REACT_INSTRUCTIONS}"),
+        1,
+    )
+}
+
+/// The description of `hqc_react` before the list of emoji.
+const REACT_DESCRIPTION: &str = "React with an emoji to a message of your owner in this \
+    session, or of another session that wrote to this one. A reaction replaces a short reply \
+    such as \"got it\" or \"done\", not an addition to one; do not react just to be polite. It \
+    starts no turn anywhere: the user sees it on the message in the chat, another session reads \
+    it with its next input. `message`: `user` for the user's latest message, the address or id \
+    of a session for the latest message from it, or the `seq` of a message (hqc_read of this \
+    session shows it). `quote`: a piece of that message's text, copied exactly; the latest such \
+    message that holds it is meant; leave it out for the whole message. `emoji`: one of the \
+    list, or null to take back this session's reaction on that piece. What each emoji says:";
+
+/// The `tools/list` entry of `hqc_react` for the owner's agent reactions `list` (SPEC 0.311):
+/// `emoji` is an `enum` of them (and null), and their meanings end the description.
+pub fn react_listing(list: &[crate::event::AgentReactionOption]) -> Value {
+    let mut description = REACT_DESCRIPTION.to_string();
+    for (i, o) in list.iter().enumerate() {
+        description.push_str(if i == 0 { " " } else { "; " });
+        description.push_str(&format!("{} {}", o.emoji, o.meaning));
+    }
+    description.push('.');
+    let mut emoji: Vec<Value> = list.iter().map(|o| json!(o.emoji)).collect();
+    emoji.push(Value::Null);
+    json!({
+        "name": REACT,
+        "description": description,
+        "inputSchema": react_schema(json!({"enum": emoji, "description": "One of the listed emoji; null takes the reaction back."})),
+    })
+}
+
+fn react_schema(emoji: Value) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "message": {
+                "type": ["string", "integer"],
+                "description": "`user`, a session's address or id, or a message's seq."
+            },
+            "quote": {
+                "type": "string",
+                "description": "A piece of the message's text, copied exactly; absent: the whole message."
+            },
+            "emoji": emoji
+        },
+        "required": ["message", "emoji"],
+        "additionalProperties": false
+    })
+}
+
+/// The arguments of `hqc_react` (SPEC 0.311), as the hub reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReactCall {
+    /// `user`, a session's address or id, or a message's `seq` (a number or its digits).
+    pub message: Value,
+    #[serde(default)]
+    pub quote: Option<String>,
+    /// Null: take the reaction back. Required, so a forgotten emoji is no removal.
+    #[serde(deserialize_with = "present")]
+    pub emoji: Option<String>,
+}
+
+/// An `Option` that must be there, null or not.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
+}
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -664,6 +755,11 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: REACT,
+        description: REACT_DESCRIPTION,
+        input_schema: || react_schema(json!({"type": ["string", "null"]})),
+    },
+    Tool {
         name: DECIDE,
         description: "Decide a permission request of another session of your owner that the hub \
             gave to this session (an input with an `[hqc approval request` header names the \
@@ -945,7 +1041,48 @@ mod tests {
     #[test]
     fn instructions_name_every_tool() {
         for t in TOOLS {
+            if t.name == REACT {
+                assert!(!INSTRUCTIONS.contains(t.name));
+                assert!(instructions(true).contains(t.name));
+                continue;
+            }
             assert!(INSTRUCTIONS.contains(t.name), "{}", t.name);
         }
+    }
+
+    /// SPEC 0.311: the two lines on `hqc_react` stand after the owner's reactions only when the
+    /// agent gets the tool, and both forms fit Claude Code's cut.
+    #[test]
+    fn the_react_lines_only_with_the_tool() {
+        assert_eq!(instructions(false), INSTRUCTIONS);
+        let with = instructions(true);
+        assert!(with.contains(&format!("{REACT_AFTER}{REACT_INSTRUCTIONS}")));
+        assert!(with.contains("replaces a short reply"));
+        assert!(with.contains("never react just to be polite"));
+        let units = with.encode_utf16().count();
+        assert!(units <= 4096, "{units} UTF-16 units");
+    }
+
+    /// SPEC 0.311: `emoji` of `hqc_react` is an enum of the owner's list and null, and the
+    /// meanings end the description.
+    #[test]
+    fn react_lists_the_owners_emoji() {
+        let list = crate::event::default_agent_reactions();
+        let l = react_listing(&list);
+        assert_eq!(l["name"], REACT);
+        assert_eq!(
+            l["inputSchema"]["properties"]["emoji"]["enum"],
+            json!(["✅", "👀", "❓", "⚠️", "👌", null])
+        );
+        assert_eq!(l["inputSchema"]["required"], json!(["message", "emoji"]));
+        let d = l["description"].as_str().unwrap();
+        assert!(d.ends_with("✅ Done; 👀 Seen, working on it; ❓ Unclear, need details; ⚠️ Concern, see my message; 👌 Accepted."), "{d}");
+        let c: ReactCall =
+            serde_json::from_value(json!({"message": "user", "emoji": null})).unwrap();
+        assert_eq!(c.emoji, None);
+        assert!(
+            serde_json::from_value::<ReactCall>(json!({"message": 3})).is_err(),
+            "emoji is required"
+        );
     }
 }

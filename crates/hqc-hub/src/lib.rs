@@ -13,6 +13,7 @@ use axum::{
 };
 use sqlx::PgPool;
 
+pub mod agent_reactions;
 pub mod api;
 pub mod apns;
 pub mod app;

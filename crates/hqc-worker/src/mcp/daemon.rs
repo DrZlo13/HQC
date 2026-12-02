@@ -255,6 +255,18 @@ async fn serve(
         return;
     };
 
+    // SPEC 0.311: the MCP server lists `hqc_react` anew when the hub changes the reactions.
+    let watch = link.mcp().session_for(&token).map(|sid| {
+        let (_, mut rx) = link.mcp().reactions(sid);
+        let out = out_tx.clone();
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                if out.send(FromDaemon::ToolsChanged).is_err() {
+                    break;
+                }
+            }
+        })
+    });
     // The connection's call ids -> `request_id`s of open calls.
     let open: Arc<std::sync::Mutex<HashMap<u64, Uuid>>> = Arc::default();
     // Calls still being prepared on the worker (an upload): no `mcp.call` yet.
@@ -371,6 +383,20 @@ async fn serve(
                     let _ = out.send(FromDaemon::Result { id, result, error });
                 });
             }
+            Some(Ok(ToDaemon::Reactions { id })) => {
+                let result = link
+                    .mcp()
+                    .session_for(&token)
+                    .and_then(|sid| link.mcp().reactions(sid).0)
+                    .map_or(serde_json::Value::Null, |r| {
+                        serde_json::to_value(r).unwrap_or_default()
+                    });
+                let _ = out_tx.send(FromDaemon::Result {
+                    id,
+                    result: Some(result),
+                    error: None,
+                });
+            }
             Some(Ok(ToDaemon::LocalFailed {
                 server,
                 code,
@@ -455,6 +481,10 @@ async fn serve(
     }
     for (_, h) in preparing.lock().unwrap().drain() {
         h.abort();
+    }
+    // It holds a sender of the connection: the writer ends only without it.
+    if let Some(w) = watch {
+        w.abort();
     }
     // EOF (the MCP process exited) or stop: the calls still open die with it.
     let left: Vec<Uuid> = open.lock().unwrap().drain().map(|(_, r)| r).collect();

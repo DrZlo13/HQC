@@ -156,6 +156,8 @@ describe("every example event renders", () => {
         f !== "event.tokens.rate.json" &&
         f !== "event.tasks.json" &&
         f !== "event.peer.message.reply_to_ask.json" &&
+        // A mark on the message it is on (SPEC 0.311), no item of its own.
+        f !== "event.agent.reaction.json" &&
         !f.startsWith("event.side.answer") &&
         f !== "event.schedules.live.json",
     )

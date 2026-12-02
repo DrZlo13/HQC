@@ -229,7 +229,7 @@ pub(crate) fn not_of_my_room(
 }
 
 /// The checks both tools make before anything is stored; `ask` for `hqc_ask`.
-async fn checked_target(
+pub(crate) async fn checked_target(
     app: &AppState,
     caller: &SessionRow,
     text: &str,
@@ -1051,7 +1051,7 @@ pub async fn ask(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Ans
 // ---------------------------------------------------------------- the send buffer
 
 /// Adds a message to the session's send buffer and drops the oldest beyond the limits.
-async fn buffer(
+pub(crate) async fn buffer(
     app: &AppState,
     t: &SessionRow,
     row: &EventRow,
@@ -1180,6 +1180,7 @@ pub async fn take_prefix(app: &AppState, session_id: Uuid, input: Uuid) -> anyho
                     .get("artifact_ids")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default(),
+                reaction: delivery::is_peer_reaction(p),
             })
             .collect(),
         cap: cap.map(|(m, _)| m),

@@ -2,7 +2,7 @@
 // of the emoji of their own list. This file finds what the selection is (a piece of one agent message, where in its
 // text), what the marks on the pieces say, and where the panel of the emoji stands.
 
-import type { ReactionOn } from '../timeline';
+import type { AgentReactionOn, ReactionOn } from '../timeline';
 import { keyCount, quoteKey } from './keychars';
 import { formatTime } from './labels';
 import type { TextMark } from './Markdown';
@@ -109,6 +109,25 @@ function markTitle(r: ReactionOn): string {
 /** The marks `Markdown` draws on a message for its reactions. */
 export function textMarks(on: readonly ReactionOn[]): TextMark[] {
   return on.map((r) => ({ at: r.reaction.at, len: r.reaction.len, key: quoteKey(r.reaction.quote), emoji: r.reaction.emoji, title: markTitle(r) }));
+}
+
+/** The tooltip of an agent's reaction (SPEC 0.311): the emoji, the meaning it was sent with, which
+ *  session and when. */
+export function agentMarkTitle(r: AgentReactionOn): string {
+  const { emoji, meaning, from } = r.reaction;
+  return `${emoji}${meaning ? ` ${meaning}` : ''} — ${from ?? 'the agent'}, ${formatTime(r.ts)}`;
+}
+
+/** The marks of the agent's reactions on a message (SPEC 0.311); one on the whole message (no
+ *  quote) has an empty `key`: its chip stands at the end, nothing is tinted. */
+export function agentTextMarks(on: readonly AgentReactionOn[]): TextMark[] {
+  return on.map((r) => ({
+    at: r.reaction.at,
+    len: r.reaction.len,
+    key: r.reaction.quote ? quoteKey(r.reaction.quote) : '',
+    emoji: r.reaction.emoji,
+    title: agentMarkTitle(r),
+  }));
 }
 
 /** What the panel needs to know to be placed: the selection's rectangles (those a line of text

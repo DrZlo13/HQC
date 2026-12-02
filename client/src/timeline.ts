@@ -14,6 +14,7 @@ import type {
   HqcEvent,
   LiveSchedule,
   LiveSubagent,
+  AgentReaction,
   Reaction,
   RequestCancel,
 } from "./proto";
@@ -35,6 +36,13 @@ export interface PendingMessage {
   error?: string;
   /** The text is a reaction to a piece of an agent's message (SPEC 0.303). */
   reaction?: Reaction;
+}
+
+/** The session's agent's reaction to a piece of a message of the owner or of another session
+ *  (`agent.reaction`, SPEC 0.311), with when the hub stored it. */
+export interface AgentReactionOn {
+  reaction: AgentReaction & { emoji: string };
+  ts: string;
 }
 
 /** A reaction of the owner to a piece of an agent's message, stored (with its `ts`) or not yet
@@ -137,6 +145,8 @@ export class Timeline {
    *  when they render, not by `buildFeed`), or the answers to requests (`markAnswered`, read by
    *  the header and the request cards), which only `version` follows. */
   revision = 0;
+  private agentReactionsAt = -1;
+  private agentReactionsCache = new Map<number, AgentReactionOn[]>();
   private reactionsAt = -1;
   private reactionsCache = new Map<number, ReactionOn[]>();
   private itemsAt = -1;
@@ -733,6 +743,29 @@ export class Timeline {
     return this.sorted;
   }
 
+  /** The agent's reactions to pieces of the message at `seq` (SPEC 0.311): per piece (`at`,
+   *  `len`) the latest `agent.reaction`, none when that one took it back; the same arrays while
+   *  `revision` stays. */
+  agentReactionsOn(seq: number): readonly AgentReactionOn[] {
+    if (this.agentReactionsAt !== this.revision) {
+      const latest = new Map<string, { reaction: AgentReaction; ts: string }>();
+      for (const e of this.events()) {
+        if (e.type !== "agent.reaction") continue;
+        const r = e.payload;
+        latest.set(`${r.seq}:${r.at}:${r.len}`, { reaction: r, ts: e.ts });
+      }
+      const by = new Map<number, AgentReactionOn[]>();
+      for (const { reaction, ts } of latest.values()) {
+        if (!reaction.emoji) continue;
+        const r = { reaction: { ...reaction, emoji: reaction.emoji }, ts };
+        by.set(reaction.seq, [...(by.get(reaction.seq) ?? []), r]);
+      }
+      this.agentReactionsCache = by;
+      this.agentReactionsAt = this.revision;
+    }
+    return this.agentReactionsCache.get(seq) ?? [];
+  }
+
   /** The owner's reactions to pieces of the agent message at `seq`, stored ones in the order of
    *  their events, then those not stored yet; the same arrays while `revision` stays. */
   reactionsOn(seq: number): readonly ReactionOn[] {
@@ -764,7 +797,8 @@ export class Timeline {
 
   private buildItems(): Item[] {
     // A side answer is drawn in its question's block (SPEC 0.232), not as an item of its own.
-    const bySeq: Item[] = this.events().filter((e) => e.type !== "side.answer").map((e) => ({
+    // An agent's reaction is a mark on the message it is on (SPEC 0.311), no item either.
+    const bySeq: Item[] = this.events().filter((e) => e.type !== "side.answer" && e.type !== "agent.reaction").map((e) => ({
       kind: "event",
       key: this.keys.get(e.seq!) ?? `e${e.seq}`,
       event: e,

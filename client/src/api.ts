@@ -55,6 +55,7 @@ import {
   type Project,
   type Reaction,
   type ReactionOption,
+  type AgentReactionOption,
   type ProjectSort,
   type ProjectColor,
   type SearchKind,
@@ -488,6 +489,17 @@ export class Api {
   /** The user's reactions: the whole list replaces the stored one. */
   async setUserReactions(reactions: ReactionOption[]): Promise<Me> {
     return parseMe(await this.req('PATCH', '/api/me', { reactions }));
+  }
+
+  /** The emoji the user's agents may react with (SPEC 0.311): the whole list replaces the stored
+   *  one. */
+  async setAgentReactions(agent_reactions: AgentReactionOption[]): Promise<Me> {
+    return parseMe(await this.req('PATCH', '/api/me', { agent_reactions }));
+  }
+
+  /** Whether the user's agents may react (SPEC 0.311). */
+  async setAgentReactionsEnabled(agent_reactions_enabled: boolean): Promise<Me> {
+    return parseMe(await this.req('PATCH', '/api/me', { agent_reactions_enabled }));
   }
 
   async schedules(sessionId: string): Promise<Schedule[]> {

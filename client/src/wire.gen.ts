@@ -54,6 +54,15 @@ export type AgentOptionValue = {
   description?: string | null,
 };
 
+export type AgentReactionOption = {
+  emoji: string,
+  meaning: string,
+};
+
+export type AgentReactions = {
+  list: Array<AgentReactionOption>,
+};
+
 export type AgentTask = {
   subject: string,
   status: TaskStatus,
@@ -569,6 +578,7 @@ export type Event = {
     joined_after?: number | null,
     approval?: PeerApproval | null,
     reply_to_ask?: string | null,
+    reaction?: PeerReaction | null,
   },
 } | {
   "type": "usage",
@@ -629,6 +639,18 @@ export type Event = {
     question: string,
     text?: string | null,
     error?: string | null,
+  },
+} | {
+  "type": "agent.reaction",
+  "payload": {
+    seq: number,
+    at: number,
+    len: number,
+    quote?: string | null,
+    emoji?: string | null,
+    meaning?: string | null,
+    from_session_id: string,
+    from?: string | null,
   },
 } | {
   type: string,
@@ -798,6 +820,7 @@ export type EventKind = {
     joined_after?: number | null,
     approval?: PeerApproval | null,
     reply_to_ask?: string | null,
+    reaction?: PeerReaction | null,
   },
 } | {
   "type": "usage",
@@ -858,6 +881,18 @@ export type EventKind = {
     question: string,
     text?: string | null,
     error?: string | null,
+  },
+} | {
+  "type": "agent.reaction",
+  "payload": {
+    seq: number,
+    at: number,
+    len: number,
+    quote?: string | null,
+    emoji?: string | null,
+    meaning?: string | null,
+    from_session_id: string,
+    from?: string | null,
   },
 } | {
   type: string,
@@ -947,6 +982,12 @@ export type HubFrame = {
 } | {
   "type": "session.input",
   "payload": SessionInput,
+} | {
+  "type": "session.agent_reactions",
+  "payload": {
+    session_id: string,
+    agent_reactions?: AgentReactions | null,
+  },
 } | {
   "type": "session.stop",
   "payload": {
@@ -1297,6 +1338,8 @@ export type Me = {
   new_session_project_id: string | null,
   quick_messages: Array<string>,
   reactions: Array<ReactionOption>,
+  agent_reactions: Array<AgentReactionOption>,
+  agent_reactions_enabled: boolean,
   limit_notice_percent: number,
 };
 
@@ -1361,6 +1404,8 @@ export type PatchMe = {
   new_session_project_id?: string | null,
   quick_messages?: Array<string> | null,
   reactions?: Array<ReactionOption> | null,
+  agent_reactions?: Array<AgentReactionOption> | null,
+  agent_reactions_enabled?: boolean | null,
 };
 
 export type PatchProject = {
@@ -1392,7 +1437,7 @@ export type PeerHeader = {
   request_id?: string | null,
 };
 
-export type PeerMode = "send" | "ask" | "unknown";
+export type PeerMode = "send" | "ask" | "reaction" | "unknown";
 
 export type PeerPrefix = {
   from: string,
@@ -1400,6 +1445,13 @@ export type PeerPrefix = {
   ts: string,
   event_id?: string | null,
   artifact_ids?: Array<string>,
+  reaction?: boolean,
+};
+
+export type PeerReaction = {
+  emoji?: string | null,
+  meaning?: string | null,
+  quote: string,
 };
 
 export type PermissionMode = "ask" | "auto" | "allow_all";
@@ -1876,6 +1928,7 @@ export type SessionStart = {
   no_wait?: boolean,
   mcp_servers?: Array<string>,
   skills?: Array<SkillRef>,
+  agent_reactions?: AgentReactions | null,
 };
 
 export type SessionState = "archived" | "locked_vscode" | "worker_offline" | "waiting" | "error" | "running" | "paused" | "queued" | "idle" | "unknown";

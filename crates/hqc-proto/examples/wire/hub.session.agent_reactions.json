@@ -1,0 +1,8 @@
+{
+  "id": "f-16",
+  "type": "session.agent_reactions",
+  "payload": {
+    "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+    "agent_reactions": { "list": [ { "emoji": "✅", "meaning": "Done" }, { "emoji": "👀", "meaning": "Seen, working on it" } ] }
+  }
+}

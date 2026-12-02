@@ -3863,6 +3863,18 @@ button.btn-mode-pill.perm-allow-all:hover,
   font-size: 11px;
   white-space: nowrap;
 }
+/* hqc's own mark of a message that joined the running turn (SPEC 0.311): the agent has seen it. */
+.msg-seen {
+  font-size: 12px;
+  line-height: 1;
+}
+/* Another session's reaction to a message this one sent it (SPEC 0.311). */
+.rx-line-peer .relay-peer {
+  font-size: 12px;
+}
+.rx-frag-peer {
+  cursor: default;
+}
 .rx-line .msg-time {
   flex: none;
   float: none;
@@ -6560,7 +6572,8 @@ button.ps-look {
 }
 
 .quick-row,
-.reaction-row {
+.reaction-row,
+.agent-reaction-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -6585,8 +6598,10 @@ button.ps-look {
   resize: vertical;
 }
 
-/* A reaction in Settings: its emoji, the meaning, the "No turn" checkbox, Edit and Delete. */
-.reaction-row {
+/* A reaction in Settings: its emoji, the meaning, the "No turn" checkbox, Edit and Delete; an
+   agent reaction has no "No turn" (SPEC 0.311). */
+.reaction-row,
+.agent-reaction-row {
   align-items: center;
 }
 .reaction-emoji {
@@ -6722,6 +6737,19 @@ button.ps-look {
   align-self: stretch;
 }
 
+/* "Let agents react" and the warning of an emoji both lists give other meanings (SPEC 0.311). */
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+}
+.agent-reaction-clash {
+  color: var(--waiting);
+  font-size: 13px;
+  align-self: stretch;
+}
+
 /* A quick message on a phone: its text across the card, Edit and Delete side by side under it. */
 .is-phone .quick-row {
   flex-direction: column;
@@ -6744,7 +6772,8 @@ button.ps-look {
 .is-phone .reaction-quiet {
   flex: 1 0 auto;
 }
-.is-phone .reaction-row .ps-buttons {
+.is-phone .reaction-row .ps-buttons,
+.is-phone .agent-reaction-row .ps-buttons {
   flex-direction: row;
 }
 

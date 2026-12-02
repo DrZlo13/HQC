@@ -66,6 +66,8 @@ export type WireChecks = [
   Ok<Fields<P.Chain, W.Chain>>,
   Ok<Fields<P.Reaction, W.Reaction>>,
   Ok<Fields<P.ReactionOption, W.ReactionOption>>,
+  Ok<Fields<P.AgentReactionOption, W.AgentReactionOption>>,
+  Ok<Fields<P.PeerReaction, W.PeerReaction>>,
   Ok<Fields<P.LiveSubagent, W.LiveSubagent>>,
   Ok<Fields<P.ApiRetry, W.ApiRetry>>,
   Ok<Fields<P.Activity, W.Activity>>,

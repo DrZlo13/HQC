@@ -1498,10 +1498,10 @@ describe("approval.request (T26 card)", () => {
     });
 
     it("says the command is cut, not the other fields, when a Bash call with other fields is cut in its command", () => {
-      const cut = JSON.stringify({ timeout: 5000, description: "Big", command: `${script}\n${"x".repeat(5000)}` }).slice(0, 4096);
+      const cut = JSON.stringify({ run_in_background: true, description: "Big", command: `${script}\n${"x".repeat(5000)}` }).slice(0, 4096);
       card(asking("Bash", "Big\nscript", cut));
       expect(text(".perm-what")!.startsWith("$ cat > x.py")).toBe(true);
-      expect(text(".perm-args pre")).toBe('{\n  "timeout": 5000\n}');
+      expect(text(".perm-args pre")).toBe('{\n  "run_in_background": true\n}');
       // One mark, about the command; the arguments under it are whole.
       expect([...root.querySelectorAll(".perm-cut")].map((m) => m.textContent)).toEqual([
         "The command is cut at 4 KB: the rest is not shown.",
@@ -1556,7 +1556,7 @@ describe("approval.request (T26 card)", () => {
     });
 
     it("says that the box of the arguments scrolls, when it does", () => {
-      const args = { description: "Wait", command: "sleep 5", timeout: 5000 };
+      const args = { description: "Wait", command: "sleep 5", run_in_background: true };
       scrolling({ args: true });
       card(asking("Bash", "Wait\nsleep 5", args));
       expect(text(".perm-args .perm-lines")).toBe("The arguments scroll in the box");
@@ -1614,12 +1614,23 @@ describe("approval.request (T26 card)", () => {
     });
 
     it("shows what a Bash call has besides its command under the command", () => {
-      const args = { description: "Wait", command: "sleep 5", timeout: 5000 };
+      const args = { description: "Wait", command: "sleep 5", run_in_background: true };
       card(asking("Bash", "Wait\nsleep 5", args));
       expect(text(".perm-what")).toBe("$ sleep 5");
       expect(text(".perm-args pre")).toBe(argsText(JSON.stringify(args), ["command", "description"])!.text);
-      expect(text(".perm-args pre")).toContain('"timeout": 5000');
+      expect(text(".perm-args pre")).toContain('"run_in_background": true');
       expect(text(".perm-args pre")).not.toContain("sleep");
+    });
+
+    it("leaves a Bash call's timeout off the card", () => {
+      // A timeout alone besides the command: no block under it.
+      card(asking("Bash", "Wait\nsleep 5", { description: "Wait", command: "sleep 5", timeout: 400000 }));
+      expect(text(".perm-what")).toBe("$ sleep 5");
+      expect(root.querySelector(".perm-args")).toBeNull();
+      document.body.innerHTML = "";
+      // With other fields, the block shows them without the timeout.
+      card(asking("Bash", "Wait\nsleep 5", { description: "Wait", command: "sleep 5", timeout: 400000, run_in_background: true }));
+      expect(text(".perm-args pre")).toBe('{\n  "run_in_background": true\n}');
     });
 
     it("says what Always allow and Always in this session grant, on the line under the buttons and in the tooltips", () => {

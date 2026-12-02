@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.306, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.307, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7534,7 +7534,8 @@ phone is narrower) a line under it says "N lines: the box scrolls" ("The command
 box" for a single line; "The call scrolls in the box" for the one line of another tool's call).
 A command cut at 4 KB is marked as cut, and only then: when the cut is in another field the
 command is whole and the arguments under it carry the cut mark. A Bash call's other fields
-(`timeout`, `run_in_background`…) stand under the command as indented JSON. The call of any other
+(`run_in_background`…) stand under the command as indented JSON; since 0.307 its `timeout` is not
+shown, and a call with no other field has no block. The call of any other
 tool, except Edit, MultiEdit and Write, shows all its arguments as indented JSON (as an opened row
 of the feed) instead of the frame when it has more than one, or one whose line, as the row of the
 feed writes it, is longer than 400 characters (the row cuts it there) or has a string with a line
@@ -9623,6 +9624,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.306 → 0.307 (a Bash call's timeout is not on its permission card)
+§10.1: the card of a Bash call no longer shows its `timeout` in the block of indented JSON under
+the command; a call with only a timeout besides its command and description has no block at all.
+The owner, on a card with `{"timeout": 400000}` in a box of its own under a 21-line script: the
+timeout does not matter and the box takes a lot of room. How long a command may run says nothing
+about whether to allow it; the other fields (`run_in_background`, `dangerouslyDisableSandbox`…)
+stay. The opened row of the call in the feed still shows every argument.
+
 ### 0.305 → 0.306 (the user's own reaction emoji, and their meaning in the reaction)
 The five emoji of 0.303 become the defaults of a list each user keeps in Settings (§3 User
 `reactions`, hub migration `0069_user_reactions`; `GET`/`PATCH /api/me`, §6): an entry is an emoji,

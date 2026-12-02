@@ -7533,9 +7533,10 @@ taller than it (measured after the render and when the frame is resized: a long 
 phone is narrower) a line under it says "N lines: the box scrolls" ("The command scrolls in the
 box" for a single line; "The call scrolls in the box" for the one line of another tool's call).
 A command cut at 4 KB is marked as cut, and only then: when the cut is in another field the
-command is whole and the arguments under it carry the cut mark. A Bash call's other fields
-(`run_in_background`…) stand under the command as indented JSON; since 0.307 its `timeout` is not
-shown, and a call with no other field has no block. The call of any other
+command is whole and the arguments under it carry the cut mark, when there are any to show (a cut
+description alone is not marked). A Bash call's other fields (`run_in_background`…) stand under
+the command as indented JSON; since 0.307 its `timeout` is not shown, and a call with no other
+field has no block. The call of any other
 tool, except Edit, MultiEdit and Write, shows all its arguments as indented JSON (as an opened row
 of the feed) instead of the frame when it has more than one, or one whose line, as the row of the
 feed writes it, is longer than 400 characters (the row cuts it there) or has a string with a line

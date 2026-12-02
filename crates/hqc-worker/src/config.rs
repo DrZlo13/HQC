@@ -194,6 +194,21 @@ struct RawAcpAgent {
     allow_all_args: Vec<String>,
     #[serde(default)]
     warning: Option<String>,
+    #[serde(default)]
+    steer: AcpSteer,
+}
+
+/// `steer` of an ACP agent (SPEC §8.2): how input goes into a running turn. ACP v1 defines no
+/// input during a turn, so only for an agent known to take it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AcpSteer {
+    /// Input waits for the end of the turn.
+    #[default]
+    Off,
+    /// Another `session/prompt` while one runs: the agent answers the earlier one at once and
+    /// goes on with both under the new one (Antigravity CLI).
+    Prompt,
 }
 
 /// `modes` of an ACP agent: the agent's own mode or config-option value for each of hqc's
@@ -241,6 +256,8 @@ pub struct AcpAgent {
     pub allow_all_args: Vec<String>,
     /// A line `hqc-worker env` prints next to the agent and the worker logs once at start.
     pub warning: Option<String>,
+    /// How input goes into a running turn; off by default.
+    pub steer: AcpSteer,
 }
 
 impl AcpAgent {
@@ -335,6 +352,7 @@ fn parse_acp_agent(
         modes: raw.modes,
         allow_all_args: raw.allow_all_args,
         warning,
+        steer: raw.steer,
     })
 }
 
@@ -1774,6 +1792,7 @@ mod tests {
              environments = [\"default\"]\nmodes = { ask = \"default\" }\n\
              allow_all_args = [\"--dangerously-skip-permissions\"]\n\
              warning = \"at your own risk\"\n\
+             steer = \"prompt\"\n\
              [acp_agents.nowhere]\ncommand = \"/bin/x\"\n",
         ))
         .unwrap();
@@ -1781,6 +1800,8 @@ mod tests {
         assert_eq!(agy.name, "agy");
         assert_eq!(agy.modes.ask.as_deref(), Some("default"));
         assert_eq!(agy.warning.as_deref(), Some("at your own risk"));
+        assert_eq!(agy.steer, AcpSteer::Prompt);
+        assert_eq!(c.acp_agents[1].steer, AcpSteer::Off);
         let ws = dir.path().join("ws");
         let mut s = start(&ws);
         s.owner_is_worker_owner = true;
@@ -1814,6 +1835,7 @@ mod tests {
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nwarning = \"two\\nlines\"\n",
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nmodes = { auto = \"a\" }\n",
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nallow_all_args = [\"--yolo\"]\n",
+            "[acp_agents.agy]\ncommand = \"/bin/agy\"\nsteer = \"always\"\n",
         ] {
             assert!(Config::parse(&toml(bad)).is_err(), "{bad}");
         }

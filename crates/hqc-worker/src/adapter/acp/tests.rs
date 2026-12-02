@@ -152,7 +152,94 @@ impl Spawner for FakeAgent {
                         ) => send(&mut out, reply(json!({}))).await,
                         Some("session/prompt") => {
                             let text = v["params"]["prompt"][0]["text"].as_str().unwrap_or("");
-                            if let Some(cmd) = text.strip_prefix("run ") {
+                            if let Some((first, "slow")) = prompt.take() {
+                                // Another prompt during a turn, as Antigravity CLI 1.5.22 takes
+                                // it (steer.log): the first answered at once with no text, the
+                                // work goes on under the second, which also answers the first.
+                                send(
+                                    &mut out,
+                                    json!({"jsonrpc": "2.0", "id": first,
+                                    "result": {"stopReason": "end_turn", "usage": {
+                                        "inputTokens": 100, "outputTokens": 10}}}),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call_update",
+                                    "toolCallId": "t9", "status": "completed",
+                                    "rawInput": {"CommandLine": "sleep 40", "IsDaemon": false}})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "done, and the date"}})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "usage_update",
+                                    "used": 10878, "size": 1048576})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    reply(json!({"stopReason": "end_turn", "usage": {
+                                    "inputTokens": 50, "outputTokens": 5}})),
+                                )
+                                .await;
+                            } else if text == "slow" {
+                                // A foreground command that runs until a Stop or another prompt.
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call",
+                                    "toolCallId": "t9", "title": "sleep 40", "kind": "execute",
+                                    "status": "in_progress",
+                                    "rawInput": {"CommandLine": "sleep 40", "IsDaemon": false}})),
+                                )
+                                .await;
+                                prompt = Some((id.clone(), "slow"));
+                            } else if let Some(shape) = text.strip_prefix("daemon") {
+                                // A daemon command, the turn's end, and later the agent going
+                                // on by itself once the daemon ends, with no prompt open, as
+                                // Antigravity CLI 1.5.22 does (long.log); `daemon quiet`: no
+                                // `usage_update` after its text.
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call",
+                                    "toolCallId": "d1", "title": "sleep 100", "kind": "execute",
+                                    "status": "in_progress",
+                                    "rawInput": {"CommandLine": "sleep 100", "IsDaemon": true}})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "started"}})),
+                                )
+                                .await;
+                                send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
+                                send(&mut out, update(json!({"sessionUpdate": "tool_call_update",
+                                    "toolCallId": "d1", "status": "completed", "kind": "execute",
+                                    "rawInput": {"CommandLine": "sleep 100", "IsDaemon": true},
+                                    "content": [{"type": "content", "content":
+                                        {"type": "text", "text": "Command exited with code 0."}}]})))
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "The daemon finished."}})),
+                                )
+                                .await;
+                                if shape != " quiet" {
+                                    send(
+                                        &mut out,
+                                        update(json!({"sessionUpdate": "usage_update",
+                                        "used": 10025, "size": 1048576})),
+                                    )
+                                    .await;
+                                }
+                            } else if let Some(cmd) = text.strip_prefix("run ") {
                                 send(
                                     &mut out,
                                     update(json!({"sessionUpdate": "tool_call",
@@ -334,6 +421,12 @@ impl Spawner for FakeAgent {
     }
 }
 
+fn steering_agent() -> Arc<AcpAgent> {
+    let mut a = (*agent(AcpModes::default())).clone();
+    a.steer = AcpSteer::Prompt;
+    Arc::new(a)
+}
+
 fn agent(modes: AcpModes) -> Arc<AcpAgent> {
     Arc::new(AcpAgent {
         name: "fake".into(),
@@ -344,6 +437,7 @@ fn agent(modes: AcpModes) -> Arc<AcpAgent> {
         modes,
         allow_all_args: vec![],
         warning: None,
+        steer: AcpSteer::Off,
     })
 }
 
@@ -396,6 +490,8 @@ fn adapters(fake: &FakeAgent) -> AcpAdapters {
             setup_timeout: Duration::from_secs(5),
             stop_grace: Duration::from_secs(5),
             kill_grace: Duration::from_millis(100),
+            own_turn_quiet: Duration::from_millis(600),
+            own_turn_settle: Duration::from_millis(150),
         },
         Arc::new(fake.clone()),
     )
@@ -1223,6 +1319,11 @@ async fn options_the_agent_tells_later_are_reported() {
         confirmed: true,
         context: None,
         cost: None,
+        prompt_seq: 0,
+        prompt_ids: Default::default(),
+        daemons: Default::default(),
+        last_update: Instant::now(),
+        settled: false,
     };
     let out = sh.update(&json!({"sessionUpdate": "config_option_update",
         "configOptions": config_options("m2", "low")}));
@@ -1526,5 +1627,226 @@ async fn hqc_tools_run_without_a_card_and_others_by_the_rules() {
         ask(json!({"toolCallId": "f", "title": "mcp_other_x"})).await,
         Err("mcp_other_x".into())
     );
+    ad.kill().await.unwrap();
+}
+
+async fn started(
+    fake: &FakeAgent,
+    a: Arc<AcpAgent>,
+) -> (
+    tempfile::TempDir,
+    Box<dyn Adapter>,
+    mpsc::Receiver<AdapterEvent>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path(), a);
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    (dir, ad, rx)
+}
+
+fn replies(events: &[AdapterEvent]) -> Vec<(String, Option<Uuid>)> {
+    kinds(events)
+        .into_iter()
+        .filter_map(|k| match k {
+            EventKind::AgentMessage {
+                text,
+                r#final: true,
+                in_reply_to,
+                ..
+            } => Some((text.clone(), *in_reply_to)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn running(e: &AdapterEvent) -> bool {
+    matches!(e, AdapterEvent::Event(e) if matches!(e.kind,
+        EventKind::Status { state: SessionState::Running, in_reply_to: None, .. }))
+}
+
+/// SPEC §8.2: the agent goes on by itself with no prompt open (Antigravity CLI when a daemon
+/// command it started ends): a turn of its own, held to its final message and usage, ended once
+/// the agent is quiet; the daemon counts as a background task until it ends.
+#[tokio::test]
+async fn a_turn_the_agent_begins_by_itself_is_held_to_its_end() {
+    let fake = FakeAgent::default();
+    let (_dir, mut ad, mut rx) = started(&fake, agent(AcpModes::default())).await;
+    let i = input("daemon");
+    ad.input(&i).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(seen.contains(&AdapterEvent::BackgroundTasks(1)));
+    assert_eq!(
+        replies(&seen),
+        vec![("started".to_string(), Some(i.event_id))]
+    );
+    let seen = until(&mut rx, running).await;
+    assert!(seen.contains(&AdapterEvent::BackgroundTasks(0)));
+    assert!(ad.runs_own_turn());
+    // Without `steer` input waits for its end, and nothing joins it.
+    assert!(!ad.own_turn_takes_input());
+    assert!(!ad.can_inject());
+    let seen = until(&mut rx, |e| *e == AdapterEvent::OwnTurnEnded).await;
+    assert!(!ad.runs_own_turn());
+    assert_eq!(
+        replies(&seen),
+        vec![("The daemon finished.".to_string(), None)]
+    );
+    let k = kinds(&seen);
+    assert!(k.iter().any(|k| matches!(
+        k,
+        EventKind::Usage {
+            context_tokens: Some(10025),
+            ..
+        }
+    )));
+    assert!(k.iter().any(|k| matches!(
+        k,
+        EventKind::Status {
+            state: SessionState::Idle,
+            in_reply_to: None,
+            ..
+        }
+    )));
+    assert!(!seen
+        .iter()
+        .any(|e| matches!(e, AdapterEvent::TurnEnded { .. })));
+    ad.kill().await.unwrap();
+}
+
+/// A turn of the agent's own with no `usage_update` after its text lasts the longer quiet; a
+/// Stop ends it at once, its text interrupted.
+#[tokio::test]
+async fn stop_ends_a_turn_of_the_agents_own_at_once() {
+    let fake = FakeAgent::default();
+    let (_dir, mut ad, mut rx) = started(&fake, agent(AcpModes::default())).await;
+    ad.input(&input("daemon quiet")).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(e) if matches!(&e.kind,
+            EventKind::AgentDelta { text, .. } if text == "The daemon finished."))
+    })
+    .await;
+    // Longer than the settle time after a usage update: still running.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(ad.runs_own_turn());
+    ad.stop().await.unwrap();
+    let seen = until(&mut rx, |e| *e == AdapterEvent::OwnTurnEnded).await;
+    assert!(kinds(&seen).iter().any(|k| matches!(
+        k,
+        EventKind::AgentMessage { text, interrupted: true, in_reply_to: None, .. }
+            if text == "The daemon finished."
+    )));
+    assert!(replies(&seen).is_empty());
+    assert!(!ad.runs_own_turn());
+    ad.kill().await.unwrap();
+}
+
+/// SPEC §8.2, `steer = "prompt"`: input during a turn goes as another `session/prompt`; the
+/// earlier prompt's answer ends nothing, the turn ends with the new one's, its final message to
+/// the turn's input and its tokens those of both answers.
+#[tokio::test]
+async fn steering_sends_another_prompt_into_the_running_turn() {
+    let fake = FakeAgent::default();
+    let (_dir, mut ad, mut rx) = started(&fake, steering_agent()).await;
+    let first = input("slow");
+    ad.input(&first).await.unwrap();
+    until(
+        &mut rx,
+        |e| matches!(e, AdapterEvent::Event(e) if matches!(e.kind, EventKind::ToolCall { .. })),
+    )
+    .await;
+    assert!(ad.can_inject());
+    let second = input("Also print the date afterwards.");
+    assert!(ad.inject_with(&second, &[]).await.unwrap());
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(seen.contains(&AdapterEvent::InputAccepted {
+        event_id: second.event_id,
+        joined: true
+    }));
+    assert_eq!(
+        replies(&seen),
+        vec![("done, and the date".to_string(), Some(first.event_id))]
+    );
+    assert!(kinds(&seen).iter().any(|k| matches!(
+        k,
+        EventKind::Usage {
+            input_tokens: 150,
+            output_tokens: 15,
+            ..
+        }
+    )));
+    let prompts = fake
+        .methods()
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count();
+    assert_eq!(prompts, 2);
+    // One end only.
+    assert!(tokio::time::timeout(Duration::from_millis(300), rx.recv())
+        .await
+        .is_err());
+    ad.kill().await.unwrap();
+}
+
+/// Without `steer` (any agent by default) nothing goes into a running turn: ACP v1 defines no
+/// second prompt during one.
+#[tokio::test]
+async fn an_agent_without_steer_takes_no_input_during_a_turn() {
+    let fake = FakeAgent::default();
+    let (_dir, mut ad, mut rx) = started(&fake, agent(AcpModes::default())).await;
+    ad.input(&input("slow")).await.unwrap();
+    until(
+        &mut rx,
+        |e| matches!(e, AdapterEvent::Event(e) if matches!(e.kind, EventKind::ToolCall { .. })),
+    )
+    .await;
+    assert!(!ad.can_inject());
+    assert!(!ad.runs_own_turn());
+    assert!(!ad.inject_with(&input("more"), &[]).await.unwrap());
+    ad.stop().await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let prompts = fake
+        .methods()
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count();
+    assert_eq!(prompts, 1);
+    ad.kill().await.unwrap();
+}
+
+/// With `steer`, input given during a turn of the agent's own goes into it: acked joined, the
+/// text of the agent's own so far is no answer to it, and the turn ends as the input's.
+#[tokio::test]
+async fn with_steer_input_joins_a_turn_of_the_agents_own() {
+    let fake = FakeAgent::default();
+    let (_dir, mut ad, mut rx) = started(&fake, steering_agent()).await;
+    ad.input(&input("daemon quiet")).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(e) if matches!(&e.kind,
+            EventKind::AgentDelta { text, .. } if text == "The daemon finished."))
+    })
+    .await;
+    assert!(ad.runs_own_turn() && ad.own_turn_takes_input());
+    let i = input("hello");
+    ad.input(&i).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(seen.contains(&AdapterEvent::InputAccepted {
+        event_id: i.event_id,
+        joined: true
+    }));
+    assert!(kinds(&seen).iter().any(|k| matches!(
+        k,
+        EventKind::AgentMessage { text, r#final: false, in_reply_to: None, .. }
+            if text == "The daemon finished."
+    )));
+    assert_eq!(
+        replies(&seen),
+        vec![("Hi there".to_string(), Some(i.event_id))]
+    );
+    assert!(!seen.contains(&AdapterEvent::OwnTurnEnded));
     ad.kill().await.unwrap();
 }

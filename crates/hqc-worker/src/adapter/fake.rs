@@ -96,6 +96,8 @@ struct State {
     injectable: bool,
     /// What [`Adapter::runs_own_turn`] answers; false by default.
     own_turn: bool,
+    /// [`Adapter::own_turn_takes_input`] answers false (ACP without `steer`); true by default.
+    own_turn_refuses_input: bool,
     /// What [`Adapter::withdraw_input`] answers: true by default, as for a runtime that has
     /// not taken the input yet.
     withdraw_refused: bool,
@@ -140,6 +142,12 @@ impl FakeAdapters {
     /// does after a background task's end, until the test ends it with [`Self::end_turn`].
     pub fn set_own_turn(&self, own: bool) {
         self.lock().own_turn = own;
+    }
+
+    /// Whether the agents leave input for the end of a turn they run by themselves from now on
+    /// (ACP without `steer`), instead of taking it into that turn.
+    pub fn set_own_turn_refuses_input(&self, refuses: bool) {
+        self.lock().own_turn_refuses_input = refuses;
     }
 
     /// Whether the agents have taken an input already when it is withdrawn from now on: their
@@ -434,6 +442,10 @@ impl Adapter for FakeAdapter {
 
     fn runs_own_turn(&self) -> bool {
         self.shared.lock().own_turn
+    }
+
+    fn own_turn_takes_input(&self) -> bool {
+        !self.shared.lock().own_turn_refuses_input
     }
 
     async fn inject_with(

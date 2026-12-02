@@ -11,6 +11,15 @@
 //!   `runtime_session_id`, else `session/new`; hqc's MCP servers go in `mcpServers`; the mode and
 //!   the model are set through the agent's modes or config options.
 //! - `input`: `session/prompt`; the reply ends the turn ([`AdapterEvent::TurnEnded`]).
+//! - A turn the agent begins by itself (an update with no turn running: Antigravity CLI after a
+//!   daemon command it started ends) is held as a turn of its own ([`Adapter::runs_own_turn`],
+//!   `status running` with no input); it ends once the agent is quiet
+//!   ([`AcpOptions::own_turn_settle`] after a `usage_update`, else
+//!   [`AcpOptions::own_turn_quiet`]) with its final message, `usage` and
+//!   [`AdapterEvent::OwnTurnEnded`]. Daemon commands not yet ended count as background tasks.
+//! - With `steer = "prompt"` (an agent known to take it), input goes into a running turn as
+//!   another `session/prompt`: the earlier one's answer then ends nothing, the turn goes on
+//!   under the new one; so does input given during a turn of the agent's own.
 //! - `stop`: `session/cancel`; an agent that does not end the turn within
 //!   [`AcpOptions::stop_grace`] is ended.
 //! - `session/request_permission`: the worker's `deny` (a reject without a card), its allow
@@ -19,11 +28,11 @@
 //! - An auth-required error (`-32000`) is `system agent_signed_out`: the agent is signed in on the
 //!   machine (RUNBOOK).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
 use async_trait::async_trait;
@@ -42,9 +51,9 @@ use uuid::Uuid;
 use super::claude_code::engine::{preview, PREVIEW_LIMIT};
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
-use super::jsonrpc::{read_loop, Handler, NoHandler, Rpc, RpcError, METHOD_NOT_FOUND};
+use super::jsonrpc::{answer_of, read_loop, Handler, NoHandler, Rpc, RpcError, METHOD_NOT_FOUND};
 use super::{new_event, Adapter, AdapterEvent, AdapterFactory, AgentGone, EventSink, ResultFiles};
-use crate::config::{AcpAgent, Config, StartSpec};
+use crate::config::{AcpAgent, AcpSteer, Config, StartSpec};
 use crate::permissions::Policy;
 
 /// `system.code` of a turn or start the agent refused because it is not signed in on the
@@ -69,6 +78,11 @@ pub struct AcpOptions {
     pub stop_grace: Duration,
     /// How long a process has after SIGTERM before SIGKILL.
     pub kill_grace: Duration,
+    /// How long a turn of the agent's own lasts after its last update that is no
+    /// `usage_update`, with no tool call of it running and nothing asked.
+    pub own_turn_quiet: Duration,
+    /// The same after a `usage_update`, which the agent sends when a step of the model ends.
+    pub own_turn_settle: Duration,
 }
 
 impl AcpOptions {
@@ -79,6 +93,8 @@ impl AcpOptions {
             setup_timeout: Duration::from_secs(60),
             stop_grace: Duration::from_secs(10),
             kill_grace: Duration::from_secs(5),
+            own_turn_quiet: Duration::from_secs(30),
+            own_turn_settle: Duration::from_secs(3),
         }
     }
 }
@@ -246,15 +262,82 @@ struct Shared {
     /// Context use as the last `usage_update` said it.
     context: Option<(u64, u64)>,
     cost: Option<f64>,
+    /// The number of the last `session/prompt` sent ([`Turn::prompt`]).
+    prompt_seq: u64,
+    /// The prompts not answered yet: their number by their JSON-RPC id. Their answers are
+    /// handled where they come among the updates ([`SessionHandler::response`]): an update
+    /// after the answer is not part of the turn it ended.
+    prompt_ids: HashMap<u64, u64>,
+    /// The daemon commands the agent started and has not reported ended (`rawInput.IsDaemon`,
+    /// Antigravity CLI): they outlive the turn, and the agent goes on by itself when one ends.
+    daemons: BTreeSet<String>,
+    /// When the last update came, and whether it was a `usage_update`: when a turn of the
+    /// agent's own is over ([`Shared::quiet_end`]).
+    last_update: Instant,
+    settled: bool,
 }
 
 /// The running turn.
+#[derive(Default)]
 struct Turn {
-    input: Uuid,
+    /// The input it runs for; `None`: the agent began it by itself.
+    input: Option<Uuid>,
+    /// The `session/prompt` whose answer ends it, by [`Shared::prompt_seq`]: the last one sent
+    /// in it. `None`: a turn of the agent's own, which ends when the agent is quiet.
+    prompt: Option<u64>,
     /// The text since the last tool call: the final message at the end.
     text: String,
     thinking: String,
-    tools: HashMap<String, std::time::Instant>,
+    tools: HashMap<String, Instant>,
+    /// The tokens of the answers of earlier prompts of the turn (steering).
+    tokens: Tokens,
+}
+
+/// The tokens of a turn where the agent reports them (`usage` of the answer to
+/// `session/prompt`, not yet part of ACP v1).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Tokens {
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+}
+
+impl Tokens {
+    fn of(answer: &Value) -> Self {
+        let usage = &answer["usage"];
+        let tok = |k: &str| usage[k].as_u64();
+        let (input, output) = (tok("inputTokens"), tok("outputTokens"));
+        // Agents differ on whether `inputTokens` holds the cache: when it and the output add
+        // up to `totalTokens`, it does (the check the Strands SDK documents), and
+        // `input_tokens` is the part outside the cache, as for every runtime.
+        let input = match (input, output, tok("totalTokens")) {
+            (Some(i), Some(o), Some(t)) if i.saturating_add(o) == t => Some(
+                i.saturating_sub(tok("cachedReadTokens").unwrap_or(0))
+                    .saturating_sub(tok("cachedWriteTokens").unwrap_or(0)),
+            ),
+            (i, _, _) => i,
+        };
+        Self {
+            input,
+            output,
+            cache_read: tok("cachedReadTokens"),
+            cache_write: tok("cachedWriteTokens"),
+        }
+    }
+
+    fn add(self, o: Self) -> Self {
+        let sum = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+        };
+        Self {
+            input: sum(self.input, o.input),
+            output: sum(self.output, o.output),
+            cache_read: sum(self.cache_read, o.cache_read),
+            cache_write: sum(self.cache_write, o.cache_write),
+        }
+    }
 }
 
 impl Shared {
@@ -318,7 +401,7 @@ impl Shared {
             out.push(self.event(EventKind::AgentMessage {
                 text,
                 r#final: false,
-                in_reply_to: Some(input),
+                in_reply_to: input,
                 runtime: false,
                 interrupted: false,
                 refusal: false,
@@ -333,7 +416,41 @@ impl Shared {
         if self.replaying {
             return out;
         }
-        match u["sessionUpdate"].as_str().unwrap_or("") {
+        let kind = u["sessionUpdate"].as_str().unwrap_or("");
+        self.last_update = Instant::now();
+        self.settled = kind == "usage_update";
+        // The agent works with no turn running: a turn of its own (Antigravity CLI goes on by
+        // itself when a daemon command it started ends, with no `session/prompt` open). Not on
+        // the end of any other call, which an agent may report late.
+        let id = u["toolCallId"].as_str();
+        let ended = matches!(u["status"].as_str(), Some("completed" | "failed"));
+        let own = self.turn.is_none()
+            && match kind {
+                "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "plan" => true,
+                "tool_call_update" => ended && id.is_some_and(|id| self.daemons.contains(id)),
+                _ => false,
+            };
+        if let (Some(id), "tool_call" | "tool_call_update") = (id, kind) {
+            let before = self.daemons.len();
+            if ended {
+                self.daemons.remove(id);
+            } else if u["rawInput"]["IsDaemon"] == true {
+                self.daemons.insert(id.to_owned());
+            }
+            if self.daemons.len() != before {
+                out.push(AdapterEvent::BackgroundTasks(self.daemons.len() as u32));
+            }
+        }
+        if own {
+            tracing::info!(session_id = %self.session_id, update = kind, "the ACP agent began a turn by itself");
+            self.turn = Some(Turn::default());
+            out.push(self.event(EventKind::Status {
+                state: SessionState::Running,
+                detail: None,
+                in_reply_to: None,
+            }));
+        }
+        match kind {
             "agent_message_chunk" => {
                 if let Some(text) = chunk_text(&u["content"]) {
                     self.flush_thinking(&mut out);
@@ -579,13 +696,55 @@ impl Shared {
         out.push(AdapterEvent::PermissionMode(mode));
     }
 
-    /// The end of the turn of input `input`: the agent answered `session/prompt` with `r`.
+    /// The agent answered `session/prompt` number `seq` with `r`: the end of the turn when
+    /// it is the turn's last prompt. An earlier one of a turn that took another since
+    /// (steering) ends nothing: Antigravity CLI answers it at once and goes on with both under
+    /// the new one, which also carries the answer to the first.
+    fn answered(&mut self, seq: u64, r: Result<Value, RpcError>) -> Vec<AdapterEvent> {
+        match self.turn.as_mut() {
+            Some(t) if t.prompt == Some(seq) => self.end_turn(r),
+            Some(t) => {
+                if let Ok(v) = &r {
+                    t.tokens = t.tokens.add(Tokens::of(v));
+                }
+                let stop = match &r {
+                    Ok(v) => v["stopReason"].as_str().unwrap_or("-").to_string(),
+                    Err(e) => e.message.clone(),
+                };
+                tracing::info!(session_id = %self.session_id, seq, %stop, "an earlier prompt of the turn answered: the turn goes on");
+                vec![]
+            }
+            None => vec![],
+        }
+    }
+
+    /// A turn of the agent's own is over when it is quiet: no update for
+    /// [`AcpOptions::own_turn_settle`] after a `usage_update` (the end of a step of the model),
+    /// else for [`AcpOptions::own_turn_quiet`], with no call of it running (a daemon command
+    /// runs on) and nothing asked.
+    fn quiet_end(&mut self, settle: Duration, quiet: Duration) -> Vec<AdapterEvent> {
+        let Some(t) = &self.turn else {
+            return vec![];
+        };
+        if t.prompt.is_some()
+            || !self.asked.is_empty()
+            || t.tools.keys().any(|k| !self.daemons.contains(k))
+            || self.last_update.elapsed() < if self.settled { settle } else { quiet }
+        {
+            return vec![];
+        }
+        self.end_turn(Ok(json!({"stopReason": "end_turn"})))
+    }
+
+    /// The end of the running turn with `r`, the answer to its last `session/prompt` (a turn
+    /// of the agent's own: what its end counts as).
     fn end_turn(&mut self, r: Result<Value, RpcError>) -> Vec<AdapterEvent> {
         let mut out = Vec::new();
         self.flush_thinking(&mut out);
         let Some(turn) = self.turn.take() else {
             return out;
         };
+        let own = turn.prompt.is_none();
         let stop = match &r {
             Ok(v) => v["stopReason"].as_str().unwrap_or("end_turn").to_string(),
             Err(_) => "error".into(),
@@ -595,7 +754,7 @@ impl Shared {
             Err(e) => out.push(self.event(EventKind::AgentMessage {
                 text: format!("The agent failed the turn: {}", e.message),
                 r#final: true,
-                in_reply_to: Some(turn.input),
+                in_reply_to: turn.input,
                 runtime: true,
                 interrupted: false,
                 refusal: false,
@@ -607,7 +766,7 @@ impl Shared {
                     out.push(self.event(EventKind::AgentMessage {
                         text: turn.text.clone(),
                         r#final: false,
-                        in_reply_to: Some(turn.input),
+                        in_reply_to: turn.input,
                         runtime: false,
                         interrupted: true,
                         refusal: false,
@@ -615,37 +774,29 @@ impl Shared {
                     }));
                 }
             }
+            // A turn of the agent's own that wrote nothing answers nothing.
+            Ok(_) if own && turn.text.trim().is_empty() => {}
             Ok(_) => out.push(self.event(EventKind::AgentMessage {
                 text: turn.text.clone(),
                 r#final: true,
-                in_reply_to: Some(turn.input),
+                in_reply_to: turn.input,
                 runtime: false,
                 interrupted: false,
                 refusal: stop == "refusal",
                 approval_turn: false,
             })),
         }
-        // The turn's tokens where the agent reports them (`usage` of the answer, not yet part
-        // of ACP v1), the context as `usage_update` last told it.
-        let usage = r.as_ref().ok().map(|v| &v["usage"]);
-        let tok = |k: &str| usage.and_then(|u| u[k].as_u64());
-        let (input_tokens, output_tokens) = (tok("inputTokens"), tok("outputTokens"));
-        // Agents differ on whether `inputTokens` holds the cache: when it and the output add
-        // up to `totalTokens`, it does (the check the Strands SDK documents), and
-        // `input_tokens` is the part outside the cache, as for every runtime.
-        let input_tokens = match (input_tokens, output_tokens, tok("totalTokens")) {
-            (Some(i), Some(o), Some(t)) if i.saturating_add(o) == t => Some(
-                i.saturating_sub(tok("cachedReadTokens").unwrap_or(0))
-                    .saturating_sub(tok("cachedWriteTokens").unwrap_or(0)),
-            ),
-            (i, _, _) => i,
-        };
-        if input_tokens.is_some() || output_tokens.is_some() || self.context.is_some() {
+        // The turn's tokens, those of earlier prompts of it included, the context as
+        // `usage_update` last told it.
+        let tokens = turn
+            .tokens
+            .add(r.as_ref().ok().map(Tokens::of).unwrap_or_default());
+        if tokens.input.is_some() || tokens.output.is_some() || self.context.is_some() {
             out.push(self.event(EventKind::Usage {
-                input_tokens: input_tokens.unwrap_or(0),
-                output_tokens: output_tokens.unwrap_or(0),
-                cache_read: tok("cachedReadTokens"),
-                cache_write: tok("cachedWriteTokens"),
+                input_tokens: tokens.input.unwrap_or(0),
+                output_tokens: tokens.output.unwrap_or(0),
+                cache_read: tokens.cache_read,
+                cache_write: tokens.cache_write,
                 cost_usd: None,
                 cost_tokens: None,
                 session_cost_usd: self.cost,
@@ -660,11 +811,15 @@ impl Shared {
         out.push(self.event(EventKind::Status {
             state: SessionState::Idle,
             detail: None,
-            in_reply_to: Some(turn.input),
+            in_reply_to: turn.input,
         }));
-        out.push(AdapterEvent::TurnEnded {
-            carried: vec![],
-            dropped: vec![],
+        out.push(if own {
+            AdapterEvent::OwnTurnEnded
+        } else {
+            AdapterEvent::TurnEnded {
+                carried: vec![],
+                dropped: vec![],
+            }
         });
         out
     }
@@ -1158,6 +1313,17 @@ impl Handler for SessionHandler {
         let events = self.shared.lock().unwrap().update(&params["update"]);
         self.send(events).await;
     }
+
+    async fn response(&self, rpc: &Arc<Rpc>, v: &Value) {
+        let seq = v["id"]
+            .as_u64()
+            .and_then(|id| self.shared.lock().unwrap().prompt_ids.remove(&id));
+        if let Some(seq) = seq {
+            let events = self.shared.lock().unwrap().answered(seq, answer_of(v));
+            self.send(events).await;
+        }
+        rpc.resolve(v);
+    }
 }
 
 /// A running agent process.
@@ -1172,7 +1338,93 @@ struct Run {
     /// The process's own ssh-agent; it stops with the process.
     _ssh_agent: Option<crate::ssh::SshAgent>,
     reader: tokio::task::JoinHandle<()>,
+    /// Ends a turn of the agent's own once it is quiet ([`Shared::quiet_end`]).
+    watcher: tokio::task::JoinHandle<()>,
     session_caps: Caps,
+}
+
+impl Run {
+    /// Sends `session/prompt` number `seq` with `text`; its answer goes to the turn
+    /// ([`Shared::answered`]). A connection that ended is [`AgentGone`]: the process, if it
+    /// still runs, is ended, so that its `Exited` comes and the supervisor starts it again.
+    async fn prompt(
+        &self,
+        session: String,
+        seq: u64,
+        text: &str,
+        kill_grace: Duration,
+        events: EventSink,
+    ) -> anyhow::Result<()> {
+        let sent = self
+            .rpc
+            .send_noting(
+                "session/prompt",
+                json!({
+                    "sessionId": session,
+                    "prompt": [{"type": "text", "text": text}],
+                }),
+                |id| {
+                    self.shared.lock().unwrap().prompt_ids.insert(id, seq);
+                },
+            )
+            .await;
+        if sent.is_err() {
+            self.shared
+                .lock()
+                .unwrap()
+                .prompt_ids
+                .retain(|_, s| *s != seq);
+        }
+        match sent {
+            Ok(rx) => {
+                self.on_closed(seq, rx, events);
+                Ok(())
+            }
+            Err(e) if e == RpcError::closed() => {
+                if !self.gone.load(Ordering::SeqCst) {
+                    let (signal, gone) = (self.signal.clone(), self.gone.clone());
+                    let _ = signal(Sig::Terminate);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(kill_grace).await;
+                        if !gone.load(Ordering::SeqCst) {
+                            let _ = signal(Sig::Kill);
+                        }
+                    });
+                }
+                Err(AgentGone(format!("session/prompt: {e}")).into())
+            }
+            Err(e) => bail!("session/prompt: {e}"),
+        }
+    }
+
+    /// The connection ended before prompt `seq` was answered (an answer that came is handled
+    /// by [`SessionHandler::response`]).
+    fn on_closed(
+        &self,
+        seq: u64,
+        rx: tokio::sync::oneshot::Receiver<Result<Value, RpcError>>,
+        events: EventSink,
+    ) {
+        let (shared, gone) = (self.shared.clone(), self.gone.clone());
+        tokio::spawn(async move {
+            let r = rx.await.unwrap_or_else(|_| Err(RpcError::closed()));
+            if r.as_ref().err() != Some(&RpcError::closed()) {
+                return;
+            }
+            // A process that died ends the turn through `Exited`.
+            if gone.load(Ordering::SeqCst) {
+                let mut s = shared.lock().unwrap();
+                if s.turn.as_ref().is_some_and(|t| t.prompt == Some(seq)) {
+                    s.turn = None;
+                }
+                return;
+            }
+            let out = shared.lock().unwrap().answered(seq, r);
+            for e in out {
+                let _ = events.send(e).await;
+            }
+        });
+    }
 }
 
 pub struct AcpAdapter {
@@ -1260,6 +1512,11 @@ impl AcpAdapter {
             confirmed: false,
             context: None,
             cost: None,
+            prompt_seq: 0,
+            prompt_ids: HashMap::new(),
+            daemons: BTreeSet::new(),
+            last_update: Instant::now(),
+            settled: false,
         }));
         let reader = tokio::spawn(read_loop(
             spawned.stdout,
@@ -1311,6 +1568,20 @@ impl AcpAdapter {
                 exited.notify_waiters();
             });
         }
+        let watcher = {
+            let (shared, events, gone) = (shared.clone(), self.events.clone(), gone.clone());
+            let (settle, quiet) = (self.opts.own_turn_settle, self.opts.own_turn_quiet);
+            let tick = (settle / 4).clamp(Duration::from_millis(10), Duration::from_millis(500));
+            tokio::spawn(async move {
+                while !gone.load(Ordering::SeqCst) {
+                    tokio::time::sleep(tick).await;
+                    let out = shared.lock().unwrap().quiet_end(settle, quiet);
+                    for e in out {
+                        let _ = events.send(e).await;
+                    }
+                }
+            })
+        };
         let run = Run {
             rpc: rpc.clone(),
             shared: shared.clone(),
@@ -1321,6 +1592,7 @@ impl AcpAdapter {
             gone,
             _ssh_agent: ssh_agent,
             reader,
+            watcher,
             session_caps: Caps::default(),
         };
         self.run = Some(run);
@@ -1686,80 +1958,157 @@ impl Adapter for AcpAdapter {
         if run.gone.load(Ordering::SeqCst) {
             return Err(AgentGone("it exited".into()).into());
         }
-        let session = {
+        let mut early = Vec::new();
+        let (session, seq, joined) = {
             let mut s = run.shared.lock().unwrap();
-            s.turn = Some(Turn {
-                input: input.event_id,
-                text: String::new(),
-                thinking: String::new(),
-                tools: HashMap::new(),
-            });
-            s.acp_session.clone().context("no session")?
-        };
-        let rx = match run
-            .rpc
-            .send(
-                "session/prompt",
-                json!({
-                    "sessionId": session,
-                    "prompt": [{"type": "text", "text": input.text}],
-                }),
-            )
-            .await
-        {
-            Ok(rx) => rx,
-            Err(e) => {
-                run.shared.lock().unwrap().turn = None;
-                if e == RpcError::closed() {
-                    // The connection ended: the process is gone or going. One that still runs is
-                    // ended, so that its `Exited` comes and the supervisor starts it again.
-                    if !run.gone.load(Ordering::SeqCst) {
-                        let (signal, gone, grace) =
-                            (run.signal.clone(), run.gone.clone(), self.opts.kill_grace);
-                        let _ = signal(Sig::Terminate);
-                        tokio::spawn(async move {
-                            tokio::time::sleep(grace).await;
-                            if !gone.load(Ordering::SeqCst) {
-                                let _ = signal(Sig::Kill);
-                            }
-                        });
-                    }
-                    return Err(AgentGone(format!("session/prompt: {e}")).into());
-                }
-                bail!("session/prompt: {e}");
+            let session = s.acp_session.clone().context("no session")?;
+            s.prompt_seq += 1;
+            let seq = s.prompt_seq;
+            // A turn the agent runs by itself takes the input (`steer`, or it began just now):
+            // the turn goes on as the input's, and its text so far answers nothing.
+            let joined = s.turn.as_ref().is_some_and(|t| t.prompt.is_none());
+            if joined {
+                s.flush_text(&mut early);
+            } else {
+                s.turn = Some(Turn::default());
             }
+            let t = s.turn.as_mut().expect("a turn is set");
+            t.input = Some(input.event_id);
+            t.prompt = Some(seq);
+            (session, seq, joined)
         };
+        for e in early {
+            let _ = self.events.send(e).await;
+        }
+        let sent = run
+            .prompt(
+                session,
+                seq,
+                &input.text,
+                self.opts.kill_grace,
+                self.events.clone(),
+            )
+            .await;
+        if let Err(e) = sent {
+            {
+                let mut s = run.shared.lock().unwrap();
+                if joined {
+                    if let Some(t) = s.turn.as_mut().filter(|t| t.prompt == Some(seq)) {
+                        t.input = None;
+                        t.prompt = None;
+                    }
+                } else {
+                    s.turn = None;
+                }
+            }
+            return Err(e);
+        }
         let _ = self
             .events
             .send(AdapterEvent::InputAccepted {
                 event_id: input.event_id,
-                joined: false,
+                joined,
             })
             .await;
-        let (shared, events, gone) = (run.shared.clone(), self.events.clone(), run.gone.clone());
-        tokio::spawn(async move {
-            let r = rx.await.unwrap_or_else(|_| Err(RpcError::closed()));
-            // A process that died ends the turn through `Exited`.
-            if r.as_ref().err() == Some(&RpcError::closed()) && gone.load(Ordering::SeqCst) {
-                shared.lock().unwrap().turn = None;
-                return;
-            }
-            let out = shared.lock().unwrap().end_turn(r);
-            for e in out {
-                let _ = events.send(e).await;
-            }
-        });
         Ok(())
+    }
+
+    fn can_inject(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| {
+            let s = r.shared.lock().unwrap();
+            s.agent.steer == AcpSteer::Prompt
+                && s.asked.is_empty()
+                && s.turn.as_ref().is_some_and(|t| t.prompt.is_some())
+        })
+    }
+
+    fn runs_own_turn(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| {
+            let s = r.shared.lock().unwrap();
+            s.turn.as_ref().is_some_and(|t| t.prompt.is_none())
+        })
+    }
+
+    fn own_turn_takes_input(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| {
+            let s = r.shared.lock().unwrap();
+            s.agent.steer == AcpSteer::Prompt && s.asked.is_empty()
+        })
+    }
+
+    /// `steer = "prompt"`: another `session/prompt`, whose answer now ends the turn; the
+    /// earlier one's answer ends nothing ([`Shared::answered`]).
+    async fn inject_with(
+        &mut self,
+        input: &SessionInput,
+        _files: &[crate::inbox::InboxFile],
+    ) -> anyhow::Result<bool> {
+        if !self.can_inject() {
+            return Ok(false);
+        }
+        let run = self.run.as_ref().context("no agent process")?;
+        let (session, seq, before) = {
+            let mut s = run.shared.lock().unwrap();
+            let session = s.acp_session.clone().context("no session")?;
+            s.prompt_seq += 1;
+            let seq = s.prompt_seq;
+            let Some(t) = s.turn.as_mut() else {
+                return Ok(false);
+            };
+            (session, seq, t.prompt.replace(seq))
+        };
+        let sent = run
+            .prompt(
+                session,
+                seq,
+                &input.text,
+                self.opts.kill_grace,
+                self.events.clone(),
+            )
+            .await;
+        if let Err(e) = sent {
+            {
+                if let Some(t) = run
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .turn
+                    .as_mut()
+                    .filter(|t| t.prompt == Some(seq))
+                {
+                    t.prompt = before;
+                }
+            }
+            // The process is gone: the input waits, and the new process gets it.
+            if e.is::<AgentGone>() {
+                return Ok(false);
+            }
+            return Err(e);
+        }
+        tracing::info!(session_id = %self.session_id, event_id = %input.event_id, "input sent into the running turn as another session/prompt");
+        let _ = self
+            .events
+            .send(AdapterEvent::InputAccepted {
+                event_id: input.event_id,
+                joined: true,
+            })
+            .await;
+        Ok(true)
     }
 
     async fn stop(&mut self) -> anyhow::Result<()> {
         let Some(run) = &self.run else {
             return Ok(());
         };
-        let (session, in_turn, ids, cancels) = {
+        let (session, stopping, ids, cancels) = {
             let mut s = run.shared.lock().unwrap();
-            let (ids, cancels) = s.cancel_asked(CancelReason::Stopped);
-            (s.acp_session.clone(), s.turn.is_some(), ids, cancels)
+            let (ids, mut cancels) = s.cancel_asked(CancelReason::Stopped);
+            // A turn of the agent's own has no prompt to answer `cancelled`: it ends here.
+            if s.turn.as_ref().is_some_and(|t| t.prompt.is_none()) {
+                cancels.extend(s.end_turn(Ok(json!({"stopReason": "cancelled"}))));
+            }
+            let stopping = s.turn.as_ref().and_then(|t| t.prompt);
+            (s.acp_session.clone(), stopping, ids, cancels)
         };
         for id in ids {
             run.rpc
@@ -1775,8 +2124,8 @@ impl Adapter for AcpAdapter {
                 .notify("session/cancel", json!({"sessionId": session}))
                 .await;
         }
-        if in_turn {
-            // An agent that does not end its turn is ended.
+        if let Some(seq) = stopping {
+            // An agent that does not end its turn is ended; a later turn is not this one.
             let (shared, signal, grace, kill_grace) = (
                 run.shared.clone(),
                 run.signal.clone(),
@@ -1785,7 +2134,8 @@ impl Adapter for AcpAdapter {
             );
             tokio::spawn(async move {
                 tokio::time::sleep(grace).await;
-                if shared.lock().unwrap().turn.is_some() {
+                let prompt = shared.lock().unwrap().turn.as_ref().and_then(|t| t.prompt);
+                if prompt == Some(seq) {
                     tracing::warn!(
                         "the ACP agent did not end its turn after session/cancel: ended"
                     );
@@ -1815,6 +2165,7 @@ impl Adapter for AcpAdapter {
             }
         }
         run.reader.abort();
+        run.watcher.abort();
         run.rpc.close();
         Ok(())
     }

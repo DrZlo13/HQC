@@ -55,6 +55,11 @@ pub enum AdapterEvent {
         carried: Vec<Uuid>,
         dropped: Vec<Uuid>,
     },
+    /// A turn the runtime ran by itself ([`Adapter::runs_own_turn`]) is over, and no input of
+    /// ours went into it (ACP: the agent went quiet after a turn it began with no
+    /// `session/prompt` open, SPEC §8.2). The turn of ours, if one was handed meanwhile, goes
+    /// on; what waited for the end may go.
+    OwnTurnEnded,
     /// The runtime took the inputs written with [`Adapter::input_quiet_with`] into the agent's
     /// history, without a turn (Claude Code: the `result` with `num_turns: 0` that lists them
     /// in `user_message_uuids`, also when it took several at once), each once, in the order the
@@ -273,6 +278,13 @@ pub trait Adapter: Send {
     /// §17.3) wait for it. By default never.
     fn runs_own_turn(&self) -> bool {
         false
+    }
+    /// Whether input handed with [`Adapter::input_with`] while the runtime runs a turn of its
+    /// own goes into that turn (Claude Code: the CLI takes the line into it or runs it next by
+    /// itself). False: the input waits until that turn is over ([`AdapterEvent::OwnTurnEnded`];
+    /// ACP without `steer`, or with a permission request open). By default true.
+    fn own_turn_takes_input(&self) -> bool {
+        true
     }
     /// Writes input into the running turn, as [`Adapter::input_with`] does at its start; the
     /// runtime takes it at its next step, or runs it next by itself (see

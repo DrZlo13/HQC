@@ -298,6 +298,7 @@ fn shape(events: &[AdapterEvent]) -> Vec<String> {
         let s = match ev {
             AdapterEvent::InputAccepted { .. } => "accepted".into(),
             AdapterEvent::TurnEnded { .. } => "turn_ended".into(),
+            AdapterEvent::OwnTurnEnded => "own_turn_ended".into(),
             AdapterEvent::Subagents(n) => format!("subagents:{n}"),
             AdapterEvent::BackgroundTasks(n) => format!("background_tasks:{n}"),
             AdapterEvent::Exited { .. } => "exited".into(),

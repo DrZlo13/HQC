@@ -6862,6 +6862,10 @@ and the agent's text before it is a non-final message. A daemon command counts i
 `session.state.background_tasks` from its `tool_call` until its end (`completed`/`failed`), so
 `idle_timeout` does not stop the agent while one runs (§17.3); a process that exits takes the
 count with it. An agent that sends no update with no turn running is not affected.
+Known limitations (owner's decision, 2026-12-03):
+- a move (§5.3) stops a running daemon command with the process; the agent's next input says how
+  many background tasks it stopped;
+- a daemon command whose end the agent never reports keeps the session up past `idle_timeout`.
 
 Steering (since 0.310): ACP v1 defines no input during a turn, so it is per agent: `steer =
 "prompt"` in its table (§14; off by default). Then a waiting input that may join (§17.2) goes into
@@ -9680,6 +9684,10 @@ answers it at once with no text and goes on with both under the new one). A turn
 handled in its place among the updates; the Stop's 10 s limit no longer ends a turn begun after
 it. Adapter contract: `AdapterEvent::OwnTurnEnded` and `Adapter::own_turn_takes_input` (the
 supervisor holds input for the end of such a turn).
+
+Known limitations: a move stops a running daemon command (the next input's note on stopped
+background tasks says so); a daemon whose end the agent never reports keeps the session past
+`idle_timeout`. The quiet times (3 s, 30 s) are constants.
 
 ### 0.307 → 0.309 (Antigravity's commands go through the worker's rules)
 §8.2: the command of an ACP `execute` call is read from `rawInput.CommandLine` too, as

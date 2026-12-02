@@ -65,6 +65,10 @@
 //!   worker sends `status running` before that ack, which opens the turn on the hub, as the
 //!   engine sends none for a turn of carried inputs), one the runtime will not take
 //!   goes back to the head of the queue, as does every one not taken when the process exits.
+//! - A runtime that cannot take input into a turn it runs by itself
+//!   ([`Adapter::own_turn_takes_input`] false: ACP without `steer`) gets the next input only
+//!   after that turn's end ([`AdapterEvent::OwnTurnEnded`], which also lets a waiting move go);
+//!   a turn of ours handed meanwhile is not ended by it.
 //! - `subagents` (Claude Code: [`AdapterEvent::Subagents`]) and `background_tasks`
 //!   ([`AdapterEvent::BackgroundTasks`]) are repeated in every `session.state` like `title`,
 //!   0 when the agent is stopped; so are `foreground_calls` ([`AdapterEvent::ForegroundCalls`]),
@@ -2592,6 +2596,11 @@ impl Session {
             if !self.quiet_out.is_empty() {
                 return;
             }
+            // A runtime that cannot take input into a turn it runs by itself (ACP without
+            // `steer`): the input waits for that turn's end, `OwnTurnEnded`, which pumps again.
+            if self.adapter.runs_own_turn() && !self.adapter.own_turn_takes_input() {
+                return;
+            }
             // What is quiet and still queued now waits for the end of the turn of the runtime's
             // own: the first input that is not quiet goes.
             let Some(at) = self.queue.iter().position(|q| !q.quiet) else {
@@ -3355,6 +3364,17 @@ impl Session {
                         self.send_state();
                     }
                     _ => {}
+                }
+                self.restart_for_move().await;
+                self.pump().await;
+            }
+            // The runtime's own turn is over: a turn of ours handed meanwhile goes on, and what
+            // waited for the end (a move, input that could not join it) goes.
+            AdapterEvent::OwnTurnEnded => {
+                // A Stop of that turn is complete, as `end_turn` takes it at a turn of ours.
+                if self.turn.is_none() {
+                    self.stop_asked = false;
+                    self.stop_quiet = false;
                 }
                 self.restart_for_move().await;
                 self.pump().await;

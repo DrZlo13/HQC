@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.309, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.310, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -6837,8 +6837,44 @@ non-final `agent.message`, then `tool.call` (the agent's title, `rawInput` as `a
 lines; longer than its preview, uploaded whole), `plan` → `tasks`, `available_commands_update`
 → the slash commands, `session_info_update` → the runtime title, `usage_update` → the context of
 the next `usage`. `session/cancel` is Stop; an agent that has not ended its turn 10 s later is
-ended. Images, side questions, quiet input, input into a running turn, moves, copies, subagent
-lists, the mirror (§9) and providers are not available to ACP agents.
+ended (that turn only: one begun since is not). An answer to `session/prompt` is handled where it
+comes among the agent's updates (since 0.310): an update after it is not part of the turn it
+ended. Images, side questions, quiet input, moves, copies, subagent lists, the mirror (§9) and
+providers are not available to ACP agents; input into a running turn only with `steer` (below).
+
+Turns of the agent's own (since 0.310): an `agent_message_chunk`, `agent_thought_chunk`,
+`tool_call` or `plan` with no turn running, or the end (`tool_call_update` `completed`/`failed`)
+of a daemon command, opens a turn the agent runs by itself, as Claude Code does after a
+background task (§8.1): `status running` with no `in_reply_to`, the session busy
+(`runs_own_turn`: `idle_timeout` and a move wait for it, §17.3, §5.3). Antigravity CLI 1.5.22 does
+this when a daemon command it started (`rawInput.IsDaemon: true`) ends after the turn: it
+reports the call's end, writes about it and sends a `usage_update`, all with no `session/prompt`
+open and no mark of a turn's start or end. ACP has no such mark, so the turn ends when the agent
+is quiet: 3 s after its last update when that was a `usage_update` (Antigravity CLI sends one when
+a step of the model ends), else 30 s, and never while a call of that turn runs (a daemon command
+runs on) or a permission request is open; a later update opens a turn again. Its end is that of a
+turn (its text the final `agent.message`, with no `in_reply_to` and none when it wrote nothing,
+then `usage` with the context, `status idle`), and a Stop ends it at once (`session/cancel` all
+the same; its text an `interrupted` message). Input that comes meanwhile waits for its end,
+unless the agent has `steer`: then it goes in as a `session/prompt` at once (with no permission
+request open), the turn goes on as that input's, acked `joined` as for Claude Code (0.251),
+and the agent's text before it is a non-final message. A daemon command counts in
+`session.state.background_tasks` from its `tool_call` until its end (`completed`/`failed`), so
+`idle_timeout` does not stop the agent while one runs (§17.3); a process that exits takes the
+count with it. An agent that sends no update with no turn running is not affected.
+Known limitations (owner's decision, 2026-12-03):
+- a move (§5.3) stops a running daemon command with the process; the agent's next input says how
+  many background tasks it stopped;
+- a daemon command whose end the agent never reports keeps the session up past `idle_timeout`.
+
+Steering (since 0.310): ACP v1 defines no input during a turn, so it is per agent: `steer =
+"prompt"` in its table (§14; off by default). Then a waiting input that may join (§17.2) goes into
+the running turn while the agent asks nothing, as another `session/prompt`, acked `joined` once
+sent. The answer to an earlier prompt of the turn ends nothing (its tokens are counted with the
+turn's); the answer to the last one ends the turn, whose final message answers the turn's own
+input. Seen live with Antigravity CLI 1.5.22: it answers the earlier prompt at once with
+`end_turn` and no text, and goes on with both under the new one, whose stream also carries the
+answer to the first, then its `end_turn`.
 
 Exit (since 0.289): a process that exits by itself takes its run state with it (the process, the
 connection, the agent's session handle): the worker reports it stopped (a turn it was running
@@ -8264,7 +8300,9 @@ The worker's local config is the only source of truth for:
   none: nowhere), `modes = {ask?, auto?, allow_all?}` (the agent's own mode or config-option ids),
   `allow_all_args` (start arguments for Allow all, for an agent that needs a flag; with
   `[permissions] allow_all` only), `warning` (one line `hqc-worker env` prints beside the agent
-  and the worker logs at start); a name is `[a-z0-9_-]{1,32}`; checked at load;
+  and the worker logs at start), `steer` (since 0.310: `"off"`, the default, or `"prompt"`: input
+  goes into a running turn as another `session/prompt`, for an agent known to take it, §8.2); a
+  name is `[a-z0-9_-]{1,32}`; checked at load;
 - `codex` (since 0.266, §8.6) — `[codex]`: `command` (absolute) and `environments` (whose folders
   may run it; none: nowhere); checked at load;
 - `allow_foreign_sessions`, `share_local_models`;
@@ -9018,7 +9056,8 @@ and the CLI took it into its turn), so the hub keeps its `joined_after` and the 
 where the agent took it; a run of a schedule taken so gets a plain `ack`, and so does an `hqc_ask`, whose header says to reply with the final message: that final message answers it by `in_reply_to`, which the plain ack leaves to the turn it opens. The
 CLI's `result` still ends that turn, and an input the CLI runs after it gets a plain `ack`. Before
 0.251 both got a plain `ack`, and the message stood at its own `seq`, above the steps the agent
-made before it took it. An input
+made before it took it. An ACP agent (since 0.310, §8.2) takes input into a turn of hqc's or of
+its own only with `steer = "prompt"`; without it the input waits for the end of either. An input
 the CLI cancels after a `session.stop` (a carried input on a second Stop) fails, not retryable,
 instead of going back to the queue: the person cancelled it. Since 0.231 the owner's own Stop of a
 turn that runs (`session.stop {quiet: true}`: the stop button, a room's Stop; a pause's stop is none
@@ -9631,6 +9670,25 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.309 → 0.310 (ACP: turns the agent begins by itself, steering by another prompt)
+§8.2: Antigravity CLI 1.5.22 goes on by itself when a daemon command it started ends after the
+turn (raw ACP log: `end_turn` at 15 s, then at 110 s the call's end, text and a `usage_update`
+with no `session/prompt` open). The worker sent that text as deltas only: no final message, no
+usage, the session idle (the queue could send a prompt into that turn) and `idle_timeout` could
+stop the agent while the daemon ran. Now an update with no turn running opens a turn of the
+agent's own, held to its final message and usage and ended once the agent is quiet (3 s after a
+`usage_update`, else 30 s), and a daemon command counts as a background task until it ends.
+Steering for an agent that takes it: `steer = "prompt"` in `[acp_agents.<name>]` (§14) sends
+input that may join as another `session/prompt`; the earlier prompt's answer ends nothing (agy
+answers it at once with no text and goes on with both under the new one). A turn's answer is now
+handled in its place among the updates; the Stop's 10 s limit no longer ends a turn begun after
+it. Adapter contract: `AdapterEvent::OwnTurnEnded` and `Adapter::own_turn_takes_input` (the
+supervisor holds input for the end of such a turn).
+
+Known limitations: a move stops a running daemon command (the next input's note on stopped
+background tasks says so); a daemon whose end the agent never reports keeps the session past
+`idle_timeout`. The quiet times (3 s, 30 s) are constants.
+
 ### 0.307 → 0.309 (Antigravity's commands go through the worker's rules)
 §8.2: the command of an ACP `execute` call is read from `rawInput.CommandLine` too, as
 Antigravity CLI's `run_command` sends it (`{"CommandLine": "sleep 40", "IsDaemon": false,

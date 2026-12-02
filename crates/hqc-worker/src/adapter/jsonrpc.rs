@@ -86,9 +86,21 @@ impl Rpc {
         method: &str,
         params: Value,
     ) -> Result<oneshot::Receiver<Result<Value, RpcError>>, RpcError> {
+        self.send_noting(method, params, |_| {}).await
+    }
+
+    /// [`Rpc::send`] that gives the request's id to `note` before it is written, so that a
+    /// [`Handler::response`] can know its answer, which may come at once.
+    pub async fn send_noting(
+        &self,
+        method: &str,
+        params: Value,
+        note: impl FnOnce(u64),
+    ) -> Result<oneshot::Receiver<Result<Value, RpcError>>, RpcError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
+        note(id);
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         if let Err(e) = self.write(&msg).await {
             self.pending.lock().unwrap().remove(&id);
@@ -128,14 +140,7 @@ impl Rpc {
         let Some(tx) = self.pending.lock().unwrap().remove(&id) else {
             return;
         };
-        let r = match v.get("error") {
-            Some(e) => Err(RpcError {
-                code: e["code"].as_i64().unwrap_or(0),
-                message: e["message"].as_str().unwrap_or("error").to_string(),
-            }),
-            None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
-        };
-        let _ = tx.send(r);
+        let _ = tx.send(answer_of(v));
     }
 
     /// Fails every request still waiting: the connection is gone.
@@ -146,11 +151,27 @@ impl Rpc {
     }
 }
 
+/// The result or the error of an answer `v`.
+pub fn answer_of(v: &Value) -> Result<Value, RpcError> {
+    match v.get("error") {
+        Some(e) => Err(RpcError {
+            code: e["code"].as_i64().unwrap_or(0),
+            message: e["message"].as_str().unwrap_or("error").to_string(),
+        }),
+        None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+    }
+}
+
 /// What the agent sends on its own: requests and notifications.
 #[async_trait]
 pub trait Handler: Send + Sync {
     async fn request(&self, rpc: &Arc<Rpc>, id: Value, method: &str, params: Value);
     async fn notification(&self, method: &str, params: Value);
+    /// An answer to one of our requests, in its place among the agent's messages; by default
+    /// only handed to the request's waiter ([`Rpc::resolve`]).
+    async fn response(&self, rpc: &Arc<Rpc>, v: &Value) {
+        rpc.resolve(v);
+    }
 }
 
 pub struct NoHandler;
@@ -188,7 +209,7 @@ pub async fn read_loop(
                 let params = v.get("params").cloned().unwrap_or(Value::Null);
                 handler.notification(m, params).await
             }
-            (None, Some(_)) => rpc.resolve(&v),
+            (None, Some(_)) => handler.response(&rpc, &v).await,
             (None, None) => {}
         }
     }

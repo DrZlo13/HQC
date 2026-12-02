@@ -4414,6 +4414,38 @@ async fn an_input_taken_into_the_runtimes_own_turn_is_joined() {
     w.stop().await;
 }
 
+// SPEC §8.2: a runtime that cannot take input into a turn it runs by itself (ACP without
+// `steer`) gets the input once that turn is over (`OwnTurnEnded`), as a turn of its own.
+#[tokio::test]
+async fn an_input_waits_for_the_end_of_an_own_turn_that_takes_none() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let b = Uuid::now_v7();
+
+    adapters.set_own_turn(true);
+    adapters.set_own_turn_refuses_input(true);
+    let fb = c.frame("session.input", input(sid, b, "B")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !has_call(input_call(sid, b))(&adapters.calls()),
+        "no input during the runtime's own turn"
+    );
+    adapters.set_own_turn(false);
+    adapters.emit(sid, AdapterEvent::OwnTurnEnded).await;
+    adapters
+        .wait_for("B given", has_call(input_call(sid, b)))
+        .await;
+    adapters.accept_input(sid, b).await;
+    assert_eq!(ack_of(&mut c, &fb).await["payload"], json!({"event_id": b}));
+    w.stop().await;
+}
+
 // SPEC §17.2: a person's input goes past the waiting inputs in front of it that are no person's
 // and cannot join (runs of schedules); they keep their places and run as turns of their own
 // after the turn, in order.

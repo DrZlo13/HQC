@@ -169,7 +169,7 @@ describe('layout widths', () => {
   it("the user's quick messages in Settings stand across the page, as the project settings' section", () => {
     // The page's body lines its parts up at their own width (`align-items: flex-start`).
     expect(rule('.page-body')['align-items']).toBe('flex-start');
-    expect(rule('.settings-quick')['align-self']).toBe('stretch');
+    expect(rule('.settings-quick, .settings-reactions')['align-self']).toBe('stretch');
   });
 
   it("an option's box keeps its 18px beside a long description, the Other field takes the rest", () => {

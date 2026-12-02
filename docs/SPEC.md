@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.305, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.306, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -185,7 +185,7 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 (OpenRouter, Anthropic API; encrypted with the hub's master key, which lives in the hub's
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
-`look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`.
+`look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -231,6 +231,16 @@ messages: texts (`text[]`, empty by default) that every project's chat offers be
 project's own (§3 Project `quick_messages`, §6 client layout), in the order the user keeps them,
 the same on every device (`PATCH /api/me`, §6). The same rules as a project's list: each at least
 one character other than whitespace and at most 10 000 characters, at most 100.
+
+`reactions` (since 0.306, hub migration `0069_user_reactions`) — the emoji the user may put on a
+piece of an agent's text (§6 the feed), in the order the panel shows them, the same on every
+device (`PATCH /api/me`, §6): entries `{emoji, meaning, quiet}`, `meaning` what the emoji says
+to the agent, `quiet` that it goes into the agent's history without a turn (§5.3). Stored as
+`jsonb`; null, read as the defaults, until the user saves a list. The defaults: 👍 "Done", 👎 "Done badly: I
+disagree with the decision", ✋ "Stop doing this, it is garbage", ❓ "Explain, I did not
+understand", 👌 "Noted: do not remind me of it again, I remember" (the only quiet one). At most
+20 entries; an emoji at least one character other than whitespace and at most 16 characters, no
+two the same; a meaning at least one character other than whitespace and at most 500 characters.
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -679,7 +689,7 @@ the client renders only them. The "source" column is the component that produces
 
 | type | payload | source |
 |---|---|---|
-| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a 👌 reaction, set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's message, `{emoji, seq, quote, at, len}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` one of 👍 👎 ✋ ❓ 👌, `seq` the session's `agent.message` the piece is in, `quote` the selected text, `at` the letters and digits of that message before the piece, `len` (counted the same way) those of the piece; `text` is the quote's `> ` lines and the emoji, what Quote and a typed emoji give; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
+| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's message, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's `agent.message` the piece is in, `quote` the selected text, `at` the letters and digits of that message before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
 | `agent.delta` | `text`, `reset?` (since 0.161: `true` when the runtime abandoned the attempt that wrote the text so far, which the hub and the client drop, and (since 0.208) the thinking being written with it, §6, §8.1; `text` is then empty; absent when false), `thinking?` (since 0.208: `true` for a piece of the agent's thinking being written, not of its answer; absent when false; §6, §8.1) | adapter; transport only, not written to the database |
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind` and `stoppable`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
@@ -1038,7 +1048,7 @@ Hub → worker:
   message as `payload.joined: true` and sends it to clients with the `delivery` frame (§6).
   Since 0.231 `ack {event_id, quiet: true}` says the input waited when the owner pressed Stop
   (`session.stop {quiet: true}`, §5.3) or, since 0.303, came as `session.input {quiet: true}` (the
-  owner's 👌 reaction, §5.3), and the runtime wrote it into the agent's history without a
+  owner's reaction that goes without a turn, by default the 👌, §5.3), and the runtime wrote it into the agent's history without a
   turn (§8.1, §17.2): the hub
   marks it `delivered`, tells clients as for any delivery, clears the send buffer it carried
   and opens no turn; an `hqc_ask` it carried fails with "<address> was stopped before it took the
@@ -1300,7 +1310,9 @@ MCP calls (worker → hub → worker):
   `schedule_id` is not human whatever the frame says. The two exceptions are hqc's own notes that
   stand in front of a human input without taking its mark: a fork's first-input note and the
   worker's note of the background tasks a move stopped.
-  `quiet?` (since 0.303) — `true` on the owner's 👌 reaction (§6) to a Claude Code session: the
+  `quiet?` (since 0.303) — `true` on the owner's reaction (§6) to a Claude Code session whose
+  `reaction.quiet` is set (since 0.306 the user's choice in the list, §3 User `reactions`; by
+  default the 👌): the
   worker writes the input into the agent's history without a turn, as a quiet line of the owner's
   Stop (§8.1), and acks it `quiet`; absent when false (any other reaction, input or runtime). Such
   an input carries no `peer_prefix`: the buffered `send` messages wait for the next input, so that
@@ -1338,7 +1350,7 @@ MCP calls (worker → hub → worker):
   ended meanwhile and the input waits as before. `not_now`: the runtime cannot take it into a
   turn now (none runs, a request waits for an answer, a move waits, the turn answers an `hqc_ask`),
   the input is no person's plain message (a slash command, a capped one, one of another session,
-  a run of a schedule, a quiet one: the owner's 👌, since 0.303), or it is the turn's own input.
+  a run of a schedule, a quiet one: the owner's reaction without a turn, since 0.303), or it is the turn's own input.
 - `session.side_question` {session_id, event_id, question, history?[{question, response}]} →
   `ack` (since 0.232; examples `hub.session.side_question*.json`) — ask the agent a side
   question (§17.5; Claude Code: the `side_question` control request, §8.1). `event_id` is the
@@ -1924,16 +1936,19 @@ HTTP API (iteration 1 and projects with workspaces from iteration 2; the list is
 the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
-  thinking, project_sort, new_session_project_id, quick_messages, limit_notice_percent}`
-  (`api.me.json`; `limit_notice_percent` since 0.190: the hub's `HQC_LIMIT_NOTICE_PERCENT`, the
-  limit bar's threshold below, 70 from a hub before it; `thinking` since 0.295, `separate` from a
-  hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
-  project_sort?, new_session_project_id?, quick_messages?} (since 0.38, `api.me.patch.request.json`; an unknown
+  thinking, project_sort, new_session_project_id, quick_messages, reactions,
+  limit_notice_percent}` (`api.me.json`; `limit_notice_percent` since 0.190: the hub's
+  `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
+  since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
+  one is saved, the defaults, §3 User); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
+  project_sort?, new_session_project_id?, quick_messages?, reactions?} (since 0.38, `api.me.patch.request.json`; an unknown
   zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
   0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
   one, a blank message, one over 10 000 characters or more than 100: `400`, nothing stored,
-  not even another field of the request) → the same object;
+  not even another field of the request; `reactions` since 0.306: the whole list, replacing the
+  stored one, refused by the rules of §3 User `reactions` with `400`, nothing stored) → the same
+  object;
   later keys; `PUT /api/me/project_order` {project_ids} (since 0.64,
   `api.project_order.request.json`) → `{projects[]}` in that order: the user's own order of the
   project bar, kept per user (`users.project_order`); ids that are not the user's projects and
@@ -2354,10 +2369,12 @@ the rest is marked "later"):
   stored the first time. Since 0.172 a room's `user.message` has no `delivery`: its agents get
   the message in their input queues, each of a `council`, one of a `conversation` (§7.1.1).
   Since 0.303 `reaction` {emoji, seq, quote, at, len} makes the input the owner's reaction to a piece
-  of an agent's message, stored as `payload.reaction` (§4): `400` unless `emoji` is one of 👍 👎 ✋
-  ❓ 👌, `seq` names an `agent.message` of this session and `quote` holds a letter or a digit;
-  `at` and `len` are kept as given. A 👌 to a Claude Code session goes to the worker `quiet` (§5.3): into the
-  agent's history without a turn, read with the next message; another emoji, and a 👌 on another
+  of an agent's message, stored as `payload.reaction` (§4): `400` unless `emoji` is (since 0.306)
+  one of the posting user's `reactions` (§3 User), `seq` names an `agent.message` of this session
+  and `quote` holds a letter or a digit; `at` and `len` are kept as given, and since 0.306 the hub
+  writes `meaning` and `quiet` from the emoji's entry, whatever the request says. A reaction with
+  `quiet` to a Claude Code session goes to the worker `quiet` (§5.3): into the
+  agent's history without a turn, read with the next message; another, and a quiet one on another
   runtime, is an input as any
 - `POST /api/sessions/{id}/stop`, `/restart`, `/steer`, `/takeover`, `/archive`, `/unarchive`,
   `/retry` (§5.2). `/takeover` (§9.3) continues in hqc a session that VS Code was driving: `locked_by:
@@ -2433,7 +2450,7 @@ the rest is marked "later"):
   the worker connection that holds the message in `inflight` (§5.3), whose `sent_now` comes back as
   it is. `409 not_now` when the worker answers `not_now` (no turn runs, the turn waits for an
   answer to a card of the agent's, a move waits, the turn answers an `hqc_ask`, since 0.303 the
-  message is a 👌 reaction, which goes in without a turn), or when no started
+  message is a reaction that goes in without a turn, §5.3), or when no started
   connection holds the message (the worker is offline, the session paused or not started, the
   message handed in an earlier connection); a worker's other `error` is `502` as for `/withdraw`,
   and the other refusals are those of `/withdraw`
@@ -3476,16 +3493,18 @@ marked as a search hit is. Found nowhere: "The quoted text is not in this chat";
 did not load: "Older history did not load".
 Reactions (since 0.303): a selection that lies wholly in the text of one agent message (not one
 being written, a room's post, a reasoning, nor across messages) and holds a letter or a digit
-shows, where there is an input, a panel of five emoji at it: 👍 done, 👎 done badly (the owner
-disagrees with the decision), ✋ stop doing this, ❓ explain, 👌 noted (each one's meaning in its
-tooltip), in the style of the client's menus. On a computer it comes once the mouse button is up,
+shows, where there is an input, a panel of the user's reaction emoji at it (since 0.306 the
+list of §3 User `reactions`, by default 👍 done, 👎 done badly (the owner disagrees with the
+decision), ✋ stop doing this, ❓ explain, 👌 noted; each one's meaning in its tooltip), in the
+style of the client's menus, in rows when the list is wider than the feed. On a computer it comes once the mouse button is up,
 above the selection, below it when the feed has no room above. On a phone it comes 250 ms after
 the selection settles, on the side iOS's own selection menu leaves free: iOS puts that menu towards
 the screen's middle, under a selection in the upper half of the screen and over one in the lower
 half, while the page is not told where its viewport starts on the screen (lower by the address
 bar's height when the bar is on top); so in a band of up to 140 pt about the middle, and when its
 own side has no room, the panel stands past the menu's room. A press sends the reaction as the
-owner's input (`POST /input` above): the selection's `> ` lines as Quote puts them and the emoji;
+owner's input (`POST /input` above): the selection's `> ` lines as Quote puts them, the emoji
+and (since 0.306) ` — ` and its meaning;
 the draft, its files and the focus stay as they are, and the selection is cleared. The Quote
 button, the right-click menu and the swipe stay as they were. In the feed the piece of the agent's
 message is tinted and the emoji stands right after its last character, those of several reactions
@@ -3495,9 +3514,18 @@ of them from `at` when those are the quote's, else the quote's letters and digit
 nearest to `at`, else (a piece with a formula, whose quote holds the formula's text) the `len` from
 `at` as long as the message is that long; a piece that ends in a code block has its emoji after the
 block, the code untinted. The reaction itself is one line at its place in the feed instead of a bubble: the emoji,
-the start of the piece on one line, "no turn" once a 👌 was written quiet (§5.3), the time and the
+the start of the piece on one line, "no turn" once it was written quiet (§5.3), the time and the
 marks of a message not delivered yet; a click on the piece's start goes to it as a click on a
 quote does, and highlights the piece the mark stands on. The line has no message buttons and no swipe, and ArrowUp does not recall it.
+The tooltips of the mark and of the line's emoji give the meaning the reaction was sent with
+(`reaction.meaning`, §4); a reaction from before 0.306 has none: the mark's tooltip says only
+whose it is and when, and the line's emoji has no tooltip. The panel reads the list from the hub
+again each time it comes, so what another device changed shows; with an empty list there is no
+panel.
+Settings has a Reactions section (since 0.306) after Quick messages: the list in its order, each
+entry its emoji, its meaning and a "No turn" switch (`quiet`), to edit or delete, and a form to add
+one at the end; a save reads the hub's list and sends it whole with the one change, as the quick
+messages' editor does.
 The input is one row: the paperclip, the field growing with its lines up to 200 px, send; on a
 computer its placeholder says "Enter to send, Shift+Enter for a new line". Since 0.263, on a
 computer ArrowUp in the empty input (no text, no files, no list of commands or quick messages
@@ -4078,8 +4106,8 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   the `seq` after which the agent took it, which the client sets as `payload.joined_after` and
   places the message by (above);
   `quiet: true` (since 0.231, `client.delivery.quiet.json`, absent when false) says the worker
-  wrote it into the agent's history without a turn, at the owner's Stop or (since 0.303) as a 👌
-  reaction, and the client sets `payload.quiet`;
+  wrote it into the agent's history without a turn, at the owner's Stop or (since 0.303) as a
+  reaction that goes without a turn, and the client sets `payload.quiet`;
   `{type: summary, sessions[]}`: the reply to `subscribe_summary`, all of the user's sessions;
   `{type: session.summary, session}`: one session changed; an element is `{session_id,
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
@@ -4847,7 +4875,9 @@ The reply to an ask:
   Limitation (recorded in 0.304): while a joined ask is open, the target's first
   `hqc_send` to the asker answers it from any turn of the target, the one the ask joined or a
   later one, also a turn driven by an input whose cap is below the ask's (a send of a session held
-  in Ask, T39), and the reply comes into the asker's turn as the result of its call, in the
+  in Ask, T39), unless that turn is on another ask of the asker: a send from such a turn goes as
+  that ask's reply (T42; `peers::join_reply` is tried first) and leaves the joined one open (since
+  0.306 said so). The reply comes into the asker's turn as the result of its call, in the
   asker's mode, which may be higher. The hub checks neither the turn nor the send's cap
   (`peers::answer_joined`). An ask of a turn of its own is answered only from that turn, which
   takes no other input, so no other session shapes its answer; a joined ask has no such
@@ -5289,11 +5319,12 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   visible). Since 0.209 they also say to publish a page or a file at a public link anyone can
   open (`hqc_publish`) only when the user asks, that the user allows it in the chat first (since
   0.303 only the tool's description says so), and to give the link in the answer. Since 0.303
-  they also say what the owner's reaction (§6) is: a message of a quote of the agent's text and
-  one emoji: 👍 done; 👎 done badly or a decision the user disagrees with; ✋ stop doing this, it
-  is garbage; ❓ explain it, the user did not understand; 👌 noted, do not remind of it again. A
-  👌 comes without a turn and is read with the next message. A running agent gets them with its
-  next process (`initialize`). Claude Code
+  they also say what the owner's reaction (§6) is, and since 0.306 only briefly: a message of a
+  quote of the agent's text, then an emoji and what it means; one sent without a turn is read with
+  the next message. The meaning comes in the reaction itself (§4), from the user's own list (§3
+  User `reactions`), so a list changed meanwhile reaches a running agent at once; before 0.306
+  they listed the five emoji and their meanings. A running agent gets them with its next process
+  (`initialize`). Claude Code
   cuts a stdio MCP server's instructions at `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`, 4096 UTF-16
   units by default (2.1.312), and appends "… [truncated]": the agent never reads what is past it.
   So they stay within 4096, which a test checks; since 0.303 their list of tools no longer
@@ -6521,7 +6552,7 @@ process loses their acks. A quiet line the CLI drops (`command_lifecycle` `cance
 the CLI answers that for a line it failed to process) is written again at once, and one whose
 process ends before the CLI took it (not through `session.kill`) goes back to the queue and is
 written quiet into the next process. A `session.kill` is not held for them (§17.2).
-Since 0.303 an input the hub sends `quiet` (§5.3, the owner's 👌 reaction) is written the same way
+Since 0.303 an input the hub sends `quiet` (§5.3, the owner's reaction without a turn) is written the same way
 when no turn runs, and into the process the worker starts for it when none runs. While a turn runs,
 one of ours or one the CLI started by itself, it waits in the worker's queue and is written after
 that turn's `result`; the inputs that come after it meanwhile are handed as before (into a turn the
@@ -8927,7 +8958,7 @@ says how to reply). It goes past the waiting inputs in front of it
 that are no person's and cannot join (a run of a schedule, a message of another session that does
 not fit its cap), which keep their places and run as turns of their own after this one; a person's
 input that cannot join (a slash command, a capped one) stops the search, so a person's own
-inputs keep their order. A quiet input (the owner's 👌 since 0.303, §5.3, or one a Stop marked)
+inputs keep their order. A quiet input (the owner's reaction without a turn since 0.303, §5.3, or one a Stop marked)
 is passed too: it goes into the agent's history after the turn, and the inputs behind it still
 join. Of several that may join the worker writes the first one, then the
 next. The turn takes nothing only when its own input is an `hqc_ask`, or another `peer` input
@@ -9058,7 +9089,7 @@ or has a line the CLI holds cancelled and written again that way; the CLI moves 
 is in to the background, which is the point; while the agent writes its answer, the answer stops and
 the message runs next. It goes past the inputs waiting in front of it, as the owner chose; the turn
 takes it under the rules of the input that joins (no `hqc_ask` turn, no move waiting, no open
-request, no slash command, no cap, since 0.303 no 👌 reaction, which goes in without a turn): a
+request, no slash command, no cap, since 0.303 no reaction that goes in without a turn): a
 turn that waits for an answer to a card of the agent's takes
 nothing, so that is `409 not_now` (the client says "The agent cannot take this message into its turn
 now"); one the agent took meanwhile is `sent_now: false` (the client says "Not sent now: the agent
@@ -9592,6 +9623,27 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.305 → 0.306 (the user's own reaction emoji, and their meaning in the reaction)
+The five emoji of 0.303 become the defaults of a list each user keeps in Settings (§3 User
+`reactions`, hub migration `0069_user_reactions`; `GET`/`PATCH /api/me`, §6): an entry is an emoji,
+its meaning and whether it goes without a turn; the user adds, edits and deletes entries, and the
+panel at the selection shows the list (§6). The owner asked for it after a colleague asked for a
+clown. The meaning travels in the reaction: its text is the quote's `> ` lines, the emoji, ` — `
+and the meaning, and the hub keeps `meaning` and `quiet` of the entry in `payload.reaction` (§4),
+whatever the request says; `POST /input` refuses an emoji not in the posting user's list. A
+reaction goes without a turn when its entry says so, not when it is a 👌 (§5.3, §6, §8.1, §17.2).
+§7.2: `INSTRUCTIONS` say only what a reaction is and that one without a turn is read with the next
+message; they no longer list the five meanings, which a list of the user's own could not fit
+(4084 of Claude Code's 4096 units were used) and a running agent would learn only with its next
+process. The panel reads the list from the hub each time it comes. §7.1: the limitation of 0.304
+on a joined ask's reply is made exact after the review of #270
+(https://github.com/DrZlo13/HQC/pull/270#issuecomment-7346068356): a send from a turn of the
+target that is on another ask of the asker goes as that ask's reply (T42) and does not answer the
+joined one. A reaction stored before
+0.306 has no meaning: the mark's tooltip says only whose it is and when, and the line's emoji has
+none; and no `quiet`, so a 👌 of 0.303 still waiting for its delivery when the hub is updated goes
+as an input with a turn.
+
 ### 0.304 → 0.305 (Apple push only sealed: a device without a notice key is refused)
 §6, §16: `POST /api/push/apns` takes a device only with its notice key (`400` without one), and
 the hub sends every APNs notice sealed under it; the path that sent a device without a key the

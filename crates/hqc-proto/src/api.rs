@@ -1511,6 +1511,10 @@ pub struct Me {
     /// from hubs before it.
     #[serde(default)]
     pub quick_messages: Vec<String>,
+    /// The user's reactions to pieces of an agent's text, in the panel's order: the hub's
+    /// defaults until the user changes the list (SPEC 0.306); empty from hubs before it.
+    #[serde(default)]
+    pub reactions: Vec<crate::event::ReactionOption>,
     /// The share of a usage window, in percent, from which the chat shows the limit bar above
     /// the input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, `0` no bar; 70 from hubs before it.
     #[serde(default = "default_limit_notice_percent")]
@@ -1548,6 +1552,10 @@ pub struct PatchMe {
     /// none blank, none longer than 10 000 characters, else `400`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_messages: Option<Vec<String>>,
+    /// The whole list of the user's reactions, replacing the stored one; at most 20, each emoji
+    /// 1 to 16 characters and none twice, each meaning 1 to 500 characters, else `400`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<crate::event::ReactionOption>>,
 }
 
 /// `POST /api/workers/enroll/confirm`; case and the dash of `code` do not matter.
@@ -2104,12 +2112,16 @@ mod tests {
             Some(vec!["What is going on?".into(), "Merge".into()])
         );
         assert_eq!(me.quick_messages, vec!["What is going on?", "Merge"]);
+        assert_eq!(m.reactions, Some(crate::event::default_reactions()));
+        assert_eq!(me.reactions[0].emoji, "👍");
+        assert!(me.reactions[4].quiet && !me.reactions[3].quiet);
         let old: Me = serde_json::from_str(
             r#"{"id":"0199f3a2-7c10-7000-8000-0000000000aa","email":"a","display_name":"a","timezone":"UTC","personal_project_id":"0199f3a2-7c10-7000-8000-0000000000d1"}"#,
         )
         .unwrap();
         assert_eq!(old.new_session_project_id, None, "absent from older hubs");
         assert!(old.quick_messages.is_empty(), "absent from older hubs");
+        assert!(old.reactions.is_empty(), "absent from older hubs");
         assert_eq!(me.limit_notice_percent, 90);
         let mut old: Value =
             serde_json::from_str(include_str!("../examples/wire/api.me.json")).unwrap();

@@ -20,7 +20,7 @@ use hqc_proto::{
         PutSessionSection, SessionList, SessionOrder, SessionOrderMode, SessionSection, VapidKey,
         WorkspaceList, WorkspaceState, MAX_SECTION_NAME, MAX_SESSION_SECTIONS,
     },
-    event::{CancelReason, Reaction, REACTION_EMOJI},
+    event::{CancelReason, Reaction, ReactionOption},
     frame::{
         error_code, FsListDirs, FsStat, FsStatResult, HubFrame, InputRef, ListCandidates,
         PermissionMode, ResultBody, SessionCleanup, SubagentHistory,
@@ -96,17 +96,19 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         project_sort: user.project_sort,
         new_session_project_id: user.new_session_project_id,
         quick_messages: user.quick_messages,
+        reactions: user.reactions,
         limit_notice_percent: app.config.limits.limit_notice_percent,
     })
 }
 
 /// `PATCH /api/me` {timezone?, theme?, look?, thinking?, project_sort?,
-/// new_session_project_id?, quick_messages?}: an IANA name, the default zone of new schedules
+/// new_session_project_id?, quick_messages?, reactions?}: an IANA name, the default zone of new schedules
 /// (SPEC §16); the app's base palette (T49); the client's look, how the feed draws thinking and
 /// the project bar's order; the user's own project a new
 /// session is quick-started in, another user's or a missing one `404`; the user's own quick
 /// messages, the whole list replacing the stored one, refused as a project's list is (`400`)
-/// (SPEC §3 User).
+/// (SPEC §3 User); the user's reactions, the whole list replacing the stored one, refused as
+/// [`reactions`] says (`400`) (SPEC 0.306).
 pub async fn patch_me(
     State(app): State<AppState>,
     mut user: CurrentUser,
@@ -119,6 +121,10 @@ pub async fn patch_me(
     };
     let quick = match &b.quick_messages {
         Some(list) => Some(quick_messages(list)?),
+        None => None,
+    };
+    let reactions = match &b.reactions {
+        Some(list) => Some(reactions(list)?),
         None => None,
     };
     if let Some(tz) = b.timezone {
@@ -179,6 +185,14 @@ pub async fn patch_me(
             .execute(&app.db)
             .await?;
         user.quick_messages = list;
+    }
+    if let Some(list) = reactions {
+        sqlx::query("UPDATE users SET reactions = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(sqlx::types::Json(&list))
+            .execute(&app.db)
+            .await?;
+        user.reactions = list;
     }
     Ok(me(State(app), user).await)
 }
@@ -293,6 +307,9 @@ pub(crate) const MAX_PROJECT_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 2000;
 const MAX_QUICK_MESSAGES: usize = 100;
 const MAX_QUICK_MESSAGE: usize = 10_000;
+const MAX_REACTIONS: usize = 20;
+const MAX_REACTION_EMOJI: usize = 16;
+const MAX_REACTION_MEANING: usize = 500;
 const MAX_LABEL: usize = 100;
 
 pub(crate) fn project_name(name: &str) -> ApiResult<String> {
@@ -336,6 +353,42 @@ fn quick_messages(list: &[String]) -> ApiResult<Vec<String>> {
             Ok(hqc_proto::replace_nul(m).into_owned())
         })
         .collect()
+}
+
+/// The user's list of reactions as it is stored (SPEC 0.306): at most 20, each emoji trimmed,
+/// 1 to 16 characters and none twice, each meaning trimmed, 1 to 500 characters.
+fn reactions(list: &[ReactionOption]) -> ApiResult<Vec<ReactionOption>> {
+    if list.len() > MAX_REACTIONS {
+        return Err(ApiError::BadRequest(format!(
+            "more than {MAX_REACTIONS} reactions"
+        )));
+    }
+    let mut out: Vec<ReactionOption> = Vec::with_capacity(list.len());
+    for o in list {
+        let emoji = hqc_proto::replace_nul(o.emoji.trim());
+        let meaning = hqc_proto::replace_nul(o.meaning.trim());
+        if emoji.is_empty() || emoji.chars().count() > MAX_REACTION_EMOJI {
+            return Err(ApiError::BadRequest(format!(
+                "a reaction emoji is blank or longer than {MAX_REACTION_EMOJI} characters"
+            )));
+        }
+        if meaning.is_empty() || meaning.chars().count() > MAX_REACTION_MEANING {
+            return Err(ApiError::BadRequest(format!(
+                "a reaction meaning is blank or longer than {MAX_REACTION_MEANING} characters"
+            )));
+        }
+        if out.iter().any(|p| p.emoji == emoji) {
+            return Err(ApiError::BadRequest(format!(
+                "the reaction {emoji} is in the list twice"
+            )));
+        }
+        out.push(ReactionOption {
+            emoji: emoji.into_owned(),
+            meaning: meaning.into_owned(),
+            quiet: o.quiet,
+        });
+    }
+    Ok(out)
 }
 
 /// `POST /api/projects` (SPEC §6): `201` and the project.
@@ -2296,9 +2349,10 @@ pub async fn input(
             "client_op_id is longer than {MAX_CLIENT_OP_ID} bytes"
         )));
     }
-    if let Some(r) = &b.reaction {
-        check_reaction(&app, id, r).await?;
-    }
+    let reaction = match &b.reaction {
+        Some(r) => Some(check_reaction(&app, id, &user, r).await?),
+        None => None,
+    };
     // A room's message is stored and handed to its agents under the room's lock (SPEC §7.1.1).
     let _room = match s.room_mode {
         Some(_) => Some(crate::rooms::lock(&app, id).await),
@@ -2327,7 +2381,7 @@ pub async fn input(
     // `human`: typed by the owner in this route; the worker writes Claude Code's
     // `origin: human` for such an input only (SPEC 0.219). No other writer marks it.
     let mut payload = json!({"text": b.text, "artifact_ids": b.artifact_ids, "human": true});
-    if let Some(r) = &b.reaction {
+    if let Some(r) = &reaction {
         payload["reaction"] = json!(r);
     }
     let stored = events::store_hub_event(
@@ -2374,14 +2428,20 @@ pub async fn input(
     Ok(reply(StatusCode::CREATED, &row))
 }
 
-/// `400` unless the reaction is one of the five emoji on an `agent.message` of this session and
-/// quotes some text (SPEC 0.303).
-async fn check_reaction(app: &AppState, session_id: Uuid, r: &Reaction) -> ApiResult<()> {
-    if !REACTION_EMOJI.contains(&r.emoji.as_str()) {
+/// `400` unless the reaction is an emoji of the user's list on an `agent.message` of this
+/// session and quotes some text (SPEC 0.303). Returns it with the meaning and `quiet` of the
+/// list's entry, whatever the client sent (SPEC 0.306).
+async fn check_reaction(
+    app: &AppState,
+    session_id: Uuid,
+    user: &CurrentUser,
+    r: &Reaction,
+) -> ApiResult<Reaction> {
+    let Some(option) = user.reactions.iter().find(|o| o.emoji == r.emoji) else {
         return Err(ApiError::BadRequest(
-            "reaction.emoji is not one of the reaction emoji".into(),
+            "reaction.emoji is not in your reactions".into(),
         ));
-    }
+    };
     if !r.quote.chars().any(char::is_alphanumeric) {
         return Err(ApiError::BadRequest(
             "reaction.quote has no letter or digit".into(),
@@ -2396,7 +2456,11 @@ async fn check_reaction(app: &AppState, session_id: Uuid, r: &Reaction) -> ApiRe
             "reaction.seq is not an agent.message of this session".into(),
         ));
     }
-    Ok(())
+    Ok(Reaction {
+        meaning: option.meaning.clone(),
+        quiet: option.quiet,
+        ..r.clone()
+    })
 }
 
 /// The owner's own message `event_id` of session `s` that waits for its delivery, for

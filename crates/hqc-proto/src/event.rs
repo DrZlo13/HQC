@@ -17,20 +17,56 @@ pub const CLAUDE_RECORD_NS: Uuid = Uuid::from_bytes([
     0x9e, 0x1b, 0x7a, 0x52, 0x3c, 0x4d, 0x4f, 0x6e, 0x8a, 0x1f, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f, 0x70,
 ]);
 
-/// The emoji the owner may put on a piece of an agent's text, as a reaction (a
-/// [`Reaction`]).
-pub const REACTION_EMOJI: [&str; 5] = ["👍", "👎", "✋", "❓", "👌"];
+/// One entry of the owner's list of reactions (SPEC 0.306): an emoji the owner may put on a piece
+/// of an agent's text, what it means to the agent, and whether it goes without a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ReactionOption {
+    pub emoji: String,
+    /// What the agent reads after the emoji; the panel's tooltip.
+    pub meaning: String,
+    /// The agent's history takes it without a turn (SPEC 0.303).
+    #[serde(default)]
+    pub quiet: bool,
+}
 
-/// The reaction emoji that goes into the agent's history without a turn.
-pub const REACTION_EMOJI_QUIET: &str = "👌";
+/// The reactions of a user who has not changed the list, in the order the panel shows them
+/// (SPEC 0.306).
+pub fn default_reactions() -> Vec<ReactionOption> {
+    [
+        ("👍", "Done", false),
+        ("👎", "Done badly: I disagree with the decision", false),
+        ("✋", "Stop doing this, it is garbage", false),
+        ("❓", "Explain, I did not understand", false),
+        (
+            "👌",
+            "Noted: do not remind me of it again, I remember",
+            true,
+        ),
+    ]
+    .into_iter()
+    .map(|(emoji, meaning, quiet)| ReactionOption {
+        emoji: emoji.into(),
+        meaning: meaning.into(),
+        quiet,
+    })
+    .collect()
+}
 
 /// The owner's reaction to a piece of an agent's message, sent with the owner's input and
 /// stored in the `user.message` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Reaction {
-    /// One of [`REACTION_EMOJI`].
+    /// An emoji of the owner's list of reactions.
     pub emoji: String,
+    /// What it means, as the owner's list has it: the hub sets it from the list when it stores
+    /// the reaction, whatever the client sent. Empty on a reaction stored before SPEC 0.306.
+    #[serde(default)]
+    pub meaning: String,
+    /// Whether it goes without a turn, set by the hub as `meaning` is.
+    #[serde(default)]
+    pub quiet: bool,
     /// The `seq` of the `agent.message` the piece is in.
     pub seq: u64,
     /// The selected text, as Quote takes it.
@@ -535,7 +571,7 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         joined: bool,
         /// The runtime wrote it into the agent's history without a turn, at the owner's Stop
-        /// (SPEC 0.231) or as the owner's 👌 reaction (SPEC 0.303): the hub sets it when the
+        /// (SPEC 0.231) or as an owner's reaction without a turn (SPEC 0.303): the hub sets it when the
         /// worker acks the input `quiet`. Absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         quiet: bool,
@@ -1609,10 +1645,16 @@ mod tests {
         };
         let r = reaction.as_ref().unwrap();
         assert_eq!(
-            (r.emoji.as_str(), r.seq, r.at),
-            (REACTION_EMOJI_QUIET, 42, 120)
+            (r.emoji.as_str(), r.meaning.as_str(), r.quiet, r.seq, r.at),
+            (
+                "👌",
+                "Noted: do not remind me of it again, I remember",
+                true,
+                42,
+                120
+            )
         );
-        assert!(REACTION_EMOJI.contains(&r.emoji.as_str()));
+        assert!(default_reactions().iter().any(|o| o.emoji == r.emoji));
         assert_eq!(serde_json::to_value(&e).unwrap(), wire);
     }
 

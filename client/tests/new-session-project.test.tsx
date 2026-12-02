@@ -21,7 +21,7 @@ afterEach(() => {
   vi.doUnmock('../src/app');
 });
 
-const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [] };
+const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [] };
 const socket = { onState: () => {}, onRequests: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 const project = (id: string, name: string, more: Partial<Project> = {}): Project => ({
   id,

@@ -352,6 +352,84 @@ it("Settings has the user's own quick messages: add, edit in place, delete; each
   await until('the project settings again', () => $('.quick-messages'));
 });
 
+it("Settings has the user's reactions: the five defaults, then add, edit in place, toggle No turn, delete; each save sends the hub's list with the one change, and a refusal shows", async () => {
+  const from = location.hash;
+  location.hash = '#/settings';
+  await until('the Settings page', () => $('.settings-new-session'));
+  const heading = await until('the section', () => $$('h2').find((h) => h.textContent === 'Reactions'));
+  expect(heading.previousElementSibling!.previousElementSibling!.previousElementSibling!.textContent).toBe('Quick messages');
+  const stored = async () => (await app.api.me()).reactions.map((o) => [o.emoji, o.meaning, o.quiet]);
+  const shown = () => $$('.reaction-row').map((r) => [r.querySelector('.reaction-emoji')!.textContent, r.querySelector('.reaction-text')!.textContent, r.querySelector<HTMLInputElement>('.reaction-quiet-box')!.checked]);
+  const storedBy = async (what: string, ok: (list: (string | boolean)[][]) => boolean) => {
+    for (let i = 0; i < 100; i++) {
+      if (ok(await stored())) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`the hub never stored: ${what}`);
+  };
+  const typeInto = async (name: string, value: string) => {
+    const input = await until('the form', () => $<HTMLInputElement>(`input[name=${name}]`));
+    input.value = value;
+    input.dispatchEvent(new win.Event('input', { bubbles: true }) as unknown as Event);
+    await new Promise((r) => setTimeout(r, 10));
+  };
+  const save = async () => {
+    $<HTMLButtonElement>('.btn-reaction-save')!.click();
+    await until('the form closed', () => !$('.reaction-form'));
+  };
+  // The defaults are what the hub gives until the list is changed; only 👌 is no turn.
+  await until('the five', () => $$('.reaction-row').length === 5);
+  expect(shown().map((r) => [r[0], r[2]])).toEqual([['👍', false], ['👎', false], ['✋', false], ['❓', false], ['👌', true]]);
+  expect(shown()[0][1]).toBe('Done');
+
+  $<HTMLButtonElement>('.btn-reaction-add')!.click();
+  await typeInto('reaction-emoji', '🤡');
+  expect($<HTMLButtonElement>('.btn-reaction-save')!.disabled, 'no meaning yet').toBe(true);
+  await typeInto('reaction-meaning', 'This is a clown show');
+  const quiet = $<HTMLInputElement>('.reaction-form input[name=reaction-quiet]')!;
+  quiet.checked = true;
+  quiet.dispatchEvent(new win.Event('change', { bubbles: true }) as unknown as Event);
+  await new Promise((r) => setTimeout(r, 10));
+  await save();
+  expect((await stored())[5]).toEqual(['🤡', 'This is a clown show', true]);
+  expect(shown()[5]).toEqual(['🤡', 'This is a clown show', true]);
+  expect(app.me!.reactions).toHaveLength(6);
+
+  // Another device changes the list: nothing of it is dropped by the next change.
+  const other = (await app.api.me()).reactions.filter((o) => o.emoji !== '✋');
+  await app.api.setUserReactions([...other, { emoji: '🙈', meaning: 'from the phone', quiet: false }]);
+  $$('.reaction-row')[0].querySelector<HTMLInputElement>('.reaction-quiet-box')!.click();
+  await storedBy('toggled', (l) => l[0][2] === true);
+  expect((await stored()).map((o) => o[0])).toEqual(['👍', '👎', '❓', '👌', '🤡', '🙈']);
+
+  // Edited in place, the order stays; deleted, the one pressed goes.
+  $$('.btn-reaction-edit')[1].click();
+  expect((await until('the form', () => $<HTMLInputElement>('input[name=reaction-emoji]'))).value).toBe('👎');
+  await typeInto('reaction-meaning', 'Wrong');
+  await save();
+  expect((await stored())[1]).toEqual(['👎', 'Wrong', false]);
+  $$('.btn-reaction-delete')[2].click();
+  await storedBy('deleted', (l) => l.length === 5);
+  expect((await stored()).map((o) => o[0])).toEqual(['👍', '👎', '👌', '🤡', '🙈']);
+
+  // The hub's refusal (the emoji twice) shows under the list, and the form stays.
+  $<HTMLButtonElement>('.btn-reaction-add')!.click();
+  await typeInto('reaction-emoji', '🤡');
+  await typeInto('reaction-meaning', 'again');
+  $<HTMLButtonElement>('.btn-reaction-save')!.click();
+  await until("the hub's refusal", () => $('.page-body .error-text'));
+  expect($('.page-body .error-text')!.textContent).toContain('twice');
+  expect($('.reaction-form')).not.toBeNull();
+  $<HTMLButtonElement>('.btn-reaction-cancel')!.click();
+  await until('closed', () => !$('.reaction-form') && !$('.page-body .error-text'));
+
+  await app.api.setUserReactions([]);
+  await app.refreshUserReactions();
+  await until('no rows', () => $$('.reaction-row').length === 0);
+  location.hash = from;
+  await until('the project settings again', () => $('.quick-messages'));
+});
+
 it('previews in the dialog, changes nothing on Cancel and saves color and icon', async () => {
   const pid = app.me!.personal_project_id;
   expect(rootVar('--accent')).toBe(colorHex('slate'));
@@ -475,7 +553,7 @@ it('waits for a reload once a quick message is typed, and lets it go when the fo
 it('picks the app theme on the Settings page: a light tile applies at once and goes to the hub', async () => {
   location.hash = '#/settings';
   await until('theme tiles', () => $$('.theme-group .base-pick').length === 6);
-  expect($$('.page-body h2').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking', 'New session', 'Quick messages', 'Web search', 'Keys', 'Models', 'MCP servers', 'Skills', 'Notifications', 'This device', 'Workers']);
+  expect($$('.page-body h2').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking', 'New session', 'Quick messages', 'Reactions', 'Web search', 'Keys', 'Models', 'MCP servers', 'Skills', 'Notifications', 'This device', 'Workers']);
   expect($$('.theme-group-label').map((l) => l.textContent)).toEqual(['Dark', 'Light']);
   expect($('.base-pick[aria-pressed=true]')!.textContent).toBe('Warm');
   button('Graphite', '[aria-label="Light themes"]')!.click();

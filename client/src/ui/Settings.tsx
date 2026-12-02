@@ -11,6 +11,7 @@ import { CLIENT_VERSION } from '../version';
 import { WEB_SEARCHES } from '../websearch';
 import { projectName } from './Appearance';
 import { QuickMessagesEditor } from './QuickMessagesEditor';
+import { ReactionsEditor } from './ReactionsEditor';
 import { ProvidersSection } from './Providers';
 import { McpServersSection } from './McpServers';
 import { SkillsSection } from './Skills';
@@ -340,6 +341,20 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
             list={app.me?.quick_messages ?? []}
             read={async () => app.refreshUserQuickMessages()}
             store={(list) => app.setUserQuickMessages(list)}
+          />
+        </div>
+
+        <h2>Reactions</h2>
+        <p class="muted">
+          The emoji of the panel that opens over text selected in an agent's message. The agent gets the
+          quote, the emoji and what it means; with "No turn" a Claude Code agent gets the reaction in its
+          history without a turn and reads it with your next message. The same on every device.
+        </p>
+        <div class={`settings-reactions ${phone ? 'is-phone' : ''}`}>
+          <ReactionsEditor
+            list={app.me?.reactions ?? []}
+            read={async () => app.refreshUserReactions()}
+            store={(list) => app.setUserReactions(list)}
           />
         </div>
 

@@ -370,7 +370,7 @@ export function Chat({
     // messages go to as posts of the room, which a reaction to one agent's text is not.
     react:
       !system && !room && !info?.archived && state !== 'locked_vscode' && !sheetRequest
-        ? (r) => chat.send(`${withQuote('', r.quote)}${r.emoji}`, [], r)
+        ? (r) => chat.send(`${withQuote('', r.quote)}${r.emoji} — ${r.meaning}`, [], r)
         : undefined,
     reactionJump: (r) => {
       const full = quoteKeyOf(r.quote);
@@ -1579,7 +1579,13 @@ export function Chat({
           onDownload={() => actions.openArtifact(viewing.id, true)}
         />
       )}
-      <ReactionPanel scope={section} phone={phone} react={actions.react} />
+      <ReactionPanel
+        scope={section}
+        phone={phone}
+        options={app.me?.reactions ?? []}
+        refresh={() => void app.refreshUserReactions().catch(() => {})}
+        react={actions.react}
+      />
       {selectionMenu && (
         <ContextMenu
           x={selectionMenu.x}

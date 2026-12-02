@@ -1380,7 +1380,7 @@ async fn a_forks_copy_of_a_reaction_names_its_message_in_the_forks_seq() {
     assert_eq!(reactions.len(), 2, "{copied:?}");
     assert_eq!(
         reactions[0]["payload"]["reaction"],
-        json!({"emoji": "👍", "seq": a1_copy["seq"], "quote": "APPLE", "at": 3, "len": 5}),
+        json!({"emoji": "👍", "meaning": "Done", "quiet": false, "seq": a1_copy["seq"], "quote": "APPLE", "at": 3, "len": 5}),
         "{copied:?}"
     );
     assert!(

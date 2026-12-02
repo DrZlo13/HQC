@@ -1,5 +1,5 @@
 // Reactions to pieces of an agent's text (SPEC 0.303) in a real browser, where the layout is: the
-// panel of the five emoji stands over a word that was dragged with the mouse (a computer), and on
+// panel of the reaction emoji stands over a word that was dragged with the mouse (a computer), and on
 // the side of a selection where iOS's own menu is not (a phone: the upper half of the screen, the
 // lower one, and the band between the two middles); a press sends the reaction, tints the piece,
 // stands a chip right after it and puts a line at the feed's bottom. In Chromium and in WebKit,
@@ -10,7 +10,7 @@ import { commands, page } from 'vitest/browser';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { noArtifactCache } from '../src/artifactcache';
-import { parseEvent, type HqcEvent, type LookName, type Theme } from '../src/proto';
+import { parseEvent, type HqcEvent, type LookName, type Me, type ReactionOption, type Theme } from '../src/proto';
 import { applyLook, applyTheme } from '../src/theme';
 import { renderChat, setupChat } from './chat-harness';
 import '../src/styles.css';
@@ -63,7 +63,7 @@ afterEach(() => {
 
 const frames = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50))));
 
-async function open(history: HqcEvent[], width: number, height: number, look: LookName, theme: Theme = 'warm') {
+async function open(history: HqcEvent[], width: number, height: number, look: LookName, theme: Theme = 'warm', reactions?: ReactionOption[]) {
   await page.viewport(width, height);
   applyTheme(document.documentElement, 'teal', theme);
   applyLook(document.documentElement, look, {});
@@ -76,6 +76,7 @@ async function open(history: HqcEvent[], width: number, height: number, look: Lo
   document.body.appendChild(layout);
   main = layout.querySelector<HTMLElement>('main')!;
   const made = setupChat('idle', { history });
+  made.app.me = { reactions: reactions ?? OPTIONS } as Me;
   Object.assign(made.api, { input: vi.fn(() => new Promise(() => {})) });
   api = made.api as typeof api;
   Object.assign(made.app, { artifactCache: noArtifactCache });
@@ -100,6 +101,15 @@ const rectOf = (node: Text, word: string) => {
   return r.getBoundingClientRect();
 };
 const panel = () => main!.querySelector<HTMLElement>('.rx-panel');
+
+// The owner's list as the hub gives it until it is changed (SPEC 0.306).
+const OPTIONS: ReactionOption[] = [
+  { emoji: '👍', meaning: 'Done', quiet: false },
+  { emoji: '👎', meaning: 'Done badly: I disagree with the decision', quiet: false },
+  { emoji: '✋', meaning: 'Stop doing this, it is garbage', quiet: false },
+  { emoji: '❓', meaning: 'Explain, I did not understand', quiet: false },
+  { emoji: '👌', meaning: 'Noted: do not remind me of it again, I remember', quiet: true },
+];
 
 const LOOKS: LookName[] = ['spacious', 'compact'];
 
@@ -130,7 +140,7 @@ for (const look of LOOKS)
 
       await act(async () => void bar.querySelector<HTMLElement>('.rx-em')!.click());
       await frames();
-      expect(api.input).toHaveBeenCalledWith('s1', `> ${WORD}\n\n👍`, expect.any(String), [], { emoji: '👍', seq: 2, quote: WORD, at: quoteLetters(FIRST.slice(0, FIRST.indexOf(WORD))), len: quoteLetters(WORD) });
+      expect(api.input).toHaveBeenCalledWith('s1', `> ${WORD}\n\n👍 — Done`, expect.any(String), [], { emoji: '👍', meaning: 'Done', quiet: false, seq: 2, quote: WORD, at: quoteLetters(FIRST.slice(0, FIRST.indexOf(WORD))), len: quoteLetters(WORD) });
       expect(panel()).toBeNull();
       expect(getSelection()!.rangeCount).toBe(0);
       // The word stays tinted and the chip stands right after it, on its line.
@@ -244,13 +254,33 @@ for (const look of LOOKS)
       expect(lower.bar.right).toBeLessThanOrEqual(390);
     });
 
+    it('a list of twelve reactions wraps into rows inside the feed and the press of the last still sends it', async () => {
+      Object.defineProperty(window.screen, 'height', { value: SCREEN, configurable: true });
+      const twelve = Array.from({ length: 12 }, (_, i) => ({ emoji: String.fromCodePoint(0x1f600 + i), meaning: `Meaning ${i}`, quiet: false }));
+      const feed = await open(LONG, 390, VIEW, look, 'warm', twelve);
+      const { bar } = await pieceAt(feed, 200, 340);
+      const buttons = [...panel()!.querySelectorAll<HTMLElement>('.rx-em')];
+      expect(buttons).toHaveLength(12);
+      const rows = new Set(buttons.map((b) => Math.round(b.getBoundingClientRect().top)));
+      expect(rows.size, 'more than one row').toBeGreaterThan(1);
+      const box = feed.getBoundingClientRect();
+      expect(bar.left).toBeGreaterThanOrEqual(box.left);
+      expect(bar.right).toBeLessThanOrEqual(box.right);
+      for (const b of buttons) {
+        const r = b.getBoundingClientRect();
+        expect(r.right, 'inside the panel').toBeLessThanOrEqual(bar.right);
+      }
+      await act(async () => void buttons[11].click());
+      expect(api.input).toHaveBeenCalledWith('s1', `> test tile\n\n${twelve[11].emoji} — Meaning 11`, expect.any(String), [], expect.objectContaining({ emoji: twelve[11].emoji, meaning: 'Meaning 11' }));
+    });
+
     it('a press sends the reaction and leaves the field, with no keyboard to raise', async () => {
       Object.defineProperty(window.screen, 'height', { value: SCREEN, configurable: true });
       const feed = await open(LONG, 390, VIEW, look);
       await pieceAt(feed, 200, 340);
       const field = main!.querySelector<HTMLTextAreaElement>('.composer-input')!;
       await act(async () => void panel()!.querySelector<HTMLElement>('.rx-em:nth-child(4)')!.click());
-      expect(api.input).toHaveBeenCalledWith('s1', '> test tile\n\n❓', expect.any(String), [], expect.objectContaining({ emoji: '❓', seq: 2, quote: 'test tile' }));
+      expect(api.input).toHaveBeenCalledWith('s1', '> test tile\n\n❓ — Explain, I did not understand', expect.any(String), [], expect.objectContaining({ emoji: '❓', seq: 2, quote: 'test tile' }));
       expect(document.activeElement).not.toBe(field);
       expect(field.value).toBe('');
     });

@@ -3872,11 +3872,13 @@ button.btn-mode-pill.perm-allow-all:hover,
 .msg-pending .rx-line {
   opacity: 0.7;
 }
-/* The panel of the five emoji at the selected text: a box as the menus are. */
+/* The panel of the owner's reaction emoji at the selected text: a box as the menus are, in rows
+   when the list is wider than the feed. */
 .rx-panel {
   position: fixed;
   z-index: 40;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 4px;
@@ -6557,7 +6559,8 @@ button.ps-look {
   padding: 14px 14px 12px 16px;
 }
 
-.quick-row {
+.quick-row,
+.reaction-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -6565,7 +6568,8 @@ button.ps-look {
   padding: 12px 14px;
 }
 
-.quick-text {
+.quick-text,
+.reaction-text {
   flex: 1 1 12em;
   min-width: 0;
   white-space: pre-wrap;
@@ -6579,6 +6583,24 @@ button.ps-look {
 
 .quick-input {
   resize: vertical;
+}
+
+/* A reaction in Settings: its emoji, the meaning, the "No turn" checkbox, Edit and Delete. */
+.reaction-row {
+  align-items: center;
+}
+.reaction-emoji {
+  flex: none;
+  font: 22px/1 var(--sans);
+}
+.reaction-emoji-input {
+  width: 6em;
+}
+.reaction-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .workspace-main {
@@ -6692,7 +6714,8 @@ button.ps-look {
 
 /* The user's quick messages in Settings: the page's body lines its parts up at their own width,
    so the list is stretched across it as the project settings' section is. */
-.settings-quick {
+.settings-quick,
+.settings-reactions {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -6712,6 +6735,17 @@ button.ps-look {
 }
 .is-phone .quick-row .ps-buttons > .btn {
   flex: 1;
+}
+/* A reaction on a phone: its emoji and meaning on the first line, "No turn", Edit and Delete on
+   the second. */
+.is-phone .reaction-text {
+  flex: 1 1 calc(100% - 44px);
+}
+.is-phone .reaction-quiet {
+  flex: 1 0 auto;
+}
+.is-phone .reaction-row .ps-buttons {
+  flex-direction: row;
 }
 
 /* ---- folder rules (T48, Rules, MRules2) ---- */

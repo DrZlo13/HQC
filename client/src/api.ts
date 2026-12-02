@@ -54,6 +54,7 @@ import {
   type PermissionMode,
   type Project,
   type Reaction,
+  type ReactionOption,
   type ProjectSort,
   type ProjectColor,
   type SearchKind,
@@ -482,6 +483,11 @@ export class Api {
   /** The user's own quick messages: the whole list replaces the stored one. */
   async setUserQuickMessages(quick_messages: string[]): Promise<Me> {
     return parseMe(await this.req('PATCH', '/api/me', { quick_messages }));
+  }
+
+  /** The user's reactions: the whole list replaces the stored one. */
+  async setUserReactions(reactions: ReactionOption[]): Promise<Me> {
+    return parseMe(await this.req('PATCH', '/api/me', { reactions }));
   }
 
   async schedules(sessionId: string): Promise<Schedule[]> {

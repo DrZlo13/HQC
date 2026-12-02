@@ -650,9 +650,9 @@ describe('examples/wire api', () => {
     // SPEC 0.303: a reaction to a piece of an agent's text is read as it came; a field of another
     // shape is none, the message an ordinary one.
     const r = parseEvent(load('event.user.message.reaction.json'));
-    expect(r.type === 'user.message' && r.payload.reaction).toEqual({ emoji: '👌', seq: 42, quote: 'the migration is idempotent', at: 120, len: 24 });
+    expect(r.type === 'user.message' && r.payload.reaction).toEqual({ emoji: '👌', meaning: 'Noted: do not remind me of it again, I remember', quiet: true, seq: 42, quote: 'the migration is idempotent', at: 120, len: 24 });
     for (const bad of [
-      { emoji: '😀', seq: 42, quote: 'q', at: 1, len: 1 },
+      { emoji: '', seq: 42, quote: 'q', at: 1, len: 1 },
       { emoji: '👍', seq: -1, quote: 'q', at: 1, len: 1 },
       { emoji: '👍', seq: 42, quote: 7, at: 1, len: 1 },
       { emoji: '👍', seq: 42, quote: 'q', len: 1 },
@@ -663,8 +663,16 @@ describe('examples/wire api', () => {
       const e = load('event.user.message.reaction.json') as { payload: Record<string, unknown> };
       e.payload.reaction = bad;
       const m = parseEvent(e);
-      expect(m.type === 'user.message' && [m.payload.reaction, m.payload.text]).toEqual([undefined, '> the migration is idempotent\n\n👌']);
+      expect(m.type === 'user.message' && [m.payload.reaction, m.payload.text]).toEqual([undefined, '> the migration is idempotent\n\n👌 — Noted: do not remind me of it again, I remember']);
     }
+    // SPEC 0.306: any emoji of the owner's list reads; one stored before the lists has no meaning.
+    const custom = load('event.user.message.reaction.json') as { payload: Record<string, unknown> };
+    custom.payload.reaction = { emoji: '🤡', meaning: 'Clownish', quiet: false, seq: 42, quote: 'q', at: 1, len: 1 };
+    const c = parseEvent(custom);
+    expect(c.type === 'user.message' && c.payload.reaction).toEqual({ emoji: '🤡', meaning: 'Clownish', quiet: false, seq: 42, quote: 'q', at: 1, len: 1 });
+    custom.payload.reaction = { emoji: '🤡', seq: 42, quote: 'q', at: 1, len: 1 };
+    const old = parseEvent(custom);
+    expect(old.type === 'user.message' && old.payload.reaction).toEqual({ emoji: '🤡', meaning: '', quiet: false, seq: 42, quote: 'q', at: 1, len: 1 });
     const p = parseEvent(load('event.peer.message.joined.json'));
     expect(p.type === 'peer.message' && [p.payload.joined, p.payload.joined_after]).toEqual([true, 49]);
     const l = parseEvent(load('event.system.worker_log.json'));

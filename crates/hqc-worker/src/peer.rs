@@ -151,6 +151,7 @@ pub fn runtime_input(input: &SessionInput, joined: bool) -> SessionInput {
         peer_prefix: vec![],
         peer: None,
         approval: None,
+        quiet: false,
         human,
         ..input.clone()
     }
@@ -173,6 +174,7 @@ mod tests {
             schedule_id: None,
             human: false,
             approval: None,
+            quiet: false,
         }
     }
 

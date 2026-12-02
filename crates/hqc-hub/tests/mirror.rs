@@ -1394,3 +1394,32 @@ async fn a_session_that_followed_its_transcript_starts_there() {
     assert_eq!(input["payload"]["event_id"], next["event"]["event_id"]);
     hub.finish().await;
 }
+
+/// SPEC 0.303: a mirrored prompt that carries `reaction` is stored without it: only the owner's
+/// `POST /input` makes a message a reaction.
+#[tokio::test]
+async fn a_mirrored_prompt_carries_no_reaction() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online_bare(&hub, &token, ROOT, hub.boot_id).await;
+    w.see_mirror_set = true;
+    let pid = project(&hub, "cad").await;
+    import_workspace(&hub, &mut w, &pid).await;
+    let runtime = Uuid::new_v4().to_string();
+    let prompt = record_event(
+        "user.message",
+        json!({"text": "> the piece\n\n👍", "artifact_ids": [],
+               "reaction": {"emoji": "👍", "seq": 1, "quote": "the piece", "at": 0, "len": 8}}),
+        true,
+    );
+    mirror_event(&mut w, &runtime, prompt, None, false).await;
+    let sid = sessions(&hub, &pid).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let evs = hub.events(&sid).await;
+    let stored = evs.iter().find(|e| e["type"] == "user.message").unwrap();
+    assert_eq!(stored["payload"]["text"], "> the piece\n\n👍");
+    assert!(stored["payload"].get("reaction").is_none(), "{stored}");
+    hub.finish().await;
+}

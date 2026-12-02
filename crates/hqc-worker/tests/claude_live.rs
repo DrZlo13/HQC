@@ -176,6 +176,7 @@ async fn live_repo_settings_ignored() {
             schedule_id: None,
             human: false,
             approval: None,
+            quiet: false,
         })
         .await
         .unwrap();
@@ -327,6 +328,7 @@ async fn live_environment_ssh() {
                     schedule_id: None,
                     human: false,
                     approval: None,
+                    quiet: false,
                 })
                 .await
                 .unwrap();
@@ -565,6 +567,7 @@ async fn live_environment_ssh_keys() {
                     schedule_id: None,
                     human: false,
                     approval: None,
+                    quiet: false,
                 })
                 .await
                 .unwrap();
@@ -719,6 +722,7 @@ async fn live_folder_rules() {
             schedule_id: None,
             human: false,
             approval: None,
+            quiet: false,
         })
         .await
         .unwrap();
@@ -842,6 +846,7 @@ async fn live_permission_mode_switch() {
                 schedule_id: None,
                 human: false,
                 approval: None,
+                quiet: false,
             })
             .await
             .unwrap();
@@ -1000,6 +1005,7 @@ async fn live_bash_turn_with_approval() {
             schedule_id: None,
             human: false,
             approval: None,
+            quiet: false,
         })
         .await
         .unwrap();
@@ -1255,6 +1261,7 @@ async fn live_permission_policy() {
             schedule_id: None,
             human: false,
             approval: None,
+            quiet: false,
         })
         .await
         .unwrap();
@@ -1398,6 +1405,7 @@ async fn live_ai_title() {
             schedule_id: None,
             human: false,
             approval: None,
+            quiet: false,
         })
         .await
         .unwrap();
@@ -1589,6 +1597,7 @@ async fn live_input_joins_turn() {
         schedule_id: None,
         human: false,
         approval: None,
+        quiet: false,
     };
     let first = Uuid::now_v7();
     adapter
@@ -1748,6 +1757,7 @@ async fn live_move_resumes_in_the_new_folder() {
         schedule_id: None,
         human: false,
         approval: None,
+        quiet: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1896,6 +1906,7 @@ async fn live_hub_skill() {
             schedule_id: None,
             human: false,
             approval: None,
+            quiet: false,
         })
         .await
         .unwrap();

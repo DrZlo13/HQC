@@ -11,7 +11,7 @@ import type { SecretFields } from '../api';
 import type { AppState } from '../app';
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, FeedThinking, GoalNote, HqcEvent, ModelProvider, SessionState, Usage } from '../proto';
+import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, FeedThinking, GoalNote, HqcEvent, ModelProvider, Reaction, SessionState, Usage } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
@@ -88,6 +88,7 @@ import { CodeBlock, CopyButton, Markdown, markdownLine, safeHref } from './Markd
 import { ApproverLink, asker, CallArgs, PermissionBlock } from './permission';
 import { QUOTE_LINE, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
+import { REACTION_TIPS, textMarks } from './reactions';
 
 /** The session's model, for the offer under the runtime's reply to a model refusal (SPEC
  *  0.168): the one it has now, the providers its worker allows, and `to`, which switches it as
@@ -190,6 +191,11 @@ export interface ChatActions {
   /** Sends that message into the running turn at once (SPEC 0.219; Claude Code moves the call
    *  the agent is in to the background); says a refusal itself. Absent unless a turn runs. */
   sendNow?(event: EventOf<'user.message'>): Promise<void>;
+  /** Sends the owner's reaction to a piece of an agent's message (SPEC 0.303); absent where there
+   *  is no input (an agent message then takes no selection for one). */
+  react?(reaction: Reaction): void;
+  /** Takes the chat to the text a reaction is on, loading older history when it must. */
+  reactionJump?(reaction: Reaction): void;
 }
 
 export function ChatItems({ items, actions }: { items: Item[]; actions: ChatActions }) {
@@ -234,7 +240,8 @@ function swipeable(b: Block): boolean {
   const e = b.item.event;
   switch (e.type) {
     case 'user.message':
-      return withoutQuoteLines(e.payload.text).trim() !== '';
+      // A reaction is a line, not a message to quote.
+      return !e.payload.reaction && withoutQuoteLines(e.payload.text).trim() !== '';
     case 'peer.message':
       return e.payload.text.trim() !== '';
     default:
@@ -392,7 +399,7 @@ export function drawingBlock(blocks: readonly Block[], seq: number, question?: s
 function BlockView({ block, actions }: { block: Block; actions: ChatActions }) {
   switch (block.kind) {
     case 'agent':
-      return <AgentMessage event={block.event} usage={block.usage} />;
+      return <AgentMessage event={block.event} usage={block.usage} actions={actions} />;
     case 'tools':
       return <ToolGroup block={block} actions={actions} />;
     case 'subagent':
@@ -564,7 +571,11 @@ export function ActivityLine({
 export function EventView({ event, actions, queued }: { event: HqcEvent; actions: ChatActions; queued?: boolean }) {
   switch (event.type) {
     case 'user.message':
-      return <UserMessage event={event} actions={actions} queued={queued} />;
+      return event.payload.reaction ? (
+        <ReactionLine reaction={event.payload.reaction} ts={event.ts} delivery={event.delivery} quiet={event.payload.quiet} queued={queued} actions={actions} />
+      ) : (
+        <UserMessage event={event} actions={actions} queued={queued} />
+      );
     case 'agent.delta':
       if (event.payload.thinking) return <Thinking event={event} />;
       return <StreamingMessage text={event.payload.text} />;
@@ -577,7 +588,7 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       // service line, not the agent's text.
       if (event.payload.runtime && event.payload.refusal) return <RefusalLine event={event} actions={actions} />;
       if (event.payload.runtime) return <Line kind="system line-runtime">{event.payload.text}</Line>;
-      return <AgentMessage event={event} />;
+      return <AgentMessage event={event} actions={actions} />;
     case 'agent.thinking':
       return <Thinking event={event} />;
     case 'tool.call':
@@ -1274,40 +1285,103 @@ function TextAnswer({ event }: { event: EventOf<'approval.response'> }) {
 function PendingBubble({ pending, actions }: { pending: PendingMessage; actions: ChatActions }) {
   const sending = pending.status === 'sending';
   const { lead, rest } = leadQuote(pending.text);
+  // An alert of its own under the message: what happened on the left, the two ways out on the right.
+  const alert = !sending && (
+    <div class="send-alert" role="alert">
+      <span class="send-alert-icon">
+        <IconWarn size={15} />
+      </span>
+      <span class="send-alert-text">
+        <b>Not sent</b>
+        {pending.error && <span class="send-alert-reason">{pending.error}</span>}
+      </span>
+      <span class="send-alert-acts">
+        <button type="button" class="btn btn-small btn-primary btn-resend" onClick={() => actions.resend(pending.client_op_id)}>
+          Retry
+        </button>
+        <button type="button" class="btn btn-small btn-discard" onClick={() => actions.discard(pending.client_op_id)}>
+          Discard
+        </button>
+      </span>
+    </div>
+  );
+  if (pending.reaction)
+    return (
+      <div class={`msg-pending ${sending ? '' : 'msg-failed'}`}>
+        <ReactionLine reaction={pending.reaction} sending={sending} actions={actions} />
+        {alert}
+      </div>
+    );
   return (
     <div class={`msg-user msg-pending ${sending ? '' : 'msg-failed'}`}>
       <div class="msg-bubble">
         {lead}
         {/* Being sent: a clock where the time will stand once the hub has the message, as a
             messenger shows it; the words are its tooltip and its name. */}
-        {sending && (
-          <span class="msg-time msg-sending" role="img" aria-label="Sending" title="Sending">
-            <IconClock size={13} />
-          </span>
-        )}
+        {sending && <SendingClock />}
         {rest && <UserText text={rest} />}
         {pending.attachments && <PendingAttachments files={pending.attachments} />}
       </div>
-      {!sending && (
-        // An alert of its own under the message: what happened on the left, the two ways out
-        // on the right.
-        <div class="send-alert" role="alert">
-          <span class="send-alert-icon">
-            <IconWarn size={15} />
-          </span>
-          <span class="send-alert-text">
-            <b>Not sent</b>
-            {pending.error && <span class="send-alert-reason">{pending.error}</span>}
-          </span>
-          <span class="send-alert-acts">
-            <button type="button" class="btn btn-small btn-primary btn-resend" onClick={() => actions.resend(pending.client_op_id)}>
-              Retry
-            </button>
-            <button type="button" class="btn btn-small btn-discard" onClick={() => actions.discard(pending.client_op_id)}>
-              Discard
-            </button>
-          </span>
-        </div>
+      {alert}
+    </div>
+  );
+}
+
+/** A message being sent: a clock where the time will stand once the hub has the message, as a
+ *  messenger shows it; the words are its tooltip and its name. */
+function SendingClock() {
+  return (
+    <span class="msg-time msg-sending" role="img" aria-label="Sending" title="Sending">
+      <IconClock size={13} />
+    </span>
+  );
+}
+
+/** The owner's reaction to a piece of an agent's message (SPEC 0.303), stored or being sent: one
+ *  line, not a bubble: the emoji, the start of the piece (a press takes the chat to the text, which
+ *  carries a mark of the reaction), "no turn" when the agent was told it without a turn, the time
+ *  and what the message waits for as a bubble says it. It has no message buttons: nothing to copy,
+ *  fork or quote. */
+function ReactionLine({
+  reaction,
+  ts,
+  delivery,
+  quiet,
+  queued,
+  sending,
+  actions,
+}: {
+  reaction: Reaction;
+  ts?: string;
+  delivery?: HqcEvent['delivery'];
+  quiet?: boolean;
+  queued?: boolean;
+  sending?: boolean;
+  actions: ChatActions;
+}) {
+  return (
+    <div class="rx-line">
+      <span class="rx-line-icon" aria-hidden="true">
+        <IconReply size={13} />
+      </span>
+      <span class="rx-chip" title={REACTION_TIPS[reaction.emoji]}>
+        {reaction.emoji}
+      </span>
+      <button type="button" class="rx-frag" title="Go to the text" disabled={!actions.reactionJump} onClick={() => actions.reactionJump?.(reaction)}>
+        «{oneLine(reaction.quote, 300)}»
+      </button>
+      {quiet && (
+        <span class="rx-quiet" title="The agent reads it with your next message">
+          no turn
+        </span>
+      )}
+      {sending || ts === undefined ? (
+        <SendingClock />
+      ) : (
+        <MessageTime ts={ts}>
+          {delivery === 'pending' && <span class="delivery"> · {queued ? 'queued' : 'awaiting delivery'}</span>}
+          {delivery === 'failed' && <span class="delivery delivery-failed"> · not delivered</span>}
+        </MessageTime>
       )}
     </div>
   );
@@ -1370,7 +1444,9 @@ function costShare(p: Usage): string | undefined {
   return `${Math.round((most / total) * 100)}% - ${name}`;
 }
 
-function AgentMessage({ event, usage }: { event: EventOf<'agent.message'>; usage?: EventOf<'usage'> }) {
+function AgentMessage({ event, usage, actions }: { event: EventOf<'agent.message'>; usage?: EventOf<'usage'>; actions: ChatActions }) {
+  // The reactions on pieces of its text, as marks in it (SPEC 0.303).
+  const on = event.seq === undefined ? [] : actions.timeline.reactionsOn(event.seq);
   // An interrupt cut it off: muted, marked after its time.
   const interrupted = event.payload.interrupted;
   // At the bottom right: the end of the usage line when there is one, else of the text.
@@ -1380,9 +1456,13 @@ function AgentMessage({ event, usage }: { event: EventOf<'agent.message'>; usage
     </MessageButtons>
   );
   return (
-    <article class={`msg-agent ${event.payload.final ? 'msg-final' : 'msg-interim'}${interrupted ? ' msg-interrupted' : ''}`}>
+    <article
+      class={`msg-agent ${event.payload.final ? 'msg-final' : 'msg-interim'}${interrupted ? ' msg-interrupted' : ''}`}
+      // A piece of its text takes a reaction where the chat has an input (reactions.ts).
+      data-rx-seq={actions.react && event.seq !== undefined ? event.seq : undefined}
+    >
       <MessageTime ts={event.ts}>{interrupted && <span class="interrupted"> · interrupted</span>}</MessageTime>
-      <Markdown class="text" text={event.payload.text} tail={usage ? undefined : buttons} />
+      <Markdown class="text" text={event.payload.text} tail={usage ? undefined : buttons} marks={on.length ? textMarks(on) : undefined} />
       {usage && (
         <div class="meta">
           <span class="usage">

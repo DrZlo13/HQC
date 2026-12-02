@@ -3183,6 +3183,19 @@ async fn existing_seq(db: &PgPool, event_id: Uuid) -> sqlx::Result<Option<i64>> 
         .await
 }
 
+/// The type of the event of session `session_id` with this `seq`, if there is one.
+pub async fn event_kind_by_seq(
+    db: &PgPool,
+    session_id: Uuid,
+    seq: i64,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT type FROM events WHERE session_id = $1 AND seq = $2")
+        .bind(session_id)
+        .bind(seq)
+        .fetch_optional(db)
+        .await
+}
+
 pub async fn event_by_client_op(
     db: &PgPool,
     session_id: Uuid,
@@ -4113,6 +4126,17 @@ fn joined_after_sql(payload: &str) -> String {
     )
 }
 
+/// The SQL of `payload.reaction.seq` of the events whose payload is `payload`: as
+/// [`joined_after_sql`], the `seq` when it is a non-negative JSON integer of at most 18 digits,
+/// else NULL.
+fn reaction_seq_sql(payload: &str) -> String {
+    format!(
+        "CASE WHEN jsonb_typeof({payload} #> '{{reaction,seq}}') = 'number'
+               AND {payload} #>> '{{reaction,seq}}' ~ '^[0-9]{{1,18}}$'
+              THEN ({payload} #>> '{{reaction,seq}}')::bigint END"
+    )
+}
+
 /// The events of session `id` in `seq` order, as [`TurnMark`]s.
 pub async fn turn_marks(db: &PgPool, id: Uuid) -> sqlx::Result<Vec<TurnMark>> {
     sqlx::query_as(&format!(
@@ -4148,7 +4172,9 @@ pub struct ForkCut<'a> {
 /// inputs to deliver; events a `retraction` of `from` names are left out (SPEC 0.179), and so are
 /// those at the `seq`s in `skip`. A copied input's `joined_after` is carried into the copy's own
 /// `seq`: the last copied event that is no input and stood at or before it, dropped when that is
-/// not past the input (SPEC 0.221). The number copied.
+/// not past the input (SPEC 0.221). A copied reaction's `seq` is carried the same way, to the
+/// copy's `seq` of the same event, and the reaction is dropped when that event is not copied.
+/// The number copied.
 pub async fn copy_events(
     db: &PgPool,
     from: Uuid,
@@ -4171,16 +4197,25 @@ pub async fn copy_events(
          INSERT INTO events
            (event_id, session_id, seq, ts, author, type, payload, origin_id, origin_runtime)
          SELECT gen_random_uuid(), $2, k.nseq, s.ts, s.author, s.type,
-                CASE WHEN s.payload ? 'joined_after'
-                     THEN (s.payload - 'joined_after')
-                          || COALESCE((SELECT jsonb_build_object('joined_after', max(a.nseq))
-                                       FROM keep a
-                                       WHERE a.seq <= {}
-                                         AND a.type NOT IN ('user.message', 'peer.message')
-                                       HAVING max(a.nseq) > k.nseq), '{{}}'::jsonb)
-                     ELSE s.payload END,
+                CASE WHEN j.payload ? 'reaction'
+                     THEN (j.payload - 'reaction')
+                          || COALESCE((SELECT jsonb_build_object('reaction',
+                                                jsonb_set(j.payload -> 'reaction', '{{seq}}',
+                                                          to_jsonb(r.nseq)))
+                                       FROM keep r WHERE r.seq = {}), '{{}}'::jsonb)
+                     ELSE j.payload END,
                 COALESCE(s.origin_id, s.event_id), COALESCE(s.origin_runtime, $5)
-         FROM keep k JOIN events s ON s.event_id = k.event_id",
+         FROM keep k JOIN events s ON s.event_id = k.event_id
+         CROSS JOIN LATERAL (
+           SELECT CASE WHEN s.payload ? 'joined_after'
+                       THEN (s.payload - 'joined_after')
+                            || COALESCE((SELECT jsonb_build_object('joined_after', max(a.nseq))
+                                         FROM keep a
+                                         WHERE a.seq <= {}
+                                           AND a.type NOT IN ('user.message', 'peer.message')
+                                         HAVING max(a.nseq) > k.nseq), '{{}}'::jsonb)
+                       ELSE s.payload END AS payload) j",
+        reaction_seq_sql("j.payload"),
         joined_after_sql("s.payload")
     ))
     .bind(from)

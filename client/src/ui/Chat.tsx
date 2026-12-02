@@ -47,7 +47,8 @@ import { APPROVER_MINUTES, AUTO_NEEDS_ANTHROPIC, MODE_LABELS, MODE_TEXTS, ROOM_M
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
-import { findQuoteAfter, findQuoteSource, quoteClick, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
+import { findQuoteAfter, findQuoteSource, quoteClick, quoteKey as quoteKeyOf, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
+import { ReactionPanel } from './ReactionPanel';
 import { listenForSwipeQuote } from './swipequote';
 import { feedSelectionText, firstSentences, selectedText, useQuoteSelection, withoutQuoteLines, type QuoteSelection } from './selection';
 import { PermissionBlock, SECRET_GIVEN } from './permission';
@@ -365,6 +366,16 @@ export function Chat({
             putBack(e);
           }
         : undefined,
+    // Where the input is, as the Quote button over it; not in a room, whose agents the owner's
+    // messages go to as posts of the room, which a reaction to one agent's text is not.
+    react:
+      !system && !room && !info?.archived && state !== 'locked_vscode' && !sheetRequest
+        ? (r) => chat.send(`${withQuote('', r.quote)}${r.emoji}`, [], r)
+        : undefined,
+    reactionJump: (r) => {
+      const full = quoteKeyOf(r.quote);
+      if (full) setQuoteJump({ seq: r.seq, quote: { full, piece: { at: r.at, len: r.len } } });
+    },
     // Only while a turn runs: with none there is nothing to take the message into.
     sendNow:
       !system && !room && !info?.archived && state !== 'locked_vscode' && answeredState === 'running'
@@ -1568,6 +1579,7 @@ export function Chat({
           onDownload={() => actions.openArtifact(viewing.id, true)}
         />
       )}
+      <ReactionPanel scope={section} phone={phone} react={actions.react} />
       {selectionMenu && (
         <ContextMenu
           x={selectionMenu.x}
@@ -2972,11 +2984,12 @@ export function Composer({
   );
 }
 
-/** The texts the owner typed in the session (`human`, SPEC §4), stored or not yet, newest first. */
+/** The texts the owner typed in the session (`human`, SPEC §4), stored or not yet, newest first;
+ *  not their reactions (SPEC 0.303). */
 function ownMessages(t: Timeline): string[] {
   const out: string[] = [];
-  for (const e of t.events()) if (e.type === 'user.message' && e.payload.human && e.payload.text.trim()) out.push(e.payload.text);
-  for (const it of t.items()) if (it.kind === 'pending' && it.pending.text.trim()) out.push(it.pending.text);
+  for (const e of t.events()) if (e.type === 'user.message' && e.payload.human && !e.payload.reaction && e.payload.text.trim()) out.push(e.payload.text);
+  for (const it of t.items()) if (it.kind === 'pending' && !it.pending.reaction && it.pending.text.trim()) out.push(it.pending.text);
   return out.reverse();
 }
 

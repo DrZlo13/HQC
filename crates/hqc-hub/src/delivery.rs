@@ -163,9 +163,14 @@ async fn kick_inner(
                     frame.peer = None;
                     frame.human = false;
                 }
+                // The owner's 👌 goes into the history of a Claude Code agent without a turn
+                // (SPEC 0.303); other runtimes cannot write quietly, so for them it is a message.
+                frame.quiet = s.runtime == "claude_code" && is_quiet_reaction(&p.payload);
                 // The buffer of messages of other sessions goes with the next other input, not over
-                // the hub's request to an approver, which no text of theirs may stand in front of.
-                if frame.approval.is_none() {
+                // the hub's request to an approver, which no text of theirs may stand in front of,
+                // and not over a quiet one: it is written without the check of the buffered
+                // messages' mode that a turn's cap makes, so they wait for the next input.
+                if frame.approval.is_none() && !frame.quiet {
                     let prefix = crate::peers::take_prefix(app, session_id, p.event_id).await?;
                     // Messages of other sessions in front of the owner's text: the line is no
                     // longer what the owner typed.
@@ -213,6 +218,14 @@ async fn kick_inner(
         }
     }
     Ok(())
+}
+
+/// The input is the owner's 👌 reaction, which goes without a turn.
+fn is_quiet_reaction(payload: &Value) -> bool {
+    payload
+        .pointer("/reaction/emoji")
+        .and_then(Value::as_str)
+        .is_some_and(|e| e == hqc_proto::event::REACTION_EMOJI_QUIET)
 }
 
 /// What becomes of the hub's request to an approver that is about to be handed to its worker.
@@ -319,6 +332,7 @@ fn input_frame(
             .map(|r| InputApproval {
                 request_id: r.to_string(),
             }),
+        quiet: false,
     }
 }
 
@@ -453,8 +467,8 @@ pub async fn on_start_failed(
 }
 
 /// `joined`: the runtime took the input into the turn already running (SPEC §17.2). `quiet`:
-/// the input waited when the owner pressed Stop, and the runtime wrote it into the agent's
-/// history without a turn (SPEC 0.231).
+/// the runtime wrote the input into the agent's history without a turn: it waited when the owner
+/// pressed Stop (SPEC 0.231), or the hub sent it `quiet`, an owner's 👌 reaction (SPEC 0.303).
 pub async fn on_input_ack(
     app: &AppState,
     conn: &Arc<WorkerConn>,

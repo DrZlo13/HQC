@@ -124,6 +124,24 @@ export interface EventBase {
 
 // ---- payloads (SPEC §4) ---------------------------------------------------------------
 
+/** The emoji a reaction to a piece of the agent's text can be (SPEC 0.303). */
+export const REACTION_EMOJI = ['👍', '👎', '✋', '❓', '👌'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJI)[number];
+
+/** The owner's reaction to a piece of an agent's message (SPEC 0.303), sent with the input and
+ *  stored in the `user.message` payload; the message's text is the quote of `quote` and `emoji`. */
+export interface Reaction {
+  emoji: ReactionEmoji;
+  /** The `seq` of the `agent.message` the piece is in. */
+  seq: number;
+  /** The selected text, as Quote takes it. */
+  quote: string;
+  /** The letters and digits (`quoteKey`'s alphabet) in the message before the piece. */
+  at: number;
+  /** The letters and digits of the piece, counted as `at` is (so a formula in it is not). */
+  len: number;
+}
+
 export interface UserMessage {
   text: string;
   artifact_ids: Uuid[];
@@ -135,8 +153,8 @@ export interface UserMessage {
   /** The runtime took it into the turn already running (SPEC §17.2); the hub sets it on
    *  delivery. */
   joined?: boolean;
-  /** The runtime wrote it into the agent's history without a turn when the owner pressed Stop
-   *  (SPEC 0.231); the hub sets it on delivery. */
+  /** The runtime wrote it into the agent's history without a turn, at the owner's Stop
+   *  (SPEC 0.231) or as the owner's 👌 reaction (SPEC 0.303); the hub sets it on delivery. */
   quiet?: boolean;
   /** The user typed it in the input route (SPEC 0.219): the only kind of message that can be
    *  taken back or sent now; the hub's own notes and a schedule's runs do not have it. */
@@ -145,6 +163,9 @@ export interface UserMessage {
    *  the hub took the runtime's ack: where the agent took the message (SPEC §6). Absent on a message
    *  joined before. */
   joined_after?: number;
+  /** The text is a reaction to a piece of an agent's message (SPEC 0.303); absent on any other
+   *  message, and when the field is not one this build knows. */
+  reaction?: Reaction;
 }
 export interface AgentDelta {
   text: string;
@@ -637,6 +658,17 @@ function optBool(o: Obj, k: string): boolean | undefined {
   return present(o, k) ? bool(o, k) : undefined;
 }
 
+/** A reaction, or undefined for a field of another shape: a message with it is then an ordinary
+ *  one, whose text is the quote and the emoji. */
+function reactionOf(v: unknown): Reaction | undefined {
+  if (!isObj(v)) return undefined;
+  const { emoji, seq, quote, at, len } = v;
+  const index = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+  if (typeof emoji !== 'string' || !(REACTION_EMOJI as readonly string[]).includes(emoji)) return undefined;
+  if (!index(seq) || !index(at) || !index(len) || typeof quote !== 'string') return undefined;
+  return { emoji: emoji as ReactionEmoji, seq, quote, at, len };
+}
+
 function arr(o: Obj, k: string): unknown[] {
   const v = o[k];
   if (!Array.isArray(v)) throw new ProtoError(`${k}: expected an array`);
@@ -692,6 +724,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     quiet: optBool(p, 'quiet'),
     human: optBool(p, 'human'),
     joined_after: optNum(p, 'joined_after'),
+    reaction: reactionOf(p.reaction),
   }),
   'agent.delta': (p) => ({ text: str(p, 'text'), reset: optBool(p, 'reset'), thinking: optBool(p, 'thinking') }),
   'subagents.live': (p) => ({

@@ -250,13 +250,23 @@ pub async fn ingest(
         EventKind::System { .. } => json!({"kind": "system"}),
         _ => json!({"kind": "agent", "id": s.id}),
     };
+    let mut payload = raw.get("payload").cloned().unwrap_or(Value::Null);
+    // Only the owner's `POST /input` makes a message a reaction (SPEC 0.303); the worker's
+    // mirror never sends one.
+    if matches!(m.event.kind, EventKind::UserMessage { .. }) {
+        if let Some(p) = payload.as_object_mut() {
+            if p.remove("reaction").is_some() {
+                tracing::warn!(session_id = %s.id, "a mirrored user.message carried `reaction`: dropped");
+            }
+        }
+    }
     let new = NewEvent {
         event_id,
         session_id: s.id,
         ts: m.event.ts,
         author,
         kind: kind_name,
-        payload: raw.get("payload").cloned().unwrap_or(Value::Null),
+        payload,
         chain: None,
         client_op_id: None,
         // A typed prompt is input that reached its agent (SPEC §9.2); nothing mirrored is

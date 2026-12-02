@@ -53,6 +53,7 @@ import {
   parseSkill,
   type PermissionMode,
   type Project,
+  type Reaction,
   type ProjectSort,
   type ProjectColor,
   type SearchKind,
@@ -754,12 +755,14 @@ export class Api {
   }
 
   /** Returns the stored `user.message`; a repeated `client_op_id` returns the same event.
-   *  `artifactIds` come from {@link Api.uploadArtifact} (SPEC §12). */
-  async input(id: string, text: string, clientOpId: string, artifactIds: string[] = []): Promise<HqcEvent> {
+   *  `artifactIds` come from {@link Api.uploadArtifact} (SPEC §12); `reaction`: the text is a
+   *  reaction to a piece of an agent's message (SPEC 0.303). */
+  async input(id: string, text: string, clientOpId: string, artifactIds: string[] = [], reaction?: Reaction): Promise<HqcEvent> {
     const data = await this.req('POST', `/api/sessions/${enc(id)}/input`, {
       text,
       artifact_ids: artifactIds,
       client_op_id: clientOpId,
+      ...(reaction && { reaction }),
     });
     return parseInputResponse(data);
   }

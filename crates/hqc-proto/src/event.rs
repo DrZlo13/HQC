@@ -17,6 +17,30 @@ pub const CLAUDE_RECORD_NS: Uuid = Uuid::from_bytes([
     0x9e, 0x1b, 0x7a, 0x52, 0x3c, 0x4d, 0x4f, 0x6e, 0x8a, 0x1f, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f, 0x70,
 ]);
 
+/// The emoji the owner may put on a piece of an agent's text, as a reaction (a
+/// [`Reaction`]).
+pub const REACTION_EMOJI: [&str; 5] = ["👍", "👎", "✋", "❓", "👌"];
+
+/// The reaction emoji that goes into the agent's history without a turn.
+pub const REACTION_EMOJI_QUIET: &str = "👌";
+
+/// The owner's reaction to a piece of an agent's message, sent with the owner's input and
+/// stored in the `user.message` payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Reaction {
+    /// One of [`REACTION_EMOJI`].
+    pub emoji: String,
+    /// The `seq` of the `agent.message` the piece is in.
+    pub seq: u64,
+    /// The selected text, as Quote takes it.
+    pub quote: String,
+    /// Letters and digits in the message before the piece.
+    pub at: u32,
+    /// Letters and digits in the piece, counted as `at` is.
+    pub len: u32,
+}
+
 /// `{kind: user|agent|system, id}`; a system author has no `id` (SPEC §3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -510,9 +534,9 @@ pub enum EventKind {
         /// when the worker acks the input `joined`. Absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         joined: bool,
-        /// The runtime wrote it into the agent's history without a turn when the owner pressed
-        /// Stop (SPEC 0.231): the hub sets it when the worker acks the input `quiet`. Absent
-        /// when false.
+        /// The runtime wrote it into the agent's history without a turn, at the owner's Stop
+        /// (SPEC 0.231) or as the owner's 👌 reaction (SPEC 0.303): the hub sets it when the
+        /// worker acks the input `quiet`. Absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         quiet: bool,
         /// With `joined` or `quiet` (since SPEC 0.221): the `seq` of the last event of the
@@ -524,6 +548,10 @@ pub enum EventKind {
         /// that can be taken back or sent now. Set by the hub; absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         human: bool,
+        /// The text is the owner's reaction to a piece of an agent's message: the hub checks
+        /// and stores it with the owner's input (SPEC §6). Absent on any other message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reaction: Option<Reaction>,
     },
     /// Transport only, never stored (SPEC §4, §5.2).
     #[serde(rename = "agent.delta")]
@@ -1567,6 +1595,24 @@ mod tests {
             panic!("not approval.request: {:?}", e.kind);
         };
         assert_eq!(tool, crate::mcp::PUBLISH);
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+    }
+
+    /// SPEC 0.303: the owner's reaction is stored next to `text` and comes back as it was.
+    #[test]
+    fn a_reaction_on_a_user_message_roundtrips() {
+        let src = include_str!("../examples/wire/event.user.message.reaction.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::UserMessage { reaction, .. } = &e.kind else {
+            panic!("not user.message");
+        };
+        let r = reaction.as_ref().unwrap();
+        assert_eq!(
+            (r.emoji.as_str(), r.seq, r.at),
+            (REACTION_EMOJI_QUIET, 42, 120)
+        );
+        assert!(REACTION_EMOJI.contains(&r.emoji.as_str()));
         assert_eq!(serde_json::to_value(&e).unwrap(), wire);
     }
 

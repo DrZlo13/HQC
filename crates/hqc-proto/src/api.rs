@@ -1266,6 +1266,10 @@ pub struct InputRequest {
     pub artifact_ids: Vec<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_op_id: Option<String>,
+    /// The text is the owner's reaction to a piece of an agent's message; the hub checks it
+    /// and stores it in the `user.message` payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<crate::event::Reaction>,
 }
 
 /// `POST /api/sessions/{id}/side_question` (SPEC 0.232); the reply is an [`InputResponse`] with
@@ -1761,6 +1765,10 @@ mod tests {
         let c = sp.counts.unwrap();
         assert_eq!((c.all.hits, c.all.sessions, c.command.hits), (24, 2, 4));
         roundtrip::<InputRequest>(include_str!("../examples/wire/api.input.request.json"));
+        let r: InputRequest = roundtrip(include_str!(
+            "../examples/wire/api.input.request.reaction.json"
+        ));
+        assert_eq!(r.reaction.unwrap().emoji, "👍");
         roundtrip::<SideQuestionRequest>(include_str!(
             "../examples/wire/api.side_question.request.json"
         ));

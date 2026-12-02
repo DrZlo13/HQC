@@ -20,7 +20,7 @@ use hqc_proto::{
         PutSessionSection, SessionList, SessionOrder, SessionOrderMode, SessionSection, VapidKey,
         WorkspaceList, WorkspaceState, MAX_SECTION_NAME, MAX_SESSION_SECTIONS,
     },
-    event::CancelReason,
+    event::{CancelReason, Reaction, REACTION_EMOJI},
     frame::{
         error_code, FsListDirs, FsStat, FsStatResult, HubFrame, InputRef, ListCandidates,
         PermissionMode, ResultBody, SessionCleanup, SubagentHistory,
@@ -2296,6 +2296,9 @@ pub async fn input(
             "client_op_id is longer than {MAX_CLIENT_OP_ID} bytes"
         )));
     }
+    if let Some(r) = &b.reaction {
+        check_reaction(&app, id, r).await?;
+    }
     // A room's message is stored and handed to its agents under the room's lock (SPEC §7.1.1).
     let _room = match s.room_mode {
         Some(_) => Some(crate::rooms::lock(&app, id).await),
@@ -2321,14 +2324,18 @@ pub async fn input(
     } else {
         Some("pending")
     };
+    // `human`: typed by the owner in this route; the worker writes Claude Code's
+    // `origin: human` for such an input only (SPEC 0.219). No other writer marks it.
+    let mut payload = json!({"text": b.text, "artifact_ids": b.artifact_ids, "human": true});
+    if let Some(r) = &b.reaction {
+        payload["reaction"] = json!(r);
+    }
     let stored = events::store_hub_event(
         &app,
         &s,
         user_author(user.id),
         "user.message",
-        // `human`: typed by the owner in this route; the worker writes Claude Code's
-        // `origin: human` for such an input only (SPEC 0.219). No other writer marks it.
-        json!({"text": b.text, "artifact_ids": b.artifact_ids, "human": true}),
+        payload,
         op.clone(),
         delivery,
     )
@@ -2365,6 +2372,31 @@ pub async fn input(
     }
     delivery::kick(&app, id, false).await;
     Ok(reply(StatusCode::CREATED, &row))
+}
+
+/// `400` unless the reaction is one of the five emoji on an `agent.message` of this session and
+/// quotes some text (SPEC 0.303).
+async fn check_reaction(app: &AppState, session_id: Uuid, r: &Reaction) -> ApiResult<()> {
+    if !REACTION_EMOJI.contains(&r.emoji.as_str()) {
+        return Err(ApiError::BadRequest(
+            "reaction.emoji is not one of the reaction emoji".into(),
+        ));
+    }
+    if !r.quote.chars().any(char::is_alphanumeric) {
+        return Err(ApiError::BadRequest(
+            "reaction.quote has no letter or digit".into(),
+        ));
+    }
+    let kind = match i64::try_from(r.seq) {
+        Ok(seq) => db::event_kind_by_seq(&app.db, session_id, seq).await?,
+        Err(_) => None,
+    };
+    if kind.as_deref() != Some("agent.message") {
+        return Err(ApiError::BadRequest(
+            "reaction.seq is not an agent.message of this session".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The owner's own message `event_id` of session `s` that waits for its delivery, for

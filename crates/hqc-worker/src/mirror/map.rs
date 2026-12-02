@@ -486,6 +486,7 @@ fn user(m: &Message) -> Vec<Event> {
 fn user_message(t: &str) -> EventKind {
     EventKind::UserMessage {
         human: false,
+        reaction: None,
         joined_after: None,
         text: text(t),
         artifact_ids: vec![],

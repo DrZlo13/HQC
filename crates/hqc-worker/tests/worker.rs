@@ -5446,6 +5446,253 @@ async fn stopped_with_quiet_out(
     fb
 }
 
+/// An input the hub asked to write without a turn (`session.input.quiet`, SPEC 0.303).
+fn quiet_input(sid: Uuid, eid: Uuid, text: &str) -> Value {
+    let mut v = input(sid, eid, text);
+    v["quiet"] = json!(true);
+    v
+}
+
+// SPEC 0.303: an input the hub marks quiet (the owner's 👌) is written into the history at once
+// when the agent is idle, acked `quiet` once the runtime took it, and opens no turn; the input
+// after it is a turn of its own.
+#[tokio::test]
+async fn a_quiet_input_is_written_at_once_when_the_agent_is_idle() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, q, n) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+    adapters.end_turn(sid).await;
+    let fq = c.frame("session.input", quiet_input(sid, q, "👌")).await;
+    let calls = adapters
+        .wait_for("the quiet write", has_call(quiet_call(sid, q)))
+        .await;
+    assert!(!calls.contains(&input_call(sid, q)), "{calls:?}");
+    adapters.quiet_taken(sid, vec![q]).await;
+    assert_eq!(
+        ack_of(&mut c, &fq).await["payload"],
+        json!({"event_id": q, "quiet": true})
+    );
+    // The next input is a turn.
+    let fnew = c.frame("session.input", input(sid, n, "N")).await;
+    adapters
+        .wait_for("N as a turn", has_call(input_call(sid, n)))
+        .await;
+    adapters.accept_input(sid, n).await;
+    assert_eq!(
+        ack_of(&mut c, &fnew).await["payload"],
+        json!({"event_id": n})
+    );
+    w.stop().await;
+}
+
+// SPEC 0.303: during a turn of ours a quiet input is not written into it, nor by Send now: it
+// waits, an input sent after it still joins the turn, and the quiet one is written once the turn
+// ended.
+#[tokio::test]
+async fn a_quiet_input_waits_for_the_end_of_our_turn_and_does_not_hold_back_the_next_input() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, q, b) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+    let fq = c.frame("session.input", quiet_input(sid, q, "👌")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let calls = adapters.calls();
+    assert!(
+        !calls.contains(&quiet_call(sid, q)) && !calls.contains(&inject_call(sid, q)),
+        "{calls:?}"
+    );
+    // Send now does not write it into the turn: it runs no turn.
+    c.frame("session.input_now", input_ref("n-q", sid, q)).await;
+    assert_eq!(c.expect("error").await["payload"]["code"], "not_now");
+    assert!(!adapters.calls().contains(&inject_now_call(sid, q)));
+    // An ordinary input after it joins the turn, past the waiting quiet one.
+    c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("B into the turn", has_call(inject_call(sid, b)))
+        .await;
+    assert!(!adapters.calls().contains(&quiet_call(sid, q)));
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for(
+            "the quiet write after the turn",
+            has_call(quiet_call(sid, q)),
+        )
+        .await;
+    assert!(!adapters.calls().contains(&inject_call(sid, q)));
+    adapters.quiet_taken(sid, vec![q]).await;
+    assert_eq!(
+        ack_of(&mut c, &fq).await["payload"],
+        json!({"event_id": q, "quiet": true})
+    );
+    w.stop().await;
+}
+
+// SPEC 0.303: while the runtime runs a turn of its own a quiet input waits in the queue, as
+// during a turn of ours: an ordinary input after it is handed and joins that turn, and the quiet
+// one is written once that turn ended.
+#[tokio::test]
+async fn a_quiet_input_waits_for_the_runtimes_own_turn_and_an_input_after_it_joins() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, q, b) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+    adapters.set_own_turn(true);
+    adapters.end_turn(sid).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let fq = c.frame("session.input", quiet_input(sid, q, "👌")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!adapters.calls().contains(&quiet_call(sid, q)));
+    // An ordinary input is handed to the runtime's turn and acked joined.
+    let fb = c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("B given", has_call(input_call(sid, b)))
+        .await;
+    adapters.accept_input_joined(sid, b).await;
+    assert_eq!(
+        ack_of(&mut c, &fb).await["payload"],
+        json!({"event_id": b, "joined": true})
+    );
+    assert!(!adapters.calls().contains(&quiet_call(sid, q)));
+    // The turn ends: the quiet input is written, taken and acked quiet.
+    adapters.set_own_turn(false);
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("the quiet write", has_call(quiet_call(sid, q)))
+        .await;
+    adapters.quiet_taken(sid, vec![q]).await;
+    assert_eq!(
+        ack_of(&mut c, &fq).await["payload"],
+        json!({"event_id": q, "quiet": true})
+    );
+    w.stop().await;
+}
+
+// SPEC 0.303: into a session whose agent was stopped the worker starts the agent and writes the
+// quiet input without a turn.
+#[tokio::test]
+async fn a_quiet_input_into_a_stopped_session_starts_the_agent_and_is_written_quiet() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, q) = (Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+    adapters.end_turn(sid).await;
+    let fk = c.frame("session.kill", json!({"session_id": sid})).await;
+    assert_eq!(ack_of(&mut c, &fk).await["id"], fk.as_str());
+    let fq = c.frame("session.input", quiet_input(sid, q, "👌")).await;
+    let calls = adapters
+        .wait_for("the quiet write", has_call(quiet_call(sid, q)))
+        .await;
+    assert!(!calls.contains(&input_call(sid, q)), "{calls:?}");
+    assert!(
+        calls.iter().any(|c| matches!(c, FakeCall::Resume(_))),
+        "the agent was started again: {calls:?}"
+    );
+    adapters.quiet_taken(sid, vec![q]).await;
+    assert_eq!(
+        ack_of(&mut c, &fq).await["payload"],
+        json!({"event_id": q, "quiet": true})
+    );
+    w.stop().await;
+}
+
+// SPEC 0.303: a process started again while a 👌 waits in front of a capped input starts in that
+// input's mode: the 👌 runs no turn, so the mode follows the next input that does.
+#[tokio::test]
+async fn a_process_started_behind_a_quiet_input_takes_the_mode_of_the_capped_one() {
+    use PermissionMode::{Ask, Auto};
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    started_in(&mut c, &env, sid, "auto").await;
+    let (a, q, e) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    // During the turn the 👌 and a capped input wait, in this order.
+    c.frame("session.input", quiet_input(sid, q, "👌")).await;
+    c.frame("session.input", capped_input(sid, e, "ask")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The process dies mid-turn; the next one starts for what waits.
+    adapters
+        .emit(sid, AdapterEvent::Exited { error: None })
+        .await;
+    adapters
+        .wait_for("started again", |c| {
+            c.iter().any(|c| matches!(c, FakeCall::Resume(_)))
+        })
+        .await;
+    assert_eq!(adapters.start_modes(), [(sid, Auto), (sid, Ask)]);
+    w.stop().await;
+}
+
+// SPEC 0.303: a capped turn that ends while a 👌 and another capped input wait, in this order,
+// does not raise the runtime to the session's mode in between: the 👌 runs no turn.
+#[tokio::test]
+async fn a_quiet_input_in_front_of_a_capped_one_keeps_the_capped_mode() {
+    use PermissionMode::{Ask, Auto};
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    started_in(&mut c, &env, sid, "auto").await;
+    c.frame("session.kill", json!({"session_id": sid})).await;
+    adapters.wait_for("kill", |c| ends(c, sid) > 0).await;
+    let (e1, q, e2) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    c.frame("session.input", capped_input(sid, e1, "ask")).await;
+    adapters
+        .wait_for("capped input", has_call(input_call(sid, e1)))
+        .await;
+    adapters.accept_input(sid, e1).await;
+    c.frame("session.input", quiet_input(sid, q, "👌")).await;
+    c.frame("session.input", capped_input(sid, e2, "ask")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("the quiet write", has_call(quiet_call(sid, q)))
+        .await;
+    adapters.quiet_taken(sid, vec![q]).await;
+    adapters
+        .wait_for("the second capped input", has_call(input_call(sid, e2)))
+        .await;
+    assert_eq!(adapters.start_modes(), [(sid, Auto), (sid, Ask)]);
+    assert_eq!(switches(&adapters.calls()), []);
+    w.stop().await;
+}
+
 // SPEC 0.231: the process of a Stop's quiet lines dies before the runtime took them: they go
 // back to the queue and the next process gets them quiet again.
 #[tokio::test]

@@ -413,6 +413,7 @@ fn input(text: &str) -> SessionInput {
         schedule_id: None,
         human: true,
         approval: None,
+        quiet: false,
     }
 }
 

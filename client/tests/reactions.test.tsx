@@ -1,0 +1,576 @@
+// @vitest-environment happy-dom
+// Reactions to pieces of an agent's text (SPEC 0.303): the text counted as Markdown builds it and
+// as the DOM walk counts it, the marks and chips on the pieces, the panel at the selection, the
+// reaction sent with its quote, and its line in the feed.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseEvent, type HqcEvent, type Reaction } from '../src/proto';
+import { Timeline } from '../src/timeline';
+import type { SessionSubscriber } from '../src/ws';
+import { quoteKey } from '../src/ui/keychars';
+import { Markdown, markdownKey, type TextMark } from '../src/ui/Markdown';
+import { KEY_LEFT_OUT, keysBefore, placePanel, reactionTarget, textMarks, type PanelPlace } from '../src/ui/reactions';
+import { renderChat, setupChat, type ChatSetupOptions } from './chat-harness';
+
+const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
+const ev = (name: string, seq: number, patch: (e: any) => void = () => {}): HqcEvent => {
+  const e = JSON.parse(readFileSync(join(WIRE, `${name}.json`), 'utf8'));
+  e.seq = seq;
+  e.session_id = 's1';
+  e.event_id = `0199f3a2-7c10-7000-8000-${String(seq).padStart(12, '0')}`;
+  patch(e);
+  return parseEvent(e);
+};
+const agent = (seq: number, text: string) => ev('event.agent.message', seq, (e) => (e.payload.text = text));
+const said = (seq: number, text: string, patch: (e: any) => void = () => {}) =>
+  ev('event.user.message', seq, (e) => {
+    e.payload = { text, artifact_ids: [], human: true };
+    patch(e);
+  });
+const REACTION: Reaction = { emoji: '👍', seq: 2, quote: 'tests', at: 3, len: 5 };
+const reacted = (seq: number, reaction: Reaction, patch: (e: any) => void = () => {}) =>
+  said(seq, `> ${reaction.quote}\n\n${reaction.emoji}`, (e) => {
+    e.payload.reaction = reaction;
+    patch(e);
+  });
+
+let root: HTMLElement;
+afterEach(() => {
+  if (root) render(null, root);
+  document.body.innerHTML = '';
+  document.getSelection()?.removeAllRanges();
+  localStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** The letters and digits of what stands in `el`, as the DOM walk counts them. */
+function domKey(el: Element): string {
+  let text = '';
+  const walk = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n instanceof Element && n.matches(KEY_LEFT_OUT) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n instanceof Text) text += n.data;
+  return quoteKey(text);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function paint(text: string, marks?: TextMark[]) {
+  root = document.createElement('div');
+  document.body.appendChild(root);
+  await act(async () => void render(<Markdown text={text} marks={marks} />, root));
+  return root.querySelector<HTMLElement>('.md')!;
+}
+
+const mark = (key: string, at: number, emoji = '👍', len = quoteKey(key).length): TextMark => ({ at, len, key: quoteKey(key), emoji, title: `title ${emoji}` });
+
+describe('the count of letters and digits of a message', () => {
+  const CORPUS = [
+    'Plain **bold** and _em_ and ~~gone~~ text, 42 times.',
+    'First paragraph.\n\nSecond one,\nwith a break.',
+    '# Heading two\n\n1. one\n2. two\n   - nested **x**\n- [x] done task\n- [ ] open task',
+    '`inline` and `src/main.rs:42` and [a link](https://example.com/a) and [the file](src/a.ts) and [abs](/abs/x.ts)',
+    'An image ![the alt text](https://example.com/p.png) and a bare one ![](data.png)',
+    '```rust\nfn main() { println!("hi"); }\n```\n\nafter the block',
+    '| col a | col b |\n|---|---|\n| 1 | **two** |\n| `three` | [four](https://x.org) |',
+    'A formula $x^2 + y$ and a block one:\n\n$$\\sum_{i=1}^{n} i$$\n\nand the end',
+    '> a quote with *emphasis*\n\n---\n\nTom &amp; Jerry \\*not em\\* <b>html</b>',
+    'Привет, мир: ёж 42 — ﬁne ① ２',
+  ];
+
+  it('is the same from the Markdown that builds the message and from the walk over its DOM, formulas, copied paths and chips left out', async () => {
+    for (const src of CORPUS) {
+      const md = await paint(src);
+      const key = markdownKey(src);
+      expect(key.length, src).toBeGreaterThan(0);
+      expect(domKey(md), src).toBe(key);
+      expect(keysBefore(md, md, md.childNodes.length), src).toBe(key.length);
+      // The formula's MathML, once it is there, and a chip on a piece change nothing.
+      await act(async () => void (await sleep(30)));
+      expect(domKey(md), `${src} (after the formulas)`).toBe(key);
+      const first = key.slice(0, 3);
+      await act(async () => void render(<Markdown text={src} marks={[mark(first, 0), mark(key.slice(-3), key.length - 3, '❓')]} />, root));
+      expect(domKey(root.querySelector('.md')!), `${src} (marked)`).toBe(key);
+      render(null, root);
+    }
+  });
+
+  it('does not count a formula, nor what a click on a path shows for a moment', async () => {
+    expect(markdownKey('Value $x^2$ then $$y=z$$')).toBe('valuethen');
+    const md = await paint('Open `src/main.rs` now');
+    const before = domKey(md);
+    vi.stubGlobal('isSecureContext', true);
+    Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+    await act(async () => {
+      md.querySelector<HTMLElement>('.md-path')!.click();
+      await sleep(10);
+    });
+    expect(md.querySelector('.md-path-note')).not.toBeNull();
+    expect(domKey(md)).toBe(before);
+    expect(keysBefore(md, md, md.childNodes.length)).toBe(markdownKey('Open `src/main.rs` now').length);
+  });
+
+  it('counts the letters and digits before a point of the DOM, a chip and a tint in the way', async () => {
+    const md = await paint('Alpha foo beta foo gamma', [mark('foo', 5)]);
+    const last = md.querySelector('p')!.lastChild as Text;
+    // Past the whole text: "alpha" + "foo" + "beta" + "foo" + "gamma", the chip not among it.
+    expect(keysBefore(md, last, last.data.length)).toBe(20);
+    expect(keysBefore(md, md, 0)).toBe(0);
+    const tint = md.querySelector('.rx-tint')!;
+    expect(keysBefore(md, tint.firstChild!, 2)).toBe(7);
+  });
+});
+
+describe('marks on a message', () => {
+  const tints = (md: Element) => [...md.querySelectorAll('.rx-tint')].map((t) => t.textContent);
+  const chipsAfter = (md: Element) => [...md.querySelectorAll('.rx-chips')].map((c) => [c.previousSibling?.textContent, c.textContent]);
+
+  it('tints the piece and puts a chip with its tooltip right after its last character', async () => {
+    const md = await paint('Alpha foo beta foo gamma', [mark('foo', 12)]);
+    expect(tints(md)).toEqual(['foo']);
+    // The second "foo": the text before the tint is "Alpha foo beta ".
+    expect(md.querySelector('.rx-tint')!.previousSibling!.textContent).toBe('Alpha foo beta ');
+    const chips = md.querySelector('.rx-tint')!.nextElementSibling!;
+    expect(chips.className).toBe('rx-chips');
+    expect(chips.textContent).toBe('👍');
+    expect(chips.querySelector('.rx-chip')!.getAttribute('title')).toBe('title 👍');
+    expect(chips.nextSibling!.textContent).toBe(' gamma');
+  });
+
+  it('finds the piece at its place, else at its nearest occurrence, and no mark when it is not there', async () => {
+    // The letters before the first "foo": 5, before the second: 12.
+    expect((await paint('Alpha foo beta foo gamma', [mark('foo', 5)])).querySelector('.rx-tint')!.previousSibling!.textContent).toBe('Alpha ');
+    expect((await paint('Alpha foo beta foo gamma', [mark('foo', 6)])).querySelector('.rx-tint')!.previousSibling!.textContent).toBe('Alpha ');
+    expect((await paint('Alpha foo beta foo gamma', [mark('foo', 11)])).querySelector('.rx-tint')!.previousSibling!.textContent).toBe('Alpha foo beta ');
+    expect((await paint('Alpha foo beta foo gamma', [mark('foo', 400)])).querySelector('.rx-tint')!.previousSibling!.textContent).toBe('Alpha foo beta ');
+    const none = await paint('Alpha foo beta foo gamma', [mark('zzz', 400), { at: 0, len: 0, key: '', emoji: '👍', title: '' }]);
+    expect(none.querySelector('.rx-tint, .rx-chips')).toBeNull();
+  });
+
+  it('puts the chips of reactions that end together in one group, in the order given, and tints the union of overlapping pieces with a chip at each end', async () => {
+    let md = await paint('Do foo bar baz now', [mark('foobar', 2), mark('foobar', 2, '❓')]);
+    expect(chipsAfter(md)).toEqual([['foo bar', '👍❓']]);
+    md = await paint('Do foo bar baz now', [mark('foobar', 2), mark('barbaz', 5, '👎')]);
+    expect(tints(md).join('')).toBe('foo bar baz');
+    expect(chipsAfter(md)).toEqual([
+      ['bar', '👍'],
+      [' baz', '👎'],
+    ]);
+  });
+
+  it('runs a piece through emphasis, a list, a table, a link and a path, counted by the same walk', async () => {
+    let md = await paint('a **b** c', [mark('abc', 0)]);
+    expect(tints(md)).toEqual(['a ', 'b', ' c']);
+    expect(chipsAfter(md)).toEqual([[' c', '👍']]);
+    md = await paint('- one\n- two **three**\n\nafter', [mark('twothree', 3)]);
+    expect(tints(md)).toEqual(['two ', 'three']);
+    md = await paint('| a | b |\n|---|---|\n| one | two |', [mark('onetwo', 2)]);
+    expect(tints(md)).toEqual(['one', 'two']);
+    md = await paint('See [the `src/a.ts` file](https://x.org/a) now', [mark('thesrcatsfile', 3)]);
+    expect(tints(md).join('')).toBe('the src/a.ts file');
+  });
+
+  it('does not count or tint a formula, and does not tint a code block: a chip of a piece that ends in one stands after it', async () => {
+    let md = await paint('Value $x^2$ then end', [mark('valuethenend', 0)]);
+    expect(md.querySelector('.md-math')!.closest('.rx-tint')).toBeNull();
+    expect(tints(md)).toEqual(['Value ', ' then end']);
+    expect(chipsAfter(md)).toEqual([[' then end', '👍']]);
+    md = await paint('before\n\n```js\nconst answer = 42;\n```\n\nafter', [mark('const answer = 42', 6)]);
+    expect(md.querySelector('pre .rx-tint')).toBeNull();
+    expect(md.querySelector('.md-code')!.nextElementSibling!.className).toBe('rx-chips-line');
+    expect(md.querySelector('.rx-chips-line .rx-chip')!.textContent).toBe('👍');
+    md = await paint('before\n\n```js\nconst answer = 42;\n```\n\nafter', [mark('beforeconstanswer42', 0)]);
+    expect(tints(md)).toEqual(['before']);
+    expect(md.querySelector('.md-code')!.nextElementSibling!.className).toBe('rx-chips-line');
+  });
+
+  it('is the same message without marks: no tint, no chip', async () => {
+    expect((await paint('Alpha foo')).querySelector('.rx-tint, .rx-chips')).toBeNull();
+    expect((await paint('Alpha foo', [])).querySelector('.rx-tint, .rx-chips')).toBeNull();
+  });
+
+  it('is made from the reactions of a timeline: stored ones in their order, then the ones being sent, with the time and what the emoji says', () => {
+    const t = new Timeline();
+    t.apply(agent(2, 'All tests pass.'));
+    t.apply(reacted(4, REACTION));
+    t.apply(reacted(5, { ...REACTION, emoji: '👌', quote: 'pass', at: 8, len: 4 }, (e) => ((e.payload.quiet = true), (e.delivery = 'delivered'))));
+    t.apply(said(6, 'plain'));
+    t.addPending('op1', '> tests\n\n❓', undefined, { ...REACTION, emoji: '❓' });
+    t.addPending('op2', '> x\n\n👎', undefined, { ...REACTION, emoji: '👎', seq: 9 });
+    t.failPending('op2', 'down');
+    const on = t.reactionsOn(2);
+    expect(on.map((r) => [r.reaction.emoji, r.ts !== undefined])).toEqual([
+      ['👍', true],
+      ['👌', true],
+      ['❓', false],
+    ]);
+    expect(t.reactionsOn(9), 'a failed one marks nothing').toEqual([]);
+    expect(t.reactionsOn(3)).toEqual([]);
+    const marks = textMarks(on);
+    expect(marks.map((m) => [m.emoji, m.key, m.at])).toEqual([
+      ['👍', 'tests', 3],
+      ['👌', 'pass', 8],
+      ['❓', 'tests', 3],
+    ]);
+    expect(marks[0].title).toMatch(/^Done · you, \d\d:\d\d$/);
+    expect(marks[1].title).toMatch(/^Noted: no need to remind me, no answer · you, /);
+    expect(marks[2].title).toBe('Explain, I did not understand · you');
+    // The same array while nothing changed.
+    expect(t.reactionsOn(2)).toBe(on);
+  });
+});
+
+describe('where the panel stands', () => {
+  const rect = (left: number, top: number, width: number, height = 20) => ({ left, top, right: left + width, bottom: top + height, width });
+  const base: PanelPlace = {
+    rects: [rect(300, 400, 100)],
+    feed: { left: 100, top: 100, right: 900, bottom: 700 },
+    size: { w: 200, h: 40 },
+    phone: false,
+    viewport: 800,
+    screen: 800,
+  };
+
+  it('stands over the first line, 8 px up, centred on it, within the feed', () => {
+    expect(placePanel(base)).toEqual({ top: 352, left: 250 });
+    expect(placePanel({ ...base, rects: [rect(110, 400, 20)] })!.left).toBe(104);
+    expect(placePanel({ ...base, rects: [rect(880, 400, 20)] })!.left).toBe(696);
+  });
+
+  it('stands under the last line when the feed has no room above it', () => {
+    // Under the last line (150), centred on it (330 - 100).
+    expect(placePanel({ ...base, rects: [rect(300, 110, 100), rect(300, 130, 60)] })).toEqual({ top: 158, left: 230 });
+  });
+
+  it('is none when the piece is out of the feed', () => {
+    expect(placePanel({ ...base, rects: [rect(300, 800, 100)] })).toBeNull();
+    expect(placePanel({ ...base, rects: [rect(300, 40, 100)] })).toBeNull();
+    expect(placePanel({ ...base, rects: [] })).toBeNull();
+  });
+
+  it('on a phone stands on the side where iOS has no menu: under the piece in the screen\'s upper half, over it in the lower', () => {
+    const phone = { ...base, phone: true, feed: { left: 0, top: 80, right: 390, bottom: 760 }, viewport: 700, screen: 844, size: { w: 200, h: 40 } };
+    // Upper half: iOS's menu goes under the selection, the panel over it (18 px up).
+    expect(placePanel({ ...phone, rects: [rect(100, 200, 100)] })!.top).toBe(200 - 18 - 40);
+    // Lower half: iOS's menu goes over the selection, the panel under it (18 px down).
+    expect(placePanel({ ...phone, rects: [rect(100, 600, 100)] })!.top).toBe(620 + 18);
+    // In the band between the two middles: past the menu's room, over it.
+    expect(placePanel({ ...phone, rects: [rect(100, 380, 100)] })!.top).toBe(380 - 60 - 18 - 40);
+    // No room over a piece in the upper half: under it, past the menu.
+    expect(placePanel({ ...phone, rects: [rect(100, 90, 100)] })!.top).toBe(110 + 60 + 18);
+  });
+});
+
+describe('in the chat', () => {
+  let subscriber: SessionSubscriber | undefined;
+  const HISTORY = [
+    said(1, 'Run the tests'),
+    agent(2, 'All tests pass.'),
+    ev('event.agent.thinking', 3, (e) => (e.payload.text = 'Thinking about the next step.')),
+    agent(4, 'Second paragraph here.\n\nThird paragraph there.'),
+    agent(5, 'Another message entirely.'),
+  ];
+
+  function setup(opts: ChatSetupOptions & { state?: Parameters<typeof setupChat>[0] } = {}) {
+    const { state = 'idle', ...rest } = opts;
+    const made = setupChat(state, { history: HISTORY, ...rest }, (sub) => (subscriber = sub));
+    Object.assign(made.api, { input: vi.fn(() => new Promise(() => {})) });
+    return made as { app: typeof made.app; api: typeof made.api & { input: ReturnType<typeof vi.fn> } };
+  }
+  async function mount(app: ReturnType<typeof setup>['app'], phone = false) {
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    await renderChat(app, root, { phone });
+  }
+  const $ = (sel: string) => root.querySelector<HTMLElement>(sel);
+  const area = () => $('.composer-input') as HTMLTextAreaElement;
+  const textNode = (text: string, scope = '.feed') => {
+    const w = document.createTreeWalker($(scope)!, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (n.textContent === text) return n;
+    throw new Error(`no text «${text}»`);
+  };
+  const selectRange = (from: [Node, number], to: [Node, number]) =>
+    act(async () => {
+      const sel = document.getSelection()!;
+      sel.removeAllRanges();
+      const r = document.createRange();
+      r.setStart(...from);
+      r.setEnd(...to);
+      sel.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+  /** The selection inside `node`, as a drag by touch makes it: the panel shows once it holds still. */
+  const select = async (node: Node, from = 0, to = node.textContent!.length) => {
+    await selectRange([node, from], [node, to]);
+    await act(async () => void (await sleep(300)));
+  };
+  const panel = () => $('.rx-panel');
+  const press = (emoji: string) => [...root.querySelectorAll<HTMLButtonElement>('.rx-em')].find((b) => b.textContent === emoji)!;
+  // happy-dom has no layout: a piece is a rectangle in the middle of the feed.
+  const geometry = () => {
+    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(() => [{ left: 200, top: 300, right: 260, bottom: 320, width: 60, height: 20 }] as unknown as DOMRectList);
+    const rect = (r: Partial<DOMRect>) => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, ...r }) as DOMRect;
+    const real = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.classList.contains('timeline') ? rect({ left: 0, top: 100, right: 800, bottom: 700, width: 800, height: 600 }) : real.call(this);
+    });
+  };
+
+  it('shows the five emoji over the selection of a piece of an agent message once it holds still, each with its meaning for its tooltip', async () => {
+    geometry();
+    const { app } = setup();
+    await mount(app);
+    expect(panel()).toBeNull();
+    await selectRange([textNode('All tests pass.'), 4], [textNode('All tests pass.'), 9]);
+    expect(panel(), 'not at once').toBeNull();
+    await act(async () => void (await sleep(300)));
+    expect(panel()).not.toBeNull();
+    expect([...root.querySelectorAll('.rx-em')].map((b) => [b.textContent, b.getAttribute('title')])).toEqual([
+      ['👍', 'Done'],
+      ['👎', 'Done badly: I disagree with the decision'],
+      ['✋', 'Stop doing this'],
+      ['❓', 'Explain, I did not understand'],
+      ['👌', 'Noted: no need to remind me, no answer'],
+    ]);
+    // Over the piece (300 - 8 up), not in the feed's way: placed by the geometry above.
+    expect(panel()!.style.top).toBe(`${300 - 8 - 0}px`);
+    // A piece that is gone: the panel is too.
+    await selectRange([textNode('All tests pass.'), 4], [textNode('All tests pass.'), 4]);
+    expect(panel()).toBeNull();
+  });
+
+  it('is not shown for a user\'s message, a thinking, a text across two messages, a text being written, a selection without a letter or digit, nor where the chat has no input', async () => {
+    geometry();
+    const { app } = setup();
+    await mount(app);
+    await select(textNode('Run the tests', '.msg-user'), 0, 3);
+    expect(panel(), 'user bubble').toBeNull();
+    await act(async () => void $('.thinking summary')?.click());
+    await select(textNode('Thinking about the next step.'));
+    expect(panel(), 'thinking').toBeNull();
+    await selectRange([textNode('All tests pass.'), 4], [textNode('Another message entirely.'), 5]);
+    await act(async () => void (await sleep(300)));
+    expect(panel(), 'two messages').toBeNull();
+    await act(async () => subscriber!.onEvent(ev('event.agent.delta', 0, (e) => ((e.payload.text = 'Being written now'), delete e.seq))));
+    await select(textNode('Being written now'), 0, 5);
+    expect(panel(), 'streaming').toBeNull();
+    await select(textNode('All tests pass.'), 3, 4);
+    expect(panel(), 'a space').toBeNull();
+    await select(textNode('All tests pass.'), 14, 15);
+    expect(panel(), 'a full stop').toBeNull();
+    await select(textNode('All tests pass.'), 4, 9);
+    expect(panel(), 'the control: a piece of an agent message').not.toBeNull();
+    render(null, root);
+    const locked = setup({ state: 'locked_vscode' });
+    await mount(locked.app);
+    await select(textNode('All tests pass.'), 4, 9);
+    expect(panel(), 'no input').toBeNull();
+  });
+
+  it('waits for the mouse button: none while a drag goes on, at its release at once', async () => {
+    geometry();
+    const { app } = setup();
+    await mount(app);
+    await act(async () => void $('.feed')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse', button: 0 })));
+    await select(textNode('All tests pass.'), 4, 9);
+    expect(panel(), 'dragging').toBeNull();
+    await act(async () => void $('.feed')!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse', button: 0 })));
+    expect(panel(), 'released').not.toBeNull();
+  });
+
+  it('cuts a triple click\'s selection, which ends at the start of what follows, at the end of the text', () => {
+    // The last paragraph selected whole, the end at the start of the next message.
+    // (reactionTarget reads the live selection of the document.)
+    return (async () => {
+      const { app } = setup();
+      await mount(app);
+      await selectRange([textNode('Third paragraph there.'), 0], [textNode('Another message entirely.'), 0]);
+      const t = reactionTarget($('.chat'));
+      expect(t).not.toBeNull();
+      expect([t!.seq, t!.quote, t!.at]).toEqual([4, 'Third paragraph there.', quoteKey('Second paragraph here.').length]);
+    })();
+  });
+
+  it('a press sends the quote and the emoji with the reaction, takes the selection, and leaves the draft, the focus and the field as they were', async () => {
+    geometry();
+    const { app, api } = setup();
+    await mount(app);
+    area().value = 'a draft';
+    await act(async () => void area().dispatchEvent(new Event('input', { bubbles: true })));
+    area().focus();
+    await select(textNode('All tests pass.'), 4, 9);
+    const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true });
+    await act(async () => void press('👍').dispatchEvent(down));
+    expect(down.defaultPrevented, 'keeps the focus and the selection').toBe(true);
+    // iOS clears the selection before the click: the panel stays for it.
+    document.getSelection()!.removeAllRanges();
+    await act(async () => void document.dispatchEvent(new Event('selectionchange')));
+    expect(panel()).not.toBeNull();
+    await act(async () => void press('👍').click());
+    expect(api.input).toHaveBeenCalledTimes(1);
+    expect(api.input).toHaveBeenCalledWith('s1', '> tests\n\n👍', expect.any(String), [], { emoji: '👍', seq: 2, quote: 'tests', at: 3, len: 5 });
+    expect(panel()).toBeNull();
+    expect(document.getSelection()!.rangeCount).toBe(0);
+    expect(area().value).toBe('a draft');
+    expect(document.activeElement).toBe(area());
+    // The line stands at the bottom at once, a clock for its time, not a bubble; the piece is marked.
+    expect($('.rx-line .rx-chip')!.textContent).toBe('👍');
+    expect($('.rx-line .msg-sending')).not.toBeNull();
+    expect($('.msg-pending .msg-bubble')).toBeNull();
+    expect(root.querySelector('.msg-agent .rx-tint')!.textContent).toBe('tests');
+  });
+
+  it('every emoji sends its own text, the second on the same piece joining the first one\'s chips', async () => {
+    geometry();
+    const { app, api } = setup();
+    await mount(app);
+    for (const [i, emoji] of ['👎', '✋', '❓', '👌'].entries()) {
+      // The piece again, now in the tint a reaction made of it, a chip after it.
+      await select(i ? textNode('paragraph') : textNode('Second paragraph here.'), i ? 0 : 7, i ? 9 : 16);
+      await act(async () => void press(emoji).click());
+    }
+    expect(api.input.mock.calls.map((c) => [c[1], c[4].emoji])).toEqual([
+      ['> paragraph\n\n👎', '👎'],
+      ['> paragraph\n\n✋', '✋'],
+      ['> paragraph\n\n❓', '❓'],
+      ['> paragraph\n\n👌', '👌'],
+    ]);
+    expect(api.input.mock.calls[0][4]).toEqual({ emoji: '👎', seq: 4, quote: 'paragraph', at: 6, len: 9 });
+    expect([...root.querySelectorAll('.msg-agent .rx-chips')].map((c) => c.textContent)).toEqual(['👎✋❓👌']);
+    expect(root.querySelectorAll('.rx-line').length).toBe(4);
+  });
+
+  it('keeps the reaction when a failed send is tried again', async () => {
+    geometry();
+    const { app, api } = setup();
+    api.input.mockRejectedValueOnce(new Error('down'));
+    await mount(app);
+    await select(textNode('All tests pass.'), 4, 9);
+    await act(async () => void press('👍').click());
+    await vi.waitFor(() => expect($('.send-alert')).not.toBeNull());
+    expect($('.rx-line')).not.toBeNull();
+    expect(root.querySelector('.msg-agent .rx-tint'), 'a failed one marks nothing').toBeNull();
+    await act(async () => void $('.btn-resend')!.click());
+    expect(api.input).toHaveBeenCalledTimes(2);
+    expect(api.input.mock.calls[1][4]).toEqual(REACTION);
+  });
+
+  describe('its line', () => {
+    const REACTED = [
+      ...HISTORY,
+      reacted(6, REACTION),
+      reacted(7, { emoji: '👌', seq: 4, quote: 'Second paragraph', at: 0, len: 15 }, (e) => ((e.payload.quiet = true), (e.payload.joined_after = 5), (e.delivery = 'delivered'))),
+      said(8, 'first typed'),
+    ];
+
+    it('is one line in place of the bubble: the emoji, the start of the piece, no turn, the time; no message buttons, not a swipe', async () => {
+      const { app } = setup({ history: REACTED });
+      await mount(app);
+      const lines = [...root.querySelectorAll('.rx-line')];
+      expect(lines.length).toBe(2);
+      expect(lines[0].querySelector('.rx-chip')!.textContent).toBe('👍');
+      expect(lines[0].querySelector('.rx-chip')!.getAttribute('title')).toBe('Done');
+      expect(lines[0].querySelector('.rx-frag')!.textContent).toBe('«tests»');
+      expect(lines[0].querySelector('.rx-quiet')).toBeNull();
+      expect(lines[0].querySelector('.msg-time time')).not.toBeNull();
+      expect(lines[1].querySelector('.rx-chip')!.textContent).toBe('👌');
+      expect(lines[1].querySelector('.rx-quiet')!.textContent).toBe('no turn');
+      expect(lines[1].querySelector('.rx-quiet')!.getAttribute('title')).toBe('The agent reads it with your next message');
+      for (const line of lines) {
+        expect(line.querySelector('.msg-buttons, button.btn-copy, .msg-bubble')).toBeNull();
+        expect(line.closest('.feed-block')!.classList.contains('feed-swipe')).toBe(false);
+      }
+      // The control: the owner's own message is a bubble, which a swipe quotes.
+      expect($('.msg-user .msg-bubble')).not.toBeNull();
+      expect([...root.querySelectorAll('.feed-swipe .msg-user')].length).toBeGreaterThan(0);
+    });
+
+    it('marks the pieces in the agent\'s text: a tint and a chip with the time', async () => {
+      const { app } = setup({ history: REACTED });
+      await mount(app);
+      const first = $('.feed-block[data-seq="2"] .rx-tint')!;
+      expect(first.textContent).toBe('tests');
+      expect(first.nextElementSibling!.querySelector('.rx-chip')!.textContent).toBe('👍');
+      expect(first.nextElementSibling!.querySelector('.rx-chip')!.getAttribute('title')).toMatch(/^Done · you, \d\d:\d\d$/);
+      const second = $('.feed-block[data-seq="4"] .rx-tint')!;
+      expect(second.textContent).toBe('Second paragraph');
+      expect(second.nextElementSibling!.textContent).toBe('👌');
+    });
+
+    it('goes to the text on a press of the piece\'s start', async () => {
+      const { app } = setup({ history: REACTED });
+      await mount(app);
+      expect($('.feed-block.is-found')).toBeNull();
+      await act(async () => void $('.rx-frag')!.click());
+      expect($('.feed-block[data-seq="2"]')!.classList.contains('is-found')).toBe(true);
+      await act(async () => void root.querySelectorAll<HTMLElement>('.rx-frag')[1].click());
+      expect($('.feed-block[data-seq="2"]')!.classList.contains('is-found')).toBe(false);
+      expect($('.feed-block[data-seq="4"]')!.classList.contains('is-found')).toBe(true);
+    });
+
+    it('is left out of what ArrowUp brings back', async () => {
+      const { app } = setup({ history: REACTED });
+      await mount(app);
+      app.chat('s1').timeline.addPending('op1', '> tests\n\n❓', undefined, { ...REACTION, emoji: '❓' });
+      await act(async () => {});
+      const key = (k: string) => act(async () => void area().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
+      await key('ArrowUp');
+      expect(area().value).toBe('first typed');
+      await key('ArrowUp');
+      // The oldest typed message is the first one, which is no text of the owner's: nothing further.
+      expect(area().value).toBe('Run the tests');
+      await key('ArrowUp');
+      expect(area().value).toBe('Run the tests');
+    });
+  });
+
+  describe('a piece placed by what the DOM walk counted', () => {
+    const FORMULA = 'Value $x^2$ then the end of it.';
+    const KILN = 'The kiln fired, then the kiln cooled, and the kiln rests.';
+
+    it('marks a piece that holds a formula, selected across it, in the text it was selected in', async () => {
+      geometry();
+      const { app, api } = setup({ history: [said(1, 'go'), agent(2, FORMULA)] });
+      await mount(app);
+      await selectRange([textNode('Value '), 0], [textNode(' then the end of it.'), 5]);
+      await act(async () => void (await sleep(300)));
+      const target = reactionTarget($('.chat'))!;
+      // The quote has the formula's text in it, the walk does not count it.
+      expect(quoteKey(target.quote).length).toBeGreaterThan(target.len);
+      expect([target.at, target.len]).toEqual([0, quoteKey('Value then').length]);
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ at: 0, len: target.len, quote: target.quote });
+      const tints = [...root.querySelectorAll('.msg-agent .rx-tint')].map((t) => t.textContent);
+      expect(tints).toEqual(['Value ', ' then']);
+      expect(root.querySelector('.msg-agent .md-math')!.closest('.rx-tint')).toBeNull();
+      expect(root.querySelector('.msg-agent .rx-tint:last-of-type + .rx-chips, .msg-agent .rx-tint + .rx-chips')).not.toBeNull();
+    });
+
+    it('goes, from the line of a reaction on the third of three equal words, to the third', async () => {
+      geometry();
+      const set: Record<string, Range[]> = {};
+      vi.stubGlobal('CSS', { highlights: { set: (n: string, h: { ranges: Range[] }) => (set[n] = h.ranges), delete: () => {} } });
+      vi.stubGlobal('Highlight', class { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } });
+      Element.prototype.scrollIntoView = () => {};
+      const { app, api } = setup({ history: [said(1, 'go'), agent(2, KILN)] });
+      await mount(app);
+      const third = KILN.lastIndexOf('kiln');
+      await select(textNode(KILN), third, third + 4);
+      await act(async () => void press('👌').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ quote: 'kiln', at: quoteKey(KILN.slice(0, third)).length, len: 4 });
+      // The mark stands at the third.
+      expect($('.msg-agent .rx-tint')!.previousSibling!.textContent).toBe(KILN.slice(0, third));
+      await act(async () => void $('.rx-frag')!.click());
+      const range = set['quote-jump'][0];
+      expect(range.toString()).toBe('kiln');
+      // The one inside the tint, which stands at the third (the first is in the text before it).
+      expect(range.startContainer.parentElement!.classList.contains('rx-tint'), 'the third, not the first').toBe(true);
+      vi.unstubAllGlobals();
+    });
+  });
+});

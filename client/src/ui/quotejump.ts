@@ -5,7 +5,11 @@
 import type { HqcEvent } from '../proto';
 import { handoverRequest, type Timeline } from '../timeline';
 import { askResult, besideImages, callArgs, foregroundEnd, hqcTool, peerArgs } from './feed';
+import { keyChars, placePiece, quoteKey } from './keychars';
+import { KEY_LEFT_OUT } from './reactions';
 import { LEFT_OUT, withoutQuoteLines } from './selection';
+
+export { quoteKey };
 
 /** The `system` lines the feed draws as text, not through Markdown. */
 const PLAIN_SYSTEM = new Set(['worker_log', 'goal', 'session_created']);
@@ -15,6 +19,10 @@ const PLAIN_SYSTEM = new Set(['worker_log', 'goal', 'session_created']);
 export interface QuoteKeys {
   full: string;
   first?: string;
+  /** A reaction's piece: where it stands among the letters and digits of the message's text (the
+   *  walk of `KEY_LEFT_OUT`), by the rule of `placePiece`; the first occurrence of `full` would
+   *  be the wrong one when the quote is in the text more than once. */
+  piece?: { at: number; len: number };
 }
 
 /** A click on a quote: what it quotes and the event of the message that quotes (the source is
@@ -22,24 +30,6 @@ export interface QuoteKeys {
 export interface QuoteClick {
   keys: QuoteKeys;
   before?: number;
-}
-
-/** The letters and digits of `text`, lowercased and NFKC-normalized, each with where in `text` it
- *  stands, so Markdown marks, line breaks, table tabs and list layout do not matter. Per code
- *  point, so a position maps back to the text. */
-function* keyChars(text: string): Generator<{ ch: string; at: number; len: number }> {
-  let at = 0;
-  for (const c of text) {
-    for (const ch of c.normalize('NFKC').toLowerCase()) if (/[\p{L}\p{N}]/u.test(ch)) yield { ch, at, len: c.length };
-    at += c.length;
-  }
-}
-
-/** `text` as the key a quote is compared by. */
-export function quoteKey(text: string): string {
-  let key = '';
-  for (const { ch } of keyChars(text)) key += ch;
-  return key;
 }
 
 /** The raw Markdown of a message without what its rendering does not show as text and the quote
@@ -182,7 +172,8 @@ function quoteRange(block: HTMLElement, keys: QuoteKeys): Range | undefined {
   const chars: { node: Text; at: number; len: number }[] = [];
   let all = '';
   const walk = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n instanceof Element && (n.matches(LEFT_OUT) || n.matches('.msg-quote')) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    acceptNode: (n) =>
+      n instanceof Element && (keys.piece ? n.matches(KEY_LEFT_OUT) : n.matches(LEFT_OUT) || n.matches('.msg-quote')) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     if (!(n instanceof Text)) continue;
@@ -191,16 +182,23 @@ function quoteRange(block: HTMLElement, keys: QuoteKeys): Range | undefined {
       chars.push({ node: n, at, len });
     }
   }
-  for (const key of [keys.full, keys.first]) {
-    const i = key ? all.indexOf(key) : -1;
-    if (i < 0) continue;
-    const last = chars[i + key!.length - 1];
-    const range = block.ownerDocument.createRange();
-    range.setStart(chars[i].node, chars[i].at);
-    range.setEnd(last.node, last.at + last.len);
-    return range;
+  const found: [number, number][] = [];
+  if (keys.piece) {
+    const at = placePiece(all, keys.piece.at, keys.piece.len, keys.full);
+    if (at) found.push(at);
+  } else {
+    for (const key of [keys.full, keys.first]) {
+      const i = key ? all.indexOf(key) : -1;
+      if (i >= 0) found.push([i, i + key!.length]);
+    }
   }
-  return undefined;
+  if (!found.length) return undefined;
+  const [i, end] = found[0];
+  const last = chars[end - 1];
+  const range = block.ownerDocument.createRange();
+  range.setStart(chars[i].node, chars[i].at);
+  range.setEnd(last.node, last.at + last.len);
+  return range;
 }
 
 interface HighlightRegistry {

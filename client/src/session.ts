@@ -2,7 +2,7 @@
 
 import { ApiError, eventPageOf, type Api, type EventPage } from './api';
 import { deviceHistoryCache, type HistoryCache, type HistoryRange } from './historycache';
-import type { ClarifyAction, ClarifyAnswer, HqcEvent } from './proto';
+import type { ClarifyAction, ClarifyAnswer, HqcEvent, Reaction } from './proto';
 import { holdReload } from './version';
 import { Timeline, type PendingAttachment } from './timeline';
 import type { HubSocket } from './ws';
@@ -32,6 +32,8 @@ interface Outgoing {
   files: OutgoingFile[];
   /** Artifact ids of the files uploaded so far, by position: a resend does not upload again. */
   ids: (string | undefined)[];
+  /** The text is a reaction to a piece of an agent's message: the retry carries it too. */
+  reaction?: Reaction;
 }
 
 export class ChatSession {
@@ -386,10 +388,10 @@ export class ChatSession {
   /** Shows the message at once and reconciles it with the hub echo by `client_op_id`.
    *  Files are uploaded first (`POST /api/artifacts`), then the input carries their ids
    *  (SPEC §12). */
-  send(text: string, files: OutgoingFile[] = []): string {
+  send(text: string, files: OutgoingFile[] = [], reaction?: Reaction): string {
     const op = newOpId();
-    this.keepOutgoing(op, { text, files, ids: [] });
-    this.timeline.addPending(op, text, pendingFiles(files));
+    this.keepOutgoing(op, { text, files, ids: [], reaction });
+    this.timeline.addPending(op, text, pendingFiles(files), reaction);
     this.post(op);
     return op;
   }
@@ -405,9 +407,9 @@ export class ChatSession {
   resend(clientOpId: string): void {
     const p = this.timeline.dropPending(clientOpId);
     if (!p) return;
-    const o = this.outgoing.get(clientOpId) ?? { text: p.text, files: [], ids: [] };
+    const o = this.outgoing.get(clientOpId) ?? { text: p.text, files: [], ids: [], reaction: p.reaction };
     this.keepOutgoing(clientOpId, o);
-    this.timeline.addPending(clientOpId, o.text, pendingFiles(o.files));
+    this.timeline.addPending(clientOpId, o.text, pendingFiles(o.files), o.reaction);
     this.post(clientOpId);
   }
 
@@ -442,7 +444,7 @@ export class ChatSession {
     const o = this.outgoing.get(op);
     if (!o) return;
     this.upload(o)
-      .then((ids) => this.api.input(this.id, o.text, op, ids))
+      .then((ids) => this.api.input(this.id, o.text, op, ids, ...(o.reaction ? [o.reaction] : [])))
       .then(
         (ev) => {
           this.dropOutgoing(op);

@@ -378,7 +378,8 @@ impl Shared {
                     }
                     None => (
                         tool_name(title, u["kind"].as_str()),
-                        args_preview(title, u.get("rawInput")),
+                        execute_preview(u["kind"].as_str(), u.get("rawInput"))
+                            .unwrap_or_else(|| args_preview(title, u.get("rawInput"))),
                     ),
                 };
                 out.push(self.event(EventKind::ToolCall {
@@ -811,6 +812,8 @@ impl Shared {
             Some((_, tool)) => tool,
             None => tool_name(&title, kind),
         };
+        let args = execute_preview(kind, raw.as_ref())
+            .unwrap_or_else(|| args_preview(&title, raw.as_ref()));
         out.push(self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
             tool,
@@ -819,10 +822,7 @@ impl Shared {
             } else {
                 preview(&title, PREVIEW_LIMIT)
             },
-            args_preview: Some(match &command {
-                Some(c) => preview(c, PREVIEW_LIMIT),
-                None => args_preview(&title, raw.as_ref()),
-            }),
+            args_preview: Some(args),
             options: card_options,
             expires_at: None,
             policy_hint: None,
@@ -991,32 +991,59 @@ fn args_preview(title: &str, raw: Option<&Value>) -> String {
     }
 }
 
-/// The command of an `execute` call from the common keys of its `rawInput`: `command` or
-/// `cmd`, a string or an array of words (SPEC §8.2). `None`: none found, and the worker's
-/// `deny` cannot apply.
-pub fn execute_command(raw: &Value) -> Option<String> {
-    for k in ["command", "cmd"] {
-        match &raw[k] {
-            Value::String(s) if !s.trim().is_empty() => return Some(s.clone()),
-            Value::Array(a) if !a.is_empty() => {
-                let words: Option<Vec<&str>> = a.iter().map(Value::as_str).collect();
-                return words.map(|w| shell_join(&w));
-            }
-            _ => {}
-        }
+/// An `execute` call's command alone, when its `rawInput` says nothing more that matters
+/// ([`only_harmless_keys`]); otherwise the whole `rawInput` is shown (SPEC §8.2).
+fn execute_preview(kind: Option<&str>, raw: Option<&Value>) -> Option<String> {
+    let raw = raw.filter(|_| kind == Some("execute"))?;
+    if !only_harmless_keys(raw) {
+        return None;
     }
-    None
+    execute_command(raw).map(|c| preview(&c, PREVIEW_LIMIT))
+}
+
+/// The command of an `execute` call from the common keys of its `rawInput`: `command` or
+/// `cmd`, a string or an array of words, or `CommandLine`, a string (Antigravity's
+/// `run_command`) (SPEC §8.2). `None`: none found, or keys that name different commands, and
+/// the worker's `deny` cannot apply: a card.
+pub fn execute_command(raw: &Value) -> Option<String> {
+    let mut found: Option<String> = None;
+    for k in ["command", "cmd", "CommandLine"] {
+        let cmd = match &raw[k] {
+            Value::String(s) if !s.trim().is_empty() => s.clone(),
+            Value::Array(a) if !a.is_empty() && k != "CommandLine" => {
+                let words: Vec<&str> = a.iter().map(Value::as_str).collect::<Option<_>>()?;
+                shell_join(&words)
+            }
+            Value::Null => continue,
+            _ => return None,
+        };
+        if found.as_ref().is_some_and(|f| *f != cmd) {
+            return None;
+        }
+        found = Some(cmd);
+    }
+    found
 }
 
 /// `rawInput` holds nothing but the command and keys that do not change where or how it
-/// runs: only such a call may be allowed by a rule without a card.
+/// runs: only such a call may be allowed by a rule without a card. Antigravity's bookkeeping
+/// (`toolSummary`, how long it waits before it reports the command running in the background)
+/// is such; `IsDaemon: true` is not, a detached process outlives the call.
 fn only_harmless_keys(raw: &Value) -> bool {
     raw.as_object().is_some_and(|o| {
-        o.keys().all(|k| {
-            matches!(
-                k.as_str(),
-                "command" | "cmd" | "description" | "timeout" | "timeout_ms" | "timeoutMs"
-            )
+        o.iter().all(|(k, v)| match k.as_str() {
+            "command"
+            | "cmd"
+            | "CommandLine"
+            | "description"
+            | "toolSummary"
+            | "timeout"
+            | "timeout_ms"
+            | "timeoutMs"
+            | "WaitMsBeforeAsync"
+            | "NotificationTimeoutSeconds" => true,
+            "IsDaemon" => *v == Value::Bool(false),
+            _ => false,
         })
     })
 }

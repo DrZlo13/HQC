@@ -683,6 +683,16 @@ pub enum HubFrame {
     /// without a turn and acked `quiet` ([`Ack::quiet`]); a slash command among them fails with
     /// "cancelled by Stop". Without it, and with `quiet` but no turn running, nothing is marked.
     /// A worker older than 0.231 ignores the field and stops as before.
+    /// Since SPEC 0.308: the owner changed the agent reactions or turned them on or off; the
+    /// session's hqc MCP server lists `hqc_react` anew (`notifications/tools/list_changed`).
+    /// `agent_reactions` absent: no `hqc_react`. No answer; a worker that does not run the
+    /// session ignores it.
+    #[serde(rename = "session.agent_reactions")]
+    SessionAgentReactions {
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_reactions: Option<AgentReactions>,
+    },
     #[serde(rename = "session.stop")]
     SessionStop {
         session_id: Uuid,
@@ -1878,6 +1888,18 @@ pub struct SessionStart {
     /// folder of its own and starts the agent with `--plugin-dir`. Absent when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<crate::skills::SkillRef>,
+    /// Since SPEC 0.308: the owner lets agents react (`hqc_react`) with these emoji; later
+    /// changes come as `session.agent_reactions`. Absent: the agent gets no `hqc_react`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_reactions: Option<AgentReactions>,
+}
+
+/// The owner's agent reactions a session's agent may use (SPEC 0.308): the hqc MCP server lists
+/// `hqc_react` with these emoji, in this order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AgentReactions {
+    pub list: Vec<crate::event::AgentReactionOption>,
 }
 
 /// A model provider (SPEC §3 Provider, since 0.144): an Anthropic-compatible endpoint with one
@@ -2200,6 +2222,10 @@ pub struct PeerPrefix {
     /// The message's files (since 0.46, T41), downloaded like the input's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifact_ids: Vec<Uuid>,
+    /// Since SPEC 0.308: the message is the sender's reaction (`peer.message` of mode
+    /// `reaction`): its header says so and asks for nothing. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reaction: bool,
 }
 
 #[cfg(test)]
@@ -2233,6 +2259,7 @@ mod tests {
         "session.permission_mode",
         "session.model",
         "session.agent_config",
+        "session.agent_reactions",
         "approval.response",
         "clarify.response",
         "fs.stat",
@@ -2370,6 +2397,10 @@ mod tests {
         (
             "session.agent_config",
             include_str!("../examples/wire/hub.session.agent_config.json"),
+        ),
+        (
+            "session.agent_reactions",
+            include_str!("../examples/wire/hub.session.agent_reactions.json"),
         ),
         (
             "approval.response",
@@ -2687,6 +2718,7 @@ mod tests {
             HubFrame::SessionPermissionMode { .. } => "session.permission_mode",
             HubFrame::SessionModel { .. } => "session.model",
             HubFrame::SessionAgentConfig { .. } => "session.agent_config",
+            HubFrame::SessionAgentReactions { .. } => "session.agent_reactions",
             HubFrame::ApprovalResponse { .. } => "approval.response",
             HubFrame::ClarifyResponse { .. } => "clarify.response",
             HubFrame::FsStat(_) => "fs.stat",

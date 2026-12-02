@@ -1,0 +1,16 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000002",
+  "event_id": "0199f3a2-7c10-7000-8000-000000000141",
+  "seq": 12,
+  "ts": "2026-10-22T10:00:15Z",
+  "author": { "kind": "agent", "id": "0199f3a2-7c10-7000-8000-000000000001" },
+  "type": "peer.message",
+  "payload": {
+    "from_session_id": "0199f3a2-7c10-7000-8000-000000000001",
+    "from": "hqc/session-1",
+    "text": "> run the migration twice\n\n✅ — Done",
+    "mode": "reaction",
+    "reaction": { "emoji": "✅", "meaning": "Done", "quote": "run the migration twice" }
+  },
+  "delivery": "pending"
+}

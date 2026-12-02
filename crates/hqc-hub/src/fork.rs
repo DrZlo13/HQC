@@ -49,6 +49,7 @@ const COPIED: &[&str] = &[
     "attachment",
     "peer.message",
     "system",
+    "agent.reaction",
 ];
 /// How many of the source's last `agent.message` events the worker may look for.
 const CUTS: i64 = 20;

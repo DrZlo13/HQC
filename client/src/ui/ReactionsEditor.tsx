@@ -4,7 +4,9 @@ import { IconPlus } from './icons';
 
 /** The user's reactions in the order the panel shows them: each with its emoji, what it means to
  *  the agent and a "No turn" checkbox (the agent reads it with the next message), and a form to
- *  add one and to edit one in place (SPEC 0.306). Saved as `QuickMessagesEditor` saves: every
+ *  add one and to edit one in place (SPEC 0.306). With `agent` it is the list of the emoji agents
+ *  react with (SPEC 0.308): no "No turn" (an agent's reaction never starts one), at most
+ *  `limit` entries, a meaning of at most 80 characters; its entries keep `quiet` false. Saved as `QuickMessagesEditor` saves: every
  *  change reads the hub's list first and sends it whole with the one change made to it, so what
  *  another device changed meanwhile stays. `read` reads the hub's list and returns it (and,
  *  where the page has it, puts it where `list` comes from); `store` sends a whole list. */
@@ -12,11 +14,17 @@ export function ReactionsEditor({
   list,
   read,
   store,
+  agent = false,
+  limit,
 }: {
   list: ReactionOption[];
   read: () => Promise<ReactionOption[]>;
   store: (list: ReactionOption[]) => Promise<void>;
+  agent?: boolean;
+  /** At most this many entries: Add is off at it. */
+  limit?: number;
 }) {
+  const name = agent ? 'agent-reaction' : 'reaction';
   // The open form: `from` is the emoji an edit started from, `null` for a new reaction.
   const [editing, setEditing] = useState<{ from: string | null } | null>(null);
   const [emoji, setEmoji] = useState('');
@@ -56,7 +64,7 @@ export function ReactionsEditor({
     e.preventDefault();
     if (!editing) return;
     const { from } = editing;
-    const made = { emoji: emoji.trim(), meaning: meaning.trim(), quiet };
+    const made = { emoji: emoji.trim(), meaning: meaning.trim(), quiet: !agent && quiet };
     save((fresh) => {
       if (from === null) return [...fresh, made];
       // The reaction the edit started from, wherever it is now; gone: the new one is added.
@@ -75,34 +83,36 @@ export function ReactionsEditor({
     });
 
   const form = (
-    <form class="add-workspace reaction-form" onSubmit={submit}>
+    <form class={`add-workspace ${name}-form`} onSubmit={submit}>
       <input
         class="input reaction-emoji-input"
-        name="reaction-emoji"
-        aria-label="Reaction emoji"
+        name={`${name}-emoji`}
+        aria-label={agent ? 'Agent reaction emoji' : 'Reaction emoji'}
         maxLength={16}
         value={emoji}
         onInput={(e) => setEmoji((e.target as HTMLInputElement).value)}
       />
       <input
         class="input"
-        name="reaction-meaning"
-        aria-label="What the reaction means"
-        maxLength={500}
+        name={`${name}-meaning`}
+        aria-label={agent ? 'What the agent reaction means' : 'What the reaction means'}
+        maxLength={agent ? 80 : 500}
         value={meaning}
         onInput={(e) => setMeaning((e.target as HTMLInputElement).value)}
       />
-      <label class="reaction-quiet">
-        <input type="checkbox" name="reaction-quiet" checked={quiet} onChange={(e) => setQuiet((e.target as HTMLInputElement).checked)} />
-        No turn
-      </label>
+      {!agent && (
+        <label class="reaction-quiet">
+          <input type="checkbox" name="reaction-quiet" checked={quiet} onChange={(e) => setQuiet((e.target as HTMLInputElement).checked)} />
+          No turn
+        </label>
+      )}
       <div class="row">
-        <button type="submit" class="btn btn-small btn-primary btn-reaction-save" disabled={busy || !emoji.trim() || !meaning.trim()}>
+        <button type="submit" class={`btn btn-small btn-primary btn-${name}-save`} disabled={busy || !emoji.trim() || !meaning.trim()}>
           Save
         </button>
         <button
           type="button"
-          class="btn btn-small btn-reaction-cancel"
+          class={`btn btn-small btn-${name}-cancel`}
           disabled={busy}
           onClick={() => {
             setEditing(null);
@@ -126,24 +136,26 @@ export function ReactionsEditor({
         i === at ? (
           <div key={o.emoji}>{form}</div>
         ) : (
-          <div key={o.emoji} class="reaction-row ps-card">
+          <div key={o.emoji} class={`${name}-row ps-card`}>
             <span class="reaction-emoji">{o.emoji}</span>
             <div class="reaction-text">{o.meaning}</div>
-            <label class="reaction-quiet">
-              <input
-                type="checkbox"
-                class="reaction-quiet-box"
-                checked={o.quiet}
-                disabled={held}
-                onChange={() => change(o.emoji, (r) => ({ ...r, quiet: !o.quiet }))}
-              />
-              No turn
-            </label>
+            {!agent && (
+              <label class="reaction-quiet">
+                <input
+                  type="checkbox"
+                  class="reaction-quiet-box"
+                  checked={o.quiet}
+                  disabled={held}
+                  onChange={() => change(o.emoji, (r) => ({ ...r, quiet: !o.quiet }))}
+                />
+                No turn
+              </label>
+            )}
             <div class="row ps-buttons">
-              <button type="button" class="btn btn-small btn-reaction-edit" disabled={held} onClick={() => open(o)}>
+              <button type="button" class={`btn btn-small btn-${name}-edit`} disabled={held} onClick={() => open(o)}>
                 Edit
               </button>
-              <button type="button" class="btn btn-small btn-ghost btn-reaction-delete" disabled={held} onClick={() => change(o.emoji, () => null)}>
+              <button type="button" class={`btn btn-small btn-ghost btn-${name}-delete`} disabled={held} onClick={() => change(o.emoji, () => null)}>
                 Delete
               </button>
             </div>
@@ -155,9 +167,15 @@ export function ReactionsEditor({
         form
       ) : (
         <div class="row ps-buttons">
-          <button type="button" class="btn btn-primary btn-reaction-add" disabled={held} onClick={() => open(null)}>
+          <button
+            type="button"
+            class={`btn btn-primary btn-${name}-add`}
+            disabled={held || (limit !== undefined && list.length >= limit)}
+            title={limit !== undefined && list.length >= limit ? `At most ${limit}` : undefined}
+            onClick={() => open(null)}
+          >
             <IconPlus size={15} />
-            Add a reaction
+            {agent ? 'Add an agent reaction' : 'Add a reaction'}
           </button>
         </div>
       )}

@@ -866,9 +866,9 @@ describe('joined the turn', () => {
     });
   const notes = () => [...root.querySelectorAll('.msg-user')].map((m) => m.querySelector('.msg-note')?.getAttribute('title') ?? null);
 
-  it('a message the hub keeps as joined has the mark: an icon right before its time, the words its tooltip', () => {
+  it('a message the hub keeps as joined has the mark: 👀 right before its time, the words its tooltip (SPEC 0.308)', () => {
     show([user(1, 'Fix the search'), agent(2, 'Looking.', 1), user(3, 'and keep it fast', (e) => (e.payload.joined = true))]);
-    expect(notes()).toEqual([null, 'Joined the turn']);
+    expect(notes()).toEqual([null, 'Seen: joined the running turn']);
     // Inside the time's span, so it takes an icon's room of the first line, not a line or a
     // run of words of its own.
     const bubble = root.querySelectorAll('.msg-user')[1].querySelector('.msg-bubble')!;
@@ -877,11 +877,13 @@ describe('joined the turn', () => {
     const mark = time.querySelector('.msg-note')!;
     expect(mark.parentElement).toBe(time);
     expect(mark.nextElementSibling!.tagName).toBe('TIME');
-    expect(mark.textContent).toBe('');
-    expect(mark.querySelector('svg')).not.toBeNull();
+    // hqc's own state mark, not an agent's reaction: no chip, no tooltip of a meaning.
+    expect(mark.textContent).toBe('👀');
+    expect(mark.querySelector('.msg-seen')).not.toBeNull();
+    expect(mark.querySelector('.rx-chip')).toBeNull();
     expect(mark.getAttribute('role')).toBe('img');
-    expect(mark.getAttribute('aria-label')).toBe('Joined the turn');
-    expect(time.textContent).toBe(formatTime(at(3)));
+    expect(mark.getAttribute('aria-label')).toBe('Seen: joined the running turn');
+    expect(time.textContent).toBe(`👀${formatTime(at(3))}`);
     expect(root.querySelectorAll('.msg-note')).toHaveLength(1);
   });
 
@@ -905,7 +907,7 @@ describe('joined the turn', () => {
     expect(notes()).toEqual([null, null]);
     timeline.applyDelivery({ session_id: 's', event_id: id(3), seq: 3, delivery: 'delivered', delivered_at: at(3), joined: true });
     draw();
-    expect(notes()).toEqual([null, 'Joined the turn']);
+    expect(notes()).toEqual([null, 'Seen: joined the running turn']);
   });
 
   it("the hub's copy of a message that joined meanwhile carries it (a frame lost with the socket)", () => {
@@ -913,12 +915,12 @@ describe('joined the turn', () => {
     const copy = user(3, 'and keep it fast', (e) => (e.payload.joined = true));
     timeline.refresh([copy]);
     draw();
-    expect(notes()).toEqual([null, 'Joined the turn']);
+    expect(notes()).toEqual([null, 'Seen: joined the running turn']);
     // A copy in the stream (the subscription again) does the same.
     const t2 = show([user(1, 'go'), waiting(2, 'and this')]);
     t2.timeline.apply(user(2, 'and this', (e) => (e.payload.joined = true)));
     t2.draw();
-    expect(notes()).toEqual([null, 'Joined the turn']);
+    expect(notes()).toEqual([null, 'Seen: joined the running turn']);
   });
 });
 

@@ -97,6 +97,8 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         new_session_project_id: user.new_session_project_id,
         quick_messages: user.quick_messages,
         reactions: user.reactions,
+        agent_reactions: user.agent_reactions,
+        agent_reactions_enabled: user.agent_reactions_enabled,
         limit_notice_percent: app.config.limits.limit_notice_percent,
     })
 }
@@ -108,7 +110,8 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
 /// session is quick-started in, another user's or a missing one `404`; the user's own quick
 /// messages, the whole list replacing the stored one, refused as a project's list is (`400`)
 /// (SPEC §3 User); the user's reactions, the whole list replacing the stored one, refused as
-/// [`reactions`] says (`400`) (SPEC 0.306).
+/// [`reactions`] says (`400`) (SPEC 0.306); the agent reactions and whether agents may react,
+/// sent to the running agents when they change (SPEC 0.308).
 pub async fn patch_me(
     State(app): State<AppState>,
     mut user: CurrentUser,
@@ -125,6 +128,10 @@ pub async fn patch_me(
     };
     let reactions = match &b.reactions {
         Some(list) => Some(reactions(list)?),
+        None => None,
+    };
+    let agent_reactions = match &b.agent_reactions {
+        Some(list) => Some(crate::agent_reactions::check_list(list).map_err(ApiError::BadRequest)?),
         None => None,
     };
     if let Some(tz) = b.timezone {
@@ -193,6 +200,31 @@ pub async fn patch_me(
             .execute(&app.db)
             .await?;
         user.reactions = list;
+    }
+    // SPEC 0.308: the running agents list `hqc_react` anew when what they may use changed.
+    let mut agents_changed = false;
+    if let Some(list) = agent_reactions {
+        sqlx::query("UPDATE users SET agent_reactions = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(sqlx::types::Json(&list))
+            .execute(&app.db)
+            .await?;
+        agents_changed |= list != user.agent_reactions;
+        user.agent_reactions = list;
+    }
+    if let Some(on) = b.agent_reactions_enabled {
+        sqlx::query(
+            "UPDATE users SET agent_reactions_enabled = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(user.id)
+        .bind(on)
+        .execute(&app.db)
+        .await?;
+        agents_changed |= on != user.agent_reactions_enabled;
+        user.agent_reactions_enabled = on;
+    }
+    if agents_changed {
+        crate::agent_reactions::changed(&app, user.id).await?;
     }
     Ok(me(State(app), user).await)
 }

@@ -55,7 +55,6 @@ import {
   IconClock,
   IconCross,
   IconFork,
-  IconJoined,
   IconQuestion,
   IconQuote,
   IconReply,
@@ -84,11 +83,11 @@ import {
   count,
 } from './labels';
 import { activityOf, elapsed, stats, Stats } from './LiveSubagents';
-import { CodeBlock, CopyButton, Markdown, markdownLine, safeHref } from './Markdown';
+import { CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlain, safeHref, type TextMark } from './Markdown';
 import { ApproverLink, asker, CallArgs, PermissionBlock } from './permission';
 import { QUOTE_LINE, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
-import { textMarks } from './reactions';
+import { agentTextMarks, textMarks } from './reactions';
 
 /** The session's model, for the offer under the runtime's reply to a model refusal (SPEC
  *  0.168): the one it has now, the providers its worker allows, and `to`, which switches it as
@@ -243,7 +242,8 @@ function swipeable(b: Block): boolean {
       // A reaction is a line, not a message to quote.
       return !e.payload.reaction && withoutQuoteLines(e.payload.text).trim() !== '';
     case 'peer.message':
-      return e.payload.text.trim() !== '';
+      // Another session's reaction is a line, as the owner's is.
+      return e.payload.mode !== 'reaction' && e.payload.text.trim() !== '';
     default:
       return false;
   }
@@ -647,6 +647,9 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
     case 'side.answer':
       // Drawn in its question's block; the timeline gives no item for it.
       return null;
+    case 'agent.reaction':
+      // A mark on the message it is on (SPEC 0.308); the timeline gives no item for it.
+      return null;
     case 'usage':
       return (
         <div class="line line-usage">
@@ -1000,7 +1003,10 @@ interface BubbleNote {
   icon: ComponentChildren;
 }
 
-const JOINED: BubbleNote = { label: 'Joined the turn', icon: <IconJoined /> };
+/** hqc's own mark of a message that joined the running turn (SPEC 0.308): the agent has seen it.
+ *  A state of the message, not an agent's reaction. */
+export const SEEN_LABEL = 'Seen: joined the running turn';
+const JOINED: BubbleNote = { label: SEEN_LABEL, icon: <span class="msg-seen">👀</span> };
 const INSTEAD: BubbleNote = { label: 'Instead of the request', icon: <IconReply /> };
 
 /** The user's bubble (a plate in one column) with its time and, when there is one, its note:
@@ -1079,6 +1085,9 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
   const sendable = waiting && !event.payload.text.trim().startsWith('/');
   const hasText = !!event.payload.text;
   const { lead, rest } = leadQuote(event.payload.text);
+  // The agent's reactions to the message or pieces of it (SPEC 0.308).
+  const rx = event.seq === undefined ? [] : actions.timeline.agentReactionsOn(event.seq);
+  const marks = rx.length ? agentTextMarks(rx) : undefined;
   const buttons = (hasText || fork || waiting) && (
     <MessageButtons tail={hasText}>
       {hasText && <CopyButton text={event.payload.text} icon />}
@@ -1126,7 +1135,8 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
           ),
         ]}
       >
-        {hasText && <UserText text={rest} tail={buttons} />}
+        {hasText && <UserText text={rest} tail={buttons} marks={marks} />}
+        {!hasText && marks && markChips(marks)}
         {ids.length > 0 && (
           <div class="attachments">
             {ids.map((id) => (
@@ -1234,7 +1244,11 @@ function leadQuote(text: string): { lead?: ComponentChildren; rest: string } {
 /** What the user typed, as the tab shows it: the text as is with its line breaks, no
  *  Markdown; `tail` (the message's buttons) at the end of its last line. Trailing line breaks
  *  are not shown: they would put the buttons lines below the text. */
-function UserText({ text, tail }: { text: string; tail?: ComponentChildren }) {
+function UserText({ text, tail, marks }: { text: string; tail?: ComponentChildren; marks?: readonly TextMark[] }) {
+  // The agent's reactions (SPEC 0.308): tinted where their piece is in the typed text; a reaction
+  // to the whole message or to a piece of a quote has its chip at the end.
+  const done = new Set<TextMark>();
+  const mark = (t: string) => (marks ? markPlain(t, marks, done) : t);
   // A run of lines that start with `>` (the lines `Quote` puts in the input) is a quote block,
   // as in Telegram; the rest is text as typed. A quote here is inline, next to the bubble's time
   // (one that starts the message is `leadQuote`'s), so the one line break between it and the text
@@ -1257,8 +1271,9 @@ function UserText({ text, tail }: { text: string; tail?: ComponentChildren }) {
         while (after && lines.length && !lines.at(-1)!.trim()) lines.pop();
         // Only blank lines between two quotes: the line break alone; at an end, nothing.
         if (!lines.length) return before && after ? '\n' : null;
-        return `${before ? '\n' : ''}${lines.join('\n')}${after ? '\n' : ''}`;
+        return mark(`${before ? '\n' : ''}${lines.join('\n')}${after ? '\n' : ''}`);
       })}
+      {marks && markChips(marks.filter((m) => !done.has(m)))}
       {tail}
     </div>
   );

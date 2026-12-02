@@ -1121,3 +1121,57 @@ async fn without_hub_mcp_no_server_is_relayed() {
     drop(rt);
     w.stop().await;
 }
+
+/// SPEC 0.308: the reactions of `session.start` make `hqc_react` listed, with its lines in the
+/// instructions; `session.agent_reactions` without them is a `tools/list_changed`, and the next
+/// list has no `hqc_react`.
+#[tokio::test]
+async fn hqc_react_follows_the_hubs_reactions() {
+    let env = Env::new();
+    let mut hub = FakeHub::start().await;
+    let adapters = FakeAdapters::new();
+    let mut w = start_worker(&env, &hub.url(), &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    w.wait_status(|s| matches!(s, hqc_worker::connection::Status::Connected { .. }))
+        .await;
+    let sid = Uuid::now_v7();
+    let mut p = start(&env, sid, TOKEN_A);
+    p["agent_reactions"] =
+        json!({"list": [{"emoji": "✅", "meaning": "Done"}, {"emoji": "👀", "meaning": "Seen"}]});
+    let id = c.frame("session.start", p).await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    let r = rt
+        .request(
+            1,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "claude-code", "version": "2.1.310"}}),
+        )
+        .await;
+    assert!(r["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("hqc_react"));
+    let list = |r: &Value| -> Vec<Value> { r["result"]["tools"].as_array().unwrap().clone() };
+    let r = rt.request(2, "tools/list", json!({})).await;
+    let react = list(&r)
+        .into_iter()
+        .find(|t| t["name"] == "hqc_react")
+        .expect("hqc_react listed");
+    assert_eq!(
+        react["inputSchema"]["properties"]["emoji"]["enum"],
+        json!(["✅", "👀", null])
+    );
+
+    // The owner turns agents' reactions off.
+    c.frame("session.agent_reactions", json!({"session_id": sid}))
+        .await;
+    let n = rt.recv().await;
+    assert_eq!(n["method"], "notifications/tools/list_changed", "{n}");
+    let r = rt.request(3, "tools/list", json!({})).await;
+    assert!(!list(&r).iter().any(|t| t["name"] == "hqc_react"));
+    drop(w);
+}

@@ -10,11 +10,12 @@ import type { Api } from '../api';
 import { PROJECT_COLORS } from '../theme';
 import { ARTIFACT_KINDS, type ArtifactKind, type EventOf, type HqcEvent } from '../proto';
 import { AttachmentView } from './attachments';
-import { MessageButtons, UsageParts, type ChatActions, type RoomAgent } from './cards';
+import { MessageButtons, SEEN_LABEL, UsageParts, type ChatActions, type RoomAgent } from './cards';
 import { askResult, hqcTool, peerArgs, sendResult, splitReply, type Block, type ReplyFile } from './feed';
 import { IconArrowIn, IconArrowOut } from './icons';
 import { formatTime, modelName } from './labels';
 import { CopyButton, Markdown } from './Markdown';
+import { agentTextMarks } from './reactions';
 
 /** `ChatActions.peerMessage` over the events API: the event at `seq` of a session, kept once
  *  it is delivered (it does not change after that), asked again after 15 s until then. */
@@ -73,7 +74,7 @@ function Relay({
   dir: 'in' | 'out';
   label: string;
   peer: ComponentChildren;
-  when?: string;
+  when?: ComponentChildren;
   /** The message's text, for its Copy button; an empty text has none. */
   text: string;
   children: (buttons: RelayButtons) => ComponentChildren;
@@ -147,21 +148,59 @@ export function PeerMessageBlock({ event, actions, queued }: { event: EventOf<'p
   const p = event.payload;
   const agent = actions.roomAgent?.(p.from_session_id);
   if (agent) return <RoomPost event={event} agent={agent} actions={actions} />;
+  const from = <PeerLink target={p.from_session_id} label={p.from ?? `session ${p.from_session_id.slice(-8)}`} actions={actions} />;
+  if (p.mode === 'reaction') return <PeerReactionLine event={event} from={from} />;
+  // The agent's reactions to it (SPEC 0.308).
+  const rx = event.seq === undefined ? [] : actions.timeline.agentReactionsOn(event.seq);
   return (
     <Relay
       dir="in"
       label={p.mode === 'ask' ? 'Question from' : 'Message from'}
-      peer={<PeerLink target={p.from_session_id} label={p.from ?? `session ${p.from_session_id.slice(-8)}`} actions={actions} />}
-      when={queued && event.delivery === 'pending' ? `${formatTime(event.ts)} · queued` : formatTime(event.ts)}
+      peer={from}
+      when={
+        <>
+          {p.joined && (
+            <span class="msg-seen" role="img" aria-label={SEEN_LABEL} title={SEEN_LABEL}>
+              👀{' '}
+            </span>
+          )}
+          {queued && event.delivery === 'pending' ? `${formatTime(event.ts)} · queued` : formatTime(event.ts)}
+        </>
+      }
       text={p.text}
     >
       {({ tail }) => (
         <>
-          <Markdown class="text" text={p.text} tail={tail} />
+          <Markdown class="text" text={p.text} tail={tail} marks={rx.length ? agentTextMarks(rx) : undefined} />
           <Files ids={p.artifact_ids} actions={actions} />
         </>
       )}
     </Relay>
+  );
+}
+
+/** Another session's reaction to a message this session sent it (SPEC 0.308): one line, as the
+ *  owner's reaction is: from whom, the emoji (the meaning it was sent with in the tooltip), the
+ *  start of the piece, and the time; "took back" when it was taken back. */
+function PeerReactionLine({ event, from }: { event: EventOf<'peer.message'>; from: ComponentChildren }) {
+  const r = event.payload.reaction;
+  const quote = (r?.quote ?? '').replace(/\s+/g, ' ').trim();
+  return (
+    <div class="rx-line rx-line-peer">
+      <span class="rx-line-icon" aria-hidden="true">
+        <IconArrowIn size={13} />
+      </span>
+      {from}
+      {r?.emoji ? (
+        <span class="rx-chip" title={r.meaning || undefined}>
+          {r.emoji}
+        </span>
+      ) : (
+        <span class="rx-quiet">took back a reaction</span>
+      )}
+      {quote && <span class="rx-frag rx-frag-peer">«{quote}»</span>}
+      <span class="msg-time">{formatTime(event.ts)}</span>
+    </div>
   );
 }
 

@@ -1515,10 +1515,21 @@ pub struct Me {
     /// defaults until the user changes the list (SPEC 0.306); empty from hubs before it.
     #[serde(default)]
     pub reactions: Vec<crate::event::ReactionOption>,
+    /// The emoji the user's agents may react with (`hqc_react`, SPEC 0.308): the hub's defaults
+    /// until the user changes the list; empty from hubs before it.
+    #[serde(default)]
+    pub agent_reactions: Vec<crate::event::AgentReactionOption>,
+    /// The user lets agents react (SPEC 0.308); true from hubs before it, which list none.
+    #[serde(default = "yes")]
+    pub agent_reactions_enabled: bool,
     /// The share of a usage window, in percent, from which the chat shows the limit bar above
     /// the input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, `0` no bar; 70 from hubs before it.
     #[serde(default = "default_limit_notice_percent")]
     pub limit_notice_percent: u8,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_limit_notice_percent() -> u8 {
@@ -1556,6 +1567,13 @@ pub struct PatchMe {
     /// 1 to 16 characters and none twice, each meaning 1 to 500 characters, else `400`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<Vec<crate::event::ReactionOption>>,
+    /// The whole list of the agent reactions, replacing the stored one (SPEC 0.308); at most 8,
+    /// each emoji as in `reactions` and none twice, each meaning 1 to 80 characters, else `400`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_reactions: Option<Vec<crate::event::AgentReactionOption>>,
+    /// Let agents react (SPEC 0.308).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_reactions_enabled: Option<bool>,
 }
 
 /// `POST /api/workers/enroll/confirm`; case and the dash of `code` do not matter.
@@ -2122,6 +2140,11 @@ mod tests {
         assert_eq!(old.new_session_project_id, None, "absent from older hubs");
         assert!(old.quick_messages.is_empty(), "absent from older hubs");
         assert!(old.reactions.is_empty(), "absent from older hubs");
+        assert!(old.agent_reactions.is_empty() && old.agent_reactions_enabled);
+        assert_eq!(me.agent_reactions, crate::event::default_agent_reactions());
+        assert!(me.agent_reactions_enabled);
+        assert_eq!(m.agent_reactions.as_ref().unwrap()[1].emoji, "🚧");
+        assert_eq!(m.agent_reactions_enabled, Some(false));
         assert_eq!(me.limit_notice_percent, 90);
         let mut old: Value =
             serde_json::from_str(include_str!("../examples/wire/api.me.json")).unwrap();

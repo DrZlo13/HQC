@@ -49,6 +49,10 @@ pub struct UserRow {
     pub quick_messages: Vec<String>,
     /// The user's reactions (SPEC 0.306); null: the defaults.
     pub reactions: Option<sqlx::types::Json<Vec<hqc_proto::event::ReactionOption>>>,
+    /// The user's agent reactions (SPEC 0.308); null: the defaults.
+    pub agent_reactions: Option<sqlx::types::Json<Vec<hqc_proto::event::AgentReactionOption>>>,
+    /// The user lets agents react (SPEC 0.308).
+    pub agent_reactions_enabled: bool,
 }
 
 #[derive(Debug, Clone, FromRow, serde::Serialize)]
@@ -2911,7 +2915,7 @@ pub struct EventRow {
     pub delivered_at: Option<DateTime<Utc>>,
 }
 
-const EVENT_COLS: &str = "event_id, session_id, seq, ts, author, type, payload, chain, \
+pub(crate) const EVENT_COLS: &str = "event_id, session_id, seq, ts, author, type, payload, chain, \
     client_op_id, delivery, delivered_at";
 
 impl EventRow {
@@ -4139,6 +4143,16 @@ fn reaction_seq_sql(payload: &str) -> String {
     )
 }
 
+/// The SQL of `payload.seq` of an `agent.reaction` (SPEC 0.308) whose payload is `payload`, as
+/// [`reaction_seq_sql`].
+fn agent_reaction_seq_sql(payload: &str) -> String {
+    format!(
+        "CASE WHEN jsonb_typeof({payload} -> 'seq') = 'number'
+               AND {payload} ->> 'seq' ~ '^[0-9]{{1,18}}$'
+              THEN ({payload} ->> 'seq')::bigint END"
+    )
+}
+
 /// The events of session `id` in `seq` order, as [`TurnMark`]s.
 pub async fn turn_marks(db: &PgPool, id: Uuid) -> sqlx::Result<Vec<TurnMark>> {
     sqlx::query_as(&format!(
@@ -4175,8 +4189,9 @@ pub struct ForkCut<'a> {
 /// those at the `seq`s in `skip`. A copied input's `joined_after` is carried into the copy's own
 /// `seq`: the last copied event that is no input and stood at or before it, dropped when that is
 /// not past the input (SPEC 0.221). A copied reaction's `seq` is carried the same way, to the
-/// copy's `seq` of the same event, and the reaction is dropped when that event is not copied.
-/// The number copied.
+/// copy's `seq` of the same event, and the reaction is dropped when that event is not copied;
+/// so is an agent's reaction (`agent.reaction`, SPEC 0.308), which is left out of the copy
+/// when the message it is on is not copied. The number copied.
 pub async fn copy_events(
     db: &PgPool,
     from: Uuid,
@@ -4188,18 +4203,27 @@ pub async fn copy_events(
     let ForkCut { seq, until, skip } = *cut;
     let mut tx = db.begin().await?;
     let n = sqlx::query(&format!(
-        "WITH keep AS (
-           SELECT e.event_id, e.seq, e.type, row_number() OVER (ORDER BY seq) AS nseq
+        "WITH cand AS (
+           SELECT e.event_id, e.seq, e.type, e.payload
            FROM events e WHERE session_id = $1 AND type = ANY($4)
              AND delivery IS DISTINCT FROM 'withdrawn' AND NOT (seq = ANY($7))
              AND (seq < $3 OR (seq > $3 AND seq < $6
                                AND type NOT IN ('user.message', 'peer.message')))
              AND NOT EXISTS (SELECT 1 FROM events r WHERE r.session_id = $1
-                               AND r.type = 'retraction' AND r.payload->'event_ids' ? e.event_id::text))
+                               AND r.type = 'retraction' AND r.payload->'event_ids' ? e.event_id::text)),
+         keep AS (
+           SELECT c.event_id, c.seq, c.type, row_number() OVER (ORDER BY c.seq) AS nseq
+           FROM cand c
+           WHERE c.type <> 'agent.reaction'
+              OR EXISTS (SELECT 1 FROM cand t WHERE t.seq = {}
+                           AND t.type IN ('user.message', 'peer.message')))
          INSERT INTO events
            (event_id, session_id, seq, ts, author, type, payload, origin_id, origin_runtime)
          SELECT gen_random_uuid(), $2, k.nseq, s.ts, s.author, s.type,
-                CASE WHEN j.payload ? 'reaction'
+                CASE WHEN s.type = 'agent.reaction'
+                     THEN jsonb_set(j.payload, '{{seq}}',
+                                    to_jsonb((SELECT r.nseq FROM keep r WHERE r.seq = {})))
+                     WHEN s.type = 'user.message' AND j.payload ? 'reaction'
                      THEN (j.payload - 'reaction')
                           || COALESCE((SELECT jsonb_build_object('reaction',
                                                 jsonb_set(j.payload -> 'reaction', '{{seq}}',
@@ -4217,6 +4241,8 @@ pub async fn copy_events(
                                            AND a.type NOT IN ('user.message', 'peer.message')
                                          HAVING max(a.nseq) > k.nseq), '{{}}'::jsonb)
                        ELSE s.payload END AS payload) j",
+        agent_reaction_seq_sql("c.payload"),
+        agent_reaction_seq_sql("j.payload"),
         reaction_seq_sql("j.payload"),
         joined_after_sql("s.payload")
     ))

@@ -1068,6 +1068,8 @@ async fn only_the_worker_owner_answers_an_mcp_servers_request() {
         new_session_project_id: None,
         quick_messages: Vec::new(),
         reactions: hqc_proto::event::default_reactions(),
+        agent_reactions: hqc_proto::event::default_agent_reactions(),
+        agent_reactions_enabled: true,
     };
     let s = hqc_hub::db::session(&hub.app.db, sid.parse().unwrap())
         .await

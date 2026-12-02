@@ -636,6 +636,10 @@ impl Supervisor {
                     }
                 };
                 let sid = spec.session_id;
+                // SPEC 0.308: what `hqc_react` lists; the MCP server asks the daemon for it.
+                self.link
+                    .mcp()
+                    .set_reactions(sid, s.agent_reactions.clone());
                 // A new session, or one that moves to another folder (SPEC §5.3).
                 let new_folder = self
                     .sessions
@@ -673,6 +677,16 @@ impl Supervisor {
                 )
             }
             HubFrame::SessionInput(input) => (input.session_id, Cmd::Input { id, input }),
+            // SPEC 0.308: no answer; the session's MCP servers list `hqc_react` anew.
+            HubFrame::SessionAgentReactions {
+                session_id,
+                agent_reactions,
+            } => {
+                if self.sessions.contains_key(&session_id) {
+                    self.link.mcp().set_reactions(session_id, agent_reactions);
+                }
+                return;
+            }
             HubFrame::SessionStop { session_id, quiet } => (session_id, Cmd::Stop { id, quiet }),
             HubFrame::SessionBackground {
                 session_id,

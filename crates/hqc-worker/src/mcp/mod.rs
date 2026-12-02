@@ -31,11 +31,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hqc_proto::frame::McpError;
+use hqc_proto::frame::{AgentReactions, McpError};
 use hqc_proto::mcp::error_code;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 use crate::token::Secret;
@@ -90,6 +90,10 @@ pub enum ToDaemon {
         code: String,
         detail: String,
     },
+    /// The owner's agent reactions for `hqc_react` as the hub last gave them (SPEC 0.308),
+    /// answered with [`FromDaemon::Result`]: an [`AgentReactions`], or null when the agent may
+    /// not react.
+    Reactions { id: u64 },
 }
 
 /// What the daemon answers.
@@ -107,6 +111,9 @@ pub enum FromDaemon {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<McpError>,
     },
+    /// The hub changed the session's agent reactions (SPEC 0.308): the MCP server tells the
+    /// runtime `notifications/tools/list_changed`.
+    ToolsChanged,
 }
 
 pub type Outcome = Result<Value, McpError>;
@@ -121,6 +128,10 @@ pub struct McpCalls {
 struct Inner {
     sessions: HashMap<Uuid, Tokens>,
     calls: HashMap<Uuid, Open>,
+    /// The agent reactions of each session the hub started here (SPEC 0.308), kept across its
+    /// agent's processes: `session.start` and `session.agent_reactions` set them, and the MCP
+    /// servers connected for the session watch them.
+    reactions: HashMap<Uuid, watch::Sender<Option<AgentReactions>>>,
 }
 
 struct Tokens {
@@ -176,6 +187,44 @@ impl McpCalls {
                 local: None,
             },
         );
+    }
+
+    /// The hub's agent reactions of the session (SPEC 0.308), `None`: it may not react. The MCP
+    /// servers that watch them are told when they change.
+    pub fn set_reactions(&self, session_id: Uuid, reactions: Option<AgentReactions>) {
+        let mut g = self.lock();
+        match g.reactions.get(&session_id) {
+            Some(tx) => {
+                tx.send_if_modified(|now| {
+                    if *now == reactions {
+                        return false;
+                    }
+                    *now = reactions;
+                    true
+                });
+            }
+            None => {
+                g.reactions.insert(session_id, watch::channel(reactions).0);
+            }
+        }
+    }
+
+    /// The session's agent reactions now, and a watch of their changes.
+    pub fn reactions(
+        &self,
+        session_id: Uuid,
+    ) -> (
+        Option<AgentReactions>,
+        watch::Receiver<Option<AgentReactions>>,
+    ) {
+        let mut g = self.lock();
+        let tx = g
+            .reactions
+            .entry(session_id)
+            .or_insert_with(|| watch::channel(None).0);
+        let rx = tx.subscribe();
+        let now = rx.borrow().clone();
+        (now, rx)
     }
 
     /// The hub's remote MCP servers the session's agent was started with (SPEC 0.235).

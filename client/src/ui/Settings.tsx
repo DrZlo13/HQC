@@ -41,6 +41,18 @@ const PUSH_TEXT: Record<PushStatus, string> = {
 };
 
 /** The system as people write it; anything else as the worker reports it. */
+/** The hub keeps at most this many agent reactions (SPEC 0.308). */
+const MAX_AGENT_REACTIONS = 8;
+
+/** Emoji that stand in both lists with different meanings (SPEC 0.308): a warning, not a
+ *  refusal, since each side's reaction carries its own meaning. */
+export function clashingEmoji(own: { emoji: string; meaning: string }[], agents: { emoji: string; meaning: string }[]) {
+  return agents.flatMap((a) => {
+    const o = own.find((r) => r.emoji === a.emoji);
+    return o && o.meaning !== a.meaning ? [{ emoji: a.emoji, agent: a.meaning, own: o.meaning }] : [];
+  });
+}
+
 const OS_LABELS: Record<string, string> = { macos: 'macOS', linux: 'Linux', windows: 'Windows' };
 
 /** An action's key and the button that records another: while it waits ("Press keys…") the window
@@ -123,6 +135,8 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
   const [newSessionError, setNewSessionError] = useState<string | null>(null);
   const [lookError, setLookError] = useState<string | null>(null);
   const [thinkingError, setThinkingError] = useState<string | null>(null);
+  const [agentReactError, setAgentReactError] = useState<string | null>(null);
+  const sameEmoji = clashingEmoji(app.me?.reactions ?? [], app.me?.agent_reactions ?? []);
   const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
   const [forgetting, setForgetting] = useState<'idle' | 'busy' | 'done'>('idle');
   // The action whose key is being recorded: one at a time.
@@ -355,6 +369,40 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
             list={app.me?.reactions ?? []}
             read={async () => app.refreshUserReactions()}
             store={(list) => app.setUserReactions(list)}
+          />
+        </div>
+
+        <h2>Agent reactions</h2>
+        <p class="muted">
+          The emoji agents may put on your messages and on messages of other sessions instead of a short
+          reply, with <code>hqc_react</code>. The meaning goes with the reaction; an agent's reaction never
+          starts a turn. The same on every device.
+        </p>
+        <label class="settings-check settings-agent-reactions-on">
+          <input
+            type="checkbox"
+            name="agent-reactions-enabled"
+            checked={app.me?.agent_reactions_enabled ?? true}
+            onChange={(e) => {
+              setAgentReactError(null);
+              app.setAgentReactionsEnabled((e.target as HTMLInputElement).checked).catch((err: Error) => setAgentReactError(err.message));
+            }}
+          />
+          Let agents react
+        </label>
+        {agentReactError && <div class="error-text">{agentReactError}</div>}
+        {sameEmoji.map((w) => (
+          <div key={w.emoji} class="warn-text agent-reaction-clash">
+            {w.emoji} means “{w.agent}” for agents and “{w.own}” in your reactions.
+          </div>
+        ))}
+        <div class={`settings-reactions settings-agent-reactions ${phone ? 'is-phone' : ''}`}>
+          <ReactionsEditor
+            agent
+            limit={MAX_AGENT_REACTIONS}
+            list={(app.me?.agent_reactions ?? []).map((o) => ({ ...o, quiet: false }))}
+            read={async () => (await app.refreshAgentReactions()).map((o) => ({ ...o, quiet: false }))}
+            store={(list) => app.setAgentReactions(list.map(({ emoji, meaning }) => ({ emoji, meaning })))}
           />
         </div>
 

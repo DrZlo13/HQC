@@ -316,6 +316,10 @@ pub struct CurrentUser {
     pub quick_messages: Vec<String>,
     /// The reactions of the panel, the user's own or the defaults (SPEC 0.306).
     pub reactions: Vec<hqc_proto::event::ReactionOption>,
+    /// The emoji agents may react with, the user's own or the defaults (SPEC 0.308).
+    pub agent_reactions: Vec<hqc_proto::event::AgentReactionOption>,
+    /// The user lets agents react (SPEC 0.308).
+    pub agent_reactions_enabled: bool,
 }
 
 impl FromRequestParts<AppState> for CurrentUser {
@@ -368,6 +372,10 @@ impl FromRequestParts<AppState> for CurrentUser {
             reactions: u
                 .reactions
                 .map_or_else(hqc_proto::event::default_reactions, |r| r.0),
+            agent_reactions: u
+                .agent_reactions
+                .map_or_else(hqc_proto::event::default_agent_reactions, |r| r.0),
+            agent_reactions_enabled: u.agent_reactions_enabled,
             personal_project_id: u.personal_project_id.ok_or_else(|| {
                 ApiError::Internal(anyhow::anyhow!("user without personal project"))
             })?,

@@ -61,10 +61,12 @@ pub fn compute_state(i: StateInputs) -> SessionState {
 /// §10.2): they would keep the badge lit. Where approvers decide permission requests (SPEC
 /// 0.300) the owner is told of what comes to him: a request given to an approver, the hub's
 /// request to an approver and the approver's reply do not count; a request handed over
-/// (`approval.handover`) and a session an approver stopped do.
+/// (`approval.handover`) and a session an approver stopped do. Another session's reaction (SPEC
+/// 0.308) does not count either.
 const UNREAD_FILTER: &str = "((((e.type = 'approval.request' AND e.payload->'approver' IS NULL)
         OR e.type IN ('clarify.request', 'approval.handover'))
-    OR (e.type = 'peer.message' AND e.payload->'approval' IS NULL)
+    OR (e.type = 'peer.message' AND e.payload->'approval' IS NULL
+        AND e.payload->>'mode' IS DISTINCT FROM 'reaction')
     OR (e.type = 'approval.response' AND e.payload->>'by' = 'approver'
         AND e.payload->>'stopped' = 'true')
     OR (e.type = 'system' AND e.payload->>'code' IS DISTINCT FROM 'worker_log'))

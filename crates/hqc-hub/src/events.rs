@@ -62,8 +62,8 @@ pub enum Ingested {
 const MAX_RETRACTED: usize = 1024;
 
 /// Event types only the hub writes (SPEC §4): input of users, answers to requests and
-/// messages between sessions, `approval.handover`, `schedules.live` and `side.question`. A
-/// worker sending one is refused.
+/// messages between sessions, `approval.handover`, `schedules.live`, `side.question` and
+/// `agent.reaction` (SPEC 0.308). A worker sending one is refused.
 fn hub_only(kind: &EventKind) -> bool {
     matches!(
         kind,
@@ -74,6 +74,7 @@ fn hub_only(kind: &EventKind) -> bool {
             | EventKind::SchedulesLive { .. }
             | EventKind::SideQuestion { .. }
             | EventKind::ApprovalHandover { .. }
+            | EventKind::AgentReaction { .. }
     )
 }
 

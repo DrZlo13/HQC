@@ -18,6 +18,7 @@ import type {
   ProjectColor,
   ProjectSort,
   ReactionOption,
+  AgentReactionOption,
   SessionInfo,
   SessionOrder,
   SessionSection,
@@ -1879,6 +1880,28 @@ export class AppState {
   /** The user's reactions: the whole list replaces the stored one. */
   async setUserReactions(reactions: ReactionOption[]): Promise<void> {
     this.me = await this.api.setUserReactions(reactions);
+    this.changed();
+  }
+
+  /** The agent reactions as the hub has them now (SPEC 0.308), as `refreshUserReactions`. */
+  async refreshAgentReactions(): Promise<AgentReactionOption[]> {
+    const fresh = await this.api.me();
+    if (this.me && fresh.id === this.me.id && JSON.stringify(fresh.agent_reactions) !== JSON.stringify(this.me.agent_reactions)) {
+      this.me = { ...this.me, agent_reactions: fresh.agent_reactions };
+      this.changed();
+    }
+    return fresh.agent_reactions;
+  }
+
+  /** The agent reactions: the whole list replaces the stored one (SPEC 0.308). */
+  async setAgentReactions(list: AgentReactionOption[]): Promise<void> {
+    this.me = await this.api.setAgentReactions(list);
+    this.changed();
+  }
+
+  /** Let agents react or not (SPEC 0.308): the running agents get `hqc_react` or lose it. */
+  async setAgentReactionsEnabled(on: boolean): Promise<void> {
+    this.me = await this.api.setAgentReactionsEnabled(on);
     this.changed();
   }
 

@@ -26,7 +26,7 @@ themselves, not only these examples: `client/src/wire-check.ts`.
   read by `client/public/sw.js`), `api.enroll*.json` (worker enrollment),
   `api.session.request.json` (creating a session in a workspace), `api.project*.json` and
   `api.projects.json` (projects, with `color` and `icon` since T49), `api.me.json` and
-  `api.me.patch.request.json` (`GET`/`PATCH /api/me`, the app `theme`, `look`, `project_sort`, `new_session_project_id`, `quick_messages` and `reactions`, the hub's `limit_notice_percent`), `api.workspace*.json` and `api.workspaces.json`
+  `api.me.patch.request.json` (`GET`/`PATCH /api/me`, the app `theme`, `look`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`, `agent_reactions` and `agent_reactions_enabled`, the hub's `limit_notice_percent`), `api.workspace*.json` and `api.workspaces.json`
   (workspaces; `api.workspace.conflict.json` — the `409 workspace_conflict` body),
   `api.dirs.json` (`GET /api/workers/{id}/dirs`), `api.requests.json` (`GET /api/requests`,
   T37: a request two sessions wait on and a worker's own request), `api.artifact.json` (`POST /api/artifacts`,

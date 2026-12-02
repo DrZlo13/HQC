@@ -21,6 +21,12 @@
 //! - While a call waits (`hqc_ask` waits for another session's reply), the server sends
 //!   `notifications/progress` with the call's `progressToken` every [`PROGRESS_EVERY`]:
 //!   without them Claude Code cuts a stdio call off after 30 minutes of silence (SPEC §7.2).
+//! - `hqc_react` (SPEC 0.308) is listed only while the owner lets agents react, its `emoji` an
+//!   `enum` of the owner's list, which the daemon has from the hub ([`ToDaemon::Reactions`]):
+//!   `initialize` connects to the daemon to learn whether to put its lines into the
+//!   instructions (without an answer within [`REACTIONS_WAIT`], they stay out), and every
+//!   `tools/list` asks again. When the hub changes the list the daemon says so
+//!   ([`FromDaemon::ToolsChanged`]) and the server sends `notifications/tools/list_changed`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,8 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hqc_proto::frame::McpError;
-use hqc_proto::mcp::{error_code, INSTRUCTIONS, MAX_ARGS, TOOLS};
+use hqc_proto::frame::{AgentReactions, McpError};
+use hqc_proto::mcp::{error_code, MAX_ARGS, TOOLS};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -47,6 +53,10 @@ const INVALID_PARAMS: i64 = -32602;
 
 /// How often a waiting call reports progress; SPEC §7.2 asks for at least once a minute.
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(30);
+
+/// How long `initialize` and `tools/list` wait for the daemon to say what reactions the agent
+/// has (SPEC 0.308); the daemon may wait up to 10 s for the agent's pid before it answers hello.
+pub const REACTIONS_WAIT: Duration = Duration::from_secs(12);
 
 pub struct McpServer {
     token: Option<String>,
@@ -207,13 +217,14 @@ impl Session<'_> {
                     .unwrap_or(PROTOCOL_VERSIONS[0]);
                 self.protocol_version = Some(version.to_string());
                 self.client = params.get("clientInfo").cloned();
+                let react = self.reactions().await.is_some();
                 self.respond(
                     id,
                     json!({
                         "protocolVersion": version,
-                        "capabilities": {"tools": {"listChanged": false}},
+                        "capabilities": {"tools": {"listChanged": true}},
                         "serverInfo": {"name": "hqc", "version": env!("CARGO_PKG_VERSION")},
-                        "instructions": INSTRUCTIONS,
+                        "instructions": hqc_proto::mcp::instructions(react),
                     }),
                 );
             }
@@ -221,7 +232,8 @@ impl Session<'_> {
             "tools/list" => {
                 // SPEC 0.147: the secret tools only where the worker gives secrets.
                 let secrets = std::env::var(crate::secrets::SECRET_TOOLS_ENV).as_deref() == Ok("1");
-                let tools = listed_tools(secrets);
+                let reactions = self.reactions().await;
+                let tools = listed_tools(secrets, reactions.as_ref());
                 self.respond(id, json!({ "tools": tools }));
             }
             "tools/call" => self.call(id, &params).await,
@@ -268,6 +280,26 @@ impl Session<'_> {
             "tools/call" => self.call_upstream(name, id, params).await,
             _ => self.error(id, METHOD_NOT_FOUND, &format!("method {method} not found")),
         }
+    }
+
+    /// The agent reactions the daemon has for this session (SPEC 0.308); `None` when the agent
+    /// may not react or the daemon does not answer within [`REACTIONS_WAIT`].
+    async fn reactions(&mut self) -> Option<AgentReactions> {
+        let asked = tokio::time::timeout(REACTIONS_WAIT, async {
+            self.connect().await.ok()?;
+            self.next_call += 1;
+            let call_id = self.next_call;
+            let daemon = self.daemon.as_ref()?;
+            let (tx, rx) = oneshot::channel();
+            daemon.waiting.lock().unwrap().insert(call_id, tx);
+            if daemon.tx.send(ToDaemon::Reactions { id: call_id }).is_err() {
+                daemon.waiting.lock().unwrap().remove(&call_id);
+                return None;
+            }
+            rx.await.ok()?.ok()
+        })
+        .await;
+        serde_json::from_value(asked.ok().flatten()?).ok()
     }
 
     /// One request to the hub's MCP server, waited for here (`initialize`, `tools/list`).
@@ -513,6 +545,7 @@ impl Session<'_> {
         });
         let (w, alive) = (waiting.clone(), Arc::new(AtomicBool::new(true)));
         let alive_r = alive.clone();
+        let out = self.out.clone();
         // A relay's answers carry the server's results whole (SPEC 0.235).
         let limit = if self.server.upstream.is_some() {
             hqc_proto::mcp::UPSTREAM_MAX + MAX_LINE
@@ -522,15 +555,25 @@ impl Session<'_> {
         tokio::spawn(async move {
             let mut buf = Vec::new();
             while let Some(m) = read_reply_within(&mut rd, &mut buf, limit).await {
-                if let FromDaemon::Result { id, result, error } = m {
-                    let outcome = match (result, error) {
-                        (_, Some(e)) => Err(e),
-                        (Some(r), None) => Ok(r),
-                        (None, None) => Ok(Value::Null),
-                    };
-                    if let Some(tx) = w.lock().unwrap().remove(&id) {
-                        let _ = tx.send(outcome);
+                match m {
+                    FromDaemon::Result { id, result, error } => {
+                        let outcome = match (result, error) {
+                            (_, Some(e)) => Err(e),
+                            (Some(r), None) => Ok(r),
+                            (None, None) => Ok(Value::Null),
+                        };
+                        if let Some(tx) = w.lock().unwrap().remove(&id) {
+                            let _ = tx.send(outcome);
+                        }
                     }
+                    // SPEC 0.308: the runtime lists the tools again and sees `hqc_react` change.
+                    FromDaemon::ToolsChanged => {
+                        let _ = out.send(json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/tools/list_changed",
+                        }));
+                    }
+                    _ => {}
                 }
             }
             // The daemon went away: the open calls fail, the next call reconnects.
@@ -571,12 +614,18 @@ async fn read_reply_within<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 /// `tools/list`: every tool, the secret ones (`hqc_secret`, `hqc_ssh_keygen`) only for an agent
-/// whose worker gives secrets (`HQC_SECRET_TOOLS=1`, SPEC 0.147).
-pub fn listed_tools(secrets: bool) -> Vec<Value> {
+/// whose worker gives secrets (`HQC_SECRET_TOOLS=1`, SPEC 0.147), and `hqc_react` only with the
+/// owner's agent reactions, its `emoji` an `enum` of them (SPEC 0.308).
+pub fn listed_tools(secrets: bool, reactions: Option<&AgentReactions>) -> Vec<Value> {
     TOOLS
         .iter()
         .filter(|t| secrets || !hqc_proto::mcp::SECRET_TOOLS.contains(&t.name))
-        .map(|t| t.listing())
+        .filter_map(|t| {
+            if t.name != hqc_proto::mcp::REACT {
+                return Some(t.listing());
+            }
+            reactions.map(|r| hqc_proto::mcp::react_listing(&r.list))
+        })
         .collect()
 }
 

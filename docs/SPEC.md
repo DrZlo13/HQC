@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.307, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.308, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -185,7 +185,8 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 (OpenRouter, Anthropic API; encrypted with the hub's master key, which lives in the hub's
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
-`look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`.
+`look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`,
+`agent_reactions`, `agent_reactions_enabled`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -241,6 +242,20 @@ disagree with the decision", ✋ "Stop doing this, it is garbage", ❓ "Explain,
 understand", 👌 "Noted: do not remind me of it again, I remember" (the only quiet one). At most
 20 entries; an emoji at least one character other than whitespace and at most 16 characters, no
 two the same; a meaning at least one character other than whitespace and at most 500 characters.
+
+`agent_reactions` (since 0.308, hub migration `0070_user_agent_reactions`) — the emoji the user's
+agents may put on a message of the owner or of another session (`hqc_react`, §7), in the order
+the tool lists them, the same on every device (`PATCH /api/me`, §6): entries `{emoji, meaning}`,
+`meaning` what the emoji says from the reacting agent; an agent's reaction never starts a turn, so
+there is no `quiet`. Stored as `jsonb`; null, read as the defaults, until the user saves a list.
+The defaults: ✅ "Done", 👀 "Seen, working on it", ❓ "Unclear, need details", ⚠️ "Concern, see
+my message", 👌 "Accepted". At most 8 entries; an emoji as in `reactions`, no two the same; a
+meaning at least one character other than whitespace and at most 80 characters. One emoji may be
+in both lists with different meanings: each reaction carries the meaning of its sender's list,
+fixed when it was sent, and the receiver never reads it through its own (Settings warn, §6).
+`agent_reactions_enabled` (since 0.308, same migration, `true` by default) — "Let agents react":
+when false the user's agents get no `hqc_react` (not in `tools/list`, not in the instructions,
+§7.2) and the hub refuses a call of it.
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -706,7 +721,7 @@ the client renders only them. The "source" column is the component that produces
 | `clarify.response` | `request_id`, `answers` (`{<question id>: string \| [string]}`), `action?` (since 0.180, only for a request with `server`: `accept` — the answers, also none, are the input; `decline` — the person declined, `answers` empty; the client shows "Declined"). Since 0.246 the event of an answer to a request with `server` keeps `answers: {}`: a server's form may ask for a token, so its answers go to the worker in the frame only, and the hub's copy of the frame forgets them once the worker acknowledges it; the card says that the answers go to the server only, and "Answers sent to <server>" | client |
 | `clarify.cancel` | `request_id`, `reason` (the same set as for `approval.cancel`) | adapter, worker or hub |
 | `attachment` | `artifact_id`, `kind`, `name`, `caption?` | the agent via `hqc_attach` (since 0.34, T31): the hub writes it, `author: {kind: agent, id: <session id>}`, `kind` and `name` of the artifact; since 0.181 also the worker after a background task's end, the task's output file (§8.1), with the same `author`, `kind: text`; since 0.209 also a publication the owner allowed (`hqc_publish`, §7), with `kind: site` (`event.attachment.site.json`); the user's files go into `user.message.artifact_ids` (rule below) |
-| `peer.message` | `from_session_id`, `from?` (the sender's address `<project-slug>/<session-slug>` when it sent, since 0.35), `text`, `mode` (send/ask), `request_id?` (for ask: the `mcp.call`'s), `artifact_ids[]?` (since 0.46, T41: the files the sender gave with `files`, artifacts of the owner; absent when none; the target's worker downloads them like a user's attachments, §5.3, §12), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the message came; absent when false; §6), `room?` (since 0.172: `{session_id, seq}`, on an input from a room to its agent, the room and the `seq` there of the message it carries, §7.1.1), `joined?` (since 0.172, on such an input, since 0.174 on a message of mode `send` and since 0.302 `ask`: as on a `user.message`, §17.2), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`: as on a `user.message`), `quiet?` (since 0.231: as on a `user.message`), `reply_to_ask?` (since 0.302, on a send stored in the asker: the `request_id` of the ask this send answered while the ask's question joined the target's running turn, §7.1; the feed leaves such a send out, as the ask's reply shows it), `aside?` (since 0.172, on an agent's post in a room: `true` for the final message of a turn the CLI started itself, which moves no circle, §7.1.1; absent when false), `notice_seq?` (since 0.172, on a room's notice to a session that wrote in it: the room's last `seq` when the round ended, §7.1.1) | the hub on `hqc_send`/`hqc_ask`/`hqc_spawn` (since 0.37, the new session's first input) and, since 0.172, for a room (§7.1.1: the owner's message and a post to its agents, an agent's post in the room, a message of a session that is not one of its agents — `hqc_room`'s first message, an `hqc_send` to the room — and the room's notice to such a session when a round ends); `author` is `{kind: agent, id: <the sending session>}` (for the owner's message in a room, the room), `chain` is set (§7.1); `delivery: pending` in the input queue, none while in the send buffer (§7.1) or (since 0.47, T42) when it goes with the reply to the target's ask instead (§7.1); since 0.54 (T51) a buffered one gets `delivered_at` (still without `delivery`) when the input that carried it is acknowledged; since 0.300 `approval?{session_id, request_id}` — the hub's own message to an approver with a request of that session (§10.1); it pushes nothing and is not unread |
+| `peer.message` | `from_session_id`, `from?` (the sender's address `<project-slug>/<session-slug>` when it sent, since 0.35), `text`, `mode` (send/ask; since 0.308 `reaction`: the sender's reaction to a message the target sent it, §7.1), `request_id?` (for ask: the `mcp.call`'s), `artifact_ids[]?` (since 0.46, T41: the files the sender gave with `files`, artifacts of the owner; absent when none; the target's worker downloads them like a user's attachments, §5.3, §12), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the message came; absent when false; §6), `room?` (since 0.172: `{session_id, seq}`, on an input from a room to its agent, the room and the `seq` there of the message it carries, §7.1.1), `joined?` (since 0.172, on such an input, since 0.174 on a message of mode `send` and since 0.302 `ask`: as on a `user.message`, §17.2), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`: as on a `user.message`), `quiet?` (since 0.231: as on a `user.message`), `reply_to_ask?` (since 0.302, on a send stored in the asker: the `request_id` of the ask this send answered while the ask's question joined the target's running turn, §7.1; the feed leaves such a send out, as the ask's reply shows it), `aside?` (since 0.172, on an agent's post in a room: `true` for the final message of a turn the CLI started itself, which moves no circle, §7.1.1; absent when false), `notice_seq?` (since 0.172, on a room's notice to a session that wrote in it: the room's last `seq` when the round ended, §7.1.1), `reaction?` (since 0.308, with `mode: reaction`: `{emoji?, meaning?, quote}`, the sender's emoji and its meaning in the sender's list when it reacted, absent when it took its reaction back, and the piece reacted to, at most 100 characters; `text` is `quote`'s `> ` lines, then `<emoji> — <meaning>` or `took back <emoji> — <meaning>`; such a message pushes nothing and is not unread) | the hub on `hqc_send`/`hqc_ask`/`hqc_spawn` (since 0.37, the new session's first input) and, since 0.172, for a room (§7.1.1: the owner's message and a post to its agents, an agent's post in the room, a message of a session that is not one of its agents — `hqc_room`'s first message, an `hqc_send` to the room — and the room's notice to such a session when a round ends); `author` is `{kind: agent, id: <the sending session>}` (for the owner's message in a room, the room), `chain` is set (§7.1); `delivery: pending` in the input queue, none while in the send buffer (§7.1) or (since 0.47, T42) when it goes with the reply to the target's ask instead (§7.1); since 0.54 (T51) a buffered one gets `delivered_at` (still without `delivery`) when the input that carried it is acknowledged; since 0.300 `approval?{session_id, request_id}` — the hub's own message to an approver with a request of that session (§10.1); it pushes nothing and is not unread |
 | `usage` | `input_tokens`, `output_tokens`, `cache_read?`, `cache_write?`, `cost_usd?`, `cost_tokens?`, `session_cost_usd?`, `session_tokens?`, `model?`, `context_tokens?`, `context_limit?`, `cache_ttl_s?` | Claude Code adapter on `result` (since 0.69 not on one with `num_turns: 0`, no tokens and no cost; since 0.115 one with `num_turns: 0` and no tokens, since 0.161 any with no tokens, unless a compaction came in it, carries no tokens, no `cost_usd` and the grown `session_cost_usd`, and the feed draws no line for it, §8.1; since 0.170 the `usage` of a compaction carries the growth of `modelUsage` as its tokens); for ACP agents (since 0.266) at the end of a turn when the agent reported its context (`usage_update`: `context_tokens`, `context_limit`, a USD `cost` as `session_cost_usd`) or the turn's tokens in the answer to `session/prompt`, never `cost_usd`. Since 0.28 (T27): `cost_usd` is the cost of this turn (since 0.115 with what background subagents spent after the previous `usage` with a `cost_usd` of the same process, since 0.161 also with what a turn with no tokens before it cost, §8.1); `session_cost_usd` is the runtime's own running total of the whole runtime session after the turn (Claude Code: `result.total_cost_usd`, carried over `--resume`), absent if the runtime has none (§8.1). The client's header shows the latest `session_cost_usd`, else the sum of `cost_usd`; since 0.162 plus the last `session_cost_usd` before each `system conversation_cleared` (after `/clear` the runtime counts from 0 again, §8.1), so it shows the whole session's cost. Since 0.229 `session_tokens` is the runtime's cumulative tokens of the whole runtime session after the turn — input, output, cache reads and cache writes summed (Claude Code: `result.modelUsage` summed over its models), on every `usage` the adapter sends (the turn's, the compaction's and the total-only one) whose `result` has a `modelUsage`, absent otherwise; the client's header shows the latest one plus the last one before each `system conversation_cleared`, as it does the cost, but with no fallback to summing turns (§6). Since 0.222 a `usage` that carries tokens (not the one with the total only) also says how full the main agent's context is and how long its prompt cache lives: `context_tokens` is the context after the turn's last API response of the main agent (§8.1), `context_limit` the tokens it may hold before the runtime compacts it by itself, `cache_ttl_s` the seconds the session's cache has left when the turn ends, counted from the request of the response (3600 or 300, less the seconds since the response started, 0 at the least); each is absent when the runtime does not say it. `context_limit` is the threshold of the model's window; an override of the auto-compaction window or a disabled auto-compaction is not seen in the stream (§8.1). The client's header shows them (§6). Since 0.285 `input_tokens` is, for every runtime, the input neither read from the cache nor written to it (Codex counts `cachedInputTokens` and `cacheWriteInputTokens` inside its `inputTokens`, so its adapter takes both out; an ACP agent whose `inputTokens + outputTokens` is its `totalTokens` has `cachedReadTokens` and `cachedWriteTokens` taken out likewise), and a Claude Code `usage` whose `cost_usd` stands for more than the turn's own tokens (what background subagents spent, a turn with no tokens before it) carries `cost_tokens` (`input`, `output`, `cache_read`, `cache_write`): the growth of the summed `modelUsage` over the same span as the cost. The feed draws a turn's `usage` as `863k (459k cached) → 941 tokens · $3.340 (94% - uncached)`: the input is `input_tokens + cache_read + cache_write`, the reads in brackets, and after the cost the part that made most of it, "uncached" (the input and the cache writes), "cached input" or "output", weighed over `cost_tokens` when there are some, else over the turn's own tokens, by the usual ratios of a model's prices to its input's: output 5, a cache read 0.1, a cache write 2 when `cache_ttl_s` is above 300, else 1.25. A model priced otherwise gets an approximate share: Opus 5.5 reads the cache at 0.05, and a turn its prices put at 97% uncached shows 94% |
 | `tasks` | `items[{subject, status, active_form?}]` | Claude Code adapter (since 0.223), stored: the agent's task list after a change, the whole list each time, empty when it has none. `status` is `pending`, `in_progress` or `completed` (another value reads as "unknown", shown as pending); `subject` and `active_form` are at most 512 bytes and the list at most 200 tasks; `active_form` is what the agent is doing while the task is in progress, as the runtime names it (Claude Code: `activeForm`), absent when it names none. The latest one is the list, the client shows it as a row above the input (§6), never as a feed item; the adapter sends one only when the list changed (§8.1) |
 | `status` | `state` (§17.1), `detail?`, `in_reply_to?` (since 0.69: on the `idle` that ends a turn, the event_id of the turn's input once the runtime echoed it (§8.1; in 0.69 the input the adapter sent last once echoed), as on `agent.message`; a turn the runtime starts by itself after a background task carries the input before it; absent on other statuses and from older workers; the hub fails an `hqc_ask` by it, §7.1) | worker or hub; the Claude Code adapter sends `idle` with `in_reply_to` on `result` (§8.1; since 0.161 without `detail`: why a turn ended early is a `system` line, `turn_interrupted` or `turn_ended_early`, below), and since 0.121 `running` on the `system/init` of a turn the CLI starts by itself (§8.1), since 0.302 also the worker's `running` before the `joined` ack of an `hqc_ask` the runtime carried into its next turn (§17.2) |
@@ -714,6 +729,7 @@ the client renders only them. The "source" column is the component that produces
 | `retraction` | `event_ids[]` | adapter (since 0.179): events of the session the runtime took back — Claude Code's answer of a model that refused, replaced by another model's answer (§8.1). The hub keeps of `event_ids` only the session's own `agent.message`, `agent.thinking`, `tool.call` and `tool.result` of the agent, at most 1024, and stores it with those; nothing is deleted: clients do not show the events it names, also ones loaded after it, nor the retraction itself; search (§15) still finds them |
 | `side.question` | `text`, `during_text?` (set by the hub as on a `user.message`: the agent's text or thinking was being written when it was asked; absent when false; §6) | hub only (since 0.232): a side question the owner asked the session's agent with `POST /api/sessions/{id}/side_question` (§6, §17.5), authored by the owner, stored and sent to clients like any event; it has no `delivery`, and the agent is given neither it nor its answer as input. The feed shows it with its answer as one block |
 | `side.answer` | `question` (the `event_id` of its `side.question`), `text?`, `error?` | adapter (since 0.232): the runtime's answer to that question, stored when it comes, authored by the session's agent; exactly one of `text` (the answer, as Markdown) and `error` (why there is none) is set. A question has one answer: the hub stores a worker's `side.answer` only when `question` is a `side.question` of the same session that has no answer yet (an answer sent again after a lost `ack` gets its `seq`), and acknowledges any other without a `seq`, as it does an event for a session that is not the worker's; a client shows the answer with the lowest `seq`. It stands outside the agent's turn: it opens none and closes none (§17.5) |
+| `agent.reaction` | `seq`, `at`, `len`, `quote?`, `emoji?`, `meaning?`, `from_session_id`, `from?` | hub (since 0.308) on `hqc_react` (§7), authored by the reacting session's agent, no chain: its reaction to a piece of a message of this session, a `user.message` of the owner or a `peer.message` (`seq`). `at` and `len` count the letters and digits of the message's text before and in the piece as an owner's reaction does (lowercased; the hub does not apply NFKC, which the client's search for the nearest occurrence makes up for); without `quote` the reaction is on the whole message (`at` 0, `len` all of them). `emoji` and `meaning` are those of the owner's agent reactions (§3 User) when the agent reacted; absent: the agent took its reaction on that piece back. The latest one for the same `seq`, `at` and `len` counts. It opens no turn, pushes nothing and is not unread; the feed shows it on the message (§6). A fork's copy re-points `seq` to the copy's `seq` of the message, or leaves the reaction out when that message is not copied |
 
 `system` codes (the list is open; the client shows an unknown code as text):
 
@@ -1170,7 +1186,7 @@ MCP calls (worker → hub → worker):
   workspace_path | null, cwd, runtime_session_id?, system_prompt?, disallowed_tools[],
   restricted, auto_approve, session_token, owner_is_worker_owner, ask_timeout_s,
   requested_by_owner?, permission_mode?, approver?, allow_rules?[], fork?, has_history?, provider?,
-  browser?}
+  browser?, agent_reactions?}
   — `mode`: `new` | `resume` (§5.2); `agent_config` (since 0.281) — the session's
   `agent.agent_config` (§3), absent when empty: the ACP adapter sets each through the agent's
   config option of that category after the model (§8.2), the worker drops a category that is
@@ -1202,6 +1218,11 @@ MCP calls (worker → hub → worker):
   no address and no header, so the CLI names its tools `mcp__<name>__<tool>` as with a direct
   connection and none is allowed outright; a change reaches the agent at its next start; absent —
   none;
+  `agent_reactions?` (since 0.308) — `{list[{emoji, meaning}]}`, the owner's agent reactions
+  (§3 User) while the owner lets agents react; absent otherwise, for a room, an agent of a room
+  and a worker's service session: the session's hqc MCP server does not list `hqc_react` (§7.2).
+  The worker keeps it per session across the agent's processes; later changes come as
+  `session.agent_reactions`.
   `skills` (since 0.245) — `[{name, sha256}]`, the owner's skills the session's project gets
   (§6 `/api/skills`), on the same terms as `mcp_servers` (not for a restricted session, another
   runtime than Claude Code or a worker that is not the owner's); the worker takes them only in
@@ -1255,11 +1276,12 @@ MCP calls (worker → hub → worker):
   input has it; the hub's history keeps the input as sent. Before every start
   of a Claude Code agent its transcript is moved to the place of the working directory (§8.1).
 - `session.input` {session_id, event_id, text, artifact_ids[], approval?{request_id},
-  peer_prefix[{from: "<project-slug>/<session-slug>", text, ts, event_id?, artifact_ids[]?}]} —
+  peer_prefix[{from: "<project-slug>/<session-slug>", text, ts, event_id?, artifact_ids[]?, reaction?}]} —
   the worker downloads the artifacts via `GET /worker/artifacts/{id}` with its token
   (no TTL) into `<workspace>/<cwd>/.hqc/inbox/<event_id>/` and substitutes the paths; the
   `.hqc/` folder is added to the workspace's `.git/info/exclude`. `peer_prefix` — accumulated
-  `send` messages (§7.1); since 0.46 (T41) each with its `event_id` and its files
+  `send` messages (§7.1) and (since 0.308, `reaction: true`) other sessions' reactions, which the
+  block heads `[hqc peer reaction from <address> | … | sent=…]`; since 0.46 (T41) each with its `event_id` and its files
   (`artifact_ids`, absent when none), which the worker downloads into
   `.hqc/inbox/<that event_id>/` and lists after that message's text in the block, the limit of
   500 MB per input (§20) counting them together with the input's own; a file the hub does not
@@ -1317,7 +1339,11 @@ MCP calls (worker → hub → worker):
   Stop (§8.1), and acks it `quiet`; absent when false (any other reaction, input or runtime). Such
   an input carries no `peer_prefix`: the buffered `send` messages wait for the next input, so that
   none of them reaches the history past the cap of its chain. A worker older than 0.303 ignores the
-  field and runs a turn on it.
+  field and runs a turn on it. Since 0.308 it is also `true` on another session's reaction
+  (`peer.message` of mode `reaction`, §7.1) to a Claude Code session: the hub queues such a message
+  only for Claude Code, and the worker puts the header `[hqc peer reaction from <address> | a
+  reaction to your message to that session, in the meaning it gave the emoji; no reply needed]` in
+  front of its text.
 - `session.stop` {session_id, quiet?} — interrupt the current turn. With `quiet: true` (since
   0.231, sent only by the owner's own Stop of a session or room, never by a pause) the worker also
   writes what waited at the Stop into the agent's history without a turn (§8.1, §17.2); without
@@ -1427,6 +1453,11 @@ MCP calls (worker → hub → worker):
   category dropped from the map reaches the agent at its next start (its own default). A session
   the worker has not started is only acked; a `session.start` for a running agent with another
   map switches it too. Another runtime has no such settings: the switch is only logged.
+- `session.agent_reactions` {session_id, agent_reactions?} (since 0.308), no answer — the owner
+  changed the agent reactions or turned them on or off (§3 User); `agent_reactions` as in
+  `session.start`, absent: no `hqc_react`. The hub sends it to every session of the owner a
+  connected worker runs or is starting; a worker that does not run the session ignores it. The
+  session's hqc MCP servers send the runtime `notifications/tools/list_changed` (§7.2).
 - `session.cleanup` {session_id, workspace_path | null, cwd, event_ids[]} → `ack` (since 0.23) —
   after `session.kill` when a session or its project is archived or deleted: remove the inbox
   folders of the inputs `event_ids` (for a session without a workspace — its scratch folder;
@@ -1936,19 +1967,23 @@ HTTP API (iteration 1 and projects with workspaces from iteration 2; the list is
 the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
-  thinking, project_sort, new_session_project_id, quick_messages, reactions,
-  limit_notice_percent}` (`api.me.json`; `limit_notice_percent` since 0.190: the hub's
+  thinking, project_sort, new_session_project_id, quick_messages, reactions, agent_reactions,
+  agent_reactions_enabled, limit_notice_percent}` (`api.me.json`; `limit_notice_percent` since 0.190: the hub's
   `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
   since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
-  one is saved, the defaults, §3 User); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
-  project_sort?, new_session_project_id?, quick_messages?, reactions?} (since 0.38, `api.me.patch.request.json`; an unknown
+  one is saved, the defaults, §3 User; `agent_reactions` and `agent_reactions_enabled` since 0.308,
+  the same way, `[]` and `true` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
+  project_sort?, new_session_project_id?, quick_messages?, reactions?, agent_reactions?,
+  agent_reactions_enabled?} (since 0.38, `api.me.patch.request.json`; an unknown
   zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
   0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
   one, a blank message, one over 10 000 characters or more than 100: `400`, nothing stored,
   not even another field of the request; `reactions` since 0.306: the whole list, replacing the
-  stored one, refused by the rules of §3 User `reactions` with `400`, nothing stored) → the same
-  object;
+  stored one, refused by the rules of §3 User `reactions` with `400`, nothing stored;
+  `agent_reactions` since 0.308 the same by the rules of §3 User `agent_reactions`; a change of it
+  or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3) →
+  the same object;
   later keys; `PUT /api/me/project_order` {project_ids} (since 0.64,
   `api.project_order.request.json`) → `{projects[]}` in that order: the user's own order of the
   project bar, kept per user (`users.project_order`); ids that are not the user's projects and
@@ -3526,6 +3561,19 @@ Settings has a Reactions section (since 0.306) after Quick messages: the list in
 entry its emoji, its meaning and a "No turn" switch (`quiet`), to edit or delete, and a form to add
 one at the end; a save reads the hub's list and sends it whole with the one change, as the quick
 messages' editor does.
+Agents' reactions (since 0.308): an `agent.reaction` (§4) marks its piece of the owner's message, or
+of another session's message in the feed, as an owner's reaction marks a piece of an agent's
+text: the piece tinted and the emoji after it (on the whole message, after its text); the
+tooltip gives the meaning it was sent with, who reacted and when. A later one without `emoji`
+takes the mark away. It has no line of its own in the feed, opens no turn and pushes nothing.
+Another session's reaction (`peer.message` of mode `reaction`) is one line in the feed, as an
+owner's reaction is: the emoji, the start of the quote and whose it is, the meaning in the emoji's
+tooltip. Under Reactions, Settings has Agent reactions: a "Let agents react" switch
+(`agent_reactions_enabled`) and the list, each entry its emoji and meaning, to edit or delete, and
+a form to add one at the end (at most 8), saved as the owner's list is; an emoji that is in both
+lists with different meanings gets a warning, not a refusal. A message that joined a running turn
+(`joined`, §4), the owner's or another session's, shows a 👀 badge (title "Seen: joined the running
+turn") in place of the earlier "joined the turn" note: a mark of hqc's own, no agent's reaction.
 The input is one row: the paperclip, the field growing with its lines up to 200 px, send; on a
 computer its placeholder says "Enter to send, Shift+Enter for a new line". Since 0.263, on a
 computer ArrowUp in the empty input (no text, no files, no list of commands or quick messages
@@ -3958,7 +4006,8 @@ and the thinking or the text being written stands below it, since the agent took
 began. An ack lost while the worker was away (a restart of the hub, a dropped link) comes again
 only after what the worker sends on reconnecting, so such a message then stands behind all of
 that, also under the answer to it. A message joined before 0.221 has no `joined_after` and stands
-at its `seq` as before; a person's message carries "joined the turn" on its first line, a send's bubble no note.
+at its `seq` as before; a person's message carries "joined the turn" on its first line, a send's bubble no note
+(since 0.308 both carry a 👀 badge, "Seen: joined the running turn", instead).
 Otherwise it waits for a turn of its own and, delivered (`delivered_at`, by the `delivery`
 frame), stands where the agent took it: after the events of the turns it waited through, the
 text it came during among them, before the first event of its own turn. The client reads the
@@ -4594,6 +4643,31 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   turn, the result of the approver's call (0.302, §7.1); its own schedules pass, the owner writes
   to it as always, a run of a schedule an agent of another session set in it is skipped, and a
   room does not send it the end of a round.
+- `hqc_react(message, quote?, emoji)` (since 0.308) — the agent's reaction to a message of the
+  owner in this session or of another session that wrote to it, listed only while the owner lets
+  agents react (§3 User `agent_reactions_enabled`): `emoji` is an `enum` of the owner's agent
+  reactions and `null`, their meanings end the description (§7.2). `message` is `user` (the
+  owner's latest message that reached the agent, with `quote` the latest that holds it), the
+  address or id of a session (the latest message from it that reached this session, the same
+  way) or a message's `seq` (as `hqc_read` of the session shows it); the hub looks through the
+  last 200 such messages. A message of the owner is a `user.message` the owner wrote that is no
+  reaction itself, delivered; one of another session a `peer.message` of mode `send` or `ask`
+  delivered here (`delivery: delivered` or `delivered_at`), not a room's, not the hub's request to
+  an approver, not a send kept as an ask's reply. `quote` must occur in that text, letters and
+  digits compared (lowercased), else `invalid_args`; absent: the whole message. `emoji` must be
+  in the owner's list now, else `invalid_args` naming the list; its meaning is taken from there
+  and stored with the reaction (§4 `agent.reaction`), so a later change of the list leaves it.
+  `null` takes this session's reaction on that piece back (`invalid_args` when there is none);
+  the same emoji again changes nothing (`unchanged: true`). For another session's message the
+  hub also makes the checks of `hqc_send` (§7.1): the sender not archived, not a room, not this
+  session, not another agent of its room, not driven from VS Code, not an approver
+  (`invalid_args`, as for `hqc_send`), the chain moved on within its limits; and sends it a
+  `peer.message` of mode `reaction` (§4) that never starts a turn: queued `quiet` for a Claude
+  Code session (§5.3), in the send buffer for any other runtime, which gets it with its next
+  input. At most 30 reactions per session and minute. The result is `{message_seq, emoji,
+  meaning}` (`taken_back: true` instead of the emoji), with `{to, delivery: queued | buffered}`
+  for another session's message; a call sent again (§5.2) answers as the first did. A room and
+  an agent of a room get no `hqc_react` and are refused it.
 - `hqc_publish(path, caption?)` (since 0.209) — publish a page or a file at a public link.
   `path` (absolute, or relative to the session's working directory) is a folder with
   `index.html` at its top, or one file. The worker daemon packs it itself (§2.1): its canonical
@@ -4676,6 +4750,14 @@ projects and sessions; anything else is `not_found`.
 ### 7.1 Semantics of send and ask **[decision]**
 
 Delivery:
+- Since 0.308 a session's reaction to a message another session sent it (`hqc_react`, §7) is a
+  `peer.message` of mode `reaction` in the sender, under the header `[hqc peer reaction from
+  <address> | a reaction to your message to that session, in the meaning it gave the emoji; no
+  reply needed]`, text `> <quote, at most 100 characters>` then `<emoji> — <meaning>`. It never
+  starts a turn: Claude Code gets it written into the history without one (`session.input.quiet`,
+  §5.3, §8.1), any other runtime from the send buffer in front of its next input, whatever
+  `wake_on_send` says. It moves the chain on as a send does and counts in its limits; it is no
+  reply to an ask. The meaning is the reacting session's, fixed when it reacted.
 - A `peer.message` is always delivered to the agent as **input text** with the header
   `[hqc peer from <project>/<session> | mode=ask | request_id=... | reply with your final message]`
   or `... | mode=send]`. This way the agent tells ask from send in any runtime. Since 0.55
@@ -5324,7 +5406,16 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   the next message. The meaning comes in the reaction itself (§4), from the user's own list (§3
   User `reactions`), so a list changed meanwhile reaches a running agent at once; before 0.306
   they listed the five emoji and their meanings. A running agent gets them with its next process
-  (`initialize`). Claude Code
+  (`initialize`). Since 0.308, while the owner lets agents react, two more lines follow: `hqc_react`
+  puts an emoji on the user's or another session's message, it replaces a short reply ("ok",
+  "done") and never adds to one, and is never just politeness (`REACT_INSTRUCTIONS`); with them
+  the instructions are 4094 units. The server learns whether to add them at `initialize`: it
+  connects to the daemon then and asks for the session's agent reactions, which the daemon has
+  from `session.start` (§5.3); without an answer within 12 s they are left out. Every
+  `tools/list` asks again, so `hqc_react` and its `enum` follow the owner's list; the server
+  declares `tools.listChanged` and sends `notifications/tools/list_changed` when the daemon says
+  the hub changed them (`session.agent_reactions`). The lines stay as `initialize` gave them
+  until the next process; the tool's description says the same. Claude Code
   cuts a stdio MCP server's instructions at `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`, 4096 UTF-16
   units by default (2.1.312), and appends "… [truncated]": the agent never reads what is past it.
   So they stay within 4096, which a test checks; since 0.303 their list of tools no longer
@@ -9625,6 +9716,38 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.307 → 0.308 (agents react to messages: `hqc_react`)
+The reverse of the owner's reactions (0.303, 0.306): an agent puts an emoji on a message of the
+owner in its session, or of another session that wrote to it, with the new tool `hqc_react`
+(§7). §3 User: `agent_reactions`, a second list `{emoji, meaning}` (no `quiet`: an agent's
+reaction never starts a turn), defaults ✅ Done, 👀 Seen, working on it, ❓ Unclear, need details,
+⚠️ Concern, see my message, 👌 Accepted, at most 8, a meaning of at most 80 characters; and
+`agent_reactions_enabled`, "Let agents react", on by default; hub migration
+`0070_user_agent_reactions`; `GET`/`PATCH /api/me` (§6). The meaning is always the sender's,
+fixed when it reacts and carried in the reaction; a receiver never reads it through its own list,
+so one emoji may mean different things in the two lists (Settings warn).
+§5.3: `session.start.agent_reactions`, and the new frame `session.agent_reactions` when the owner
+changes the list or the switch. §7.2: the hqc MCP server lists `hqc_react` only with them, its
+`emoji` an `enum` of the list, asks the daemon at `initialize` and at every `tools/list`, declares
+`tools.listChanged` and sends `notifications/tools/list_changed` on a change; two lines in the
+instructions while the tool is given (4094 of 4096 units). §4: the hub's `agent.reaction` in the
+reacting session, which the owner's client shows on the message as a mark with the meaning in its
+tooltip (§6), copied by a fork with its `seq` re-pointed or left out; `peer.message` of mode
+`reaction` in the session whose message it is, after the checks of `hqc_send` (never to an
+approver, 0.300), the quote cut to 100 characters, never a turn: `quiet` for Claude Code (§5.3),
+the send buffer for any other runtime (§7.1). §6: Settings' Agent reactions; a message that joined
+a running turn shows a 👀 "seen" badge of hqc's own.
+
+Known limitations:
+- a reaction to a Claude Code session with no agent process starts one to write it, as an owner's
+  quiet reaction does (0.303);
+- a session whose runtime is switched away from Claude Code while another session's reaction waits
+  queued for it gets that reaction as an input with a turn;
+- the instructions' lines follow the switch with the agent's next process, the tool at once;
+- a worker older than 0.308 lists no `hqc_react`, and writes another session's reaction quietly
+  under the header of a send;
+- rooms are left out: a room and its agents get no `hqc_react`, and no reaction goes to a room.
+
 ### 0.306 → 0.307 (a Bash call's timeout is not on its permission card)
 §10.1: the card of a Bash call no longer shows its `timeout` in the block of indented JSON under
 the command; a call with only a timeout besides its command and description has no block at all.

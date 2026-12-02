@@ -1346,7 +1346,7 @@ What hqc controls and what it does not:
   hqc's MCP servers (`hqc`, the hub's servers with `hub_mcp`, the environment's `mcp_servers`)
   and no files or terminal of the worker's: it uses its own tools;
 - the worker sees only what the agent **asks** about. On each permission request it checks the
-  command of an `execute` call (`rawInput.command` or `cmd`) against `deny` (refused, no card)
+  command of an `execute` call (`rawInput.command`, `cmd` or `CommandLine`) against `deny` (refused, no card)
   and the allow rules and hqc's folder rules (allowed once, no card); a request whose command it
   cannot read is always a card. What the agent runs without asking (reads, its own auto modes)
   never reaches the worker: there the agent's own sandbox and settings are the boundary;

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.307, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.309, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -6852,12 +6852,18 @@ Codex adapter (§8.6) starts a new process after such an exit the same way.
 
 Permissions: on `session/request_permission` the worker reads the command of an `execute` call
 (or one that names no kind) from `rawInput.command` or `rawInput.cmd` (a string, or an array of
-words joined as a shell reads them) and checks it as a `Bash` call: a `deny` hit is answered
-with the agent's reject option without a card and `system policy_denied`; one that the
+words joined as a shell reads them) or `rawInput.CommandLine` (a string: Antigravity CLI's
+`run_command`; since 0.309) and checks it as a `Bash` call: a `deny` hit is answered
+with the agent's reject option without a card and `system policy_denied`, whatever else
+`rawInput` holds; one that the
 `[permissions] allow` or hqc's folder rules cover is answered with its `allow_once` option
 without a card, but only when `rawInput` holds nothing beside the command but `description` or a
-timeout (a `cwd`, `env` or shell changes where or how it runs: a card). A request whose command
-the worker cannot read is always a card. Otherwise
+timeout, or Antigravity's `toolSummary`, `WaitMsBeforeAsync`, `NotificationTimeoutSeconds` and
+`IsDaemon: false` (a `cwd`, `env` or shell changes where or how it runs, and `IsDaemon: true`
+leaves a process running after the call: a card). A request whose command the worker cannot
+read, or whose keys name different commands, is always a card. The `tool.call` and the card of
+an `execute` call whose `rawInput` holds only such keys show the command alone as
+`args_preview`; any other shows `rawInput`. Otherwise
 `approval.request` with the agent's **real** options by `optionId` and its names; `kind` only
 colours the card (`allow_always` shows as "this session"): agents disagree on what "always"
 keeps, so hqc writes no rule from it. Open requests are cancelled at the end of a turn, at Stop
@@ -9625,6 +9631,20 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.307 → 0.309 (Antigravity's commands go through the worker's rules)
+§8.2: the command of an ACP `execute` call is read from `rawInput.CommandLine` too, as
+Antigravity CLI's `run_command` sends it (`{"CommandLine": "sleep 40", "IsDaemon": false,
+"NotificationTimeoutSeconds": 60, "WaitMsBeforeAsync": 10000, "toolSummary": "Run sleep 40"}`,
+seen live with agy 1.5.22). Before, the worker found no command there: `deny` never rejected one
+(`sudo …` became a card) and no allow rule or folder rule let one run, so every command of agy
+was a card. `toolSummary`, `WaitMsBeforeAsync`, `NotificationTimeoutSeconds` and
+`IsDaemon: false` do not change where or how the command runs and do not stop an allow rule;
+`IsDaemon: true` does (a detached process outlives the call): such a call is still rejected by
+`deny`, else it is a card. A `rawInput` whose keys name different commands (`command` and
+`CommandLine`) is a card. The feed and the card show such a call's command instead of its
+`rawInput` JSON; a call with other keys (`cwd`, `env`, `IsDaemon: true`) shows `rawInput`, so
+the card shows what the command alone would not. 0.308 is taken by another open change.
+
 ### 0.306 → 0.307 (a Bash call's timeout is not on its permission card)
 §10.1: the card of a Bash call no longer shows its `timeout` in the block of indented JSON under
 the command; a call with only a timeout besides its command and description has no block at all.
@@ -10225,7 +10245,7 @@ as Allow all (`modes.ask_also` for more Ask ids); a mode above the cap of a capp
 turn (`system mode_above_cap`: a taken input is not run again, others go back within the requeue
 bound); a table naming a mode above Ask names `ask` too; a permission request without `kind` is
 a card, and only one whose `rawInput` holds nothing but the command, a description and a timeout
-is allowed by a rule.
+is allowed by a rule (since 0.309 also Antigravity's bookkeeping keys, not `IsDaemon: true`).
 
 Implemented, part 2 (T79–T82, T84–T86 for Codex): §8.6 the native Codex adapter over `codex
 app-server` (one process per session, Codex 0.172.x, `docs/notes/codex-app-server.md`), §14

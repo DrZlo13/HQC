@@ -738,6 +738,20 @@ fn execute_commands_are_read_from_common_keys() {
     );
     assert_eq!(execute_command(&json!({"path": "x"})), None);
     assert_eq!(execute_command(&json!({"command": ["ls", 1]})), None);
+    assert_eq!(
+        execute_command(&json!({"CommandLine": "sleep 40", "IsDaemon": false})).as_deref(),
+        Some("sleep 40")
+    );
+    assert_eq!(execute_command(&json!({"CommandLine": ["ls"]})), None);
+    // Keys that name different commands: none, a card.
+    assert_eq!(
+        execute_command(&json!({"command": "ls", "CommandLine": "rm -rf x"})),
+        None
+    );
+    assert_eq!(
+        execute_command(&json!({"command": "ls", "CommandLine": "ls"})).as_deref(),
+        Some("ls")
+    );
 }
 
 #[test]
@@ -966,6 +980,85 @@ async fn only_a_plain_execute_request_is_allowed_by_a_rule() {
     )
     .await;
     assert_eq!(denied.as_deref(), Some("no"));
+    ad.kill().await.unwrap();
+}
+
+/// Antigravity's `run_command`: the command is `CommandLine`, among bookkeeping keys. `deny`
+/// rejects it, an allow rule lets it run, and a detached one (`IsDaemon: true`) is a card; the
+/// feed and the card show the command alone unless the input says more.
+#[tokio::test]
+async fn an_antigravity_command_goes_through_the_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let perms = crate::permissions::Permissions {
+        allow: vec!["Bash(cargo test:*)".into()],
+        deny: vec!["Bash(sudo:*)".into()],
+        ..Default::default()
+    };
+    let mut s = spec(dir.path(), agent(AcpModes::default()));
+    s.environment = Arc::new(crate::config::Environment::default_of(&perms));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    let agy = |cmd: &str, daemon: bool| {
+        let raw = json!({"CommandLine": cmd, "IsDaemon": daemon,
+            "NotificationTimeoutSeconds": 60, "WaitMsBeforeAsync": 10000,
+            "toolSummary": format!("Run {cmd}")});
+        json!({"toolCallId": "a", "title": cmd, "kind": "execute", "name": "run_command",
+            "args": raw.clone(), "rawInput": raw})
+    };
+    // One request: answered by the worker (`Ok(option)`), or a card (`Err(its args)`).
+    let mut ask = async |tc: Value| -> Result<String, String> {
+        ad.input(&input(&format!("ask {tc}"))).await.unwrap();
+        let seen = until(&mut rx, |e| {
+            matches!(e, AdapterEvent::TurnEnded { .. })
+                || matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+        })
+        .await;
+        if let Some(EventKind::ApprovalRequest {
+            request_id,
+            args_preview,
+            ..
+        }) = kinds(&seen).into_iter().last().cloned()
+        {
+            ad.answer_approval(&request_id, "no", None).await.unwrap();
+            until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+            return Err(args_preview.unwrap_or_default());
+        }
+        let answer = fake
+            .got()
+            .into_iter()
+            .rev()
+            .find(|v| v["id"] == 900)
+            .unwrap();
+        Ok(answer["result"]["outcome"]["optionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    };
+    assert_eq!(ask(agy("sudo rm -rf /tmp/x", false)).await, Ok("no".into()));
+    assert_eq!(ask(agy("sudo rm -rf /tmp/x", true)).await, Ok("no".into()));
+    assert_eq!(ask(agy("cargo test -p x", false)).await, Ok("yes".into()));
+    let daemon = ask(agy("cargo test -p x", true)).await.unwrap_err();
+    assert!(daemon.contains(r#""IsDaemon":true"#), "{daemon}");
+    assert_eq!(ask(agy("ls", false)).await, Err("ls".into()));
+    ad.kill().await.unwrap();
+    // The feed shows the command of such a call too.
+    let fake = FakeAgent::default();
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    let mut tc = agy("sleep 40", false);
+    tc.as_object_mut().unwrap().remove("toolCallId");
+    ad.input(&input(&format!("tool {tc}"))).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let args = kinds(&seen).into_iter().find_map(|k| match k {
+        EventKind::ToolCall { args_preview, .. } => Some(args_preview.clone()),
+        _ => None,
+    });
+    assert_eq!(args.as_deref(), Some("sleep 40"));
     ad.kill().await.unwrap();
 }
 

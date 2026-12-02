@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.303, 2026-12-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.304, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4843,6 +4843,14 @@ The reply to an ask:
   send to an approver never goes with the reply of its ask of a turn of its own (T42), since such
   a send is buffered into the asker when the ask fails: that ask is answered by the final message
   only.
+  Limitation (recorded in 0.304): while a joined ask is open, the target's first
+  `hqc_send` to the asker answers it from any turn of the target, the one the ask joined or a
+  later one, also a turn driven by an input whose cap is below the ask's (a send of a session held
+  in Ask, T39), and the reply comes into the asker's turn as the result of its call, in the
+  asker's mode, which may be higher. The hub checks neither the turn nor the send's cap
+  (`peers::answer_joined`). An ask of a turn of its own is answered only from that turn, which
+  takes no other input, so no other session shapes its answer; a joined ask has no such
+  isolation. The caps of T39 still hold for what the target does in each of its turns.
   After its timeout the target's `hqc_send` to
   the asker is a send like any other, which is how its reply comes as a message. Limitation: if
   the `joined` ack is lost on a reconnect, the outbox may deliver the target's `hqc_send` before
@@ -9587,6 +9595,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.303 → 0.304 (a joined ask's reply may come from a turn of a lower cap)
+§7.1: a trade-off of 0.302, written down after the review of #268
+(https://github.com/DrZlo13/HQC/pull/268#issuecomment-7325956329). The reply of a joined ask is the
+target's first `hqc_send` to the asker from any of its turns, also one driven by a lower-cap input,
+and it lands as a tool result in the asker's turn, which may run in a higher mode; before 0.302 a
+turn on an ask took nothing, so no other input shaped the answer. Accepting the reply only from
+the turn the ask joined, or from a turn whose cap is at or above the ask's, was the alternative;
+the owner chose to record the limitation. No code change.
+
 ### 0.302 → 0.303 (the owner's reactions to a piece of an agent's message)
 The owner selects a piece of an agent's message and presses one of five emoji in a panel at the
 selection: 👍 done, 👎 done badly, ✋ stop doing this, ❓ explain, 👌 noted. The agent gets what Quote

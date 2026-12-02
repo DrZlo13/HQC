@@ -43,7 +43,7 @@
 //!   ([`AdapterEvent::QuietCancelled`]) is written again. A normal input waits for their acks (the
 //!   CLI takes a "next" line before a "later" one), as do the idle unload and a move. A pause's
 //!   stop (no `quiet`), a Stop with no turn running and a `session.kill` mark and write nothing.
-//! - An input the hub sends `quiet` (the owner's 👌 reaction, SPEC 0.303) is written into the
+//! - An input the hub sends `quiet` (an owner's reaction without a turn, SPEC 0.303) is written into the
 //!   agent's history the same way and acked `quiet`: at once when no turn runs, after the end of
 //!   a turn of ours or of one the runtime runs by itself; the inputs after it still join such a
 //!   turn.
@@ -241,7 +241,7 @@ fn joined_ack(event_id: Uuid) -> WorkerFrame {
 }
 
 /// `ack {event_id, quiet: true}`: the input was written into the agent's history without a
-/// turn, at the owner's Stop or because the hub sent it `quiet` (an owner's 👌 reaction, SPEC
+/// turn, at the owner's Stop or because the hub sent it `quiet` (an owner's reaction without a turn, SPEC
 /// 0.303).
 fn quiet_ack(event_id: Uuid) -> WorkerFrame {
     WorkerFrame::Ack(Ack {
@@ -260,7 +260,7 @@ enum Taken {
     /// Into the turn already running: `joined`.
     Joined,
     /// Into the history without a turn, at the owner's Stop or for an input the hub sent
-    /// `quiet` (an owner's 👌 reaction, SPEC 0.303): `quiet`.
+    /// `quiet` (an owner's reaction without a turn, SPEC 0.303): `quiet`.
     Quiet,
 }
 
@@ -2636,7 +2636,7 @@ impl Session {
         }
     }
 
-    /// Writes the inputs a Stop marked, and those the hub sent `quiet` (an owner's 👌 reaction,
+    /// Writes the inputs a Stop marked, and those the hub sent `quiet` (an owner's reaction without a turn,
     /// SPEC 0.303; not while the runtime runs a turn of its own: they wait for its end), into
     /// the agent's history without a turn, in `event_id`
     /// order (the hub's creation order) and the notes of dropped inputs after them, to wait in
@@ -2739,7 +2739,7 @@ impl Session {
     /// person's and cannot join (a schedule run, a message with a lower cap), which keep their
     /// places for after the turn; a person's input that cannot join (a slash command, a capped
     /// one) stops the search, so a person's own inputs keep their order. A quiet one (the
-    /// owner's 👌, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
+    /// owner's reaction without a turn, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
     /// the turn, and the inputs behind it still join. The turn takes nothing if its own input
     /// is an `hqc_ask` (its result is the answer to its sender), the runtime asks nothing now
     /// and no move waits (the input is for the agent in the new folder).
@@ -2767,7 +2767,7 @@ impl Session {
         let mut at = None;
         for (i, q) in self.queue.iter().enumerate() {
             let input = &q.input;
-            // Quiet (a Stop marked it, or the owner's 👌): goes into the history, not into a
+            // Quiet (a Stop marked it, or an owner's reaction without a turn): goes into the history, not into a
             // turn.
             if q.quiet || input.schedule_id.is_some() {
                 continue;

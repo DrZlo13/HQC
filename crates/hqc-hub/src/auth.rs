@@ -314,6 +314,8 @@ pub struct CurrentUser {
     pub project_sort: ProjectSort,
     pub new_session_project_id: Option<Uuid>,
     pub quick_messages: Vec<String>,
+    /// The reactions of the panel, the user's own or the defaults (SPEC 0.306).
+    pub reactions: Vec<hqc_proto::event::ReactionOption>,
 }
 
 impl FromRequestParts<AppState> for CurrentUser {
@@ -363,6 +365,9 @@ impl FromRequestParts<AppState> for CurrentUser {
             project_sort: ProjectSort::parse(&u.project_sort).unwrap_or_default(),
             new_session_project_id: u.new_session_project_id,
             quick_messages: u.quick_messages,
+            reactions: u
+                .reactions
+                .map_or_else(hqc_proto::event::default_reactions, |r| r.0),
             personal_project_id: u.personal_project_id.ok_or_else(|| {
                 ApiError::Internal(anyhow::anyhow!("user without personal project"))
             })?,

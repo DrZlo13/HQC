@@ -163,8 +163,9 @@ async fn kick_inner(
                     frame.peer = None;
                     frame.human = false;
                 }
-                // The owner's 👌 goes into the history of a Claude Code agent without a turn
-                // (SPEC 0.303); other runtimes cannot write quietly, so for them it is a message.
+                // An owner's reaction set to go without a turn goes into the history of a Claude
+                // Code agent quietly (SPEC 0.303, 0.306); other runtimes cannot write quietly, so
+                // for them it is a message.
                 frame.quiet = s.runtime == "claude_code" && is_quiet_reaction(&p.payload);
                 // The buffer of messages of other sessions goes with the next other input, not over
                 // the hub's request to an approver, which no text of theirs may stand in front of,
@@ -220,12 +221,10 @@ async fn kick_inner(
     Ok(())
 }
 
-/// The input is the owner's 👌 reaction, which goes without a turn.
+/// The input is a reaction of the owner's that goes without a turn (SPEC 0.303), as the hub set
+/// it from the owner's list when it stored the input (SPEC 0.306).
 fn is_quiet_reaction(payload: &Value) -> bool {
-    payload
-        .pointer("/reaction/emoji")
-        .and_then(Value::as_str)
-        .is_some_and(|e| e == hqc_proto::event::REACTION_EMOJI_QUIET)
+    payload.pointer("/reaction/quiet") == Some(&Value::Bool(true))
 }
 
 /// What becomes of the hub's request to an approver that is about to be handed to its worker.
@@ -468,7 +467,7 @@ pub async fn on_start_failed(
 
 /// `joined`: the runtime took the input into the turn already running (SPEC §17.2). `quiet`:
 /// the runtime wrote the input into the agent's history without a turn: it waited when the owner
-/// pressed Stop (SPEC 0.231), or the hub sent it `quiet`, an owner's 👌 reaction (SPEC 0.303).
+/// pressed Stop (SPEC 0.231), or the hub sent it `quiet`, an owner's reaction without a turn (SPEC 0.303).
 pub async fn on_input_ack(
     app: &AppState,
     conn: &Arc<WorkerConn>,

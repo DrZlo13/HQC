@@ -8,8 +8,8 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseEvent, type HqcEvent, type Reaction } from '../src/proto';
-import { Timeline } from '../src/timeline';
+import { parseEvent, type HqcEvent, type Me, type Reaction, type ReactionOption } from '../src/proto';
+import { Timeline, type ReactionOn } from '../src/timeline';
 import type { SessionSubscriber } from '../src/ws';
 import { quoteKey } from '../src/ui/keychars';
 import { Markdown, markdownKey, type TextMark } from '../src/ui/Markdown';
@@ -31,7 +31,15 @@ const said = (seq: number, text: string, patch: (e: any) => void = () => {}) =>
     e.payload = { text, artifact_ids: [], human: true };
     patch(e);
   });
-const REACTION: Reaction = { emoji: '👍', seq: 2, quote: 'tests', at: 3, len: 5 };
+const REACTION: Reaction = { emoji: '👍', meaning: 'Done', quiet: false, seq: 2, quote: 'tests', at: 3, len: 5 };
+// The owner's list of reactions as the hub gives it until it is changed (SPEC 0.306).
+const OPTIONS: ReactionOption[] = [
+  { emoji: '👍', meaning: 'Done', quiet: false },
+  { emoji: '👎', meaning: 'Done badly: I disagree with the decision', quiet: false },
+  { emoji: '✋', meaning: 'Stop doing this, it is garbage', quiet: false },
+  { emoji: '❓', meaning: 'Explain, I did not understand', quiet: false },
+  { emoji: '👌', meaning: 'Noted: do not remind me of it again, I remember', quiet: true },
+];
 const reacted = (seq: number, reaction: Reaction, patch: (e: any) => void = () => {}) =>
   said(seq, `> ${reaction.quote}\n\n${reaction.emoji}`, (e) => {
     e.payload.reaction = reaction;
@@ -198,9 +206,9 @@ describe('marks on a message', () => {
     const t = new Timeline();
     t.apply(agent(2, 'All tests pass.'));
     t.apply(reacted(4, REACTION));
-    t.apply(reacted(5, { ...REACTION, emoji: '👌', quote: 'pass', at: 8, len: 4 }, (e) => ((e.payload.quiet = true), (e.delivery = 'delivered'))));
+    t.apply(reacted(5, { ...REACTION, emoji: '👌', meaning: 'Noted: no need to remind me, no answer', quiet: true, quote: 'pass', at: 8, len: 4 }, (e) => ((e.payload.quiet = true), (e.delivery = 'delivered'))));
     t.apply(said(6, 'plain'));
-    t.addPending('op1', '> tests\n\n❓', undefined, { ...REACTION, emoji: '❓' });
+    t.addPending('op1', '> tests\n\n❓', undefined, { ...REACTION, emoji: '❓', meaning: 'Explain, I did not understand' });
     t.addPending('op2', '> x\n\n👎', undefined, { ...REACTION, emoji: '👎', seq: 9 });
     t.failPending('op2', 'down');
     const on = t.reactionsOn(2);
@@ -220,6 +228,9 @@ describe('marks on a message', () => {
     expect(marks[0].title).toMatch(/^Done · you, \d\d:\d\d$/);
     expect(marks[1].title).toMatch(/^Noted: no need to remind me, no answer · you, /);
     expect(marks[2].title).toBe('Explain, I did not understand · you');
+    // A reaction stored before the list had meanings says no meaning, only whose and when.
+    const bare = textMarks([{ reaction: { ...REACTION, meaning: '' }, ts: undefined } as ReactionOn]);
+    expect(bare[0].title).toBe('you');
     // The same array while nothing changed.
     expect(t.reactionsOn(2)).toBe(on);
   });
@@ -276,9 +287,10 @@ describe('in the chat', () => {
     agent(5, 'Another message entirely.'),
   ];
 
-  function setup(opts: ChatSetupOptions & { state?: Parameters<typeof setupChat>[0] } = {}) {
-    const { state = 'idle', ...rest } = opts;
+  function setup(opts: ChatSetupOptions & { state?: Parameters<typeof setupChat>[0]; reactions?: ReactionOption[] } = {}) {
+    const { state = 'idle', reactions, ...rest } = opts;
     const made = setupChat(state, { history: HISTORY, ...rest }, (sub) => (subscriber = sub));
+    made.app.me = { reactions: reactions ?? OPTIONS } as Me;
     Object.assign(made.api, { input: vi.fn(() => new Promise(() => {})) });
     return made as { app: typeof made.app; api: typeof made.api & { input: ReturnType<typeof vi.fn> } };
   }
@@ -333,9 +345,9 @@ describe('in the chat', () => {
     expect([...root.querySelectorAll('.rx-em')].map((b) => [b.textContent, b.getAttribute('title')])).toEqual([
       ['👍', 'Done'],
       ['👎', 'Done badly: I disagree with the decision'],
-      ['✋', 'Stop doing this'],
+      ['✋', 'Stop doing this, it is garbage'],
       ['❓', 'Explain, I did not understand'],
-      ['👌', 'Noted: no need to remind me, no answer'],
+      ['👌', 'Noted: do not remind me of it again, I remember'],
     ]);
     // Over the piece (300 - 8 up), not in the feed's way: placed by the geometry above.
     expect(panel()!.style.top).toBe(`${300 - 8 - 0}px`);
@@ -413,7 +425,7 @@ describe('in the chat', () => {
     expect(panel()).not.toBeNull();
     await act(async () => void press('👍').click());
     expect(api.input).toHaveBeenCalledTimes(1);
-    expect(api.input).toHaveBeenCalledWith('s1', '> tests\n\n👍', expect.any(String), [], { emoji: '👍', seq: 2, quote: 'tests', at: 3, len: 5 });
+    expect(api.input).toHaveBeenCalledWith('s1', '> tests\n\n👍 — Done', expect.any(String), [], { emoji: '👍', meaning: 'Done', quiet: false, seq: 2, quote: 'tests', at: 3, len: 5 });
     expect(panel()).toBeNull();
     expect(document.getSelection()!.rangeCount).toBe(0);
     expect(area().value).toBe('a draft');
@@ -435,14 +447,68 @@ describe('in the chat', () => {
       await act(async () => void press(emoji).click());
     }
     expect(api.input.mock.calls.map((c) => [c[1], c[4].emoji])).toEqual([
-      ['> paragraph\n\n👎', '👎'],
-      ['> paragraph\n\n✋', '✋'],
-      ['> paragraph\n\n❓', '❓'],
-      ['> paragraph\n\n👌', '👌'],
+      ['> paragraph\n\n👎 — Done badly: I disagree with the decision', '👎'],
+      ['> paragraph\n\n✋ — Stop doing this, it is garbage', '✋'],
+      ['> paragraph\n\n❓ — Explain, I did not understand', '❓'],
+      ['> paragraph\n\n👌 — Noted: do not remind me of it again, I remember', '👌'],
     ]);
-    expect(api.input.mock.calls[0][4]).toEqual({ emoji: '👎', seq: 4, quote: 'paragraph', at: 6, len: 9 });
+    expect(api.input.mock.calls[0][4]).toEqual({ emoji: '👎', meaning: 'Done badly: I disagree with the decision', quiet: false, seq: 4, quote: 'paragraph', at: 6, len: 9 });
     expect([...root.querySelectorAll('.msg-agent .rx-chips')].map((c) => c.textContent)).toEqual(['👎✋❓👌']);
     expect(root.querySelectorAll('.rx-line').length).toBe(4);
+  });
+
+  it('shows the owner\'s own list, each emoji with its meaning as its tooltip, and sends the meaning with it', async () => {
+    geometry();
+    const own: ReactionOption[] = [
+      { emoji: '🤡', meaning: 'This is a clown show', quiet: false },
+      { emoji: '🙈', meaning: 'Seen, no answer needed', quiet: true },
+    ];
+    const { app, api } = setup({ reactions: own });
+    await mount(app);
+    await select(textNode('All tests pass.'), 4, 9);
+    expect([...root.querySelectorAll('.rx-em')].map((b) => [b.textContent, b.getAttribute('title'), b.getAttribute('aria-label')])).toEqual([
+      ['🤡', 'This is a clown show', 'This is a clown show'],
+      ['🙈', 'Seen, no answer needed', 'Seen, no answer needed'],
+    ]);
+    await act(async () => void press('🙈').click());
+    expect(api.input).toHaveBeenCalledWith('s1', '> tests\n\n🙈 — Seen, no answer needed', expect.any(String), [], { ...own[1], seq: 2, quote: 'tests', at: 3, len: 5 });
+    // The line of the reaction and the mark carry the meaning.
+    expect($('.rx-line .rx-chip')!.getAttribute('title')).toBe('Seen, no answer needed');
+    expect($('.msg-agent .rx-chip')!.getAttribute('title')).toMatch(/^Seen, no answer needed · you/);
+  });
+
+  it('reads the list from the hub each time it comes: what another device changed shows', async () => {
+    geometry();
+    const { app, api } = setup();
+    const changed: ReactionOption[] = [{ emoji: '🤡', meaning: 'This is a clown show', quiet: false }];
+    const me = vi.fn(async () => ({ ...app.me!, reactions: changed }));
+    Object.assign(api, { me });
+    await mount(app);
+    await select(textNode('All tests pass.'), 4, 9);
+    await act(async () => void (await sleep(0)));
+    expect(me).toHaveBeenCalledTimes(1);
+    expect([...root.querySelectorAll('.rx-em')].map((b) => b.textContent)).toEqual(['🤡']);
+  });
+
+  it('stands at the selection when the list read again from the hub was empty before', async () => {
+    geometry();
+    const { app, api } = setup({ reactions: [] });
+    const me = vi.fn(async () => ({ ...app.me!, reactions: [{ emoji: '🤡', meaning: 'This is a clown show', quiet: false }] }));
+    Object.assign(api, { me });
+    await mount(app);
+    await select(textNode('All tests pass.'), 4, 9);
+    await act(async () => void (await sleep(0)));
+    expect([...root.querySelectorAll('.rx-em')].map((b) => b.textContent)).toEqual(['🤡']);
+    // Over the piece (300 - 8 up), as the geometry above places it.
+    expect(panel()!.style.top).toBe(`${300 - 8 - 0}px`);
+  });
+
+  it('has no panel when the owner took every reaction out of the list', async () => {
+    geometry();
+    const { app } = setup({ reactions: [] });
+    await mount(app);
+    await select(textNode('All tests pass.'), 4, 9);
+    expect(panel()).toBeNull();
   });
 
   it('keeps the reaction when a failed send is tried again', async () => {
@@ -464,7 +530,7 @@ describe('in the chat', () => {
     const REACTED = [
       ...HISTORY,
       reacted(6, REACTION),
-      reacted(7, { emoji: '👌', seq: 4, quote: 'Second paragraph', at: 0, len: 15 }, (e) => ((e.payload.quiet = true), (e.payload.joined_after = 5), (e.delivery = 'delivered'))),
+      reacted(7, { emoji: '👌', meaning: 'Noted', quiet: true, seq: 4, quote: 'Second paragraph', at: 0, len: 15 }, (e) => ((e.payload.quiet = true), (e.payload.joined_after = 5), (e.delivery = 'delivered'))),
       said(8, 'first typed'),
     ];
 
@@ -516,7 +582,7 @@ describe('in the chat', () => {
     it('is left out of what ArrowUp brings back', async () => {
       const { app } = setup({ history: REACTED });
       await mount(app);
-      app.chat('s1').timeline.addPending('op1', '> tests\n\n❓', undefined, { ...REACTION, emoji: '❓' });
+      app.chat('s1').timeline.addPending('op1', '> tests\n\n❓', undefined, { ...REACTION, emoji: '❓', meaning: 'Explain, I did not understand' });
       await act(async () => {});
       const key = (k: string) => act(async () => void area().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
       await key('ArrowUp');

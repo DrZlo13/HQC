@@ -88,7 +88,7 @@ import { CodeBlock, CopyButton, Markdown, markdownLine, safeHref } from './Markd
 import { ApproverLink, asker, CallArgs, PermissionBlock } from './permission';
 import { QUOTE_LINE, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
-import { REACTION_TIPS, textMarks } from './reactions';
+import { textMarks } from './reactions';
 
 /** The session's model, for the offer under the runtime's reply to a model refusal (SPEC
  *  0.168): the one it has now, the providers its worker allows, and `to`, which switches it as
@@ -1364,7 +1364,7 @@ function ReactionLine({
       <span class="rx-line-icon" aria-hidden="true">
         <IconReply size={13} />
       </span>
-      <span class="rx-chip" title={REACTION_TIPS[reaction.emoji]}>
+      <span class="rx-chip" title={reaction.meaning || undefined}>
         {reaction.emoji}
       </span>
       <button type="button" class="rx-frag" title="Go to the text" disabled={!actions.reactionJump} onClick={() => actions.reactionJump?.(reaction)}>

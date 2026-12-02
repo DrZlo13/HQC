@@ -86,10 +86,8 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     rename it on one. Read the asking session with hqc_read, do not ask it with hqc_ask: its \
     turn stands on this request, so the question would wait until the request goes to the \
     owner in 5 minutes. \
-    A user message of a quote of your text and one emoji is a reaction to that text: 👍 done; \
-    👎 done badly or a decision the user disagrees with; ✋ stop doing this, it is garbage; ❓ \
-    explain it, the user did not understand; 👌 noted, do not remind of it again (no turn: read \
-    it with the next message). \
+    A user message of a quote of your text, then an emoji and what it means, is a reaction to \
+    that text; one sent without a turn is read with the next message. \
     Other sessions: hqc_list_sessions, hqc_send, hqc_ask, hqc_spawn, hqc_room (a room of several \
     agents); history: hqc_search_history to find, hqc_read to read a session or a room in full; \
     later or recurring messages: hqc_schedule; moving this session to another folder or project, \
@@ -925,13 +923,13 @@ mod tests {
         assert!(INSTRUCTIONS.contains("do not rename it on one"));
     }
 
-    /// The instructions give the meaning of each of the five reaction emoji.
+    /// The instructions say what a reaction is; the meaning of an emoji comes in the message.
     #[test]
     fn the_instructions_tell_the_reactions() {
         assert!(INSTRUCTIONS.contains("is a reaction to that text"));
-        assert!(INSTRUCTIONS.contains("no turn: read it with the next message"));
-        for emoji in crate::event::REACTION_EMOJI {
-            assert!(INSTRUCTIONS.contains(&format!("{emoji} ")), "{emoji}");
+        assert!(INSTRUCTIONS.contains("one sent without a turn is read with the next message"));
+        for o in crate::event::default_reactions() {
+            assert!(!INSTRUCTIONS.contains(&o.emoji), "{}", o.emoji);
         }
     }
 

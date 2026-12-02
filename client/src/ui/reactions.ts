@@ -1,24 +1,12 @@
 // Reactions to pieces of an agent's text (SPEC 0.303): the owner selects a piece and presses one
-// of five emoji. This file finds what the selection is (a piece of one agent message, where in its
+// of the emoji of their own list. This file finds what the selection is (a piece of one agent message, where in its
 // text), what the marks on the pieces say, and where the panel of the emoji stands.
 
-import { REACTION_EMOJI, type ReactionEmoji } from '../proto';
 import type { ReactionOn } from '../timeline';
 import { keyCount, quoteKey } from './keychars';
 import { formatTime } from './labels';
 import type { TextMark } from './Markdown';
 import { LEFT_OUT, selectedText } from './selection';
-
-export { REACTION_EMOJI };
-
-/** What each emoji says: its tooltip on the panel and the start of a mark's tooltip. */
-export const REACTION_TIPS: Record<ReactionEmoji, string> = {
-  '👍': 'Done',
-  '👎': 'Done badly: I disagree with the decision',
-  '✋': 'Stop doing this',
-  '❓': 'Explain, I did not understand',
-  '👌': 'Noted: no need to remind me, no answer',
-};
 
 /** What the count of letters and digits in a message's text leaves out, as the count `Markdown`
  *  makes (`markdownKey`) does: what is not text of the message, the chips of the reactions among it
@@ -111,10 +99,11 @@ export function reactionTarget(scope: HTMLElement | null): ReactionTarget | null
   return len > 0 ? { range: clip, seq, quote, at, len } : null;
 }
 
-/** A mark's tooltip: what the emoji says, and when. */
+/** A mark's tooltip: what the emoji says (nothing, on a reaction stored before the list had
+ *  meanings), and when. */
 function markTitle(r: ReactionOn): string {
-  const tip = REACTION_TIPS[r.reaction.emoji];
-  return r.ts ? `${tip} · you, ${formatTime(r.ts)}` : `${tip} · you`;
+  const said = r.reaction.meaning ? `${r.reaction.meaning} · ` : '';
+  return r.ts ? `${said}you, ${formatTime(r.ts)}` : `${said}you`;
 }
 
 /** The marks `Markdown` draws on a message for its reactions. */

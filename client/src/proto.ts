@@ -124,14 +124,22 @@ export interface EventBase {
 
 // ---- payloads (SPEC §4) ---------------------------------------------------------------
 
-/** The emoji a reaction to a piece of the agent's text can be (SPEC 0.303). */
-export const REACTION_EMOJI = ['👍', '👎', '✋', '❓', '👌'] as const;
-export type ReactionEmoji = (typeof REACTION_EMOJI)[number];
+/** One entry of the owner's list of reactions (SPEC 0.306): an emoji that may stand on a piece of
+ *  the agent's text, what it means to the agent, and whether it goes without a turn. */
+export interface ReactionOption {
+  emoji: string;
+  meaning: string;
+  quiet: boolean;
+}
 
 /** The owner's reaction to a piece of an agent's message (SPEC 0.303), sent with the input and
- *  stored in the `user.message` payload; the message's text is the quote of `quote` and `emoji`. */
+ *  stored in the `user.message` payload; the message's text is the quote of `quote`, the `emoji`
+ *  and its `meaning`. The hub sets `meaning` and `quiet` from the owner's list when it stores the
+ *  reaction; a reaction stored before SPEC 0.306 has none (`''`, `false`). */
 export interface Reaction {
-  emoji: ReactionEmoji;
+  emoji: string;
+  meaning: string;
+  quiet: boolean;
   /** The `seq` of the `agent.message` the piece is in. */
   seq: number;
   /** The selected text, as Quote takes it. */
@@ -154,7 +162,8 @@ export interface UserMessage {
    *  delivery. */
   joined?: boolean;
   /** The runtime wrote it into the agent's history without a turn, at the owner's Stop
-   *  (SPEC 0.231) or as the owner's 👌 reaction (SPEC 0.303); the hub sets it on delivery. */
+   *  (SPEC 0.231) or as an owner's reaction set to go without a turn (SPEC 0.303, 0.306); the hub
+   *  sets it on delivery. */
   quiet?: boolean;
   /** The user typed it in the input route (SPEC 0.219): the only kind of message that can be
    *  taken back or sent now; the hub's own notes and a schedule's runs do not have it. */
@@ -662,11 +671,11 @@ function optBool(o: Obj, k: string): boolean | undefined {
  *  one, whose text is the quote and the emoji. */
 function reactionOf(v: unknown): Reaction | undefined {
   if (!isObj(v)) return undefined;
-  const { emoji, seq, quote, at, len } = v;
+  const { emoji, meaning, quiet, seq, quote, at, len } = v;
   const index = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
-  if (typeof emoji !== 'string' || !(REACTION_EMOJI as readonly string[]).includes(emoji)) return undefined;
+  if (typeof emoji !== 'string' || !emoji) return undefined;
   if (!index(seq) || !index(at) || !index(len) || typeof quote !== 'string') return undefined;
-  return { emoji: emoji as ReactionEmoji, seq, quote, at, len };
+  return { emoji, meaning: typeof meaning === 'string' ? meaning : '', quiet: quiet === true, seq, quote, at, len };
 }
 
 function arr(o: Obj, k: string): unknown[] {
@@ -1695,6 +1704,9 @@ export interface Me {
   /** The user's own quick messages, shown in every project before the project's own, the same on
    *  every device. */
   quick_messages: string[];
+  /** The user's reactions to pieces of an agent's text, in the panel's order, the same on every
+   *  device; empty from hubs before them (SPEC 0.306). */
+  reactions: ReactionOption[];
   /** The share of a usage window, in percent, from which the chat shows the limit bar above the
    *  input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, 0 no bar; absent from hubs before it (70). */
   limit_notice_percent?: number;
@@ -1979,6 +1991,7 @@ export function parseMe(v: unknown): Me {
     project_sort: oneOf(o, 'project_sort', PROJECT_SORT_NAMES) ?? 'custom',
     new_session_project_id: optStr(o, 'new_session_project_id') ?? null,
     quick_messages: optStrArr(o, 'quick_messages') ?? [],
+    reactions: (present(o, 'reactions') ? arr(o, 'reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning, quiet: r.quiet === true }] : [])),
     limit_notice_percent: optNum(o, 'limit_notice_percent'),
   };
 }

@@ -1,10 +1,10 @@
-// The panel of the five emoji at the text the owner selected in an agent's message (SPEC 0.303):
+// The panel of the owner's reaction emoji at the text the owner selected in an agent's message (SPEC 0.303):
 // one press sends the reaction, and the composer's text, files and focus stay as they were.
 
 import type { RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { Reaction } from '../proto';
-import { placePanel, REACTION_EMOJI, REACTION_TIPS, reactionTarget, type ReactionTarget } from './reactions';
+import type { Reaction, ReactionOption } from '../proto';
+import { placePanel, reactionTarget, type ReactionTarget } from './reactions';
 
 /** As long after a mouse button's release as a double click's word selection may come. */
 const AFTER_RELEASE_MS = 400;
@@ -21,10 +21,17 @@ const PRESS_MS = 100;
 export function ReactionPanel({
   scope,
   phone,
+  options,
+  refresh,
   react,
 }: {
   scope: RefObject<HTMLElement | null>;
   phone: boolean;
+  /** The owner's list of reactions, in the order the panel shows them (none: no panel). */
+  options: readonly ReactionOption[];
+  /** Reads the list from the hub again: another device may have changed it since the page read
+   *  it (SPEC 0.306). Called each time the panel comes. */
+  refresh?: () => void;
   react?: (reaction: Reaction) => void;
 }) {
   const [target, setTarget] = useState<ReactionTarget | null>(null);
@@ -104,6 +111,8 @@ export function ReactionPanel({
     // The part of the chat that scrolls: what of the piece is on screen.
     const feed = scope.current?.querySelector('.timeline');
     const view = window.visualViewport?.height ?? innerHeight;
+    // A long list wraps into rows inside the feed (the size below is measured after it).
+    if (feed) node.style.maxWidth = `${feed.getBoundingClientRect().width - 8}px`;
     const at = feed
       ? placePanel({
           rects,
@@ -120,7 +129,15 @@ export function ReactionPanel({
       node.style.left = `${at.left}px`;
     }
   };
-  useLayoutEffect(() => place.current(), [target, phone]);
+  // A list read again from the hub can have other buttons, so another size, or come to a panel
+  // that had none: placed again.
+  useLayoutEffect(() => place.current(), [target, phone, options]);
+  // `refresh` is new on every render of the chat: only a new selection reads the list again.
+  const refreshNow = useRef(refresh);
+  refreshNow.current = refresh;
+  useEffect(() => {
+    if (target) refreshNow.current?.();
+  }, [target]);
   useEffect(() => {
     if (!target) return;
     const go = () => place.current();
@@ -134,7 +151,7 @@ export function ReactionPanel({
     };
   }, [target]);
 
-  if (!target || !react) return null;
+  if (!target || !react || !options.length) return null;
   return (
     <div
       ref={el}
@@ -145,15 +162,15 @@ export function ReactionPanel({
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
     >
-      {REACTION_EMOJI.map((emoji) => (
+      {options.map(({ emoji, meaning, quiet }) => (
         <button
           key={emoji}
           type="button"
           class="rx-em"
-          title={REACTION_TIPS[emoji]}
-          aria-label={REACTION_TIPS[emoji]}
+          title={meaning}
+          aria-label={meaning}
           onClick={() => {
-            react({ emoji, seq: target.seq, quote: target.quote, at: target.at, len: target.len });
+            react({ emoji, meaning, quiet, seq: target.seq, quote: target.quote, at: target.at, len: target.len });
             scope.current?.ownerDocument.getSelection()?.removeAllRanges();
             setTarget(null);
           }}

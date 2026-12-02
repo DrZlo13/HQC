@@ -109,6 +109,13 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     project_sort: 'custom',
     new_session_project_id: null,
     quick_messages: [],
+    reactions: [
+      { emoji: '👍', meaning: 'Done', quiet: false },
+      { emoji: '👎', meaning: 'Done badly: I disagree with the decision', quiet: false },
+      { emoji: '✋', meaning: 'Stop doing this, it is garbage', quiet: false },
+      { emoji: '❓', meaning: 'Explain, I did not understand', quiet: false },
+      { emoji: '👌', meaning: 'Noted: do not remind me of it again, I remember', quiet: true },
+    ],
   };
   const workerId = ex['hub.hello.ack'].payload.worker_id;
   const now = () => new Date().toISOString();
@@ -1034,6 +1041,13 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       if (quick.some((m) => !m.trim())) throw fail(400, 'bad_request', 'a quick message is blank');
       if (quick.some((m) => [...m].length > 10000)) throw fail(400, 'bad_request', 'a quick message is longer than 10000 characters');
       me.quick_messages = quick;
+    }
+    const reactions = body?.reactions;
+    if (reactions !== undefined) {
+      if (reactions.length > 20) throw fail(400, 'bad_request', 'more than 20 reactions');
+      if (reactions.some((o) => !o.emoji.trim() || !o.meaning.trim())) throw fail(400, 'bad_request', 'a reaction emoji or meaning is blank');
+      if (new Set(reactions.map((o) => o.emoji.trim())).size < reactions.length) throw fail(400, 'bad_request', 'a reaction is in the list twice');
+      me.reactions = reactions.map((o) => ({ emoji: o.emoji.trim(), meaning: o.meaning.trim(), quiet: o.quiet }));
     }
     if (body?.timezone !== undefined) me.timezone = body.timezone;
     return me;

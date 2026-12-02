@@ -1,7 +1,8 @@
-//! SPEC 0.303: the owner's reaction to a piece of an agent's message. `POST /input` takes
-//! `reaction` next to the text and stores it in the `user.message` payload; the 👌 reaction goes
-//! to a Claude Code worker with `quiet` (written into the history without a turn) and without
-//! the buffered `send` messages of other sessions in front of it.
+//! SPEC 0.303, 0.306: the owner's reaction to a piece of an agent's message. `POST /input` takes
+//! `reaction` next to the text and stores it in the `user.message` payload, with the meaning and
+//! `quiet` of the entry of the owner's list of reactions (`PATCH /api/me`); a reaction marked
+//! `quiet` goes to a Claude Code worker as such (written into the history without a turn) and
+//! without the buffered `send` messages of other sessions in front of it.
 
 mod common;
 
@@ -40,8 +41,8 @@ async fn react(hub: &TestHub, sid: &str, emoji: &str, seq: &Value) -> (u16, Valu
     .await
 }
 
-/// The hub stores a valid reaction next to `text`, and refuses an emoji out of the five, a `seq`
-/// that is no `agent.message` of this session, and a quote without a letter or a digit.
+/// The hub stores a valid reaction next to `text`, and refuses an emoji out of the owner's list, a
+/// `seq` that is no `agent.message` of this session, and a quote without a letter or a digit.
 #[tokio::test]
 async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     let hub = TestHub::start().await;
@@ -71,7 +72,7 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
 
     for (what, body) in [
         (
-            "an emoji out of the five",
+            "an emoji out of the list",
             json!({"text": "> x\n\n🔥", "reaction": reaction("🔥", &seq)}),
         ),
         (
@@ -111,7 +112,10 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     let (s, r) = react(&hub, &sid, "👍", &seq).await;
     assert_eq!(s, 201, "{r}");
     let stored = &r["event"]["payload"];
-    assert_eq!(stored["reaction"], reaction("👍", &seq), "{r}");
+    let mut expected = reaction("👍", &seq);
+    expected["meaning"] = json!("Done");
+    expected["quiet"] = json!(false);
+    assert_eq!(stored["reaction"], expected, "{r}");
     assert_eq!(stored["human"], true);
     assert_eq!(stored["text"], "> the second half\n\n👍");
     // A message without one carries no `reaction` key at all.
@@ -130,10 +134,10 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     hub.finish().await;
 }
 
-/// SPEC 0.303: 👌 goes with `quiet` and without the buffered messages of other sessions, which
+/// SPEC 0.303: a quiet reaction (the default 👌) goes with `quiet` and without the buffered messages of other sessions, which
 /// wait for the next input; 👍 goes as any input, with them. The quiet ack opens no turn.
 #[tokio::test]
-async fn an_ok_hand_goes_quiet_and_leaves_the_buffered_sends_for_the_next_input() {
+async fn a_quiet_reaction_goes_quiet_and_leaves_the_buffered_sends_for_the_next_input() {
     let hub = TestHub::start().await;
     let (_, token) = hub.enroll("home-mac").await;
     let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
@@ -186,9 +190,9 @@ async fn an_ok_hand_goes_quiet_and_leaves_the_buffered_sends_for_the_next_input(
     hub.finish().await;
 }
 
-/// SPEC 0.303: a runtime that cannot write quietly gets the 👌 as an ordinary input.
+/// SPEC 0.303: a runtime that cannot write quietly gets a quiet reaction as an ordinary input.
 #[tokio::test]
-async fn an_ok_hand_is_an_ordinary_input_for_another_runtime() {
+async fn a_quiet_reaction_is_an_ordinary_input_for_another_runtime() {
     let hub = TestHub::start().await;
     let (_, token) = hub.enroll("home-mac").await;
     let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
@@ -203,5 +207,141 @@ async fn an_ok_hand_is_an_ordinary_input_for_another_runtime() {
     assert_eq!(s, 201, "{r}");
     let si = w.expect("session.input").await;
     assert!(si["payload"].get("quiet").is_none(), "{si}");
+    hub.finish().await;
+}
+
+/// SPEC 0.306: `GET /api/me` gives the five defaults until the list is changed, `PATCH` takes the
+/// whole list (trimmed) and refuses what is out of range.
+#[tokio::test]
+async fn the_reactions_are_the_defaults_until_the_list_is_changed_and_validated_when_it_is() {
+    let hub = TestHub::start().await;
+    let (s, me) = hub.get("/api/me").await;
+    assert_eq!(s, 200, "{me}");
+    let emoji: Vec<&str> = me["reactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["emoji"].as_str().unwrap())
+        .collect();
+    assert_eq!(emoji, ["👍", "👎", "✋", "❓", "👌"], "{me}");
+    assert_eq!(me["reactions"][0]["meaning"], "Done");
+    assert_eq!(
+        me["reactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["quiet"].as_bool().unwrap())
+            .collect::<Vec<_>>(),
+        [false, false, false, false, true]
+    );
+
+    let (s, me) = hub
+        .patch(
+            "/api/me",
+            json!({"reactions": [{"emoji": " 🤡 ", "meaning": " Clownish ", "quiet": true}]}),
+        )
+        .await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(
+        me["reactions"],
+        json!([{"emoji": "🤡", "meaning": "Clownish", "quiet": true}])
+    );
+    let (_, again) = hub.get("/api/me").await;
+    assert_eq!(again["reactions"], me["reactions"], "stored");
+    // An empty list is a list: no reactions at all.
+    let (s, me) = hub.patch("/api/me", json!({"reactions": []})).await;
+    assert_eq!((s, &me["reactions"]), (200, &json!([])), "{me}");
+
+    let option = |e: &str, m: &str| json!({"emoji": e, "meaning": m, "quiet": false});
+    let many: Vec<Value> = (0..21).map(|i| option(&format!("e{i}"), "x")).collect();
+    for (what, list) in [
+        ("21 entries", json!(many)),
+        ("a blank emoji", json!([option("  ", "x")])),
+        ("a long emoji", json!([option(&"e".repeat(17), "x")])),
+        ("a blank meaning", json!([option("🤡", "  ")])),
+        ("a long meaning", json!([option("🤡", &"m".repeat(501))])),
+        (
+            "the same emoji twice",
+            json!([option("🤡", "a"), option(" 🤡", "b")]),
+        ),
+    ] {
+        let (s, r) = hub.patch("/api/me", json!({"reactions": list})).await;
+        assert_eq!(s, 400, "{what}: {r}");
+    }
+    let (_, kept) = hub.get("/api/me").await;
+    assert_eq!(
+        kept["reactions"],
+        json!([]),
+        "a refused list changes nothing"
+    );
+    let at_limit: Vec<Value> = (0..20)
+        .map(|i| option(&format!("{i:016}"), &"m".repeat(500)))
+        .collect();
+    let (s, r) = hub.patch("/api/me", json!({"reactions": at_limit})).await;
+    assert_eq!(s, 200, "20 entries of 16 and 500 characters: {r}");
+    hub.finish().await;
+}
+
+/// SPEC 0.306: a reaction of the owner's own list is stored with the meaning and `quiet` of its
+/// entry, whatever the client sent; a quiet one goes to the worker as such, one that is not does
+/// not, and an emoji the owner took out of the list is refused.
+#[tokio::test]
+async fn a_reaction_takes_its_meaning_and_quiet_from_the_owners_list() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let (sid, _) = started(&hub, &mut w, "Words").await;
+    let mine = answer(&mut w, &sid, "The first half and the second half.").await;
+    let seq = mine["seq"].clone();
+    let (s, me) = hub
+        .patch(
+            "/api/me",
+            json!({"reactions": [
+                {"emoji": "🤡", "meaning": "This is a clown show", "quiet": false},
+                {"emoji": "🙈", "meaning": "Seen, no answer", "quiet": true},
+            ]}),
+        )
+        .await;
+    assert_eq!(s, 200, "{me}");
+
+    // The client claims `quiet` and another meaning: the list's entry wins.
+    let mut lie = reaction("🤡", &seq);
+    lie["meaning"] = json!("Done");
+    lie["quiet"] = json!(true);
+    let (s, r) = hub
+        .post(
+            &format!("/api/sessions/{sid}/input"),
+            json!({"text": "> the second half\n\n🤡 — This is a clown show", "reaction": lie}),
+        )
+        .await;
+    assert_eq!(s, 201, "{r}");
+    let stored = &r["event"]["payload"]["reaction"];
+    assert_eq!(
+        (
+            stored["emoji"].as_str(),
+            stored["meaning"].as_str(),
+            stored["quiet"].as_bool()
+        ),
+        (Some("🤡"), Some("This is a clown show"), Some(false)),
+        "{r}"
+    );
+    let si = w.expect("session.input").await;
+    assert!(si["payload"].get("quiet").is_none(), "{si}");
+    w.reply(
+        &si["id"],
+        "ack",
+        json!({"event_id": r["event"]["event_id"]}),
+    )
+    .await;
+
+    let (s, r) = react(&hub, &sid, "🙈", &seq).await;
+    assert_eq!(s, 201, "{r}");
+    assert_eq!(r["event"]["payload"]["reaction"]["quiet"], true, "{r}");
+    let si = w.expect("session.input").await;
+    assert_eq!(si["payload"]["quiet"], true, "{si}");
+
+    // 👍 is not in this list any more.
+    let (s, r) = react(&hub, &sid, "👍", &seq).await;
+    assert_eq!(s, 400, "{r}");
     hub.finish().await;
 }

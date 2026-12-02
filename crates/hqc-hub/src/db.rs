@@ -47,6 +47,8 @@ pub struct UserRow {
     pub new_session_project_id: Option<Uuid>,
     /// The user's own quick messages, shown in every project (SPEC §3 User).
     pub quick_messages: Vec<String>,
+    /// The user's reactions (SPEC 0.306); null: the defaults.
+    pub reactions: Option<sqlx::types::Json<Vec<hqc_proto::event::ReactionOption>>>,
 }
 
 #[derive(Debug, Clone, FromRow, serde::Serialize)]

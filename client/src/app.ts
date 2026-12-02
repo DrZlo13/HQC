@@ -17,6 +17,7 @@ import type {
   Project,
   ProjectColor,
   ProjectSort,
+  ReactionOption,
   SessionInfo,
   SessionOrder,
   SessionSection,
@@ -1859,6 +1860,25 @@ export class AppState {
   /** The user's own quick messages: the whole list replaces the stored one. */
   async setUserQuickMessages(quick_messages: string[]): Promise<void> {
     this.me = await this.api.setUserQuickMessages(quick_messages);
+    this.changed();
+  }
+
+  /** The user's reactions as the hub has them now, as `refreshUserQuickMessages` reads the quick
+   *  messages: what another device changed since `/api/me` was read; the rest of `me` stays. The
+   *  page is drawn again only when the list changed: the panel at a selection reads it each time
+   *  it comes (SPEC 0.306). */
+  async refreshUserReactions(): Promise<ReactionOption[]> {
+    const fresh = await this.api.me();
+    if (this.me && fresh.id === this.me.id && JSON.stringify(fresh.reactions) !== JSON.stringify(this.me.reactions)) {
+      this.me = { ...this.me, reactions: fresh.reactions };
+      this.changed();
+    }
+    return fresh.reactions;
+  }
+
+  /** The user's reactions: the whole list replaces the stored one. */
+  async setUserReactions(reactions: ReactionOption[]): Promise<void> {
+    this.me = await this.api.setUserReactions(reactions);
     this.changed();
   }
 

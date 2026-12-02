@@ -1296,6 +1296,7 @@ export type Me = {
   project_sort: ProjectSort,
   new_session_project_id: string | null,
   quick_messages: Array<string>,
+  reactions: Array<ReactionOption>,
   limit_notice_percent: number,
 };
 
@@ -1359,6 +1360,7 @@ export type PatchMe = {
   project_sort?: ProjectSort | null,
   new_session_project_id?: string | null,
   quick_messages?: Array<string> | null,
+  reactions?: Array<ReactionOption> | null,
 };
 
 export type PatchProject = {
@@ -1537,10 +1539,18 @@ export type PutSessionSection = {
 
 export type Reaction = {
   emoji: string,
+  meaning: string,
+  quiet: boolean,
   seq: number,
   quote: string,
   at: number,
   len: number,
+};
+
+export type ReactionOption = {
+  emoji: string,
+  meaning: string,
+  quiet: boolean,
 };
 
 export type ReplaceableWorker = {

@@ -6,10 +6,10 @@
   "author": { "kind": "user", "id": "0199f3a2-7c10-7000-8000-0000000000aa" },
   "type": "user.message",
   "payload": {
-    "text": "> the migration is idempotent\n\n👌",
+    "text": "> the migration is idempotent\n\n👌 — Noted: do not remind me of it again, I remember",
     "artifact_ids": [],
     "human": true,
-    "reaction": { "emoji": "👌", "seq": 42, "quote": "the migration is idempotent", "at": 120, "len": 24 }
+    "reaction": { "emoji": "👌", "meaning": "Noted: do not remind me of it again, I remember", "quiet": true, "seq": 42, "quote": "the migration is idempotent", "at": 120, "len": 24 }
   },
   "client_op_id": "op-8",
   "delivery": "pending"

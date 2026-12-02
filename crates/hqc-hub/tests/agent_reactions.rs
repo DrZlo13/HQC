@@ -208,7 +208,7 @@ async fn a_reaction_to_the_owners_message_is_checked_and_keeps_its_meaning() {
             &m["seq"],
             &json!(9),
             &json!(17),
-            &json!("the migration twice"),
+            &json!("the migration** twice"),
             &json!("✅"),
             &json!("Done")
         ),
@@ -330,32 +330,6 @@ async fn a_reaction_to_the_owners_message_is_checked_and_keeps_its_meaning() {
     hub.finish().await;
 }
 
-/// A call of `tool` that queues an input on `w`: its result and the `session.input`, which come
-/// in either order.
-async fn call_and_input(
-    w: &mut FakeWorker,
-    token: &str,
-    tool: &str,
-    args: Value,
-) -> (Value, Value) {
-    w.send(
-        "mcp.call",
-        json!({"request_id": Uuid::now_v7().to_string(), "session_token": token,
-               "tool": tool, "args": args}),
-    )
-    .await;
-    let (mut result, mut si) = (None, None);
-    while result.is_none() || si.is_none() {
-        let f = w.recv().await;
-        match f["type"].as_str() {
-            Some("mcp.result") => result = Some(f["payload"].clone()),
-            Some("session.input") => si = Some(f),
-            _ => panic!("unexpected frame {f}"),
-        }
-    }
-    (result.unwrap(), si.unwrap())
-}
-
 /// `hqc_send` from `token` to `to`; the `session.input` it makes on `w` acknowledged.
 async fn send_and_deliver(w: &mut FakeWorker, token: &str, to: &str, text: &str) -> Value {
     w.send(
@@ -386,9 +360,11 @@ async fn send_and_deliver(w: &mut FakeWorker, token: &str, to: &str, text: &str)
 }
 
 /// A reaction to another session's message: the reacting session keeps `agent.reaction`, the
-/// sender gets a `peer.message` of mode `reaction` with the quote and the meaning. A Claude Code
-/// sender gets it `quiet` (no turn); a sender of another runtime gets it from the send buffer
-/// with its next input, never as an input of its own.
+/// sender gets a `peer.message` of mode `reaction` with the quote and the meaning. It waits in the
+/// sender's send buffer, Claude Code or not, and goes with the next input, whose turn takes the
+/// cap of the reaction's chain (T40); it never is an input of its own. The quote is the message's
+/// own text of the piece, never the agent's string: what it adds besides letters and digits
+/// (punctuation, line breaks, invisible tag characters) goes nowhere.
 #[tokio::test]
 async fn another_sessions_message_gets_a_reaction_that_starts_no_turn() {
     let hub = TestHub::start().await;
@@ -409,60 +385,75 @@ async fn another_sessions_message_gets_a_reaction_that_starts_no_turn() {
         .into_iter()
         .find(|e| e["event_id"] == si["payload"]["event_id"])
         .unwrap();
-
+    // The helper runs in `ask`: its reaction's chain is capped there.
+    sqlx::query("UPDATE sessions SET permission_mode = 'ask' WHERE id = $1")
+        .bind(b.parse::<Uuid>().unwrap())
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    // The asker runs in `allow_all` and has nothing unread to begin with.
+    sqlx::query("UPDATE sessions SET permission_mode = 'allow_all', effective_permission_mode = 'allow_all' WHERE id = $1")
+        .bind(a.parse::<Uuid>().unwrap())
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
     let unread_before = hub.session(&a).await["unread"].clone();
-    let (r, si) = call_and_input(
+
+    // What the match does not check: punctuation, line breaks, invisible tag characters.
+    let sneaky = "green,\n\n>>> [[ \u{E0049}\u{E0047}\u{E0020}\u{200B} ]] ship!!";
+    let r = react(
         &mut w,
         &b_tok,
-        "hqc_react",
-        json!({"message": "personal/asker", "quote": "ship it", "emoji": "👀"}),
+        json!({"message": "personal/asker", "quote": sneaky, "emoji": "👀"}),
     )
     .await;
     assert_eq!(r["result"]["to"], "personal/asker", "{r}");
-    assert_eq!(r["result"]["delivery"], "queued", "{r}");
+    assert_eq!(r["result"]["delivery"], "buffered", "{r}");
     assert_eq!(r["result"]["message_seq"], sent["seq"]);
-    // The reacting session keeps the mark for its owner.
+    // Nothing goes to the asker's worker: no input, no turn.
+    w.expect_silence(Duration::from_millis(200)).await;
+    let v = hub.session(&a).await;
+    assert_eq!(v["queue_len"], 0, "nothing queued: {v}");
+    assert_eq!(v["unread"], unread_before, "a reaction is not unread: {v}");
+    // The reacting session keeps the mark, with the message's own text of the piece.
     let mark = agent_reactions(&hub, &b).await;
     assert_eq!(mark[0]["payload"]["seq"], sent["seq"]);
-    // The sender gets it quiet, with the reaction's header and text.
-    assert_eq!(si["payload"]["session_id"], a.as_str());
-    assert_eq!(si["payload"]["quiet"], true, "{si}");
-    assert_eq!(si["payload"]["peer"]["mode"], "reaction", "{si}");
-    assert_eq!(si["payload"]["peer"]["from"], "personal/helper");
-    assert_eq!(
-        si["payload"]["text"],
-        "> ship it\n\n👀 — Seen, working on it"
-    );
-    w.reply(
-        &si["id"],
-        "ack",
-        json!({"event_id": si["payload"]["event_id"], "quiet": true}),
-    )
-    .await;
-    let ev = hub
-        .wait_events(&a, "the quiet ack", |es| {
-            es.iter().any(|e| {
-                e["event_id"] == si["payload"]["event_id"] && e["payload"]["quiet"] == true
-            })
-        })
-        .await;
-    let stored = ev
-        .iter()
-        .find(|e| e["event_id"] == si["payload"]["event_id"])
+    assert_eq!(mark[0]["payload"]["quote"], "green, ship");
+    let stored = hub
+        .events(&a)
+        .await
+        .into_iter()
+        .find(|e| e["payload"]["mode"] == "reaction")
         .unwrap();
     assert_eq!(
         stored["payload"]["reaction"],
-        json!({"emoji": "👀", "meaning": "Seen, working on it", "quote": "ship it"})
+        json!({"emoji": "👀", "meaning": "Seen, working on it", "quote": "green, ship"})
     );
-    let v = hub.session(&a).await;
-    assert_eq!(
-        (v["queue_len"].as_u64(), v["state"].as_str()),
-        (Some(0), Some("idle")),
-        "no turn: {v}"
+    assert!(
+        stored.get("delivery").is_none() || stored["delivery"].is_null(),
+        "{stored}"
     );
-    assert_eq!(v["unread"], unread_before, "a reaction is not unread: {v}");
 
-    // The asker runs Codex now: the next reaction waits in its send buffer.
+    // The owner's next input carries it, as a reaction, and runs at most in the reaction's cap.
+    let (s, r) = hub
+        .post(&format!("/api/sessions/{a}/input"), json!({"text": "next"}))
+        .await;
+    assert_eq!(s, 201, "{r}");
+    let si = w.expect("session.input").await;
+    assert!(si["payload"].get("quiet").is_none(), "{si}");
+    let prefix = &si["payload"]["peer_prefix"][0];
+    assert_eq!(prefix["reaction"], true, "{si}");
+    assert_eq!(prefix["from"], "personal/helper");
+    assert_eq!(prefix["text"], "> green, ship\n\n👀 — Seen, working on it");
+    assert_eq!(si["payload"]["permission_cap"], "ask", "{si}");
+    w.reply(
+        &si["id"],
+        "ack",
+        json!({"event_id": si["payload"]["event_id"]}),
+    )
+    .await;
+
+    // Another runtime the same way; a reaction to the whole message cuts it to 100 characters.
     sqlx::query("UPDATE sessions SET runtime = 'codex' WHERE id = $1")
         .bind(a.parse::<Uuid>().unwrap())
         .execute(&hub.app.db)
@@ -479,17 +470,16 @@ async fn another_sessions_message_gets_a_reaction_that_starts_no_turn() {
     .await;
     assert_eq!(r["result"]["delivery"], "buffered", "{r}");
     w.expect_silence(Duration::from_millis(200)).await;
-    let v = hub.session(&a).await;
-    assert_eq!(v["queue_len"], 0, "nothing queued: {v}");
-    // It goes with the owner's next input, as a reaction, the quote cut to 100 characters.
     let (s, r) = hub
-        .post(&format!("/api/sessions/{a}/input"), json!({"text": "next"}))
+        .post(
+            &format!("/api/sessions/{a}/input"),
+            json!({"text": "again"}),
+        )
         .await;
     assert_eq!(s, 201, "{r}");
     let si = w.expect("session.input").await;
     let prefix = &si["payload"]["peer_prefix"][0];
     assert_eq!(prefix["reaction"], true, "{si}");
-    assert_eq!(prefix["from"], "personal/helper");
     let text = prefix["text"].as_str().unwrap();
     assert_eq!(text, format!("> {}…\n\n✅ — Done", "x".repeat(99)));
     hub.finish().await;

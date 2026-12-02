@@ -16,8 +16,8 @@
 //! - The hub stores `agent.reaction` in the calling session, which the owner's client shows on
 //!   the message; for a message of another session it also sends that session a `peer.message`
 //!   of mode `reaction` after the checks of `hqc_send` ([`peer_target`]). It never starts a turn
-//!   there: a Claude Code agent gets it written quietly (`session.input.quiet`), another runtime
-//!   gets it from the send buffer with its next input.
+//!   there: every runtime gets it from the send buffer with its next input, which takes the cap
+//!   of its chain (T40). Its quote is the message's own text of the piece ([`piece`]).
 //! - Once per `request_id`: a repeat answers from the stored `agent.reaction`.
 
 use hqc_proto::{
@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::{
     app::AppState,
     db::{self, EventRow, SessionRow},
-    delivery, events,
+    events,
     mcp::{args, internal, Answer},
     peers,
     worker_ws::StartState,
@@ -157,6 +157,24 @@ pub fn key(text: &str) -> Vec<char> {
         .collect()
 }
 
+/// The piece of `text` that holds its key characters `at..at + len` ([`key`]): from the first of
+/// them to the last, the text's own characters between them included. The quote a reaction keeps
+/// and sends is this, never the agent's own string, whose characters other than letters and
+/// digits the match does not check (SPEC 0.308).
+pub fn piece(text: &str, at: usize, len: usize) -> Option<&str> {
+    let spans: Vec<(usize, usize)> = text
+        .char_indices()
+        .flat_map(|(i, c)| {
+            c.to_lowercase()
+                .filter(|l| l.is_alphanumeric())
+                .map(move |_| (i, i + c.len_utf8()))
+        })
+        .collect();
+    let first = spans.get(at)?;
+    let last = spans.get((at + len).checked_sub(1)?)?;
+    text.get(first.0..last.1)
+}
+
 /// Where `needle` first stands in `hay`.
 fn find_in(hay: &[char], needle: &[char]) -> Option<usize> {
     if needle.is_empty() || needle.len() > hay.len() {
@@ -219,6 +237,8 @@ struct Target {
     text: String,
     at: usize,
     len: usize,
+    /// The message's own text of the piece; `None`: the whole message.
+    piece: Option<String>,
 }
 
 async fn target(
@@ -267,11 +287,13 @@ async fn target(
         match quote {
             Some(q) => {
                 if let Some(at) = find_in(&hay, q) {
+                    let piece = piece(&text, at, q.len()).map(str::to_string);
                     return Ok(Target {
                         row,
                         text,
                         at,
                         len: q.len(),
+                        piece,
                     });
                 }
             }
@@ -281,6 +303,7 @@ async fn target(
                     len: hay.len(),
                     text,
                     at: 0,
+                    piece: None,
                 })
             }
         }
@@ -374,7 +397,7 @@ fn peer_message_id(caller: Uuid, request_id: &str) -> Uuid {
 }
 
 /// `hqc_react(message, quote?, emoji)` (SPEC §7): `{message_seq, emoji, meaning}`, and for a
-/// message of another session `{to, delivery: queued | buffered}` as well.
+/// message of another session `{to, delivery: buffered}` as well.
 pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Answer, McpError> {
     let event_id = crate::mcp::once_id(REACT, caller.id, &c.request_id);
     if let Some(row) = db::event_by_id(&app.db, event_id).await.map_err(internal)? {
@@ -457,7 +480,8 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     // The message of the other session first: a repeat after a failure in between finds it and
     // stores the reaction, which marks the call done.
     if let Some((t2, _, chain)) = &peer {
-        let quote_text = cut(quote.unwrap_or(&t.text), PEER_QUOTE);
+        // The message's own text, not the agent's quote (SPEC 0.308).
+        let quote_text = cut(t.piece.as_deref().unwrap_or(&t.text), PEER_QUOTE);
         let body = peer_text(&quote_text, &emoji, &meaning, taken_back);
         let mut reaction = json!({"quote": quote_text});
         if !taken_back {
@@ -471,9 +495,9 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             "mode": "reaction",
             "reaction": reaction,
         });
-        // Written quietly into a Claude Code agent's history; for another runtime it waits in
-        // the send buffer for the next input: it never starts a turn.
-        let quiet = t2.runtime == "claude_code";
+        // In the send buffer for every runtime: it never starts a turn, and it goes with the
+        // next input, whose turn takes its chain's cap when that is lower (T40). Written quiet,
+        // it would reach a Claude Code agent's history past that cap.
         let row = events::store_peer_message(
             app,
             t2,
@@ -481,17 +505,13 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             json!({"kind": "agent", "id": caller.id}),
             payload,
             serde_json::to_value(chain).map_err(internal)?,
-            quiet.then_some("pending"),
+            None,
         )
         .await
         .map_err(internal)?;
-        if quiet {
-            delivery::kick(app, t2.id, false).await;
-        } else {
-            peers::buffer(app, t2, &row, body.len())
-                .await
-                .map_err(internal)?;
-        }
+        peers::buffer(app, t2, &row, body.len())
+            .await
+            .map_err(internal)?;
     }
     let mut payload = json!({
         "seq": t.row.seq,
@@ -500,7 +520,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         "from_session_id": caller.id,
         "from": from,
     });
-    if let Some(q) = quote {
+    if let Some(q) = &t.piece {
         payload["quote"] = json!(q);
     }
     if !taken_back {
@@ -588,6 +608,17 @@ mod tests {
         assert_eq!(find_in(&hay, &q), Some(3));
         assert_eq!(find_in(&hay, &key("thrice")), None);
         assert_eq!(key("Ünïcode 42!"), "ünïcode42".chars().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_piece_is_the_messages_own_text() {
+        let text = "Run **the** migration\ntwice, then 2 more.";
+        let q = key("the.\u{E0041}migration\n\n twice!!");
+        let at = find_in(&key(text), &q).unwrap();
+        assert_eq!(piece(text, at, q.len()), Some("the** migration\ntwice"));
+        assert_eq!(piece("ÄB c", 0, 3), Some("ÄB c"));
+        assert_eq!(piece("ab", 1, 5), None);
+        assert_eq!(piece("ab", 0, 0), None);
     }
 
     #[test]

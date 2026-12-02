@@ -1339,11 +1339,9 @@ MCP calls (worker → hub → worker):
   Stop (§8.1), and acks it `quiet`; absent when false (any other reaction, input or runtime). Such
   an input carries no `peer_prefix`: the buffered `send` messages wait for the next input, so that
   none of them reaches the history past the cap of its chain. A worker older than 0.303 ignores the
-  field and runs a turn on it. Since 0.308 it is also `true` on another session's reaction
-  (`peer.message` of mode `reaction`, §7.1) to a Claude Code session: the hub queues such a message
-  only for Claude Code, and the worker puts the header `[hqc peer reaction from <address> | a
-  reaction to your message to that session, in the meaning it gave the emoji; no reply needed]` in
-  front of its text.
+  field and runs a turn on it. Another session's reaction (`peer.message` of mode `reaction`, since
+  0.308, §7.1) is never sent quiet: written quiet it would reach the agent's history past the cap
+  of its chain, so it waits in the send buffer (`peer_prefix`) for every runtime.
 - `session.stop` {session_id, quiet?} — interrupt the current turn. With `quiet: true` (since
   0.231, sent only by the owner's own Stop of a session or room, never by a pause) the worker also
   writes what waited at the Stop into the agent's history without a turn (§8.1, §17.2); without
@@ -4657,15 +4655,19 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   digits compared (lowercased), else `invalid_args`; absent: the whole message. `emoji` must be
   in the owner's list now, else `invalid_args` naming the list; its meaning is taken from there
   and stored with the reaction (§4 `agent.reaction`), so a later change of the list leaves it.
+  The quote the hub stores and sends is the message's own text from the first to the last of the
+  matched letters and digits, never the agent's string, whose other characters (punctuation, line
+  breaks, invisible ones) the match does not check: the agent puts no text of its own into a
+  reaction, its emoji and meaning come from the owner's list.
   `null` takes this session's reaction on that piece back (`invalid_args` when there is none);
   the same emoji again changes nothing (`unchanged: true`). For another session's message the
   hub also makes the checks of `hqc_send` (§7.1): the sender not archived, not a room, not this
   session, not another agent of its room, not driven from VS Code, not an approver
   (`invalid_args`, as for `hqc_send`), the chain moved on within its limits; and sends it a
-  `peer.message` of mode `reaction` (§4) that never starts a turn: queued `quiet` for a Claude
-  Code session (§5.3), in the send buffer for any other runtime, which gets it with its next
-  input. At most 30 reactions per session and minute. The result is `{message_seq, emoji,
-  meaning}` (`taken_back: true` instead of the emoji), with `{to, delivery: queued | buffered}`
+  `peer.message` of mode `reaction` (§4) that never starts a turn: it waits in the send buffer
+  for every runtime and goes with the next input, whose turn takes the cap of the reaction's
+  chain when that is lower (T40). At most 30 reactions per session and minute. The result is `{message_seq, emoji,
+  meaning}` (`taken_back: true` instead of the emoji), with `{to, delivery: buffered}`
   for another session's message; a call sent again (§5.2) answers as the first did. A room and
   an agent of a room get no `hqc_react` and are refused it.
 - `hqc_publish(path, caption?)` (since 0.209) — publish a page or a file at a public link.
@@ -4753,10 +4755,10 @@ Delivery:
 - Since 0.308 a session's reaction to a message another session sent it (`hqc_react`, §7) is a
   `peer.message` of mode `reaction` in the sender, under the header `[hqc peer reaction from
   <address> | a reaction to your message to that session, in the meaning it gave the emoji; no
-  reply needed]`, text `> <quote, at most 100 characters>` then `<emoji> — <meaning>`. It never
-  starts a turn: Claude Code gets it written into the history without one (`session.input.quiet`,
-  §5.3, §8.1), any other runtime from the send buffer in front of its next input, whatever
-  `wake_on_send` says. It moves the chain on as a send does and counts in its limits; it is no
+  reply needed]`, text `> <quote, at most 100 characters>` then `<emoji> — <meaning>`, the quote
+  being the target's own text (§7 `hqc_react`). It never starts a turn: every runtime gets it from
+  the send buffer in front of its next input, whatever `wake_on_send` says, and that input's turn
+  takes its cap (T40); it is never written quiet, which would pass the cap. It moves the chain on as a send does and counts in its limits; it is no
   reply to an ask. The meaning is the reacting session's, fixed when it reacted.
 - A `peer.message` is always delivered to the agent as **input text** with the header
   `[hqc peer from <project>/<session> | mode=ask | request_id=... | reply with your final message]`
@@ -9734,18 +9736,17 @@ instructions while the tool is given (4094 of 4096 units). §4: the hub's `agent
 reacting session, which the owner's client shows on the message as a mark with the meaning in its
 tooltip (§6), copied by a fork with its `seq` re-pointed or left out; `peer.message` of mode
 `reaction` in the session whose message it is, after the checks of `hqc_send` (never to an
-approver, 0.300), the quote cut to 100 characters, never a turn: `quiet` for Claude Code (§5.3),
-the send buffer for any other runtime (§7.1). §6: Settings' Agent reactions; a message that joined
+approver, 0.300), the quote cut to 100 characters, never a turn: it waits in the send buffer for
+every runtime and its chain's cap holds over the input it goes with (§7.1). The quote kept and sent
+is the message's own text of the matched piece, never the agent's string (from the review of
+#276: its characters other than letters and digits were unchecked, and a quiet write to Claude
+Code passed the cap). §6: Settings' Agent reactions; a message that joined
 a running turn shows a 👀 "seen" badge of hqc's own.
 
 Known limitations:
-- a reaction to a Claude Code session with no agent process starts one to write it, as an owner's
-  quiet reaction does (0.303);
-- a session whose runtime is switched away from Claude Code while another session's reaction waits
-  queued for it gets that reaction as an input with a turn;
+- another session's reaction reaches the agent only with its next input, Claude Code too;
 - the instructions' lines follow the switch with the agent's next process, the tool at once;
-- a worker older than 0.308 lists no `hqc_react`, and writes another session's reaction quietly
-  under the header of a send;
+- a worker older than 0.308 lists no `hqc_react`, and heads a buffered reaction as a send;
 - rooms are left out: a room and its agents get no `hqc_react`, and no reaction goes to a room.
 
 ### 0.306 → 0.307 (a Bash call's timeout is not on its permission card)

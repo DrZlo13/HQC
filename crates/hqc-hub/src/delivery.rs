@@ -165,10 +165,9 @@ async fn kick_inner(
                 }
                 // An owner's reaction set to go without a turn goes into the history of a Claude
                 // Code agent quietly (SPEC 0.303, 0.306); other runtimes cannot write quietly, so
-                // for them it is a message. Another session's reaction (SPEC 0.308) is queued only
-                // for a Claude Code agent, and goes quietly too.
-                frame.quiet = s.runtime == "claude_code"
-                    && (is_quiet_reaction(&p.payload) || is_peer_reaction(&p.payload));
+                // for them it is a message. Another session's reaction (SPEC 0.308) is never
+                // queued: it waits in the send buffer, under the cap of its chain.
+                frame.quiet = s.runtime == "claude_code" && is_quiet_reaction(&p.payload);
                 // The buffer of messages of other sessions goes with the next other input, not over
                 // the hub's request to an approver, which no text of theirs may stand in front of,
                 // and not over a quiet one: it is written without the check of the buffered
@@ -229,8 +228,8 @@ fn is_quiet_reaction(payload: &Value) -> bool {
     payload.pointer("/reaction/quiet") == Some(&Value::Bool(true))
 }
 
-/// The input is another session's reaction (`peer.message` of mode `reaction`, SPEC 0.308),
-/// which never starts a turn.
+/// The message is another session's reaction (`peer.message` of mode `reaction`, SPEC 0.308),
+/// which waits in the send buffer and is marked so in `peer_prefix`.
 pub(crate) fn is_peer_reaction(payload: &Value) -> bool {
     payload.get("mode").and_then(Value::as_str) == Some("reaction")
 }

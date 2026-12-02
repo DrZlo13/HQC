@@ -85,8 +85,9 @@ export function requestView(event: EventOf<'approval.request'>, call?: EventOf<'
   // A command is shown whole, as it will run; its description is the call's own.
   const command = !worker && p.tool === 'Bash' && typeof rec?.command === 'string' && rec.command.trim() ? rec.command : undefined;
   // The fields the card shows as indented JSON: every one of a call with several, what a Bash
-  // call has besides its command and description.
-  const skip = command !== undefined ? ['command', 'description'] : [];
+  // call has besides its command, description and timeout (how long it may run says nothing
+  // about whether to allow it, and its own box took room under the command for nothing).
+  const skip = command !== undefined ? ['command', 'description', 'timeout'] : [];
   const fields = rec && !worker && !CHANGE_TOOLS.includes(p.tool) ? Object.keys(rec).filter((k) => !skip.includes(k)) : [];
   // One field is told by `callLine`, unless that would cut it: a text longer than the line, or
   // one with a line break (a script) that the line would run together.

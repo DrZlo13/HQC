@@ -425,17 +425,13 @@ async fn send_apns(
     }
     let tag = payload["tag"].as_str().unwrap_or_default();
     for d in devices {
-        // Sealed for each device with its own key, where it has one (SPEC 0.301): the content,
-        // and the collapse id, whose tag names the session.
-        let key = d
-            .notice_key
-            .as_deref()
-            .filter(|k| k.len() == crate::apns::NOTICE_KEY_LEN);
-        let collapse = match key {
-            Some(k) => crate::apns::sealed_collapse_id(k, tag),
-            None => crate::apns::collapse_id(tag),
+        // Sealed for each device with its own key (SPEC 0.305): the content, and the collapse
+        // id, whose tag names the session. A device never gets a notice in the clear.
+        let collapse = crate::apns::sealed_collapse_id(&d.notice_key, tag);
+        let Some(bytes) = crate::apns::payload(payload, &d.notice_key) else {
+            tracing::warn!(%user, "APNs device has no usable notice key, skipped");
+            continue;
         };
-        let bytes = crate::apns::payload(payload, key);
         match apns.send(&d.token, d.sandbox, &collapse, &bytes).await {
             Ok(()) => tracing::debug!(%user, "APNs push sent"),
             Err(PushError::Gone) => {

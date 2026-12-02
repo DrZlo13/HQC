@@ -4375,8 +4375,8 @@ pub async fn push_subs_of(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<PushSubRo
 pub struct ApnsDeviceRow {
     pub token: String,
     pub sandbox: bool,
-    /// The device's key for sealing its notices (SPEC 0.301); absent for an older app.
-    pub notice_key: Option<Vec<u8>>,
+    /// The device's key for sealing its notices (SPEC 0.305): a device is stored only with one.
+    pub notice_key: Vec<u8>,
 }
 
 /// Store a device, or refresh the user's own one; another user's token is never taken over,
@@ -4386,7 +4386,7 @@ pub async fn upsert_apns_device(
     user: Uuid,
     token: &str,
     sandbox: bool,
-    notice_key: Option<&[u8]>,
+    notice_key: &[u8],
     max: i64,
 ) -> sqlx::Result<PushUpsert> {
     let mut tx = db.begin().await?;

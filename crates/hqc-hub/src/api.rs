@@ -3494,7 +3494,8 @@ pub struct ApnsDevice {
     pub token: String,
     #[serde(default)]
     pub sandbox: bool,
-    /// The device's 32-byte key for its notices, in base64 (SPEC 0.301).
+    /// The device's 32-byte key for its notices, in base64: required since SPEC 0.305. It is an
+    /// `Option` so that a missing key gets our 400, not the extractor's 422.
     #[serde(default)]
     pub key: Option<String>,
 }
@@ -3511,22 +3512,22 @@ pub async fn apns_register(
             "token must be the APNs device token in hex".into(),
         ));
     }
-    let key = match b.key.as_deref() {
-        None => None,
-        Some(k) => {
-            use base64::Engine as _;
-            match base64::engine::general_purpose::STANDARD.decode(k.trim()) {
-                Ok(v) if v.len() == crate::apns::NOTICE_KEY_LEN => Some(v),
-                _ => {
-                    return Err(ApiError::BadRequest(
-                        "key must be 32 bytes in base64".into(),
-                    ))
-                }
-            }
-        }
+    let key = {
+        use base64::Engine as _;
+        b.key
+            .as_deref()
+            .and_then(|k| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(k.trim())
+                    .ok()
+            })
+            .filter(|v| v.len() == crate::apns::NOTICE_KEY_LEN)
+            .ok_or_else(|| {
+                ApiError::BadRequest("key must be the device's 32-byte notice key in base64".into())
+            })?
     };
     let max = app.config.limits.push_subs_per_user;
-    match db::upsert_apns_device(&app.db, user.id, &token, b.sandbox, key.as_deref(), max).await? {
+    match db::upsert_apns_device(&app.db, user.id, &token, b.sandbox, &key, max).await? {
         db::PushUpsert::Stored(id) => Ok((StatusCode::CREATED, Json(json!({ "id": id })))),
         db::PushUpsert::Foreign => Err(ApiError::Conflict(
             "conflict",

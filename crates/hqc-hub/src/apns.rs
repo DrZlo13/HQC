@@ -1,7 +1,7 @@
 //! Apple push to the native client (SPEC §16), next to Web Push: the same notices, sent
 //! over APNs with a token-based key (`HQC_APNS_*`). The app registers its device token with
-//! `POST /api/push/apns`; a notice goes to every device of the user that is not watching the
-//! session, as a Web Push does.
+//! `POST /api/push/apns` with its key for notices; a notice goes to every device of the user
+//! that is not watching the session, as a Web Push does, always sealed with that device's key.
 
 use std::{
     sync::{Arc, Mutex},
@@ -148,7 +148,8 @@ pub fn valid_device_token(t: &str) -> bool {
     (64..=200).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// `apns-collapse-id` takes at most 64 bytes; a notice's tag may be longer.
+/// `apns-collapse-id` takes at most 64 bytes; the collapse id another hub gives the relay may be
+/// longer.
 pub fn collapse_id(tag: &str) -> String {
     if tag.len() <= 64 {
         tag.to_string()
@@ -160,8 +161,8 @@ pub fn collapse_id(tag: &str) -> String {
     }
 }
 
-/// `apns-collapse-id` of a notice for a device with a notice key (SPEC 0.301): the tag (the
-/// session's id, the event or the request) under an HMAC with that key, in hex (64 bytes), so
+/// `apns-collapse-id` of a notice (SPEC 0.301): the tag (the session's id, the event or the
+/// request) under an HMAC with the device's notice key, in hex (64 bytes), so
 /// Apple and a relay cannot read it, while the same tag still collapses on the device.
 pub fn sealed_collapse_id(key: &[u8], tag: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
@@ -176,20 +177,18 @@ pub fn sealed_collapse_id(key: &[u8], tag: &str) -> String {
 /// The length of a device's notice key: AES-256 (SPEC 0.301).
 pub const NOTICE_KEY_LEN: usize = 32;
 
-/// The APNs payload of a notice built from the Web Push message ([`crate::push::message`]):
-/// the alert, the session's thread, a category the app hangs its actions on, and what the app
-/// needs to open the session or answer a request from the notification: `session_id`,
-/// `open_session_id`, `type`, `request_id` and, for an approval, its options.
-///
-/// With the device's key (SPEC 0.301) the content (title, text, category, session, request and
-/// its options) is sealed with AES-256-GCM, and Apple, and a relay, see only a generic alert
-/// with `mutable-content`: the app's notification extension opens it on the device. Without
-/// one, as before: the notice in the clear.
-pub fn payload(web: &Value, key: Option<&[u8]>) -> Vec<u8> {
-    match key {
-        Some(k) if k.len() == NOTICE_KEY_LEN => sealed(web, k),
-        _ => plain(web),
-    }
+/// The APNs payload of a notice built from the Web Push message ([`crate::push::message`]),
+/// sealed with the device's key, AES-256-GCM (SPEC 0.305): inside, the title and text, a
+/// category the app hangs its actions on, and what the app needs to open the session or answer
+/// a request from the notification (`session_id`, `open_session_id`, `type`, `request_id` and,
+/// for an approval, its options). Apple, and a relay, see only a generic alert with
+/// `mutable-content`: the app's notification extension opens it on the device. A notice is
+/// never sent in the clear: `None` when `key` is not an AES-256 key.
+pub fn payload(web: &Value, key: &[u8]) -> Option<Vec<u8>> {
+    use aes_gcm::aead::KeyInit;
+    // Takes exactly a 32-byte key (`NOTICE_KEY_LEN`), anything else is refused here.
+    let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).ok()?;
+    Some(sealed(web, &cipher))
 }
 
 /// What a notice says, apart from how it is sent.
@@ -262,36 +261,14 @@ fn fitting(build: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
     }
 }
 
-fn plain(web: &Value) -> Vec<u8> {
-    let n = notice(web);
-    fitting(|body_len| {
-        let mut m = json!({
-            "aps": {
-                "alert": {
-                    "title": crate::push::clip(web["title"].as_str().unwrap_or("hqc"), 80),
-                    "body": crate::push::clip(web["body"].as_str().unwrap_or_default(), body_len),
-                },
-                "sound": "default",
-                "thread-id": web["session_id"],
-                "category": n.category,
-            },
-        });
-        fields(web, &n, &mut m);
-        serde_json::to_vec(&m).unwrap_or_default()
-    })
-}
-
 /// The generic alert of a sealed notice, shown as is only if the device cannot open it.
 pub const SEALED_TITLE: &str = "hqc";
 pub const SEALED_BODY: &str = "New notice. Open hqc to read it.";
 
-fn sealed(web: &Value, key: &[u8]) -> Vec<u8> {
-    use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
+fn sealed(web: &Value, cipher: &aes_gcm::Aes256Gcm) -> Vec<u8> {
+    use aes_gcm::aead::{Aead, AeadCore, OsRng};
     use base64::Engine as _;
     let n = notice(web);
-    let Ok(cipher) = aes_gcm::Aes256Gcm::new_from_slice(key) else {
-        return plain(web);
-    };
     fitting(|body_len| {
         // Everything the notice says goes inside; outside only what APNs needs to deliver it
         // and wake the extension.
@@ -461,30 +438,6 @@ mod tests {
     }
 
     #[test]
-    fn payload_carries_the_request_and_fits() {
-        let web = json!({
-            "session_id": "0199f3a2-7c10-7000-8000-0000000000aa",
-            "type": "approval.request",
-            "title": "Session",
-            "body": "x".repeat(10_000),
-            "tag": "t",
-            "payload": {"payload": {"request_id": "r1", "options": [
-                {"id": "o1", "canonical": "once", "label": "Allow once"},
-                {"id": "o2", "canonical": "deny", "label": "Deny"}
-            ]}}
-        });
-        let p: Value = serde_json::from_slice(&payload(&web, None)).unwrap();
-        assert!(payload(&web, None).len() <= MAX_PAYLOAD);
-        assert_eq!(p["aps"]["category"], "APPROVAL");
-        assert_eq!(p["request_id"], "r1");
-        assert_eq!(p["options"][1]["canonical"], "deny");
-        assert_eq!(
-            p["aps"]["thread-id"],
-            "0199f3a2-7c10-7000-8000-0000000000aa"
-        );
-    }
-
-    #[test]
     fn a_sealed_notice_hides_its_content_and_opens_with_the_key() {
         use aes_gcm::aead::{Aead, KeyInit};
         use base64::Engine as _;
@@ -499,7 +452,7 @@ mod tests {
                 {"id": "o1", "canonical": "once", "label": "Allow once"},
             ]}},
         });
-        let bytes = payload(&web, Some(&key));
+        let bytes = payload(&web, &key).unwrap();
         assert!(bytes.len() <= MAX_PAYLOAD);
         let text = String::from_utf8(bytes.clone()).unwrap();
         // Nothing of the notice is readable on the way.
@@ -535,6 +488,13 @@ mod tests {
     #[test]
     fn a_long_sealed_notice_still_fits() {
         let web = json!({"type": "agent.message", "title": "t", "body": "x".repeat(10_000), "session_id": "s"});
-        assert!(payload(&web, Some(&[1u8; NOTICE_KEY_LEN])).len() <= MAX_PAYLOAD);
+        assert!(payload(&web, &[1u8; NOTICE_KEY_LEN]).unwrap().len() <= MAX_PAYLOAD);
+    }
+
+    #[test]
+    fn a_key_that_is_not_aes_256_gives_no_notice() {
+        let web = json!({"type": "agent.message", "title": "t", "body": "b", "session_id": "s"});
+        assert!(payload(&web, &[1u8; 16]).is_none());
+        assert!(payload(&web, &[]).is_none());
     }
 }

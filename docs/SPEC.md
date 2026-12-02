@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.304, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.305, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -652,9 +652,10 @@ when it is connected, or after its `hello`. A publication done before the stop a
 ### ApnsDevice
 Since 0.301 (§16): a user's Apple device that takes notices over APNs: `id`, `user_id`,
 `token` (the APNs device token in hex, unique), `sandbox` (a development build), `notice_key`
-(the 32-byte AES key the device made for its notices, absent when it registered none),
-`created_at`, `updated_at`. Written by `POST /api/push/apns`, deleted by `DELETE` or when APNs
-says the token is gone (hub migrations `0059`, `0060`).
+(the 32-byte AES key the device made for its notices; required since 0.305), `created_at`,
+`updated_at`. Written by `POST /api/push/apns`, deleted by `DELETE` or when APNs says the token
+is gone (hub migrations `0059`, `0060`, `0068`; `0068` deleted the devices that had registered
+no key).
 
 ### ScheduledMessage
 `owner_id`, `session_id` or (`project_id`, `workspace_id`, template), `cron` or `at`,
@@ -2683,13 +2684,13 @@ the rest is marked "later"):
   at most 10 subscriptions per user (`409 push_limit`); someone else's `endpoint`: `409
   conflict`, not a takeover; a repeated request for one's own subscription updates it.
 - `/api/push/apns` (since 0.301, §16): Apple push to a native client. `GET` → `{enabled}` (the
-  hub has `HQC_APNS_*` or `HQC_APNS_RELAY_URL`); `POST {token, sandbox?, key?}` stores the
+  hub has `HQC_APNS_*` or `HQC_APNS_RELAY_URL`); `POST {token, sandbox?, key}` stores the
   device token the app got from the system (hex, 64 to 200 characters, kept in lower case;
   `sandbox: true` for a development build, sent through APNs' sandbox host; `key`: the device's
-  notice key, 32 bytes in base64, `400` otherwise; a later `POST` replaces it) → `201 {id}`;
-  `400` for another token; the limit and the rules of a push subscription apply (`409
-  push_limit`, someone else's token `409 conflict`); `DELETE {token}` → `204`, the device takes
-  no more notices.
+  notice key, 32 bytes in base64, required since 0.305; a later `POST` replaces it) → `201
+  {id}`; `400` for another token or without a valid key; the limit and the rules of a push
+  subscription apply (`409 push_limit`, someone else's token `409 conflict`); `DELETE {token}` →
+  `204`, the device takes no more notices.
 - Native client sign-in (since 0.301, `crates/hqc-hub/src/native.rs`), only with
   `HQC_NATIVE_SIGN_IN=1`; without it neither route is served. A native app cannot read the
   session cookies of the system browser, and identity providers such as Google refuse a login
@@ -8746,37 +8747,33 @@ to the session (or, for a request others wait on, to a session of the chain), wh
 clients show it, so a web tab left open on a session does not keep the phone quiet; Web Push
 keeps the rule of any live subscription. The app is expected to close its socket when it goes to
 the background and to open it again, resubscribing from the last `seq`, when it returns, so a
-phone in a pocket is told. The APNs payload carries `aps.alert` `{title, body}` from the push
-body (the body cut until the payload fits 4 KB), `aps.thread-id` the session, `aps.category`
-`APPROVAL`, `QUESTION` or `MESSAGE`, and `session_id`, `open_session_id?`, `type`, `request_id?`
-and, for an approval, its `options[{id, canonical, label}]` (at most 6), so the app can answer an
-approval from the notification's "Allow once" (the `once` option, else `session`) and "Deny"
-(`deny`) buttons without opening, and a tap opens `open_session_id` or `session_id`;
-`apns-collapse-id` is the push body's `tag` (its SHA-256 in hex when longer than 64 bytes). APNs
-answering `410`, `BadDeviceToken`, `Unregistered` or `DeviceTokenNotForTopic` deletes the
-device, as a gone Web Push subscription is deleted.
-
-A device that registered a `key` gets its notices sealed end to end. The hub puts what the
-payload above says (`title`, `body`, `category`, `session_id`, `open_session_id?`, `type`,
-`request_id?`, `options?`) into a JSON object, seals it with AES-256-GCM under the device's key
-and a random 12-byte nonce, and sends
+phone in a pocket is told. A notice is sealed end to end with the key the device registered
+(since 0.305 every device has one, §6): the hub puts `title` and `body` from the push body,
+`category` (`APPROVAL`, `QUESTION` or `MESSAGE`), `session_id`, `open_session_id?`, `type`,
+`request_id?` and, for an approval, its `options[{id, canonical, label}]` (at most 6) into a JSON
+object, seals it with AES-256-GCM under the device's key and a random 12-byte nonce, and sends
 `{aps: {alert: {title: "hqc", body: "New notice. Open hqc to read it."}, sound, "mutable-content": 1}, enc, v: 1}`,
-`enc` being base64 of nonce ‖ ciphertext ‖ 16-byte tag; `apns-collapse-id` is then the HMAC-SHA256
-of the push body's `tag` under the device's key, in hex. Apple and a relay see only that generic
-alert, the device token, that opaque collapse id, whether the device is `sandbox` and when a
-notice is sent; the app opens `enc` on the device (on iOS in its notification
-extension) and shows the notice, its category, thread and fields restored, or the generic alert
-if it cannot. The text is cut, as above, until the sealed payload fits 4 KB. A device that
-registered no key gets its notices in the clear.
+`enc` being base64 of nonce ‖ ciphertext ‖ 16-byte tag; the body is cut until the sealed payload
+fits 4 KB. `apns-collapse-id` is the HMAC-SHA256 of the push body's `tag` under the device's key,
+in hex. Apple and a relay see only that generic alert, the device token, that opaque collapse
+id, whether the device is `sandbox` and when a notice is sent. The app opens `enc` on the device
+(on iOS in its notification extension) and shows the notice, its category and its thread (the
+session) restored, or the generic alert if it cannot; from the fields it answers an approval
+with the notification's "Allow once" (the `once` option, else `session`) and "Deny" (`deny`)
+buttons without opening, and a tap opens `open_session_id` or `session_id`. No notice goes in
+the clear: before 0.305 a device that registered no key got the notice itself in `aps.alert`,
+where Apple and a relay could read it. APNs answering `410`, `BadDeviceToken`, `Unregistered` or
+`DeviceTokenNotForTopic` deletes the device, as a gone Web Push subscription is deleted.
 
 A hub without a key sends through another hub that has one (`HQC_APNS_RELAY_URL`; for the
 published iOS app its publisher's relay, `https://iospush.hqc.one`): `POST
 <relay>/worker/push/relay {token, sandbox, collapse_id, payload}` with the APNs payload above.
 The relay (`HQC_APNS_RELAY=1`, only with its own key) sends an alert notice only (an object with
 `aps.alert`, at most 4 KB) to a token in the APNs form, at most 120 a minute from one address,
-and answers `{result: "sent"}` or `{result: "gone"}` (the hub then deletes the device);
-`400 no_relay` from a hub that does not relay. A key and a relay URL together keep the hub from
-starting.
+with the collapse id it was given (its SHA-256 in hex when longer than 64 bytes), and answers
+`{result: "sent"}` or `{result: "gone"}` (the hub then deletes the device); `400 no_relay` from
+a hub that does not relay. The relay sends what another hub gives it as it is: it cannot tell a
+sealed notice from one in the clear. A key and a relay URL together keep the hub from starting.
 
 Push body (JSON, `hqc_proto::api::PushMessage`, example `examples/wire/api.push.json`):
 `{session_id, type, title?, body?, tag?, payload?}`, where `type` is the event type and
@@ -9595,6 +9592,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.304 → 0.305 (Apple push only sealed: a device without a notice key is refused)
+§6, §16: `POST /api/push/apns` takes a device only with its notice key (`400` without one), and
+the hub sends every APNs notice sealed under it; the path that sent a device without a key the
+notice in the clear, through Apple and, with `HQC_APNS_RELAY_URL`, a relay operator (the session
+title, up to 400 characters of text and an approval's options), is gone. From the review of #266
+(https://github.com/DrZlo13/HQC/pull/268#issuecomment-7325956329). §3: hub migration `0068`
+deletes the devices that registered no key and makes `notice_key` required; the iOS app
+registers again on every launch, so such a device comes back on its next launch when its app
+sends a key, and one that sends none gets `400` and no notices. A relay still sends what another
+hub gives it as it is. RUNBOOK §1.10.
+
 ### 0.303 → 0.304 (a joined ask's reply may come from a turn of a lower cap)
 §7.1: a trade-off of 0.302, written down after the review of #268
 (https://github.com/DrZlo13/HQC/pull/268#issuecomment-7325956329). The reply of a joined ask is the

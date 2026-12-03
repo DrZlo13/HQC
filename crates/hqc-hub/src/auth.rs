@@ -322,10 +322,50 @@ pub struct CurrentUser {
     pub agent_reactions_enabled: bool,
 }
 
+/// Set by the hub alone on the request of an agent's `hqc_api` call (SPEC 0.314): the call
+/// runs as this user, whatever the hub's sign-in mode. A request from the network cannot carry
+/// it, an extension is not a header.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AgentCaller(pub Uuid);
+
+impl CurrentUser {
+    /// The person of the user's row.
+    fn from_row(u: db::UserRow) -> Result<Self, ApiError> {
+        Ok(CurrentUser {
+            id: u.id,
+            email: u.email,
+            display_name: u.display_name,
+            timezone: u.timezone,
+            theme: Theme::parse(&u.theme).unwrap_or_default(),
+            look: Look::parse(&u.look).unwrap_or_default(),
+            thinking: FeedThinking::parse(&u.thinking).unwrap_or_default(),
+            project_sort: ProjectSort::parse(&u.project_sort).unwrap_or_default(),
+            new_session_project_id: u.new_session_project_id,
+            quick_messages: u.quick_messages,
+            reactions: u
+                .reactions
+                .map_or_else(hqc_proto::event::default_reactions, |r| r.0),
+            agent_reactions: u
+                .agent_reactions
+                .map_or_else(hqc_proto::event::default_agent_reactions, |r| r.0),
+            agent_reactions_enabled: u.agent_reactions_enabled,
+            personal_project_id: u.personal_project_id.ok_or_else(|| {
+                ApiError::Internal(anyhow::anyhow!("user without personal project"))
+            })?,
+        })
+    }
+}
+
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
+        if let Some(AgentCaller(user)) = parts.extensions.get::<AgentCaller>().copied() {
+            let u = db::user_by_id(&app.db, user)
+                .await?
+                .ok_or_else(|| ApiError::Unauthorized("the caller's user is gone".into()))?;
+            return Self::from_row(u);
+        }
         let id = match &app.auth {
             Auth::Dev { email } => Identity {
                 email: email.clone(),
@@ -358,28 +398,7 @@ impl FromRequestParts<AppState> for CurrentUser {
                     ))
                 })?,
         };
-        Ok(CurrentUser {
-            id: u.id,
-            email: u.email,
-            display_name: u.display_name,
-            timezone: u.timezone,
-            theme: Theme::parse(&u.theme).unwrap_or_default(),
-            look: Look::parse(&u.look).unwrap_or_default(),
-            thinking: FeedThinking::parse(&u.thinking).unwrap_or_default(),
-            project_sort: ProjectSort::parse(&u.project_sort).unwrap_or_default(),
-            new_session_project_id: u.new_session_project_id,
-            quick_messages: u.quick_messages,
-            reactions: u
-                .reactions
-                .map_or_else(hqc_proto::event::default_reactions, |r| r.0),
-            agent_reactions: u
-                .agent_reactions
-                .map_or_else(hqc_proto::event::default_agent_reactions, |r| r.0),
-            agent_reactions_enabled: u.agent_reactions_enabled,
-            personal_project_id: u.personal_project_id.ok_or_else(|| {
-                ApiError::Internal(anyhow::anyhow!("user without personal project"))
-            })?,
-        })
+        Self::from_row(u)
     }
 }
 

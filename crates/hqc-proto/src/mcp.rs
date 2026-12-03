@@ -39,6 +39,9 @@ pub const MOVE: &str = "hqc_move";
 pub const PUBLISH: &str = "hqc_publish";
 /// Since SPEC 0.313: a live card in the chat that a script of the agent keeps up to date.
 pub const CARD: &str = "hqc_card";
+/// Since SPEC 0.314: a call of the hub's own REST API as the session's owner, listed only to a
+/// session the hub gave its API (`HQC_AGENT_API=1`).
+pub const API: &str = "hqc_api";
 pub const RENAME: &str = "hqc_rename";
 /// Since SPEC 0.300: the answer of an approver session to a permission request given to it.
 pub const DECIDE: &str = "hqc_decide";
@@ -94,10 +97,10 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     hqc_search_history to find, hqc_read to read a session or a room in full; later or recurring \
     messages: hqc_schedule; moving this session to another folder or project, only when the user \
     asks: hqc_move; publishing a page or a file at a public link, only when the user asks, then \
-    give the link in your answer: hqc_publish; a live card a script updates: hqc_card; renaming a \
-    session: hqc_rename; where this machine allows it, a password or an ssh key from the user \
-    without it entering the conversation: hqc_secret, and an ssh key of your own for a device you \
-    set up: hqc_ssh_keygen.";
+    give the link in your answer: hqc_publish; a live card a script updates: hqc_card; the hub's \
+    API, not a browser: hqc_api; where this machine allows it, a password or an ssh key from the \
+    user without it entering the conversation: hqc_secret, and an ssh key of your own for a \
+    device you set up: hqc_ssh_keygen.";
 
 /// What [`instructions`] adds after the sentence on the owner's reactions while the owner lets
 /// agents react (SPEC 0.311).
@@ -734,6 +737,77 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: API,
+        description: "Call the hub's own REST API, the one the web client uses, as this session's \
+            owner: use it instead of opening the hqc web client in a browser. Only where the hub \
+            has HQC_AGENT_API=1, in a session of the worker's owner, not for a room's agent. \
+            `method` is GET, POST, PUT, PATCH or DELETE; `path` is `/api/…` (segments of \
+            letters, digits and `._~:-`, no `%`), a query string may follow; `body` is a JSON \
+            object for POST, PUT and PATCH. Returns `{status, body}`: `body` is the JSON of the \
+            answer, or its text; over 64 KiB it is cut to 64 KiB as text, with `truncated: true` \
+            and `bytes`, the full size. An HTTP error is an answer too, with its `status`.\n\n\
+            Reads, at once, with no card: every GET under /api/ but the signed access link of an \
+            artifact (`/api/artifacts/{id}/url`), the OAuth callback, `/api/ws` and \
+            `/api/native/…`. Main ones: `/api/workers`, `/api/workers/{id}/dirs?path=…`, \
+            `/api/projects`, `/api/workspaces?project_id=…`, `/api/sessions`, \
+            `/api/sessions/{id}`, `/api/sessions/{id}/events`, `/api/skills`, \
+            `/api/mcp/servers`, `/api/schedules`. They count against the owner's rate limits.\n\n\
+            Changes follow this session's permission mode, as any action of yours: in Ask the \
+            user gets a card with the call and the call waits for the answer; in Auto and Allow \
+            all it runs at once (a turn that a message of another session began is held to its \
+            mode):\n\
+            - sessions: POST /api/sessions/{id}/archive, /unarchive, /stop, /pause, /resume, \
+            /restart, /fork, /takeover, /background, /retry, \
+            /tasks/{task}/stop, /inputs/{event}/withdraw, /inputs/{event}/now; PATCH \
+            /api/sessions/{id} (title, model, provider_id); PUT /api/sessions/{id}/read_cursor; \
+            PUT, DELETE /api/sessions/{id}/favorite; DELETE /api/sessions/{id}\n\
+            - projects and lists: POST /api/projects; PATCH, DELETE /api/projects/{id}; POST \
+            /api/projects/{id}/archive, /unarchive; PUT, DELETE /api/projects/{id}/favorite; \
+            PUT /api/projects/{id}/session_order (the order and the sections of its session \
+            list); PUT /api/me/project_order; PATCH /api/me (the user's settings)\n\
+            - PATCH, DELETE /api/workspaces/{id}; DELETE /api/workspaces/{id}/keys/{name}; \
+            PATCH, DELETE /api/schedules/{id}; POST /api/mcp/servers/{id}/test; POST \
+            /api/cards/{id}/press, /stop; DELETE /api/artifacts/{id}/publication\n\
+            In every mode the user is asked first for what gives agents more:\n\
+            - POST /api/workspaces; POST, DELETE folder rules under /api/workspaces/{id}/rules; \
+            DELETE /api/workspaces/{id} with `remove_folder` or `force`; POST \
+            /api/sessions/{id}/move\n\
+            - PATCH /api/sessions/{id} with any other field (permission mode, auto-approval, \
+            approver, browser, agent settings); PATCH /api/me with `reactions`, \
+            `agent_reactions`, `agent_reactions_enabled` or `quick_messages`, PATCH \
+            /api/projects/{id} with `quick_messages` (texts that later go to agents in the user's \
+            name, or into every agent's hqc_react description)\n\
+            - workers: POST /api/workers/enroll/confirm; DELETE /api/workers/{id}; their \
+            Claude Code sign-in under /api/workers/{id}/claude/login\n\
+            - MCP servers, skills and model providers: POST /api/mcp/servers, /api/mcp/probe, \
+            /api/providers, /api/providers/probe; PATCH, DELETE /api/mcp/servers/{id}, \
+            /api/skills/{id}, /api/providers/{id}; POST, DELETE /api/mcp/servers/{id}/sign_in\n\
+            Any other route is refused, with its method and path: a message to a session, a new \
+            session, room or schedule have tools of their own (hqc_send, hqc_spawn, hqc_room, \
+            hqc_schedule); answering a request and a secret are the user's.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "method": {
+                        "type": "string",
+                        "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "/api/… with an optional query string, e.g. /api/workers or /api/workspaces?project_id=<id>."
+                    },
+                    "body": {
+                        "type": "object",
+                        "description": "The JSON body of a POST, PUT or PATCH."
+                    }
+                },
+                "required": ["method", "path"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
         name: CARD,
         description: "Show the user a live card in the hqc chat: a page of yours that a script keeps \
             up to date without you, for a state the user wants to watch change (a ride, a \
@@ -961,6 +1035,18 @@ pub struct CardCall {
     pub replaces: Option<String>,
 }
 
+/// `args` of the `mcp.call` for [`API`] (since SPEC 0.314). `body` is a JSON object; the hub
+/// checks method, path and body ([`McpError`] `invalid_args`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ApiCall {
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+}
+
 /// The limits of a published archive (SPEC §12, §20), the same on the worker that packs it and
 /// on the hub that opens it: files in it, their size unpacked, the length of a name in it.
 pub const MAX_SITE_FILES: usize = 10_000;
@@ -1085,6 +1171,7 @@ mod tests {
         assert!(tool(MOVE).is_some());
         assert!(tool(PUBLISH).is_some());
         assert!(tool(CARD).is_some());
+        assert!(tool(API).is_some());
         assert!(tool(RENAME).is_some());
         assert!(tool(DECIDE).is_some());
     }
@@ -1171,6 +1258,33 @@ mod tests {
         let mut no_page = wire;
         no_page.as_object_mut().unwrap().remove("artifact_id");
         assert!(serde_json::from_value::<CardCall>(no_page).is_err());
+    }
+
+    /// SPEC 0.314: `hqc_api` takes a method, a path and an optional body, nothing else; its
+    /// description is the agent's whole contract and fits the same cut of Claude Code.
+    #[test]
+    fn hqc_api_schema_and_description() {
+        let t = tool(API).unwrap();
+        let schema = t.listing()["inputSchema"].clone();
+        assert_eq!(schema["required"], json!(["method", "path"]));
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(
+            schema["properties"]["method"]["enum"],
+            json!(["GET", "POST", "PUT", "PATCH", "DELETE"])
+        );
+        let mut keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["body", "method", "path"]);
+        let units = t.description.encode_utf16().count();
+        assert!(units <= 4096, "{units} UTF-16 units");
+        assert!(INSTRUCTIONS.contains("hqc_api"));
+        let wire = json!({"method": "POST", "path": "/api/projects", "body": {"name": "x"}});
+        let c: ApiCall = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&c).unwrap(), wire);
+        assert!(serde_json::from_value::<ApiCall>(
+            json!({"method": "GET", "path": "/api/me", "x": 1})
+        )
+        .is_err());
     }
 
     #[test]

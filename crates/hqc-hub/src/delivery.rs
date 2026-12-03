@@ -423,6 +423,8 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         // SPEC 0.311: while the owner lets agents react; later changes go as
         // `session.agent_reactions`.
         agent_reactions: crate::agent_reactions::for_start(app, s).await?,
+        // SPEC 0.314: the worker lists `hqc_api` for it; the hub decides each call itself.
+        agent_api: crate::agent_api::offered(app, s, worker_owner).is_ok(),
     })
 }
 

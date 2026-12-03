@@ -202,12 +202,19 @@ struct Notice<'a> {
 fn notice(web: &Value) -> Notice<'_> {
     let kind = web["type"].as_str().unwrap_or_default();
     let event = &web["payload"];
+    // The hub's card of an `hqc_api` call (SPEC 0.314; `api` is the hub's own, stripped from a
+    // worker's request): its body is not on the notice, so the notice has no buttons and a tap
+    // opens the session.
+    let hub_api = kind == "approval.request"
+        && event["payload"]["tool"] == hqc_proto::mcp::API
+        && event["payload"]["api"].is_object();
     let category = match kind {
+        _ if hub_api => "MESSAGE",
         "approval.request" => "APPROVAL",
         "clarify.request" => "QUESTION",
         _ => "MESSAGE",
     };
-    let options: Vec<Value> = if kind == "approval.request" {
+    let options: Vec<Value> = if kind == "approval.request" && !hub_api {
         event["payload"]["options"]
             .as_array()
             .map(|a| {
@@ -483,6 +490,32 @@ mod tests {
         // A wrong key opens nothing.
         let other = aes_gcm::Aes256Gcm::new_from_slice(&[8u8; NOTICE_KEY_LEN]).unwrap();
         assert!(other.decrypt(nonce.into(), ct).is_err());
+    }
+
+    #[test]
+    fn the_card_of_a_hub_api_call_has_no_buttons_on_the_notice() {
+        let web = |api: Option<Value>| {
+            let mut p = json!({"request_id": "r1", "tool": "hqc_api", "options": [
+                {"id": "once", "canonical": "once", "label": "Run"},
+                {"id": "deny", "canonical": "deny", "label": "Deny"},
+            ]});
+            if let Some(a) = api {
+                p["api"] = a;
+            }
+            json!({"type": "approval.request", "title": "t", "body": "b", "session_id": "s",
+                   "payload": {"payload": p}})
+        };
+        let hub = web(Some(
+            json!({"method": "PATCH", "path": "/api/mcp/servers/x"}),
+        ));
+        let n = notice(&hub);
+        assert_eq!(n.category, "MESSAGE");
+        assert!(n.options.is_empty());
+        // A worker's own request of that name, without the hub's `api`, keeps its buttons.
+        let worker = web(None);
+        let n = notice(&worker);
+        assert_eq!(n.category, "APPROVAL");
+        assert_eq!(n.options.len(), 2);
     }
 
     #[test]

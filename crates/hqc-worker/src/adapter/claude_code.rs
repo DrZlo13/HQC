@@ -333,7 +333,8 @@ impl McpLaunch {
     /// The token is thereby on the CLI's command line, which on macOS other users cannot
     /// read (T30, SPEC §7), and not in the CLI's environment, which the agent's Bash tool
     /// inherits. `secret_tools`: the server lists `hqc_secret` and `hqc_ssh_keygen` too
-    /// (a session with [`crate::config::SessionSecrets`], SPEC 0.147).
+    /// (a session with [`crate::config::SessionSecrets`], SPEC 0.147). `agent_api`: the server
+    /// lists `hqc_api` too (`session.start.agent_api`, SPEC 0.314).
     ///
     /// `upstreams` (SPEC 0.235): the hub's remote MCP servers, each under its own name as a relay
     /// `<program> mcp --socket <socket> --upstream <name>` with the same token: the CLI names
@@ -348,12 +349,16 @@ impl McpLaunch {
         &self,
         token: &crate::token::Secret,
         secret_tools: bool,
+        agent_api: bool,
         upstreams: &[String],
         local: &[String],
     ) -> String {
         let mut env = serde_json::json!({ (crate::mcp::TOKEN_ENV): token.expose() });
         if secret_tools {
             env[crate::secrets::SECRET_TOOLS_ENV] = "1".into();
+        }
+        if agent_api {
+            env[crate::mcp::AGENT_API_ENV] = "1".into();
         }
         let mut servers = serde_json::json!({
             "hqc": {
@@ -860,6 +865,7 @@ impl ClaudeCodeAdapter {
                 m.config(
                     &spec.session_token,
                     secrets.is_some(),
+                    spec.agent_api,
                     &spec.mcp_servers,
                     &spec
                         .local_mcp

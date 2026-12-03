@@ -296,6 +296,7 @@ impl TestHub {
             apns_relay_url: None,
             apns_relay_serve: false,
             native_sign_in: true,
+            agent_api: false,
             client_dir: None,
             timing,
             limits,

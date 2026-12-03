@@ -31,7 +31,7 @@ use hqc_proto::{
     api::CardPressRequest,
     client_frame::LiveCard,
     event::{CancelReason, CardState, Event, EventKind, CARD_MAX_VALUES},
-    frame::{worker_approval, Ack, HubFrame, McpCall, McpError, McpResult, PermissionMode},
+    frame::{worker_approval, Ack, HubFrame, McpCall, McpError, McpResult},
     mcp::{error_code, CardCall, CARD},
 };
 use serde_json::{json, Map, Value};
@@ -206,12 +206,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     let turn = crate::peers::call_chain(app, caller, c)
         .await
         .map_err(internal)?;
-    let mode = crate::peers::session_mode(caller);
-    let mode = turn
-        .as_ref()
-        .and_then(|t| t.permission_cap)
-        .map_or(mode, |cap| cap.min(mode));
-    let ask = mode == PermissionMode::Ask || caller.approver_id.is_some();
+    let ask = crate::peers::asks_owner(caller, turn.as_ref());
     let replaces = match a.replaces.as_deref().map(Uuid::parse_str) {
         None => None,
         Some(Ok(id)) => Some(id),

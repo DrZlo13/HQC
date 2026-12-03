@@ -1103,6 +1103,9 @@ pub struct StartSpec {
     /// with `hub_skills`, for an unrestricted Claude Code session of the worker's owner, valid
     /// names and hashes, one per name.
     pub skills: Vec<hqc_proto::skills::SkillRef>,
+    /// `session.start.agent_api` (SPEC 0.314) for an unrestricted session of the worker's owner:
+    /// the hqc MCP server lists `hqc_api`. The hub decides each call itself; this only lists.
+    pub agent_api: bool,
     /// The plugin folder with [`Self::skills`] the supervisor built before the start
     /// ([`crate::hub_skills::HubSkills::prepare`]): `--plugin-dir`. `None`: no skill of the
     /// hub could be had, or none was given.
@@ -1511,6 +1514,7 @@ impl Config {
             mcp_servers,
             local_mcp,
             skills,
+            agent_api: s.agent_api && s.owner_is_worker_owner && !s.restricted,
             skill_dir: None,
             acp_agent,
         })
@@ -1784,6 +1788,29 @@ mod tests {
         };
         s.workspace_path = Some(ws.display().to_string());
         s.clone()
+    }
+
+    /// SPEC 0.314: `session.start.agent_api` reaches the adapter only for an unrestricted session
+    /// of the worker's owner.
+    #[test]
+    fn the_api_flag_reaches_only_the_owners_unrestricted_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cfg(dir.path());
+        let mut s = start(&ws(&c));
+        s.agent_api = true;
+        s.owner_is_worker_owner = true;
+        s.restricted = false;
+        assert!(c.check_start(&s).unwrap().agent_api);
+        s.agent_api = false;
+        assert!(!c.check_start(&s).unwrap().agent_api);
+        s.agent_api = true;
+        s.restricted = true;
+        assert!(!c.check_start(&s).unwrap().agent_api);
+        s.restricted = false;
+        s.owner_is_worker_owner = false;
+        if let Ok(spec) = c.check_start(&s) {
+            assert!(!spec.agent_api);
+        }
     }
 
     /// SPEC §8.2, iteration 10: `[acp_agents]` checked at load; a session runs one only where

@@ -1249,9 +1249,14 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec) -> Vec<Value> {
         .as_ref()
         .map(|l| l.names())
         .unwrap_or_default();
-    let config: Value =
-        serde_json::from_str(&mcp.config(&spec.session_token, false, &spec.mcp_servers, &local))
-            .unwrap_or_default();
+    let config: Value = serde_json::from_str(&mcp.config(
+        &spec.session_token,
+        false,
+        spec.agent_api,
+        &spec.mcp_servers,
+        &local,
+    ))
+    .unwrap_or_default();
     let Some(servers) = config["mcpServers"].as_object() else {
         return vec![];
     };

@@ -126,6 +126,14 @@ pub async fn ensure_user(db: &PgPool, email: &str) -> sqlx::Result<UserRow> {
     Ok(u)
 }
 
+/// The user `id`, as an agent's `hqc_api` call runs as them (SPEC 0.314).
+pub async fn user_by_id(db: &PgPool, id: Uuid) -> sqlx::Result<Option<UserRow>> {
+    sqlx::query_as::<_, UserRow>("SELECT * FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
 /// An OIDC sign-in (SPEC §3 User, §6): the user bound to `sub`; else the user of `email`
 /// ([`ensure_user`]), bound to `sub` now if it has no subject yet. `None`: the user of `email`
 /// is bound to another subject.
@@ -2640,7 +2648,7 @@ pub async fn running_turns(db: &PgPool) -> sqlx::Result<Vec<(Uuid, Option<Uuid>)
          WHERE s.turn_open AND NOT s.archived AND NOT s.last_turn_error AND s.locked_by <> 'vscode'
            AND NOT EXISTS (SELECT 1 FROM pending_requests p WHERE p.session_id = s.id
                            AND p.closed_at IS NULL
-                           AND p.kind IN ('approval', 'clarify', 'ask', 'move', 'secret', 'follow', 'publish', 'card'))
+                           AND p.kind IN ('approval', 'clarify', 'ask', 'move', 'secret', 'follow', 'publish', 'card', 'api'))
            AND NOT {UNANSWERED_FAILED_INPUT}",
     ))
     .fetch_all(db)
@@ -3654,7 +3662,7 @@ pub async fn find_open_request(
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
          WHERE session_id = $1 AND request_id = $2 AND closed_at IS NULL
-           AND kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card')"
+           AND kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card', 'api')"
     ))
     .bind(session_id)
     .bind(request_id)
@@ -3894,7 +3902,7 @@ pub async fn open_requests_of_session(
 ) -> sqlx::Result<Vec<PendingRow>> {
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE session_id = $1 AND closed_at IS NULL AND kind IN ('approval', 'clarify', 'move', 'secret', 'publish', 'card')"
+         WHERE session_id = $1 AND closed_at IS NULL AND kind IN ('approval', 'clarify', 'move', 'secret', 'publish', 'card', 'api')"
     ))
     .bind(session_id)
     .fetch_all(db)
@@ -3907,7 +3915,7 @@ pub async fn open_requests_of_worker(
 ) -> sqlx::Result<Vec<PendingRow>> {
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests p
-         WHERE p.closed_at IS NULL AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'publish', 'card')
+         WHERE p.closed_at IS NULL AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'publish', 'card', 'api')
            AND p.session_id IN (SELECT id FROM sessions WHERE worker_id = $1)"
     ))
     .bind(worker_id)

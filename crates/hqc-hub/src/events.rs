@@ -193,10 +193,10 @@ pub async fn ingest_worker_event(
     let mut payload = raw.get("payload").cloned().unwrap_or(Value::Null);
     // Only the hub's own card asks the owner for a secret (SPEC 0.147), and only the hub says who a
     // request is given to or that it came back (SPEC 0.300), or that it asks to run a live card
-    // (SPEC 0.313).
+    // (SPEC 0.313) or an API call of the agent (SPEC 0.314).
     if matches!(ev.kind, EventKind::ApprovalRequest { .. }) {
         if let Some(p) = payload.as_object_mut() {
-            for k in ["secret", "approver", "handover", "card"] {
+            for k in ["secret", "approver", "handover", "card", "api"] {
                 if p.remove(k).is_some() {
                     tracing::warn!(session_id = %s.id, "a worker's approval.request carried `{k}`: dropped");
                 }

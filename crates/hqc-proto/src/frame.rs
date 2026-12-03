@@ -1901,6 +1901,11 @@ pub struct SessionStart {
     /// changes come as `session.agent_reactions`. Absent: the agent gets no `hqc_react`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_reactions: Option<AgentReactions>,
+    /// Since SPEC 0.314: the hub has `HQC_AGENT_API=1` and the session may call its REST API
+    /// as its owner (an unrestricted session of the worker's owner, not a room's agent): the
+    /// hqc MCP server lists `hqc_api`. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_api: bool,
 }
 
 /// The owner's agent reactions a session's agent may use (SPEC 0.311): the hqc MCP server lists

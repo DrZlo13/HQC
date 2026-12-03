@@ -17,7 +17,8 @@
 //! answer or the hub's cancellation goes back as `worker.approval.response`.
 //!
 //! An agent's `hqc_card` that needs the owner (kind `card`, SPEC §7, §10.1) lives in the calling
-//! session as `hqc_publish` does; the worker owner answers it ([`crate::cards`]).
+//! session as `hqc_publish` does; the worker owner answers it ([`crate::cards`]). So does an
+//! `hqc_api` change (kind `api`, SPEC 0.314, [`crate::agent_api`]).
 //!
 //! An agent's `hqc_move` that needs the owner (kind `move`, SPEC §7, §10.1) lives in the
 //! calling session: `approval.request` with the options `once` / `deny`; the session owner
@@ -165,22 +166,25 @@ pub async fn answer(
                 event,
             )
         }
-        kind @ ("move" | crate::mirror::FOLLOW | "publish" | "card") => {
+        kind @ ("move" | crate::mirror::FOLLOW | "publish" | "card" | "api") => {
             let publish = kind == crate::publish::KIND;
             let card = kind == crate::cards::KIND;
+            let api = kind == crate::agent_api::KIND;
             if body.message.is_some() {
                 return Err(ApiError::BadRequest(format!(
                     "a {} request takes no message",
-                    if publish || card { kind } else { "move" }
+                    if publish || card || api { kind } else { "move" }
                 )));
             }
             // Only the session owner, whose session moves or whose files go public (SPEC §7,
-            // §9.2, §10.1); a card runs a command on the worker's machine: its owner.
-            if card {
+            // §9.2, §10.1); a card runs a command on the worker's machine: its owner, and so does
+            // an `hqc_api` call, which an agent may make only on its own owner's worker.
+            if card || api {
                 if worker_owner(app, s).await? != Some(user.id) {
-                    return Err(ApiError::Forbidden(
-                        "only the worker owner answers a live card's request".into(),
-                    ));
+                    return Err(ApiError::Forbidden(format!(
+                        "only the worker owner answers a {} request",
+                        if card { "live card's" } else { "hqc_api" }
+                    )));
                 }
             } else if s.owner_id != user.id {
                 return Err(ApiError::Forbidden(if publish {
@@ -203,6 +207,8 @@ pub async fn answer(
                 crate::publish::denied
             } else if card {
                 crate::cards::denied
+            } else if api {
+                crate::agent_api::denied
             } else {
                 crate::moves::denied
             };
@@ -338,12 +344,13 @@ pub async fn answer(
         _ => return Err(ApiError::NotFound),
     };
     let once = ev_payload["option_id"] == worker_approval::ONCE;
-    // An allowed move, publication or card is closed with the owner's mark: only a marked request
-    // is carried out after a restart.
+    // An allowed move, publication, card or API call is closed with the owner's mark: only a
+    // marked request is carried out after a restart (an API call is not, [`crate::agent_api`]).
     let closed = if once
         && (p.kind == crate::moves::KIND
             || p.kind == crate::publish::KIND
-            || p.kind == crate::cards::KIND)
+            || p.kind == crate::cards::KIND
+            || p.kind == crate::agent_api::KIND)
     {
         db::close_allowed(&app.db, p.id, user.id).await?
     } else {
@@ -382,10 +389,11 @@ pub async fn answer(
                 crate::mirror::allowed(app, p);
             }
         }
-        // An allowed move, publication or card: the hub carries it out now and answers the call
-        // then.
+        // An allowed move, publication, card or API call: the hub carries it out now and answers
+        // the call then.
         None if p.kind == crate::publish::KIND => crate::publish::allowed(app, p),
         None if p.kind == crate::cards::KIND => crate::cards::allowed(app, p),
+        None if p.kind == crate::agent_api::KIND => crate::agent_api::allowed(app, p),
         None => crate::moves::allowed(app, p),
     }
     Ok(EventRowOut {
@@ -430,6 +438,7 @@ async fn cancel_inner(
         | "move"
         | "publish"
         | crate::cards::KIND
+        | crate::agent_api::KIND
         | crate::secrets::KIND => "approval.cancel",
         "clarify" => "clarify.cancel",
         _ => return Ok(()),
@@ -460,6 +469,7 @@ async fn cancel_inner(
         crate::secrets::KIND => Some(crate::secrets::cancelled(&p.request_id, reason)),
         "publish" => Some(crate::publish::cancelled(&p.request_id, reason)),
         crate::cards::KIND => Some(crate::cards::cancelled(&p.request_id, reason)),
+        crate::agent_api::KIND => Some(crate::agent_api::cancelled(&p.request_id, reason)),
         _ => Some(json!({"type": "clarify.response",
                          "payload": {"session_id": s.id, "request_id": p.request_id, "answers": {}}})),
     };
@@ -889,7 +899,7 @@ struct OpenRow {
     event_id: Option<Uuid>,
 }
 
-/// Every open `approval`, `clarify`, `worker_approval`, `move`, `follow`, `publish` and `card` in
+/// Every open `approval`, `clarify`, `worker_approval`, `move`, `follow`, `publish`, `card` and `api` in
 /// the sessions of `owner` that no approver has (SPEC 0.300), oldest first, each with its event
 /// and the sessions waiting on it (SPEC §6 `GET /api/requests`). Only the owner's sessions:
 /// another user's requests are never listed.
@@ -907,7 +917,7 @@ pub async fn open_of(app: &AppState, owner: Uuid) -> anyhow::Result<Vec<OpenRequ
          JOIN projects pr ON pr.id = s.project_id
          LEFT JOIN workers w ON w.id = s.worker_id
          WHERE p.closed_at IS NULL
-           AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card')
+           AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card', 'api')
            AND p.approver_id IS NULL
            AND s.owner_id = $1 AND NOT s.archived
          ORDER BY p.created_at, p.id",

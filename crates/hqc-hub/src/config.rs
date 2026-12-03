@@ -21,6 +21,9 @@ pub struct Config {
     /// (`/api/native/login`, `/worker/native/token`, SPEC §6). Off by default: the exchange hands
     /// the front proxy's credential to an app.
     pub native_sign_in: bool,
+    /// `HQC_AGENT_API=1`: an agent calls the hub's REST API as its session's owner with `hqc_api`
+    /// (SPEC 0.314, [`crate::agent_api`]). Off by default.
+    pub agent_api: bool,
     /// The built web client (`client/dist`) served on `/`; `None`: the hub serves only the APIs.
     pub client_dir: Option<PathBuf>,
     pub timing: Timing,
@@ -554,6 +557,7 @@ impl Config {
         };
         let apns_relay_serve = var("HQC_APNS_RELAY").as_deref() == Some("1");
         let native_sign_in = var("HQC_NATIVE_SIGN_IN").as_deref() == Some("1");
+        let agent_api = var("HQC_AGENT_API").as_deref() == Some("1");
         if apns_relay_serve && apns.is_none() {
             bail!("HQC_APNS_RELAY=1 needs the APNs key (HQC_APNS_KEY*, HQC_APNS_KEY_ID, HQC_APNS_TEAM_ID, HQC_APNS_TOPIC)");
         }
@@ -604,6 +608,7 @@ impl Config {
             apns_relay_url,
             apns_relay_serve,
             native_sign_in,
+            agent_api,
             client_dir,
             timing: Timing {
                 turn_watchdog: turn_watchdog_from(var("HQC_TURN_WATCHDOG_S").as_deref())?,

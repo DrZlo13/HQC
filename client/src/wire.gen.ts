@@ -71,6 +71,12 @@ export type AgentTask = {
 
 export type AnswerInput = "integer" | "number" | "unknown";
 
+export type ApiCall = {
+  method: string,
+  path: string,
+  body?: JsonValue | null,
+};
+
 export type ApiError = {
   error: string,
   message: string,
@@ -2029,6 +2035,7 @@ export type SessionStart = {
   mcp_servers?: Array<string>,
   skills?: Array<SkillRef>,
   agent_reactions?: AgentReactions | null,
+  agent_api?: boolean,
 };
 
 export type SessionState = "archived" | "locked_vscode" | "worker_offline" | "waiting" | "error" | "running" | "paused" | "queued" | "idle" | "unknown";

@@ -113,18 +113,67 @@ pub const REACT_INSTRUCTIONS: &str = "hqc_react: with the user, react on the pie
 /// Where [`REACT_INSTRUCTIONS`] goes in [`INSTRUCTIONS`].
 const REACT_AFTER: &str = "one sent without a turn is read with the next message. ";
 
+/// What [`instructions`] adds while the worker lets scripts call the hub's MCP servers (SPEC
+/// 0.320).
+pub const SCRIPT_MCP_INSTRUCTIONS: &str = "Scripts you start reach the hub's MCP servers: \
+    `hqc-mcp call <server> <tool> '<json>'`. ";
+
+/// Where [`SCRIPT_MCP_INSTRUCTIONS`] goes in [`INSTRUCTIONS`].
+const SCRIPT_MCP_AFTER: &str = "Other sessions: ";
+
+/// Sentences of [`INSTRUCTIONS`] said shorter while [`SCRIPT_MCP_INSTRUCTIONS`] stands, so that
+/// with the reactions too the text fits Claude Code's cut of 4096 units.
+const SCRIPT_MCP_SHORTER: &[(&str, &str)] = &[
+    (
+        "is, usually on the first message and before you answer,",
+        "is, before you answer,",
+    ),
+    (
+        "for follow-ups, fixes or next steps of the same work.",
+        "for follow-ups or fixes of the same work.",
+    ),
+    (
+        "it still runs (its output file would overflow your context):",
+        "it still runs:",
+    ),
+];
+
 /// `instructions` of `initialize`: [`INSTRUCTIONS`], with [`REACT_INSTRUCTIONS`] when the agent
-/// is given `hqc_react` (SPEC 0.311).
-pub fn instructions(react: bool) -> String {
-    if !react {
-        return INSTRUCTIONS.to_string();
+/// is given `hqc_react` (SPEC 0.311) and [`SCRIPT_MCP_INSTRUCTIONS`] when the worker lets its
+/// scripts call the hub's MCP servers (SPEC 0.320).
+pub fn instructions(react: bool, script_mcp: bool) -> String {
+    let mut text = INSTRUCTIONS.to_string();
+    if react {
+        text = text.replacen(
+            REACT_AFTER,
+            &format!("{REACT_AFTER}{REACT_INSTRUCTIONS}"),
+            1,
+        );
     }
-    INSTRUCTIONS.replacen(
-        REACT_AFTER,
-        &format!("{REACT_AFTER}{REACT_INSTRUCTIONS}"),
-        1,
-    )
+    if script_mcp {
+        for (full, short) in SCRIPT_MCP_SHORTER {
+            text = text.replacen(full, short, 1);
+        }
+        text = text.replacen(
+            SCRIPT_MCP_AFTER,
+            &format!("{SCRIPT_MCP_INSTRUCTIONS}{SCRIPT_MCP_AFTER}"),
+            1,
+        );
+    }
+    text
 }
+
+/// What the `hqc_card` description gets after its last paragraph while the worker lets scripts
+/// call the hub's MCP servers (SPEC 0.320).
+pub const CARD_SCRIPT_MCP: &str = "\n\nMCP servers from the script: the hub's MCP servers of this \
+    session can be called from `command`, and from any Bash or Monitor script of yours, with \
+    `hqc-mcp call <server> <tool> '<json args>'` (the arguments default to `{}`), which prints \
+    the tool's result as JSON; `hqc-mcp tools <server>` lists the server's tools. The exit code \
+    is 0, 1 when the tool reports an error, 2 when the call is refused (the reason on stderr). \
+    The user is asked, in Auto too, unless a rule or an earlier allowance of theirs covers the \
+    call; one card at a time. Only the hub's servers, not the machine's, and only a process \
+    still linked to you or to a card's script by its parents: one whose parent shell exited \
+    (`cmd &` after the Bash call ended, `setsid -f`, a double fork) is refused.";
 
 /// The description of `hqc_react` before the list of emoji.
 const REACT_DESCRIPTION: &str = "React with an emoji to a message of your owner in this \
@@ -1296,7 +1345,7 @@ mod tests {
         for t in TOOLS {
             if t.name == REACT {
                 assert!(!INSTRUCTIONS.contains(t.name));
-                assert!(instructions(true).contains(t.name));
+                assert!(instructions(true, false).contains(t.name));
                 continue;
             }
             assert!(INSTRUCTIONS.contains(t.name), "{}", t.name);
@@ -1307,14 +1356,44 @@ mod tests {
     /// agent gets the tool, and both forms fit Claude Code's cut.
     #[test]
     fn the_react_lines_only_with_the_tool() {
-        assert_eq!(instructions(false), INSTRUCTIONS);
-        let with = instructions(true);
+        assert_eq!(instructions(false, false), INSTRUCTIONS);
+        let with = instructions(true, false);
         assert!(with.contains(&format!("{REACT_AFTER}{REACT_INSTRUCTIONS}")));
         assert!(with.contains("along with your text answer"));
         assert!(with.contains("never on a whole message just to be polite"));
         assert!(with.contains("With another session a reaction replaces a short reply"));
         let units = with.encode_utf16().count();
         assert!(units <= 4096, "{units} UTF-16 units");
+    }
+
+    /// SPEC 0.320: the line on `hqc-mcp` stands only while the worker lets scripts call the hub's
+    /// MCP servers, once, before the sentence on other sessions, and only then are three sentences
+    /// said shorter; every combination with the reactions fits Claude Code's cut, and so does the
+    /// `hqc_card` description with its paragraph.
+    #[test]
+    fn the_script_mcp_line_only_with_the_flag() {
+        assert!(!INSTRUCTIONS.contains("hqc-mcp"));
+        assert_eq!(INSTRUCTIONS.matches(SCRIPT_MCP_AFTER).count(), 1);
+        for (full, _) in SCRIPT_MCP_SHORTER {
+            assert_eq!(INSTRUCTIONS.matches(full).count(), 1, "{full}");
+        }
+        for react in [false, true] {
+            let off = instructions(react, false);
+            let on = instructions(react, true);
+            assert!(!off.contains("hqc-mcp"));
+            for (full, short) in SCRIPT_MCP_SHORTER {
+                assert!(off.contains(full) && !on.contains(full), "{full}");
+                assert!(on.contains(short), "{short}");
+            }
+            assert_eq!(on.matches(SCRIPT_MCP_INSTRUCTIONS).count(), 1);
+            assert!(on.contains(&format!("{SCRIPT_MCP_INSTRUCTIONS}{SCRIPT_MCP_AFTER}")));
+            let units = on.encode_utf16().count();
+            assert!(units <= 4096, "react {react}: {units} UTF-16 units");
+        }
+        let card = format!("{}{CARD_SCRIPT_MCP}", tool(CARD).unwrap().description);
+        let units = card.encode_utf16().count();
+        assert!(units <= 4096, "hqc_card: {units} UTF-16 units");
+        assert!(!tool(CARD).unwrap().description.contains("hqc-mcp"));
     }
 
     /// SPEC 0.311: `emoji` of `hqc_react` is an enum of the owner's list and null, and the

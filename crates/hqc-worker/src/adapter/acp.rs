@@ -1253,6 +1253,7 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec) -> Vec<Value> {
         &spec.session_token,
         false,
         spec.agent_api,
+        false,
         &spec.mcp_servers,
         &local,
     ))

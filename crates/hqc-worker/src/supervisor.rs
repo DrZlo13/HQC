@@ -165,6 +165,7 @@ use crate::config::{Config, StartSpec};
 use crate::inbox::{self, ArtifactClient, InboxFile};
 use crate::known_paths::KnownPaths;
 use crate::link::HubLink;
+use crate::mcp::{HubStart, ScriptAsk};
 use crate::permissions::FolderRules;
 
 /// An input that ends this many turns without being taken is given up (see `end_turn`).
@@ -669,6 +670,9 @@ impl Supervisor {
                 if !self.sessions.contains_key(&sid) {
                     let h = self.spawn_session(&spec);
                     self.sessions.insert(sid, h);
+                } else {
+                    // The hub's latest token and servers, for the scripts too (SPEC 0.320).
+                    self.link.mcp().update_hub_start(sid, HubStart::of(&spec));
                 }
                 if let Some(h) = self.sessions.get_mut(&sid) {
                     h.workspace = spec.workspace.clone();
@@ -1362,6 +1366,10 @@ impl Supervisor {
         let (ev_tx, ev_rx) = mpsc::channel(ADAPTER_EVENT_BUFFER);
         let adapter = self.factory.create(spec, ev_tx);
         let (tx, rx) = mpsc::unbounded_channel();
+        let (script_tx, script_asks) = mpsc::unbounded_channel();
+        self.link
+            .mcp()
+            .register_hub_session(spec.session_id, HubStart::of(spec), script_tx);
         let busy = Arc::new(AtomicBool::new(false));
         let s = Session {
             busy: busy.clone(),
@@ -1410,6 +1418,11 @@ impl Supervisor {
             quiet_out: Vec::new(),
             stop_quiet: false,
             delivered: VecDeque::new(),
+            script_asks,
+            script_rules: Default::default(),
+            claude_dir: self.claude_dir.clone(),
+            script_card: None,
+            script_waiting: VecDeque::new(),
             last_activity: Instant::now(),
         };
         SessionHandle {
@@ -1629,6 +1642,8 @@ fn capped(input: &SessionInput) -> bool {
     cap(input) < PermissionMode::AllowAll
 }
 
+mod script;
+
 struct Session {
     /// [`Session::working`], for a drain of the supervisor.
     busy: Arc<AtomicBool>,
@@ -1725,6 +1740,17 @@ struct Session {
     stop_quiet: bool,
     /// Inputs the runtime took, with how.
     delivered: VecDeque<(Uuid, Taken)>,
+    /// The calls the session's scripts make to the hub's MCP servers, for it to decide (SPEC
+    /// 0.320); the daemon puts them here through [`HubLink::mcp`].
+    script_asks: mpsc::UnboundedReceiver<ScriptAsk>,
+    /// What the owner allowed for the session on cards of its scripts.
+    script_rules: crate::adapter::claude_code::rules::SessionRules,
+    /// Claude Code's config folder, for the user's settings a script's call is held to.
+    claude_dir: Option<PathBuf>,
+    /// The permission card open for a script's call.
+    script_card: Option<script::ScriptCard>,
+    /// The scripts' calls behind that card.
+    script_waiting: VecDeque<ScriptAsk>,
     last_activity: Instant,
 }
 
@@ -1749,6 +1775,11 @@ impl Session {
                         }
                         Some(c) => self.on_cmd(c).await,
                     }
+                }
+                // Never `None`: the link, which the session holds, keeps the sender.
+                Some(ask) = self.script_asks.recv() => self.on_script_ask(ask),
+                () = script::card_gone(self.script_card.as_mut().map(|c| &mut c.reply)) => {
+                    self.script_card_gone();
                 }
                 ev = self.events.recv(), if self.events_open => {
                     self.last_activity = Instant::now();
@@ -1829,8 +1860,8 @@ impl Session {
             } => {
                 if self.state != ProcessState::Stopped {
                     // The hub issued a new token with this start (SPEC §5.3): the running
-                    // agent's MCP calls carry it from now on, and so does its next process.
-                    self.link.mcp().set_hub_token(self.id, &spec.session_token);
+                    // agent's MCP calls carry it from now on (the frame's handler gave it to
+                    // [`McpCalls`](crate::mcp::McpCalls)), and so does its next process.
                     self.spec.session_token = spec.session_token.clone();
                     // Switches the worker missed while it was offline (T38).
                     self.switch_mode(spec.permission_mode, spec.approver).await;
@@ -2056,10 +2087,15 @@ impl Session {
                 option_id,
                 message,
             } => {
-                let r = self
-                    .adapter
-                    .answer_approval(&request_id, &option_id, message.as_deref())
-                    .await;
+                // A script's call asked (SPEC 0.320): the runtime knows no such request.
+                let r = match self.script_answer(&request_id, &option_id, message.as_deref()) {
+                    Some(r) => r,
+                    None => {
+                        self.adapter
+                            .answer_approval(&request_id, &option_id, message.as_deref())
+                            .await
+                    }
+                };
                 self.reply_result(&id, r);
                 // The runtime asks nothing more: what waits may go into the turn.
                 self.pump().await;

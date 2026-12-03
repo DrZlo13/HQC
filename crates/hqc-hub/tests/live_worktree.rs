@@ -126,6 +126,7 @@ async fn live_a_spawns_b_in_a_worktree() {
     let adapters = ClaudeCodeAdapters::new(opts, Arc::new(OsSpawner)).with_mcp(McpLaunch {
         program,
         socket: socket.clone(),
+        bin_dir: (socket.clone()).with_file_name("bin"),
     });
     let worker = Worker {
         config,

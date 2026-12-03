@@ -17,7 +17,14 @@
 //! Tokens. The hub issues a fresh token with every `session.start`, also for an agent that
 //! keeps running (a reconnect). The MCP process keeps the token its agent was started with
 //! (the "process token", what it authenticates with on the socket), while `mcp.call`
-//! carries the session's latest one (the "hub token").
+//! carries the session's latest one (the "hub token", kept per session for all its calls).
+//!
+//! Scripts (SPEC 0.320, [`script`]): with `script_mcp` a process that descends from a running
+//! Claude Code agent, or from the shell of a live card's script, may call the hub's MCP servers
+//! of its session over the same socket, with no token: the daemon knows the session by the
+//! process's ancestry. What a session's scripts need outlives its agent process (a card's
+//! script runs on after it is unloaded), so it is kept per session, not per process
+//! ([`McpCalls::register_hub_session`]).
 
 pub mod attach;
 pub mod card;
@@ -26,25 +33,31 @@ pub mod local;
 pub mod pins;
 pub mod procs;
 pub mod publish;
+pub mod script;
 pub mod server;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hqc_proto::frame::{AgentReactions, McpError};
+use hqc_proto::frame::{AgentReactions, McpError, PermissionMode};
 use hqc_proto::mcp::error_code;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
+use crate::config::StartSpec;
 use crate::token::Secret;
+use hqc_proto::frame::Runtime;
 
 /// The variable the MCP process reads its session token from (SPEC §7.2).
 pub const TOKEN_ENV: &str = "HQC_SESSION_TOKEN";
 /// In the hqc MCP server's environment: it lists [`hqc_proto::mcp::API`] (SPEC 0.314).
 pub const AGENT_API_ENV: &str = "HQC_AGENT_API";
+/// In the hqc MCP server's environment: its instructions and the `hqc_card` description tell
+/// the agent that scripts call the hub's MCP servers with `hqc-mcp` (SPEC 0.320).
+pub const SCRIPT_MCP_ENV: &str = "HQC_SCRIPT_MCP";
 
 /// The daemon's socket in `$HQC_HOME`.
 pub fn socket_path(hqc_home: &Path) -> PathBuf {
@@ -73,6 +86,10 @@ pub enum ToDaemon {
     Call { id: u64, tool: String, args: Value },
     /// The runtime cancelled call `id` (`notifications/cancelled`).
     Cancel { id: u64 },
+    /// A script's first line (SPEC 0.320): no token, the daemon finds the session by the
+    /// process's ancestry. It answers [`FromDaemon::Ready`] or [`FromDaemon::Refused`]; then
+    /// only [`ToDaemon::Upstream`] is served on the connection.
+    ScriptHello,
     /// A request of the relay of the hub's remote MCP server `server` (SPEC 0.235): `method` is
     /// `initialize`, `tools/list` or `tools/call`; answered with [`FromDaemon::Result`] holding
     /// the server's JSON-RPC result.
@@ -130,6 +147,10 @@ pub struct McpCalls {
 #[derive(Default)]
 struct Inner {
     sessions: HashMap<Uuid, Tokens>,
+    /// What the hub gave each session at its last `session.start`: the token and the servers of
+    /// every call of the session (the agent's and its scripts'), and where a script's call is
+    /// decided. Kept across the agent's processes.
+    hub_sessions: HashMap<Uuid, HubSession>,
     calls: HashMap<Uuid, Open>,
     /// The agent reactions of each session the hub started here (SPEC 0.311), kept across its
     /// agent's processes: `session.start` and `session.agent_reactions` set them, and the MCP
@@ -139,7 +160,6 @@ struct Inner {
 
 struct Tokens {
     process: Secret,
-    hub: Secret,
     /// Where the session's agent works, for `hqc_attach`.
     folders: attach::Folders,
     /// What `hqc_card` checks of the session before it runs a script.
@@ -152,6 +172,57 @@ struct Tokens {
     upstreams: Vec<String>,
     /// The machine's MCP servers the agent was started with (iteration 9).
     local: Option<crate::config::LocalMcp>,
+}
+
+/// What the hub gave the session in its latest `session.start`: the token the session's calls go
+/// to the hub with, whoever makes them, and its hub servers (SPEC 0.320).
+#[derive(Debug, Clone)]
+pub struct HubStart {
+    /// The session's token as the hub last gave it: what `mcp.call` and `mcp.upstream` carry.
+    pub token: Secret,
+    /// The hub's remote MCP servers the session may use.
+    pub upstreams: Vec<String>,
+    /// The session runs Claude Code: scripts descending from its agent are served only then
+    /// (a card's script is served in any runtime).
+    pub claude_code: bool,
+}
+
+impl HubStart {
+    pub fn of(spec: &StartSpec) -> Self {
+        Self {
+            token: spec.session_token.clone(),
+            upstreams: spec.mcp_servers.clone(),
+            claude_code: spec.runtime == Runtime::ClaudeCode,
+        }
+    }
+}
+
+/// Where a script call came from: it decides which turn's cap the call is held to (SPEC 0.320).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptSource {
+    /// A process that descends from the session's agent.
+    Agent,
+    /// A process that descends from the shell of a live card's script; `cap` is the cap of the
+    /// agent's turn that made the card, if it had one.
+    Card { cap: Option<PermissionMode> },
+}
+
+/// A script's `tools/call`, put to the session's task, which decides whether it may run (SPEC
+/// 0.320, [`script`]): `Ok` runs it, `Err` is the refusal the script gets. The session task
+/// drops a call whose `reply` is closed (the script is gone).
+#[derive(Debug)]
+pub struct ScriptAsk {
+    pub source: ScriptSource,
+    pub server: String,
+    pub tool: String,
+    pub args: Value,
+    /// `Ok` carries why the call may run, as the text of its line in the chat.
+    pub reply: oneshot::Sender<Result<String, McpError>>,
+}
+
+struct HubSession {
+    start: HubStart,
+    ask: mpsc::UnboundedSender<ScriptAsk>,
 }
 
 /// What the daemon knows of a session's agent process.
@@ -170,6 +241,9 @@ struct Open {
     /// An `mcp.upstream` request: it fails when the hub connection is lost, as it is never
     /// sent again (SPEC 0.235).
     upstream: bool,
+    /// A script's call (SPEC 0.320): it lives with the session's scripts, not with the agent
+    /// process, so [`McpCalls::unbind`] leaves it open.
+    script: bool,
 }
 
 impl McpCalls {
@@ -178,8 +252,7 @@ impl McpCalls {
     }
 
     /// The session's agent process starts with `token` in `folders`: its MCP server
-    /// authenticates with the token, and calls carry it until the next `session.start`. `card`:
-    /// what `hqc_card` runs a script by.
+    /// authenticates with the token. `card`: what `hqc_card` runs a script by.
     pub fn bind(
         &self,
         session_id: Uuid,
@@ -191,7 +264,6 @@ impl McpCalls {
             session_id,
             Tokens {
                 process: token.clone(),
-                hub: token.clone(),
                 folders,
                 card,
                 pid: AgentPid::Starting,
@@ -270,13 +342,80 @@ impl McpCalls {
             .is_some_and(|t| t.upstreams.iter().any(|n| n == name))
     }
 
-    /// A new `mcp.upstream` request of `session_id`; `None` if its agent no longer runs.
-    pub fn open_upstream(&self, session_id: Uuid) -> Option<(Uuid, oneshot::Receiver<Outcome>)> {
-        let (id, rx) = self.open(session_id)?;
-        if let Some(c) = self.lock().calls.get_mut(&id) {
-            c.upstream = true;
+    /// A new `mcp.upstream` request of `session_id`; `None` if its agent no longer runs. With
+    /// `script` it is a script's (SPEC 0.320): the session need not have an agent, only its
+    /// scripts' registration ([`McpCalls::register_hub_session`]).
+    pub fn open_upstream(
+        &self,
+        session_id: Uuid,
+        script: bool,
+    ) -> Option<(Uuid, oneshot::Receiver<Outcome>)> {
+        let mut g = self.lock();
+        let known = if script {
+            g.hub_sessions.contains_key(&session_id)
+        } else {
+            g.sessions.contains_key(&session_id)
+        };
+        if !known {
+            return None;
         }
+        let id = Uuid::now_v7();
+        let (tx, rx) = oneshot::channel();
+        g.calls.insert(
+            id,
+            Open {
+                session_id,
+                tx,
+                upstream: true,
+                script,
+            },
+        );
         Some((id, rx))
+    }
+
+    /// The session's task takes calls of its scripts on `ask`; `start` is what its first
+    /// `session.start` gives them.
+    pub fn register_hub_session(
+        &self,
+        session_id: Uuid,
+        start: HubStart,
+        ask: mpsc::UnboundedSender<ScriptAsk>,
+    ) {
+        self.lock()
+            .hub_sessions
+            .insert(session_id, HubSession { start, ask });
+    }
+
+    /// A `session.start` of a session already registered: the hub's latest token and servers.
+    pub fn update_hub_start(&self, session_id: Uuid, start: HubStart) {
+        if let Some(s) = self.lock().hub_sessions.get_mut(&session_id) {
+            s.start = start;
+        }
+    }
+
+    /// Where the session's scripts' calls are decided; `None` for a session not registered.
+    pub fn script_asker(&self, session_id: Uuid) -> Option<mpsc::UnboundedSender<ScriptAsk>> {
+        self.lock()
+            .hub_sessions
+            .get(&session_id)
+            .map(|s| s.ask.clone())
+    }
+
+    /// The session's latest start, as its scripts see it.
+    pub fn hub_start_of(&self, session_id: Uuid) -> Option<HubStart> {
+        self.lock()
+            .hub_sessions
+            .get(&session_id)
+            .map(|s| s.start.clone())
+    }
+
+    /// The session whose running agent is process `pid`.
+    pub fn session_of_agent_pid(&self, pid: u32) -> Option<Uuid> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|(_, t)| t.pid == AgentPid::Known(pid))
+            .map(|(id, _)| *id)
     }
 
     /// The hub connection was lost: every open `mcp.upstream` request fails, since none is sent
@@ -340,14 +479,8 @@ impl McpCalls {
         self.lock().sessions.get(&session_id).and_then(|t| t.turn)
     }
 
-    /// `session.start` for an agent that keeps running: the hub knows only `token` now.
-    pub fn set_hub_token(&self, session_id: Uuid, token: &Secret) {
-        if let Some(t) = self.lock().sessions.get_mut(&session_id) {
-            t.hub = token.clone();
-        }
-    }
-
-    /// The agent process stopped: its MCP server is gone with it, its open calls fail.
+    /// The agent process stopped: its MCP server is gone with it, its open calls fail. A
+    /// script's calls stay open: a live card's script outlives the agent.
     pub fn unbind(&self, session_id: Uuid) {
         let mut g = self.lock();
         if g.sessions.remove(&session_id).is_none() {
@@ -356,7 +489,7 @@ impl McpCalls {
         let ids: Vec<Uuid> = g
             .calls
             .iter()
-            .filter(|(_, c)| c.session_id == session_id)
+            .filter(|(_, c)| c.session_id == session_id && !c.script)
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
@@ -392,17 +525,21 @@ impl McpCalls {
                 session_id,
                 tx,
                 upstream: false,
+                script: false,
             },
         );
         Some((id, rx))
     }
 
-    /// The token to send call `request_id` with; `None` if the call is not open any more
-    /// (answered, cancelled, from a previous run of the worker).
+    /// The token to send call `request_id` with: the session's latest from the hub, for every call
+    /// of the session, the agent's and its scripts' alike; `None` if
+    /// the call is not open any more (answered, cancelled, from a previous run of the worker).
     pub fn token_for(&self, request_id: Uuid) -> Option<Secret> {
         let g = self.lock();
         let c = g.calls.get(&request_id)?;
-        g.sessions.get(&c.session_id).map(|t| t.hub.clone())
+        g.hub_sessions
+            .get(&c.session_id)
+            .map(|s| s.start.token.clone())
     }
 
     /// Hands the outcome to the caller; `false` if nobody waits for it.
@@ -453,6 +590,8 @@ mod tests {
             restricted: false,
             provider: false,
         };
+        let (ask, _asks) = mpsc::unbounded_channel();
+        m.register_hub_session(sid, start(&first, &["srv"], true), ask);
         m.bind(sid, &first, folders.clone(), home.clone());
         assert_eq!(m.card_home(sid), Some(home));
         assert_eq!(m.folders(sid), Some(folders));
@@ -472,7 +611,7 @@ mod tests {
         let (rid, mut rx) = m.open(sid).unwrap();
         assert_eq!(m.token_for(rid), Some(first.clone()));
         // A reconnect's `session.start`: the process keeps its token, calls carry the new.
-        m.set_hub_token(sid, &Secret::new("hqcs_second"));
+        m.update_hub_start(sid, start(&Secret::new("hqcs_second"), &["srv"], true));
         assert_eq!(m.session_for("hqcs_first"), Some(sid));
         assert_eq!(m.session_for("hqcs_second"), None);
         assert_eq!(m.token_for(rid).unwrap().expose(), "hqcs_second");
@@ -489,5 +628,146 @@ mod tests {
         assert_eq!(m.session_for("hqcs_first"), None);
         assert_eq!(m.pid(sid), None);
         assert_eq!(m.turn(sid), None);
+    }
+
+    fn start(token: &Secret, upstreams: &[&str], claude_code: bool) -> HubStart {
+        HubStart {
+            token: token.clone(),
+            upstreams: upstreams.iter().map(|s| s.to_string()).collect(),
+            claude_code,
+        }
+    }
+
+    /// SPEC 0.320: a script's calls and token live with the session, not with its agent
+    /// process; the agent's own calls fail when the process stops, the script's stay open.
+    #[test]
+    fn a_scripts_calls_outlive_the_agent_process() {
+        let m = McpCalls::default();
+        let sid = Uuid::now_v7();
+        let token = Secret::new("hqcs_first");
+        assert!(m.open_upstream(sid, true).is_none(), "not registered");
+        let (ask, _asks) = mpsc::unbounded_channel();
+        m.register_hub_session(sid, start(&token, &["srv"], true), ask);
+        assert!(
+            m.open_upstream(sid, false).is_none(),
+            "an agent's call needs the agent"
+        );
+        let folders = attach::Folders {
+            workspace: "/w".into(),
+            workdir: "/w".into(),
+        };
+        let home = card::CardHome {
+            environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
+            restricted: false,
+            provider: false,
+        };
+        m.bind(sid, &token, folders, home);
+        m.set_pid(sid, Some(4242));
+        assert_eq!(m.session_of_agent_pid(4242), Some(sid));
+        assert_eq!(m.session_of_agent_pid(4243), None);
+
+        let (agent_call, mut agent_rx) = m.open_upstream(sid, false).unwrap();
+        let (script_call, mut script_rx) = m.open_upstream(sid, true).unwrap();
+        m.unbind(sid);
+        assert_eq!(
+            agent_rx.try_recv().unwrap().unwrap_err().code,
+            "unavailable"
+        );
+        assert!(!m.is_open(agent_call));
+        assert!(m.is_open(script_call), "the script's call stays open");
+        assert!(script_rx.try_recv().is_err(), "and unanswered");
+        assert_eq!(m.session_of_agent_pid(4242), None, "no agent, no proof");
+        // The token of the session's latest start, after the agent is gone.
+        assert_eq!(m.token_for(script_call).unwrap().expose(), "hqcs_first");
+        m.update_hub_start(sid, start(&Secret::new("hqcs_next"), &["other"], true));
+        assert_eq!(m.token_for(script_call).unwrap().expose(), "hqcs_next");
+        assert_eq!(m.hub_start_of(sid).unwrap().upstreams, ["other"]);
+        assert!(
+            m.open_upstream(sid, true).is_some(),
+            "a new call of a script"
+        );
+        assert!(m.finish(script_call, Ok(Value::Null)));
+        assert_eq!(script_rx.try_recv().unwrap(), Ok(Value::Null));
+    }
+}
+
+/// `text` as a Markdown code span, cut to `max_bytes` at a character boundary with "…", fenced
+/// with one more backtick than the longest run inside it, and padded where a backtick touches
+/// the fence: what a script controls (a tool name, the arguments) cannot leave the span.
+pub fn code_span(text: &str, max_bytes: usize) -> String {
+    let mut text = text.to_string();
+    if text.len() > max_bytes {
+        let mut end = max_bytes;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+    // A line break would end a paragraph, and so the span: one space stands for it.
+    let text = text.replace(['\n', '\r'], " ");
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    if longest > 0 {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
+/// The arguments of a call, compact JSON, cut to this many bytes in its line in the chat.
+const ARGS_SHOWN: usize = 300;
+/// The tool name, cut to this many bytes in its line in the chat.
+const TOOL_SHOWN: usize = 128;
+
+/// The text of the `script_call` line of a call that ran (SPEC 0.320): who called, what, why and
+/// with which arguments. The tool name and the arguments are a script's, and each is one code span.
+pub fn script_call_line(source: ScriptSource, tool: &str, args: &Value, why: &str) -> String {
+    let who = match source {
+        ScriptSource::Agent => "A script of the agent",
+        ScriptSource::Card { .. } => "A live card's script",
+    };
+    format!(
+        "{who} called {}: {why}. Arguments: {}",
+        code_span(tool, TOOL_SHOWN),
+        code_span(&args.to_string(), ARGS_SHOWN)
+    )
+}
+
+#[cfg(test)]
+mod code_span_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// What a script controls stays inside one code span: a backtick, a line break and a heading
+    /// in a tool name, backticks and a cut in the arguments.
+    #[test]
+    fn a_code_span_holds_backticks_and_line_breaks_and_is_cut() {
+        assert_eq!(code_span(r#"{"a":1}"#, 300), r#"`{"a":1}`"#);
+        assert_eq!(code_span("x``y", 300), "``` x``y ```");
+        let line = script_call_line(
+            ScriptSource::Agent,
+            "ping`\n\n## x",
+            &json!({}),
+            "the session runs in Allow all",
+        );
+        assert_eq!(
+            line,
+            "A script of the agent called `` ping`  ## x ``: the session runs in Allow all. \
+             Arguments: `{}`"
+        );
+        assert!(!line.contains('\n'));
+        let long = code_span(&"é".repeat(400), 300);
+        let inner = long.strip_prefix('`').unwrap().strip_suffix('`').unwrap();
+        assert!(inner.ends_with('…'), "{long}");
+        assert!(inner.len() <= 300 + '…'.len_utf8());
+        // A tool name over 64 KiB is cut to 128 bytes.
+        let huge = script_call_line(ScriptSource::Agent, &"t".repeat(65_536), &json!({}), "w");
+        assert!(huge.len() < 300, "{}", huge.len());
     }
 }

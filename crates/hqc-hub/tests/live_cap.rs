@@ -98,6 +98,7 @@ async fn live_a_in_ask_asks_b_in_auto_and_b_asks_too() {
     let adapters = ClaudeCodeAdapters::new(opts, Arc::new(OsSpawner)).with_mcp(McpLaunch {
         program,
         socket: socket.clone(),
+        bin_dir: (socket.clone()).with_file_name("bin"),
     });
     let worker = Worker {
         config,

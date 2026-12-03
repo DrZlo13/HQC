@@ -118,6 +118,7 @@ async fn live_a_fork_knows_only_what_came_before() {
     let adapters = ClaudeCodeAdapters::new(opts, Arc::new(OsSpawner)).with_mcp(McpLaunch {
         program,
         socket: socket.clone(),
+        bin_dir: (socket.clone()).with_file_name("bin"),
     });
     let own = adapters.own_records();
     let worker = Worker {

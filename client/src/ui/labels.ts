@@ -195,6 +195,7 @@ export const SYSTEM_CODE_LABELS: Record<string, string> = {
   session_forked: 'Fork',
   ask_cancelled: 'Question cancelled',
   peer_evicted: 'Messages dropped',
+  script_call: 'Script call',
 };
 
 /** `system.code`s drawn as a warning, with an icon (SPEC §9.3). */

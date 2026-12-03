@@ -74,19 +74,26 @@ pub fn runs(pid: u32, program: &std::path::Path) -> bool {
 /// Longest chain of parents walked from a peer to its agent.
 const MAX_DEPTH: usize = 32;
 
-/// `pid` is `ancestor` or one of its descendants.
-pub fn descends_from(pid: u32, ancestor: u32) -> bool {
+/// `pid` and its parents, nearest first, up to [`MAX_DEPTH`] of them; the walk stops before
+/// pid 1 (launchd or init is nobody's agent).
+pub fn ancestors(pid: u32) -> Vec<u32> {
+    let mut chain = vec![pid];
     let mut p = pid;
-    for _ in 0..MAX_DEPTH {
-        if p == ancestor {
-            return true;
-        }
+    while chain.len() < MAX_DEPTH {
         match parent(p) {
-            Some(next) if next != p && next > 1 => p = next,
-            _ => return false,
+            Some(next) if next != p && next > 1 => {
+                chain.push(next);
+                p = next;
+            }
+            _ => break,
         }
     }
-    false
+    chain
+}
+
+/// `pid` is `ancestor` or one of its descendants.
+pub fn descends_from(pid: u32, ancestor: u32) -> bool {
+    ancestors(pid).contains(&ancestor)
 }
 
 #[cfg(test)]
@@ -108,6 +115,8 @@ mod tests {
         assert!(descends_from(c, me), "a child descends from us");
         assert!(!descends_from(me, c), "we do not descend from our child");
         assert!(!descends_from(me, 1), "launchd / init is never walked into");
+        assert_eq!(ancestors(c)[..2], [c, me], "nearest first");
+        assert!(ancestors(c).len() <= MAX_DEPTH);
         child.kill().unwrap();
         child.wait().unwrap();
     }

@@ -49,6 +49,10 @@ pub async fn after_mirror_store(
 /// `system.code` of the worker's log lines in its service session (SPEC §10.2).
 pub const WORKER_LOG: &str = "worker_log";
 
+/// `system.code` of the line the hub stores for a script's MCP call when it dispatches it (SPEC
+/// 0.320, [`crate::mcp_servers`]).
+pub const SCRIPT_CALL: &str = "script_call";
+
 /// What became of an `event` frame from a worker.
 #[derive(Debug)]
 pub enum Ingested {

@@ -3171,10 +3171,17 @@ pub async fn insert_event_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     e: &NewEvent,
 ) -> sqlx::Result<InsertedIn> {
+    // The line of a script's MCP call (SPEC 0.320) takes a `seq` but does not move the session in
+    // the list, which sorts by `updated_at`: a card that calls every few seconds would pin it to
+    // the top.
+    let quiet = e.kind == "system" && e.payload["code"] == crate::events::SCRIPT_CALL;
     let Some(seq): Option<i64> = sqlx::query_scalar(
-        "UPDATE sessions SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1 RETURNING last_seq",
+        "UPDATE sessions SET last_seq = last_seq + 1,
+             updated_at = CASE WHEN $2 THEN updated_at ELSE now() END
+         WHERE id = $1 RETURNING last_seq",
     )
     .bind(e.session_id)
+    .bind(quiet)
     .fetch_optional(&mut **tx)
     .await?
     else {

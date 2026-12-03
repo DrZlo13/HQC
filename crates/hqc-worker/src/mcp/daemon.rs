@@ -21,6 +21,15 @@
 //!   ([`Attacher::reply_files`]). `hqc_publish` packs and uploads its folder or file the same
 //!   way first ([`Attacher::prepare_publish`]).
 //! - [`ToDaemon::Cancel`] and EOF with calls open send `mcp.cancel` for each of them.
+//! - A script (SPEC 0.320) connects with [`ToDaemon::ScriptHello`] and no token, and only when
+//!   the worker has `script_mcp`: the session is the one whose running Claude Code agent, or
+//!   whose live card's script shell, is the peer or one of the peer's ancestors
+//!   ([`super::procs::ancestors`]), the nearest first. Such a connection is served the relay of
+//!   the hub's MCP servers of that session and nothing else: no hqc tool, no local server's
+//!   spec, no reactions. A `tools/call` is first put to the session's task, which decides it
+//!   ([`super::ScriptAsk`]). The ancestry is checked again on every request, not only at the
+//!   hello: a request of a process that is no longer part of the same agent or card's script
+//!   (its pid mapped to another session or to none) is refused and the connection closes.
 //! - The token is never logged.
 
 use std::collections::HashMap;
@@ -59,6 +68,8 @@ pub struct McpSocket {
     /// guard against accidents, not a boundary against an agent of the same OS user;
     /// `None`: no local server is given out.
     launcher: Option<PathBuf>,
+    /// The worker's `script_mcp`: scripts may connect without a token (SPEC 0.320).
+    script_mcp: bool,
 }
 
 impl McpSocket {
@@ -87,6 +98,7 @@ impl McpSocket {
             listener,
             path: path.to_path_buf(),
             launcher: None,
+            script_mcp: false,
         })
     }
 
@@ -94,6 +106,13 @@ impl McpSocket {
     /// gets a local server's spec, whose values are secrets (iteration 9).
     pub fn with_launcher(mut self, program: PathBuf) -> Self {
         self.launcher = Some(program);
+        self
+    }
+
+    /// Lets scripts of the sessions call the hub's MCP servers (`script_mcp` of worker.toml,
+    /// SPEC 0.320).
+    pub fn with_script_mcp(mut self, on: bool) -> Self {
+        self.script_mcp = on;
         self
     }
 
@@ -136,6 +155,7 @@ impl McpSocket {
                 link.clone(),
                 attacher.clone(),
                 self.launcher.clone(),
+                self.script_mcp,
                 stop.clone(),
             ));
         }
@@ -193,6 +213,7 @@ async fn serve(
     link: HubLink,
     attacher: Attacher,
     launcher: Option<PathBuf>,
+    script_mcp: bool,
     stop: CancellationToken,
 ) {
     let (rd, mut wr) = stream.into_split();
@@ -212,6 +233,13 @@ async fn serve(
     let hello = tokio::time::timeout(HELLO_TIMEOUT, read_line(&mut lines, &mut buf))
         .await
         .unwrap_or(None);
+    if let Some(Ok(ToDaemon::ScriptHello)) = hello {
+        serve_script(
+            lines, buf, out_tx, writer, peer_pid, link, attacher, script_mcp, stop,
+        )
+        .await;
+        return;
+    }
     let token = match hello {
         Some(Ok(ToDaemon::Hello {
             token,
@@ -282,7 +310,7 @@ async fn serve(
                 tracing::warn!("mcp socket: {why}");
                 break;
             }
-            Some(Ok(ToDaemon::Hello { .. })) => {
+            Some(Ok(ToDaemon::Hello { .. } | ToDaemon::ScriptHello)) => {
                 tracing::warn!("mcp socket: a second hello");
                 break;
             }
@@ -342,7 +370,8 @@ async fn serve(
                     ));
                     continue;
                 }
-                let (rid, rx) = match link.mcp_upstream(sid, &server, &method, params) {
+                let (rid, rx) = match link.mcp_upstream(sid, &server, &method, params, false, None)
+                {
                     Ok(c) => c,
                     Err(e) => {
                         fail(e);
@@ -351,23 +380,13 @@ async fn serve(
                 };
                 tracing::info!(session_id = %sid, request_id = %rid, %server, %method, "mcp upstream");
                 open.lock().unwrap().insert(id, rid);
-                let (out, open, attacher) = (out_tx.clone(), open.clone(), attacher.clone());
-                tokio::spawn(async move {
-                    // A cancelled call's sender is dropped: no answer goes back (MCP).
-                    let Ok(outcome) = rx.await else { return };
-                    let outcome = match outcome {
-                        Ok(answer) => upstream_result(&attacher, answer).await,
-                        Err(e) => Err(e),
-                    };
-                    if open.lock().unwrap().remove(&id).is_none() {
-                        return;
-                    }
-                    let (result, error) = match outcome {
-                        Ok(r) => (Some(r), None),
-                        Err(e) => (None, Some(e)),
-                    };
-                    let _ = out.send(FromDaemon::Result { id, result, error });
-                });
+                tokio::spawn(answer_upstream(
+                    attacher.clone(),
+                    out_tx.clone(),
+                    open.clone(),
+                    id,
+                    rx,
+                ));
             }
             Some(Ok(ToDaemon::Local { id, server })) => {
                 let out = out_tx.clone();
@@ -511,6 +530,286 @@ async fn serve(
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+/// Waits for the hub's answer to the relayed request `id` and hands it back over the
+/// connection, unless the runtime cancelled the request meanwhile (SPEC 0.235).
+async fn answer_upstream(
+    attacher: Attacher,
+    out: mpsc::UnboundedSender<FromDaemon>,
+    open: Arc<std::sync::Mutex<HashMap<u64, Uuid>>>,
+    id: u64,
+    rx: tokio::sync::oneshot::Receiver<super::Outcome>,
+) {
+    // A cancelled call's sender is dropped: no answer goes back (MCP).
+    let Ok(outcome) = rx.await else { return };
+    let outcome = match outcome {
+        Ok(answer) => upstream_result(&attacher, answer).await,
+        Err(e) => Err(e),
+    };
+    if open.lock().unwrap().remove(&id).is_none() {
+        return;
+    }
+    let (result, error) = match outcome {
+        Ok(r) => (Some(r), None),
+        Err(e) => (None, Some(e)),
+    };
+    let _ = out.send(FromDaemon::Result { id, result, error });
+}
+
+/// The session a script connection belongs to and how (SPEC 0.320), or why it is refused: the
+/// worker lets no scripts in, the peer is not known, it is no process of an agent or a card's
+/// script, or its agent runs in a runtime scripts are not served in.
+fn script_session(
+    link: &HubLink,
+    peer: Option<u32>,
+    enabled: bool,
+) -> Result<(Uuid, super::ScriptSource), McpError> {
+    use super::ScriptSource;
+    let refuse = |m: &str| McpError::new(error_code::UNAUTHORIZED, m);
+    if !enabled {
+        return Err(refuse(
+            "scripts may not call MCP servers on this worker: `script_mcp` is not on in its \
+             worker.toml",
+        ));
+    }
+    let Some(peer) = peer else {
+        return Err(refuse("the peer's pid is unknown"));
+    };
+    // The nearest ancestor that is a session's agent or a card's script decides.
+    let found = super::procs::ancestors(peer).into_iter().find_map(|pid| {
+        link.mcp()
+            .session_of_agent_pid(pid)
+            .map(|sid| (sid, ScriptSource::Agent))
+            .or_else(|| {
+                link.cards()
+                    .script_session(pid)
+                    .map(|(sid, cap)| (sid, ScriptSource::Card { cap }))
+            })
+    });
+    let Some((sid, source)) = found else {
+        tracing::warn!(
+            peer,
+            "mcp socket: a script outside every session's agent and card refused"
+        );
+        return Err(refuse(
+            "this process is not part of a session's agent or of a live card's script (a \
+             process whose parent shell exited, as `cmd &` after the Bash call ended, `setsid -f` \
+             or a double fork leave it, is not)",
+        ));
+    };
+    let claude_code = link.mcp().hub_start_of(sid).is_some_and(|s| s.claude_code);
+    if source == ScriptSource::Agent && !claude_code {
+        return Err(refuse(
+            "a script of the agent is served only in a Claude Code session: not supported for \
+             this runtime",
+        ));
+    }
+    Ok((sid, source))
+}
+
+/// A script connection (SPEC 0.320), after [`ToDaemon::ScriptHello`]: it gets the relay of the
+/// hub's MCP servers of its session and nothing else.
+#[allow(clippy::too_many_arguments)]
+async fn serve_script(
+    mut lines: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut buf: Vec<u8>,
+    out_tx: mpsc::UnboundedSender<FromDaemon>,
+    writer: tokio::task::JoinHandle<()>,
+    peer_pid: Option<u32>,
+    link: HubLink,
+    attacher: Attacher,
+    enabled: bool,
+    stop: CancellationToken,
+) {
+    let (sid, source) = match script_session(&link, peer_pid, enabled) {
+        Ok(found) => found,
+        Err(error) => {
+            let _ = out_tx.send(FromDaemon::Refused { error });
+            drop(out_tx);
+            let _ = writer.await;
+            return;
+        }
+    };
+    tracing::info!(session_id = %sid, ?source, "mcp script connected");
+    let _ = out_tx.send(FromDaemon::Ready);
+    let open: Arc<std::sync::Mutex<HashMap<u64, Uuid>>> = Arc::default();
+    // Dropped with the connection: a call still waiting to be decided ends with it.
+    let mut requests = tokio::task::JoinSet::new();
+    loop {
+        let msg = tokio::select! {
+            _ = stop.cancelled() => break,
+            m = read_line(&mut lines, &mut buf) => m,
+        };
+        match msg {
+            None => break,
+            Some(Err(why)) => {
+                tracing::warn!("mcp socket: {why}");
+                break;
+            }
+            Some(Ok(ToDaemon::Upstream {
+                id,
+                server,
+                method,
+                params,
+            })) => {
+                // The proof is the process's place now: an agent or a card that is gone, or
+                // replaced, no longer vouches for it.
+                if script_session(&link, peer_pid, enabled).ok() != Some((sid, source)) {
+                    let _ = out_tx.send(FromDaemon::Result {
+                        id,
+                        result: None,
+                        error: Some(McpError::new(
+                            error_code::UNAUTHORIZED,
+                            "this process is no longer part of the session's agent or of the \
+                             live card's script it connected as",
+                        )),
+                    });
+                    break;
+                }
+                requests.spawn(script_request(
+                    link.clone(),
+                    attacher.clone(),
+                    out_tx.clone(),
+                    open.clone(),
+                    (sid, source),
+                    (peer_pid, enabled),
+                    (id, server, method, params),
+                ));
+            }
+            Some(Ok(_)) => {
+                let _ = out_tx.send(refused(
+                    error_code::INVALID_ARGS,
+                    "a script connection takes MCP server requests only",
+                ));
+                break;
+            }
+        }
+    }
+    drop(requests);
+    // The calls still open die with the connection.
+    let left: Vec<Uuid> = open.lock().unwrap().drain().map(|(_, r)| r).collect();
+    for rid in left {
+        tracing::info!(request_id = %rid, "mcp script gone with the call open");
+        link.mcp_cancel(rid, cancel_reason::EOF);
+    }
+    drop(out_tx);
+    let _ = writer.await;
+}
+
+/// One request of a script: checked, for `tools/call` decided by the session's task, then
+/// relayed to the hub (SPEC 0.320).
+async fn script_request(
+    link: HubLink,
+    attacher: Attacher,
+    out: mpsc::UnboundedSender<FromDaemon>,
+    open: Arc<std::sync::Mutex<HashMap<u64, Uuid>>>,
+    (sid, source): (Uuid, super::ScriptSource),
+    (peer_pid, enabled): (Option<u32>, bool),
+    (id, server, method, params): (u64, String, String, serde_json::Value),
+) {
+    let fail = |e: McpError| {
+        let _ = out.send(FromDaemon::Result {
+            id,
+            result: None,
+            error: Some(e),
+        });
+    };
+    let Some(start) = link.mcp().hub_start_of(sid) else {
+        return fail(McpError::new(
+            error_code::UNAUTHORIZED,
+            "the session is not known to this worker",
+        ));
+    };
+    if !start.upstreams.contains(&server) {
+        let why = if server == "hqc" {
+            "the hqc tools are not reachable from a script".to_string()
+        } else if link
+            .mcp()
+            .local(sid)
+            .is_some_and(|l| l.servers.iter().any(|s| s.name == server))
+        {
+            format!(
+                "{server} is a server of this machine: a script reaches the hub's MCP servers only"
+            )
+        } else {
+            format!("the session was not given the hub's MCP server {server}")
+        };
+        return fail(McpError::new(error_code::NOT_FOUND, why));
+    }
+    if !matches!(method.as_str(), "initialize" | "tools/list" | "tools/call") {
+        return fail(McpError::new(
+            error_code::INVALID_ARGS,
+            format!("{method} is not relayed"),
+        ));
+    }
+    let size = serde_json::to_vec(&params).map(|v| v.len()).unwrap_or(0);
+    if size > MAX_ARGS {
+        return fail(McpError::new(
+            error_code::INVALID_ARGS,
+            format!("arguments are {size} bytes, more than {MAX_ARGS}"),
+        ));
+    }
+    // What a `tools/call` is written into the chat with, once the hub has answered it.
+    let mut line = None;
+    if method == "tools/call" {
+        let Some(tool) = params.get("name").and_then(|n| n.as_str()) else {
+            return fail(McpError::new(
+                error_code::INVALID_ARGS,
+                "tools/call takes a tool `name`",
+            ));
+        };
+        let args = params
+            .get("arguments")
+            .cloned()
+            .filter(|a| !a.is_null())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let (reply, decided) = tokio::sync::oneshot::channel();
+        let shown = (format!("mcp__{server}__{tool}"), args.clone());
+        let ask = super::ScriptAsk {
+            source,
+            server: server.clone(),
+            tool: tool.to_string(),
+            args,
+            reply,
+        };
+        let sent = link.mcp().script_asker(sid).map(|tx| tx.send(ask));
+        if !matches!(sent, Some(Ok(()))) {
+            return fail(McpError::new(
+                error_code::UNAVAILABLE,
+                "the session's task is gone",
+            ));
+        }
+        match decided.await {
+            Ok(Ok(why)) => line = Some((shown, why)),
+            Ok(Err(e)) => return fail(e),
+            Err(_) => {
+                return fail(McpError::new(
+                    error_code::UNAVAILABLE,
+                    "the session ended before the call was decided",
+                ))
+            }
+        }
+    }
+    // The call may have waited behind a card: the process that made it is still to be the
+    // session's agent or the card's script when the owner answers.
+    if script_session(&link, peer_pid, enabled).ok() != Some((sid, source)) {
+        return fail(McpError::new(
+            error_code::UNAUTHORIZED,
+            "this process is no longer part of the session's agent or of the live card's script \
+             it connected as",
+        ));
+    }
+    // The hub stores the line when it dispatches the call, after its own limits: a call it refuses
+    // leaves none, one it sent to the server leaves one whatever becomes of the connection.
+    let text = line.map(|((tool, args), why)| super::script_call_line(source, &tool, &args, &why));
+    let (rid, rx) = match link.mcp_upstream(sid, &server, &method, params, true, text) {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    tracing::info!(session_id = %sid, request_id = %rid, %server, %method, "mcp upstream of a script");
+    open.lock().unwrap().insert(id, rid);
+    answer_upstream(attacher, out, open, id, rx).await;
 }
 
 /// The resolved spec of the session's local MCP server `server` for its launcher (iteration

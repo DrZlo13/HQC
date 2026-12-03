@@ -13,7 +13,8 @@
 //! - The relay's requests come as `mcp.upstream`; the hub checks the session token, that the
 //!   server is the owner's and the session's project's, and makes the call over Streamable
 //!   HTTP. One MCP session per hqc session and server (a server may keep state in it), opened on
-//!   the first request and closed when the agent's process stops or after an hour unused.
+//!   the first request and closed when the agent's process stops or after an hour unused; a
+//!   script of the session that calls after that (SPEC 0.320) opens a new one.
 //!   `serverInfo`, `instructions` and `tools/list` are cached per server for an hour.
 //! - A result over [`UPSTREAM_INLINE`] is stored as a short-lived artifact of the owner, linked
 //!   to the session, which the relay downloads; over [`UPSTREAM_MAX`] the call is a tool error.
@@ -875,7 +876,10 @@ async fn run(
     }
     // A server signed in with OAuth that refuses its token gets one refreshed token more.
     let mut outcome = match credentials(app, &row, false).await {
-        Ok(h) => dispatch(app, &row, &h, caller.id, up).await,
+        Ok(h) => {
+            script_call_line(app, &caller, up).await;
+            dispatch(app, &row, &h, caller.id, up).await
+        }
         Err(e) => Err(e),
     };
     if row.auth == "oauth" && matches!(outcome, Err(UpErr::SignIn(_))) {
@@ -893,6 +897,32 @@ async fn run(
     };
     set_status(app, row.id, None).await;
     encode(app, &caller, &row.name, result).await
+}
+
+/// The longest line of a script's call the hub stores.
+const SCRIPT_CALL_LINE_MAX: usize = 2048;
+
+/// The `system script_call` line the worker sent with a script's `tools/call` (SPEC 0.320), stored
+/// in the caller's session now that the call is about to go to the server: it is there whatever
+/// becomes of the call after (a timeout, the worker's cancel). Not for the OAuth retry. A failure
+/// to store it is logged and the call goes on.
+async fn script_call_line(app: &AppState, caller: &db::SessionRow, up: &McpUpstream) {
+    let Some(text) = up
+        .script_call
+        .as_deref()
+        .filter(|_| up.method == "tools/call")
+    else {
+        return;
+    };
+    let mut end = text.len().min(SCRIPT_CALL_LINE_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Err(e) =
+        crate::events::system(app, caller, crate::events::SCRIPT_CALL, &text[..end]).await
+    {
+        tracing::warn!(session_id = %caller.id, "the line of a script's call not stored: {e:#}");
+    }
 }
 
 /// The headers to send the server: the owner's, and with OAuth its access token (refreshed when

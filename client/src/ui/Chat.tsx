@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type WorkerLimits } from '../api';
 import type { AppState } from '../app';
-import { ArtifactStore, formatSize, type LinkCache } from '../artifacts';
+import { ArtifactStore, formatSize, sharedLinks } from '../artifacts';
 import { copyText } from '../clipboard';
 import { homeScreenApp, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
@@ -44,6 +44,7 @@ import {
   IconStop,
 } from './icons';
 import { APPROVER_MINUTES, AUTO_NEEDS_ANTHROPIC, MODE_LABELS, MODE_TEXTS, ROOM_MODE_LABELS, approverConfirm, approverForLabel, approverName, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modeRuntime, modelName, shownModel, spendLabel } from './labels';
+import { LiveCardsBlock, cardActions } from './LiveCard';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
@@ -79,21 +80,6 @@ const losesScrollInGesture = () => {
   const ua = navigator.userAgent;
   return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\/|Edg\//.test(ua);
 };
-
-/** The signed links of all chats of the page, one map: a chat opened again gets the same links
- *  while they live, and the browser shows its images from its cache. Emptied whenever the
- *  hub's socket opens: a hub restarted without `HQC_ARTIFACT_KEY` signs with a new key. The
- *  metadata stays per chat opened (a page unpublished elsewhere shows so on the next open). */
-const linkCaches = new WeakMap<AppState, LinkCache>();
-function sharedLinks(app: AppState): LinkCache {
-  let links = linkCaches.get(app);
-  if (!links) {
-    const fresh: LinkCache = new Map();
-    app.socket.onState((s) => s === 'open' && fresh.clear());
-    linkCaches.set(app, (links = fresh));
-  }
-  return links;
-}
 
 /** `focusSeq`: scroll to that event once it is loaded and mark it (a search hit, SPEC §15).
  *  `sessions`: a window 900–1079 px wide, "Sessions" at the left of the header. */
@@ -184,6 +170,9 @@ export function Chat({
   // The worker's service session (SPEC §10.2): requests and log lines, no input.
   const system = info?.system ?? false;
   const t = chat.timeline;
+  // The session's live cards (SPEC 0.313) and what their pages need: the theme of this chat.
+  const liveCards = system ? [] : app.cards.of(sessionId);
+  const cardHost = cardActions(app, artifacts, project, info);
   // How the feed draws the agent's thinking (SPEC §3 User): the user's setting.
   const thinking = app.thinkingName();
   // The state comes over the socket, late after an answer of this client: the request is
@@ -299,6 +288,7 @@ export function Chat({
     resend: (op) => chat.resend(op),
     discard: (op) => chat.discard(op),
     artifacts,
+    cardHost,
     workspaceRoot: path,
     system,
     folder: rulesHref && workspace
@@ -1466,7 +1456,8 @@ export function Chat({
       {/* The list also holds the agent's background commands, which only background_tasks counts. */}
       {/* The wakeups and cron jobs of the agent and the session's schedules wait while it is idle. */}
       {/* The task list while a task is not done. */}
-      {(goal !== null ||
+      {(liveCards.length > 0 ||
+        goal !== null ||
         lead.length > 0 ||
         hasOpenTasks(t.tasks) ||
         (info?.subagents ?? 0) > 0 ||
@@ -1475,6 +1466,14 @@ export function Chat({
         t.liveSchedules.length > 0 ||
         schedules) && (
         <LiveSubagents
+          cards={
+            liveCards.length > 0 ? (
+              <LiveCardsBlock
+                cards={liveCards}
+                actions={cardHost}
+              />
+            ) : undefined
+          }
           goal={goal ? { ...goal, running: STOPPABLE.has(state), onClear: inputShown ? clearGoal : undefined } : undefined}
           tasks={t.tasks}
           lead={lead}

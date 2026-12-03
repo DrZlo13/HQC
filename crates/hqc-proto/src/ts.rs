@@ -39,6 +39,7 @@ macro_rules! types {
         v.visit::<crate::event::LiveSchedule>();
         v.visit::<crate::event::LiveKind>();
         v.visit::<crate::event::ApiRetry>();
+        v.visit::<crate::event::CardState>();
         v.visit::<crate::event::RequestSubagent>();
         v.visit::<crate::event::TaskUsage>();
         v.visit::<crate::event::CostTokens>();
@@ -112,6 +113,7 @@ macro_rules! types {
         v.visit::<crate::api::SearchHit>();
         v.visit::<crate::api::InputRequest>();
         v.visit::<crate::api::SideQuestionRequest>();
+        v.visit::<crate::api::CardPressRequest>();
         v.visit::<crate::api::InputResponse>();
         v.visit::<crate::api::Artifact>();
         v.visit::<crate::api::ArtifactUrl>();
@@ -140,6 +142,7 @@ macro_rules! types {
         v.visit::<crate::client_frame::ClientFrame>();
         v.visit::<crate::client_frame::ServerFrame>();
         v.visit::<crate::client_frame::SessionSummary>();
+        v.visit::<crate::client_frame::LiveCard>();
         v.visit::<crate::frame::Envelope<()>>();
         v.visit::<crate::frame::Ack>();
         v.visit::<crate::frame::Activity>();
@@ -244,6 +247,7 @@ macro_rules! types {
         v.visit::<crate::mcp::ReplyFile>();
         v.visit::<crate::mcp::AttachCall>();
         v.visit::<crate::mcp::PublishCall>();
+        v.visit::<crate::mcp::CardCall>();
         v.visit::<crate::skills::SkillRef>();
     }};
 }

@@ -17,6 +17,7 @@ import type { ArtifactStore } from '../artifacts';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
 import { AttachmentView, PendingAttachments, type ViewedArtifact } from './attachments';
 import { ContextMenu } from './ContextMenu';
+import { CardBlock, type CardHost } from './LiveCard';
 import {
   artifactPage,
   askTarget,
@@ -141,6 +142,8 @@ export interface ChatActions {
   viewArtifact?(a: ViewedArtifact): void;
   /** Metadata and signed links of artifacts; without it attachments are plain cards. */
   artifacts?: ArtifactStore;
+  /** What the page of a live card that ended needs (SPEC 0.313); without it the card is its head. */
+  cardHost?: CardHost;
   /** Wall clock, injectable for tests. */
   now?: () => number;
   /** The session's folder on the worker (absolute): a request touching a path outside it
@@ -647,6 +650,13 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
     case 'side.answer':
       // Drawn in its question's block; the timeline gives no item for it.
       return null;
+    case 'card':
+      return <CardBlock start={event.payload} end={actions.timeline.cardEnd(event.payload.card_id)?.payload} host={actions.cardHost} />;
+    case 'card.ended':
+      // Drawn in the block of the card's start; the timeline gives no item for it.
+      return null;
+    case 'card.state':
+      // The hub sends the values as a frame of their own (`card.state`), never as an event.
     case 'agent.reaction':
       // A mark on the message it is on (SPEC 0.311); the timeline gives no item for it.
       return null;

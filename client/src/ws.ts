@@ -1,5 +1,5 @@
 // WebSocket /api/ws (SPEC §6): `subscribe {session_id, after_seq}` per open chat,
-// `subscribe_summary` for the session list and the open requests. Frames are flat JSON (crates/hqc-proto
+// `subscribe_summary` for the session list, the open requests and the live cards. Frames are flat JSON (crates/hqc-proto
 // client_frame). On every (re)connect the client repeats each subscription from the last
 // `seq` it has seen. Where the browser can inflate, the connection asks for `?deflate=raw`: the
 // hub then sends binary messages, one raw DEFLATE stream with a sync flush after each frame, each
@@ -7,9 +7,11 @@
 
 import {
   parseServerFrame,
+  type CardValues,
   type ClientFrame,
   type DeliveryChange,
   type HqcEvent,
+  type LiveCard,
   type OpenRequest,
   type SessionSummary,
 } from './proto';
@@ -112,6 +114,8 @@ export class HubSocket {
   private readonly subs = new Map<string, SessionSubscriber>();
   private readonly summaryListeners = new Set<(s: SessionSummary[], whole: boolean) => void>();
   private readonly requestListeners = new Set<(r: OpenRequest[]) => void>();
+  private readonly cardListeners = new Set<(c: LiveCard[]) => void>();
+  private readonly cardStateListeners = new Set<(cardId: string, values: CardValues, full: boolean) => void>();
   private readonly stateListeners = new Set<(s: ConnState) => void>();
   /** Per session, the `subscribe` frames sent on this socket that the hub has not answered yet:
    *  it answers each, also one of a subscription that was left meanwhile, so an old answer must
@@ -174,6 +178,19 @@ export class HubSocket {
   onRequests(fn: (r: OpenRequest[]) => void): () => void {
     this.requestListeners.add(fn);
     return () => this.requestListeners.delete(fn);
+  }
+
+  /** The user's live cards, whole each time (SPEC 0.313), and the values of one that changed
+   *  (`cards`, `card.state`); they come with the summary subscription, so a listener also needs
+   *  `onSummary`. */
+  onCards(fn: (c: LiveCard[]) => void): () => void {
+    this.cardListeners.add(fn);
+    return () => this.cardListeners.delete(fn);
+  }
+
+  onCardState(fn: (cardId: string, values: CardValues, full: boolean) => void): () => void {
+    this.cardStateListeners.add(fn);
+    return () => this.cardStateListeners.delete(fn);
   }
 
   onState(fn: (s: ConnState) => void): () => void {
@@ -295,6 +312,12 @@ export class HubSocket {
         break;
       case 'requests':
         for (const fn of this.requestListeners) fn(frame.requests);
+        break;
+      case 'cards':
+        for (const fn of this.cardListeners) fn(frame.cards);
+        break;
+      case 'card.state':
+        for (const fn of this.cardStateListeners) fn(frame.card_id, frame.values, frame.full);
         break;
       case 'error':
         console.warn('hub ws error', frame.code, frame.message, frame.session_id ?? '');

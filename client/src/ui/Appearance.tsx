@@ -23,6 +23,22 @@ export function tileBackground(p: Project): string {
   return alpha(colorHex(p.color), 0.24);
 }
 
+/** A project's tile on a phone: its icon on its color at ~24 %; `named` where nothing else on
+ *  the row names the project for a screen reader. */
+export function PhoneTile({ p, named }: { p: Project; named?: boolean }) {
+  return (
+    <span
+      class="phone-tile"
+      style={{ background: tileBackground(p) }}
+      role={named ? 'img' : undefined}
+      aria-label={named ? projectName(p) : undefined}
+      aria-hidden={named ? undefined : true}
+    >
+      <ProjectGlyph p={p} />
+    </span>
+  );
+}
+
 const EMOJIS = ['🔌', '⚡', '📡', '🛰️', '🤖', '🧪', '⚛️', '🎮', '🔧', '🧠', '🐙', '🌿', '🔥', '🧩', '🦊', '📟'];
 const MODES = [
   { id: 'emoji', label: 'Emoji' },

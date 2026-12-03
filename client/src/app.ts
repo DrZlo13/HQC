@@ -29,6 +29,7 @@ import type {
 import { PROJECT_SORT_NAMES, optAgentOptions } from './proto';
 import { deleteDeviceArtifacts, deviceArtifactCache, laterArtifactCache, noArtifactCache, type ArtifactCache } from './artifactcache';
 import { deleteDeviceHistory, deviceHistoryCache, laterHistoryCache, noHistoryCache, type HistoryCache } from './historycache';
+import { HangMarks, LiveCards } from './livecards';
 import { ChatSession, type OutgoingFile } from './session';
 import { storedLook, storedTheme, storedThinking, type DeviceLayout } from './theme';
 import { projectName } from './ui/Appearance';
@@ -276,6 +277,10 @@ export class AppState {
   connTried = false;
   /** Every open request of the user, oldest first, as the hub last sent it (T37). */
   requests: OpenRequest[] = [];
+  /** The user's live cards with their values (SPEC 0.313). */
+  readonly cards = new LiveCards();
+  /** The frames of live cards whose page has not answered yet, kept over a reload. */
+  readonly hangMarks = new HangMarks();
   /** By project id: the user's list order (T50), as the hub last gave it; `loadOrder`. */
   readonly orders = new Map<string, SessionOrder>();
   /** Projects whose order came from the hub on this page load, not only from storage. */
@@ -355,6 +360,8 @@ export class AppState {
       if (s !== 'connecting') this.connTried = true;
       this.changed();
     });
+    // A card started or ended; its values go to its frames only.
+    this.cards.onList(() => this.changed());
     const list = loadList();
     if (list) {
       for (const p of list.projects) this.projects.set(p.id, p);
@@ -504,6 +511,8 @@ export class AppState {
       this.userKnown.resolve();
     }
     this.socket.onRequests((list) => this.setRequests(list));
+    this.socket.onCards((list) => this.cards.set(list));
+    this.socket.onCardState((id, values, full) => this.cards.apply(id, values, full));
     this.socket.onSummary((list, whole) => this.mergeSummary(list, whole));
     this.socket.start();
     this.watchPageLeave(globalThis as unknown as Window);
@@ -514,12 +523,21 @@ export class AppState {
    *  at once; `keepalive` lets the request outlive the page (T50). The list is kept for the
    *  next load then too. */
   watchPageLeave(win: Window): void {
+    // A page loaded in a background tab gets no `visibilitychange` until it is shown.
+    this.hangMarks.setVisible(win.document.visibilityState !== 'hidden');
     win.addEventListener('pagehide', () => {
       this.commitArchive(true);
       this.rememberList();
+      this.hangMarks.setVisible(false);
+    });
+    // A page restored from the back-forward cache gets no `visibilitychange` in every engine.
+    win.addEventListener('pageshow', (e) => {
+      if (e.persisted) this.hangMarks.setVisible(win.document.visibilityState !== 'hidden');
     });
     win.document.addEventListener('visibilitychange', () => {
-      if (win.document.visibilityState !== 'hidden') return;
+      const hidden = win.document.visibilityState === 'hidden';
+      this.hangMarks.setVisible(!hidden);
+      if (!hidden) return;
       this.commitArchive(true);
       this.rememberList();
     });

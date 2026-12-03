@@ -20,6 +20,7 @@
 //! carries the session's latest one (the "hub token").
 
 pub mod attach;
+pub mod card;
 pub mod daemon;
 pub mod local;
 pub mod pins;
@@ -139,6 +140,8 @@ struct Tokens {
     hub: Secret,
     /// Where the session's agent works, for `hqc_attach`.
     folders: attach::Folders,
+    /// What `hqc_card` checks of the session before it runs a script.
+    card: card::CardHome,
     /// The agent's process: the MCP server must descend from it.
     pid: AgentPid,
     /// The input of the turn the agent runs (or ran last), sent with its calls.
@@ -173,14 +176,22 @@ impl McpCalls {
     }
 
     /// The session's agent process starts with `token` in `folders`: its MCP server
-    /// authenticates with the token, and calls carry it until the next `session.start`.
-    pub fn bind(&self, session_id: Uuid, token: &Secret, folders: attach::Folders) {
+    /// authenticates with the token, and calls carry it until the next `session.start`. `card`:
+    /// what `hqc_card` runs a script by.
+    pub fn bind(
+        &self,
+        session_id: Uuid,
+        token: &Secret,
+        folders: attach::Folders,
+        card: card::CardHome,
+    ) {
         self.lock().sessions.insert(
             session_id,
             Tokens {
                 process: token.clone(),
                 hub: token.clone(),
                 folders,
+                card,
                 pid: AgentPid::Starting,
                 turn: None,
                 upstreams: vec![],
@@ -293,6 +304,14 @@ impl McpCalls {
             .sessions
             .get(&session_id)
             .map(|t| t.folders.clone())
+    }
+
+    /// What `hqc_card` runs a script of the session by.
+    pub fn card_home(&self, session_id: Uuid) -> Option<card::CardHome> {
+        self.lock()
+            .sessions
+            .get(&session_id)
+            .map(|t| t.card.clone())
     }
 
     /// The session's agent started as `pid` (`None`: its runtime knows no process).
@@ -413,6 +432,8 @@ fn same(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -425,7 +446,13 @@ mod tests {
             workspace: "/w".into(),
             workdir: "/w/sub".into(),
         };
-        m.bind(sid, &first, folders.clone());
+        let home = card::CardHome {
+            environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
+            restricted: false,
+            provider: false,
+        };
+        m.bind(sid, &first, folders.clone(), home.clone());
+        assert_eq!(m.card_home(sid), Some(home));
         assert_eq!(m.folders(sid), Some(folders));
         assert_eq!(m.pid(sid), Some(AgentPid::Starting));
         m.set_pid(sid, Some(42));

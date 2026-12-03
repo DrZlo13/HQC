@@ -140,6 +140,10 @@ pub const REGISTRY: &[HubTool] = &[
         run: |app, caller, c| Box::pin(crate::publish::tool(app, caller, c)),
     },
     HubTool {
+        name: hqc_proto::mcp::CARD,
+        run: |app, caller, c| Box::pin(crate::cards::tool(app, caller, c)),
+    },
+    HubTool {
         name: hqc_proto::mcp::RENAME,
         run: |app, caller, c| Box::pin(now(rename(app, caller, c.args.clone()))),
     },
@@ -500,9 +504,9 @@ impl ReadArgs {
 const READ_EVENTS: usize = 100;
 
 /// How many of the events whose serialized sizes `sizes` lists, nearest first, fit
-/// [`hqc_proto::mcp::MAX_ARGS`] bytes together; at least one if there is any.
-fn events_within_budget(sizes: impl Iterator<Item = usize>) -> usize {
-    let mut total = 0;
+/// [`hqc_proto::mcp::MAX_ARGS`] bytes less `spent` together; at least one if there is any.
+fn events_within_budget(sizes: impl Iterator<Item = usize>, spent: usize) -> usize {
+    let mut total = spent;
     let mut keep = 0;
     for n in sizes {
         total += n;
@@ -693,12 +697,38 @@ async fn read_session(app: &AppState, caller: &SessionRow, a: ReadArgs) -> ToolR
     // The agent never sees a side question or its answer, not in its own session either
     // (SPEC 0.232).
     events.retain(|e| !matches!(e["type"].as_str(), Some("side.question" | "side.answer")));
+    // The values of a card that ended are cut as those of a live one, up to the budget of a
+    // card (SPEC 0.313).
+    for e in &mut events {
+        if e["type"] == "card.ended" {
+            if let Some(values) = e["payload"]["values"].as_object() {
+                let mut budget = crate::cards::READ_BUDGET;
+                let (shown, left) = crate::cards::fit_values(values, &mut budget);
+                e["payload"]["values"] = Value::Object(shown);
+                if left > 0 {
+                    e["payload"]["values_left_out"] = json!(format!("{left} keys left out"));
+                }
+            }
+        }
+    }
+    // The live cards of the session, up to [`crate::cards::READ_BUDGET`] of the page's budget,
+    // on a page that is not of older events.
+    let (cards, cards_left) = if a.before_seq.is_none() {
+        crate::cards::read_of(app, s.id).await.map_err(internal)?
+    } else {
+        (Vec::new(), 0)
+    };
+    let spent = if cards.is_empty() {
+        0
+    } else {
+        Value::Array(cards.clone()).to_string().len()
+    };
     // Over the byte budget the far end of the page goes, but one event always stays.
     let sizes = events.iter().map(|e| e.to_string().len());
     let keep = if forward {
-        events_within_budget(sizes)
+        events_within_budget(sizes, spent)
     } else {
-        events_within_budget(sizes.rev())
+        events_within_budget(sizes.rev(), spent)
     };
     if forward {
         events.truncate(keep);
@@ -715,6 +745,12 @@ async fn read_session(app: &AppState, caller: &SessionRow, a: ReadArgs) -> ToolR
         "events": events,
         "last_seq": s.last_seq.max(0),
     });
+    if !cards.is_empty() {
+        out["cards"] = Value::Array(cards);
+    }
+    if cards_left > 0 {
+        out["cards_left_out"] = json!(format!("{cards_left} cards left out"));
+    }
     if let Some(first) = first {
         if !db::events_before(&app.db, s.id, first, 1, db::Withdrawn::Excluded)
             .await

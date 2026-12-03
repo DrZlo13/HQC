@@ -1,3 +1,5 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { defineConfig } from 'vitest/config';
 import type { BrowserCommand } from 'vitest/node';
 import preact from '@preact/preset-vite';
@@ -47,10 +49,55 @@ const copySelection: BrowserCommand<[field: string]> = async ({ page, frame }, f
   return pasted;
 };
 
+/** What the engine painted of the element `selector` of the test page, a PNG in base64: what no
+ *  computed style tells, such as the canvas an engine paints under a frame's document. */
+const elementShot: BrowserCommand<[selector: string]> = async ({ frame }, selector) =>
+  (await (await frame()).locator(selector).screenshot()).toString('base64');
+
+/** The CSP of an HTML artifact on the artifact domain (`CSP_HTML`, crates/hqc-hub/src/artifacts.rs). */
+const CSP_HTML =
+  "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+
+/** Documents served on ports of their own, by path: a live card's page as the hub serves it from
+ *  its artifact domain, another origin of the test page's site (the port is not part of a site). */
+const served = new Map<string, { html: string; csp: boolean }>();
+const servers: Server[] = [];
+
+async function documentServer(): Promise<number> {
+  const server = createServer((req, res) => {
+    const doc = served.get((req.url ?? '').split('?')[0]);
+    if (!doc) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      ...(doc.csp ? { 'content-security-policy': CSP_HTML } : {}),
+    });
+    res.end(doc.html);
+  });
+  await new Promise<void>((ok) => server.listen(0, ok));
+  // It does not keep the run from ending.
+  server.unref();
+  servers.push(server);
+  return (server.address() as AddressInfo).port;
+}
+
+/** Serves `html` at `path` on a port of its own (`index`: the first, second… such server, so that
+ *  two documents can have two origins) with `CSP_HTML` when `csp`; returns the port. */
+const serveDocument: BrowserCommand<[path: string, html: string, csp: boolean, index?: number]> = async (_, path, html, csp, index = 0) => {
+  served.set(path, { html, csp });
+  while (servers.length <= index) await documentServer();
+  return (servers[index].address() as AddressInfo).port;
+};
+
 declare module 'vitest/browser' {
   interface BrowserCommands {
     drag: (points: Point[]) => Promise<void>;
     copySelection: (field: string) => Promise<string>;
+    serveDocument: (path: string, html: string, csp: boolean, index?: number) => Promise<number>;
+    elementShot: (selector: string) => Promise<string>;
   }
 }
 
@@ -68,7 +115,7 @@ export default defineConfig({
       provider: playwright(),
       headless: true,
       instances: [{ browser: 'chromium' }, { browser: 'webkit' }],
-      commands: { drag, copySelection },
+      commands: { drag, copySelection, serveDocument, elementShot },
     },
   },
 });

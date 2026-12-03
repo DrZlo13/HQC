@@ -41,7 +41,7 @@ use croner::{
 use hqc_proto::{
     api::{CreateSchedule, PatchSchedule, Schedule, ScheduleList},
     event::{Chain, LiveSchedule},
-    frame::{McpCall, McpError, PermissionMode},
+    frame::{McpCall, McpError},
     mcp::error_code,
 };
 use serde::Deserialize;
@@ -729,38 +729,13 @@ async fn run_chain(app: &AppState, r: &ScheduleRow) -> anyhow::Result<Option<Val
     let Some(stored) = &r.chain else {
         return Ok(None);
     };
-    let mut c: Chain = serde_json::from_value(stored.clone())?;
-    let stored_cap = c.permission_cap.unwrap_or(PermissionMode::AllowAll);
-    if stored_cap == PermissionMode::Ask {
-        return Ok(Some(stored.clone()));
-    }
     let creator = match r.created_by {
         Some(id) => db::session(&app.db, id).await?,
         None => None,
     };
-    let lower = match &creator {
-        None => Some((PermissionMode::Ask, GONE_CREATOR.to_string())),
-        Some(s) => {
-            let mode = crate::peers::sender_mode(s);
-            if mode < stored_cap {
-                Some((mode, crate::peers::address(app, s).await?))
-            } else {
-                None
-            }
-        }
-    };
-    match (lower, &creator) {
-        (Some((mode, by)), _) => {
-            c.permission_cap = Some(mode);
-            c.capped_by = Some(by);
-        }
-        // An `auto` cap stored before 0.129 names no session: its creator stands for it.
-        (None, Some(s)) if stored_cap < PermissionMode::AllowAll && c.capped_by.is_none() => {
-            c.capped_by = Some(crate::peers::address(app, s).await?);
-        }
-        _ => {}
-    }
-    Ok(Some(serde_json::to_value(c)?))
+    Ok(Some(
+        crate::peers::capped_chain(app, stored, creator.as_ref()).await?,
+    ))
 }
 
 #[cfg(test)]

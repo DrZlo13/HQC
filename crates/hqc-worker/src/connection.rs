@@ -248,6 +248,8 @@ impl Connection {
         tracing::info!(%worker_id, "connected to hub");
         self.status.send_replace(Status::Connected { worker_id });
         self.link.set_online(true);
+        // Every live card's values go again, whole (SPEC 0.313).
+        self.link.cards().resync();
         let _ = self.inbound.send(Inbound::Connected).await;
 
         let why = match self.connected(&mut ws, stop).await {
@@ -355,7 +357,10 @@ impl Connection {
         let mut heartbeat = tokio::time::interval(self.opts.heartbeat);
         heartbeat.tick().await;
         let ready = self.link.outbox_ready.clone();
+        let cards = self.link.cards().clone();
+        let cards_wake = cards.wake();
         loop {
+            let cards_due = cards.next_due();
             tokio::select! {
                 _ = stop.cancelled() => {
                     self.flush(ws, &mut sent_upto, &mut in_flight).await;
@@ -376,6 +381,15 @@ impl Connection {
                     Some(d) => self.send_queued(ws, &mut sent_upto, &mut in_flight, true, &mut last_rx, d).await?,
                     None => return Ok(()),
                 },
+                // A live card's values (SPEC 0.313): only when no other direct frame waits, as
+                // they were read when they are sent, so that what a slow link has not taken yet
+                // is replaced by the latest and not queued behind.
+                _ = cards_wake.notified() => {}
+                _ = tokio::time::sleep_until(cards_due.unwrap_or_else(Instant::now)), if cards_due.is_some() && self.direct.is_empty() => {
+                    for frame in cards.take_frames(Instant::now()) {
+                        self.send_direct(ws, Direct { id: None, frame, after: None }).await?;
+                    }
+                }
                 m = ws.next() => {
                     last_rx = Instant::now();
                     match m {
@@ -570,6 +584,9 @@ impl Connection {
                     // Holder reports are acked with `{}`; a dropped event names itself.
                     if a.seq.is_none() && a.event_id.is_some() {
                         tracing::info!(event_id = %eid, "hub dropped the event: unknown session");
+                        self.link.cards().event_refused(eid);
+                    } else if a.seq.is_some() {
+                        self.link.cards().event_acked(eid);
                     }
                 }
             }
@@ -602,6 +619,7 @@ impl Connection {
                     tracing::error!(event_id = %eid, code = %e.code, "hub rejected an event, dropping it: {}", e.message);
                     let _ = self.link.outbox.remove(eid);
                     self.call_refused(eid, &e);
+                    self.link.cards().event_refused(eid);
                 }
                 Some(eid) => match self.link.outbox.failed(eid) {
                     Ok(Some(n)) if n >= MAX_EVENT_ATTEMPTS => {
@@ -610,6 +628,7 @@ impl Connection {
                             tracing::error!(event_id = %eid, "outbox delete failed: {e:#}");
                         }
                         self.call_refused(eid, &e);
+                        self.link.cards().event_refused(eid);
                     }
                     Ok(n) => {
                         tracing::warn!(event_id = %eid, code = %e.code, attempts = ?n, "hub error on an event, will resend after reconnect: {}", e.message);
@@ -693,6 +712,8 @@ fn frame_type(f: &HubFrame) -> &'static str {
         HubFrame::SessionSubagentHistory(_) => "session.subagent_history",
         HubFrame::SessionInputNow(_) => "session.input_now",
         HubFrame::SessionWithdraw(_) => "session.withdraw",
+        HubFrame::CardPress { .. } => "card.press",
+        HubFrame::CardStop { .. } => "card.stop",
         HubFrame::SessionKill { .. } => "session.kill",
         HubFrame::SessionPermissionMode { .. } => "session.permission_mode",
         HubFrame::SessionModel { .. } => "session.model",

@@ -148,6 +148,20 @@ export type CandidatesResult = {
   candidates: Array<Candidate>,
 };
 
+export type CardCall = {
+  artifact_id: string,
+  title: string,
+  command: string,
+  page_file: string,
+  replaces?: string | null,
+};
+
+export type CardPressRequest = {
+  id: string,
+};
+
+export type CardState = "live" | "done" | "stopped" | "failed" | "lost" | "unknown";
+
 export type Chain = {
   chain_id: string,
   depth: number,
@@ -653,6 +667,35 @@ export type Event = {
     from?: string | null,
   },
 } | {
+  "type": "card",
+  "payload": {
+    card_id: string,
+    request_id: string,
+    title: string,
+    command: string,
+    artifact_id: string,
+    boot_id: string,
+  },
+} | {
+  "type": "card.ended",
+  "payload": {
+    card_id: string,
+    state: CardState,
+    code?: number | null,
+    signal?: string | null,
+    error_tail: string,
+    values: { [key in string]: JsonValue },
+    artifact_id: string,
+  },
+} | {
+  "type": "card.state",
+  "payload": {
+    card_id: string,
+    values: { [key in string]: JsonValue },
+    full: boolean,
+    error_tail?: string | null,
+  },
+} | {
   type: string,
   payload: JsonValue,
 });
@@ -895,6 +938,35 @@ export type EventKind = {
     from?: string | null,
   },
 } | {
+  "type": "card",
+  "payload": {
+    card_id: string,
+    request_id: string,
+    title: string,
+    command: string,
+    artifact_id: string,
+    boot_id: string,
+  },
+} | {
+  "type": "card.ended",
+  "payload": {
+    card_id: string,
+    state: CardState,
+    code?: number | null,
+    signal?: string | null,
+    error_tail: string,
+    values: { [key in string]: JsonValue },
+    artifact_id: string,
+  },
+} | {
+  "type": "card.state",
+  "payload": {
+    card_id: string,
+    values: { [key in string]: JsonValue },
+    full: boolean,
+    error_tail?: string | null,
+  },
+} | {
   type: string,
   payload: JsonValue,
 };
@@ -1023,6 +1095,17 @@ export type HubFrame = {
 } | {
   "type": "session.withdraw",
   "payload": InputRef,
+} | {
+  "type": "card.press",
+  "payload": {
+    card_id: string,
+    id: string,
+  },
+} | {
+  "type": "card.stop",
+  "payload": {
+    card_id: string,
+  },
 } | {
   "type": "session.kill",
   "payload": {
@@ -1198,6 +1281,15 @@ export type Limits = {
 
 export type ListCandidates = {
   request_id: string,
+};
+
+export type LiveCard = {
+  card_id: string,
+  session_id: string,
+  title: string,
+  artifact_id: string,
+  values: { [key in string]: JsonValue },
+  started_at: string,
 };
 
 export type LiveKind = "agent" | "command" | "monitor" | "wakeup" | "cron" | "unknown";
@@ -1800,6 +1892,14 @@ export type ServerFrame = {
 } | {
   "type": "requests",
   requests: Array<OpenRequest>,
+} | {
+  "type": "cards",
+  cards: Array<LiveCard>,
+} | {
+  "type": "card.state",
+  card_id: string,
+  values: { [key in string]: JsonValue },
+  full: boolean,
 } | {
   "type": "pong",
 } | {

@@ -434,8 +434,11 @@ async fn serve(
                 let files = (tool == hqc_proto::mcp::SEND || tool == hqc_proto::mcp::ASK)
                     && args.get("files").is_some();
                 let publish = tool == hqc_proto::mcp::PUBLISH;
-                if tool == hqc_proto::mcp::ATTACH || files || publish {
-                    let Some(folders) = link.mcp().folders(sid) else {
+                let card = tool == hqc_proto::mcp::CARD;
+                if tool == hqc_proto::mcp::ATTACH || files || publish || card {
+                    let (Some(folders), Some(home)) =
+                        (link.mcp().folders(sid), link.mcp().card_home(sid))
+                    else {
                         fail(
                             error_code::UNAVAILABLE,
                             "the session's agent no longer runs".into(),
@@ -448,11 +451,25 @@ async fn serve(
                     let mut g = preparing.lock().unwrap();
                     let task = tokio::spawn(async move {
                         let args = if files {
-                            attacher.prepare_files(sid, &folders, args).await
+                            attacher
+                                .prepare_files(sid, &folders, args)
+                                .await
+                                .map(|a| (a, None))
                         } else if publish {
-                            attacher.prepare_publish(sid, &folders, args).await
+                            attacher
+                                .prepare_publish(sid, &folders, args)
+                                .await
+                                .map(|a| (a, None))
+                        } else if card {
+                            attacher
+                                .prepare_card(sid, &folders, &home, args)
+                                .await
+                                .map(|(a, run)| (a, Some(run)))
                         } else {
-                            attacher.prepare(sid, &folders, args).await
+                            attacher
+                                .prepare(sid, &folders, args)
+                                .await
+                                .map(|a| (a, None))
                         };
                         // Held until the call is in `open`: an EOF meanwhile then sees it.
                         let mut p = prep.lock().unwrap();
@@ -460,8 +477,8 @@ async fn serve(
                             return;
                         }
                         match args {
-                            Ok(args) => {
-                                send_call(&link, &attacher, &out, &open, sid, id, &tool, args)
+                            Ok((args, run)) => {
+                                send_call(&link, &attacher, &out, &open, sid, id, &tool, args, run)
                             }
                             Err(e) => {
                                 let _ = out.send(FromDaemon::Result {
@@ -475,7 +492,7 @@ async fn serve(
                     g.insert(id, task.abort_handle());
                     continue;
                 }
-                send_call(&link, &attacher, &out_tx, &open, sid, id, &tool, args);
+                send_call(&link, &attacher, &out_tx, &open, sid, id, &tool, args, None);
             }
         }
     }
@@ -603,7 +620,8 @@ fn local_failed(link: &HubLink, sid: Uuid, server: &str, code: &str, detail: &st
 }
 
 /// Sends `mcp.call` for the connection's call `id` and hands its `mcp.result` back; the files
-/// of an `hqc_ask` reply are downloaded first (T41).
+/// of an `hqc_ask` reply are downloaded first (T41). `card`: the script of an `hqc_card` call,
+/// run once the hub's answer allows it.
 #[allow(clippy::too_many_arguments)]
 fn send_call(
     link: &HubLink,
@@ -614,6 +632,7 @@ fn send_call(
     id: u64,
     tool: &str,
     args: serde_json::Value,
+    card: Option<super::card::CardRun>,
 ) {
     let fail = |code: &str, message: &str| {
         let _ = out_tx.send(FromDaemon::Result {
@@ -651,8 +670,13 @@ fn send_call(
                 }
             }
         }
+        // The call is no longer open for a cancel: what it was answered with is carried out.
         if open.lock().unwrap().remove(&id).is_none() {
             return;
+        }
+        if let (Some(card), Ok(answer)) = (card, &mut outcome) {
+            let answer = answer.take();
+            outcome = super::card::run(&link, sid, rid, card, answer).await;
         }
         let (result, error) = match outcome {
             Ok(r) => (Some(r), None),

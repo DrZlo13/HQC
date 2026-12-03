@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true };
-const socket = { onState: () => {}, onRequests: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
+const socket = { onState: () => {}, onRequests: () => {}, onCards: () => {}, onCardState: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 /** The hub as `init` reaches it: `/api/me` answers `me`, no projects or sessions. */
 const hubApi = (me: Me) =>
   ({
@@ -122,7 +122,7 @@ it('Settings has one Look switch next to the theme; a pick goes to the hub as `P
 
 it("Compact's classes lift the feed width, swap the font, turn bubbles into plates with a gutter and name the projects", () => {
   const css = readFileSync(join(import.meta.dirname, '../src/styles.css'), 'utf8');
-  expect(css).toMatch(/:root\.feed-wide \.feed,\s*:root\.feed-wide \.composer,\s*:root\.feed-wide \.lockbar,\s*:root\.feed-wide \.live-agents-list \{\s*max-width: none;/);
+  expect(css).toMatch(/:root\.feed-wide \.feed,\s*:root\.feed-wide \.composer,\s*:root\.feed-wide \.lockbar,\s*:root\.feed-wide \.livecards,\s*:root\.feed-wide \.live-agents-list \{\s*max-width: none;/);
   expect(css).toMatch(/:root\.font-system \{\s*--sans: -apple-system,/);
   expect(css).not.toMatch(/time-in-gap/);
   // One column: the user's message is a plate across the feed, every other item has a gutter

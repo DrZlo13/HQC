@@ -142,8 +142,9 @@ describe("every example event renders", () => {
   // Transport only: the stream text, the subagents and the schedules above the input
   // (chat.test.tsx), and the token rate, which reaches the client as the session's
   // `output_per_s`; a retraction and the agent's task list are stored but not drawn, a side
-  // answer is drawn in its question's block, and the send that answered an ask whose question
-  // joined the target's turn is drawn as that ask's reply (SPEC 0.302, relay.test.tsx).
+  // answer is drawn in its question's block, the end of a live card in its card's (SPEC 0.313,
+  // livecards.test.tsx), and the send that answered an ask whose question joined the target's
+  // turn is drawn as that ask's reply (SPEC 0.302, relay.test.tsx).
   const names = readdirSync(WIRE)
     .filter(
       (f) =>
@@ -159,6 +160,7 @@ describe("every example event renders", () => {
         // A mark on the message it is on (SPEC 0.311), no item of its own.
         f !== "event.agent.reaction.json" &&
         !f.startsWith("event.side.answer") &&
+        !f.startsWith("event.card.ended") &&
         f !== "event.schedules.live.json",
     )
     .map((f) => f.replace(/\.json$/, ""));

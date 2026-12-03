@@ -1,0 +1,16 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-0000000001c3",
+  "seq": 62,
+  "ts": "2026-12-02T10:21:00Z",
+  "author": { "kind": "agent", "id": "0199f3a2-7c10-7000-8000-000000000001" },
+  "type": "card.ended",
+  "payload": {
+    "card_id": "0199f3a2-7c10-7000-8000-0000000000c2",
+    "state": "failed",
+    "code": 1,
+    "error_tail": "Traceback (most recent call last):\n  File \"scan.py\", line 3\nValueError: no frame",
+    "values": { "status": "error" },
+    "artifact_id": "0199f3a2-7c10-7000-8000-0000000000d2"
+  }
+}

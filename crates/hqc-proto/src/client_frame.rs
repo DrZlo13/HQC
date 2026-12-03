@@ -80,6 +80,20 @@ pub enum ServerFrame {
     Requests {
         requests: Vec<crate::api::OpenRequest>,
     },
+    /// Every live card of the sessions the user sees (since SPEC 0.313, §6): after `summary`,
+    /// and again, whole, whenever a card starts or ends. Transport only.
+    #[serde(rename = "cards")]
+    Cards { cards: Vec<LiveCard> },
+    /// The values of live card `card_id` changed (since SPEC 0.313, §6): with `full: false` only
+    /// the keys that changed (a `null` deletes its key), with `full: true` every value. The hub
+    /// sends the last values at the moment it sends, so a slow client gets fewer frames, not
+    /// stale ones. Transport only.
+    #[serde(rename = "card.state")]
+    CardState {
+        card_id: Uuid,
+        values: serde_json::Map<String, serde_json::Value>,
+        full: bool,
+    },
     #[serde(rename = "pong")]
     Pong {},
     #[serde(rename = "error")]
@@ -89,6 +103,20 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<Uuid>,
     },
+}
+
+/// A live card of `cards` (since SPEC 0.313, §6): its page is the HTML artifact `artifact_id` of
+/// the session, which the client opens by a signed link of its own; `values` are the card's
+/// values now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LiveCard {
+    pub card_id: Uuid,
+    pub session_id: Uuid,
+    pub title: String,
+    pub artifact_id: Uuid,
+    pub values: serde_json::Map<String, serde_json::Value>,
+    pub started_at: DateTime<Utc>,
 }
 
 /// The compact session line of `summary` / `session.summary` (SPEC §6, §17.1).
@@ -228,6 +256,11 @@ mod tests {
             "requests",
             include_str!("../examples/wire/client.requests.json"),
         ),
+        ("cards", include_str!("../examples/wire/client.cards.json")),
+        (
+            "card.state",
+            include_str!("../examples/wire/client.card.state.json"),
+        ),
         ("pong", include_str!("../examples/wire/client.pong.json")),
         ("error", include_str!("../examples/wire/client.error.json")),
     ];
@@ -249,6 +282,8 @@ mod tests {
             ServerFrame::Summary { .. } => "summary",
             ServerFrame::SessionSummary { .. } => "session.summary",
             ServerFrame::Requests { .. } => "requests",
+            ServerFrame::Cards { .. } => "cards",
+            ServerFrame::CardState { .. } => "card.state",
             ServerFrame::Pong {} => "pong",
             ServerFrame::Error { .. } => "error",
         }

@@ -8,8 +8,9 @@
 // only its description and run time. A timer, a wakeup or a cron job of the agent and a message
 // scheduled by the hub, has "in 12m 34s" instead, counting down to "due"; the line of a scheduled
 // message opens the list of the session's schedules (`schedulesList`) under the last of them.
-// The session's goal (`/goal`, SPEC 0.218) is the block's first row: the condition, the checks
-// so far, and what it expands to. The task list is the next row,
+// The session's live cards (SPEC 0.313, `cards`) stand first, above the rows. The session's goal
+// (`/goal`, SPEC 0.218) is the first row: the condition, the checks so far, and what it expands
+// to. The task list is the next row,
 // "Tasks: 3 of 7 completed" with what the agent does on its task in progress, while a task is not
 // done; it opens the list with a mark for each task. The main agent's row ("Main agent:", `lead`)
 // stands after them, while a turn is on or input waits. A `stoppable` line ends with a stop
@@ -151,6 +152,7 @@ export function LiveSubagents({
   history,
   now,
   onStop,
+  cards,
 }: {
   goal?: GoalBanner;
   tasks?: AgentTask[];
@@ -165,6 +167,8 @@ export function LiveSubagents({
   history?: SubagentHistoryOpener;
   now?: () => number;
   onStop?: (taskId: string) => Promise<void>;
+  /** The session's live cards, drawn before the rows. */
+  cards?: ComponentChildren;
 }) {
   const t = useNow(1000, agents.length + schedules.length > 0, now);
   const rows: Row[] = [
@@ -203,7 +207,8 @@ export function LiveSubagents({
     if (!tasksShown && tasksOpen) setTasksOpen(false);
   }, [tasksShown, tasksOpen]);
   const listOpen = shown !== null || (tasksShown && tasksOpen) || schedulesOpen;
-  if (!rows.length && !lead?.length && !goal && !tasksShown) return null;
+  const hasRows = rows.length > 0 || !!lead?.length || !!goal || tasksShown;
+  if (!hasRows && !cards) return null;
   const stop = (id: string) => {
     setStopping((s) => new Set(s).add(id));
     void onStop!(id).finally(() =>
@@ -216,69 +221,72 @@ export function LiveSubagents({
   };
   return (
     <section class="live-agents" aria-label="What the agent, its subagents and commands do now, and timers">
-      <ul class={listOpen ? 'live-agents-list live-agents-list-open' : 'live-agents-list'}>
-        {goal && <GoalRow goal={goal} />}
-        {tasksShown && <TasksRow tasks={tasks} open={tasksOpen} onToggle={() => setTasksOpen((o) => !o)} />}
-        {lead}
-        {rows.map((r) => {
-          const line = (
-            <>
-              <span class={`pulse-dot live-agents-dot ${r.timer ? 'live-agents-dot-still' : ''}`} aria-hidden="true" />
-              <span class="live-agents-what">
-                <RowText row={r} />
-              </span>
-              {r.right}
-            </>
-          );
-          // Beside the line that opens the history, not in it: a button holds no other.
-          const stopButton = r.stop && onStop && (
-            <button
-              type="button"
-              class="icon-btn live-agents-stop"
-              aria-label="Stop this task"
-              aria-describedby={`live-task-${r.key}`}
-              title="Stop this task"
-              disabled={stopping.has(r.stop)}
-              onClick={() => stop(r.stop!)}
-            >
-              <IconStop size={10} />
-            </button>
-          );
-          return (
-            <li key={r.key}>
-              <div class="live-agents-row">
-                {r.history ? (
-                  <button
-                    type="button"
-                    class="live-agents-opens"
-                    aria-expanded={shown === r.key}
-                    onClick={() => setOpen((o) => (o === r.key ? null : r.key))}
-                  >
-                    {line}
-                  </button>
-                ) : r.schedule ? (
-                  <button
-                    type="button"
-                    class="live-agents-opens"
-                    aria-expanded={schedulesOpen}
-                    title={schedulesOpen ? 'Hide the scheduled messages' : 'Show the scheduled messages'}
-                    onClick={onSchedules}
-                  >
-                    {line}
-                  </button>
-                ) : (
-                  line
-                )}
-                {stopButton}
-              </div>
-              {shown === r.key && history && <HistoryPanel taskId={r.key} history={history} />}
-            </li>
-          );
-        })}
-        {/* After the rows, so under the last "Scheduled:" line, as those come last; an item of its
-            own, so that the list, its scroll and its focus stay while those lines come and go. */}
-        {schedulesOpen && <li key="schedules-list">{schedulesList}</li>}
-      </ul>
+      {cards}
+      {hasRows && (
+        <ul class={listOpen ? 'live-agents-list live-agents-list-open' : 'live-agents-list'}>
+          {goal && <GoalRow goal={goal} />}
+          {tasksShown && <TasksRow tasks={tasks} open={tasksOpen} onToggle={() => setTasksOpen((o) => !o)} />}
+          {lead}
+          {rows.map((r) => {
+            const line = (
+              <>
+                <span class={`pulse-dot live-agents-dot ${r.timer ? 'live-agents-dot-still' : ''}`} aria-hidden="true" />
+                <span class="live-agents-what">
+                  <RowText row={r} />
+                </span>
+                {r.right}
+              </>
+            );
+            // Beside the line that opens the history, not in it: a button holds no other.
+            const stopButton = r.stop && onStop && (
+              <button
+                type="button"
+                class="icon-btn live-agents-stop"
+                aria-label="Stop this task"
+                aria-describedby={`live-task-${r.key}`}
+                title="Stop this task"
+                disabled={stopping.has(r.stop)}
+                onClick={() => stop(r.stop!)}
+              >
+                <IconStop size={10} />
+              </button>
+            );
+            return (
+              <li key={r.key}>
+                <div class="live-agents-row">
+                  {r.history ? (
+                    <button
+                      type="button"
+                      class="live-agents-opens"
+                      aria-expanded={shown === r.key}
+                      onClick={() => setOpen((o) => (o === r.key ? null : r.key))}
+                    >
+                      {line}
+                    </button>
+                  ) : r.schedule ? (
+                    <button
+                      type="button"
+                      class="live-agents-opens"
+                      aria-expanded={schedulesOpen}
+                      title={schedulesOpen ? 'Hide the scheduled messages' : 'Show the scheduled messages'}
+                      onClick={onSchedules}
+                    >
+                      {line}
+                    </button>
+                  ) : (
+                    line
+                  )}
+                  {stopButton}
+                </div>
+                {shown === r.key && history && <HistoryPanel taskId={r.key} history={history} />}
+              </li>
+            );
+          })}
+          {/* After the rows, so under the last "Scheduled:" line, as those come last; an item of its
+              own, so that the list, its scroll and its focus stay while those lines come and go. */}
+          {schedulesOpen && <li key="schedules-list">{schedulesList}</li>}
+        </ul>
+      )}
     </section>
   );
 }

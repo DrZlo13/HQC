@@ -456,6 +456,27 @@ pub struct LiveSchedule {
     pub timezone: String,
 }
 
+/// The largest value of one key of a live card, in bytes of its JSON (SPEC 0.313).
+pub const CARD_MAX_VALUE: usize = 256 * 1024;
+/// The largest of all values of a live card together, in bytes of their JSON.
+pub const CARD_MAX_VALUES: usize = 512 * 1024;
+
+/// How a live card stands (SPEC 0.313, §4): `live` while its script runs; `done` when the script
+/// exited with 0; `stopped` when the owner's ■, an archive or a replacement ended it; `failed`
+/// when it exited with another code or on a signal; `lost` when it died with the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum CardState {
+    Live,
+    Done,
+    Stopped,
+    Failed,
+    Lost,
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a row of `subagents.live` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1060,6 +1081,49 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
+    /// A live card started (since SPEC 0.313, §4): a page of the agent that a script keeps up
+    /// to date (`hqc_card`). Written by the worker when it runs `command`; the feed shows the
+    /// card at this place. `request_id` is the `hqc_card` call, `artifact_id` the page (an
+    /// artifact of kind `html`, which the event keeps from the artifact cleanup), `boot_id` the
+    /// worker's start the script runs under.
+    #[serde(rename = "card")]
+    Card {
+        card_id: Uuid,
+        request_id: String,
+        title: String,
+        command: String,
+        artifact_id: Uuid,
+        boot_id: Uuid,
+    },
+    /// A live card ended (since SPEC 0.313, §4): `state` is `done`, `stopped`, `failed` or
+    /// `lost`; `code` the script's exit code and `signal` the signal that killed it, when
+    /// there is one; `error_tail` the last of its stderr; `values` the card's last values (a
+    /// `data:` string over 32 KiB is replaced by a mark in the stored event, `<image N bytes>`).
+    #[serde(rename = "card.ended")]
+    CardEnded {
+        card_id: Uuid,
+        state: CardState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<String>,
+        error_tail: String,
+        values: serde_json::Map<String, serde_json::Value>,
+        artifact_id: Uuid,
+    },
+    /// The values of a live card (since SPEC 0.313, §4). Transport only, never stored, like
+    /// `subagents.live`: the worker sends it after the hub acked the card's `card` event, and
+    /// again, whole, for every live card after a reconnect. With `full: false` `values` holds
+    /// only the keys that changed and a `null` deletes its key; with `full: true` it is every
+    /// value and replaces the hub's. `error_tail` is the card's stderr tail, when it changed.
+    #[serde(rename = "card.state")]
+    CardState {
+        card_id: Uuid,
+        values: serde_json::Map<String, serde_json::Value>,
+        full: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_tail: Option<String>,
+    },
     /// An event type this build does not know; stored and passed on as is, not rendered.
     /// Never matches a known type: a known type with a bad payload is an error.
     #[serde(untagged)]
@@ -1100,6 +1164,9 @@ impl EventKind {
         "side.question",
         "side.answer",
         "agent.reaction",
+        "card",
+        "card.ended",
+        "card.state",
     ];
 }
 
@@ -1276,6 +1343,9 @@ mod tests {
         "side.question",
         "side.answer",
         "agent.reaction",
+        "card",
+        "card.ended",
+        "card.state",
     ];
 
     /// Wire examples shared with the TS client (`examples/wire/event.<type>.json`).
@@ -1372,6 +1442,15 @@ mod tests {
             "agent.reaction",
             include_str!("../examples/wire/event.agent.reaction.json"),
         ),
+        ("card", include_str!("../examples/wire/event.card.json")),
+        (
+            "card.ended",
+            include_str!("../examples/wire/event.card.ended.json"),
+        ),
+        (
+            "card.state",
+            include_str!("../examples/wire/event.card.state.json"),
+        ),
     ];
 
     const UNKNOWN_EXAMPLE: &str = include_str!("../examples/wire/event.unknown.json");
@@ -1405,6 +1484,9 @@ mod tests {
             EventKind::SideQuestion { .. } => "side.question",
             EventKind::SideAnswer { .. } => "side.answer",
             EventKind::AgentReaction { .. } => "agent.reaction",
+            EventKind::Card { .. } => "card",
+            EventKind::CardEnded { .. } => "card.ended",
+            EventKind::CardState { .. } => "card.state",
             EventKind::Unknown { .. } => return None,
         })
     }
@@ -1985,6 +2067,89 @@ mod tests {
             panic!("not subagents.live");
         };
         assert!(agents.iter().all(|a| a.retry.is_none()));
+    }
+
+    /// SPEC 0.313: a live card's end keeps its code or its signal, `card.state` is transport
+    /// only (no `seq`), a `null` in a partial one deletes a key, and a full one replaces them all.
+    #[test]
+    fn live_card_events_roundtrip() {
+        let read = |src: &str| {
+            let wire: Value = serde_json::from_str(src).unwrap();
+            let e: Event = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+            e
+        };
+        let e = read(include_str!(
+            "../examples/wire/event.card.ended.failed.json"
+        ));
+        let EventKind::CardEnded {
+            state,
+            code,
+            signal,
+            error_tail,
+            ..
+        } = &e.kind
+        else {
+            panic!("not card.ended: {:?}", e.kind);
+        };
+        assert_eq!(
+            (*state, *code, signal.as_deref()),
+            (CardState::Failed, Some(1), None)
+        );
+        assert!(error_tail.contains("ValueError"));
+        let e = read(include_str!(
+            "../examples/wire/event.card.ended.signal.json"
+        ));
+        let EventKind::CardEnded { code, signal, .. } = &e.kind else {
+            panic!("not card.ended");
+        };
+        assert_eq!((*code, signal.as_deref()), (None, Some("SIGKILL")));
+
+        let e = read(include_str!("../examples/wire/event.card.state.json"));
+        assert!(e.seq.is_none(), "card.state is not stored");
+        let EventKind::CardState {
+            values,
+            full,
+            error_tail,
+            ..
+        } = &e.kind
+        else {
+            panic!("not card.state");
+        };
+        assert!(!*full && error_tail.is_none());
+        assert_eq!(
+            values.get("eta"),
+            Some(&Value::Null),
+            "a null stays on the wire"
+        );
+        let e = read(include_str!("../examples/wire/event.card.state.full.json"));
+        let EventKind::CardState {
+            full, error_tail, ..
+        } = &e.kind
+        else {
+            panic!("not card.state");
+        };
+        assert!(*full);
+        assert_eq!(error_tail.as_deref(), Some("hqc: bad channel line"));
+
+        // The five states by name, and one from a newer worker reads as `Unknown`.
+        for (st, name) in [
+            (CardState::Live, "live"),
+            (CardState::Done, "done"),
+            (CardState::Stopped, "stopped"),
+            (CardState::Failed, "failed"),
+            (CardState::Lost, "lost"),
+        ] {
+            assert_eq!(serde_json::to_value(st).unwrap(), json!(name));
+            assert_eq!(
+                serde_json::from_value::<CardState>(json!(name)).unwrap(),
+                st
+            );
+        }
+        assert_eq!(
+            serde_json::from_value::<CardState>(json!("paused")).unwrap(),
+            CardState::Unknown
+        );
     }
 
     /// SPEC 0.232: a side question without an answer carries why in `error`, and no `text`.

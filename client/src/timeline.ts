@@ -95,6 +95,9 @@ export class Timeline {
   private readonly endsByTask = new Map<string, EventOf<"system">>();
   /** The `side.answer` with the lowest `seq` of each side question, by the question's `event_id` (SPEC 0.232). */
   private readonly sideAnswers = new Map<string, EventOf<"side.answer">>();
+  /** The last `card.ended` of each live card, by `card_id` (SPEC 0.313): the hub's own `lost`
+   *  can be followed by the end the worker sends after it. */
+  private readonly cardEnds = new Map<string, EventOf<"card.ended">>();
   /** Event ids a `retraction` took back (SPEC 0.179): not shown, also when they load later. */
   private readonly retracted = new Set<string>();
   private readonly requests = new Map<
@@ -305,6 +308,11 @@ export class Timeline {
       case "side.answer":
         earliest(this.sideAnswers, ev.payload.question, ev);
         break;
+      case "card.ended": {
+        const had = this.cardEnds.get(ev.payload.card_id);
+        if (!had || had.seq! < ev.seq!) this.cardEnds.set(ev.payload.card_id, ev);
+        break;
+      }
       case "approval.request":
       case "clarify.request":
         this.requests.set(ev.payload.request_id, ev);
@@ -469,6 +477,11 @@ export class Timeline {
     requestId: string,
   ): EventOf<"approval.request" | "clarify.request"> | undefined {
     return this.requests.get(requestId);
+  }
+
+  /** How live card `cardId` ended, once it did (SPEC 0.313). */
+  cardEnd(cardId: string): EventOf<"card.ended"> | undefined {
+    return this.cardEnds.get(cardId);
   }
 
   /** The runtime's answer to side question `eventId`, once it came (SPEC 0.232). */
@@ -708,6 +721,7 @@ export class Timeline {
     this.endsByCall.clear();
     this.endsByTask.clear();
     this.sideAnswers.clear();
+    this.cardEnds.clear();
     this.retracted.clear();
     this.requests.clear();
     this.keys.clear();
@@ -796,9 +810,10 @@ export class Timeline {
   }
 
   private buildItems(): Item[] {
-    // A side answer is drawn in its question's block (SPEC 0.232), not as an item of its own.
-    // An agent's reaction is a mark on the message it is on (SPEC 0.311), no item either.
-    const bySeq: Item[] = this.events().filter((e) => e.type !== "side.answer" && e.type !== "agent.reaction").map((e) => ({
+    // A side answer is drawn in its question's block (SPEC 0.232), the end of a live card in the
+    // block of its start (SPEC 0.313), not as items of their own. An agent's reaction is a mark on
+    // the message it is on (SPEC 0.311), no item either.
+    const bySeq: Item[] = this.events().filter((e) => e.type !== "side.answer" && e.type !== "card.ended" && e.type !== "agent.reaction").map((e) => ({
       kind: "event",
       key: this.keys.get(e.seq!) ?? `e${e.seq}`,
       event: e,

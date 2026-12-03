@@ -2640,7 +2640,7 @@ pub async fn running_turns(db: &PgPool) -> sqlx::Result<Vec<(Uuid, Option<Uuid>)
          WHERE s.turn_open AND NOT s.archived AND NOT s.last_turn_error AND s.locked_by <> 'vscode'
            AND NOT EXISTS (SELECT 1 FROM pending_requests p WHERE p.session_id = s.id
                            AND p.closed_at IS NULL
-                           AND p.kind IN ('approval', 'clarify', 'ask', 'move', 'secret', 'follow', 'publish'))
+                           AND p.kind IN ('approval', 'clarify', 'ask', 'move', 'secret', 'follow', 'publish', 'card'))
            AND NOT {UNANSWERED_FAILED_INPUT}",
     ))
     .fetch_all(db)
@@ -3128,14 +3128,49 @@ async fn insert(
             return Ok(existing_seq(db, e.event_id).await?.map(Inserted::Duplicate));
         }
     }
+    match insert_event_in(&mut tx, e).await? {
+        InsertedIn::New(row) => {
+            if let Some(user) = read_by {
+                set_read_cursor(&mut *tx, user, e.session_id, row.seq).await?;
+            }
+            tx.commit().await?;
+            Ok(Some(Inserted::New(row)))
+        }
+        InsertedIn::UnknownSession => Ok(Some(Inserted::UnknownSession)),
+        InsertedIn::Duplicate => {
+            tx.rollback().await?;
+            Ok(Some(
+                existing_seq(db, e.event_id)
+                    .await?
+                    .map_or(Inserted::UnknownSession, Inserted::Duplicate),
+            ))
+        }
+    }
+}
+
+/// What [`insert_event_in`] did.
+pub enum InsertedIn {
+    New(Box<EventRow>),
+    /// The `event_id` is stored already: nothing was written, the caller rolls back.
+    Duplicate,
+    UnknownSession,
+}
+
+/// Appends `e` to its session inside the caller's transaction: the next `seq` and the row, which
+/// the caller makes final by committing. Clients and side effects are told by the caller after
+/// the commit ([`crate::events::after_store`]).
+pub async fn insert_event_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    e: &NewEvent,
+) -> sqlx::Result<InsertedIn> {
     let Some(seq): Option<i64> = sqlx::query_scalar(
         "UPDATE sessions SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1 RETURNING last_seq",
     )
     .bind(e.session_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     else {
-        return Ok(Some(Inserted::UnknownSession));
+        return Ok(InsertedIn::UnknownSession);
     };
     let row = sqlx::query_as::<_, EventRow>(&format!(
         "INSERT INTO events ({EVENT_COLS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -3152,25 +3187,12 @@ async fn insert(
     .bind(&e.client_op_id)
     .bind(&e.delivery)
     .bind(e.delivered_at)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    match row {
-        Some(row) => {
-            if let Some(user) = read_by {
-                set_read_cursor(&mut *tx, user, e.session_id, row.seq).await?;
-            }
-            tx.commit().await?;
-            Ok(Some(Inserted::New(Box::new(row))))
-        }
-        None => {
-            tx.rollback().await?;
-            Ok(Some(
-                existing_seq(db, e.event_id)
-                    .await?
-                    .map_or(Inserted::UnknownSession, Inserted::Duplicate),
-            ))
-        }
-    }
+    Ok(match row {
+        Some(row) => InsertedIn::New(Box::new(row)),
+        None => InsertedIn::Duplicate,
+    })
 }
 
 pub async fn event(db: &PgPool, event_id: Uuid) -> sqlx::Result<Option<EventRow>> {
@@ -3182,7 +3204,7 @@ pub async fn event(db: &PgPool, event_id: Uuid) -> sqlx::Result<Option<EventRow>
     .await
 }
 
-async fn existing_seq(db: &PgPool, event_id: Uuid) -> sqlx::Result<Option<i64>> {
+pub(crate) async fn existing_seq(db: &PgPool, event_id: Uuid) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar("SELECT seq FROM events WHERE event_id = $1")
         .bind(event_id)
         .fetch_optional(db)
@@ -3530,6 +3552,58 @@ pub async fn open_request_for(
     worker_id: Option<Uuid>,
     approver_id: Option<Uuid>,
 ) -> sqlx::Result<Opened> {
+    open_request_inner(
+        db,
+        kind,
+        session_id,
+        request_id,
+        payload,
+        expires_at,
+        worker_id,
+        approver_id,
+        None,
+    )
+    .await
+}
+
+/// [`open_request_as`] for a request that needs no answer: it is written closed, with the mark
+/// of `allowed_by` that [`close_allowed`] would put on it, in the one statement, so a failure
+/// cannot leave it open with nobody to answer.
+pub async fn open_request_allowed(
+    db: &PgPool,
+    kind: &str,
+    session_id: Uuid,
+    request_id: &str,
+    payload: &Value,
+    worker_id: Option<Uuid>,
+    allowed_by: Uuid,
+) -> sqlx::Result<Opened> {
+    open_request_inner(
+        db,
+        kind,
+        session_id,
+        request_id,
+        payload,
+        None,
+        worker_id,
+        None,
+        Some(allowed_by),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn open_request_inner(
+    db: &PgPool,
+    kind: &str,
+    session_id: Uuid,
+    request_id: &str,
+    payload: &Value,
+    expires_at: Option<DateTime<Utc>>,
+    worker_id: Option<Uuid>,
+    approver_id: Option<Uuid>,
+    allowed_by: Option<Uuid>,
+) -> sqlx::Result<Opened> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/' || $2, 0))")
         .bind(session_id)
@@ -3541,8 +3615,13 @@ pub async fn open_request_for(
              SELECT EXISTS (SELECT 1 FROM pending_requests
                  WHERE session_id = $3 AND request_id = $4 AND kind <> $2 AND closed_at IS NULL) AS t
          ), ins AS (
-             INSERT INTO pending_requests (id, kind, session_id, request_id, payload, expires_at, worker_id, approver_id)
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE NOT (SELECT t FROM taken)
+             INSERT INTO pending_requests (id, kind, session_id, request_id, payload, expires_at, worker_id, approver_id, closed_at)
+             SELECT $1, $2, $3, $4,
+                    CASE WHEN $9::text IS NULL THEN $5::jsonb
+                         ELSE $5::jsonb || jsonb_build_object('allowed_by', $9::text) END,
+                    $6, $7, $8,
+                    CASE WHEN $9::text IS NULL THEN NULL ELSE now() END
+             WHERE NOT (SELECT t FROM taken)
              ON CONFLICT (session_id, kind, request_id) DO NOTHING
              RETURNING 1
          )
@@ -3556,6 +3635,7 @@ pub async fn open_request_for(
     .bind(expires_at)
     .bind(worker_id)
     .bind(approver_id)
+    .bind(allowed_by.map(|u| u.to_string()))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -3574,7 +3654,7 @@ pub async fn find_open_request(
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
          WHERE session_id = $1 AND request_id = $2 AND closed_at IS NULL
-           AND kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish')"
+           AND kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card')"
     ))
     .bind(session_id)
     .bind(request_id)
@@ -3814,7 +3894,7 @@ pub async fn open_requests_of_session(
 ) -> sqlx::Result<Vec<PendingRow>> {
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE session_id = $1 AND closed_at IS NULL AND kind IN ('approval', 'clarify', 'move', 'secret', 'publish')"
+         WHERE session_id = $1 AND closed_at IS NULL AND kind IN ('approval', 'clarify', 'move', 'secret', 'publish', 'card')"
     ))
     .bind(session_id)
     .fetch_all(db)
@@ -3827,7 +3907,7 @@ pub async fn open_requests_of_worker(
 ) -> sqlx::Result<Vec<PendingRow>> {
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests p
-         WHERE p.closed_at IS NULL AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'publish')
+         WHERE p.closed_at IS NULL AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'publish', 'card')
            AND p.session_id IN (SELECT id FROM sessions WHERE worker_id = $1)"
     ))
     .bind(worker_id)

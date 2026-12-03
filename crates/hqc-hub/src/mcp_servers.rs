@@ -1142,6 +1142,7 @@ async fn encode(
         caller.id,
         &format!("{RESULT_PREFIX}{server}.json"),
         "application/json",
+        hqc_proto::event::ArtifactKind::File,
         bytes,
     )
     .await

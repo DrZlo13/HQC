@@ -2882,6 +2882,8 @@ describe('the list on a reload', () => {
     const socket = {
       onState: (fn: (s: ConnState) => void) => (listeners.push(fn), () => {}),
       onRequests: () => () => {},
+      onCards: () => () => {},
+      onCardState: () => () => {},
       onSummary: () => () => {},
       start: () => {},
     } as unknown as HubSocket;

@@ -738,6 +738,15 @@ pub enum HubFrame {
     /// with `result` [`InputWithdrawnResult`]; one withdrawn is never acked and never failed.
     #[serde(rename = "session.withdraw")]
     SessionWithdraw(InputRef),
+    /// The owner pressed button `id` of the live card `card_id` (since SPEC 0.313): the worker
+    /// writes `id` and a newline to the card's script on its file descriptor 4. Answered with
+    /// `ack`, which does not wait for the script to read it.
+    #[serde(rename = "card.press")]
+    CardPress { card_id: Uuid, id: String },
+    /// Stop the live card `card_id` (since SPEC 0.313): the worker ends its script and the card
+    /// as `stopped`. Answered with `ack`, also for a card the worker does not run.
+    #[serde(rename = "card.stop")]
+    CardStop { card_id: Uuid },
     /// Terminate the agent process.
     #[serde(rename = "session.kill")]
     SessionKill { session_id: Uuid },
@@ -2255,6 +2264,8 @@ mod tests {
         "session.subagent_history",
         "session.input_now",
         "session.withdraw",
+        "card.press",
+        "card.stop",
         "session.kill",
         "session.permission_mode",
         "session.model",
@@ -2373,6 +2384,14 @@ mod tests {
         (
             "session.withdraw",
             include_str!("../examples/wire/hub.session.withdraw.json"),
+        ),
+        (
+            "card.press",
+            include_str!("../examples/wire/hub.card.press.json"),
+        ),
+        (
+            "card.stop",
+            include_str!("../examples/wire/hub.card.stop.json"),
         ),
         (
             "session.kill",
@@ -2714,6 +2733,8 @@ mod tests {
             HubFrame::SessionSubagentHistory(_) => "session.subagent_history",
             HubFrame::SessionInputNow(_) => "session.input_now",
             HubFrame::SessionWithdraw(_) => "session.withdraw",
+            HubFrame::CardPress { .. } => "card.press",
+            HubFrame::CardStop { .. } => "card.stop",
             HubFrame::SessionKill { .. } => "session.kill",
             HubFrame::SessionPermissionMode { .. } => "session.permission_mode",
             HubFrame::SessionModel { .. } => "session.model",

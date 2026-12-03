@@ -375,6 +375,70 @@ async fn quiet_import_and_live_release() {
     hub.finish().await;
 }
 
+/// A live card is the worker's own (SPEC 0.313): from the mirror, `card`, `card.ended` and
+/// `card.state` are dropped, so no card starts and nothing of them is in the session's feed.
+#[tokio::test]
+async fn a_live_card_does_not_come_through_the_mirror() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online_bare(&hub, &token, ROOT, hub.boot_id).await;
+    w.see_mirror_set = true;
+    let pid = project(&hub, "cad").await;
+    import_workspace(&hub, &mut w, &pid).await;
+    let runtime = Uuid::new_v4().to_string();
+    let prompt = record_event(
+        "user.message",
+        json!({"text": "old", "artifact_ids": []}),
+        true,
+    );
+    mirror_event(&mut w, &runtime, prompt, None, false).await;
+    let sid = sessions(&hub, &pid).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let before = hub.events(&sid).await.len();
+
+    let card = Uuid::new_v4();
+    let kinds = [
+        (
+            "card",
+            json!({"card_id": card, "request_id": "r", "title": "Taxi", "command": "true",
+                   "artifact_id": Uuid::new_v4(), "boot_id": hub.boot_id}),
+        ),
+        (
+            "card.ended",
+            json!({"card_id": card, "state": "done", "error_tail": "", "values": {},
+                   "artifact_id": Uuid::new_v4()}),
+        ),
+        (
+            "card.state",
+            json!({"card_id": card, "values": {"x": 1}, "full": false}),
+        ),
+    ];
+    for (ty, payload) in kinds {
+        let ack = mirror_event(
+            &mut w,
+            &runtime,
+            record_event(ty, payload, false),
+            None,
+            true,
+        )
+        .await;
+        assert!(ack["seq"].is_null(), "{ty}: {ack}");
+    }
+    let events = hub.events(&sid).await;
+    assert_eq!(events.len(), before, "{events:?}");
+    assert!(!events
+        .iter()
+        .any(|e| e["type"].as_str().is_some_and(|t| t.starts_with("card"))));
+    let cards: i64 = sqlx::query_scalar("SELECT count(*) FROM cards")
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+    assert_eq!(cards, 0);
+    hub.finish().await;
+}
+
 /// An imported session comes in read: its history, written before the hub had the session,
 /// is not unread, and what VS Code writes after the import is (SPEC §9.1).
 #[tokio::test]

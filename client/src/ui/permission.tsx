@@ -529,8 +529,9 @@ function PermissionCard({
 
   // Enter allows once, Esc denies: only for the request the chat gives the keys to, while
   // its card is on screen and the focus is not in a field.
-  // Never a publication (`hqc_publish`): a public link is made by a click on its button only.
-  const hotkeys = live && !busy && actions.hotkeyRequest === p.request_id && p.tool !== 'hqc_publish';
+  // Never a publication (`hqc_publish`) nor a live card (`hqc_card`): a public link is made and a
+  // script started by a click on its button only.
+  const hotkeys = live && !busy && actions.hotkeyRequest === p.request_id && p.tool !== 'hqc_publish' && p.tool !== 'hqc_card';
   useEffect(() => {
     if (!hotkeys) return;
     const doc = card.current?.ownerDocument;
@@ -557,9 +558,12 @@ function PermissionCard({
     return () => doc.removeEventListener('keydown', onKey);
   }, [hotkeys, p.request_id]);
 
-  // The hub's cards of an agent's `hqc_move` and `hqc_publish` (SPEC §7, §10.1) and of a move
-  // after the transcript (SPEC §9.2) have a worker request's form.
+  // The hub's cards of an agent's `hqc_move`, `hqc_publish` and `hqc_card` (SPEC §7, §10.1,
+  // 0.313) and of a move after the transcript (SPEC §9.2) have a worker request's form.
   const publish = v.worker && p.tool === 'hqc_publish' && !actions.system;
+  // `card` is the hub's own: it strips it from a worker's request, so a request that has it is the
+  // hub's card, not a worker's request of the same tool name.
+  const liveCard = v.worker && p.tool === 'hqc_card' && !actions.system && !!p.card;
   const title = v.worker
     ? p.tool === 'hqc_move' && !actions.system
       ? 'The agent asks to move this session'
@@ -567,7 +571,9 @@ function PermissionCard({
         ? 'Move this session after its transcript?'
         : publish
           ? 'The agent asks to publish'
-          : 'The worker asks for permission'
+          : liveCard
+            ? `Live card: ${p.card?.title ?? ''}`
+            : 'The worker asks for permission'
     : sheet && p.tool === 'Bash'
       ? p.subagent
         ? `${asker(p.subagent, '')}: run the command?`
@@ -641,9 +647,15 @@ function PermissionCard({
       {v.frame && (
         <div class="perm-what">
           <pre ref={frameBox}>
-            {v.shell && <span class="perm-prompt">$ </span>}
+            {(v.shell || liveCard) && <span class="perm-prompt">$ </span>}
             {v.frame}
           </pre>
+        </div>
+      )}
+      {liveCard && p.card?.replaces && p.card.replaces_title && (
+        <div class="perm-note">
+          <IconInfo />
+          <span>Stops {p.card.replaces_title}</span>
         </div>
       )}
       {frameScrolls && (
@@ -693,7 +705,7 @@ function PermissionCard({
               disabled={busy}
               onClick={() => answer(once)}
             >
-              {publish ? 'Publish' : optionLabel(once)}
+              {publish ? 'Publish' : liveCard ? 'Run' : optionLabel(once)}
               {!sheet && hotkeys && <kbd class="kbd">⏎</kbd>}
             </button>
           )}

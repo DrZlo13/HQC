@@ -145,6 +145,33 @@ export function statusVars(base: Theme = 'warm'): Record<string, string> {
   return out;
 }
 
+/** The theme of a live card's page (SPEC 0.313), as the variables of hqc's set in it: the base
+ *  and the project's color, the status colors, and the platform's own fonts (the page's CSP lets
+ *  in no font but `data:`). */
+export function cardTheme(projectColor: string, base: Theme = 'warm'): Record<string, string> {
+  const B = BASES[base] ?? BASES.warm;
+  const S = B.light ? STATUS_LIGHT : STATUS;
+  const c = projectColor;
+  return {
+    'color-scheme': B.light ? 'light' : 'dark',
+    '--hqc-bg': B.bg,
+    '--hqc-surface': B.surface,
+    '--hqc-text': B.text,
+    '--hqc-text2': B.text2,
+    '--hqc-muted': B.muted,
+    '--hqc-border': B.border,
+    '--hqc-code': B.code,
+    '--hqc-accent': c,
+    '--hqc-accent-ink': '#15120F',
+    '--hqc-accent-line': mix(c, B.bg, 0.5),
+    '--hqc-ok': S.online,
+    '--hqc-wait': S.waiting,
+    '--hqc-danger': S.danger,
+    '--hqc-sans': "-apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif",
+    '--hqc-mono': 'ui-monospace, Menlo, monospace',
+  };
+}
+
 /** The looks as the Settings page offers them (SPEC §3 User), the same on every device. */
 export const LOOKS: { id: LookName; label: string }[] = [
   { id: 'compact', label: 'Compact' },

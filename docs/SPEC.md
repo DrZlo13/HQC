@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.312, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
+Version 0.313, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -160,6 +160,22 @@ Cloudflare Access (SSO), workers through a separate route with their own tokens 
   has no origin of its own, sees no cookies, reaches no API of the hub and loads only its own
   files. The link is a random id, not derived from the content: it cannot be found from the
   files or from another publication.
+- A live card (since 0.313, `hqc_card`, §7) runs a command of the agent on the worker's machine
+  outside the agent's process, and it outlives the agent. Its run is allowed as a Bash call is:
+  in `ask`, and in a session with an approver, only the worker owner's `once` on the card of the
+  session's request runs it; in `auto` and `allow_all` the hub allows it at once. What is
+  accepted: in `auto` the command does not pass Claude Code's classifier, which would see a Bash
+  call; the worker's `deny` rules (§14) stop it, checking the command and each part of it between
+  shell operators, but not the rules of the CLI's settings files nor commands in a script file it
+  runs. The worker runs only a card the hub allowed, and the hub stores only a `card` event that
+  matches the allowed request (the card's id, its page, its title and its command), so a worker
+  cannot make a card the owner did not allow; a compromised hub can, as it can answer any
+  request. The card's page is an artifact under the CSP of HTML on the artifact domain (§12): no
+  network, no origin of its own, the client's messages only. A script's failure wakes the agent
+  with a message in the owner's name whose text is partly the script's stderr (an API's answer,
+  say), quoted as a JSON string in which only what reads as the mark of a room's or another
+  session's line is escaped (§7.1). The turn it starts is capped as the turn that made the
+  card, and counts in the chain's limits (T39, T40, §7).
 - A colleague with access to a shared project is limited by grants (§11) and by the worker
   owner's confirmations (§10).
 
@@ -591,7 +607,7 @@ the last upload of the same file or the last input with it.
 
 ### PendingRequest
 Open requests that survive a hub restart: `kind`
-(approval/clarify/ask/worker_approval/move/secret/follow/publish/mcp_call), `session_id`,
+(approval/clarify/ask/worker_approval/move/secret/follow/publish/card/mcp_call), `session_id`,
 `request_id`, `payload`, `expires_at`, `from_session_id`, `from_event_id`, `worker_id`
 (for ask and mcp_call: whom to give the result to), `result` (filled in when the answer has
 been received but not yet delivered to the worker). Since 0.300 `approver_id`: the session an
@@ -674,6 +690,30 @@ hub carries out at once every such row closed without a `result` that carries th
 when it is connected, or after its `hello`. A publication done before the stop answers from its
 `attachment` with the link the artifact has then.
 
+A `card` (since 0.313) is a row of the session whose agent called `hqc_card` (§7): `request_id`
+— the `mcp.call`'s, `worker_id` — the session's worker, `payload` — the hub's `approval.request`
+(`tool: hqc_card`, the command as `description`, options `once` "Run" / `deny`, `card: {title,
+command, replaces, replaces_title}`, §4) plus `card.artifact_id`, the page the worker uploaded;
+no `expires_at`, `result` — the `mcp.result` frame. In `ask` (and in a session
+with an approver) it is opened and waits for the worker owner's answer as a `publish` does, at
+most one open per session; an allowed one is closed first, without a `result`, and filled in
+once the page is wrapped (§12), and on start the hub carries out every such row closed without
+a `result` that carries `allowed_by`, at once, as a `publish`. In `auto` and `allow_all` the row
+is written closed with `allowed_by` (the owner's id) in the one statement that opens it, its
+result filled in right after, and no event of the request is stored. The hub stores a worker's
+`card` event only for such a closed, marked row (§4).
+
+### Card
+Since 0.313 (table `cards`, hub migration `0071_cards`): a live card, one per `card` event the
+hub took (§4, §7): `id` (the card's id, `card_id`), `session_id` (deleted with the session),
+`title`, `artifact_id` (its page, an `html` artifact, §12; no foreign key: the events keep the
+artifact from the cleanup), `state` (`live` until it ends, then `done`, `stopped`, `failed` or
+`lost`), `started_at`, `ended_at`, `ended_by` (`worker` or `hub`), `chain` (the chain of the
+agent's turn that made the card, else null for a human's own turn; the wake of a failed card
+carries it, §7). The card's values are not stored: the hub keeps the latest ones of a
+live card in memory, with the tail of the script's errors, and writes the last ones into
+`card.ended`.
+
 ### ApnsDevice
 Since 0.301 (§16): a user's Apple device that takes notices over APNs: `id`, `user_id`,
 `token` (the APNs device token in hex, unique), `sandbox` (a development build), `notice_key`
@@ -704,7 +744,7 @@ the client renders only them. The "source" column is the component that produces
 
 | type | payload | source |
 |---|---|---|
-| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's message, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's `agent.message` the piece is in, `quote` the selected text, `at` the letters and digits of that message before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
+| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's message, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's `agent.message` the piece is in, `quote` the selected text, `at` the letters and digits of that message before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, no chain, stored with the `card.ended`); mirror — prompts from the Claude Code transcript (§9.1) |
 | `agent.delta` | `text`, `reset?` (since 0.161: `true` when the runtime abandoned the attempt that wrote the text so far, which the hub and the client drop, and (since 0.208) the thinking being written with it, §6, §8.1; `text` is then empty; absent when false), `thinking?` (since 0.208: `true` for a piece of the agent's thinking being written, not of its answer; absent when false; §6, §8.1) | adapter; transport only, not written to the database |
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind` and `stoppable`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
@@ -713,7 +753,7 @@ the client renders only them. The "source" column is the component that produces
 | `agent.thinking` | `text` | adapter, if the runtime provides it |
 | `tool.call` | `call_id`, `tool`, `args_preview` | adapter |
 | `tool.result` | `call_id`, `result_preview`, `error` (bool), `error_text?` (short error text; since 0.194 an opened call row in the client shows it only when it is not the start of `result_preview`, which the Claude Code adapter cuts from the same text), `duration_ms?`, `artifact_id?` (a diff or a large result, §12; since 0.180 the Claude Code adapter's whole text of a result longer than `result_preview`, its first 2 MiB, kind `text`, §8.1), `artifact_ids[]?` (since 0.180: the result's images, kind `image`, in order; absent when none, §8.1) | adapter |
-| `approval.request` | `request_id`, `tool`, `description`, `args_preview?`, `options[{id, label, canonical, grant?}]`, `expires_at?`, `policy_hint?` (allow/deny), `rule_suggestions?[{part, rule?}]`, `secret?{name, kind, vault?, vault_field?, reads_vault?}`, `subagent?{task_id, description}` (since 0.181: the subagent that asks, §10.1; absent for the agent itself and a subagent the adapter does not know) | adapter; `options` are **the agent's real options**, `canonical` ∈ once/session/always/deny/deny_always for the client's buttons (since 0.213 also the option ids `server_session` and `server_always`, canonical `session` and `always`, on an MCP tool's card, §10.1); `args_preview` (since 0.207) — the call's arguments as `tool.call.args_preview` carries them (the same limit and form), so a card that does not stand right after its call (a subagent's, another session's, one in the Requests list) shows the whole command and every argument; absent from an older worker; `grant` of an option (since 0.207) — what choosing it grants besides this call: `{place, rules?[], exact?}`, `place` ∈ `session` (the worker's session rules, until the process ends) / `local_settings` (Claude Code writes the rules to `.claude/settings.local.json` at the root of the git repository containing the session's cwd, §8.1), `rules` — as Claude Code writes a rule, `toolName` or `toolName(ruleContent)`, at most 10, each at most 256 bytes (a rule cut there ends with `…`; past 10 the tenth item is `… N more`, the count of the rules not listed, which the option grants as well), `exact` — the exact call is allowed too; no field — the option grants nothing more (`once`, `deny`) or the worker does not say; `policy_hint` — the call matches an `allow` or `deny` rule of the worker's `[permissions]` block (§14); no field — it matches neither; the client labels the card with it; `rule_suggestions` (since 0.52, T48) — the hqc rules the worker suggests for "Allow in this folder" (§10.1): one per simple part of a Bash command (`rule` absent when it has none for that part), the tool name for another tool; absent for a session without a workspace and for a command the worker's matcher cannot split; since 0.180 `reason?` — why the runtime asks (Claude Code: `decision_reason`, at most 1024 bytes; since 0.217, for a call an ask rule caught, the rule's tool and settings file, §8.1), `display_name?` — the runtime's name of the tool (at most 256 bytes), both absent when blank, and `human_only?` — `true` when only a person may answer it (§8.1): its `options` are `once` and `deny`, it has no `rule_suggestions`, and the hub's `auto_approve` leaves it to the owner (§10.1); absent when false. The client shows `reason` under the card's title and names the tool by `display_name` when there is one, an MCP server's tool as `<tool> (<server>)` (the runtime's `display_name` of one drops the server); `secret` (since 0.147) — only in the hub's card of an `hqc_secret` (`tool: hqc_secret`, `author {kind: system}`, §7): the name and kind (`secret`, `ssh_key`) asked for and, since 0.216, the Vaultwarden entry the agent named and, since 0.243, the field of it the agent named (`vault_field`) and `reads_vault` (§7); the hub drops it from a worker's event. Since 0.300 (§10.1) the worker adds `turn_cap?` (`ask` or `auto`: the cap of the lowered turn the call stands in, §7.1, the agent's or a subagent's of it while that turn runs; absent — no lowered turn), `approver_mode?` (`true`: the session has its approver flag on the worker now, §5.3), `ask_rule?` (`true`: an ask rule of the runtime's settings caught the call, §8.1) and `safety_check?` (`true`: the runtime marks the call a safety check — Claude Code's `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends also for a safety check inside a compound command of type `subcommandResults`); the hub adds `approver?{session_id, address}` (the request is given to the session's approver) or `handover?{why: unavailable, approver}` (the session has an approver that cannot be asked now, so the card is the owner's at once), and drops both from a worker's event |
+| `approval.request` | `request_id`, `tool`, `description`, `args_preview?`, `options[{id, label, canonical, grant?}]`, `expires_at?`, `policy_hint?` (allow/deny), `rule_suggestions?[{part, rule?}]`, `secret?{name, kind, vault?, vault_field?, reads_vault?}`, `subagent?{task_id, description}` (since 0.181: the subagent that asks, §10.1; absent for the agent itself and a subagent the adapter does not know) | adapter; `options` are **the agent's real options**, `canonical` ∈ once/session/always/deny/deny_always for the client's buttons (since 0.213 also the option ids `server_session` and `server_always`, canonical `session` and `always`, on an MCP tool's card, §10.1); `args_preview` (since 0.207) — the call's arguments as `tool.call.args_preview` carries them (the same limit and form), so a card that does not stand right after its call (a subagent's, another session's, one in the Requests list) shows the whole command and every argument; absent from an older worker; `grant` of an option (since 0.207) — what choosing it grants besides this call: `{place, rules?[], exact?}`, `place` ∈ `session` (the worker's session rules, until the process ends) / `local_settings` (Claude Code writes the rules to `.claude/settings.local.json` at the root of the git repository containing the session's cwd, §8.1), `rules` — as Claude Code writes a rule, `toolName` or `toolName(ruleContent)`, at most 10, each at most 256 bytes (a rule cut there ends with `…`; past 10 the tenth item is `… N more`, the count of the rules not listed, which the option grants as well), `exact` — the exact call is allowed too; no field — the option grants nothing more (`once`, `deny`) or the worker does not say; `policy_hint` — the call matches an `allow` or `deny` rule of the worker's `[permissions]` block (§14); no field — it matches neither; the client labels the card with it; `rule_suggestions` (since 0.52, T48) — the hqc rules the worker suggests for "Allow in this folder" (§10.1): one per simple part of a Bash command (`rule` absent when it has none for that part), the tool name for another tool; absent for a session without a workspace and for a command the worker's matcher cannot split; since 0.180 `reason?` — why the runtime asks (Claude Code: `decision_reason`, at most 1024 bytes; since 0.217, for a call an ask rule caught, the rule's tool and settings file, §8.1), `display_name?` — the runtime's name of the tool (at most 256 bytes), both absent when blank, and `human_only?` — `true` when only a person may answer it (§8.1): its `options` are `once` and `deny`, it has no `rule_suggestions`, and the hub's `auto_approve` leaves it to the owner (§10.1); absent when false. The client shows `reason` under the card's title and names the tool by `display_name` when there is one, an MCP server's tool as `<tool> (<server>)` (the runtime's `display_name` of one drops the server); `secret` (since 0.147) — only in the hub's card of an `hqc_secret` (`tool: hqc_secret`, `author {kind: system}`, §7): the name and kind (`secret`, `ssh_key`) asked for and, since 0.216, the Vaultwarden entry the agent named and, since 0.243, the field of it the agent named (`vault_field`) and `reads_vault` (§7); the hub drops it from a worker's event. Since 0.300 (§10.1) the worker adds `turn_cap?` (`ask` or `auto`: the cap of the lowered turn the call stands in, §7.1, the agent's or a subagent's of it while that turn runs; absent — no lowered turn), `approver_mode?` (`true`: the session has its approver flag on the worker now, §5.3), `ask_rule?` (`true`: an ask rule of the runtime's settings caught the call, §8.1) and `safety_check?` (`true`: the runtime marks the call a safety check — Claude Code's `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends also for a safety check inside a compound command of type `subcommandResults`); the hub adds `approver?{session_id, address}` (the request is given to the session's approver) or `handover?{why: unavailable, approver}` (the session has an approver that cannot be asked now, so the card is the owner's at once), and drops both from a worker's event; `card?{title, command, replaces, replaces_title}` (since 0.313) — only in the hub's card of an `hqc_card` (`tool: hqc_card`, `author {kind: system}`, §7): the card's title and command, the id of the card the call replaces (`null` without `replaces`) and that card's title (`null` also when the card named is no live card of the session, which the new one then does not stop); the hub drops it from a worker's event |
 | `approval.response` | `request_id`, `option_id`, `by` (user id, `auto` or, since 0.300, `approver`), `message?` (the user's text instead of the call, only with a `deny`/`deny_always` option, §10.1; an approver's text to the asking agent), since 0.300 `approver?{session_id, address}` (with `by: approver`) and `stopped?` (`true`: an approver's deny without a text, which stopped the turn, §16) | client, or the hub with `auto_approve` or an approver's `hqc_decide` (§7) |
 | `approval.cancel` | `request_id`, `reason` (timeout/stopped/worker_restart/archived, since 0.180 withdrawn — the runtime withdrew its request, §8.1; the client says "withdrawn") | adapter, worker or hub. An answer from another device is not a cancellation: the first answer closes the request, the second gets `409 request_closed` (§10.1) |
 | `approval.handover` | `request_id`, `why` (declined/timeout/unavailable/mode_changed), `note?` (the approver's, with `declined`), `approver{session_id, address}`, `request` (the fields of the request's card: a copy of its `approval.request` payload) | hub, since 0.300 (§10.1): a request an approver had is the owner's now; the client shows the card with a line above its buttons, the hub pushes it and counts it unread |
@@ -730,6 +770,9 @@ the client renders only them. The "source" column is the component that produces
 | `side.question` | `text`, `during_text?` (set by the hub as on a `user.message`: the agent's text or thinking was being written when it was asked; absent when false; §6) | hub only (since 0.232): a side question the owner asked the session's agent with `POST /api/sessions/{id}/side_question` (§6, §17.5), authored by the owner, stored and sent to clients like any event; it has no `delivery`, and the agent is given neither it nor its answer as input. The feed shows it with its answer as one block |
 | `side.answer` | `question` (the `event_id` of its `side.question`), `text?`, `error?` | adapter (since 0.232): the runtime's answer to that question, stored when it comes, authored by the session's agent; exactly one of `text` (the answer, as Markdown) and `error` (why there is none) is set. A question has one answer: the hub stores a worker's `side.answer` only when `question` is a `side.question` of the same session that has no answer yet (an answer sent again after a lost `ack` gets its `seq`), and acknowledges any other without a `seq`, as it does an event for a session that is not the worker's; a client shows the answer with the lowest `seq`. It stands outside the agent's turn: it opens none and closes none (§17.5) |
 | `agent.reaction` | `seq`, `at`, `len`, `quote?`, `emoji?`, `meaning?`, `from_session_id`, `from?` | hub (since 0.311) on `hqc_react` (§7), authored by the reacting session's agent, no chain: its reaction to a piece of a message of this session, a `user.message` of the owner or a `peer.message` (`seq`). `at` and `len` count the letters and digits of the message's text before and in the piece as an owner's reaction does (lowercased; the hub does not apply NFKC, which the client's search for the nearest occurrence makes up for); without `quote` the reaction is on the whole message (`at` 0, `len` all of them). `emoji` and `meaning` are those of the owner's agent reactions (§3 User) when the agent reacted; absent: the agent took its reaction on that piece back. The latest one for the same `seq`, `at` and `len` counts. It opens no turn, pushes nothing and is not unread; the feed shows it on the message (§6). A fork's copy re-points `seq` to the copy's `seq` of the message, or leaves the reaction out when that message is not copied |
+| `card` | `card_id`, `request_id`, `title`, `command`, `artifact_id`, `boot_id` (`event.card.json`) | worker (since 0.313), authored by the session's agent, through the outbox: a live card started, its script running (`hqc_card`, §7, §17.3). `request_id` is the `hqc_card` call, `artifact_id` the card's page (the wrapped document, an `html` artifact of the session, §12), `boot_id` the worker's start the script runs under. The hub stores it, and makes the card's row (§3 Card) in the same transaction, only when the session's `card` request with that `request_id` is closed with `allowed_by` and its result names this `card_id` and page and the request this title and command; any other, and a second `card` of a card that has a row, is acked without a `seq` (the worker then stops the script). A card whose `boot_id` is not the worker's current one (it came out of the outbox of a worker that is gone) is ended `lost` by the hub at once, and one of an archived session `stopped`, with `card.stop` to the worker. The feed shows the card at this place (§6). It neither opens nor closes a turn, and no event of a card reaches the turn watchdog (§17.3) |
+| `card.ended` | `card_id`, `state` (`done`, `stopped`, `failed`, `lost`; another value reads as "unknown"), `code?`, `signal?`, `error_tail`, `values`, `artifact_id` (`event.card.ended*.json`) | worker (since 0.313), authored by the agent, through the outbox, when the script ended: `done` — it exited with 0, `failed` — with another code (`code`) or on a signal (`signal`, its name, `SIGKILL`), or the worker could not wait for it (neither field); `stopped` — a stop that was asked for (■, a replacement, an archive); `lost` — the worker itself stopped. `error_tail` is the last 4 KiB of the script's stderr and the worker's notes (§17.3), `values` the card's last values, `artifact_id` the page. Also the hub, authored `{kind: system}`, with the values and the tail it holds: `lost` when the worker restarted (a new `boot_id` in `hello`) or was revoked, `stopped` when the session is archived or the owner's ■ comes while the worker is offline. A card ends once: the first end stored wins, the hub's `lost` excepted, which the worker's own end coming later from its outbox replaces (both stay in the feed, the client shows the one with the highest `seq`); any other second end is acked without a `seq`. In the stored event a `data:` image string over 32 KiB is the mark `<image N bytes>`. A worker's `failed` also stores, in the same transaction, the owner's `user.message` that wakes the agent (§7) |
+| `card.state` | `card_id`, `values`, `full`, `error_tail?` (`event.card.state*.json`) | worker (since 0.313), directly, never through the outbox; transport only, not written to the database, no `seq`: the values of a live card. With `full: false` `values` holds the keys that changed, a `null` deleting its key; with `full: true` every value, replacing the hub's. `error_tail` — the card's error tail, when it changed. The hub takes it, before it looks the session up, only for a live card of a session of this worker (after a hub restart it finds the card in `cards`), keeps the values in memory, as long as merged they take at most 512 KiB as JSON (a frame past that is dropped, the values before it kept), and tells the clients of the session's owner (`card.state`, §6); it answers a card that is not live or not of this worker's session (one that ended, one deleted with its session) with `card.stop`, and drops the values of a card whose values it holds from another worker |
 
 `system` codes (the list is open; the client shows an unknown code as text):
 
@@ -837,6 +880,13 @@ Rules:
   latest rate in memory while it is above 0 and drops the rates of a worker's sessions when that
   worker disconnects or says `hello` again (the worker sends a rate above 0 again after
   `hello.ack`), and a session's when it or its project is deleted.
+- `card.state` (since 0.313) goes to clients as a frame of its own (`card.state`, §6), not as an
+  event, and is not saved either. The hub keeps a live card's latest values and error tail in
+  memory until the card ends, when `card.ended` stores them; after a hub restart a card has no
+  values until its worker sends them again, whole, which it does for every live card on every
+  connect (§5.4). The hub takes `card` and `card.ended` of an archived session too (it ends such a
+  card itself) and drops all three types from a `mirror.event` (§9.2): a card is taken only from
+  the worker that runs it, checked against the request that allowed it.
 - History is never rewritten: besides an input's `delivery` and `delivered_at` (§3 Event), the
 one change of a stored event is `joined` (and, since 0.221, `joined_after`) of a person's
 `user.message` (since 0.112, §17.2), since 0.172 of a room's input to its agent (§7.1.1) and
@@ -1422,6 +1472,16 @@ MCP calls (worker → hub → worker):
 - `session.steer` {session_id, text} — intervene in a turn without interrupting it, if the
   runtime supports it (Hermes: `/steer`, §8.2.1); otherwise `error`.
 - `session.kill` {session_id} — terminate the agent process.
+- `card.press` {card_id, id} → `ack` (since 0.313, `hub.card.press.json`) — the owner pressed
+  the button `id` of the live card `card_id` (§6): the worker writes `id` and a newline to the
+  card's script on its descriptor 4 (§17.3), without waiting for the script to read it; a press
+  the pipe does not take is dropped and the card's error tail says "hqc: press dropped". Acked at
+  once, also for a card the worker does not run, which then gets nothing.
+- `card.stop` {card_id} → `ack` (since 0.313, `hub.card.stop.json`) — stop the live card
+  `card_id`: the worker ends its script (§17.3) and the card as `stopped`. Sent on the owner's ■,
+  on a replacement (`hqc_card` `replaces`, §7), on archiving and deleting the session, and to
+  every `card.state` of a card the hub does not take (§4). Acked at once, also for a card the
+  worker does not run.
 - `session.permission_mode` {session_id, permission_mode, approver?} → `ack` (since 0.42, T38) —
   the user switched the session's mode (§6). The worker decides as for `session.start` (`auto` only
   with `allow_auto`, `allow_all` only with `allow_all`, no `auto` on a provider); a running agent switches at once,
@@ -1729,7 +1789,17 @@ MCP calls (worker → hub → worker):
   The worker does not report workspaces (since 0.16; the hub no longer reads the iteration 1
   field `capabilities.workspace_path`): workspaces are created in the hub (§3, §6) and checked by
   the worker against `allowed_roots`.
-- `event` {event} → `ack` (`session_id` is inside the event)
+- `event` {event} → `ack` (`session_id` is inside the event). Since 0.313 a live card's `card`
+  and `card.ended` (§4) go through the outbox; the worker sends no `card.state` of a card before
+  the hub acked its `card` with a `seq`, and an ack of that `card` without a `seq`, a refusal or a
+  drop of it after its retries stops the script and forgets the card, with no `card.ended`.
+  `card.state` goes directly, never queued: the worker holds every live card's current values and
+  the keys changed since its last frame, and the connection takes the due frames, each with the
+  values as they are then, only while its queue of other direct frames is empty, at most one a
+  card in 200 ms; so a slow link carries the latest values instead of a backlog, and the frames
+  of other sessions do not wait behind a card's. A frame over 1 MiB (§20) is not sent and the
+  card's error tail says "hqc: update too large". On every connect the next frame of every live
+  card carries all its values (`full: true`) and its error tail.
 - `session.state` {session_id, process_state, runtime_session_id?, locked_by, title?, held_by?, commands?,
   command_info?, permission_mode?}
   — `title`: the title the runtime gave the session (§8.1); the worker repeats the last one in
@@ -1905,7 +1975,8 @@ MCP calls (worker → hub → worker):
   too_large`, an unknown `kind` `400`. Since 0.180 also a tool result's whole text and its
   images (§8.1), with their `Content-Type`. Since 0.209, for `hqc_publish` (§7):
   `x-hqc-artifact-kind: site` with the zip the worker packed, stored as `application/zip`; a
-  `site` is always a new record (`201`).
+  `site` is always a new record (`201`). Since 0.313, for `hqc_card` (§7): the page file with
+  `x-hqc-artifact-kind: html`.
 
 ## 6. Client ↔ Hub protocol
 
@@ -2505,6 +2576,17 @@ the rest is marked "later"):
   `subagents.live`: Claude Code stops a task of the session by its id, and the session is the
   user's own. A `task_id` longer than 128 bytes or with U+0000: `400 bad_request`; service
   session: `409 system_session`
+- `POST /api/cards/{id}/press` {id} → `{sent: true}` (since 0.313, `api.card.press.request.json`;
+  `write` level on the card's session, as `/stop`) — a button of the live card `id` was pressed:
+  `card.press` to the session's worker (§5.3), whose script reads the button's `id` (§17.3).
+  The answer does not wait for the worker. A card that is not live, or whose worker is not
+  connected: `409 card_not_live`; a button id over 256 bytes or with a line break: `400
+  bad_request`; an unknown card: `404`.
+- `POST /api/cards/{id}/stop` → `{sent}` (since 0.313; `write` level) — the owner's ■ of a live
+  card: `card.stop` to the session's worker (`sent: true`), which ends the card `stopped`; with
+  the worker not connected the hub ends the card `stopped` itself (`sent: false`), and the
+  worker, when it comes back, gets `card.stop` for the card's first `card.state` (§4). A card
+  that is not live: `409 card_not_live`; an unknown card: `404`.
 - `GET /api/sessions/{id}/subagents/{task_id}/history[?after=<event_id>]` → `{events[],
   truncated, continues?, task?}` (since 0.181, `task` since 0.271; `read` level, as `GET
   .../events`; `api.subagent_history.json`): the worker's `session.subagent_history` result without
@@ -2637,7 +2719,7 @@ the rest is marked "later"):
   (outside `/api`, §12); for the worker: `GET /worker/artifacts/{id}` (§5.3)
 - `GET /api/requests` → `{requests[]}` (`api.requests.json`, since 0.41, T37): every open
   request (`approval`, `clarify`, `worker_approval`, since 0.76 `move`, since 0.95 `follow`,
-  since 0.209 `publish`) in the user's sessions that are not
+  since 0.209 `publish`, since 0.313 `card`) in the user's sessions that are not
   archived, oldest first, the workers' service sessions included. An item is `{session_id,
   request_id, kind, address, title, worker_id?, worker_name?, system?, event, waiting[]}`:
   `address` (`<project-slug>/<session-slug>`), `title` and the worker of the request's session,
@@ -2963,10 +3045,11 @@ session, below). "⋯" (since 0.206) holds the list's order — State, Recent an
 shown checked, none while Reorder runs — and "Reorder…"; then "New room…" (§7.1.1); then, on a
 phone, whose project screen has no bar to right-click, Add to (Remove from) favorites, and the
 end of the bar's menu above: Project settings…, Archive project (Restore) and Delete project….
-Under the head the scrolling list: a new session's "Draft" while one is open (below), the
-project's favorites (§3 Favorite) under the name "Favorites" and their count as any group's, then
-the groups (below); another project's list opens at its top (since 0.211), not at the scroll the
-previous one left. A row is a dot — amber
+Under the head the scrolling list: a new session's "Draft" while one is open (below), (since
+0.313, on a desktop, not in Reorder) the user's live cards under the name "Live cards" and their
+count (§6 `cards`, below), the project's favorites (§3 Favorite) under the name "Favorites" and
+their count as any group's, then the groups (below); another project's list opens at its top
+(since 0.211), not at the scroll the previous one left. A row is a dot — amber
 waiting, red error, the project color pulsing while it works, an empty ring idle, `</>` while it
 is open in VS Code and not working there, (since 0.206) the pause sign, muted and titled
 "Paused", for a paused session that neither works nor waits (one still ending its turn keeps its
@@ -3145,7 +3228,9 @@ before the state line and its tile at the end, without a menu, a working one's d
 project's color, its unread count blue and "Draft" in the secondary text. Its head is one row:
 the title with that menu (kept while the page is open), "Requests" with the count (amber, as
 what waits for the user), the search, the settings and the avatar; the workers line is at the
-bottom, and a project archived from there shows its "Archived «name» · Undo" there. A project's
+bottom, and a project archived from there shows its "Archived «name» · Undo" there. Since 0.313
+both views begin with the user's live cards under "Live cards" and their count (§6 `cards`,
+below). A project's
 row has its tile (with the bar's stripe running around it, at the bar's speed, while one of its
 sessions works and none waits), its name (bold with unread events; in Spacious "N waiting · N
 running" under it), then a running mark in the project's own color with how many work, the amber
@@ -3842,6 +3927,33 @@ it is `truncated` once any was dropped; a reply without `continues` takes its pl
 passes no `after`. A second click closes it, one is open at a time, and it goes with its line
 when the subagent ends.
 The same on a phone, as wide as the block.
+Since 0.313 the session's live cards (`cards` below, §7 `hqc_card`) stand first in the block,
+above all its rows, oldest first, and the block shows for them alone; together they take at most
+45 % of the chat's height and scroll inside it. A card is a head and its page. The head has the
+card's title, "Live", the time since it started, ticking every second, "worker offline" while the
+session's worker is offline, the note of a press or a stop that failed ("Press not delivered"
+until a press is taken; "Not stopped: <reason>"), and ■ ("Stop the card's script"), which sends
+`POST /api/cards/{id}/stop` and stays disabled for 10 s after the hub took it, so that a card
+its worker did not stop can be stopped again; a `409` leaves the card to the next `cards`. The
+page is the card's `artifact_id` in an `iframe sandbox="allow-scripts"` (`referrerpolicy
+no-referrer`), only from a link on another origin than the client's (§12), as tall as the page
+says and never taller than the chat; a button of the page sends `POST /api/cards/{id}/press`, and
+the page is told whether the hub took it. The service session shows no cards. In the feed a
+`card` event stands where the card started: while the card is live, the line "Live card <title>
+started · above the input"; once it ended (the session's `card.ended` of the card with the highest
+`seq`, which is no feed item of its own), the card with its title and its end — "Done",
+"Stopped", "Failed · exit N" (or the signal's name), "Lost: the worker restarted", "Ended" for a
+state this client does not know —, the error tail of a failed one under its head, and its page
+with the card's last values and its buttons off, the frame made only once the card comes near the
+feed's window. The same on a phone. How the page and the client talk, its theme and a page that
+hangs: §12.
+Every live card of the user (`cards`, of any project) stands on the home screen as well, as the
+chat shows it, with its page, its buttons and ■: at the top of a desktop's session column in
+every project (§6 above, the column) and at the top of a phone's first screen, the oldest first.
+Its head has, in place of the card's title, its project's tile and the title of its session, a
+link that opens the chat; the card wears its project's color, its page that project's theme.
+The cards scroll with the list, each page no taller than the list's window. A card in the open
+chat is on the home screen too.
 `background_tasks` (since 0.104): the background tasks the runtime lists for the agent now,
 from `session.state` (§5.4); absent — 0. A command the agent left running in the background
 keeps it up after the turn has ended.
@@ -4105,7 +4217,8 @@ cursor. A touch loads nothing ahead: on a phone it may start a scroll. An event
 stored from a client input carries its `client_op_id`, so the client shows the message at
 once and matches it with the echo (a technique from Agent Host Protocol, §22). A separate
 subscription, `subscribe_summary`, gives `state`, `queue_len` and unread counts per session,
-and the user's open requests (`requests`, since 0.41).
+the user's open requests (`requests`, since 0.41) and live cards (`cards` and `card.state`, since
+0.313).
 After a reconnect the client repeats `subscribe` with the last `seq` it has seen, or from
 before its first input still `pending` if that is earlier (since 0.40): a `delivery` frame sent
 while the socket was down is lost, and an event sent again carries its current `delivery`,
@@ -4179,7 +4292,18 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   `client.requests.json`): the list of `GET /api/requests`, sent right after `summary` and then
   again, whole, whenever one of the user's requests opens or closes (an event of §4
   `approval.*`/`clarify.*`, a deleted session) or an `hqc_ask` between the user's sessions opens
-  or closes; no polling. `{type: pong}`; `{type: error, code, message, session_id?}`.
+  or closes; no polling. `{type: cards, cards[{card_id, session_id, title, artifact_id, values,
+  started_at}]}` (since 0.313, `client.cards.json`): every live card of the user's own sessions
+  (not of a session a grant shows), oldest first, with its values as the hub holds them, sent
+  after `requests` and then again, whole, whenever one of them starts or ends and after
+  sessions with live cards are deleted; `artifact_id` is the card's page, which the client opens
+  by a signed link of its own (§12). `{type: card.state, card_id, values, full}` (since 0.313,
+  `client.card.state.json`): the values of a live card changed, `full: false` the keys that
+  changed (`null` deletes one), `full: true` all of them; the hub coalesces them per connection
+  and sends them only when nothing else waits on the connection's bus, with the values as they are
+  then, so a slow client gets fewer frames, not stale ones; a `cards` frame carries what waited.
+  Both are transport only, sent to `subscribe_summary` only. `{type: pong}`; `{type: error, code,
+  message, session_id?}`.
   The client ignores an unknown `type`.
 - `unread` is the number of events with `seq > last_read_seq` among: `agent.message` with
   `final: true`, `approval.request`, `clarify.request`, `peer.message`, `system`, except
@@ -4211,7 +4335,8 @@ is open in VS Code: close it there and take it over again", §9.3), `vscode_acti
 before 30 s of silence without registry data, §9.3), `system_session` (the worker's service
 session, §10.2), `request_closed`, `no_workspace`, `worker_offline`, `workspace_conflict`,
 `workspace_in_use`, `workspace_creating` and `workspace_not_ready` (since 0.58, §3 Workspace),
-`workspace_missing` (since 0.282, §3 Workspace),
+`workspace_missing` (since 0.282, §3 Workspace), `card_not_live` (since 0.313, a live card's
+press or ■),
 `personal_project`, `push_limit`, `schedule_limit` (§20), `conflict`, `worker_online` (replacing a
 connected worker, §5.1), `worker_not_revoked` and `worker_has_sessions` (deleting a worker; the
 latter with `sessions_count`); `400`: `bad_request`,
@@ -4443,7 +4568,16 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `side.question` and `side.answer`, §17.5): `earlier` (the `seq` of
   the first event returned, to pass as `before_seq`) only when older events exist, `later` (the
   last one's, to pass as `after_seq`) only when newer ones do. No side effects: no read cursor
-  moves, nothing is written. An agent of a room cannot read its room or another agent of it
+  moves, nothing is written. Since 0.313 a page that is not read with `before_seq` has `cards`
+  while the session has live cards (§7 `hqc_card`), oldest first, each `{card, title, state:
+  "live", values, error_tail, started_at}` with the values as the hub holds them, cut as follows:
+  a `data:` image as `<image N bytes>`, a string over 1 KiB as its first KiB and `… (N bytes)`,
+  an array to the last items that fit 4 KiB after each is cut, with `N earlier left out` first,
+  an object field by field; the cards take at most 16 KiB of the page's 64 KiB, each charged its
+  whole size, its keys in order up to the first that does not fit (`values_left_out: "N keys
+  left out"`), a card whose own fields do not fit left out (`cards_left_out: "N cards left
+  out"`), and the events fill what is left. The values of a `card.ended` among the events are cut
+  the same way, up to 16 KiB each, with its own `values_left_out`. An agent of a room cannot read its room or another agent of it
   (`invalid_args`): what is said there comes to it with its input from the room, and in a `council`
   it does not see the others' answers to the message it answers. Its own session it reads.
   Since 0.182: `hqc_read(session?, subagent, before_event?, after_event?, thinking?)` reads what a
@@ -4732,6 +4866,67 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   the user is asked first, and to give the url in its answer; `INSTRUCTIONS` (§7.2) say to
   publish only when the user asks and to give the link (since 0.303 they do not repeat that the
   user is asked first).
+- `hqc_card(title, command, page_file, replaces?)` (since 0.313) — a live card in the chat: a
+  page of the agent that a script the worker runs keeps up to date without the agent, for a state
+  the user watches change (a ride, a device on the bench, a build). The card stands above the
+  chat's input and on the home screen while the script runs, and in the feed with its last values
+  once it ended (§6).
+  The worker daemon checks the call before it uploads or sends anything: no other argument
+  (`invalid_args`); a session without a working folder (`restricted`, which has no tool that runs
+  commands) is `invalid_args`; so is a command a `deny` rule of the session's environment stops as
+  it would stop the same command of a Bash call (the `[permissions]` rules of `worker.toml`, §14,
+  matched against the whole command and each part of it between shell operators; the error names
+  the rule). The page file is read by the rules of `hqc_attach` (a regular file inside the
+  session's workspace and `allowed_roots`) and is at most 256 KiB; the daemon uploads it as
+  `html` (§5.4) and sends the `mcp.call` with `{artifact_id, title, command, page_file,
+  replaces?}` (`hqc_proto::mcp::CardCall`), `page_file` the canonical path it read. The hub
+  answers `unavailable` at once on a hub without `HQC_ARTIFACT_PUBLIC_BASE` (§12), for a session
+  without a working folder, a room and a room's agent, a runtime other than Claude Code, and a
+  session whose worker is not its owner's; `invalid_args` for a title that is not 1–80
+  characters on one line (no control character, no character that turns the direction of the
+  text — U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069 — and no U+2028 or U+2029; the
+  joiners and variation selectors of emoji are allowed), a blank command or one with U+0000, a `replaces`
+  that is no id; `not_found` for a page that is not an artifact of the session's owner of at most
+  256 KiB uploaded for this session. The mode is the session's (the lower of the one the owner
+  asked for and the one the worker reported, `ask` until it reported) lowered to the cap of the
+  turn's chain (§7.1). In `ask`, and in a session with an approver, the owner is asked: a
+  PendingRequest `card` (§3) and the hub's `approval.request` in the session's feed, `author
+  {kind: system}`, `tool: hqc_card`, the command as `description`, `card {title, command,
+  replaces, replaces_title}` (§4), options `once` ("Run") / `deny`; a session has at most one
+  open (`unavailable`, "a live card already waits for the user's answer"); the call is deferred
+  and cancelled as that of `hqc_publish` ("the request to the user to run the live card was
+  cancelled (<reason>); nothing runs"), and `deny` answers `{denied: true}`: nothing runs. In
+  `auto` and `allow_all` it is allowed at once, without a card (the row of §3 written closed).
+  Allowed, the hub reads the page (UTF-8 text, else `invalid_args`), wraps it into the card's
+  document (§12), stores that as an `html` artifact `card.html` of the session and answers `{card,
+  run: true, page}`: `card` is `once_id("hqc_card", …)` of the session and the call, so a repeat
+  gets the same id, `page` the document. The daemon runs the script (§17.3) only for a call still
+  open in it, the call taken out of its open ones first (a call whose agent's process left meanwhile
+  runs nothing), and writes the `card` event (§4); the agent gets `{card}`. A script that does not
+  start (no `/bin/sh`, no folder) is `unavailable` with the reason, and no `card` is written.
+  `replaces` is a card of this session to stop once the new one runs: when the new `card` is
+  stored the hub stops the named card, if it is a live card of this session, as ■ does, without
+  asking anew. The script's contract is in the tool's description: `/bin/sh -c <command>` in the
+  working directory with the worker's `PATH` and no shell rc files, no `hqc_secret` files (§17.3),
+  stdout dropped, the last 4 KiB of stderr the card's error tail; lines of JSON `{"set": {key:
+  value}}` to descriptor 3 (`null` deletes a key; from the shell `hqc-card set k=v k:=<json>
+  k=@<file>`), a value at most 256 KiB and all values 512 KiB, the card showing at most 5 updates
+  a second, always the last; the ids of pressed buttons, a line each, on descriptor 4; exit 0 ends
+  the card `done`; another code or a signal `failed`; ■ `stopped`. A `failed` card from the worker
+  wakes the agent: the hub stores with its `card.ended` the owner's pending `user.message`,
+  `[hqc] Live card "<title>" (card <id>) failed: exit N. The last lines of its errors, as a
+  JSON string:` and on the next line the error tail as a JSON string (`signal SIGKILL` or `exit
+  unknown` in place of `exit N`), every time it fails; `done`, `stopped` and `lost` wake nobody.
+  The message carries the chain of the turn that made the card when an agent's message or
+  schedule began that turn (a human's own turn has none): its cap lowered at wake time to the
+  session's mode as a schedule's run is (T40, §16), so the woken turn runs no higher than the turn
+  that made the card, and its hops and `chain_id` count in the chain limits (§7.1).
+  The page and its binding (the classes, `data-hqc`, `data-hqc-show`, `data-hqc-send`,
+  `window.hqc`): §12. The agent reads its cards' values and error tails with `hqc_read` (above).
+  The owner's card of the request reads "Live card: <title>", the command after `$ `, "Stops
+  <title>" when it replaces a live card, and "Run" and "Deny", never answered on Enter or Esc: a
+  script starts by a click only. The description fits Claude Code's cut of 4096 UTF-16 units (a
+  test checks it); `INSTRUCTIONS` (§7.2) name the tool.
 
 Session address: `<project-slug>/<session-slug>` or the id. A slug is unique within the project
 and does not change on rename.
@@ -4740,7 +4935,7 @@ A tool is listed in `tools/list` only once its task lands (iteration 3: `hqc_lis
 since 0.33, T30; `hqc_attach` since 0.34, T31; `hqc_send`, `hqc_ask` since 0.35, T32;
 `hqc_search_history` since 0.36, T33; `hqc_spawn` since 0.37, T34; `hqc_schedule` since 0.38, T35;
 `hqc_move` since 0.76; `hqc_rename` since 0.103; `hqc_room` since 0.172; `hqc_publish` since
-0.209; `hqc_secret` and `hqc_ssh_keygen` since 0.147,
+0.209; `hqc_card` since 0.313; `hqc_secret` and `hqc_ssh_keygen` since 0.147,
 listed by the worker's MCP server only with `HQC_SECRET_TOOLS=1` in its environment, which the
 worker sets for a session that may have secrets); the list is shared by the worker's MCP
 server and the hub (`hqc_proto::mcp::TOOLS`), the hub's implementations are a registry next
@@ -5404,8 +5599,12 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   (checked on 2026-11-04 with Claude Code 2.1.310: haiku quoted them with only the tool names
   visible). Since 0.209 they also say to publish a page or a file at a public link anyone can
   open (`hqc_publish`) only when the user asks, that the user allows it in the chat first (since
-  0.303 only the tool's description says so), and to give the link in the answer. Since 0.303
-  they also say what the owner's reaction (§6) is, and since 0.306 only briefly: a message of a
+  0.303 only the tool's description says so), and to give the link in the answer. Since 0.313
+  their list of tools has, after `hqc_publish`, "a live card a script updates: hqc_card", and no
+  longer says what `hqc_room` is (its description does), so that with the lines of 0.311 below
+  they stay within the 4096 units (3701 UTF-16 units, 4085 with those lines); the tool's contract
+  is its description.
+  Since 0.303 they also say what the owner's reaction (§6) is, and since 0.306 only briefly: a message of a
   quote of the agent's text, then an emoji and what it means; one sent without a turn is read with
   the next message. The meaning comes in the reaction itself (§4), from the user's own list (§3
   User `reactions`), so a list changed meanwhile reaches a running agent at once; before 0.306
@@ -5417,7 +5616,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   questionable spot, the question itself in the text, 👀 on a big task taken on), never on a whole
   message just to be polite; with another session a reaction replaces a short reply ("got it",
   "done"), as it starts no turn there. Before 0.312 the second rule stood for the user too. With
-  them the instructions are 4072 units. The server learns whether to add them at `initialize`: it
+  them the instructions are 4085 units. The server learns whether to add them at `initialize`: it
   connects to the daemon then and asks for the session's agent reactions, which the daemon has
   from `session.start` (§5.3); without an answer within 12 s they are left out. Every
   `tools/list` asks again, so `hqc_react` and its `enum` follow the owner's list; the server
@@ -7404,7 +7603,9 @@ incomplete line waits for the next pass; a file that got shorter is read again (
 absorbs duplicates). Offsets, the file's last prompt and `ai-title` (since 0.162 also its last
 `custom-title`, a column the worker adds to a state file written before) are stored next to the
 `cwd` cache (`$HQC_HOME/mirror/mirror.sqlite3`); `mirror.event` goes through the outbox, like
-`event`. The `title` of a `mirror.event` is the `custom-title` when the file has one, otherwise
+`event`. Since 0.313 the hub drops a `mirror.event` of type `card`, `card.ended` or `card.state`
+(`ack` without `seq`): a live card is taken only by `event` from the worker that runs it, checked
+against the request that allowed it (§4). The `title` of a `mirror.event` is the `custom-title` when the file has one, otherwise
 the `ai-title` (since 0.162). A transcript the worker moves for a moved session (§8.1, since
 0.75) gets its row at the new path before it is moved: `cwd` the new folder, the offset at the
 file's end, the old row's last prompt, `ai-title` and (since 0.162) `custom-title`. The mirror
@@ -7906,6 +8107,17 @@ move's request (above): only the session owner answers (`403` for anyone else), 
 publish" and the buttons "Publish" and "Deny", and never answers it on Enter or Esc: a public
 link is made by a click only.
 
+**A live card** (since 0.313). An agent's `hqc_card` (§7) in `ask`, or in a session with an
+approver, is an `approval.request` the hub writes in the calling session, `author {kind:
+system}`, `tool: hqc_card`, the command as its description, `card` (§4), options `once` / `deny`,
+with a PendingRequest `card` (§3); in `auto` and `allow_all` there is none, as a Bash call has
+none. It is answered, counted and cancelled as a publication's request, but only the worker
+owner answers it, since the script runs on the worker's machine (`403` for anyone else), without
+`message` (`400`); `auto_approve` never answers it, nor does an approver. The client draws it as
+the move's card, with the header "Live card: <title>", the command after `$ `, "Stops <title>"
+when it replaces a live card, and the buttons "Run" and "Deny", and never answers it on Enter or
+Esc.
+
 With `auto_approve` the hub answers with the first option with `canonical: once`, `by: auto`
 (calls under `deny` in the worker's `[permissions]` never reach the hub, §8.1, §14), except
 (since 0.180) a request with `human_only` (§4), which the runtime gives only to a person: it
@@ -7925,8 +8137,8 @@ be asked, §8.1), nor `safety_check` (the runtime's own safety check: one call a
 leave settings or git hooks that outlive it), its `args_preview`, when it has one, is whole JSON (a
 cut one would leave the approver judging what it does not see), it does not stand in a turn capped
 at `ask` (`turn_cap`, §7.1: a message must not raise rights, so that turn, its subagents included,
-asks the owner) and `auto_approve` is off. Requests of other kinds (a move, a publication, a secret,
-the worker's own, an MCP server's form, the agent's question) go to the owner as before. The
+asks the owner) and `auto_approve` is off. Requests of other kinds (a move, a publication, since 0.313 a live
+card's run, a secret, the worker's own, an MCP server's form, the agent's question) go to the owner as before. The
 approver must pass the checks of `PATCH` (§6) at that moment; one that does not (deleted, archived,
 paused, its machine off, held by VS Code…) gives the request to the owner at once with `handover
 {why: unavailable}`. A request given to the approver opens its row with `approver_id` and is stored
@@ -8283,6 +8495,62 @@ confirmations of deleting a session or a project say that pages it published sto
 `attachment` of a `site` is a card with its name and caption, "Open" (the link in a new tab,
 `noopener noreferrer`) and "Unpublish"; `GET /api/artifacts/{id}` answers the owner only, so
 anyone else sees the name alone, and an unpublished one says "not published".
+
+**Live cards** (since 0.313, §7 `hqc_card`). A card's page is a document the hub makes of the
+agent's page file: `<!doctype html>`, a head with `<meta charset="utf-8">`, the viewport and the
+kit's styles (`crates/hqc-hub/src/card_kit.css`), then a body with the kit's script
+(`card_kit.js`) and the agent's page after it, so the page's own styles and scripts come later and
+override the kit's. The hub stores it as an `html` artifact `card.html` (`text/html`) of the
+session's owner linked to the session; the `card` and `card.ended` events keep it from the
+cleanup, while the page file the worker uploaded is referenced by no event and goes as any. It is
+shown only from the artifact domain: without `HQC_ARTIFACT_PUBLIC_BASE` `hqc_card` is
+`unavailable`. There it has the CSP of HTML above: inline styles and scripts only, images and
+fonts as `data:` URLs, no request of its own, no origin of its own, in an `iframe
+sandbox="allow-scripts"` without `allow-same-origin` (§6). The page and the client talk by
+`postMessage` only, each message an object with `hqc: 1` and a `type`; the client takes one only
+from its frame's own window, the kit only from its parent and only of its four types. To the
+page: `init {values, theme, live}` on every load of the frame (the card's values then, the theme
+as `{vars}`, `live: false` for a card that ended), `set {values, full}` on every `card.state` of a
+live card (the keys that changed, `null` for one deleted; `full`: all of them), `theme {vars}`
+when the user's theme changes (the page takes it without a reload), `pressed {id, ok}` once the
+hub answered a press (`ok`: it took it). From the page: `height {h}`, the height of what the page
+draws (the boxes of the body's children and the body's padding, not the document's, so a body
+of `min-height: 100vh` does not grow with every height it reports), which the client sets on
+the frame at most once an animation frame and never above the chat's height (on the home screen,
+§6, the list's); `press {id}`, a button pressed, which the client sends only for a live card;
+`ack`, the kit's answer to each message it took, after the page's own handlers ran, also when
+one of them threw. The kit binds values to elements: `data-hqc="<key>"` shows the key's value
+— as text (an object as JSON, a missing key as nothing); on an `img` as its `src` (a non-empty
+string, else no `src`); on `.hqc-progress` as its fill, a number 0..1; on `.hqc-mark` as its state,
+`ok`, `wait` (pulsing) or `error`; on `.hqc-log` as lines (an array, a single value being one line
+and an item that is no string JSON), the last `data-hqc-max` of them when it is set —;
+`data-hqc-show="<key>"` hides the element while the value is falsy; a button with
+`data-hqc-send="<id>"` sends its id when clicked, and is disabled while the card is not live and
+from the click to the `pressed` of that id. The page's own script has `window.hqc`: `values`,
+`onSet((changes, all) => …)` (called after every `init` and `set`), `send(id)`. The kit's classes:
+`.hqc-card`, `.hqc-row` with `.hqc-spacer`, `.hqc-mark`, `.hqc-big`, `.hqc-muted`, `dl.hqc-fields`,
+`.hqc-progress`, `.hqc-log`, `.hqc-buttons`, `.hqc-btn`, `.hqc-btn-primary`, `.hqc-btn-danger`,
+`.hqc-img`. The theme is the user's (§3 User `theme`) as `color-scheme` and the variables
+`--hqc-bg`, `--hqc-surface`, `--hqc-text`, `--hqc-text2`, `--hqc-muted`, `--hqc-border`,
+`--hqc-code`, `--hqc-accent` (the project's colour), `--hqc-accent-ink`, `--hqc-accent-line`,
+`--hqc-ok`, `--hqc-wait`, `--hqc-danger`, `--hqc-sans` and `--hqc-mono` (the platform's own fonts:
+the CSP lets in no font but `data:`); the kit's own defaults are dark. The body is hidden, with no
+colour scheme and no background, until the first `init`, and the frame keeps `color-scheme: normal`
+until the page acks its first message: a browser paints a frame whose scheme is not its document's
+on an opaque canvas, in WebKit a white one over a dark chat. A page that loops forever, in a handler
+of a message or in a timer of its own, hangs the client's page with it in WebKit, which runs the
+frame on the client's thread; so while a card's frame exists and the client's page is visible,
+`localStorage` holds `hqc.cardHang.<card id>.<tab id>` (the tab's id kept in `sessionStorage` over a
+reload) with a time the page renews every 2 s. The page removes its own marks when its last frame of
+the card goes, when it is hidden (`visibilitychange`, written again when it is shown) and when it is
+left (`pagehide`); a page that hung does none of these. After a reload a card with a mark of its tab
+that no frame of the new page made, or of another tab and older than 10 s (the macOS app and a
+browser tab share the storage), shows "Show page" in place of its frame; the button removes the
+card's marks of every tab and shows the frame, in every place of the page that shows the card (the
+chat and the home screen, §6). Its ■ works meanwhile. The client sends a frame's presses to the hub
+one at a time, in the order the page sent them, with up to 8 waiting: a `press` past that (a page's
+own `hqc.send` from a timer, past the kit's disabled button) is answered `pressed {id, ok: false}`
+at once and not sent, and the card's head says "Press not delivered".
 
 **Project icons** (since 0.51, T49, §3 Project). `PUT /api/projects/{id}/icon` takes PNG, JPEG
 or WebP only, recognized by the content's magic bytes (the name and the declared type do not
@@ -9365,7 +9633,44 @@ sent now until that worker is connected (§6).
   period. The hub sends nothing to the worker: the process and its input queue are left alone.
   Since 0.179 the worker sends `tokens.rate` again at each heartbeat Claude Code sends every
   30 s while a tool call of the main agent runs (§8.1), so a call that runs silent for longer
-  than the limit keeps its turn.
+  than the limit keeps its turn. Since 0.313 a live card's events (`card`, `card.ended`,
+  `card.state`) do not count: they are not the agent's, and a card that updates five times a
+  second would hold a hung turn forever.
+- A live card's script (since 0.313, §7 `hqc_card`). The worker runs `/bin/sh -c <command>` in
+  the session's working folder, in a process group of its own, with the process environment of an
+  agent of that folder's environment (the allowlist of §8.1 and the environment's `env`, §14; for
+  a session on a model provider without the worker's own `ANTHROPIC_API_KEY` and
+  `CLAUDE_CODE_OAUTH_TOKEN`, as its agent), `$HQC_HOME/bin` first in `PATH` (the worker links
+  `hqc-card` there to its own binary at start), `HQC_CARD_FD=3`, `HQC_CARD_PRESS_FD=4` and, when
+  the environment has ssh keys, `SSH_AUTH_SOCK` of an ssh-agent of the script's own with them,
+  which stops with the script. No shell rc file is read. stdin is `/dev/null`, stdout is dropped,
+  and the last 4 KiB of stderr and of the worker's notes are the card's error tail. Descriptor 3
+  is a pipe the script writes the card's values to, 4 one it reads the ids of pressed buttons from,
+  both blocking on the script's side; the worker's ends are close-on-exec. A line of 3 that is no
+  JSON object with a `set` object ("hqc: bad channel line"), with a value over 256 KiB ("hqc:
+  value too large"), or that would make the values over 512 KiB together ("hqc: values too
+  large", also a line over 512 KiB, skipped to its end without being held) is dropped whole and
+  named in the tail; the sizes are those of the values' JSON, each entry counting its key. A press
+  the pipe of 4 does not take, because the script does not read it, is dropped ("hqc: press
+  dropped"). `hqc-card set k=v k:=<json> k=@<file>` writes one line (`k=@<file>` a `data:` URL
+  of an image, its type by the file's extension: png, jpg, jpeg, gif, webp, avif, bmp, svg), and
+  refuses a line the worker would drop, an image file by its size before it is read; it exits 2
+  on such a refusal, a usage error or without `HQC_CARD_FD`, and when its write fails on a broken pipe (the worker
+  is gone) it stops the script's whole process group and exits 1. The script runs on after the
+  agent's turn and whatever stops the agent's process (an unload, a pause, Restart session,
+  `session.kill`); after `hqc_move` it runs on in the old folder. It gets no `hqc_secret` file
+  (§7): those live with the agent's process, so a script reads one at its start. It ends when
+  `sh` exits: the worker reads descriptor 3 to its end for at most 1 s, then sends the group
+  SIGTERM and, 5 s later, SIGKILL to what is left, so nothing `sh` started outlives the card
+  unless it left the group (`setsid`, a daemon); on
+  `card.stop` it sends SIGTERM at once, and the worker stopping itself stops all its scripts
+  together, beside its agents, each card `lost`. The end is a `card.ended` (§4); one over 1 MiB
+  goes without its values ("hqc: values too large" in its tail). A worker restart (a new
+  `boot_id` in `hello`) or a revoke makes the hub end the worker's live cards `lost`; a hub
+  restart leaves them live, with no values until the worker's next connect sends them whole. A
+  worker that dies without stopping its cards (a crash, SIGKILL) leaves running a script that
+  neither writes to descriptor 3 nor reads 4, unless the service manager ends the worker's
+  processes with it.
 
 ### 17.4 Archiving and deletion
 - Archiving: the hub sets `archived_at` (since 0.53; unarchiving clears it), sends `session.kill`, open requests get
@@ -9374,10 +9679,17 @@ sent now until that worker is connected (§6).
   it was archived; the process comes back via resume on the first input, or for a paused one on
   Resume (§17.3). Since 0.61 (T47): archiving the last unarchived session of an
   `ephemeral` workspace marks the workspace for deletion, and unarchiving one clears the mark (`marked_for_deletion`, §3 Workspace); nothing is sent to the worker for it.
+  Since 0.313 archiving ends the session's live cards `stopped` (the hub writes their
+  `card.ended`) and sends the worker `card.stop` for each when it is connected; a script of a
+  worker that was not is stopped when its first `card.state` after the worker's return is
+  answered with `card.stop` (§4), and a `card` that comes from the outbox for an archived
+  session is stored and ended `stopped` at once. Unarchiving does not start a card again.
 - Session deletion: events, `ReadCursor`, `PendingRequest`, the session's artifacts
   (unless another session references them) are deleted; jsonl files on the worker
   are **left alone**; late events from the worker's outbox get `ack` and are dropped
-  (§5.2).
+  (§5.2). Since 0.313 its cards go by cascade, the hub sends `card.stop` for each live one when
+  the worker is connected (else the script is stopped at its first `card.state`, as above), and
+  the owner's clients get `cards` again once the rows are gone.
 - Cleanup on the worker (since 0.23, T21). When a session (or its project) is archived or deleted,
   the hub sends the worker, after `session.kill`, the frame
   `session.cleanup {session_id, workspace_path | null, cwd, event_ids[]}`
@@ -9705,6 +10017,20 @@ is not asked, does not see the question or the answer, and does not work on it.
   | open `hqc_publish` requests per session | 1 | `error unavailable` |
   | a published entry served (§12) | no more than the size its archive declares | the rest is not sent |
   | published files streamed at once (§12, `hqc_hub::publish::MAX_STREAMS`) | 32, each on a blocking thread until its reader has it | `503` with `Retry-After: 5` |
+  | `hqc_card` (§7, since 0.313) | `title` 1–80 characters without a control character, a text-direction character (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069), U+2028 or U+2029; `command` not blank, no U+0000; the page file a regular file inside the workspace and `allowed_roots`, at most 256 KiB, UTF-8 | `error invalid_args` / `not_found`, nothing runs |
+  | open `hqc_card` requests per session | 1 | `error unavailable` |
+  | a live card's channel on the worker (§17.3) | a line of JSON `{"set": {…}}`; a value at most 256 KiB, all values 512 KiB together, a line 512 KiB, as JSON | the line is dropped whole and named in the card's error tail |
+  | the error tail of a card | the last 4 KiB of the script's stderr and the worker's notes | the older bytes go |
+  | `card.state` per card (§5.4) | one in 200 ms, the latest values; a frame at most 1 MiB | the values wait for the next; a larger frame is not sent ("hqc: update too large") |
+  | `card.ended` from the worker | 1 MiB as a frame | sent without its values ("hqc: values too large") |
+  | a `card` from a worker (§4) | only for its session's `card` request closed with `allowed_by` whose result names the card and the page, with the request's title and command; one per card | `ack` without `seq` (the worker stops the script) |
+  | `card.state` from a worker | only for a live card of its session | `card.stop` to the worker; for a card whose values the hub holds from another worker, the values dropped |
+  | a live card's values on the hub, the frame merged | 512 KiB as JSON (`hqc_proto` card limits, the worker's) | the frame dropped, the values before it kept |
+  | presses of a card's page (§12) | one on its way to the hub per frame, 8 waiting behind it, in order | answered `pressed {ok: false}` at once, not sent, "Press not delivered" in the card's head |
+  | a `mirror.event` of type `card`, `card.ended`, `card.state` (§9.2) | not taken | `ack` without `seq` |
+  | a stored `card.ended` | a `data:` image string at most 32 KiB | `<image N bytes>` in its place |
+  | `POST /api/cards/{id}/press` (§6) | a button id of at most 256 bytes, no line break | `400 bad_request` |
+  | `cards` of `hqc_read` (§7) | 16 KiB of the page's 64 KiB; a string 1 KiB, an array 4 KiB, a `data:` image a mark | the rest of a card's values (`values_left_out`), cards that do not fit (`cards_left_out`) |
 - Push: the hub POSTs to the subscription's `endpoint`, so only `https://` without
   userinfo and without a non-standard port on push service hosts is accepted: `fcm.googleapis.com`,
   `updates.push.services.mozilla.com`, `*.push.services.mozilla.com`, `*.push.apple.com`,
@@ -9769,6 +10095,68 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.312 → 0.313 (live cards: a script the worker runs updates a card above the input)
+An agent shows a state the user watches change (a ride it ordered, a device on the bench, a
+build) as a live card: `hqc_card(title, command, page_file, replaces?)` (§7) runs a script on the
+worker's machine that keeps a page of the agent up to date without the agent, the card stands
+above the chat's input and on the home screen while the script runs and in the feed with its last
+values once it ended, a button of the page reaches the script, and a script that fails wakes the
+agent. Before, such a
+state reached the user only in the agent's turns, as often as the agent looked. §2.1: what a
+card's run accepts. §3: PendingRequest `card` and Card (table `cards`, hub migration
+`0071_cards`). §4: events `card`, `card.ended`, `card.state`, `card` of `approval.request`, the
+hub's `user.message` on a failed card, which carries the chain of the agent's turn that made the
+card, its cap lowered at wake time (T39, T40). §5.3: `card.press`, `card.stop`. §5.4: a card's
+`event`, its page uploaded as `html`. §6: `POST /api/cards/{id}/press` and `/stop`,
+`card_not_live`, `card` in `GET /api/requests`, the frames `cards` and `card.state`, the cards
+first in the block above the input, the card in the feed, every live card at the top of a
+desktop's session column and of a phone's first screen, its head with its project and session.
+§7: `hqc_card`; `cards`,
+`values_left_out` and `cards_left_out` of `hqc_read`. §7.2: `INSTRUCTIONS` name the tool; to keep
+them within the 4096 units with the lines of 0.311 and 0.312 (4085 of 4096), they no longer say
+what `hqc_room` is. §9.2: a mirrored card event is not taken. §10.1: the request goes to the worker
+owner in `ask` and with an approver; neither `auto_approve` nor the approver answers it. §12: the
+card's document, its kit and the messages between the page and the client, the theme, a page that
+hangs. §17.3: the script's process, channels and end; card events do not reach the turn watchdog.
+§17.4: archiving and deletion end the cards. §20: the limits.
+
+Known limitations:
+- in `auto` the command is not seen by Claude Code's classifier, which would see a Bash call: the
+  hub allows it at once, as in `allow_all`; the worker's `deny` rules apply;
+- `deny` checks only the rules of `worker.toml` against the command and its parts, not the rules
+  of Claude Code's settings files nor the commands in a script file the command runs;
+- the message that wakes the agent on a failure is in the owner's name, and its text is partly the
+  script's stderr (an API's answer, say): it is quoted as a JSON string, and only what reads as
+  the mark of a room's or another session's line is escaped;
+- the script runs in `/bin/sh -c` with the `PATH` of the worker's service, no shell rc file read; a
+  Python subprocess of it gets descriptors 3 and 4 only with `pass_fds`;
+- the script gets no `hqc_secret` file: those live with the agent's process;
+- a page that loops forever hangs the client's page with it in WebKit until a reload, also with
+  its chat not open, since the home screen holds a frame of every live card; after it the card
+  shows "Show page" in place of its frame; so does every card that had a frame on the page when
+  the client's page crashed or was killed for another reason (on a desktop with the session
+  column shown, every live card);
+- a page that reloads itself is painted light while it loads in WebKit: the frame wears the
+  chat's scheme from the page's first `ack` on, and the new document has none before its `init`;
+- a script that does not read descriptor 4 loses the presses the pipe does not take ("hqc: press
+  dropped");
+- every line of descriptor 3 that is no JSON writes "hqc: bad channel line" to the error tail, so
+  a script that writes plain text there pushes older lines out of the 4 KiB tail;
+- after a hub restart a live card shows no values until the worker's next connect sends them;
+- after `hqc_move` the script runs on in the old folder;
+- a worker that dies without stopping its cards (a crash, SIGKILL) can leave a script running
+  that neither writes nor reads its channels; a process the script moved out of its group
+  (`setsid`, a daemon) outlives the card;
+- ■ with the card's worker offline shows the card "Stopped" at once, while its script runs on
+  until the worker comes back;
+- an agent stops or changes its card only by replacing it (`replaces`);
+- a session's copy (§6 `POST /api/sessions/{id}/fork`) has no cards: their events are not copied;
+- every failure wakes the agent, with no brake on a loop of a failing card the agent starts again;
+- a session has no limit on its number of live cards;
+- update the hub before the workers: an older hub answers the call that it has no such tool, and
+  an older worker does not list it; a client older than 0.313 shows the card events as unknown
+  events until it reloads (§6).
+
 ### 0.311 → 0.312 (an agent reacts to the owner alongside its answer)
 §7, §7.2: the rule of 0.311 that a reaction replaces a short reply and is no addition to one
 held for the owner too, and agents never reacted to the owner: a Claude Code turn ends with a

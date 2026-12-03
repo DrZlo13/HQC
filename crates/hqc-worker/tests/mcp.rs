@@ -200,6 +200,7 @@ async fn a_call_goes_to_the_hub_and_back() {
             "hqc_schedule",
             "hqc_move",
             "hqc_publish",
+            "hqc_card",
             "hqc_rename",
             "hqc_decide"
         ],
@@ -1174,4 +1175,644 @@ async fn hqc_react_follows_the_hubs_reactions() {
     let r = rt.request(3, "tools/list", json!({})).await;
     assert!(!list(&r).iter().any(|t| t["name"] == "hqc_react"));
     drop(w);
+}
+
+// ---- hqc_card (SPEC 0.313): the daemon's checks and the script on the worker ----
+
+/// Like [`setup`], with the worker's own binary as the program the scripts' `hqc-card` is.
+async fn setup_cards() -> (Env, FakeHub, RunningWorker, HubConn, Uuid) {
+    let env = Env::new();
+    let mut hub = FakeHub::start().await;
+    let adapters = FakeAdapters::new();
+    adapters.set_mcp_program(std::path::PathBuf::from(binary()));
+    let mut w = start_worker(&env, &hub.url(), &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    w.wait_status(|s| matches!(s, hqc_worker::connection::Status::Connected { .. }))
+        .await;
+    let sid = Uuid::now_v7();
+    start_session(&mut c, &env, sid, TOKEN_A).await;
+    (env, hub, w, c, sid)
+}
+
+/// The next `event` frame of the inner type `ty` (the others are dropped).
+async fn event_of(c: &mut HubConn, ty: &str) -> Value {
+    loop {
+        let f = c.expect("event").await;
+        if f["payload"]["event"]["type"] == ty {
+            return f;
+        }
+    }
+}
+
+/// The `card.state` frames that come within `d`.
+async fn states_within(c: &mut HubConn, d: Duration) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + d;
+    let mut out = vec![];
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Some(f) = c.maybe("event", left).await else {
+            return out;
+        };
+        if f["payload"]["event"]["type"] == "card.state" {
+            out.push(f["payload"]["event"]["payload"].clone());
+        }
+    }
+}
+
+/// Calls `hqc_card` and answers the call as the hub does once the owner allowed it; returns the
+/// card's id and its `card` event frame.
+async fn start_card(
+    env: &Env,
+    hub: &FakeHub,
+    rt: &mut Runtime,
+    c: &mut HubConn,
+    call_id: u64,
+    card: Uuid,
+    command: &str,
+) -> Value {
+    std::fs::write(env.workspace().join("page.html"), b"<p>hi</p>").unwrap();
+    rt.call_tool(
+        call_id,
+        "hqc_card",
+        json!({"title": "Probe", "command": command, "page_file": "page.html"}),
+    )
+    .await;
+    let f = c.expect("mcp.call").await;
+    let page = hub.artifacts.uploads().last().unwrap().id;
+    c.send(json!({"id": f["id"], "type": "mcp.result", "payload": {
+        "request_id": f["payload"]["request_id"],
+        "result": {"card": card, "run": true, "page": page}}}))
+        .await;
+    let ev = event_of(c, "card").await;
+    let r = rt.recv().await;
+    let (is_err, text) = result_text(&r);
+    assert!(!is_err, "{r}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"card": card})
+    );
+    ev
+}
+
+async fn ack_without_seq(c: &mut HubConn, frame: &Value) {
+    c.send(json!({"id": frame["id"], "type": "ack",
+                  "payload": {"event_id": frame["payload"]["event"]["event_id"]}}))
+        .await;
+}
+
+fn alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+async fn pid_of(file: &std::path::Path) -> i32 {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        if let Ok(s) = std::fs::read_to_string(file) {
+            if let Ok(p) = s.trim().parse() {
+                return p;
+            }
+        }
+        assert!(std::time::Instant::now() < deadline, "no pid file");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn gone(pid: i32) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while alive(pid) {
+        assert!(std::time::Instant::now() < deadline, "process {pid} lives");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The daemon refuses before anything is uploaded or sent: a restricted session, a command a
+/// `deny` rule stops, an unknown argument, a page outside the workspace, a missing page and a
+/// page over 256 KiB.
+#[tokio::test]
+async fn a_card_the_daemon_refuses_uploads_nothing_and_sends_nothing() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let ws = env.workspace();
+    std::fs::write(ws.join("page.html"), b"<p>hi</p>").unwrap();
+    std::fs::write(ws.join("big.html"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+    let outside = env.dir.path().join("outside.html");
+    std::fs::write(&outside, b"x").unwrap();
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+
+    let ok =
+        |command: &str, page: &str| json!({"title": "T", "command": command, "page_file": page});
+    let cases = [
+        (ok("ssh host true", "page.html"), "invalid_args: "),
+        (ok("true; sudo ls", "page.html"), "invalid_args: "),
+        (ok("true", outside.to_str().unwrap()), "invalid_args: "),
+        (ok("true", "big.html"), "invalid_args: "),
+        (ok("true", "missing.html"), "not_found: "),
+        (
+            json!({"title": "T", "command": "true", "page_file": "page.html", "extra": 1}),
+            "invalid_args: ",
+        ),
+        (json!({"title": "T", "command": "true"}), "invalid_args: "),
+    ];
+    for (n, (args, want)) in cases.into_iter().enumerate() {
+        rt.call_tool(10 + n as u64, "hqc_card", args.clone()).await;
+        let r = rt.recv().await;
+        let (is_err, text) = result_text(&r);
+        assert!(is_err && text.starts_with(want), "{args}: {text}");
+    }
+
+    // A session without a working folder runs no commands.
+    let sid_b = Uuid::now_v7();
+    let mut p = start(&env, sid_b, TOKEN_B);
+    p["restricted"] = json!(true);
+    let id = c.frame("session.start", p).await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+    let mut rt_b = Runtime::spawn(&env, Some(TOKEN_B));
+    rt_b.initialize().await;
+    rt_b.call_tool(2, "hqc_card", ok("true", "page.html")).await;
+    let (is_err, text) = result_text(&rt_b.recv().await);
+    assert!(is_err && text.starts_with("invalid_args: "), "{text}");
+
+    assert!(hub.artifacts.uploads().is_empty());
+    assert!(c
+        .maybe("mcp.call", Duration::from_millis(300))
+        .await
+        .is_none());
+    drop((rt, rt_b));
+    w.stop().await;
+}
+
+/// A call that goes to the hub carries the page uploaded as `html`; a call cancelled before the
+/// hub's `run` never starts its script; the hub's refusal goes to the agent as it is; a card
+/// that already runs does not start twice.
+#[tokio::test]
+async fn a_card_script_starts_only_for_a_call_still_open_and_once() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let ws = env.workspace();
+    std::fs::write(ws.join("page.html"), b"<p>hi</p>").unwrap();
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+
+    let marker = ws.join("started");
+    let command = format!("echo x >> {}; sleep 30", marker.display());
+    let args =
+        json!({"title": "T", "command": command, "page_file": "page.html", "replaces": "abc"});
+    rt.call_tool(2, "hqc_card", args.clone()).await;
+    let f = c.expect("mcp.call").await;
+    let up = hub.artifacts.uploads().pop().unwrap();
+    assert_eq!(up.headers["x-hqc-artifact-kind"], "html");
+    assert_eq!(up.body, b"<p>hi</p>");
+    assert_eq!(f["payload"]["tool"], "hqc_card");
+    assert_eq!(
+        f["payload"]["args"],
+        json!({"artifact_id": up.id, "title": "T", "command": command,
+               "page_file": ws.join("page.html").canonicalize().unwrap().display().to_string(),
+               "replaces": "abc"})
+    );
+    // Cancelled, and then the hub says run: nothing starts.
+    rt.send(
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                   "params": {"requestId": 2, "reason": "timeout"}}),
+    )
+    .await;
+    c.expect("mcp.cancel").await;
+    c.send(json!({"id": f["id"], "type": "mcp.result", "payload": {
+        "request_id": f["payload"]["request_id"],
+        "result": {"card": Uuid::now_v7(), "run": true, "page": up.id}}}))
+        .await;
+    assert!(c.maybe("event", Duration::from_millis(600)).await.is_none());
+    assert!(!marker.exists(), "the script of a cancelled call ran");
+
+    // The hub's refusal goes to the agent as it is.
+    rt.call_tool(3, "hqc_card", args.clone()).await;
+    let f = c.expect("mcp.call").await;
+    c.send(json!({"id": f["id"], "type": "mcp.result", "payload": {
+        "request_id": f["payload"]["request_id"], "result": {"denied": true}}}))
+        .await;
+    let (is_err, text) = result_text(&rt.recv().await);
+    assert!(!is_err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"denied": true})
+    );
+    assert!(!marker.exists());
+
+    // Started once, though the hub answers run twice for the same card.
+    let card = Uuid::now_v7();
+    let _ = start_card(&env, &hub, &mut rt, &mut c, 4, card, &command).await;
+    rt.call_tool(5, "hqc_card", args.clone()).await;
+    let f = c.expect("mcp.call").await;
+    let page = hub.artifacts.uploads().last().unwrap().id;
+    c.send(json!({"id": f["id"], "type": "mcp.result", "payload": {
+        "request_id": f["payload"]["request_id"],
+        "result": {"card": card, "run": true, "page": page}}}))
+        .await;
+    let (is_err, _) = result_text(&rt.recv().await);
+    assert!(!is_err);
+    assert!(c.maybe("event", Duration::from_millis(300)).await.is_none());
+    let n = std::fs::read_to_string(&marker).unwrap().lines().count();
+    assert_eq!(n, 1, "one script for one card");
+    drop(rt);
+    w.stop().await;
+}
+
+/// The whole way of a card: nothing goes before the hub acked its `card` event; then the
+/// values, whole; a press reaches the script and is acked; a stop ends it as `stopped` and kills
+/// its process group.
+#[tokio::test]
+async fn a_card_script_sets_values_hears_presses_and_is_stopped() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let pidf = env.workspace().join("pid");
+    let childf = env.workspace().join("child");
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let command = format!(
+        "echo $$ > {}; sleep 60 & echo $! > {}; \
+         printf '{{\"set\":{{\"n\":1,\"s\":\"a\"}}}}\\n' >&3; \
+         while read id <&4; do printf '{{\"set\":{{\"pressed\":\"%s\"}}}}\\n' \"$id\" >&3; done",
+        pidf.display(),
+        childf.display()
+    );
+    let card = Uuid::now_v7();
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 2, card, &command).await;
+    let p = &ev["payload"]["event"]["payload"];
+    assert_eq!(p["card_id"], card.to_string());
+    assert_eq!(p["title"], "Probe");
+    assert_eq!(p["command"], command);
+    assert_eq!(p["artifact_id"], hub.artifacts.uploads()[0].id.to_string());
+    assert!(p["request_id"].as_str().is_some());
+    let pid = pid_of(&pidf).await;
+    let child = pid_of(&childf).await;
+
+    // The script has written, but nothing goes before the ack.
+    assert!(states_within(&mut c, Duration::from_millis(500))
+        .await
+        .is_empty());
+    c.ack_event(&ev, 7).await;
+    let st = states_within(&mut c, Duration::from_millis(600)).await;
+    assert_eq!(st[0]["full"], true, "{st:?}");
+    assert_eq!(st[0]["card_id"], card.to_string());
+    assert_eq!(st[0]["values"], json!({"n": 1, "s": "a"}));
+
+    // A press reaches the script; the ack does not wait for it.
+    let id = c
+        .frame("card.press", json!({"card_id": card, "id": "go"}))
+        .await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+    let st = states_within(&mut c, Duration::from_millis(800)).await;
+    assert_eq!(
+        st.last().unwrap()["values"],
+        json!({"pressed": "go"}),
+        "{st:?}"
+    );
+    assert_eq!(st.last().unwrap()["full"], false);
+
+    // An unknown card is acked too.
+    let id = c
+        .frame("card.press", json!({"card_id": Uuid::now_v7(), "id": "x"}))
+        .await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+
+    let id = c.frame("card.stop", json!({"card_id": card})).await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+    let end = event_of(&mut c, "card.ended").await;
+    let e = &end["payload"]["event"]["payload"];
+    assert_eq!(e["state"], "stopped", "{e}");
+    assert_eq!(e["card_id"], card.to_string());
+    assert_eq!(e["values"], json!({"n": 1, "s": "a", "pressed": "go"}));
+    assert_eq!(e["artifact_id"], hub.artifacts.uploads()[0].id.to_string());
+    gone(pid).await;
+    // What the script left running dies with its group, not only its leader.
+    gone(child).await;
+    // A stop of a card that is gone is acked too.
+    let id = c.frame("card.stop", json!({"card_id": card})).await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+    drop(rt);
+    w.stop().await;
+}
+
+/// The end by the exit code: 0 is `done` with the values it set; another code is `failed` with
+/// the tail of stderr, the code, and a signal is named.
+#[tokio::test]
+async fn a_card_script_ends_done_or_failed_with_its_tail() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+
+    let card = Uuid::now_v7();
+    let ev = start_card(
+        &env,
+        &hub,
+        &mut rt,
+        &mut c,
+        2,
+        card,
+        "printf '{\"set\":{\"x\":2}}\\n' >&3",
+    )
+    .await;
+    c.ack_event(&ev, 1).await;
+    let e = event_of(&mut c, "card.ended").await;
+    let e = &e["payload"]["event"]["payload"];
+    assert_eq!(e["state"], "done", "{e}");
+    assert_eq!(e["values"], json!({"x": 2}));
+    assert!(e.get("code").is_none(), "{e}");
+
+    let card = Uuid::now_v7();
+    let ev = start_card(
+        &env,
+        &hub,
+        &mut rt,
+        &mut c,
+        3,
+        card,
+        "echo first >&2; echo oops >&2; exit 3",
+    )
+    .await;
+    c.ack_event(&ev, 2).await;
+    let e = event_of(&mut c, "card.ended").await;
+    let e = &e["payload"]["event"]["payload"];
+    assert_eq!(e["state"], "failed", "{e}");
+    assert_eq!(e["code"], 3);
+    assert_eq!(e["error_tail"], "first\noops\n");
+
+    let card = Uuid::now_v7();
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 4, card, "kill -KILL $$").await;
+    c.ack_event(&ev, 3).await;
+    let e = event_of(&mut c, "card.ended").await;
+    let e = &e["payload"]["event"]["payload"];
+    assert_eq!(e["state"], "failed", "{e}");
+    assert_eq!(e["signal"], "SIGKILL");
+    assert!(e.get("code").is_none() || e["code"].is_null());
+    drop(rt);
+    w.stop().await;
+}
+
+/// An ack without a `seq` (the hub did not take the event) stops the script and forgets the
+/// card: no `card.ended`, no values.
+#[tokio::test]
+async fn a_card_the_hub_did_not_take_is_stopped_and_forgotten() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let pidf = env.workspace().join("pid");
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let command = format!(
+        "echo $$ > {}; printf '{{\"set\":{{\"n\":1}}}}\\n' >&3; sleep 60",
+        pidf.display()
+    );
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 2, Uuid::now_v7(), &command).await;
+    let pid = pid_of(&pidf).await;
+    ack_without_seq(&mut c, &ev).await;
+    gone(pid).await;
+    assert!(c
+        .maybe("event", Duration::from_millis(1200))
+        .await
+        .is_none());
+    drop(rt);
+    w.stop().await;
+}
+
+/// A worker that stops ends its cards as `lost`, whatever they were doing, and kills the
+/// scripts' processes.
+#[tokio::test]
+async fn a_worker_stop_ends_the_cards_lost() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let pidf = env.workspace().join("pid");
+    let childf = env.workspace().join("child");
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let command = format!(
+        "echo $$ > {}; printf '{{\"set\":{{\"n\":5}}}}\\n' >&3; trap '' TERM; \
+         sleep 60 & echo $! > {}; wait",
+        pidf.display(),
+        childf.display()
+    );
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 2, Uuid::now_v7(), &command).await;
+    c.ack_event(&ev, 1).await;
+    let pid = pid_of(&pidf).await;
+    let child = pid_of(&childf).await;
+    states_within(&mut c, Duration::from_millis(500)).await;
+    drop(rt);
+    w.stop().await;
+    gone(pid).await;
+    gone(child).await;
+    let ob = Outbox::open(&env.outbox()).unwrap();
+    let entries = ob.after(0, i64::MAX).unwrap();
+    let ended: Vec<_> = entries
+        .iter()
+        .filter(|e| e.event["type"] == "card.ended")
+        .collect();
+    assert_eq!(ended.len(), 1, "{entries:?}");
+    assert_eq!(ended[0].event["payload"]["state"], "lost");
+    assert_eq!(ended[0].event["payload"]["values"], json!({"n": 5}));
+}
+
+/// `sh` that exits with a process left behind: the card is `done` by the exit code, and the
+/// process does not outlive it (the worker drains the channel, then signals the whole group).
+#[tokio::test]
+async fn a_process_the_script_leaves_behind_dies_when_the_card_ends() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let childf = env.workspace().join("child");
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let command = format!("sleep 60 & echo $! > {}; exit 0", childf.display());
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 2, Uuid::now_v7(), &command).await;
+    c.ack_event(&ev, 1).await;
+    let child = pid_of(&childf).await;
+    let e = event_of(&mut c, "card.ended").await;
+    assert_eq!(e["payload"]["event"]["payload"]["state"], "done", "{e}");
+    gone(child).await;
+    drop(rt);
+    w.stop().await;
+}
+
+/// The worker's ends of a card's channel are close-on-exec: the script of a second card sees the
+/// descriptors the first one saw (0 to 4, and whatever the worker itself got from its parent
+/// without close-on-exec, as a CI runner's) and nothing of the first card's pipes.
+#[tokio::test]
+async fn a_script_inherits_only_its_own_channel() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let (seen1, seen2) = (env.workspace().join("seen1"), env.workspace().join("seen2"));
+    // `[` is a builtin: it looks at the shell's own descriptors, and opens none.
+    let list = |to: &std::path::Path| {
+        format!(
+            "out=; n=0; while [ $n -lt 1024 ]; do [ -e /dev/fd/$n ] && out=\"$out $n\"; n=$((n+1)); done; \
+             echo $out > {}",
+            to.display()
+        )
+    };
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let command = format!("{}; while read id <&4; do :; done", list(&seen1));
+    let first = start_card(&env, &hub, &mut rt, &mut c, 2, Uuid::now_v7(), &command).await;
+    c.ack_event(&first, 1).await;
+    let second = start_card(
+        &env,
+        &hub,
+        &mut rt,
+        &mut c,
+        3,
+        Uuid::now_v7(),
+        &list(&seen2),
+    )
+    .await;
+    c.ack_event(&second, 2).await;
+    let e = event_of(&mut c, "card.ended").await;
+    assert_eq!(e["payload"]["event"]["payload"]["state"], "done", "{e}");
+    let mut first_saw = String::new();
+    for _ in 0..100 {
+        first_saw = std::fs::read_to_string(&seen1).unwrap_or_default();
+        if first_saw.ends_with('\n') {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(first_saw.trim().starts_with("0 1 2 3 4"), "{first_saw}");
+    assert_eq!(std::fs::read_to_string(&seen2).unwrap(), first_saw);
+    drop(rt);
+    w.stop().await;
+}
+
+/// A script that sets values faster than five a second: the frames are few and the last value
+/// arrives; `hqc-card set` is the command the script calls.
+#[tokio::test]
+async fn fast_values_go_at_most_five_times_a_second_and_the_last_arrives() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let command = "i=0; while [ $i -lt 400 ]; do hqc-card set n:=$i k=v$i || exit 9; \
+                   i=$((i+1)); done; sleep 1";
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 2, Uuid::now_v7(), command).await;
+    c.ack_event(&ev, 1).await;
+    let start = std::time::Instant::now();
+    let mut frames = vec![];
+    let end = loop {
+        let f = c.expect("event").await;
+        match f["payload"]["event"]["type"].as_str() {
+            Some("card.state") => frames.push(f["payload"]["event"]["payload"].clone()),
+            Some("card.ended") => break f,
+            _ => {}
+        }
+    };
+    let took = start.elapsed().as_secs_f64();
+    let e = &end["payload"]["event"]["payload"];
+    assert_eq!(e["state"], "done", "{e}");
+    assert_eq!(e["values"], json!({"n": 399, "k": "v399"}));
+    let last = frames.last().unwrap();
+    assert_eq!(last["values"]["n"], 399, "the last value arrives: {last}");
+    assert!(
+        frames.len() as f64 <= took * 5.0 + 2.0,
+        "{} frames in {took:.1} s",
+        frames.len()
+    );
+    assert!(frames.len() < 100);
+    drop(rt);
+    w.stop().await;
+}
+
+/// Lines the worker cannot take: a value or all values over the limits, a line that is not
+/// JSON of the right shape. They change nothing, and the tail says so.
+#[tokio::test]
+async fn bad_lines_change_nothing_and_the_tail_says_why() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let command = "printf '{\"set\":{\"ok\":1}}\\n' >&3; echo 'not json' >&3; \
+                   head -c 300000 /dev/zero | tr '\\0' x | sed 's/^/{\"set\":{\"big\":\"/; s/$/\"}}/' >&3; echo >&3; \
+                   head -c 700000 /dev/zero | tr '\\0' y >&3; echo >&3; \
+                   printf '{\"set\":{\"after\":2}}\\n' >&3; sleep 30";
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 2, Uuid::now_v7(), command).await;
+    c.ack_event(&ev, 1).await;
+    let mut values = json!({});
+    let mut tail = String::new();
+    let deadline = std::time::Instant::now() + WAIT;
+    while values.get("after").is_none() || !tail.contains("values too large") {
+        assert!(std::time::Instant::now() < deadline, "{values} {tail:?}");
+        for s in states_within(&mut c, Duration::from_millis(300)).await {
+            if let Some(m) = s["values"].as_object() {
+                for (k, v) in m {
+                    values[k] = v.clone();
+                }
+            }
+            if let Some(t) = s["error_tail"].as_str() {
+                tail = t.to_string();
+            }
+        }
+    }
+    assert_eq!(values, json!({"ok": 1, "after": 2}));
+    assert!(tail.contains("hqc: bad channel line"), "{tail:?}");
+    assert!(tail.contains("hqc: value too large"), "{tail:?}");
+    assert!(tail.contains("hqc: values too large"), "{tail:?}");
+    let id = c.frame("card.stop", json!({"card_id": Uuid::nil()})).await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+    drop(rt);
+    w.stop().await;
+}
+
+/// A script that does not read its presses: the ones that do not fit are dropped, and the tail
+/// says so; the worker is not blocked.
+#[tokio::test]
+async fn presses_that_do_not_fit_are_dropped_and_the_tail_says_so() {
+    let (env, hub, w, mut c, _sid) = setup_cards().await;
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+    rt.initialize().await;
+    let card = Uuid::now_v7();
+    let ev = start_card(&env, &hub, &mut rt, &mut c, 2, card, "sleep 60").await;
+    c.ack_event(&ev, 1).await;
+    let id = "p".repeat(1000);
+    for _ in 0..200 {
+        let f = c
+            .frame("card.press", json!({"card_id": card, "id": id}))
+            .await;
+        assert_eq!(c.expect("ack").await["id"], f.as_str());
+    }
+    let mut tail = String::new();
+    let deadline = std::time::Instant::now() + WAIT;
+    while !tail.contains("hqc: press dropped") {
+        assert!(std::time::Instant::now() < deadline, "{tail:?}");
+        for s in states_within(&mut c, Duration::from_millis(300)).await {
+            if let Some(t) = s["error_tail"].as_str() {
+                tail = t.to_string();
+            }
+        }
+    }
+    drop(rt);
+    w.stop().await;
+}
+
+/// `hqc-card set` when the worker is gone (the descriptor has no reader): exit 1, and the
+/// whole process group of the script gets SIGTERM, so a shell loop ends.
+#[test]
+fn hqc_card_set_without_a_worker_stops_its_group_and_exits_one() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let d = tempfile::tempdir().unwrap();
+    let link = d.path().join("hqc-card");
+    std::os::unix::fs::symlink(binary(), &link).unwrap();
+    let run = |program: &str, args: &[&str]| {
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        unsafe { libc::close(fds[0]) };
+        let w = fds[1];
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args)
+            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .env("HQC_CARD_FD", "3")
+            .process_group(0);
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::dup2(w, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let st = cmd.status().unwrap();
+        unsafe { libc::close(w) };
+        st
+    };
+    // Called directly: it ignores its own SIGTERM and exits with 1.
+    let st = run(link.to_str().unwrap(), &["set", "a=1"]);
+    assert_eq!(st.code(), Some(1), "{st:?}");
+    // The shell that called it is stopped by the group's SIGTERM before its next command.
+    let st = run("sh", &["-c", "hqc-card set a=1; sleep 30"]);
+    assert_eq!(st.signal(), Some(libc::SIGTERM), "{st:?}");
 }

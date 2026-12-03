@@ -13,7 +13,7 @@ import type { Me } from '../src/proto';
 // A list that landed in one test is kept on the device and would be the next one's.
 beforeEach(() => localStorage.clear());
 
-const socket = { onState: () => {}, onRequests: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
+const socket = { onState: () => {}, onRequests: () => {}, onCards: () => {}, onCardState: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 const project = { id: 'p1', name: 'boards', slug: 'boards' } as Project;
 const info = (id: string, more: Partial<SessionInfo> = {}) =>
   ({ id, project_id: 'p1', title: 'from the hub', state: 'idle', queue_len: 0, unread: 0, last_seq: 1, last_read_seq: 1, archived: false, ...more }) as SessionInfo;

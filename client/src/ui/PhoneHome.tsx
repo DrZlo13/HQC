@@ -9,13 +9,14 @@ import { useRef, useState } from 'preact/hooks';
 import type { AppState, PhoneView } from '../app';
 import type { Project } from '../proto';
 import { colorHex } from '../theme';
-import { projectName, tileBackground } from './Appearance';
+import { PhoneTile, projectName, tileBackground } from './Appearance';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { useSubscription } from './hooks';
 import { IconChevronDown, IconPlus, IconSearch, IconSettings } from './icons';
+import { HomeCards } from './LiveCard';
 import { ProjectUndo, RailRun } from './ProjectRail';
 import { RequestsLink } from './requests';
-import { PhoneTile, SessionRow, WorkersLine, newProject, roomTip } from './SessionList';
+import { SessionRow, WorkersLine, newProject, roomTip } from './SessionList';
 import { bucketOf, groupSessions } from './sessions';
 
 const VIEWS: { id: PhoneView; label: string; detail?: string }[] = [
@@ -101,7 +102,10 @@ export function PhoneHome({ app }: { app: AppState }) {
           {app.listNotice}
         </div>
       )}
-      <div class="session-scroll">{view === 'projects' ? <Projects app={app} onError={setError} /> : <Sessions app={app} />}</div>
+      <div class="session-scroll">
+        <HomeCards app={app} />
+        {view === 'projects' ? <Projects app={app} onError={setError} /> : <Sessions app={app} />}
+      </div>
       <NewSessionButton app={app} />
       <ProjectUndo app={app} />
       <WorkersLine app={app} />

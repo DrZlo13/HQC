@@ -374,3 +374,8 @@ export function keepCollapsed(ids: Set<string>): void {
     // Not kept: the sections open on the next load.
   }
 }
+
+/** What a session is called: its title, else its slug, else the end of its id. */
+export function titleOf(s: SessionInfo): string {
+  return s.title || s.slug || s.id.slice(-8);
+}

@@ -211,7 +211,7 @@ function isMarkdown(kind: ArtifactKind, name: string, meta: Artifact | null): bo
 }
 
 /** A signed link for `id`, for an `<iframe>`. */
-function useArtifactUrl(store: ArtifactStore, id: string) {
+export function useArtifactUrl(store: ArtifactStore, id: string) {
   const [url, setUrl] = useState<string | null>(() => store.cachedUrl(id) ?? null);
   useEffect(() => {
     let live = true;
@@ -239,7 +239,7 @@ function scrollParent(el: Element): Element | null {
 
 /** True once `ref` is within about one screen of its scroller's edge, and from then on. True
  *  at once where there is no IntersectionObserver or `lazy` is off. */
-function useNearViewport(ref: { current: Element | null }, lazy: boolean, already: boolean): boolean {
+export function useNearViewport(ref: { current: Element | null }, lazy: boolean, already: boolean): boolean {
   const [near, setNear] = useState(!lazy || already || typeof IntersectionObserver === 'undefined');
   useEffect(() => {
     const el = ref.current;

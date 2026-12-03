@@ -46,8 +46,13 @@ async fn report(w: &mut FakeWorker, sid: &str, extra: Value) {
 
 /// A person's input to `sid`; its `session.input`, delivered.
 async fn human_input(hub: &TestHub, w: &mut FakeWorker, sid: &str) -> Value {
+    human_text(hub, w, sid, "go").await
+}
+
+/// A person's input `text` to `sid`; its `session.input`, delivered.
+async fn human_text(hub: &TestHub, w: &mut FakeWorker, sid: &str, text: &str) -> Value {
     let (s, v) = hub
-        .post(&format!("/api/sessions/{sid}/input"), json!({"text": "go"}))
+        .post(&format!("/api/sessions/{sid}/input"), json!({"text": text}))
         .await;
     assert_eq!(s, 201, "{v}");
     let input = input_of(w, vec![], sid).await;
@@ -192,6 +197,36 @@ async fn a_buffered_send_caps_the_input_that_carries_it() {
     // The buffer is empty again: the next input of the person runs uncapped.
     let input = human_input(&hub, &mut w, &b).await;
     assert!(input["payload"].get("permission_cap").is_none(), "{input}");
+    hub.finish().await;
+}
+
+/// A slash command of the person does not carry the buffer of other sessions' messages (text in
+/// front of it would make it a plain message), nor its cap; the next input does.
+#[tokio::test]
+async fn a_slash_command_leaves_the_buffered_send_for_the_next_input() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (a, ta) = session(&hub, &mut w, "A", "ask").await;
+    let (b, _) = session(&hub, &mut w, "B", "auto").await;
+    for s in [&a, &b] {
+        hub.buffer_sends(s).await;
+    }
+    human_input(&hub, &mut w, &a).await;
+    human_input(&hub, &mut w, &b).await;
+    send(&mut w, &ta, "personal/b", "from ask").await;
+
+    let cmd = human_text(&hub, &mut w, &b, "/compact").await;
+    assert_eq!(cmd["payload"]["text"], "/compact", "{cmd}");
+    assert_eq!(cmd["payload"]["peer_prefix"], json!([]), "{cmd}");
+    assert!(cmd["payload"].get("permission_cap").is_none(), "{cmd}");
+
+    let next = human_input(&hub, &mut w, &b).await;
+    assert_eq!(
+        next["payload"]["peer_prefix"][0]["text"], "from ask",
+        "{next}"
+    );
+    assert_eq!(next["payload"]["permission_cap"], "ask", "{next}");
     hub.finish().await;
 }
 

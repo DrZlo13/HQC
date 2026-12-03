@@ -3525,6 +3525,123 @@ describe('context and cache in the header (SPEC 0.222)', () => {
   });
 });
 
+describe('Compact and send, once the cache has expired (SPEC 0.316)', () => {
+  const T0 = Date.parse('2026-11-20T12:00:00Z');
+  const usage = (at: number) =>
+    ev('event.usage', 3, (e) => {
+      e.ts = new Date(at).toISOString();
+      e.payload = { input_tokens: 2, output_tokens: 5, cost_usd: 0.05, context_tokens: 329_000, context_limit: 967_000, cache_ttl_s: 3600 };
+    });
+  // The cache ended 10 minutes ago, or ends in 40.
+  const expired = [HISTORY[0], HISTORY[1], usage(T0 - 70 * 60_000)];
+  const live = [HISTORY[0], HISTORY[1], usage(T0 - 20 * 60_000)];
+  const withClock = async (run: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(T0);
+    try {
+      await run();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 150))));
+  const typeIn = (text: string) =>
+    act(() => {
+      const a = $('.composer-input') as HTMLTextAreaElement;
+      a.value = text;
+      a.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const compact = () => $('.btn-compact');
+
+  it('shows the button with an expired cache, for a message and not for a command', async () => {
+    await withClock(async () => {
+      const { app } = setup('idle', { history: expired, commands: [] });
+      await mount(app);
+      await settle();
+      expect(compact(), 'nothing to send').toBeNull();
+      await typeIn('go on');
+      expect(compact()!.getAttribute('aria-label')).toBe('Compact and send');
+      await typeIn('/context');
+      expect(compact()).toBeNull();
+    });
+  });
+
+  it('hides it with a live cache, and shows it once the cache ends, without other activity', async () => {
+    // Timers are fake, and the fake clock follows the real one while the chat mounts (its harness
+    // polls with timeouts): the cache ends a minute from T0, and only the chat's own timer shows
+    // the button once the clock is moved past that.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'], shouldAdvanceTime: true });
+    vi.setSystemTime(T0);
+    try {
+      const soon = [HISTORY[0], HISTORY[1], usage(T0 - 3600_000 + 60_000)];
+      const { app } = setup('idle', { history: soon, commands: [] });
+      await mount(app);
+      await typeIn('go on');
+      expect(compact()).toBeNull();
+      await act(async () => void vi.advanceTimersByTime(61_000));
+      expect(compact()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides it with a live cache', async () => {
+    await withClock(async () => {
+      const { app } = setup('idle', { history: live, commands: [] });
+      await mount(app);
+      await settle();
+      await typeIn('go on');
+      expect(compact()).toBeNull();
+    });
+  });
+
+  it('hides it for a session on a provider, in a room, and while VS Code holds the session', async () => {
+    const cases: Array<[SessionState, Record<string, unknown>]> = [
+      ['idle', { provider: { id: 'pr1', label: 'Proxy' } }],
+      ['idle', { room_mode: 'council' }],
+      ['locked_vscode', { held_by: { entrypoint: 'claude-vscode', status: 'idle' } }],
+    ];
+    for (const [state, extra] of cases) {
+      await withClock(async () => {
+        const { app } = setup(state, { history: expired, commands: [], ...extra });
+        await mount(app);
+        await settle();
+        // A session VS Code holds has no input at all.
+        if ($('.composer-input')) await typeIn('go on');
+        expect(compact(), JSON.stringify(extra)).toBeNull();
+        render(null, root);
+      });
+    }
+  });
+
+  it('hides it while the session is paused, waiting or queued: another input reaches the model first', async () => {
+    for (const state of ['paused', 'waiting', 'queued'] as const) {
+      await withClock(async () => {
+        const { app } = setup(state, { history: expired, commands: [] });
+        await mount(app);
+        await settle();
+        await typeIn('go on');
+        expect(compact(), state).toBeNull();
+        render(null, root);
+      });
+    }
+  });
+
+  it('a press compacts, then sends: the message is cleared from the field', async () => {
+    await withClock(async () => {
+      const { app } = setup('idle', { history: expired, commands: [] });
+      const chat = app.chat('s1');
+      const sent = vi.spyOn(chat, 'sendAfterCompact').mockImplementation(() => {});
+      await mount(app);
+      await settle();
+      await typeIn('go on');
+      await act(async () => compact()!.click());
+      expect(sent).toHaveBeenCalledWith('go on', []);
+      expect(($('.composer-input') as HTMLTextAreaElement).value).toBe('');
+    });
+  });
+});
+
 describe('slash command completion (T27)', () => {
   const COMMANDS = ['compact', 'context', 'code-review', 'review', 'anthropic-skills:pdf'];
   const area = () => $('.composer-input') as HTMLTextAreaElement;

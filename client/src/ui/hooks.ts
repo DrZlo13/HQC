@@ -23,6 +23,22 @@ export function useNow(ms: number, on = true, now: () => number = Date.now): num
   return on ? t : now();
 }
 
+/** Whether the wall clock has passed `at` (ms; undefined: never), re-rendering once when it does. */
+export function useReached(at: number | undefined): boolean {
+  const [tick, bump] = useReducer((n: number) => n + 1, 0);
+  const left = at === undefined ? undefined : at - Date.now();
+  // `tick` is a dependency: the timeout runs on the monotonic clock and `left` is the wall clock's,
+  // so a fire that comes early re-renders with time left and sets a new timer. The delay is held
+  // to the longest a browser takes (2^31 - 1 ms, about 24.8 days): a longer one overflows and
+  // fires at once, which with the re-arming would re-render without end.
+  useEffect(() => {
+    if (left === undefined || left <= 0) return;
+    const id = setTimeout(() => bump(0), Math.min(left, 2_147_483_647));
+    return () => clearTimeout(id);
+  }, [at, tick]);
+  return left !== undefined && left <= 0;
+}
+
 /** How long a count runs up to a new value: the time the previous value took to come,
  *  within these bounds (the VS Code tab's own for its thinking estimate). */
 const RUN_MIN_MS = 300;

@@ -396,6 +396,23 @@ export class ChatSession {
     return op;
   }
 
+  /** Compacts the conversation, then sends the message (SPEC 0.316): `/compact` as an input of its
+   *  own, and the message's POST only once the hub has answered the first, since two POSTs started
+   *  together can be stored in reverse order. Both bubbles show at once. A `/compact` the hub did
+   *  not take leaves the message unsent, with a "Not sent" bubble of its own. */
+  sendAfterCompact(text: string, files: OutgoingFile[] = []): void {
+    const compact = newOpId();
+    const op = newOpId();
+    this.keepOutgoing(compact, { text: '/compact', files: [], ids: [] });
+    this.timeline.addPending(compact, '/compact', []);
+    this.keepOutgoing(op, { text, files, ids: [] });
+    this.timeline.addPending(op, text, pendingFiles(files));
+    void this.post(compact).then((ok) => {
+      if (ok) void this.post(op);
+      else this.timeline.failPending(op, '/compact was not sent');
+    });
+  }
+
   /** Asks the agent a side question (SPEC 0.232): the stored question is shown at once, its
    *  answer comes over the socket. A refusal is the caller's. */
   async sideQuestion(question: string): Promise<void> {
@@ -439,19 +456,23 @@ export class ChatSession {
 
   /** The reply carries the stored event (also for a repeated `client_op_id`), so the
    *  message is reconciled even if the socket is down; the echo with the same `seq` is a
-   *  no-op. */
-  private post(op: string): void {
+   *  no-op. Resolves to whether the hub took the input. */
+  private post(op: string): Promise<boolean> {
     const o = this.outgoing.get(op);
-    if (!o) return;
-    this.upload(o)
+    if (!o) return Promise.resolve(false);
+    return this.upload(o)
       .then((ids) => this.api.input(this.id, o.text, op, ids, ...(o.reaction ? [o.reaction] : [])))
       .then(
         (ev) => {
           this.dropOutgoing(op);
           this.timeline.applyReply(ev);
           this.onStored?.(o.text);
+          return true;
         },
-        (e: Error) => this.timeline.failPending(op, e.message),
+        (e: Error) => {
+          this.timeline.failPending(op, e.message);
+          return false;
+        },
       );
   }
 

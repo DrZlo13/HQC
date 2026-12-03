@@ -18,7 +18,7 @@ import { LimitBar, Limits } from './limits';
 import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, drawingBlock, onlyRequests, type ChatActions } from './cards';
 import { peerMessages } from './relay';
 import { buildFeed } from './feed';
-import { useNow, useSubscription } from './hooks';
+import { useNow, useReached, useSubscription } from './hooks';
 import { ApproverPicker, type ApproverCandidate } from './ApproverPicker';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { homeOf, vscodeHref } from './vscode';
@@ -27,6 +27,7 @@ import {
   IconArchive,
   IconAttach,
   IconBolt,
+  IconCompact,
   IconChevronDown,
   IconCopy,
   IconKey,
@@ -994,7 +995,18 @@ export function Chat({
   // not report, so that the numbers would stand still. The cache part only while the agent is
   // not working and on the runtime's own endpoint, which is the one that has this cache.
   const context = room || locked ? undefined : t.contextUse();
+  const claude = !info?.runtime || info.runtime === 'claude_code';
   const cached = !info?.provider && shown !== 'running';
+  // The cache end the header and the button both go by: one the date cannot hold (a worker's
+  // absurd TTL) is left out.
+  const cacheEnd = cached && context?.cacheEnd !== undefined && Number.isFinite(new Date(context.cacheEnd).getTime()) ? context.cacheEnd : undefined;
+  // "Compact and send" (SPEC 0.316): the cache of an idle Claude Code session has run out, so a
+  // plain message would write the whole context to it again, and `/compact` would only read it.
+  // Only while idle: when the session is paused, waiting or queued, another input reaches the model
+  // first (the resume note, a card's turn, the queue) and writes the cache anyway. The clock
+  // re-renders the chat once the cache ends.
+  const cacheExpired = useReached(cacheEnd);
+  const compactSend = cacheExpired && shown === 'idle' && claude;
   const agents = agentsLabel(info?.subagents);
   // The session is the approver of others (SPEC 0.300).
   const approverFor = info?.approver_for ? approverForLabel(info.approver_for) : undefined;
@@ -1031,7 +1043,6 @@ export function Chat({
   // own under it, "started by" after them.
   // SPEC §8.2: an ACP agent's session has no Claude model, provider, browser, copy or side
   // question.
-  const claude = !info?.runtime || info.runtime === 'claude_code';
   const pills = !system && !room && info && (
     <>
       <ModePill
@@ -1119,7 +1130,7 @@ export function Chat({
         <>
           {room && <span class="chat-room">Room · {ROOM_MODE_LABELS[room]}</span>}
           {spend}
-          {context && <ContextMeta key={String(cached)} context={context} cached={cached} phone />}
+          {context && <ContextMeta key={String(cached)} context={context} cacheEnd={cacheEnd} phone />}
         </>
       ) : (
         <>
@@ -1160,7 +1171,7 @@ export function Chat({
               {spend}
             </>
           )}
-          {context && <ContextMeta key={String(cached)} context={context} cached={cached} phone={false} />}
+          {context && <ContextMeta key={String(cached)} context={context} cacheEnd={cacheEnd} phone={false} />}
         </>
       )}
     </div>
@@ -1554,6 +1565,15 @@ export function Chat({
             chat.send(text, files);
             setFiles([]);
           }}
+          onCompactSend={
+            compactSend
+              ? (text) => {
+                  stick.current = true;
+                  chat.sendAfterCompact(text, files);
+                  setFiles([]);
+                }
+              : undefined
+          }
           giveSecret={!system && app.takesSecrets(info?.worker_id) ? (f) => app.api.giveSecret(sessionId, f) : undefined}
           quick={
             project && {
@@ -1708,9 +1728,7 @@ function approvalCall(blocks: ReturnType<typeof buildFeed>, requestId: string) {
 /** The context and cache item of the header's meta row. It keeps its own clock: the countdown
  *  ticks only while there is time left, and a tick re-renders this item and not the chat. The
  *  caller keys it by `cached`, so that a clock that was off starts from the present. */
-function ContextMeta({ context, cached, phone }: { context: { tokens: number; limit?: number; cacheEnd?: number }; cached: boolean; phone: boolean }) {
-  // A cache end the date cannot hold (a worker's absurd TTL) is left out.
-  const end = cached && context.cacheEnd !== undefined && Number.isFinite(new Date(context.cacheEnd).getTime()) ? context.cacheEnd : undefined;
+function ContextMeta({ context, cacheEnd: end, phone }: { context: { tokens: number; limit?: number }; cacheEnd?: number; phone: boolean }) {
   const now = useNow(1000, end !== undefined && end > Date.now());
   const percent = context.limit ? Math.round((context.tokens / context.limit) * 100) : undefined;
   const parts: string[] = [];
@@ -2461,6 +2479,7 @@ export function Composer({
   wait,
   giveSecret,
   quick,
+  onCompactSend,
 }: {
   /** What is sent. A promise it returns that is rejected puts the text back into the field (a
    *  side question the hub refused). */
@@ -2516,6 +2535,10 @@ export function Composer({
     settingsHref: string;
     projectSettingsHref: string;
   };
+  /** "Compact and send" before Send (SPEC 0.316), set while the session's prompt cache has run
+   *  out: the conversation is compacted, then the text goes. Not for a text that starts with
+   *  `/`, which is a command and not a message. */
+  onCompactSend?: (text: string) => void;
 }) {
   const [text, setText] = useState(initial);
   // Where ArrowUp went in `recall`, while the field shows that message unchanged.
@@ -2570,6 +2593,9 @@ export function Composer({
     area.current?.focus();
   };
   const canSend = !wait && (text.trim() !== '' || files.length > 0) && reading === 0;
+  // "Compact and send" shows for a message and not for a `/` command. A boolean of its own, since
+  // the layout effects below measure the column it stands in.
+  const compactShown = !!onCompactSend && canSend && !text.trimStart().startsWith('/');
   // The slash command popup (T27): the matches, the highlighted one, and the text Esc closed
   // it at (typing on reopens it).
   const [pick, setPick] = useState(0);
@@ -2628,12 +2654,12 @@ export function Composer({
     setClosedAt(null);
     area.current?.focus();
   };
-  /** `pressed`: sent by the Send button, not by Enter. */
-  const submit = (pressed = false) => {
+  /** `pressed`: sent by the Send button, not by Enter. `compact`: by Compact and send. */
+  const submit = (pressed = false, compact = false) => {
     if (!canSend) return;
     const sent = text.trim();
     walk.current = null;
-    const refused = onSend(sent);
+    const refused = compact ? onCompactSend?.(sent) : onSend(sent);
     setText('');
     // A phone's Send takes the focus from the field, and the keyboard goes down to show the
     // chat; Enter, and Send on a computer, leave the caret for the next message.
@@ -2705,7 +2731,7 @@ export function Composer({
       el.setSelectionRange(el.value.length, el.value.length);
       el.scrollTop = el.scrollHeight;
     }
-  }, [text, shape, rowWidth]);
+  }, [text, shape, rowWidth, compactShown]);
   const attach = (
     <button
       key="attach"
@@ -2744,6 +2770,18 @@ export function Composer({
       onClick={toggleQuick}
     >
       <IconBolt />
+    </button>
+  );
+  const compactButton = compactShown && (
+    <button
+      key="compact"
+      type="button"
+      class="icon-btn btn-compact"
+      aria-label="Compact and send"
+      title="Compact the conversation, then send: the prompt cache has expired, and a plain message would write the whole context to it again"
+      onClick={() => submit(true, true)}
+    >
+      <IconCompact />
     </button>
   );
   const send = (
@@ -2958,7 +2996,7 @@ export function Composer({
         />
         {/* One row: attach, the field (growing with its lines), send; on a phone a column of
             buttons beside a text of two lines and more. */}
-        <div class="composer-row" ref={rowEl}>
+        <div class={`composer-row${compactShown && !(phone && shape !== 'row') ? ' has-compact' : ''}`} ref={rowEl}>
           {phone && shape !== 'row' ? (
             <>
               {shape === 'col' && secretButton}
@@ -2967,6 +3005,7 @@ export function Composer({
               <div key="stack" class="composer-stack" ref={stackEl}>
                 {shape === 'col-key' && secretButton}
                 {attach}
+                {compactButton}
                 {slot}
               </div>
             </>
@@ -2977,6 +3016,7 @@ export function Composer({
               {!phone && quickButtonEl}
               {textarea}
               {quote}
+              {compactButton}
               {slot}
             </>
           )}

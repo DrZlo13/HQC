@@ -3045,10 +3045,11 @@ session, below). "⋯" (since 0.206) holds the list's order — State, Recent an
 shown checked, none while Reorder runs — and "Reorder…"; then "New room…" (§7.1.1); then, on a
 phone, whose project screen has no bar to right-click, Add to (Remove from) favorites, and the
 end of the bar's menu above: Project settings…, Archive project (Restore) and Delete project….
-Under the head the scrolling list: a new session's "Draft" while one is open (below), the
-project's favorites (§3 Favorite) under the name "Favorites" and their count as any group's, then
-the groups (below); another project's list opens at its top (since 0.211), not at the scroll the
-previous one left. A row is a dot — amber
+Under the head the scrolling list: a new session's "Draft" while one is open (below), (since
+0.313, on a desktop, not in Reorder) the user's live cards under the name "Live cards" and their
+count (§6 `cards`, below), the project's favorites (§3 Favorite) under the name "Favorites" and
+their count as any group's, then the groups (below); another project's list opens at its top
+(since 0.211), not at the scroll the previous one left. A row is a dot — amber
 waiting, red error, the project color pulsing while it works, an empty ring idle, `</>` while it
 is open in VS Code and not working there, (since 0.206) the pause sign, muted and titled
 "Paused", for a paused session that neither works nor waits (one still ending its turn keeps its
@@ -3227,7 +3228,9 @@ before the state line and its tile at the end, without a menu, a working one's d
 project's color, its unread count blue and "Draft" in the secondary text. Its head is one row:
 the title with that menu (kept while the page is open), "Requests" with the count (amber, as
 what waits for the user), the search, the settings and the avatar; the workers line is at the
-bottom, and a project archived from there shows its "Archived «name» · Undo" there. A project's
+bottom, and a project archived from there shows its "Archived «name» · Undo" there. Since 0.313
+both views begin with the user's live cards under "Live cards" and their count (§6 `cards`,
+below). A project's
 row has its tile (with the bar's stripe running around it, at the bar's speed, while one of its
 sessions works and none waits), its name (bold with unread events; in Spacious "N waiting · N
 running" under it), then a running mark in the project's own color with how many work, the amber
@@ -3944,6 +3947,13 @@ state this client does not know —, the error tail of a failed one under its he
 with the card's last values and its buttons off, the frame made only once the card comes near the
 feed's window. The same on a phone. How the page and the client talk, its theme and a page that
 hangs: §12.
+Every live card of the user (`cards`, of any project) stands on the home screen as well, as the
+chat shows it, with its page, its buttons and ■: at the top of a desktop's session column in
+every project (§6 above, the column) and at the top of a phone's first screen, the oldest first.
+Its head has, in place of the card's title, its project's tile and the title of its session, a
+link that opens the chat; the card wears its project's color, its page that project's theme.
+The cards scroll with the list, each page no taller than the list's window. A card in the open
+chat is on the home screen too.
 `background_tasks` (since 0.104): the background tasks the runtime lists for the agent now,
 from `session.state` (§5.4); absent — 0. A command the agent left running in the background
 keeps it up after the turn has ended.
@@ -4859,7 +4869,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
 - `hqc_card(title, command, page_file, replaces?)` (since 0.313) — a live card in the chat: a
   page of the agent that a script the worker runs keeps up to date without the agent, for a state
   the user watches change (a ride, a device on the bench, a build). The card stands above the
-  chat's input while the script runs, and in the feed with its last values once it ended (§6).
+  chat's input and on the home screen while the script runs, and in the feed with its last values
+  once it ended (§6).
   The worker daemon checks the call before it uploads or sends anything: no other argument
   (`invalid_args`); a session without a working folder (`restricted`, which has no tool that runs
   commands) is `invalid_args`; so is a command a `deny` rule of the session's environment stops as
@@ -8505,41 +8516,41 @@ when the user's theme changes (the page takes it without a reload), `pressed {id
 hub answered a press (`ok`: it took it). From the page: `height {h}`, the height of what the page
 draws (the boxes of the body's children and the body's padding, not the document's, so a body
 of `min-height: 100vh` does not grow with every height it reports), which the client sets on
-the frame at most once an animation frame and never above the chat's height; `press {id}`, a
-button pressed, which the client sends only for a live card; `ack`, the kit's answer to each
-message it took, after the page's own handlers ran, also when one of them threw. The kit binds
-values to elements: `data-hqc="<key>"` shows the key's value — as text (an object as JSON, a
-missing key as nothing); on an `img` as its `src` (a non-empty string, else no `src`); on
-`.hqc-progress` as its fill, a number 0..1; on `.hqc-mark` as its state, `ok`, `wait` (pulsing)
-or `error`; on `.hqc-log` as lines (an array, a single value being one line and an item that is no
-string JSON), the last `data-hqc-max` of them when it is set —; `data-hqc-show="<key>"` hides the
-element while the value is falsy; a button with `data-hqc-send="<id>"` sends its id when clicked,
-and is disabled while the card is not live and from the click to the `pressed` of that id. The
-page's own script has `window.hqc`: `values`, `onSet((changes, all) => …)` (called after every
-`init` and `set`), `send(id)`. The kit's classes: `.hqc-card`, `.hqc-row` with `.hqc-spacer`,
-`.hqc-mark`, `.hqc-big`, `.hqc-muted`, `dl.hqc-fields`, `.hqc-progress`, `.hqc-log`,
-`.hqc-buttons`, `.hqc-btn`, `.hqc-btn-primary`, `.hqc-btn-danger`, `.hqc-img`. The theme is the
-user's (§3 User `theme`) as `color-scheme` and the variables `--hqc-bg`, `--hqc-surface`,
-`--hqc-text`, `--hqc-text2`, `--hqc-muted`, `--hqc-border`, `--hqc-code`, `--hqc-accent` (the
-project's colour), `--hqc-accent-ink`, `--hqc-accent-line`, `--hqc-ok`, `--hqc-wait`,
-`--hqc-danger`, `--hqc-sans` and `--hqc-mono` (the platform's own fonts: the CSP lets in no font
-but `data:`); the kit's own defaults are dark. The body is hidden, with no colour scheme and no
-background, until the first `init`, and the frame keeps `color-scheme: normal` until the page acks
-its first message: a browser paints a frame whose scheme is not its document's on an opaque
-canvas, in WebKit a white one over a dark chat. A page that loops forever, in a handler of a message
-or in a timer of its own, hangs the client's page with it in WebKit, which runs the frame on the
-client's thread; so while a card's frame exists and the client's page is visible,
-`localStorage` holds `hqc.cardHang.<card id>.<tab id>` (the tab's id kept in `sessionStorage`
-over a reload) with a time the page renews every 2 s. The page removes its own marks when its
-last frame of the card goes, when it is hidden (`visibilitychange`, written again when it is
-shown) and when it is left (`pagehide`); a page that hung does none of these. After a reload a
-card with a mark of its tab that no frame of the new page made, or of another tab and older
-than 10 s (the macOS app and a browser tab share the storage), shows "Show page" in place of its
-frame; the button removes the card's marks of every tab and shows the frame. Its ■ works
-meanwhile. The client sends a frame's presses to the hub one at a time, in the order the page
-sent them, with up to 8 waiting: a `press` past that (a page's own `hqc.send` from a timer, past
-the kit's disabled button) is answered `pressed {id, ok: false}` at once and not sent, and the
-card's head says "Press not delivered".
+the frame at most once an animation frame and never above the chat's height (on the home screen,
+§6, the list's); `press {id}`, a button pressed, which the client sends only for a live card;
+`ack`, the kit's answer to each message it took, after the page's own handlers ran, also when
+one of them threw. The kit binds values to elements: `data-hqc="<key>"` shows the key's value
+— as text (an object as JSON, a missing key as nothing); on an `img` as its `src` (a non-empty
+string, else no `src`); on `.hqc-progress` as its fill, a number 0..1; on `.hqc-mark` as its state,
+`ok`, `wait` (pulsing) or `error`; on `.hqc-log` as lines (an array, a single value being one line
+and an item that is no string JSON), the last `data-hqc-max` of them when it is set —;
+`data-hqc-show="<key>"` hides the element while the value is falsy; a button with
+`data-hqc-send="<id>"` sends its id when clicked, and is disabled while the card is not live and
+from the click to the `pressed` of that id. The page's own script has `window.hqc`: `values`,
+`onSet((changes, all) => …)` (called after every `init` and `set`), `send(id)`. The kit's classes:
+`.hqc-card`, `.hqc-row` with `.hqc-spacer`, `.hqc-mark`, `.hqc-big`, `.hqc-muted`, `dl.hqc-fields`,
+`.hqc-progress`, `.hqc-log`, `.hqc-buttons`, `.hqc-btn`, `.hqc-btn-primary`, `.hqc-btn-danger`,
+`.hqc-img`. The theme is the user's (§3 User `theme`) as `color-scheme` and the variables
+`--hqc-bg`, `--hqc-surface`, `--hqc-text`, `--hqc-text2`, `--hqc-muted`, `--hqc-border`,
+`--hqc-code`, `--hqc-accent` (the project's colour), `--hqc-accent-ink`, `--hqc-accent-line`,
+`--hqc-ok`, `--hqc-wait`, `--hqc-danger`, `--hqc-sans` and `--hqc-mono` (the platform's own fonts:
+the CSP lets in no font but `data:`); the kit's own defaults are dark. The body is hidden, with no
+colour scheme and no background, until the first `init`, and the frame keeps `color-scheme: normal`
+until the page acks its first message: a browser paints a frame whose scheme is not its document's
+on an opaque canvas, in WebKit a white one over a dark chat. A page that loops forever, in a handler
+of a message or in a timer of its own, hangs the client's page with it in WebKit, which runs the
+frame on the client's thread; so while a card's frame exists and the client's page is visible,
+`localStorage` holds `hqc.cardHang.<card id>.<tab id>` (the tab's id kept in `sessionStorage` over a
+reload) with a time the page renews every 2 s. The page removes its own marks when its last frame of
+the card goes, when it is hidden (`visibilitychange`, written again when it is shown) and when it is
+left (`pagehide`); a page that hung does none of these. After a reload a card with a mark of its tab
+that no frame of the new page made, or of another tab and older than 10 s (the macOS app and a
+browser tab share the storage), shows "Show page" in place of its frame; the button removes the
+card's marks of every tab and shows the frame, in every place of the page that shows the card (the
+chat and the home screen, §6). Its ■ works meanwhile. The client sends a frame's presses to the hub
+one at a time, in the order the page sent them, with up to 8 waiting: a `press` past that (a page's
+own `hqc.send` from a timer, past the kit's disabled button) is answered `pressed {id, ok: false}`
+at once and not sent, and the card's head says "Press not delivered".
 
 **Project icons** (since 0.51, T49, §3 Project). `PUT /api/projects/{id}/icon` takes PNG, JPEG
 or WebP only, recognized by the content's magic bytes (the name and the declared type do not
@@ -10088,8 +10099,9 @@ without a hub each of these would have to be done peer-to-peer.
 An agent shows a state the user watches change (a ride it ordered, a device on the bench, a
 build) as a live card: `hqc_card(title, command, page_file, replaces?)` (§7) runs a script on the
 worker's machine that keeps a page of the agent up to date without the agent, the card stands
-above the chat's input while the script runs and in the feed with its last values once it ended,
-a button of the page reaches the script, and a script that fails wakes the agent. Before, such a
+above the chat's input and on the home screen while the script runs and in the feed with its last
+values once it ended, a button of the page reaches the script, and a script that fails wakes the
+agent. Before, such a
 state reached the user only in the agent's turns, as often as the agent looked. §2.1: what a
 card's run accepts. §3: PendingRequest `card` and Card (table `cards`, hub migration
 `0071_cards`). §4: events `card`, `card.ended`, `card.state`, `card` of `approval.request`, the
@@ -10097,7 +10109,9 @@ hub's `user.message` on a failed card, which carries the chain of the agent's tu
 card, its cap lowered at wake time (T39, T40). §5.3: `card.press`, `card.stop`. §5.4: a card's
 `event`, its page uploaded as `html`. §6: `POST /api/cards/{id}/press` and `/stop`,
 `card_not_live`, `card` in `GET /api/requests`, the frames `cards` and `card.state`, the cards
-first in the block above the input, the card in the feed. §7: `hqc_card`; `cards`,
+first in the block above the input, the card in the feed, every live card at the top of a
+desktop's session column and of a phone's first screen, its head with its project and session.
+§7: `hqc_card`; `cards`,
 `values_left_out` and `cards_left_out` of `hqc_read`. §7.2: `INSTRUCTIONS` name the tool; to keep
 them within the 4096 units with the lines of 0.311 and 0.312 (4085 of 4096), they no longer say
 what `hqc_room` is. §9.2: a mirrored card event is not taken. §10.1: the request goes to the worker
@@ -10117,9 +10131,11 @@ Known limitations:
 - the script runs in `/bin/sh -c` with the `PATH` of the worker's service, no shell rc file read; a
   Python subprocess of it gets descriptors 3 and 4 only with `pass_fds`;
 - the script gets no `hqc_secret` file: those live with the agent's process;
-- a page that loops forever hangs the client's page with it in WebKit until a reload; after it the
-  card shows "Show page" in place of its frame; so does a card that was on screen when the
-  client's page crashed or was killed for another reason;
+- a page that loops forever hangs the client's page with it in WebKit until a reload, also with
+  its chat not open, since the home screen holds a frame of every live card; after it the card
+  shows "Show page" in place of its frame; so does every card that had a frame on the page when
+  the client's page crashed or was killed for another reason (on a desktop with the session
+  column shown, every live card);
 - a page that reloads itself is painted light while it loads in WebKit: the frame wears the
   chat's scheme from the page's first `ack` on, and the new document has none before its `init`;
 - a script that does not read descriptor 4 loses the presses the pipe does not take ("hqc: press
@@ -10134,7 +10150,6 @@ Known limitations:
 - ■ with the card's worker offline shows the card "Stopped" at once, while its script runs on
   until the worker comes back;
 - an agent stops or changes its card only by replacing it (`replaces`);
-- the home screen shows no cards yet (a later change);
 - a session's copy (§6 `POST /api/sessions/{id}/fork`) has no cards: their events are not copied;
 - every failure wakes the agent, with no brake on a loop of a failing card the agent starts again;
 - a session has no limit on its number of live cards;

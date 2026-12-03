@@ -19,10 +19,9 @@ export function homeOf(path: string | undefined): string | undefined {
   return m?.[1];
 }
 
-/** VS Code's link that opens file `text` (SPEC 0.281): an absolute path, or `~/…` when `home` is
- *  known, with `:line`, `:line:col` or `#L<line>` after it (then opened there); null for any
- *  other text. */
-export function vscodeFileHref(text: string, home?: string): string | null {
+/** `text` split into its absolute path and the line and column after it (`:line`, `:line:col`
+ *  or `#L<line>`); `~/…` resolved with `home`; null for any other text. */
+function parsePath(text: string, home?: string): { path: string; line?: string; col?: string } | null {
   const m = /^(.+?)(?::(\d+)(?::(\d+))?|#L(\d+)(?:-L?\d+)?)?$/.exec(text);
   if (!m) return null;
   let path = m[1];
@@ -31,9 +30,23 @@ export function vscodeFileHref(text: string, home?: string): string | null {
     path = home + path.slice(1);
   }
   if (!path.startsWith('/') || path.startsWith('//')) return null;
-  const line = m[2] ?? m[4];
-  const at = line ? `:${line}${m[3] ? `:${m[3]}` : ''}` : '';
-  return `vscode://file${encoded(path)}${at}`;
+  return { path, line: m[2] ?? m[4], col: m[3] };
+}
+
+/** The absolute path in `text` without its line and column, `~/…` resolved with `home` (what
+ *  the macOS app opens with its default program); null where `vscodeFileHref` gives no link. */
+export function localPath(text: string, home?: string): string | null {
+  return parsePath(text, home)?.path ?? null;
+}
+
+/** VS Code's link that opens file `text` (SPEC 0.281): an absolute path, or `~/…` when `home` is
+ *  known, with `:line`, `:line:col` or `#L<line>` after it (then opened there); null for any
+ *  other text. */
+export function vscodeFileHref(text: string, home?: string): string | null {
+  const p = parsePath(text, home);
+  if (!p) return null;
+  const at = p.line ? `:${p.line}${p.col ? `:${p.col}` : ''}` : '';
+  return `vscode://file${encoded(p.path)}${at}`;
 }
 
 /** The path of a `file://` URL (`file:///a/b`, `file://localhost/a/b`), with `#L<line>` as

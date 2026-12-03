@@ -1,10 +1,12 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 // Wraps one persistent WKWebView bound to a single server. Every server's tab is made and
 // loaded at launch and kept alive, on screen or not: switching tabs keeps the page state and
 // login, and each page reports its server's notifications.
-final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
+                    WKScriptMessageHandlerWithReply {
 
     let server: Server
     let webView: WKWebView
@@ -81,6 +83,9 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
         for name in [NotificationScript.handlerName, ChromeScript.handlerName] {
             contentController.add(WeakMessageHandler(self), contentWorld: .page, name: name)
         }
+        // With a reply, so the page can say why a click opened nothing.
+        contentController.addScriptMessageHandler(WeakReplyMessageHandler(self), contentWorld: .page,
+                                                  name: Self.openHandlerName)
 
         webView.autoresizingMask = [.width, .height]
         webView.allowsBackForwardNavigationGestures = true
@@ -195,6 +200,7 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
         for name in [NotificationScript.handlerName, ChromeScript.handlerName] {
             contentController.removeScriptMessageHandler(forName: name, contentWorld: .page)
         }
+        contentController.removeScriptMessageHandler(forName: Self.openHandlerName, contentWorld: .page)
         onChromeChanged = nil
         historyObservations.forEach { $0.invalidate() }
         historyObservations = []
@@ -208,6 +214,105 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
     }
 
     // MARK: - WKScriptMessageHandler
+
+    // A path in an agent's message (client/src/ui/Markdown.tsx) opens with the default app of its
+    // type, if it is a file opening only shows; anything else is shown in Finder. The reply tells
+    // the page what happened.
+    static let openHandlerName = "hqcOpen"
+
+    // Text, archives and folders. An app may declare a format of its own inside one of these (a
+    // media-key app its JavaScript strategies as source code, a VPN client its profile as plain
+    // text, a plugin as gzip, Mail its mailboxes as folders) and import or install such a file
+    // when it opens it, so a file of these opens with the app of the whole family, never with
+    // the app of its own type.
+    private static let families: [UTType] = [.plainText, .json, .commaSeparatedText, .html, .zip,
+                                             .gzip, .bz2, .folder]
+        + ["public.tar-archive", "org.7-zip.7-zip-archive", "com.rarlab.rar-archive",
+           "org.tukaani.xz-archive"].compactMap { UTType($0) }
+
+    // What opening only shows. The path comes from an agent's text, and many other files run
+    // something when opened: a program or a script, a Terminal settings file its command, an
+    // alias the app it points to, a location file its link, a package its installer, a profile
+    // its installation, a Java Web Start file its program. These are named types, not wider
+    // families: `public.text` and `public.archive` hold many of those (anything XML is text, a
+    // `.pkg` or a disk image is an archive). Images, audio and video, PDF and 3D models open with
+    // the app of their own type (a video in its player, STL in a slicer), as players declare
+    // their own media types: an app put on this Mac and registered with Launch Services gets the
+    // files of a type it declares inside these, which takes running a command first.
+    private static let viewable: [UTType] = families
+        + [.image, .audiovisualContent, .pdf, .threeDContent]
+
+    // Inside those, a script is plain text and a `.jar` is a zip.
+    private static let blocked: [UTType] = [.script, .executable]
+
+    private static func opensSafely(_ type: UTType) -> Bool {
+        viewable.contains { type.conforms(to: $0) } && !blocked.contains { type.conforms(to: $0) }
+    }
+
+    // The apps that install, mount, launch or run what they open live in CoreServices (Installer,
+    // DiskImageMounter, ProfileHelper, JavaLauncher and others), as Terminal does elsewhere; a file
+    // they would open is shown in Finder whatever its type. Finder (a folder) and Archive Utility
+    // (an archive) are there too and only show or unpack.
+    private static func runsWhatItOpens(_ app: URL) -> Bool {
+        let path = app.standardizedFileURL.path
+        if path.hasSuffix("/Utilities/Terminal.app") { return true }
+        guard path.hasPrefix("/System/Library/CoreServices/") else { return false }
+        return path != "/System/Library/CoreServices/Finder.app"
+            && path != "/System/Library/CoreServices/Applications/Archive Utility.app"
+    }
+
+    // `.ts` and `.mts` name both a video (an MPEG-2 transport stream) and TypeScript, and macOS
+    // takes them for video. A transport stream has its sync byte 0x47 at the start of every packet:
+    // bytes 0 and 188 in the 188-byte packets of `.ts`, 4 and 196 in the 192-byte ones of
+    // `.mts`/`.m2ts`. A file without both is code (one byte matches a text starting with `G`).
+    private static func isCodeNamedAsVideo(_ url: URL, type: UTType) -> Bool {
+        guard let stream = UTType("public.mpeg-2-transport-stream"), type.conforms(to: stream),
+              let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        let head = [UInt8]((try? file.read(upToCount: 197)) ?? Data())
+        let ts = head.count > 188 && head[0] == 0x47 && head[188] == 0x47
+        let m2ts = head.count > 196 && head[4] == 0x47 && head[196] == 0x47
+        return !(ts || m2ts)
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard isServerPage(message.frameInfo) else {
+            replyHandler(nil, "not the server's page")
+            return
+        }
+        guard let path = message.body as? String, path.hasPrefix("/"),
+              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            replyHandler(nil, "not an absolute path")
+            return
+        }
+        DispatchQueue.main.async {
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                replyHandler("missing", nil)
+                return
+            }
+            let reveal = {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+                replyHandler("revealed", nil)
+            }
+            let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            guard let type, Self.opensSafely(type) else { return reveal() }
+            // The app is the one of the type, not of the file: a file can name its own app (Open
+            // With for this document in Finder, an extended attribute an archive restores). Code
+            // named as video opens in the app for plain text: video players claim TypeScript too
+            // (on one Mac it was LosslessCut).
+            let family = Self.isCodeNamedAsVideo(url, type: type)
+                ? .plainText : Self.families.first { type.conforms(to: $0) }
+            guard let app = NSWorkspace.shared.urlForApplication(toOpen: family ?? type),
+                  !Self.runsWhatItOpens(app) else { return reveal() }
+            NSWorkspace.shared.open([url], withApplicationAt: app,
+                                    configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                DispatchQueue.main.async { replyHandler(error == nil ? "opened" : "failed", nil) }
+            }
+        }
+    }
 
     // What the page scripts report. To `hqcChrome`: the bar's colour, its breadcrumbs, or the
     // count for the Dock badge. To `hqcNotify`, handed to the Notifier with this tab's server: an
@@ -454,5 +559,24 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+// The same for a handler with a reply.
+private final class WeakReplyMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    private weak var target: WKScriptMessageHandlerWithReply?
+
+    init(_ target: WKScriptMessageHandlerWithReply) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let target else {
+            replyHandler(nil, "closed")
+            return
+        }
+        target.userContentController(userContentController, didReceive: message, replyHandler: replyHandler)
     }
 }

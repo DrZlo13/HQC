@@ -11,7 +11,7 @@ import { parseEvent, type HqcEvent } from '../src/proto';
 import { Timeline } from '../src/timeline';
 import { ChatItems, StreamingMessage, type ChatActions } from '../src/ui/cards';
 import { Markdown, PathHome, decodeEntities, markdownLine, markdownText, parseMarkdown, safeHref } from '../src/ui/Markdown';
-import { fileUrlPath, homeOf, vscodeFileHref, vscodeHref } from '../src/ui/vscode';
+import { fileUrlPath, homeOf, localPath, vscodeFileHref, vscodeHref } from '../src/ui/vscode';
 import { copyText } from '../src/clipboard';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
@@ -578,6 +578,14 @@ describe('paths of the worker', () => {
     expect(homeOf('/srv/x')).toBeUndefined();
   });
 
+  it('localPath is the absolute path without its line, null where there is no VS Code link', () => {
+    expect(localPath('/a/b.rs')).toBe('/a/b.rs');
+    expect(localPath('/a/b.rs:42:7')).toBe('/a/b.rs');
+    expect(localPath('/a/b.rs#L9-L12')).toBe('/a/b.rs');
+    expect(localPath('~/x/y.ts', '/Users/me')).toBe('/Users/me/x/y.ts');
+    for (const bad of ['~/x/y.ts', 'src/a.rs', '//host/a']) expect(localPath(bad), bad).toBeNull();
+  });
+
   it('a file:// link is its text; a click copies the path, ⌘-click opens it in VS Code', async () => {
     const writeText = clipboard();
     const el = mountIn('See [main.rs](file:///Users/me/p/src/main.rs#L3) now.');
@@ -623,5 +631,143 @@ describe('paths of the worker', () => {
     // Not prose, not a code block.
     expect(el.querySelector('pre .md-path')).toBeNull();
     expect(el.querySelectorAll('.md-path')).toHaveLength(3);
+  });
+
+  describe('in HQC.app', () => {
+    function app(reply: (path: string) => Promise<unknown>) {
+      const postMessage = vi.fn(reply);
+      (window as unknown as { webkit?: unknown }).webkit = { messageHandlers: { hqcOpen: { postMessage } } };
+      return postMessage;
+    }
+    afterEach(() => {
+      delete (window as unknown as { webkit?: unknown }).webkit;
+    });
+
+    it('a click opens the path without its line and copies nothing', async () => {
+      const writeText = clipboard();
+      const post = app(async () => 'opened');
+      const el = mountIn('See [main.rs](file:///Users/me/p/src/main.rs#L3) and `~/notes.md`.', '/Users/me');
+      const [a, b] = [...el.querySelectorAll<HTMLButtonElement>('.md-path')];
+      expect(a.getAttribute('title')).toMatch(/^\/Users\/me\/p\/src\/main\.rs:3 · click to open, right-click to copy, (⌘|Ctrl)-click to open in VS Code$/);
+      await act(async () => a.click());
+      await act(async () => b.click());
+      expect(post.mock.calls).toEqual([['/Users/me/p/src/main.rs'], ['/Users/me/notes.md']]);
+      expect(writeText).not.toHaveBeenCalled();
+      expect(a.querySelector('.md-path-note')).toBeNull();
+    });
+
+    it.each([
+      ['missing', 'Not found on this Mac'],
+      ['revealed', 'Shown in Finder'],
+      ['failed', 'Open failed'],
+      ['what', 'Open failed'],
+    ])('the reply %s says %s', async (reply, note) => {
+      app(async () => reply);
+      const b = mountIn('Open `/Users/me/a.rs`.').querySelector<HTMLButtonElement>('.md-path')!;
+      await act(async () => b.click());
+      await act(async () => {});
+      expect(b.querySelector('.md-path-note')!.textContent).toBe(note);
+    });
+
+    it('a rejected open says it failed', async () => {
+      app(async () => {
+        throw new Error('no');
+      });
+      const b = mountIn('Open `/Users/me/a.rs`.').querySelector<HTMLButtonElement>('.md-path')!;
+      await act(async () => b.click());
+      await act(async () => {});
+      expect(b.querySelector('.md-path-note')!.textContent).toBe('Open failed');
+    });
+
+    it('a right click copies and is not left to the browser; a selection through it is', async () => {
+      const writeText = clipboard();
+      const post = app(async () => 'opened');
+      const el = mountIn('Open `/Users/me/a.rs`.');
+      const b = el.querySelector<HTMLButtonElement>('.md-path')!;
+      // A right click as the browser sends it: the press, then the menu event.
+      const rightClick = async () => {
+        const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+        await act(async () => {
+          b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 }));
+          // WebKit refuses the clipboard from the menu event: the copy is made before it.
+          expect(writeText).toHaveBeenCalled();
+          b.dispatchEvent(menu);
+        });
+        return menu;
+      };
+      const first = await rightClick();
+      await act(async () => {});
+      expect(first.defaultPrevented).toBe(true);
+      expect(writeText).toHaveBeenLastCalledWith('/Users/me/a.rs');
+      expect(b.querySelector('.md-path-note')!.textContent).toBe('Copied');
+      expect(post).not.toHaveBeenCalled();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      const second = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+      await act(async () => {
+        b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 }));
+        b.dispatchEvent(second);
+      });
+      expect(second.defaultPrevented).toBe(false);
+      expect(writeText).toHaveBeenCalledTimes(1);
+      window.getSelection()!.removeAllRanges();
+      // A menu with no right press before it (the keyboard's menu key) is the browser's.
+      const keyMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      await act(async () => {
+        b.dispatchEvent(keyMenu);
+      });
+      expect(keyMenu.defaultPrevented).toBe(false);
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Control-click on a Mac, the same menu click there, copies too; off a Mac it does not', async () => {
+      const writeText = clipboard();
+      app(async () => 'opened');
+      const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+      try {
+        const b = mountIn('Open `/Users/me/a.rs`.').querySelector<HTMLButtonElement>('.md-path')!;
+        // WebKit on a Mac: a press of the left button with Control, then the menu, no click.
+        const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ctrlKey: true });
+        await act(async () => {
+          b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+          b.dispatchEvent(menu);
+        });
+        await act(async () => {});
+        expect(menu.defaultPrevented).toBe(true);
+        expect(writeText).toHaveBeenLastCalledWith('/Users/me/a.rs');
+        platform.mockReturnValue('Linux x86_64');
+        const other = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ctrlKey: true });
+        await act(async () => {
+          b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+          b.dispatchEvent(other);
+        });
+        expect(other.defaultPrevented).toBe(false);
+        expect(writeText).toHaveBeenCalledTimes(1);
+      } finally {
+        platform.mockRestore();
+      }
+    });
+
+    it('⌘-click still opens VS Code, and a relative path is copied', async () => {
+      const writeText = clipboard();
+      const post = app(async () => 'opened');
+      const el = mountIn('See `/Users/me/a.rs:4` and `src/b.rs`.');
+      const [a, rel] = [...el.querySelectorAll<HTMLButtonElement>('.md-path')];
+      const followed: string[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        followed.push(this.href);
+      } as () => void);
+      await act(async () => {
+        a.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
+      });
+      expect(followed).toEqual(['vscode://file/Users/me/a.rs:4']);
+      expect(rel.getAttribute('title')).toBe('src/b.rs · click to copy');
+      await act(async () => rel.click());
+      await act(async () => {});
+      expect(writeText).toHaveBeenLastCalledWith('src/b.rs');
+      expect(post).not.toHaveBeenCalled();
+    });
   });
 });

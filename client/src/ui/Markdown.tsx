@@ -19,7 +19,8 @@ import { Fragment, createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { copyText } from '../clipboard';
 import { onMac } from '../keys';
-import { fileUrlPath, vscodeFileHref } from './vscode';
+import { appOpen, hasAppOpen } from './macapp';
+import { fileUrlPath, localPath, vscodeFileHref } from './vscode';
 import { IconCheck, IconCopy, IconCross } from './icons';
 import { keyChars, placePiece } from './keychars';
 
@@ -675,20 +676,38 @@ export function filePath(s: string, relative = false): string | null {
 export const PathHome = createContext<string | undefined>(undefined);
 
 /** A path in a message: a click copies it and says so; ⌘-click (Ctrl elsewhere) opens an
- *  absolute one in VS Code, at its line. `code`: inline code, which keeps its look. */
+ *  absolute one in VS Code, at its line. In HQC.app a click opens an absolute path with its
+ *  default program (or shows it in Finder) and a right click copies it. `code`: inline code,
+ *  which keeps its look. */
 function FilePath({ path, code, children }: { path: string; code?: boolean; children: ComponentChildren }) {
-  const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
-  const open = vscodeFileHref(path, useContext(PathHome));
+  const [note, setNote] = useState<string | null>(null);
+  // The last right press copied the path (outside a selection): its menu is not shown.
+  const rightCopied = useRef(false);
+  const home = useContext(PathHome);
+  const open = vscodeFileHref(path, home);
+  const inApp = hasAppOpen();
+  const local = inApp ? localPath(path, home) : null;
   useEffect(() => {
-    if (state === 'idle') return;
-    const t = setTimeout(() => setState('idle'), 1500);
+    if (note === null) return;
+    const t = setTimeout(() => setNote(null), 1500);
     return () => clearTimeout(t);
-  }, [state]);
+  }, [note]);
+  const copy = (doc: Document) =>
+    copyText(path, doc).then(
+      () => setNote('Copied'),
+      () => setNote('Copy failed'),
+    );
+  const key = onMac() ? '⌘' : 'Ctrl';
+  const title = !open
+    ? `${path} · click to copy`
+    : local
+      ? `${path} · click to open, right-click to copy, ${key}-click to open in VS Code`
+      : `${path} · click to copy, ${key}-click to open in VS Code`;
   return (
     <button
       type="button"
       class={code ? 'md-path md-path-code' : 'md-path'}
-      title={open ? `${path} · click to copy, ${onMac() ? '⌘' : 'Ctrl'}-click to open in VS Code` : `${path} · click to copy`}
+      title={title}
       data-open={open ?? undefined}
       onClick={(e) => {
         const doc = (e.currentTarget as HTMLElement).ownerDocument;
@@ -697,16 +716,61 @@ function FilePath({ path, code, children }: { path: string; code?: boolean; chil
           openExternal(open, doc);
           return;
         }
-        copyText(path, doc).then(
-          () => setState('done'),
-          () => setState('failed'),
-        );
+        if (local) {
+          const reply = appOpen(local);
+          if (reply) {
+            reply.then(
+              (r) => {
+                if (r === 'missing') setNote('Not found on this Mac');
+                else if (r === 'revealed') setNote('Shown in Finder');
+                else if (r !== 'opened') setNote('Open failed');
+              },
+              () => setNote('Open failed'),
+            );
+            return;
+          }
+        }
+        copy(doc);
       }}
+      // The right click copies on the press: WebKit gives no clipboard to a `contextmenu`
+      // handler (it is no user gesture there, writeText is refused), a press it does; the menu
+      // that follows is then not shown. On a Mac Control-click is the same menu click: the press
+      // is the left button with Control, and no `click` follows.
+      onMouseDown={
+        inApp
+          ? (e) => {
+              if (!(e.button === 2 || (e.button === 0 && e.ctrlKey && onMac()))) return;
+              const button = e.currentTarget as HTMLElement;
+              const doc = button.ownerDocument;
+              // A click inside a selection keeps the chat's own menu for selected text: inside by
+              // the point, as the chat decides (`Chat.tsx`), where the browser can tell it.
+              const sel = doc.getSelection();
+              const range = sel && !sel.isCollapsed && sel.rangeCount ? sel.getRangeAt(0) : null;
+              const at = range ? doc.caretRangeFromPoint?.(e.clientX, e.clientY) : null;
+              const inside = range
+                ? at
+                  ? range.isPointInRange(at.startContainer, at.startOffset)
+                  : range.intersectsNode(button)
+                : false;
+              rightCopied.current = !inside;
+              if (rightCopied.current) copy(doc);
+            }
+          : undefined
+      }
+      onContextMenu={
+        inApp
+          ? (e) => {
+              if (!rightCopied.current) return;
+              rightCopied.current = false;
+              e.preventDefault();
+            }
+          : undefined
+      }
     >
       {children}
-      {state !== 'idle' && (
+      {note !== null && (
         <span class="md-path-note" role="status">
-          {state === 'done' ? 'Copied' : 'Copy failed'}
+          {note}
         </span>
       )}
     </button>

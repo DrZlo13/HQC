@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.314, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
+Version 0.315, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1304,6 +1304,12 @@ MCP calls (worker → hub → worker):
   a check is left out of that start and logged, the others stay; archives and folders unused
   for 7 days are removed when the worker starts; a change reaches the agent at its next start;
   absent — none;
+  `agents` (since 0.315) — `[{name, sha256}]`, the owner's agents (§6 `/api/skills`, kind
+  `agent`) the session's project gets, on exactly the terms of `skills`: the same conditions on
+  the session, the same `hub_skills` flag (§14), the same checks of names and hashes, the same
+  fetch with `GET /worker/skills/{sha256}` (the hub selects by owner and hash, whatever the
+  kind), the same left-out-and-logged on a failure, and the same plugin folder of the set
+  (§8.1); the worker checks an agent's archive as §20 says. Absent — none;
   `allow_rules` (since 0.52, T48) — hqc's allow rules of the
   session's workspace (§3 Workspace), absent when none; the worker keeps the latest list per
   canonical workspace, shared by its sessions there, and drops a rule that is not valid hqc
@@ -2355,8 +2361,10 @@ the rest is marked "later"):
   settings show those of the workers its workspaces are on.
   Skills (since 0.245, `docs/ITERATION-8.md`): `GET /api/skills` ({skills: [...]}), `POST
   /api/skills`, `PATCH/DELETE /api/skills/{id}`, `GET /api/skills/{id}/files` ({files: [{path,
-  size, executable?}]}), the owner's only. A skill: {id, name, description?, allowed_tools[],
-  sha256, size (unpacked bytes), files, all_projects, project_ids[], updated_at}. `POST` is
+  size, executable?}]}), the owner's only. A skill: {id, kind (since 0.315: `skill` or `agent`),
+  name, description?, allowed_tools[], sha256, size (unpacked bytes), files, all_projects,
+  project_ids[], updated_at}; `GET` lists both kinds, `PATCH`, `DELETE` and `files` work by id
+  whatever the kind. `POST` is
   multipart: one `zip` part, or `file` parts whose file names are the paths inside the skill, and
   an optional `name`; `SKILL.md` at the top or under one top folder; `__MACOSX/`, `.git/` and
   `.DS_Store` dropped. The name is the frontmatter's `name`, else the top folder's, else `name`;
@@ -2367,9 +2375,23 @@ the rest is marked "later"):
   hub cannot read for sure (§20) `400`. The hub keeps an archive it writes itself (paths sorted,
   fixed times, mode `0755` for an executable entry of a `.zip`, else `0644`), whose sha256 is the
   skill's hash: the same files give the same hash. `PATCH` takes {all_projects?, project_ids?}.
+  Agents (since 0.315): `POST` with a `kind` part of `agent` (absent or `skill` — a skill; any
+  other value `400`) takes exactly one `file` part, a Claude Code agent definition (one Markdown
+  file with a frontmatter, like `~/.claude/agents/architect.md`) under any file name, and no
+  `zip` (`400`). The frontmatter must have a `name` (a name as a skill's) and a
+  non-empty `description`, which name the agent and fill its `description`; a `hooks` key
+  (found as §20 describes) or a `mcpServers` or `permissionMode` key of the frontmatter is
+  `422 agent_key`, any other problem `400`, a file over 1 MiB `413`. The hub keeps an archive of the one entry
+  `AGENT.md` (mode `0644`) written like a skill's, `files` 1, `size` the file's bytes,
+  `allowed_tools` empty. A name and kind the owner has already replaces that agent (`200`,
+  projects kept), a new one is `201` for all projects; a skill and an agent may have the same
+  name, and at most 100 agents (`409 too_many_agents`) are kept next to the 100 skills. Hub
+  migration `0073_skill_agents` (column `kind`, the unique key becomes owner, kind, name).
   The client shows the section "Skills" in Settings (upload a folder or a `.zip`, the list with
   each skill's description, size, files and `allowed-tools`, the projects, delete) and the skills
-  a project gets in its settings.
+  a project gets in its settings; since 0.315 also the section "Agents" (upload a `.md`, the list
+  with each agent's description and size, the projects, delete) and, read-only, the agents a
+  project gets.
   `POST /api/sessions/{id}/secrets` (since 0.147, §14) {kind, name, value?, vault?, vault_field?,
   passphrase?, remember?, request_id?} (unknown fields: `422`; one of `value` and `vault` exactly,
   else `400`; `vault` since 0.216 — a Vaultwarden entry the worker reads itself, §5.3, only on a
@@ -5856,7 +5878,10 @@ values is on the CLI's command line. Since 0.245 the skills of the hub (§5.3 `s
 `hub_skills`) come as a plugin folder the worker builds, `--plugin-dir
 $HQC_HOME/hub-skills/sets/<hash of the set>`: `.claude-plugin/plugin.json` `{"name": "hqc"}`
 written by the worker and `skills/<name>/` unpacked from each archive, nothing of the hub's
-elsewhere in it. The CLI lists such a skill as `hqc:<name>` in `system/init`, and `/<name>` and
+elsewhere in it; since 0.315 also `agents/<name>.md`, the agent file unpacked from each agent's
+archive (`session.start.agents`), mode `0644`, and `--plugin-dir` is given when the worker has a
+skill or an agent, `skillOverrides` below only for skills. The CLI lists such a skill as
+`hqc:<name>` in `system/init`, and `/<name>` and
 `Skill("<name>")` find it without the prefix when the name is unique (checked on 2.1.312 and
 2.1.328); `--settings` gets `"skillOverrides": {"<name>": "off"}` for each, which hides a
 same-named skill of `~/.claude/skills` (or of the repository with `project_settings`): the hub's
@@ -5864,7 +5889,16 @@ copy wins, `/<name>` typed in full then answers that the machine's skill is off,
 `/` menu offers `hqc:<name>` for `<name>`. Checked on 2.1.328: a skill's `allowed-tools` lets
 its tools run without a card while it is active but not past the worker's `deny`, and a
 `` !`command` `` in `SKILL.md` goes through the same permission check; only a skill's `hooks`
-would run outside them, and such a skill is refused (§20). `--settings` carries the effective rules of the session's environment
+would run outside them, and such a skill is refused (§20). An agent of the plugin (checked on
+2.1.312 and 2.1.329) is named `hqc:<name>` by the CLI; the Agent tool's `subagent_type` needs
+the full `hqc:<name>` (a bare name answers "Agent type '<name>' not found"), while the `agent`
+setting and `--agent` find it by the suffix `:<name>` when no agent has that exact name. The CLI
+drops the keys `hooks`, `mcpServers`, `permissionMode`, `initialPrompt` and `observer*` of a
+plugin agent and skips a plugin agent file over 1 MiB. There is no `skillOverrides` for agents:
+an agent of `~/.claude/agents` or of the repository (with `project_settings`) of the same name
+wins for the bare name, and the hub's is reached as `hqc:<name>`. Nothing in hqc overrides an
+agent a machine has: the owner removes such an agent from the machine by hand; the worker does
+not touch `~/.claude/agents`. `--settings` carries the effective rules of the session's environment
 (§14: `[permissions]` merged with the environment's; since 0.84 with `allow_subagent_messages`
 also `crossSessionInbound`, below), and the adapter's own policy (deny
 before asking, `policy_hint`) reads the same merged lists. In the process env: `MCP_TOOL_TIMEOUT` (§7.1): milliseconds, default
@@ -9023,11 +9057,13 @@ base_url = "http://192.168.1.229:8082" # must equal the hub's description
   `default` is still read when a session of the bound workspace runs in it. A restricted
   session (§8.4) still gets `--restricted`. Kept on the worker like `ssh_keys`: not in `hello`,
   `hqc-worker env` shows it. **Claude Code only**, ACP agents ignore it; default false;
-- `hub_skills` (since 0.245): the sessions get the skills the hub keeps for their project
-  (§5.3 `session.start.skills`), as the plugin `hqc` (`--plugin-dir`, §8.1), the hub's copy
-  hiding a same-named skill of the machine. Turning it on trusts the hub with instructions and
-  scripts the agent runs, within the worker's `deny` and the session's mode; a skill with
-  `hooks` is never taken (§20). Worker-local like `hub_mcp`, not in `hello`; **Claude Code
+- `hub_skills` (since 0.245; since 0.315 also the agents): the sessions get the skills and agents
+  the hub keeps for their project (§5.3 `session.start.skills`, `session.start.agents`), as the
+  plugin `hqc` (`--plugin-dir`, §8.1), the hub's copy of a skill hiding a same-named skill of
+  the machine. Turning it on trusts the hub with instructions and scripts the agent runs and
+  with agent definitions it follows, within the worker's `deny` and the session's mode; a skill
+  with `hooks` and an agent with `hooks`, `mcpServers` or `permissionMode` are never taken
+  (§20). Worker-local like `hub_mcp`, not in `hello`; **Claude Code
   only**; default false;
 - `launch`: `process` (the only value in the first version; `os-user` and `container`
   are reserved).
@@ -10008,9 +10044,9 @@ is not asked, does not see the question or the answer, and does not work on it.
   cannot undo (a session, a project, a workspace, a workspace key, a schedule, a publication, a
   waiting message taken back) and what gives agents more (a folder or a folder rule, a move, a
   session's mode or approver, a text that later goes to agents in the owner's name, a worker, an MCP
-  server, a skill, a model provider) always by the owner's card, nothing else; a path is checked by
-  segments before it is routed; the answer is at most 64 KiB, an MCP server's `url` its scheme and
-  host only; one open `api` card per session.
+  server, a skill or (since 0.315) an agent, a model provider) always by the owner's card, nothing
+  else; a path is checked by segments before it is routed; the answer is at most 64 KiB, an MCP
+  server's `url` its scheme and host only; one open `api` card per session.
   Limitation: the agent's reads share the owner's rate limits (search 30 a minute, enroll code
   lookup 30 a minute, §6), so an agent can use them up for the owner's browser; and a read of
   `/api/*` returns whatever the owner may read, including other sessions' history, so give the
@@ -10065,11 +10101,24 @@ is not asked, does not see the question or the answer, and does not work on it.
   `---` followed by U+FEFF), no line of it starts with a tab, each of its top-level lines is a plain `key:` (no quotes, `{`, `?`,
   `!` tag, `%` directive, `...` or `<<` merge) and none is `hooks`; and no line of the file at its
   first column is a `hooks:` key. The worker writes the plugin's manifest itself and the skill's
-  files only under `skills/<name>/` of its own folder, so a skill cannot add a plugin's hooks,
-  MCP servers, agents or commands; it unpacks only relative paths without `..`, no links, with
+  files only under `skills/<name>/` and (since 0.315) `agents/<name>.md` of its own folder, so
+  what the hub gives cannot add a plugin's hooks, MCP servers or commands; it unpacks only relative paths without `..`, no links, with
   the limits of §6, and checks the archive's sha256, also of an archive it kept, on every start.
-  A set's folder name holds the version of the checks, so a stricter check never reuses a folder
-  an older one built. What is accepted: the folders are the worker user's, so an agent of
+  An agent (since 0.315) is one file the agent follows as its instructions, so, like a skill,
+  it steers within the worker's `deny` and the session's mode; what would run outside them is
+  the keys `hooks` (commands on events), `mcpServers` (servers the agent starts) and
+  `permissionMode` (a mode of its own), and the hub refuses an agent file with one of them
+  (`422 agent_key`) and the worker refuses it again. The frontmatter check is the skill's, word
+  for word, `hooks` included (found at the first column of any line of the file); `mcpServers`
+  and `permissionMode` are refused as keys of the frontmatter in any case, not in the prompt
+  below it, which may show them as text. Claude Code drops them from a plugin
+  agent (§8.1), but that is its choice, not a guarantee the worker relies on. Besides, the
+  worker takes an agent's archive only with the one entry `AGENT.md`, not a link, at most 1 MiB,
+  whose frontmatter has a valid `name` equal to the one `session.start.agents` gave and a
+  non-empty `description`; it writes the file itself to `agents/<name>.md` of the set, and the
+  set's folder name holds a line per agent apart from the skills' lines, so a set of agents is
+  never taken for a set of skills. A set's folder name holds the version of the checks, so a
+  stricter check never reuses a folder an older one built. What is accepted: the folders are the worker user's, so an agent of
   another session on the same worker can change a set its owner's sessions use (add a plugin's
   hooks to it), as it can change `~/.claude/settings.json`, which the CLI reads too (§14, the
   boundary between sessions of one worker is soft).
@@ -10244,6 +10293,20 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.314 → 0.315 (agents from the hub)
+Skills are given to the sessions from the hub, and agents (a Claude Code agent definition, like
+`~/.claude/agents/architect.md`) were not: the owner kept them on every machine. An agent is now a
+row of the `skills` table of kind `agent` (hub migration `0073_skill_agents`: column `kind`, the
+unique key owner, kind, name), uploaded as one Markdown file with `POST /api/skills` and a `kind`
+part, and given to a session on the terms of a skill: §5.3 `session.start.agents`, §6 the skill's
+`kind` and the agent upload (`422 agent_key`, `409 too_many_agents`), §8.1 `agents/<name>.md` in
+the plugin `hqc` (named `hqc:<name>`; `subagent_type` needs the full name; no `skillOverrides` for
+agents, a machine's agent of the same name wins for the bare name), §14 `hub_skills` covers
+agents, §20 the checks (`hooks`, `mcpServers`, `permissionMode` refused by hub and worker; the
+archive of one `AGENT.md`; `hqc_api`'s `PATCH` and `DELETE /api/skills/{id}` change an agent as
+well, always by the owner's card, and the upload is no `hqc_api` call). The worker's plugin
+manifest description is "Skills and agents the owner keeps on the hqc hub".
+
 ### 0.313 → 0.314 (hqc_api: an agent calls the hub's API as its owner; a live card's page padding and the note on its stop)
 Agents drove the owner's browser on the web client because `/api/*` is behind sign-in. Now
 `hqc_api(method, path, body?)` (§7) calls it as the session's owner: every `GET` freely, what the

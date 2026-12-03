@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.311, 2026-12-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.312, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4644,7 +4644,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
 - `hqc_react(message, quote?, emoji)` (since 0.311) — the agent's reaction to a message of the
   owner in this session or of another session that wrote to it, listed only while the owner lets
   agents react (§3 User `agent_reactions_enabled`): `emoji` is an `enum` of the owner's agent
-  reactions and `null`, their meanings end the description (§7.2). `message` is `user` (the
+  reactions and `null`, their meanings end the description (§7.2). Its description (since 0.312)
+  says to react to the owner together with the text answer, on the piece the reaction concerns,
+  and to another session instead of a short reply, as §7.2 says for the instructions. `message` is `user` (the
   owner's latest message that reached the agent, with `quote` the latest that holds it), the
   address or id of a session (the latest message from it that reached this session, the same
   way) or a message's `seq` (as `hqc_read` of the session shows it); the hub looks through the
@@ -5409,9 +5411,13 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   User `reactions`), so a list changed meanwhile reaches a running agent at once; before 0.306
   they listed the five emoji and their meanings. A running agent gets them with its next process
   (`initialize`). Since 0.311, while the owner lets agents react, two more lines follow: `hqc_react`
-  puts an emoji on the user's or another session's message, it replaces a short reply ("ok",
-  "done") and never adds to one, and is never just politeness (`REACT_INSTRUCTIONS`); with them
-  the instructions are 4094 units. The server learns whether to add them at `initialize`: it
+  puts an emoji on the user's or another session's message (`REACT_INSTRUCTIONS`). Since 0.312
+  they say how: with the user, on the piece of the user's message it concerns and together with
+  the text answer (✅ on items of the user's list as they are done, ❓ or ⚠️ on an unclear or
+  questionable spot, the question itself in the text, 👀 on a big task taken on), never on a whole
+  message just to be polite; with another session a reaction replaces a short reply ("got it",
+  "done"), as it starts no turn there. Before 0.312 the second rule stood for the user too. With
+  them the instructions are 4072 units. The server learns whether to add them at `initialize`: it
   connects to the daemon then and asks for the session's agent reactions, which the daemon has
   from `session.start` (§5.3); without an answer within 12 s they are left out. Every
   `tools/list` asks again, so `hqc_react` and its `enum` follow the owner's list; the server
@@ -9763,6 +9769,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.311 → 0.312 (an agent reacts to the owner alongside its answer)
+§7, §7.2: the rule of 0.311 that a reaction replaces a short reply and is no addition to one
+held for the owner too, and agents never reacted to the owner: a Claude Code turn ends with a
+text message, and the owner's messages nearly always need one. Now, with the owner, a reaction goes
+together with the text answer, on the piece of the user's message it concerns: ✅ on items of the
+user's list as they are done, ❓ or ⚠️ on an unclear or questionable spot (the question itself in
+the text), 👀 on a big task taken on; never on a whole message just to be polite. With another
+session a reaction still replaces a short reply ("got it", "done"), since it starts no turn there.
+The emoji's meanings still end the tool's description. To fit the instructions within 4096 units
+(4072 now, 3688 without the reaction lines), neighbouring wording is shorter, every rule kept: the
+renaming rule, the question before a task of another session, the reading of a background
+subagent, the approval header, `hqc_attach`'s copy into `.hqc/out/` and `hqc_publish`'s entry.
+The emoji named in the lines are the default list's; an owner's own list gives the meanings in the
+tool's description. No change of behaviour.
+
 ### 0.310 → 0.311 (agents react to messages: `hqc_react`)
 The reverse of the owner's reactions (0.303, 0.306): an agent puts an emoji on a message of the
 owner in its session, or of another session that wrote to it, with the new tool `hqc_react`

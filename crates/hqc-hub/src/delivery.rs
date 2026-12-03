@@ -196,6 +196,22 @@ async fn kick_inner(
                         frame.text = format!("{note}\n\n{}", frame.text);
                     }
                 }
+                // The hub's notes that the user stopped a live card (SPEC 0.313) go in front of the
+                // agent's next input, not as inputs of their own, so ■ starts no agent and no turn;
+                // the feed keeps the text as typed. Not in front of the hub's request to an
+                // approver, a message of another session or a slash command. Like a fork's note it
+                // leaves an owner's line human (`session.input.human`, SPEC 0.219).
+                if frame.approval.is_none()
+                    && frame.peer.is_none()
+                    && !frame.text.trim_start().starts_with('/')
+                {
+                    let first = p.handed_at.is_none();
+                    let notes =
+                        db::take_card_stop_notes(&app.db, session_id, p.event_id, first).await?;
+                    if !notes.is_empty() {
+                        frame.text = format!("{}\n\n{}", notes.join("\n"), frame.text);
+                    }
+                }
                 sc.inflight.insert(p.event_id);
                 let id = conn.send(HubFrame::SessionInput(frame));
                 replies.insert(
@@ -284,9 +300,10 @@ async fn approval_fate(
 /// only for what the owner typed in the input route (`payload.human`, SPEC 0.219) and no
 /// message of another session or schedule run. The hub's own notes, which are `user.message`
 /// too, have no such mark; the caller takes it off an input with text of a room or of other
-/// sessions put in front of it or in its place. Two notes of hqc's own stand in front of a human
-/// input and leave its mark: a fork's first-input note, put in front by the caller, and the
-/// worker's note of the background tasks a move stopped.
+/// sessions put in front of it or in its place. Notes of hqc's own stand in front of a human
+/// input and leave its mark: a fork's first-input note and (SPEC 0.313) the hub's notes that the
+/// user stopped a live card, both put in front by the caller, and the worker's note of the
+/// background tasks a move stopped.
 fn input_frame(
     session_id: Uuid,
     event_id: Uuid,

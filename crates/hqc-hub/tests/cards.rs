@@ -191,7 +191,15 @@ fn of_type<'a>(events: &'a [Value], ty: &str) -> Vec<&'a Value> {
 fn wakes(events: &[Value]) -> Vec<&Value> {
     of_type(events, "user.message")
         .into_iter()
-        .filter(|e| e["payload"]["human"] != true)
+        .filter(|e| e["payload"]["human"] != true && e["payload"].get("card_stopped").is_none())
+        .collect()
+}
+
+/// The hub's notes to the agent that the user stopped a card.
+fn stop_notes(events: &[Value]) -> Vec<&Value> {
+    of_type(events, "user.message")
+        .into_iter()
+        .filter(|e| e["payload"].get("card_stopped").is_some())
         .collect()
 }
 
@@ -1048,6 +1056,271 @@ async fn archive_and_stop_without_a_worker_end_the_card_for_the_hub() {
         a.frame("card.stop").await["payload"]["card_id"],
         json!(card2)
     );
+    hub.finish().await;
+}
+
+/// ■ tells the agent with a note in the feed that is no input (no `delivery`): once per card
+/// however many presses, and also when the worker is off line. The worker's own `stopped` end
+/// writes none.
+#[tokio::test]
+async fn stop_leaves_a_note_for_the_agent_that_is_no_input() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let (s, v) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!((s, v["sent"].clone()), (200, json!(true)), "{v}");
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let events = hub.events(&a.sid).await;
+    let notes = stop_notes(&events);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let n = notes[0];
+    assert_eq!(n["payload"]["card_stopped"], json!(card), "{n}");
+    let text = n["payload"]["text"].as_str().unwrap();
+    assert!(text.contains("\"Taxi\"") && text.contains(&card), "{text}");
+    assert_eq!(n["author"]["kind"], "user", "{n}");
+    assert!(n["delivery"].is_null() && n["chain"].is_null(), "{n}");
+    assert!(wakes(&events).is_empty(), "{events:?}");
+    // The worker's own `stopped` end, after the press, writes no second note.
+    ended(&mut a, &hub, &card, json!({"state": "stopped"})).await;
+    assert_eq!(stop_notes(&hub.events(&a.sid).await).len(), 1);
+
+    // The worker off line: the hub ends the card itself and writes the note too.
+    let (card2, _) = running(&hub, &mut a, "true").await;
+    let left = a.leave().await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card2}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let events = hub.events(&left.1).await;
+    let notes: Vec<_> = stop_notes(&events)
+        .into_iter()
+        .filter(|e| e["payload"]["card_stopped"] == json!(card2))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    hub.finish().await;
+}
+
+/// ■ on a card of an agent that is not loaded (the worker's connection has not started it)
+/// starts no agent and hands the worker no input.
+#[tokio::test]
+async fn stop_starts_no_agent() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let left = a.leave().await;
+    let mut a = Agent::back(&hub, left, hub.boot_id).await;
+    for _ in 0..2 {
+        let (s, _) = hub
+            .post(&format!("/api/cards/{card}/stop"), json!({}))
+            .await;
+        assert_eq!(s, 200);
+    }
+    let frames = a.w.within(Duration::from_millis(500)).await;
+    assert!(
+        frames
+            .iter()
+            .all(|f| f["type"] != "session.start" && f["type"] != "session.input"),
+        "{frames:?}"
+    );
+    let events = hub.events(&a.sid).await;
+    assert_eq!(stop_notes(&events).len(), 1, "{events:?}");
+    hub.finish().await;
+}
+
+/// The note goes in front of the agent's next ordinary input, as a line of its own and a blank
+/// line before the typed text; the feed keeps the text as typed. A slash command carries no note
+/// (the ordinary input after it does), and the input after that is told nothing.
+#[tokio::test]
+async fn the_stop_note_goes_in_front_of_the_next_ordinary_input() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let events = hub.events(&a.sid).await;
+    let note = stop_notes(&events)[0]["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut texts = Vec::new();
+    for typed in ["/status", "hello", "again"] {
+        let (s, r) = hub
+            .post(
+                &format!("/api/sessions/{}/input", a.sid),
+                json!({"text": typed}),
+            )
+            .await;
+        assert_eq!(s, 201, "{r}");
+        let si = a.frame("session.input").await;
+        a.w.reply(
+            &si["id"],
+            "ack",
+            json!({"event_id": si["payload"]["event_id"]}),
+        )
+        .await;
+        // The owner's line stays human with the note in front, as with a fork's note.
+        assert_eq!(si["payload"]["human"], true, "{typed}: {si}");
+        let stored = hub
+            .wait_events(&a.sid, "the delivery", |es| {
+                es.iter()
+                    .any(|e| e["payload"]["text"] == typed && e["delivery"] == "delivered")
+            })
+            .await;
+        let stored = stored
+            .iter()
+            .find(|e| e["payload"]["text"] == typed)
+            .unwrap();
+        assert_eq!(stored["payload"]["text"], typed);
+        texts.push(si["payload"]["text"].as_str().unwrap().to_string());
+    }
+    assert_eq!(
+        texts,
+        [
+            "/status".to_string(),
+            format!("{note}\n\nhello"),
+            "again".to_string()
+        ]
+    );
+    hub.finish().await;
+}
+
+/// The owner's line `text` typed in session `a`, and the `session.input` the worker gets for it.
+async fn typed(hub: &TestHub, a: &mut Agent, text: &str) -> Value {
+    let (s, r) = hub
+        .post(
+            &format!("/api/sessions/{}/input", a.sid),
+            json!({ "text": text }),
+        )
+        .await;
+    assert_eq!(s, 201, "{r}");
+    let si = a.frame("session.input").await;
+    assert!(
+        si["payload"]["text"].as_str().unwrap().ends_with(text),
+        "{si}"
+    );
+    si
+}
+
+async fn ack_input(a: &mut Agent, si: &Value) {
+    a.w.reply(
+        &si["id"],
+        "ack",
+        json!({"event_id": si["payload"]["event_id"]}),
+    )
+    .await;
+}
+
+/// The note goes with one input at a time: an input handed while the one it went with waits for
+/// its ack carries none; that one handed again after a reconnect carries it again; once it failed,
+/// the next input carries the note, and the one after an input that reached the agent nothing.
+#[tokio::test]
+async fn the_stop_note_goes_with_one_input_at_a_time() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let note = stop_notes(&hub.events(&a.sid).await)[0]["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let with_note = |text: &str| json!(format!("{note}\n\n{text}"));
+
+    let one = typed(&hub, &mut a, "one").await;
+    assert_eq!(one["payload"]["text"], with_note("one"));
+    let two = typed(&hub, &mut a, "two").await;
+    assert_eq!(two["payload"]["text"], "two", "one still waits for its ack");
+
+    // The connection drops before either ack: both are handed again, the note again with one.
+    let left = a.leave().await;
+    hub.wait_session(&left.1, "worker offline", |v| {
+        v["state"] == "worker_offline"
+    })
+    .await;
+    let mut a = Agent::back(&hub, left, hub.boot_id).await;
+    let start = a.frame("session.start").await;
+    a.w.reply(&start["id"], "ack", json!({})).await;
+    let one = a.frame("session.input").await;
+    let two = a.frame("session.input").await;
+    assert_eq!(one["payload"]["text"], with_note("one"));
+    assert_eq!(two["payload"]["text"], "two");
+
+    // One fails: the note waits for the next input, as two went without it.
+    a.w.reply(
+        &one["id"],
+        "error",
+        json!({"code": "internal", "message": "dropped", "retryable": false}),
+    )
+    .await;
+    ack_input(&mut a, &two).await;
+    hub.wait_events(&a.sid, "one failed, two delivered", |es| {
+        es.iter()
+            .any(|e| e["payload"]["text"] == "one" && e["delivery"] == "failed")
+            && es
+                .iter()
+                .any(|e| e["payload"]["text"] == "two" && e["delivery"] == "delivered")
+    })
+    .await;
+    let three = typed(&hub, &mut a, "three").await;
+    assert_eq!(three["payload"]["text"], with_note("three"));
+    ack_input(&mut a, &three).await;
+    hub.wait_events(&a.sid, "three delivered", |es| {
+        es.iter()
+            .any(|e| e["payload"]["text"] == "three" && e["delivery"] == "delivered")
+    })
+    .await;
+    let four = typed(&hub, &mut a, "four").await;
+    assert_eq!(four["payload"]["text"], "four");
+    hub.finish().await;
+}
+
+/// ■ pressed while an input waits in the worker for its ack: that input, handed again after a
+/// reconnect, carries no note (a worker that holds it keeps the text it got first); the next new
+/// input does.
+#[tokio::test]
+async fn a_stop_note_does_not_go_with_an_input_the_worker_holds() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let one = typed(&hub, &mut a, "one").await;
+    assert_eq!(one["payload"]["text"], "one");
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let note = stop_notes(&hub.events(&a.sid).await)[0]["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let left = a.leave().await;
+    hub.wait_session(&left.1, "worker offline", |v| {
+        v["state"] == "worker_offline"
+    })
+    .await;
+    let mut a = Agent::back(&hub, left, hub.boot_id).await;
+    let start = a.frame("session.start").await;
+    a.w.reply(&start["id"], "ack", json!({})).await;
+    let one = a.frame("session.input").await;
+    assert_eq!(one["payload"]["text"], "one");
+    ack_input(&mut a, &one).await;
+    hub.wait_events(&a.sid, "one delivered", |es| {
+        es.iter()
+            .any(|e| e["payload"]["text"] == "one" && e["delivery"] == "delivered")
+    })
+    .await;
+    let two = typed(&hub, &mut a, "two").await;
+    assert_eq!(two["payload"]["text"], json!(format!("{note}\n\ntwo")));
     hub.finish().await;
 }
 

@@ -2175,9 +2175,10 @@ pub struct SessionInput {
     /// `origin: {kind: "human"}` for such an input only, which Claude Code's strict `isHuman()`
     /// gates ask for. A message of another session, a room's input, a run of a schedule and the
     /// hub's own notes are not human, nor is an input with buffered `send` messages in front.
-    /// Two notes of hqc's own do stand in front of a human input: a fork's first input carries
-    /// the note that the session is a copy, and the worker puts the note of the background
-    /// tasks a move stopped in front of the first input after it.
+    /// Notes of hqc's own do stand in front of a human input: a fork's first input carries
+    /// the note that the session is a copy, the worker puts the note of the background tasks a
+    /// move stopped in front of the first input after it, and (since SPEC 0.313) the hub puts
+    /// its notes that the user stopped a live card in front of the agent's next input.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub human: bool,
     /// Since SPEC 0.300: the input is the hub's request to an approver session to decide a

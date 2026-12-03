@@ -1091,7 +1091,40 @@ pub async fn stop(
         ));
     }
     let sent = stop_one(&app, &s, id).await?;
+    // The card is stopped by now: a note that cannot be stored does not undo it.
+    if let Err(e) = tell_agent_user_stopped(&app, &s, &row).await {
+        tracing::error!(session_id = %s.id, card_id = %id, error = ?e, "the card-stopped note was not stored");
+    }
     Ok(Json(json!({"sent": sent})))
+}
+
+/// A user pressed ■ on `row`: the card's agent is told so, since the card's end alone tells it
+/// nothing and a card gone without a failure is a riddle to it (SPEC 0.313). The note is no input:
+/// it waits in the feed with no `delivery`, and goes in front of the agent's next input
+/// (`db::take_card_stop_notes`), so ■ starts no agent and no turn. Its event id is made of the
+/// card's, so a second press before the card ends writes no second note.
+async fn tell_agent_user_stopped(
+    app: &AppState,
+    s: &SessionRow,
+    row: &CardRow,
+) -> anyhow::Result<()> {
+    let id = row.id;
+    let text = format!(
+        "[hqc] The user stopped your live card {} (card {id}) with its ■ button; its script is stopped.",
+        crate::leftovers::quoted(&row.title),
+    );
+    events::store_hub_event_with_id(
+        app,
+        s,
+        crate::mcp::once_id("card_stopped", s.id, &id.to_string()),
+        events::user_author(s.owner_id),
+        "user.message",
+        json!({"text": text, "artifact_ids": [], "card_stopped": id}),
+        None,
+        None,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn card_for(

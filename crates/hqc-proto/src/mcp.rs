@@ -835,7 +835,7 @@ pub const TOOLS: &[Tool] = &[
             on file descriptor 4 as their id and a newline: `while read -r id <&4; do …; \
             done`. Exit 0 ends the card as done; another code or a signal marks it failed \
             and wakes you with the error tail, so fix it and call again; ■ on the card \
-            stops the script without waking you.\n\n\
+            stops the script without waking you, and your next input says the user did.\n\n\
             The page (`page_file`, at most 256 KiB) is the body of an HTML document with \
             hqc's styles and binding before it, shown in a sandboxed frame without \
             network: inline <style> and <script> only, images as data: URLs. hqc's set: \
@@ -848,7 +848,8 @@ pub const TOOLS: &[Tool] = &[
             `data-hqc-send=\"id\"` makes a button send its id to the script. In your own \
             script: `hqc.values`, `hqc.onSet((changes, all) => …)`, `hqc.send(id)`. Your \
             styles come after hqc's and override them; colours follow the user's theme \
-            through CSS variables `--hqc-*`.\n\n\
+            through CSS variables `--hqc-*`. The body has a 12 px padding: set `body \
+            { padding: 0 }` to draw edge to edge.\n\n\
             `replaces`: a live card of this session to stop once the new one runs, for a \
             fixed script or page. Read your cards' values and error tail with hqc_read.",
         input_schema: || {

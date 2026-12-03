@@ -1460,7 +1460,8 @@ async fn a_session_that_followed_its_transcript_starts_there() {
 }
 
 /// SPEC 0.303: a mirrored prompt that carries `reaction` is stored without it: only the owner's
-/// `POST /input` makes a message a reaction.
+/// `POST /input` makes a message a reaction. The same for `card_stopped` and `told_in` (SPEC
+/// 0.313), which only the hub writes on its notes that the user stopped a live card.
 #[tokio::test]
 async fn a_mirrored_prompt_carries_no_reaction() {
     let hub = TestHub::start().await;
@@ -1473,7 +1474,8 @@ async fn a_mirrored_prompt_carries_no_reaction() {
     let prompt = record_event(
         "user.message",
         json!({"text": "> the piece\n\n👍", "artifact_ids": [],
-               "reaction": {"emoji": "👍", "seq": 1, "quote": "the piece", "at": 0, "len": 8}}),
+               "reaction": {"emoji": "👍", "seq": 1, "quote": "the piece", "at": 0, "len": 8},
+               "card_stopped": Uuid::new_v4().to_string(), "told_in": "x"}),
         true,
     );
     mirror_event(&mut w, &runtime, prompt, None, false).await;
@@ -1484,6 +1486,8 @@ async fn a_mirrored_prompt_carries_no_reaction() {
     let evs = hub.events(&sid).await;
     let stored = evs.iter().find(|e| e["type"] == "user.message").unwrap();
     assert_eq!(stored["payload"]["text"], "> the piece\n\n👍");
-    assert!(stored["payload"].get("reaction").is_none(), "{stored}");
+    for key in ["reaction", "card_stopped", "told_in"] {
+        assert!(stored["payload"].get(key).is_none(), "{key}: {stored}");
+    }
     hub.finish().await;
 }

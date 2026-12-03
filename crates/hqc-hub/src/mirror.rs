@@ -256,12 +256,15 @@ pub async fn ingest(
         _ => json!({"kind": "agent", "id": s.id}),
     };
     let mut payload = raw.get("payload").cloned().unwrap_or(Value::Null);
-    // Only the owner's `POST /input` makes a message a reaction (SPEC 0.303); the worker's
-    // mirror never sends one.
+    // Only the owner's `POST /input` makes a message a reaction (SPEC 0.303), and only the hub
+    // writes its notes that the user stopped a live card (SPEC 0.313); the worker's mirror never
+    // sends either.
     if matches!(m.event.kind, EventKind::UserMessage { .. }) {
         if let Some(p) = payload.as_object_mut() {
-            if p.remove("reaction").is_some() {
-                tracing::warn!(session_id = %s.id, "a mirrored user.message carried `reaction`: dropped");
+            for key in ["reaction", "card_stopped", "told_in"] {
+                if p.remove(key).is_some() {
+                    tracing::warn!(session_id = %s.id, key, "a mirrored user.message carried a hub's field: dropped");
+                }
             }
         }
     }

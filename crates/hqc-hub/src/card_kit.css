@@ -10,10 +10,12 @@
 html:has(body.hqc-ready) { color-scheme: dark; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { color: var(--hqc-text); font: 13px/1.45 var(--hqc-sans); -webkit-text-size-adjust: 100%; visibility: hidden; }
+/* The padding keeps any page off the card's border, in line with the card's head; a page that
+   draws edge to edge sets `body { padding: 0 }`. */
+body { padding: 12px; color: var(--hqc-text); font: 13px/1.45 var(--hqc-sans); -webkit-text-size-adjust: 100%; visibility: hidden; }
 body.hqc-ready { visibility: visible; background: var(--hqc-surface); }
 [hidden] { display: none !important; }
-.hqc-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; }
+.hqc-card { display: flex; flex-direction: column; gap: 10px; }
 .hqc-row { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; font-size: 14px; }
 .hqc-row > * { min-width: 0; }
 .hqc-spacer { flex: 1; }

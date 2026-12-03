@@ -3338,12 +3338,14 @@ pub struct InputRow {
     pub seq: i64,
     pub payload: Value,
     pub chain: Option<Value>,
+    /// When it was first handed to a worker (SPEC 0.219); none for one never handed.
+    pub handed_at: Option<DateTime<Utc>>,
 }
 
 /// `pending` input of a session in `seq` order (SPEC §5.2).
 pub async fn pending_inputs(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<InputRow>> {
     sqlx::query_as(
-        "SELECT event_id, seq, payload, chain FROM events
+        "SELECT event_id, seq, payload, chain, handed_at FROM events
          WHERE session_id = $1 AND delivery = 'pending' ORDER BY seq",
     )
     .bind(session_id)
@@ -4111,6 +4113,45 @@ pub async fn fork_cut_before_input(
     .fetch_optional(db)
     .await
     .map(Option::flatten)
+}
+
+/// The texts, in the order they were written, of the hub's notes that the user stopped a live card
+/// (SPEC 0.313) that go in front of input `input_id` of session `id`; each is marked with that
+/// input (`told_in`). A note goes with one input at a time. The notes it went with go again with
+/// that same input handed again after a reconnect. Any other note goes only with an input handed
+/// for the `first` time, since a worker that already holds an input keeps the text it got first,
+/// and only while the input the note went with is neither waiting for the worker's ack nor
+/// delivered (it failed or was withdrawn, or there was none). A fork's copy of a note has no card
+/// and its agent is not told. The partial index `events_card_stop` (the predicate repeated word
+/// for word) keeps the session's other events out of it.
+pub async fn take_card_stop_notes(
+    db: &PgPool,
+    id: Uuid,
+    input_id: Uuid,
+    first: bool,
+) -> sqlx::Result<Vec<String>> {
+    let mut notes: Vec<(i64, String)> = sqlx::query_as(
+        "WITH due AS (
+             SELECT n.event_id FROM events n
+             WHERE n.session_id = $1 AND n.type = 'user.message'
+               AND n.payload ? 'card_stopped' AND n.origin_id IS NULL
+               AND (n.payload ->> 'told_in' = $2::text
+                    OR ($3 AND NOT EXISTS (
+                        SELECT 1 FROM events i
+                        WHERE i.event_id = (n.payload ->> 'told_in')::uuid
+                          AND i.delivery IN ('pending', 'delivered'))))
+             FOR UPDATE)
+         UPDATE events e SET payload = jsonb_set(e.payload, '{told_in}', to_jsonb($2::text))
+         FROM due WHERE e.event_id = due.event_id AND e.session_id = $1
+         RETURNING e.seq, e.payload ->> 'text'",
+    )
+    .bind(id)
+    .bind(input_id)
+    .bind(first)
+    .fetch_all(db)
+    .await?;
+    notes.sort_by_key(|(seq, _)| *seq);
+    Ok(notes.into_iter().map(|(_, text)| text).collect())
 }
 
 /// The `agent.message` events of session `id` before `seq`, newest first, at most `limit`:

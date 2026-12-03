@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.319, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
+Version 0.320, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -837,6 +837,7 @@ the client renders only them. The "source" column is the component that produces
 | `turn_ended_early` | worker (adapter) | since 0.161: the runtime ended the turn early for another reason — an error, the limit of turns or of budget, a hook (Claude Code: an error `result`, or a `terminal_reason` other than `completed`, `background_requested` and `tool_deferred`, §8.1; since 0.194 also one whose answer the API stopped over a possible prompt injection, `stop_reason` `prompt_injection_risk`); `text` "Turn ended early: " and the reason; one per turn, at its end, after its `usage` |
 | `transcript_missing` | worker (adapter) | since 0.100: a session with `session.start.has_history` has no transcript to resume (Claude Code deletes transcripts older than its `cleanupPeriodDays`, 30 days by default), so the agent starts without the earlier conversation (§8.1); the feed before it stays |
 | `worker_log` | worker | a warn/error line of the worker's log in its service session, the level is in the `level` field (§10.2); not counted as unread (§6), no push (§16) |
+| `script_call` | hub (the text from the worker) | since 0.320: a script of the agent or a live card's script called a tool of a hub MCP server and the session let it run (§7.2 "Calls from scripts"); `text` names who called, the tool, why it ran and the arguments cut to 300 bytes, stored when the hub sends the call to the server; not counted as unread (§6), no push (§16), not seen by the turn watchdog, does not move the session's `updated_at`; the client folds a run of them into one line "N script calls" |
 | `elicitation_unsupported` | worker (adapter) | since 0.180: an MCP server asked for input the card cannot ask (a property that is an object or an array, a link without a URL) or one too large (a `clarify.request` over 256 KiB of JSON); the adapter declined to show it and answered the runtime `cancel` (§8.1); `text` names the server and, for a request too large, says so |
 | `workspace_unknown` | hub (0.16 migration) | an iteration 1 session without a workspace whose worker did not report a folder: archived when the hub was upgraded |
 | `worker_replaced` | hub | in the service session: the worker was re-enrolled with replacement (§5.1); extra fields `old_name`, `new_name` |
@@ -1939,13 +1940,15 @@ MCP calls (worker → hub → worker):
   (deferred, §5.2); through the outbox without the token (since 0.33, T30)
 - `mcp.cancel` {request_id, reason} → `ack {}` — a call that died on the worker's side
   (§5.2, §7.2); also a relay request below, which the hub then stops
-- `mcp.upstream` {request_id, session_token, server, method, params} → `mcp.result` (since
-  0.235) — a request of the relay of the owner's remote MCP server `server` (§5.3
-  `mcp_servers`), `method` one of `initialize`, `tools/list`, `tools/call`, `params` as the CLI
-  sent them (at most 64 KiB). Sent directly, never through the outbox, and only while connected:
+- `mcp.upstream` {request_id, session_token, server, method, params, script_call?} →
+  `mcp.result` (since 0.235) — a request of the relay of the owner's remote MCP server `server`
+  (§5.3 `mcp_servers`), `method` one of `initialize`, `tools/list`, `tools/call`, `params` as the
+  CLI sent them (at most 64 KiB). `script_call` (since 0.320): on a `tools/call` of a script that
+  the session let run, the text of its line in the feed, which the hub stores as `system`
+  `script_call` when it sends the call to the server (§7.2 "Calls from scripts"). Sent directly, never through the outbox, and only while connected:
   a call to a remote service is not made late; a lost connection fails the open ones on the
   worker ("may still have been carried out"). The relay asks only for a server its agent was
-  started with. The hub checks the token as for `mcp.call` (the session must be this worker's),
+  started with, or (since 0.320, §7.2) a script of its session is allowed to call. The hub checks the token as for `mcp.call` (the session must be this worker's),
   that the server is the session owner's and its project's, and answers `result` `{upstream:
   <the server's JSON-RPC result>}` or, for one over 512 KiB, `{upstream_artifact: {id, size,
   sha256}}`: an artifact of the owner linked to the session, which the worker downloads with
@@ -2329,7 +2332,8 @@ the rest is marked "later"):
   or headers drop the cache and the open MCP sessions. The hub speaks Streamable HTTP (`POST` with
   a JSON or an event-stream answer, `Mcp-Session-Id`, `Mcp-Protocol-Version`), one MCP session per
   hqc session and server, opened on the first request, opened again once when the server answers
-  `404` for it, and closed (`DELETE`) when the agent's process stops or after an hour unused;
+  `404` for it, and closed (`DELETE`) when the agent's process stops or after an hour unused (a script's call of
+  the session after that, §7.2 since 0.320, opens a new one);
   redirects are not followed, and the address connected to is the one checked against private
   ranges (§20).
   `POST /api/mcp/probe {url}` (since 0.236) → `{name?, server_name?, auth, error?}`: the hub sends
@@ -4473,7 +4477,8 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   The client ignores an unknown `type`.
 - `unread` is the number of events with `seq > last_read_seq` among: `agent.message` with
   `final: true`, `approval.request`, `clarify.request`, `peer.message`, `system`, except
-  `system` with code `worker_log` (worker logs in the service session, §10.2). Intermediate
+  `system` with code `worker_log` (worker logs in the service session, §10.2) and, since 0.320,
+  `script_call` (a script's MCP call, §7.2). Intermediate
   `agent.message` (`final: false`), `status`, `usage`, tool calls and inputs do not count as
   unread.
 
@@ -4592,7 +4597,8 @@ also accepts `before_seq` (the last `limit` events before it).
 
 ## 7. MCP tools for agents
 
-The worker runs the hqc MCP server and connects it to the runtime of every session.
+The worker runs the hqc MCP server and connects it to the runtime of every session. Scripts the
+agent or a live card runs reach the hub's MCP servers through the same daemon (§7.2, since 0.320).
 Identification: the MCP server is a stdio process the runtime starts itself (via
 `--mcp-config` for Claude Code, the JSON passed as a string, no file; via the
 `mcpServers` field of `session/new` for ACP agents); the worker passes it the `session_token`
@@ -5142,7 +5148,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   Allowed, the hub reads the page (UTF-8 text, else `invalid_args`), wraps it into the card's
   document (§12), stores that as an `html` artifact `card.html` of the session and answers `{card,
   run: true, page}`: `card` is `once_id("hqc_card", …)` of the session and the call, so a repeat
-  gets the same id, `page` the document. The daemon runs the script (§17.3) only for a call still
+  gets the same id, `page` the document; since 0.320 also `cap`, the `permission_cap` of the chain
+  the hub keeps for a card made in a capped turn, which holds the MCP calls of the card's script
+  (§7.2 "Calls from scripts"). The daemon runs the script (§17.3) only for a call still
   open in it, the call taken out of its open ones first (a call whose agent's process left meanwhile
   runs nothing), and writes the `card` event (§4); the agent gets `{card}`. A script that does not
   start (no `/bin/sh`, no folder) is `unavailable` with the reason, and no `card` is written.
@@ -5940,7 +5948,18 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   is its description.
   Since 0.314 the list has, after `hqc_card`, "the hub's API, not a browser: hqc_api" in place of
   "renaming a session: hqc_rename" (the renaming rule at their start names that tool): 3708 UTF-16
-  units, 4092 with the lines of 0.311. The list names `hqc_api` also where the hub does not give
+  units, 4092 with the lines of 0.311. Since 0.320, with `script_mcp` on the worker (§14; its hqc
+  MCP server learns it from `HQC_SCRIPT_MCP=1`), the sentence "Scripts you start reach the hub's
+  MCP servers: `hqc-mcp call <server> <tool> '<json>'`." (88 units) stands before "Other
+  sessions: "; the `hqc_card` description gets a paragraph (721 units) with the exit codes and
+  the limits. With the script line, and only then, three sentences are said shorter: 3705 units
+  with the script line alone, 4089 with the react lines too; without it the text is as before.
+  The renaming rule's "usually on the first message and before you answer" is "before you
+  answer"; "not for follow-ups, fixes or next steps of the same work" is "not for follow-ups or
+  fixes of the same work"; "answer only that it still runs (its output file would overflow your
+  context)" is "answer only that it still runs".
+  The test checks the length in all four
+  combinations of the react and script lines. The list names `hqc_api` also where the hub does not give
   the tool, which the agent then does not see.
   Since 0.303 they also say what the owner's reaction (§6) is, and since 0.306 only briefly: a message of a
   quote of the agent's text, then an emoji and what it means; one sent without a turn is read with
@@ -5974,7 +5993,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   another OS user is refused) with this token; the daemon sends it to the hub in an
   `mcp.call` frame (§5.2). Keeps no state of its own except its open calls (since 0.35 not
   the `chain` either: the hub sets it, §7.1).
-- The daemon accepts on the socket only the token a running agent of one of its sessions was
+- The daemon accepts on the socket (but for the tokenless hello of a script, below) only the token a running agent of one of its sessions was
   started with, and since 0.39 (T36) only from a process that descends from that session's
   agent process: the peer's pid comes from the kernel (`LOCAL_PEEREPID` on macOS,
   `SO_PEERCRED` on Linux) when the connection is accepted, and its parents are walked
@@ -5986,7 +6005,97 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   (checked on 2.1.308 on 2026-10-25: `live_mcp` and `live_peers` pass with the check on). It checks the token again on every call (the agent may have stopped since), and sends
   `mcp.call` with the session's latest token from the hub (§5.2): an agent that keeps running
   across a reconnect's `session.start` keeps its MCP process and its token. When the agent
-  stops, its open calls fail with `unavailable`.
+  stops, its open calls fail with `unavailable`; the calls of its scripts (below) stay open.
+- Calls from scripts (since 0.320, `script_mcp` on the worker, §14). A script the agent started
+  (Bash, Monitor, a background command) or the script of a live card (§7 `hqc_card`) calls a tool
+  of the hub's MCP servers its session was given (`session.start.mcp_servers`, §5.3) with
+  `hqc-mcp call <server> <tool> ['<json>']` (`hqc-mcp tools <server>` lists them): the worker's
+  own binary under that name, linked in `$HQC_HOME/bin` beside `hqc-card` (the same code as
+  `hqc-worker mcp call` and `mcp tools`, which take `--socket`), found through `$HQC_HOME/bin/../mcp.sock`.
+  `$HQC_HOME/bin` is first in the agent's `PATH` then (a card's script has it always, §7
+  `hqc_card`). Standard output is the server's result as one line of JSON (`tools`: the
+  `tools/list` result); the exit code is 0, 1 when the result says `isError`, 2 when the call is
+  refused or cannot be made, with the reason on standard error. Arguments default to `{}`.
+  - The connection starts with a hello that has no token. The daemon finds the session from the
+    process, not from a secret: the peer's pid comes from the kernel as above and its parents are
+    walked (at most 32 levels); the nearest one that is the agent pid of a running Claude
+    Code session or the `/bin/sh` of a live card's script (kept while it runs, dropped when it is
+    reaped, so a reused number proves nothing) names the session. They are walked at the hello and
+    again before every request on the connection: a request whose process no longer names the same
+    session and source (the agent restarted or stopped, Pause, ■ on the card, or the process left
+    them after its hello) is refused and the connection closed. A process group proves
+    nothing: the agent can `setpgid` into another's. A process whose parent shell exited (`cmd &`
+    from a Bash call that has finished, `setsid -f`, a double fork) is adopted by init or the nearest
+    subreaper (`systemd --user` on Linux, launchd on macOS), so its chain of parents no longer reaches the
+    agent, and it is refused; so is a script of a Codex or ACP agent
+    ("not supported for this runtime"), while a card's script works in any runtime. Without
+    `script_mcp` every such call is refused and the reason names the setting.
+  - Such a connection is served only the relay's requests (§7.2 above, 0.235) for the hub's
+    servers the session was given: never `Local` (the spec of a machine server, with its
+    secrets), `LocalFailed`, a call of the hqc tools or the agent reactions. `hqc` and a machine
+    server (`--local`, §14) are refused with the reason; so is a server the session was not
+    given. A large result goes as the relay's does (an artifact, checked by its sha256).
+  - The call goes to the hub as `mcp.upstream` with the session's latest token, which the worker
+    keeps per session from `session.start` and not with the agent's process: it outlives the
+    agent, so a card's script goes on calling after the agent is unloaded (the hub accepts the
+    token until the next start, `session_by_token_hash`). While the agent lives its hub MCP
+    session of that server is the scripts' too; after it a call opens a new one. The hub's
+    limits (calls per minute and calls in flight per session, §20) are shared with the agent.
+  - The session's task decides on the worker whether a call runs, as the hub does for `hqc_api`
+    and `hqc_card`, over the rules of these sources: `[permissions]` (merged with the
+    environment's), `<claude dir>/settings.json`, the folder's `.claude/settings.json` (with
+    `project_settings` only, §14) and `.claude/settings.local.json`, and hqc's folder rules (not
+    Claude Code's managed settings, nor the `.claude/settings.local.json` of a repository nested
+    in the workspace, which the CLI reads from the root of the repository of its folder). In
+    order: (1) a deny rule from any source refuses the call; (2) an ask rule from any source asks
+    the owner with a card in every mode, Allow all too, and neither an allowance for the session
+    nor an allow rule outranks it; (3) an allow rule from any source, hqc's folder rules, or what
+    the owner allowed for the rest of the session (the runtime's session rules and the answers
+    "session" and "all tools of the server" of an earlier card of a script) run it; (4) otherwise
+    the mode, the session's lowered by a cap: for a script of the agent the cap of its running
+    turn (§7.1), for a card's script the cap of the turn that made the card. With an approver
+    (§10.1), in Ask and in Auto the owner is asked with a card; only Allow all runs it. Auto asks
+    because its only gate, Claude Code's classifier, never sees a script's call: it saw the command
+    that started the script. A card's cap comes in the hub's answer to `hqc_card` (`cap`, §7) and is
+    kept with the card while its script runs; a card made in an uncapped turn has none. The card's
+    `turn_cap` is the cap that lowered the mode. The card is an
+    `approval.request` the worker writes (§10.1): `tool` `mcp__<server>__<tool>`, the arguments,
+    `approver_mode` false and `human_only` set (the owner answers: an approver never does, and
+    the hub's `auto_approve`, §10.1, does not answer it), options once, session, the
+    two all-tools ones (only for a server name no other server's tools can share,
+    `unambiguous_mcp_server`; "always" also needs the folder's rules and a session not
+    restricted) and deny. A card an ask rule raised offers only once and deny, has `ask_rule`
+    set and the reason "An ask rule <rule> requires approval for this call" (as the
+    engine's ask-rule card, §8.1), since nothing allowed for later outranks the rule. "Allow for
+    this session" on a script's card allows the whole tool, whatever the arguments, as it does on
+    the agent's own card. One such card is open per session; the other calls wait and are decided
+    again when it is answered. Its answer is taken on the worker and never reaches the runtime.
+    Deny is a refusal. A card whose script died (its connection closed) is withdrawn: the worker
+    writes `approval.cancel` with `withdrawn`, and the next waiting call is decided. The hub
+    answers a session's open requests as a deny whenever the worker reports its agent stopped
+    (its unload, and the state a worker sends again after every reconnect); a script's card is
+    closed so too, the call is refused then and the script may call again. What the owner
+    allowed on a script's card ("session", "all tools of the server" for the session) is kept by
+    the session's task on the worker until the worker restarts: across Restart session, Pause
+    and unloads, unlike the runtime's own allowances for the session, which end with its process.
+  - Every call the session's task lets run is a line in the feed once the hub sends it to the
+    server: `system` `script_call` (§4), whose text the worker gives in `mcp.upstream`
+    (`script_call`, §5.4) and the hub stores right before it sends the call, after its checks and
+    limits (§20): a call the hub refuses has no line, and one the server got has it even when the
+    script left before the answer or the server timed out; so it stands also for a call the server
+    never got (unreachable, its sign-in refused). The line says who called (a script of the agent
+    or a live card's script), the tool (cut to 128 bytes), why it ran (the rule, an allowance of
+    the owner, Allow all, the owner's answer on its card) and its arguments cut to 300 bytes, each
+    a Markdown code span; the hub cuts the text to 2 KiB. It is not unread, pushes nothing, is not
+    seen by the turn watchdog and does not move the session's `updated_at` (the order of the
+    session lists); the client folds a run of
+    such lines into one line "N script calls", held after a group of the agent's calls it falls
+    into rather than splitting it. Before the call goes to the hub, after a card's answer too, the
+    process is checked again as at a request.
+  - Limits: a process whose parent shell exited, a Codex or ACP agent's script and a machine server are refused;
+    a background script of a lowered turn that calls after the turn ended is held by the
+    session's mode, as the turn's background work is (§7.1), so in Allow all it runs without a
+    card; the hub's limits are shared with the agent.
 - The server name in the runtime config is `hqc`, the tools are `hqc_*`; in Claude Code they
   are allowed up front via `--allowedTools mcp__hqc` (§8.1).
 - While a call waits for a reply (`hqc_ask`), sends `notifications/progress` with the
@@ -6182,7 +6291,8 @@ those, e.g. `PATH`), then the worker's own `SSH_AUTH_SOCK` (only in an environme
 `session_secrets`) gets an ssh-agent of its own in any environment, empty when nothing is to be
 loaded, with its environment's `ssh_keys` and the keys kept for its workspace, so
 `SSH_AUTH_SOCK` too, and `HQC_SECRETS`, the folder of its process's secrets; its hqc MCP server
-gets `HQC_SECRET_TOOLS=1`. The command line has `--chrome` for a session given the browser
+gets `HQC_SECRET_TOOLS=1`. With `script_mcp` (since 0.320, §14) `$HQC_HOME/bin` is first in its
+`PATH` (where `hqc-mcp` is, §7.2) and its hqc MCP server gets `HQC_SCRIPT_MCP=1`. The command line has `--chrome` for a session given the browser
 (since 0.148, §14), with `mcp__claude-in-chrome__file_upload` and
 `mcp__claude-in-chrome__upload_image` in `--disallowedTools`, and `--no-chrome` for every other
 one, so the CLI's own default (`/chrome`'s "enabled by default") never gives a session the
@@ -8215,7 +8325,9 @@ It is covered by fixtures from real files (one set per CLI version).
 `approval.request` is a first-class event with buttons in the client. The client shows **the
 options from the request's `options[]`**, labelled by `canonical`; for Claude Code these are
 once / session / always / deny (and for an MCP tool the two all-tools answers, labelled by the
-worker's text, below), for ACP agents whatever the agent offered. Since 0.69 the card of an
+worker's text, below), for ACP agents whatever the agent offered. Since 0.320 the worker raises one itself too, for the
+MCP call of a script (§7.2): the tool is `mcp__<server>__<tool>`, no runtime waits on it, and its
+answer is taken on the worker. Since 0.69 the card of an
 Edit or MultiEdit call shows the change as a diff of `old_string` → `new_string` (each edit of a
 MultiEdit), of a Write the content, read from the call's `tool.call`; a preview cut at 4 KB is
 shown as far as it goes and marked cut. An Edit with `replace_all` is marked "All occurrences".
@@ -9397,6 +9509,17 @@ Sonnet 4.6, Haiku 4.5) have them without it. The worker's own value wins over on
 environment's `env`; without `task_tools` the variable is removed from the child's environment.
 `hqc-worker env` shows `task_tools`.
 
+The MCP calls of scripts (since 0.320). `script_mcp = true` at the top of `worker.toml` (off by
+default; the hub cannot turn it on) lets a script the agent started, and the script of a live
+card, call the hub's MCP servers of their session with `hqc-mcp` (§7.2). Off, every such call is
+refused and the reason names the setting. The link `hqc-mcp` is made in `$HQC_HOME/bin` at start
+whatever the flag says; with it `$HQC_HOME/bin` is first in the agent's `PATH`, and the agent's
+instructions tell it about the command (§7.2). The permission is the session's, as §7.2 says:
+deny, then ask, then allow over the sources §7.2 names (`[permissions]`, the Claude Code
+settings files the agent is started with, hqc's folder rules), then the mode (a card to the owner
+in Ask or with an approver).
+`hqc-worker env` shows `script_mcp`.
+
 The note of background work that runs long (since 0.244). `long_run_note` at the top of
 `worker.toml`, in seconds like `idle_timeout`, is how often the agent is told that a background
 command or subagent of its own still runs (§8.1): 3300 (55 minutes) unless written, `0` for no
@@ -10539,6 +10662,29 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.319 → 0.320 (MCP calls from scripts)
+An agent could not use an MCP server from a script it ran, a background watcher or a live card's:
+the daemon's socket opened only to the hqc MCP process of the agent, by the session token and the
+agent's process tree (the case: a taxi ordered through a hub server, the watcher could not reach
+it). With `script_mcp` (§14, off by default) a script calls the hub's MCP servers of its session
+with `hqc-mcp call <server> <tool> '<json>'` (`hqc-worker mcp call|tools`, a link in
+`$HQC_HOME/bin`): §7.2 the tokenless script hello, the session found by the peer's ancestors
+(agent pid, or the `/bin/sh` of a live card's script) and found again before every request, the
+registry that outlives the agent, the decision on the worker (deny from any source, then ask from
+any source, then allow, then the mode lowered by the cap of the agent's turn or of the turn that
+made the card, where Ask and Auto both ask: a card to the owner, one open at a time, withdrawn when
+its script dies, `human_only` so `auto_approve` never answers it), every call that runs as a
+`system script_call` line in the feed, stored by the hub as it sends the call (§4, not unread, §6,
+the session's `updated_at` left; §5.4 `mcp.upstream` `script_call`), §7
+`cap` in the hub's answer to `hqc_card`, §7.2's old sentences made true ("accepts on the socket only the token…", "when the
+agent stops, its open calls fail" — not a script's), §8.1 `PATH` and `HQC_SCRIPT_MCP`, §10.1 the
+worker as a source of `approval.request`, §14 the flag, the instructions' sentence and the three
+shortened ones (§7.2). The hub's comments on the token ("only the current agent process holds a
+valid one") and on the MCP session ("closed when the agent's process stops") say what is true now.
+Upgrade the hub before turning `script_mcp` on at the workers: a hub without 0.320 sends no `cap`,
+and the worker cannot tell that from a card of an uncapped turn, so its card's script would be held
+by the session's mode.
+
 ### 0.318 → 0.319 (one "Move session" window: project, folder and machine)
 "Move to project…" was a form of a dropdown, a list of folders, the tree and a path field in a
 panel under the chat's header. It is a window now (§6, `POST /api/sessions/{id}/move`): the

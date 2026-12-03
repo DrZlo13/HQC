@@ -10,14 +10,17 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ApiError } from '../src/api';
+import { Api, ApiError } from '../src/api';
+import { AppState } from '../src/app';
 import { HangMarks, LiveCards } from '../src/livecards';
-import { parseEvent, parseFrame, parseServerFrame, type HqcEvent, type LiveCard } from '../src/proto';
+import { parseEvent, parseFrame, parseServerFrame, type HqcEvent, type LiveCard, type Project, type SessionInfo } from '../src/proto';
 import { Timeline } from '../src/timeline';
 import { HubSocket } from '../src/ws';
+import { PhoneHome } from '../src/ui/PhoneHome';
+import { SessionList } from '../src/ui/SessionList';
 import { ChatItems, type ChatActions } from '../src/ui/cards';
 import { CANONICAL_LABELS } from '../src/ui/labels';
-import { endLabel } from '../src/ui/LiveCard';
+import { LiveCardsBlock, endLabel } from '../src/ui/LiveCard';
 import { renderChat, setupChat } from './chat-harness';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
@@ -519,5 +522,153 @@ describe('a live card above the input', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('the home screen', () => {
+  const info = (id: string, project: string, title: string): SessionInfo => ({
+    id,
+    project_id: project,
+    workspace_id: 'w1',
+    worker_id: 'wk1',
+    cwd: '.',
+    title,
+    slug: id,
+    state: 'running',
+    queue_len: 0,
+    unread: 0,
+    last_seq: 1,
+    last_read_seq: 1,
+    archived: false,
+    updated_at: '2026-12-02T10:00:00Z',
+    system: false,
+  });
+
+  /** Two projects, p1 a favorite one with two sessions and p2 with one; a live card of a session in each. */
+  function makeApp(cards: LiveCard[] = [card({ card_id: 'c1', session_id: 's1', title: 'Taxi' }), card({ card_id: 'c2', session_id: 's2', title: 'Bench', started_at: '2026-12-02T10:05:00Z' })]) {
+    const stopCard = vi.fn(async () => {});
+    const api = {
+      workspaces: async () => [],
+      archivedProjects: async () => [],
+      sessionOrder: async () => ({ mode: 'state', session_ids: [], sections: [] }),
+      artifact: async () => {
+        throw new Error('no artifacts here');
+      },
+      stopCard,
+      pressCard: vi.fn(async () => {}),
+    };
+    const app = new AppState(api as unknown as Api, { onState: () => () => {} } as unknown as HubSocket);
+    app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p1', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true };
+    const project = (id: string, name: string, color: Project['color']) => ({ id, name, slug: name, description: '', is_personal: false, color, quick_messages: [], created_at: '2026-01-01T00:00:00Z' });
+    app.projects.set('p1', { ...project('p1', 'Alpha', 'blue'), favorite_at: '2026-12-01T10:00:00Z' });
+    app.projects.set('p2', project('p2', 'Bravo', 'moss'));
+    app.currentProjectId = 'p1';
+    app.conn = 'open';
+    app.sessions.set('s1', { ...info('s1', 'p1', 'Taxi ride'), favorite_at: '2026-12-01T10:00:00Z' });
+    app.sessions.set('s2', info('s2', 'p2', 'Bench scan'));
+    // Reorder needs two rows to arrange.
+    app.sessions.set('s3', info('s3', 'p1', 'Second'));
+    app.cards.set(cards);
+    return { app, stopCard };
+  }
+
+  async function mount(node: preact.ComponentChild) {
+    // The render before goes, with its timers and subscriptions: `afterEach` unmounts the last.
+    if (root) render(null, root);
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    await act(async () => render(node, root!));
+    return root;
+  }
+
+  it("a phone's first screen shows the cards above the favorites, each with its project and session", async () => {
+    const { app } = makeApp();
+    for (const view of ['projects', 'sessions'] as const) {
+      app.setPhoneView(view);
+      const el = await mount(<PhoneHome app={app} />);
+      const groups = [...el.querySelectorAll('.session-scroll > .session-group')];
+      expect(groups[0].classList.contains('group-livecards')).toBe(true);
+      expect(groups[0].querySelector('.group-label')!.textContent).toBe('Live cards');
+      expect(groups[0].querySelector('.group-count')!.textContent).toBe('2');
+      const cards = [...groups[0].querySelectorAll<HTMLElement>('.livecard')];
+      expect(cards.map((c) => [c.querySelector('.phone-tile') !== null, c.querySelector<HTMLAnchorElement>('.livecard-session')!.getAttribute('href'), c.querySelector('.livecard-session')!.textContent, c.querySelector('.livecard-live')!.textContent, c.querySelector('.livecard-stop') !== null])).toEqual([
+        [true, '#/s/s1', 'Taxi ride', 'Live', true],
+        [true, '#/s/s2', 'Bench scan', 'Live', true],
+      ]);
+      // The card wears its own project's color, not the page's.
+      expect(cards[0].style.getPropertyValue('--accent')).not.toBe(cards[1].style.getPropertyValue('--accent'));
+      expect(cards[0].getAttribute('aria-label')).toBe('Live card Taxi, session Taxi ride');
+    }
+    app.setPhoneView('projects');
+    const el = await mount(<PhoneHome app={app} />);
+    const order = [...el.querySelectorAll('.session-scroll > .session-group')].map((g) => g.className);
+    expect(order[0]).toContain('group-livecards');
+    expect(order.slice(1).some((c) => c.includes('group-favorites'))).toBe(true);
+  });
+
+  it('■ on a home card stops that card', async () => {
+    const { app, stopCard } = makeApp();
+    const el = await mount(<PhoneHome app={app} />);
+    await act(async () => el.querySelectorAll<HTMLButtonElement>('.livecard-stop')[1].click());
+    expect(stopCard).toHaveBeenCalledWith('c2');
+  });
+
+  it("a desktop's session column has the block at its top, in a project the cards' sessions are not in", async () => {
+    const { app } = makeApp();
+    app.currentProjectId = 'p3';
+    app.projects.set('p3', { id: 'p3', name: 'Charlie', slug: 'charlie', description: '', is_personal: false, color: 'coral', quick_messages: [], created_at: '2026-01-01T00:00:00Z' });
+    const el = await mount(<SessionList app={app} />);
+    expect(el.querySelector('.session-scroll')!.firstElementChild!.classList.contains('group-livecards')).toBe(true);
+    expect(el.querySelectorAll('.group-livecards .livecard')).toHaveLength(2);
+  });
+
+  it('is not on a phone\'s project screen, in Reorder, or without cards', async () => {
+    const { app } = makeApp();
+    expect((await mount(<SessionList app={app} phone />)).querySelector('.group-livecards')).toBeNull();
+    const el = await mount(<SessionList app={app} />);
+    expect(el.querySelector('.group-livecards')).not.toBeNull();
+    await act(async () => el.querySelector<HTMLElement>('.side-head .btn-project-menu')!.click());
+    await act(async () => document.querySelector<HTMLElement>('.menu .btn-reorder')!.click());
+    expect(el.querySelector('.reorder-bar')).not.toBeNull();
+    expect(el.querySelector('.group-livecards')).toBeNull();
+    const none = makeApp([]);
+    expect((await mount(<PhoneHome app={none.app} />)).querySelector('.group-livecards')).toBeNull();
+    expect((await mount(<SessionList app={none.app} />)).querySelector('.group-livecards')).toBeNull();
+  });
+});
+
+describe('"Show page" of a card that hung', () => {
+  it('shows the card\'s frame in every place of the page, not only where it was pressed', async () => {
+    const local = new Mem();
+    const session = new Mem();
+    // A page of the card hung before this load: its mark is left.
+    new HangMarks(local, session, () => 1000, new Beats()).open('c1');
+    const marks = new HangMarks(local, session, () => 1000, new Beats());
+    const actions = {
+      artifacts: { cachedUrl: () => undefined, url: () => new Promise(() => {}), isSeparateOrigin: () => true } as never,
+      theme: {},
+      marks,
+      cards: new LiveCards(),
+      press: async () => {},
+      stop: async () => {},
+      offline: false,
+    };
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    // The same card in two places, as a desktop has it in the column and in the chat.
+    await act(async () =>
+      render(
+        <>
+          <LiveCardsBlock cards={[card()]} actions={actions} />
+          <LiveCardsBlock cards={[card()]} actions={actions} />
+        </>,
+        root!,
+      ),
+    );
+    const shown = () => [...root!.querySelectorAll('.livecard-hung button')].map((b) => b.textContent);
+    expect(shown()).toEqual(['Show page', 'Show page']);
+    await act(async () => root!.querySelector<HTMLButtonElement>('.livecard-hung button')!.click());
+    expect(shown()).toEqual([]);
+    expect(local.length).toBe(0);
   });
 });

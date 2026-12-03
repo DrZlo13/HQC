@@ -1,7 +1,8 @@
 // Live cards (SPEC 0.313): a page of the agent that a script the worker runs keeps up to date,
-// shown in a sandboxed frame above the input while the script runs. `LiveCards` keeps the user's
-// live cards as the hub sends them (`cards`, whole) with their values (`card.state`, merged): a
-// change of the values goes to the frames that show the card, not through a render of the app.
+// shown in a sandboxed frame while the script runs: above the chat's input and in the lists of
+// the home screen. `LiveCards` keeps the user's live cards as the hub sends them (`cards`,
+// whole) with their values (`card.state`, merged): a change of the values goes to the frames
+// that show the card, not through a render of the app.
 // `HangMarks` notes in this device's storage the cards this page has a frame of, as long as the
 // frame lives and the page is on the screen: a page that spins forever blocks the client's page
 // with it in WebKit, so the note stays and after a reload its card comes without the frame
@@ -117,6 +118,7 @@ export class HangMarks {
   private readonly tab: string;
   /** The open frames of each card. */
   private readonly frames = new Map<string, number>();
+  private readonly clears = new Map<string, Set<() => void>>();
   private visible = true;
   private beat: unknown = null;
 
@@ -203,19 +205,34 @@ export class HangMarks {
     return false;
   }
 
-  /** "Show page": the card's marks of every tab go. */
+  /** "Show page": the card's marks of every tab go, and the frames of this page that wait for
+   *  that (`onClear`) are shown. */
   clear(cardId: string): void {
-    if (!this.storage) return;
-    const prefix = `${MARK_PREFIX}${cardId}.`;
-    try {
-      const keys: string[] = [];
-      for (let i = 0; i < this.storage.length; i++) {
-        const k = this.storage.key(i);
-        if (k?.startsWith(prefix)) keys.push(k);
+    if (this.storage) {
+      const prefix = `${MARK_PREFIX}${cardId}.`;
+      try {
+        const keys: string[] = [];
+        for (let i = 0; i < this.storage.length; i++) {
+          const k = this.storage.key(i);
+          if (k?.startsWith(prefix)) keys.push(k);
+        }
+        for (const k of keys) this.storage.removeItem(k);
+      } catch {
+        // Unreadable.
       }
-      for (const k of keys) this.storage.removeItem(k);
-    } catch {
-      // Unreadable.
     }
+    for (const fn of [...(this.clears.get(cardId) ?? [])]) fn();
+  }
+
+  /** The card's marks were cleared ("Show page" in any place of this page): its frames that
+   *  stand as "Show page" show the page. */
+  onClear(cardId: string, fn: () => void): () => void {
+    let set = this.clears.get(cardId);
+    if (!set) this.clears.set(cardId, (set = new Set()));
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+      if (!set.size) this.clears.delete(cardId);
+    };
   }
 }

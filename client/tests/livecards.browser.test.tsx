@@ -13,6 +13,7 @@ import { ApiError } from '../src/api';
 import type { AppState } from '../src/app';
 import { parseEvent, type HqcEvent, type LiveCard, type Me } from '../src/proto';
 import { applyLook, applyTheme } from '../src/theme';
+import { SessionList } from '../src/ui/SessionList';
 import { renderChat, setupChat } from './chat-harness';
 import '../src/styles.css';
 
@@ -351,3 +352,57 @@ for (const width of [1280, 390])
       expect(ended.querySelector('iframe.livecard-frame')).not.toBeNull();
     });
   });
+
+describe('the card on the home screen, in a desktop\'s session column', () => {
+  it('has a frame no higher than the list, which the list\'s own changes leave in place', async () => {
+    await page.viewport(1280, 800);
+    applyLook(document.documentElement, 'spacious', {});
+    layout = document.createElement('div');
+    layout.id = 'app';
+    layout.innerHTML = '<div class="layout route-session"><nav class="rail"></nav><aside class="sidebar"></aside><main class="main"></main></div>';
+    document.body.appendChild(layout);
+    const side = layout.querySelector<HTMLElement>('aside')!;
+    main = side;
+    const { app, api } = setupChat('idle');
+    const extra = api as unknown as Record<string, unknown>;
+    // A page much taller than the list asks for its height.
+    extra.artifactLink = vi.fn(async () => ({ url: `http://localhost:${port}/card.html?h=3000`, expires_at: '2099-01-01T00:00:00Z' }));
+    extra.sessionOrder = vi.fn(async () => ({ mode: 'state', session_ids: [], sections: [] }));
+    extra.archivedProjects = vi.fn(async () => []);
+    extra.pressCard = vi.fn(async () => {});
+    extra.stopCard = vi.fn(async () => {});
+    app.projects.set('p1', { id: 'p1', name: 'Alpha', slug: 'alpha', description: '', is_personal: false, color: 'blue', quick_messages: [], created_at: '2026-01-01T00:00:00Z' });
+    app.projects.set('p2', { id: 'p2', name: 'Bravo', slug: 'bravo', description: '', is_personal: false, color: 'moss', quick_messages: [], created_at: '2026-01-01T00:00:00Z' });
+    app.currentProjectId = 'p1';
+    await act(async () => void render(<SessionList app={app} />, side));
+    await act(async () => app.cards.set([card('c1')]));
+    await frames();
+    const frame = () => side.querySelector<HTMLIFrameElement>('.group-livecards iframe.livecard-frame');
+    const scroll = side.querySelector<HTMLElement>('.session-scroll')!;
+    await waitFor(() => expect(frame()).not.toBeNull());
+    const first = frame()!;
+    // The page asks for 3000 px: the frame stops at the list's height.
+    await waitFor(() => expect(first.style.height).toBe(`${scroll.clientHeight}px`));
+    expect(scroll.clientHeight).toBeGreaterThan(100);
+    expect(scroll.clientHeight).toBeLessThan(3000);
+    const changed = () => (app as unknown as { changed(): void }).changed();
+    // The list's own changes, a draft row and another project, do not make the frame again.
+    await act(async () => changed());
+    expect(frame()).toBe(first);
+    await act(async () => {
+      app.newSession = { projectId: 'p1', cwd: '' };
+      changed();
+    });
+    await frames();
+    expect(side.querySelector('.is-draft')).not.toBeNull();
+    expect(frame()).toBe(first);
+    await act(async () => {
+      app.currentProjectId = 'p2';
+      changed();
+    });
+    await frames();
+    expect(frame()).toBe(first);
+    expect(first.isConnected).toBe(true);
+    expect(first.style.height).toBe(`${scroll.clientHeight}px`);
+  });
+});

@@ -1,6 +1,9 @@
-// Live cards in the chat (SPEC 0.313). While its script runs, a card stands first in the block
-// above the input: a head with its title, "Live", the time since it started and ■, its page in a
+// Live cards (SPEC 0.313). While its script runs, a card stands first in the block above the
+// chat's input: a head with its title, "Live", the time since it started and ■, its page in a
 // frame under it; all the cards together are at most 45 % of the chat's height and scroll inside.
+// The same card stands on the home screen too (`HomeCards`), first on a phone's first screen
+// (both views) and at the top of a desktop's session column, with its project and session in the
+// head, scrolling with the list.
 // Once the script ended, the card stands in the feed where it started, with its last values, its
 // end in the head, and its buttons off.
 //
@@ -11,18 +14,24 @@
 //   (the keys that changed, a `null` deletes one; `full`: all of them), `theme {vars}`,
 //   `pressed {id, ok}` (whether the hub took a press);
 // - from the page: `height {h}` (set on the frame at most once a frame of the page and never
-//   above the chat), `press {id}`, `ack` (after each message of the client; the first one ends the
-//   frame's wait for its page's scheme).
+//   above the chat's height, on the home screen the list's), `press {id}`, `ack` (after each
+//   message of the client; the first one ends the frame's wait for its page's scheme).
+// A card stands in two places at once on a desktop (the column and the chat): each has a frame
+// of its own, and "Show page" in one shows the frame in both (`HangMarks.onClear`).
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError } from '../api';
-import type { ArtifactStore } from '../artifacts';
+import type { AppState } from '../app';
+import { ArtifactStore, sharedLinks } from '../artifacts';
 import type { HangMarks, LiveCards } from '../livecards';
-import type { CardEnded, CardStarted, CardValues, LiveCard } from '../proto';
+import type { CardEnded, CardStarted, CardValues, LiveCard, Project, SessionInfo } from '../proto';
+import { cardTheme, colorHex, themeVars } from '../theme';
 import { useArtifactUrl, useNearViewport } from './attachments';
 import { useNow } from './hooks';
 import { IconStop } from './icons';
 import { formatTimer } from './labels';
+import { PhoneTile } from './Appearance';
+import { titleOf } from './sessions';
 
 /** What a card's frame needs from the page around it. */
 export interface CardHost {
@@ -49,17 +58,18 @@ interface CardPage {
   dropped?(): void;
 }
 
-/** The height of the chat around `ref` (its `.chat`), followed as it changes; 0 until known. */
-function useChatHeight(ref: { current: Element | null }): number {
+/** The height of the element around `ref` that `selector` names (the chat's `.chat`, the list's
+ *  `.session-scroll`), followed as it changes; 0 until known. */
+function useHostHeight(ref: { current: Element | null }, selector: string): number {
   const [h, setH] = useState(0);
   useLayoutEffect(() => {
-    const chat = ref.current?.closest('.chat');
-    if (!chat) return;
-    const measure = () => setH(chat.clientHeight);
+    const host = ref.current?.closest(selector);
+    if (!host) return;
+    const measure = () => setH(host.clientHeight);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const watch = new ResizeObserver(measure);
-    watch.observe(chat);
+    watch.observe(host);
     return () => watch.disconnect();
   }, []);
   return h;
@@ -69,11 +79,14 @@ function useChatHeight(ref: { current: Element | null }): number {
 const PRESS_QUEUE = 8;
 
 /** A card's page in its frame, or, where a page of this card has hung the client before (WebKit
- *  runs it on the client's own thread), "Show page" in its place. `maxHeight`: the chat's. */
+ *  runs it on the client's own thread), "Show page" in its place. `maxHeight`: the chat's, on the
+ *  home screen the list's. */
 function CardFrame({ page, host, maxHeight }: { page: CardPage; host: CardHost; maxHeight: number }) {
   const { artifacts, marks } = host;
   const url = useArtifactUrl(artifacts, page.artifact);
   const [hung, setHung] = useState(() => marks.hung(page.card));
+  // "Show page" in another place of the same card shows this frame too.
+  useEffect(() => marks.onClear(page.card, () => setHung(false)), [marks, page.card]);
   const box = useRef<HTMLDivElement>(null);
   // What the frame's handlers read at the time they run.
   const current = useRef({ page, theme: host.theme, maxHeight });
@@ -253,7 +266,8 @@ function useCardControls(cardId: string, api: Pick<LiveCardActions, 'press' | 's
   };
 }
 
-/** What a live card needs from the chat besides its frame's host. */
+/** What a live card needs from the page around it (the chat, the home screen) besides its frame's
+ *  host. */
 export interface LiveCardActions extends CardHost {
   cards: Pick<LiveCards, 'values' | 'watch'>;
   press(cardId: string, id: string): Promise<void>;
@@ -263,7 +277,30 @@ export interface LiveCardActions extends CardHost {
   now?: () => number;
 }
 
-function LiveCardView({ card, actions, maxHeight }: { card: LiveCard; actions: LiveCardActions; maxHeight: number }) {
+/** What the cards of one session need from the page around them: the project's theme, the app's
+ *  hang marks and API, whether the session's worker is connected. Built the same in the chat and
+ *  on the home screen. */
+export function cardActions(app: AppState, artifacts: ArtifactStore, project: Project | undefined, session: SessionInfo | undefined): LiveCardActions {
+  return {
+    artifacts,
+    theme: cardTheme(colorHex(project?.color ?? 'teal'), app.theme()),
+    marks: app.hangMarks,
+    cards: app.cards,
+    press: (card, id) => app.api.pressCard(card, id),
+    stop: (card) => app.api.stopCard(card),
+    offline: session?.state === 'worker_offline',
+  };
+}
+
+/** A card on the home screen: its session and project name it, its project's colors dress it. */
+interface CardHome {
+  session?: SessionInfo;
+  project?: Project;
+  /** The project's `--accent` set, the page around the card wears another project's. */
+  style: Record<string, string>;
+}
+
+function LiveCardView({ card, actions, maxHeight, home }: { card: LiveCard; actions: LiveCardActions; maxHeight: number; home?: CardHome }) {
   const now = useNow(1000, true, actions.now);
   const c = useCardControls(card.card_id, actions);
   const page: CardPage = {
@@ -276,10 +313,25 @@ function LiveCardView({ card, actions, maxHeight }: { card: LiveCard; actions: L
     press: c.press,
     dropped: c.dropped,
   };
+  const session = home && (home.session ? titleOf(home.session) : card.session_id.slice(-8));
   return (
-    <section class="livecard" aria-label={`Live card ${card.title}`} data-card={card.card_id}>
+    <section
+      class="livecard"
+      aria-label={home ? `Live card ${card.title}, session ${session}` : `Live card ${card.title}`}
+      data-card={card.card_id}
+      style={home?.style}
+    >
       <div class="livecard-head">
-        <span class="livecard-title">{card.title}</span>
+        {home ? (
+          <>
+            {home.project && <PhoneTile p={home.project} />}
+            <a class="livecard-title livecard-session" href={`#/s/${card.session_id}`}>
+              {session}
+            </a>
+          </>
+        ) : (
+          <span class="livecard-title">{card.title}</span>
+        )}
         <span class="livecard-state livecard-live">Live</span>
         <span class="livecard-time">{formatTimer(now - Date.parse(card.started_at))}</span>
         {actions.offline && <span class="livecard-note">worker offline</span>}
@@ -303,12 +355,46 @@ function LiveCardView({ card, actions, maxHeight }: { card: LiveCard; actions: L
 /** The live cards of the open chat, first in the block above the input. */
 export function LiveCardsBlock({ cards, actions }: { cards: LiveCard[]; actions: LiveCardActions }) {
   const box = useRef<HTMLDivElement>(null);
-  const chat = useChatHeight(box);
+  const chat = useHostHeight(box, '.chat');
   return (
     <div class="livecards" ref={box} style={chat ? { maxHeight: `${Math.floor(chat * 0.45)}px` } : undefined}>
       {cards.map((c) => (
         <LiveCardView key={c.card_id} card={c} actions={actions} maxHeight={chat} />
       ))}
+    </div>
+  );
+}
+
+/** The user's live cards on the home screen, all sessions' together, oldest first: first on a
+ *  phone's first screen (both views) and at the top of a desktop's session column. Nothing while
+ *  there are none. */
+export function HomeCards({ app }: { app: AppState }) {
+  const cards = app.cards.list;
+  return cards.length > 0 ? <HomeCardsBlock app={app} cards={cards} /> : null;
+}
+
+/** The block of `HomeCards`, mounted while a card lives so the list's height is measured when
+ *  it appears. It scrolls with the list: no height of its own, a frame at most as high as the
+ *  list. */
+function HomeCardsBlock({ app, cards }: { app: AppState; cards: LiveCard[] }) {
+  const box = useRef<HTMLDivElement>(null);
+  const height = useHostHeight(box, '.session-scroll');
+  const artifacts = useMemo(() => new ArtifactStore(app.api, undefined, undefined, undefined, sharedLinks(app), app.artifactCache), [app]);
+  return (
+    <div class="session-group group-livecards" ref={box}>
+      <div class="group-head">
+        <span class="group-label">Live cards</span>
+        <span class="group-count">{cards.length}</span>
+      </div>
+      <div class="livecards-home">
+        {cards.map((c) => {
+          const session = app.sessions.get(c.session_id);
+          const project = session && app.project(session.project_id);
+          const vars = themeVars(colorHex(project?.color ?? 'teal'), app.theme());
+          const style = { '--accent': vars['--accent'], '--accent-text': vars['--accent-text'], '--accent-line': vars['--accent-line'] };
+          return <LiveCardView key={c.card_id} card={c} actions={cardActions(app, artifacts, project, session)} maxHeight={height} home={{ session, project, style }} />;
+        })}
+      </div>
     </div>
   );
 }
@@ -347,7 +433,7 @@ export function CardBlock({ start, end, host }: { start: CardStarted; end?: Card
 function EndedCard({ start, end, host }: { start: CardStarted; end: CardEnded; host?: CardHost }) {
   const box = useRef<HTMLElement>(null);
   const near = useNearViewport(box, true, false);
-  const chat = useChatHeight(box);
+  const chat = useHostHeight(box, '.chat');
   const failed = end.state === 'failed';
   const page: CardPage = {
     card: start.card_id,

@@ -5,7 +5,8 @@ import { goUp, onBack } from '../nav';
 import { MAX_SECTIONS, type ListMode, type Project, type SessionInfo } from '../proto';
 import { colorHex } from '../theme';
 import { useSubscription } from './hooks';
-import { ProjectGlyph, projectName, tileBackground } from './Appearance';
+import { HomeCards } from './LiveCard';
+import { PhoneTile, projectName } from './Appearance';
 import { ArchiveList } from './Archive';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import {
@@ -59,6 +60,7 @@ import {
   sectionOf,
   splitSections,
   subLabel,
+  titleOf,
   tokensToOrder,
   type SectionBlock,
   type SessionGroup,
@@ -565,6 +567,8 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
       >
         {/* The new session first, its current row in sight above however many favorites. */}
         {draft && !reorder && <DraftRow app={app} />}
+        {/* The user's live cards, whichever project's list this is: on a desktop only. */}
+        {!phone && !reorder && <HomeCards app={app} />}
         {favoriteGroup}
         {groups.map((g) => (
           <div key={g.id} class={`session-group group-${g.id}`}>
@@ -727,10 +731,6 @@ export function roomTip(app: AppState, s: SessionInfo): string | undefined {
   if (!s.room_mode) return undefined;
   const names = app.roomMembers(s.id).map((m) => m.title || m.slug);
   return ['Room', ROOM_MODE_LABELS[s.room_mode], ...(names.length ? [names.join(', ')] : [])].join(' · ');
-}
-
-function titleOf(s: SessionInfo): string {
-  return s.title || s.slug || s.id.slice(-8);
 }
 
 /** A session's menu, the same on a desktop row and a phone row: Open in new tab, favorites,
@@ -1142,22 +1142,6 @@ function StateMark({ s, color, room }: { s: SessionInfo; color?: string; room?: 
   }
   const style = bucket === 'run' && color ? { background: color } : undefined;
   return <span class={`dot dot-${bucket} state-${s.state}`} style={style} aria-hidden="true" />;
-}
-
-/** A project's tile on a phone: its icon on its color at ~24 %; `named` where nothing else on
- *  the row names the project for a screen reader. */
-export function PhoneTile({ p, named }: { p: Project; named?: boolean }) {
-  return (
-    <span
-      class="phone-tile"
-      style={{ background: tileBackground(p) }}
-      role={named ? 'img' : undefined}
-      aria-label={named ? projectName(p) : undefined}
-      aria-hidden={named ? undefined : true}
-    >
-      <ProjectGlyph p={p} />
-    </span>
-  );
 }
 
 /** A row of the live list, without buttons of its own. Desktop: a right click opens its menu,

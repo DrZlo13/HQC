@@ -5519,6 +5519,36 @@ a.relay-peer {
   color: var(--text2);
 }
 
+/* The live cards on the home screen (HomeCards): in the list's own scroll, as wide as its rows,
+   each card in its project's colors (set inline); the head starts with the project's tile and
+   the session's title, which opens the chat. */
+.livecards-home {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+/* A phone's lists have no side padding (their rows have it): the cards stand off the screen's
+   edges. */
+.sessions-phone .livecards-home {
+  padding: 0 12px;
+}
+.livecard-head .phone-tile {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 9px;
+}
+.livecard-head .phone-tile .glyph-emoji {
+  font-size: 12px;
+}
+.livecard-session {
+  text-decoration: none;
+}
+.livecard-session:hover {
+  text-decoration: underline;
+}
+
 .live-agents-list {
   width: 100%;
   max-width: 780px;

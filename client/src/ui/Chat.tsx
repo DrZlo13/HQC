@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type WorkerLimits } from '../api';
 import type { AppState } from '../app';
-import { ArtifactStore, formatSize, type LinkCache } from '../artifacts';
+import { ArtifactStore, formatSize, sharedLinks } from '../artifacts';
 import { copyText } from '../clipboard';
 import { homeScreenApp, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
@@ -10,7 +10,6 @@ import { keyMatches, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
 import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
-import { cardTheme, colorHex } from '../theme';
 import { duringText, type Timeline } from '../timeline';
 import { holdReload } from '../version';
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
@@ -45,7 +44,7 @@ import {
   IconStop,
 } from './icons';
 import { APPROVER_MINUTES, AUTO_NEEDS_ANTHROPIC, MODE_LABELS, MODE_TEXTS, ROOM_MODE_LABELS, approverConfirm, approverForLabel, approverName, STATE_LABELS, agentsLabel, formatTime, formatTimer, formatTokens, homePath, modeConfirm, modeRuntime, modelName, shownModel, spendLabel } from './labels';
-import { LiveCardsBlock, type CardHost } from './LiveCard';
+import { LiveCardsBlock, cardActions } from './LiveCard';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
@@ -81,21 +80,6 @@ const losesScrollInGesture = () => {
   const ua = navigator.userAgent;
   return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\/|Edg\//.test(ua);
 };
-
-/** The signed links of all chats of the page, one map: a chat opened again gets the same links
- *  while they live, and the browser shows its images from its cache. Emptied whenever the
- *  hub's socket opens: a hub restarted without `HQC_ARTIFACT_KEY` signs with a new key. The
- *  metadata stays per chat opened (a page unpublished elsewhere shows so on the next open). */
-const linkCaches = new WeakMap<AppState, LinkCache>();
-function sharedLinks(app: AppState): LinkCache {
-  let links = linkCaches.get(app);
-  if (!links) {
-    const fresh: LinkCache = new Map();
-    app.socket.onState((s) => s === 'open' && fresh.clear());
-    linkCaches.set(app, (links = fresh));
-  }
-  return links;
-}
 
 /** `focusSeq`: scroll to that event once it is loaded and mark it (a search hit, SPEC §15).
  *  `sessions`: a window 900–1079 px wide, "Sessions" at the left of the header. */
@@ -188,11 +172,7 @@ export function Chat({
   const t = chat.timeline;
   // The session's live cards (SPEC 0.313) and what their pages need: the theme of this chat.
   const liveCards = system ? [] : app.cards.of(sessionId);
-  const cardHost: CardHost = {
-    artifacts,
-    theme: cardTheme(colorHex(project?.color ?? 'teal'), app.theme()),
-    marks: app.hangMarks,
-  };
+  const cardHost = cardActions(app, artifacts, project, info);
   // How the feed draws the agent's thinking (SPEC §3 User): the user's setting.
   const thinking = app.thinkingName();
   // The state comes over the socket, late after an answer of this client: the request is
@@ -1490,13 +1470,7 @@ export function Chat({
             liveCards.length > 0 ? (
               <LiveCardsBlock
                 cards={liveCards}
-                actions={{
-                  ...cardHost,
-                  cards: app.cards,
-                  press: (card, id) => app.api.pressCard(card, id),
-                  stop: (card) => app.api.stopCard(card),
-                  offline: state === 'worker_offline',
-                }}
+                actions={cardHost}
               />
             ) : undefined
           }

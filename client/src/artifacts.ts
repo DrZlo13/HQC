@@ -5,6 +5,7 @@
 // once is not downloaded again, whatever link it came by.
 
 import type { Api } from './api';
+import type { AppState } from './app';
 import { deviceArtifactCache, type ArtifactCache } from './artifactcache';
 import { dataUrl, heicToJpeg } from './heic';
 import type { Artifact } from './proto';
@@ -20,6 +21,21 @@ export const MAX_OPEN_TEXT = 2 * 1024 * 1024;
 
 /** Signed links by artifact id; one map can serve several stores (the chats of a page). */
 export type LinkCache = Map<string, { url: string; expires: number }>;
+
+/** The signed links of all chats of the page, one map: a chat opened again gets the same links
+ *  while they live, and the browser shows its images from its cache. Emptied whenever the
+ *  hub's socket opens: a hub restarted without `HQC_ARTIFACT_KEY` signs with a new key. The
+ *  metadata stays per chat opened (a page unpublished elsewhere shows so on the next open). */
+const linkCaches = new WeakMap<AppState, LinkCache>();
+export function sharedLinks(app: AppState): LinkCache {
+  let links = linkCaches.get(app);
+  if (!links) {
+    const fresh: LinkCache = new Map();
+    app.socket.onState((s) => s === 'open' && fresh.clear());
+    linkCaches.set(app, (links = fresh));
+  }
+  return links;
+}
 
 export class ArtifactStore {
   private readonly metas = new Map<string, Promise<Artifact>>();

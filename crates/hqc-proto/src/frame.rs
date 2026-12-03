@@ -1906,6 +1906,11 @@ pub struct SessionStart {
     /// hqc MCP server lists `hqc_api`. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_api: bool,
+    /// Since SPEC 0.315: the agents the hub keeps for the session's project, on the same terms
+    /// as `skills` (the same `hub_skills` flag, the same plugin folder, `agents/<name>.md`).
+    /// Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<crate::skills::SkillRef>,
 }
 
 /// The owner's agent reactions a session's agent may use (SPEC 0.311): the hqc MCP server lists

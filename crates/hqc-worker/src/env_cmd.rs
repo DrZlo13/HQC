@@ -272,7 +272,7 @@ pub fn which(cfg: &Config, path: &Path) -> anyhow::Result<String> {
     );
     let _ = writeln!(
         out,
-        "    the hub's skills: {}",
+        "    the hub's skills and agents: {}",
         if e.hub_skills {
             "taken (hub_skills), as the plugin hqc (--plugin-dir)"
         } else {

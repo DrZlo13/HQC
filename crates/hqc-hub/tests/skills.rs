@@ -227,3 +227,257 @@ async fn what_the_owner_uploads_is_checked() {
     assert_eq!(list["skills"], json!([]));
     hub.finish().await;
 }
+
+const AGENT: &str =
+    "---\nname: architect\ndescription: Designs it before the code.\ntools: Read, Grep\n\
+                     model: opus\n---\nYou are an architect.\n";
+
+/// `POST /api/skills` with a `kind` part and the given file parts.
+async fn upload_kind(hub: &TestHub, kind: &str, parts: &[(&str, &str, Vec<u8>)]) -> (u16, Value) {
+    let mut form = reqwest::multipart::Form::new().text("kind", kind.to_string());
+    for (field, file, data) in parts {
+        form = form.part(
+            field.to_string(),
+            reqwest::multipart::Part::bytes(data.clone()).file_name(file.to_string()),
+        );
+    }
+    let r = hub
+        .http
+        .post(format!("{}/api/skills", hub.base))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    let s = r.status().as_u16();
+    (s, r.json().await.unwrap_or(Value::Null))
+}
+
+async fn upload_agent(hub: &TestHub, file: &str, text: &str) -> (u16, Value) {
+    upload_kind(hub, "agent", &[("file", file, text.as_bytes().to_vec())]).await
+}
+
+#[tokio::test]
+async fn an_agent_goes_to_its_projects_and_its_owners_workers() {
+    let hub = TestHub::start().await;
+    let (s, a) = upload_agent(&hub, "architect.md", AGENT).await;
+    assert_eq!(s, 201, "{a}");
+    assert_eq!(a["kind"], "agent");
+    assert_eq!(a["name"], "architect");
+    assert_eq!(a["files"], 1, "{a}");
+    assert_eq!(a["size"], AGENT.len(), "{a}");
+    assert_eq!(a["description"], "Designs it before the code.");
+    assert_eq!(a["allowed_tools"], json!([]));
+    assert_eq!(a["all_projects"], true);
+    let sha = a["sha256"].as_str().unwrap().to_string();
+
+    // The same name and kind again, under another file name: replaced, same row.
+    let (s, b) = upload_agent(&hub, "whatever.txt", AGENT).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["id"], a["id"]);
+    let (s, f) = hub
+        .get(&format!("/api/skills/{}/files", a["id"].as_str().unwrap()))
+        .await;
+    assert_eq!(s, 200, "{f}");
+    assert_eq!(
+        f["files"],
+        json!([{"path": "AGENT.md", "size": AGENT.len()}])
+    );
+
+    // A skill of the same name is another row.
+    let (s, k) = upload_folder(&hub, SKILL, "architect").await;
+    assert_eq!(s, 201, "{k}");
+    assert_eq!(k["kind"], "skill");
+    assert_ne!(k["id"], a["id"]);
+    let (_, list) = hub.get("/api/skills").await;
+    let kinds: Vec<_> = list["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["agent", "skill"], "{list}");
+
+    // The session of the project gets both, each in its own list.
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("with an agent").await;
+    let start = ack_start(&mut w, &sid).await;
+    assert_eq!(
+        start["payload"]["agents"],
+        json!([{"name": "architect", "sha256": sha}]),
+        "{start}"
+    );
+    assert_eq!(
+        start["payload"]["skills"],
+        json!([{"name": "architect", "sha256": k["sha256"]}]),
+        "{start}"
+    );
+
+    // The worker fetches the agent's archive by hash: one entry, AGENT.md.
+    let (s, body) = fetch(&hub, &token, &sha).await;
+    assert_eq!(s, 200);
+    let got: String = sha2::Sha256::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(got, sha);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+    assert_eq!(z.len(), 1);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("AGENT.md").unwrap(), &mut text).unwrap();
+    assert_eq!(text, AGENT);
+
+    // Given to another project only: the next start has no agent, and the skill stays.
+    let (s, p) = hub.post("/api/projects", json!({"name": "Other"})).await;
+    assert_eq!(s, 201, "{p}");
+    let (s, v) = hub
+        .patch(
+            &format!("/api/skills/{}", a["id"].as_str().unwrap()),
+            json!({"all_projects": false, "project_ids": [p["id"]]}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let sid2 = hub.create_session("without").await;
+    let start = ack_start(&mut w, &sid2).await;
+    assert!(start["payload"].get("agents").is_none(), "{start}");
+    assert!(start["payload"].get("skills").is_some(), "{start}");
+
+    // Deleted: gone from the worker.
+    assert_eq!(
+        hub.delete(&format!("/api/skills/{}", a["id"].as_str().unwrap()))
+            .await,
+        204
+    );
+    assert_eq!(fetch(&hub, &token, &sha).await.0, 404);
+    hub.finish().await;
+}
+
+#[tokio::test]
+async fn what_the_owner_uploads_as_an_agent_is_checked() {
+    let hub = TestHub::start().await;
+    for key in ["hooks", "mcpServers", "permissionMode"] {
+        let text = format!("---\nname: x\ndescription: d\n{key}:\n  a: b\n---\n");
+        let (s, v) = upload_agent(&hub, "x.md", &text).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (422, Some("agent_key")),
+            "{key}: {v}"
+        );
+    }
+    for (parts, code, why) in [
+        (
+            vec![(
+                "file",
+                "x.md",
+                b"---\nname: x\n---\nNo description.\n".to_vec(),
+            )],
+            400,
+            "no description",
+        ),
+        (
+            vec![("file", "x.md", b"---\ndescription: d\n---\n".to_vec())],
+            400,
+            "no name",
+        ),
+        (
+            vec![(
+                "file",
+                "x.md",
+                b"---\nname: Bad Name\ndescription: d\n---\n".to_vec(),
+            )],
+            400,
+            "a bad name",
+        ),
+        (
+            vec![
+                ("file", "a.md", AGENT.as_bytes().to_vec()),
+                ("file", "b.md", AGENT.as_bytes().to_vec()),
+            ],
+            400,
+            "two files",
+        ),
+        (
+            vec![("zip", "x.zip", zip_of(&[("AGENT.md", AGENT)]))],
+            400,
+            "a zip",
+        ),
+        (vec![], 400, "no file"),
+        (
+            vec![(
+                "file",
+                "x.md",
+                format!("---\nname: x\ndescription: d\n---\n{}", "x".repeat(1 << 20)).into_bytes(),
+            )],
+            413,
+            "over a MiB",
+        ),
+    ] {
+        let (s, v) = upload_kind(&hub, "agent", &parts).await;
+        assert_eq!(s, code, "{why}: {v}");
+    }
+    let (s, v) = upload_kind(
+        &hub,
+        "banana",
+        &[("file", "x.md", AGENT.as_bytes().to_vec())],
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    let (_, list) = hub.get("/api/skills").await;
+    assert_eq!(list["skills"], json!([]));
+    hub.finish().await;
+}
+
+/// `n` rows of `kind` for the test hub's owner, straight into the table.
+async fn fill(hub: &TestHub, kind: &str, n: usize) {
+    let owner: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind(&hub.email)
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+    for i in 0..n {
+        sqlx::query(
+            "INSERT INTO skills (id, owner_id, kind, name, archive, sha256, size, files)
+             VALUES ($1, $2, $3, $4, '\\x00', $5, 1, 1)",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(owner)
+        .bind(kind)
+        .bind(format!("{kind}-{i}"))
+        .bind(format!("{:064x}", i))
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn skills_and_agents_are_counted_apart() {
+    let hub = TestHub::start().await;
+    // The owner's row exists once the hub has seen a request.
+    assert_eq!(hub.get("/api/skills").await.0, 200);
+
+    // A hundred skills leave room for an agent, not for another skill.
+    fill(&hub, "skill", 100).await;
+    let (s, a) = upload_agent(&hub, "architect.md", AGENT).await;
+    assert_eq!(s, 201, "{a}");
+    let (s, v) = upload_folder(&hub, SKILL, "one-more").await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (409, Some("too_many_skills")),
+        "{v}"
+    );
+
+    // A hundred agents: no new one, but the same name still replaces.
+    fill(&hub, "agent", 99).await;
+    let extra = "---\nname: extra\ndescription: One too many.\n---\nHi.\n";
+    let (s, v) = upload_agent(&hub, "extra.md", extra).await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (409, Some("too_many_agents")),
+        "{v}"
+    );
+    let (s, b) = upload_agent(&hub, "architect.md", AGENT).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["id"], a["id"]);
+    hub.finish().await;
+}

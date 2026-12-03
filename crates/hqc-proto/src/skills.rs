@@ -1,6 +1,6 @@
-//! Skills the owner keeps on the hub (SPEC 0.245, iteration 8): the rules the hub checks on
-//! upload and the worker checks again before an agent gets a skill, since the worker does not
-//! trust the hub for what runs outside its `deny` (SPEC §2.1).
+//! Skills and agents the owner keeps on the hub (SPEC 0.245, iteration 8; agents since 0.315):
+//! the rules the hub checks on upload and the worker checks again before an agent gets one,
+//! since the worker does not trust the hub for what runs outside its `deny` (SPEC §2.1).
 
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +14,36 @@ pub const MAX_SKILL_PATH: usize = 200;
 pub const MAX_SKILL_NAME: usize = 64;
 /// The file every skill has at its top.
 pub const SKILL_MD: &str = "SKILL.md";
+/// An agent's file, the only entry of its archive.
+pub const AGENT_MD: &str = "AGENT.md";
+/// An agent file: at most this many bytes (Claude Code skips a plugin agent file over 1 MiB).
+pub const MAX_AGENT_BYTES: u64 = 1_048_576;
 
-/// A skill of `session.start.skills` (SPEC §5.3): its name and the sha256 of its archive,
-/// which the worker fetches once per hash (`GET /worker/skills/{sha256}`).
+/// What the hub keeps under a name (SPEC 0.315): a skill, or an agent definition, which is one
+/// Markdown file with a frontmatter.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum SkillKind {
+    #[default]
+    Skill,
+    Agent,
+}
+
+impl SkillKind {
+    /// The value of the `kind` column and of the upload's `kind` part.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkillKind::Skill => "skill",
+            SkillKind::Agent => "agent",
+        }
+    }
+}
+
+/// An entry of `session.start.skills` or `session.start.agents` (SPEC §5.3): its name and the
+/// sha256 of its archive, which the worker fetches once per hash (`GET /worker/skills/{sha256}`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SkillRef {
@@ -81,7 +108,63 @@ pub struct Frontmatter {
 /// `{`, `?`, `<<` merges), one not closed, and any line of the file at column 0 that is a
 /// `hooks:` key, whatever a parser takes for the frontmatter.
 pub fn check_skill_md(text: &str) -> Result<Frontmatter, String> {
+    check_frontmatter(text, "SKILL.md", "a skill", &["hooks"])
+}
+
+/// What an agent file says of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMd {
+    pub name: String,
+    pub description: String,
+}
+
+/// Checks an agent file (SPEC 0.315) and reads its `name` and `description`, both required.
+///
+/// The frontmatter is checked as a skill's is ([`check_skill_md`]), `hooks` included, and the
+/// frontmatter keys `mcpServers` and `permissionMode` are refused as well: each would widen
+/// what the agent may do beyond the worker's `deny` or the session's mode (Claude Code drops
+/// all three from a plugin agent, but that is its choice, not a guarantee).
+pub fn check_agent_md(text: &str) -> Result<AgentMd, String> {
+    let fm = check_frontmatter(
+        text,
+        "the agent file",
+        "an agent",
+        &["hooks", "mcpServers", "permissionMode"],
+    )?;
+    let name = fm
+        .name
+        .ok_or("the agent file has no name: give its frontmatter a name")?;
+    if !valid_skill_name(&name) {
+        return Err(format!(
+            "{name:?}: an agent's name is 1 to {MAX_SKILL_NAME} of a-z, 0-9, '-' and '_', \
+             starting with a letter or a digit"
+        ));
+    }
+    let description = fm
+        .description
+        .ok_or("the agent file has no description: give its frontmatter a description")?;
+    Ok(AgentMd { name, description })
+}
+
+/// The check both files share. `file` and `what` word the messages; `refused` are the
+/// frontmatter keys (any case) that are not taken, and a `hooks:` line is refused anywhere.
+fn check_frontmatter(
+    text: &str,
+    file: &str,
+    what: &str,
+    refused: &[&str],
+) -> Result<Frontmatter, String> {
+    let refused_msg = |key: &str| {
+        format!(
+            "{what} with {key} is not taken: it would act outside the worker's deny or the \
+             session's mode"
+        )
+    };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // A `hooks:` line at column 0 is refused anywhere in the file, of a skill and of an agent
+    // alike, whatever a parser takes for the frontmatter: hooks would run commands. The other
+    // refused keys are refused in the frontmatter only (below), since an agent's prompt may show
+    // them as text.
     for l in text.split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
         let k = l.trim_start_matches(['"', '\'']).to_ascii_lowercase();
         if let Some(rest) = k.strip_prefix("hooks") {
@@ -90,9 +173,7 @@ pub fn check_skill_md(text: &str) -> Result<Frontmatter, String> {
                 .trim_start()
                 .starts_with(':')
             {
-                return Err(
-                    "a skill with hooks is not taken: hooks run outside the worker's deny".into(),
-                );
+                return Err(refused_msg("hooks"));
             }
         }
     }
@@ -106,17 +187,21 @@ pub fn check_skill_md(text: &str) -> Result<Frontmatter, String> {
     let Some(nl) = after[..ws].rfind('\n') else {
         // No line break before the first non-space: the CLI sees no frontmatter, but a file
         // that looks like one is refused rather than guessed at.
-        return Err("the first line of SKILL.md is --- with something after it".into());
+        return Err(format!(
+            "the first line of {file} is --- with something after it"
+        ));
     };
     if after[..nl]
         .chars()
         .any(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'))
     {
-        return Err("the first line of SKILL.md is --- with something after it".into());
+        return Err(format!(
+            "the first line of {file} is --- with something after it"
+        ));
     }
     let body = &after[nl + 1..];
     let Some(end) = body.find("---") else {
-        return Err("the frontmatter of SKILL.md is not closed with ---".into());
+        return Err(format!("the frontmatter of {file} is not closed with ---"));
     };
     let region = &body[..end];
     // Only `\n` (with an optional `\r` before it) breaks a line, and no other control or
@@ -132,7 +217,7 @@ pub fn check_skill_md(text: &str) -> Result<Frontmatter, String> {
         };
         if !ok {
             return Err(format!(
-                "the frontmatter of SKILL.md has the character U+{:04X}, which is not taken there",
+                "the frontmatter of {file} has the character U+{:04X}, which is not taken there",
                 c as u32
             ));
         }
@@ -178,10 +263,8 @@ pub fn check_skill_md(text: &str) -> Result<Frontmatter, String> {
                 i + 2
             ));
         }
-        if key == "hooks" {
-            return Err(
-                "a skill with hooks is not taken: hooks run outside the worker's deny".into(),
-            );
+        if let Some(r) = refused.iter().find(|r| r.eq_ignore_ascii_case(key)) {
+            return Err(refused_msg(r));
         }
         entries.push((key.to_string(), value.trim().to_string(), vec![]));
     }
@@ -362,5 +445,73 @@ mod tests {
         assert!(
             check_skill_md("---\ndescription: git hooks: set them up\n---\nUse hooks.\n").is_ok()
         );
+    }
+
+    #[test]
+    fn an_agent_file_is_read() {
+        let a = check_agent_md(
+            "---\nname: architect\ndescription: >\n  Designs it.\n  Twice.\ntools: Read, Grep\n\
+             model: opus\n---\nYou are an architect.\n",
+        )
+        .unwrap();
+        assert_eq!(a.name, "architect");
+        assert_eq!(a.description, "Designs it. Twice.");
+        for (bad, why) in [
+            ("no frontmatter", "no name"),
+            ("---\ndescription: d\n---\n", "no name"),
+            ("---\nname: x\n---\n", "no description"),
+            ("---\nname: Bad Name\ndescription: d\n---\n", "bad name"),
+            ("---\nname: x\ndescription: d\n", "unclosed"),
+        ] {
+            assert!(check_agent_md(bad).is_err(), "{why}");
+        }
+        assert!(check_agent_md("---\nname: x\n")
+            .unwrap_err()
+            .contains("the agent file"));
+    }
+
+    #[test]
+    fn an_agent_with_hooks_mcp_servers_or_a_permission_mode_is_refused() {
+        let refused = |text: &str, key: &str| {
+            let e = check_agent_md(text).unwrap_err();
+            assert!(
+                e.contains(key) && e.contains("outside the worker's deny"),
+                "{text:?}: {e}"
+            );
+        };
+        for key in ["hooks", "mcpServers", "permissionMode"] {
+            refused(
+                &format!("---\nname: x\ndescription: d\n{key}:\n  a: b\n---\n"),
+                key,
+            );
+            refused(
+                &format!(
+                    "---\nname: x\ndescription: d\n{}: {{}}\n---\n",
+                    key.to_uppercase()
+                ),
+                key,
+            );
+            // A quoted key or one behind a lone CR, which YAML takes for a line break, is
+            // refused too: as `hooks` by the scan of every line, the others as no plain key
+            // (quoted) or for the lone CR (behind it).
+            for text in [
+                format!("---\nname: x\ndescription: d\n\"{key}\": {{}}\n---\n"),
+                format!("---\nname: x\ndescription: d\r{key}: {{}}\n---\n"),
+            ] {
+                assert!(check_agent_md(&text).is_err(), "{text:?}");
+            }
+        }
+        refused(
+            "---\nname: x\ndescription: d\n---\nhooks:\n  Stop: []\n",
+            "hooks",
+        );
+        // The keys in a description or in the prompt are fine, and so is `mcpServers` in a
+        // skill.
+        assert!(check_agent_md(
+            "---\nname: x\ndescription: set permissionMode: plan\n---\nmcpServers are here.\n\
+             permissionMode: plan\nmcpServers:\n  a: {}\n"
+        )
+        .is_ok());
+        assert!(check_skill_md("---\nname: x\nmcpServers: {}\n---\n").is_ok());
     }
 }

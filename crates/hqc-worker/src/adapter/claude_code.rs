@@ -827,8 +827,8 @@ impl ClaudeCodeAdapter {
     ///   `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` only with `task_tools` ([`ClaudeOptions::task_tools`],
     ///   SPEC 0.223); `CLAUDE_CODE_DISABLE_ARTIFACT=1` always, over any value of the
     ///   environment's own ([`ARTIFACT_OFF_ENV`], SPEC 0.268);
-    /// - the hub's skills ([`StartSpec::skill_dir`], SPEC 0.245) → `--plugin-dir` and
-    ///   `skillOverrides` off for their names in `--settings`;
+    /// - the hub's skills and agents ([`StartSpec::skill_dir`], SPEC 0.245, 0.315) →
+    ///   `--plugin-dir`, and `skillOverrides` off for the skills' names in `--settings`;
     /// - `disallowed_tools` → `--disallowedTools`, `system_prompt` →
     ///   `--append-system-prompt`. Nothing of `session.start` is silently dropped.
     pub fn command(
@@ -909,7 +909,10 @@ impl ClaudeCodeAdapter {
             settings["crossSessionInbound"] = "refuse".into();
         }
         // SPEC 0.245: the hub's skills as the plugin `hqc` (`hqc:<name>`); a same-named skill
-        // of the machine or the repository is hidden, so `/<name>` finds the hub's copy.
+        // of the machine or the repository is hidden, so `/<name>` finds the hub's copy. Its
+        // agents (SPEC 0.315) are in the same plugin and need no override: the CLI has none for
+        // agents, and an agent of the machine or the repository of the same name wins for the
+        // bare name, while `hqc:<name>` is always the hub's.
         if let Some(dir) = &spec.skill_dir {
             if !spec.skills.is_empty() {
                 settings["skillOverrides"] = spec
@@ -918,6 +921,8 @@ impl ClaudeCodeAdapter {
                     .map(|k| (k.name.clone(), serde_json::Value::from("off")))
                     .collect::<serde_json::Map<_, _>>()
                     .into();
+            }
+            if !spec.skills.is_empty() || !spec.agents.is_empty() {
                 args.extend(["--plugin-dir".into(), dir.display().to_string()]);
             }
         }

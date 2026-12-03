@@ -194,6 +194,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         local_mcp: None,
         skills: vec![],
         agent_api: false,
+        agents: vec![],
         skill_dir: None,
         acp_agent: None,
         fork: None,
@@ -13645,5 +13646,39 @@ async fn the_hubs_skills_are_a_plugin_dir_and_hide_the_machines_copy() {
         settings["skillOverrides"],
         json!({"bench": "off", "wiki": "off"})
     );
+    assert!(settings["permissions"].is_object(), "the rules stay");
+}
+
+/// SPEC 0.315: the hub's agents come in the same plugin folder, and there is no override for
+/// them: with agents only, `--plugin-dir` and no `skillOverrides`.
+#[tokio::test]
+async fn the_hubs_agents_alone_are_a_plugin_dir_without_skill_overrides() {
+    let work = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let claude = ScriptedClaude::new("");
+    let factory = ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone()));
+    let mut s = spec(Uuid::now_v7(), work.path(), Uuid::new_v4());
+    s.agents = vec![hqc_proto::skills::SkillRef {
+        name: "architect".into(),
+        sha256: "a".repeat(64),
+    }];
+    let (tx, _rx) = mpsc::channel(16);
+    let mut a = factory.create(&s, tx.clone());
+    a.start(&s).await.unwrap();
+    let cmd = claude.commands()[0].clone();
+    assert!(
+        !cmd.args.iter().any(|a| a == "--plugin-dir"),
+        "no folder, no plugin"
+    );
+
+    s.skill_dir = Some("/home/u/.hqc/hub-skills/sets/abc".into());
+    let mut a = factory.create(&s, tx);
+    a.start(&s).await.unwrap();
+    let cmd = claude.commands()[1].clone();
+    let i = cmd.args.iter().position(|a| a == "--plugin-dir").unwrap();
+    assert_eq!(cmd.args[i + 1], "/home/u/.hqc/hub-skills/sets/abc");
+    let i = cmd.args.iter().position(|a| a == "--settings").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&cmd.args[i + 1]).unwrap();
+    assert!(settings.get("skillOverrides").is_none(), "{settings}");
     assert!(settings["permissions"].is_object(), "the rules stay");
 }

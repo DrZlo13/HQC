@@ -4,7 +4,7 @@ Hub / worker / client system for driving coding agents on many machines from one
 Runtimes: Claude Code (native, stream-json and the control protocol), generic ACP agents
 (Google's Antigravity CLI `agy acp` first; each agent is an `[acp_agents.<name>]` table of
 `worker.toml`) and OpenAI Codex (native, over `codex app-server`). Agents get hqc's own MCP
-server (`hqc_*` tools), the hub's remote MCP servers and skills, and the machine's local MCP servers.
+server (`hqc_*` tools), the hub's remote MCP servers, skills and agents, and the machine's local MCP servers.
 
 ## Source of truth
 - `docs/SPEC.md` is the specification. Code follows it; when code needs the spec to change,

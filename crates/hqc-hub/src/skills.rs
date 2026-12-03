@@ -1,10 +1,15 @@
-//! Skills the owner keeps on the hub (SPEC 0.245, iteration 8, `docs/ITERATION-8.md`).
+//! Skills the owner keeps on the hub (SPEC 0.245, iteration 8, `docs/ITERATION-8.md`), and
+//! agents (SPEC 0.315), which are rows of the same table with `kind = 'agent'`.
 //!
 //! The owner uploads a skill as a folder (multipart `file` parts, the path in each file name)
 //! or a `.zip`; the hub checks it ([`hqc_proto::skills`]: paths inside it, no links, limits, no
 //! `hooks` in a `SKILL.md`) and keeps an archive it writes itself (paths sorted, fixed times),
 //! whose sha256 sessions of the skill's projects get in `session.start.skills`. A worker
 //! fetches the archive with `GET /worker/skills/{sha256}` and checks it again.
+//!
+//! An agent is uploaded as one `file` part, a Markdown file with a frontmatter (any file name),
+//! checked by [`check_agent_md`]; its archive has the one entry `AGENT.md`, and sessions get it
+//! in `session.start.agents` on the terms skills have.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -20,8 +25,8 @@ use chrono::{DateTime, Utc};
 use hqc_proto::{
     api::{Skill, SkillFile, SkillFiles, SkillList, SkillRequest},
     skills::{
-        check_path, check_skill_md, valid_sha256, valid_skill_name, SkillRef, MAX_SKILL_BYTES,
-        MAX_SKILL_FILES, SKILL_MD,
+        check_agent_md, check_path, check_skill_md, valid_sha256, valid_skill_name, SkillKind,
+        SkillRef, AGENT_MD, MAX_AGENT_BYTES, MAX_SKILL_BYTES, MAX_SKILL_FILES, SKILL_MD,
     },
 };
 use sha2::{Digest, Sha256};
@@ -38,12 +43,13 @@ use crate::{
 pub const BODY_LIMIT: usize = 9 * 1024 * 1024;
 /// A `.zip` uploaded: at most this many bytes.
 const MAX_ZIP: usize = 8 * 1024 * 1024;
-/// Skills per owner.
-const MAX_SKILLS: i64 = 100;
+/// Skills per owner, and agents per owner.
+const MAX_PER_KIND: i64 = 100;
 
 #[derive(sqlx::FromRow)]
 struct Row {
     id: Uuid,
+    kind: String,
     name: String,
     description: Option<String>,
     allowed_tools: Vec<String>,
@@ -55,7 +61,15 @@ struct Row {
 }
 
 const COLS: &str =
-    "id, name, description, allowed_tools, sha256, size, files, all_projects, updated_at";
+    "id, kind, name, description, allowed_tools, sha256, size, files, all_projects, updated_at";
+
+/// The `kind` column as the API has it; the column's `CHECK` leaves no other value.
+fn kind_of(column: &str) -> SkillKind {
+    match column {
+        "agent" => SkillKind::Agent,
+        _ => SkillKind::Skill,
+    }
+}
 
 async fn to_api(db: &sqlx::PgPool, r: Row) -> sqlx::Result<Skill> {
     let project_ids = sqlx::query_scalar(
@@ -66,6 +80,7 @@ async fn to_api(db: &sqlx::PgPool, r: Row) -> sqlx::Result<Skill> {
     .await?;
     Ok(Skill {
         id: r.id,
+        kind: kind_of(&r.kind),
         name: r.name,
         description: r.description,
         allowed_tools: r.allowed_tools,
@@ -78,21 +93,24 @@ async fn to_api(db: &sqlx::PgPool, r: Row) -> sqlx::Result<Skill> {
     })
 }
 
-/// The skills sessions of `project` get (`session.start.skills`).
+/// The skills (`session.start.skills`) or the agents (`session.start.agents`) sessions of
+/// `project` get.
 pub async fn refs_for(
     db: &sqlx::PgPool,
     owner: Uuid,
     project: Uuid,
+    kind: SkillKind,
 ) -> sqlx::Result<Vec<SkillRef>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, sha256 FROM skills s
-         WHERE owner_id = $1
+         WHERE owner_id = $1 AND kind = $3
            AND (all_projects OR EXISTS (SELECT 1 FROM skill_projects p
                                         WHERE p.skill_id = s.id AND p.project_id = $2))
          ORDER BY name",
     )
     .bind(owner)
     .bind(project)
+    .bind(kind.as_str())
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -106,7 +124,7 @@ pub async fn refs_for(
 /// A file of a skill: its content and whether it runs.
 type Files = BTreeMap<String, (Vec<u8>, bool)>;
 
-/// A skill checked and packed.
+/// A skill or an agent checked and packed.
 #[derive(Debug)]
 pub struct Packed {
     pub name: String,
@@ -166,10 +184,25 @@ fn read_zip(data: &[u8]) -> ApiResult<Files> {
     Ok(out)
 }
 
+fn too_large_agent() -> ApiError {
+    ApiError::TooLarge(format!(
+        "an agent file is at most {} MiB",
+        MAX_AGENT_BYTES / 1024 / 1024
+    ))
+}
+
 fn too_large() -> ApiError {
     ApiError::TooLarge(format!(
         "a skill is at most {} MiB unpacked",
         MAX_SKILL_BYTES / 1024 / 1024
+    ))
+}
+
+/// The body of an upload, a skill's or an agent's, over [`MAX_ZIP`].
+fn too_large_upload() -> ApiError {
+    ApiError::TooLarge(format!(
+        "an upload is at most {} MiB",
+        MAX_ZIP / 1024 / 1024
     ))
 }
 
@@ -263,6 +296,39 @@ pub fn pack(mut files: Files, given: Option<&str>) -> ApiResult<Packed> {
     })
 }
 
+/// Checks an agent's file and packs it: the archive has the one entry `AGENT.md`. The agent is
+/// named by its frontmatter.
+pub fn pack_agent(files: Files) -> ApiResult<Packed> {
+    let mut files = files.into_iter();
+    let (Some((path, (data, _))), None) = (files.next(), files.next()) else {
+        return Err(bad("an agent is one file"));
+    };
+    if data.len() as u64 > MAX_AGENT_BYTES {
+        return Err(too_large_agent());
+    }
+    let text = std::str::from_utf8(&data).map_err(|_| bad(format!("{path} is not UTF-8 text")))?;
+    let agent = check_agent_md(text).map_err(|m| {
+        if m.contains("outside the worker's deny") {
+            ApiError::Unprocessable("agent_key", format!("{path}: {m}"))
+        } else {
+            bad(format!("{path}: {m}"))
+        }
+    })?;
+    let size = data.len() as u64;
+    let archive = write_zip(&Files::from([(AGENT_MD.to_string(), (data, false))]))
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    let sha256 = hex(&Sha256::digest(&archive));
+    Ok(Packed {
+        name: agent.name,
+        description: Some(agent.description.chars().take(1024).collect()),
+        allowed_tools: vec![],
+        archive,
+        sha256,
+        size,
+        files: 1,
+    })
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -297,7 +363,7 @@ async fn own(app: &AppState, user: &CurrentUser, id: Uuid) -> ApiResult<Row> {
 /// `GET /api/skills`.
 pub async fn list(State(app): State<AppState>, user: CurrentUser) -> ApiResult<Json<SkillList>> {
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {COLS} FROM skills WHERE owner_id = $1 ORDER BY name"
+        "SELECT {COLS} FROM skills WHERE owner_id = $1 ORDER BY name, kind"
     ))
     .bind(user.id)
     .fetch_all(&app.db)
@@ -313,6 +379,10 @@ pub async fn list(State(app): State<AppState>, user: CurrentUser) -> ApiResult<J
 /// paths inside the skill; `name` names it when its `SKILL.md` does not. Creates the skill
 /// (`201`, every project) or replaces the content of the owner's skill of that name (`200`,
 /// its projects kept).
+///
+/// With a `kind` part of `agent` it is an agent instead: exactly one `file` part, whatever its
+/// file name, and no `zip`; the agent is named by its frontmatter, and the same name and kind
+/// replaces. A refused key (`hooks`, `mcpServers`, `permissionMode`) is `422` `agent_key`.
 pub async fn upload(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -320,7 +390,7 @@ pub async fn upload(
 ) -> ApiResult<(StatusCode, Json<Skill>)> {
     let multipart = |e: axum::extract::multipart::MultipartError| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            too_large()
+            too_large_upload()
         } else {
             bad(format!("multipart: {}", e.body_text()))
         }
@@ -329,18 +399,19 @@ pub async fn upload(
     let mut files = Files::new();
     let mut total = 0usize;
     let mut name: Option<String> = None;
+    let mut kind: Option<String> = None;
     while let Some(mut field) = mp.next_field().await.map_err(multipart)? {
-        let kind = field.name().unwrap_or("").to_string();
+        let part = field.name().unwrap_or("").to_string();
         let file_name = field.file_name().map(String::from);
         let mut buf = Vec::new();
         while let Some(c) = field.chunk().await.map_err(multipart)? {
             buf.extend_from_slice(&c);
             total += c.len();
             if total > MAX_ZIP {
-                return Err(too_large());
+                return Err(too_large_upload());
             }
         }
-        match kind.as_str() {
+        match part.as_str() {
             "zip" if zip.is_none() => zip = Some(buf),
             "file" => {
                 let path = file_name
@@ -351,39 +422,67 @@ pub async fn upload(
                 }
             }
             "name" => name = String::from_utf8(buf).ok(),
-            _ => return Err(bad(format!("unexpected part {kind:?}"))),
+            "kind" => kind = String::from_utf8(buf).ok(),
+            _ => return Err(bad(format!("unexpected part {part:?}"))),
         }
     }
-    let files = match zip {
-        Some(_) if !files.is_empty() => return Err(bad("a zip or files, not both")),
-        Some(z) => read_zip(&z)?,
-        None if files.is_empty() => return Err(bad("the skill's files or a zip are required")),
-        None => files,
+    let kind = match kind.as_deref() {
+        None | Some("skill") => SkillKind::Skill,
+        Some("agent") => SkillKind::Agent,
+        Some(k) => return Err(bad(format!("kind {k:?}: skill or agent"))),
     };
-    let p = pack(files, name.as_deref())?;
+    let p = match kind {
+        SkillKind::Skill => {
+            let files = match zip {
+                Some(_) if !files.is_empty() => return Err(bad("a zip or files, not both")),
+                Some(z) => read_zip(&z)?,
+                None if files.is_empty() => {
+                    return Err(bad("the skill's files or a zip are required"))
+                }
+                None => files,
+            };
+            pack(files, name.as_deref())?
+        }
+        SkillKind::Agent => {
+            if zip.is_some() {
+                return Err(bad("an agent is one file, not a zip"));
+            }
+            if files.is_empty() {
+                return Err(bad("the agent's file is required"));
+            }
+            pack_agent(files)?
+        }
+    };
     let exists: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM skills WHERE owner_id = $1 AND name = $2")
+        sqlx::query_scalar("SELECT id FROM skills WHERE owner_id = $1 AND kind = $2 AND name = $3")
             .bind(user.id)
+            .bind(kind.as_str())
             .bind(&p.name)
             .fetch_optional(&app.db)
             .await?;
     if exists.is_none() {
-        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM skills WHERE owner_id = $1")
-            .bind(user.id)
-            .fetch_one(&app.db)
-            .await?;
-        if n >= MAX_SKILLS {
-            return Err(ApiError::Conflict(
-                "too_many_skills",
-                format!("at most {MAX_SKILLS} skills"),
-            ));
+        let n: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM skills WHERE owner_id = $1 AND kind = $2")
+                .bind(user.id)
+                .bind(kind.as_str())
+                .fetch_one(&app.db)
+                .await?;
+        if n >= MAX_PER_KIND {
+            return Err(match kind {
+                SkillKind::Skill => {
+                    ApiError::Conflict("too_many_skills", format!("at most {MAX_PER_KIND} skills"))
+                }
+                SkillKind::Agent => {
+                    ApiError::Conflict("too_many_agents", format!("at most {MAX_PER_KIND} agents"))
+                }
+            });
         }
     }
     let (id, inserted): (Uuid, bool) = sqlx::query_as(
-        "INSERT INTO skills (id, owner_id, name, description, allowed_tools, archive, sha256,
-                             size, files)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (owner_id, name) DO UPDATE
+        "INSERT INTO skills (id, owner_id, kind, name, description, allowed_tools, archive,
+                             sha256, size, files)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (owner_id, kind, name) DO UPDATE
            SET description = EXCLUDED.description, allowed_tools = EXCLUDED.allowed_tools,
                archive = EXCLUDED.archive, sha256 = EXCLUDED.sha256, size = EXCLUDED.size,
                files = EXCLUDED.files, updated_at = now()
@@ -391,6 +490,7 @@ pub async fn upload(
     )
     .bind(db::new_id())
     .bind(user.id)
+    .bind(kind.as_str())
     .bind(&p.name)
     .bind(&p.description)
     .bind(&p.allowed_tools)
@@ -400,7 +500,7 @@ pub async fn upload(
     .bind(p.files as i32)
     .fetch_one(&app.db)
     .await?;
-    tracing::info!(skill_id = %id, name = %p.name, sha256 = %p.sha256, size = p.size, inserted, "skill uploaded");
+    tracing::info!(skill_id = %id, kind = kind.as_str(), name = %p.name, sha256 = %p.sha256, size = p.size, inserted, "skill uploaded");
     let r = own(&app, &user, id).await?;
     let status = if inserted {
         StatusCode::CREATED

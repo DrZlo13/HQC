@@ -3844,16 +3844,21 @@ impl Session {
         // `mode: resume` from the hub, or this process ran the agent before (kill, idle
         // timeout, crash). The Claude Code adapter checks for the transcript either way.
         let mode = self.start_mode();
-        // SPEC 0.245: the hub's skills as they are now, in a plugin folder; those that could
-        // not be had are left out of this start.
-        let (skill_dir, skills) = match self.skills.prepare(self.id, &self.spec.skills).await {
-            Some((dir, have)) => (Some(dir), have),
-            None => (None, vec![]),
+        // SPEC 0.245: the hub's skills, and since 0.315 its agents, as they are now, in a
+        // plugin folder; those that could not be had are left out of this start.
+        let (skill_dir, skills, agents) = match self
+            .skills
+            .prepare(self.id, &self.spec.skills, &self.spec.agents)
+            .await
+        {
+            Some((dir, skills, agents)) => (Some(dir), skills, agents),
+            None => (None, vec![], vec![]),
         };
         let mut spec = StartSpec {
             permission_mode: mode,
             skill_dir,
             skills,
+            agents,
             ..self.spec.clone()
         };
         // A provider key kept in Vaultwarden is read at every start, into this copy only: a key

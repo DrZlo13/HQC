@@ -324,9 +324,10 @@ pub struct CurrentUser {
 
 /// Set by the hub alone on the request of an agent's `hqc_api` call (SPEC 0.314): the call
 /// runs as this user, whatever the hub's sign-in mode. A request from the network cannot carry
-/// it, an extension is not a header.
+/// it, an extension is not a header. The type is public because handlers take it, but only the
+/// hub can make one.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AgentCaller(pub Uuid);
+pub struct AgentCaller(pub(crate) Uuid);
 
 impl CurrentUser {
     /// The person of the user's row.

@@ -1105,6 +1105,57 @@ async fn stop_leaves_a_note_for_the_agent_that_is_no_input() {
     hub.finish().await;
 }
 
+/// An agent's `hqc_api` call to the stop route (SPEC 0.314) stops the card without the note: the
+/// note says the user pressed ■, and the user did not. The user's press on the next card still
+/// writes it.
+#[tokio::test]
+async fn an_agents_stop_through_hqc_api_writes_no_note() {
+    let hub = TestHub::start_config(|c| {
+        c.artifacts.public_base = Some("https://att.example.net".into());
+        c.agent_api = true;
+    })
+    .await;
+    let mut a = agent(&hub).await;
+    // `running` leaves the session in `auto`: the change runs at once.
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let id =
+        a.w.send(
+            "mcp.call",
+            json!({"request_id": rid(), "session_token": a.token, "tool": "hqc_api",
+                   "args": {"method": "POST", "path": format!("/api/cards/{card}/stop")}}),
+        )
+        .await;
+    let f = loop {
+        let f = a.w.recv().await;
+        if f["id"] == id.as_str() && matches!(f["type"].as_str(), Some("ack" | "mcp.result")) {
+            break f;
+        }
+        a.stash.push(f);
+    };
+    assert_eq!(f["type"], "mcp.result", "{f}");
+    let r = &f["payload"]["result"];
+    assert_eq!(
+        (r["status"].clone(), r["body"]["sent"].clone()),
+        (json!(200), json!(true)),
+        "{f}"
+    );
+    assert!(stop_notes(&hub.events(&a.sid).await).is_empty());
+    ended(&mut a, &hub, &card, json!({"state": "stopped"})).await;
+    assert!(stop_notes(&hub.events(&a.sid).await).is_empty());
+
+    let (card2, _) = running(&hub, &mut a, "true").await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card2}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let notes = stop_notes(&hub.events(&a.sid).await)
+        .into_iter()
+        .map(|e| e["payload"]["card_stopped"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(notes, vec![json!(card2)]);
+    hub.finish().await;
+}
+
 /// ■ on a card of an agent that is not loaded (the worker's connection has not started it)
 /// starts no agent and hands the worker no input.
 #[tokio::test]
@@ -1945,7 +1996,7 @@ async fn another_users_cards_are_not_theirs() {
         matches!(pressed, Err(hqc_hub::error::ApiError::NotFound)),
         "{pressed:?}"
     );
-    let stopped = hqc_hub::cards::stop(State(hub.app.clone()), user(), Path(id)).await;
+    let stopped = hqc_hub::cards::stop(State(hub.app.clone()), user(), None, Path(id)).await;
     assert!(
         matches!(stopped, Err(hqc_hub::error::ApiError::NotFound)),
         "{stopped:?}"

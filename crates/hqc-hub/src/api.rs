@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    Json,
+    Extension, Json,
 };
 use chrono::Utc;
 use hqc_proto::{
@@ -33,7 +33,9 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
-    auth::{hash_secret, new_enroll_code, new_secret, normalize_enroll_code, CurrentUser},
+    auth::{
+        hash_secret, new_enroll_code, new_secret, normalize_enroll_code, AgentCaller, CurrentUser,
+    },
     db::{self, EnrollPoll, SessionRow},
     delivery,
     error::{ApiError, ApiResult},
@@ -2798,12 +2800,13 @@ pub async fn input_now(
 pub async fn stop(
     State(app): State<AppState>,
     user: CurrentUser,
+    by_agent: Option<Extension<AgentCaller>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let s = session_for(&app, &user, id, Action::Write).await?;
     not_system(&s)?;
     let sent = if s.room_mode.is_some() {
-        stop_room(&app, &s).await?
+        stop_room(&app, &s, by_agent.is_some()).await?
     } else {
         stop_session(&app, &s, true).await?
     };
@@ -2840,8 +2843,9 @@ pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) ->
 
 /// `POST /stop` of room `room` (SPEC §7.1.1), under the room's lock: `system room_stopped`
 /// "Stopped" in the room, then each agent stopped as its own Stop does ([`stop_session`]), then
-/// the senders' notice ([`crate::rooms::round_ended`]); `true` when a frame went out.
-async fn stop_room(app: &AppState, room: &SessionRow) -> ApiResult<bool> {
+/// the senders' notice ([`crate::rooms::round_ended`]), which names the owner unless an agent's
+/// `hqc_api` call stopped the room (`by_agent`, SPEC 0.314); `true` when a frame went out.
+async fn stop_room(app: &AppState, room: &SessionRow, by_agent: bool) -> ApiResult<bool> {
     let _room = crate::rooms::lock(app, room.id).await;
     // The worker of an agent whose turn runs at the stop writes what waited into its history
     // without a turn and acks each `quiet` (SPEC 0.231); an input it drops instead (a capped one)
@@ -2856,7 +2860,12 @@ async fn stop_room(app: &AppState, room: &SessionRow) -> ApiResult<bool> {
     }
     // After the agents are stopped: the senders of the room's messages are told how it ended, and
     // a notice that fails leaves no agent running.
-    crate::rooms::round_ended(app, room, "stopped by the owner").await?;
+    let reason = if by_agent {
+        "stopped by an agent through hqc_api"
+    } else {
+        "stopped by the owner"
+    };
+    crate::rooms::round_ended(app, room, reason).await?;
     Ok(sent)
 }
 

@@ -2602,8 +2602,9 @@ the rest is marked "later"):
   card: `card.stop` to the session's worker (`sent: true`), which ends the card `stopped`; with
   the worker not connected the hub ends the card `stopped` itself (`sent: false`), and the
   worker, when it comes back, gets `card.stop` for the card's first `card.state` (§4). Either
-  way the hub (since 0.314) stores the note to the card's agent that the user stopped it (§7 `hqc_card`), one
-  for the card however often ■ is pressed. A card that is not live: `409 card_not_live`; an
+  way the hub (since 0.314) stores the note to the card's agent that the user stopped it (§7
+  `hqc_card`), one for the card however often ■ is pressed, unless the call is an agent's
+  `hqc_api` (§7). A card that is not live: `409 card_not_live`; an
   unknown card: `404`.
 - `GET /api/sessions/{id}/subagents/{task_id}/history[?after=<event_id>]` → `{events[],
   truncated, continues?, task?}` (since 0.181, `task` since 0.271; `read` level, as `GET
@@ -4939,11 +4940,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   schedule began that turn (a human's own turn has none): its cap lowered at wake time to the
   session's mode as a schedule's run is (T40, §16), so the woken turn runs no higher than the turn
   that made the card, and its hops and `chain_id` count in the chain limits (§7.1).
-  Since 0.314 ■ itself (`POST /api/cards/{id}/stop`; not a replacement, an archive, a deletion or
-  a worker that stopped) stores the owner's `user.message` `[hqc] The user stopped your live card
-  "<title>" (card <id>) with its ■ button; its script is stopped.`, with `card_stopped: <id>`, no
-  chain and no `delivery`, once for the card (its `event_id` is made of the card's id). It is no
-  input: nothing waits on it, and it starts no agent and no turn. The hub puts its text, with any
+  Since 0.314 ■ itself (`POST /api/cards/{id}/stop`; not a replacement, an archive, a deletion,
+  a worker that stopped or an agent's `hqc_api` call to that route) stores the owner's
+  `user.message` `[hqc] The user stopped your live card "<title>" (card <id>) with its ■ button;
+  its script is stopped.`, with `card_stopped: <id>`, no chain and no `delivery`, once for the
+  card (its `event_id` is made of the card's id). It is no input: nothing waits on it, and it
+  starts no agent and no turn. The hub puts its text, with any
   other such note not told yet, in front of the agent's next input other than another session's
   message, a request to an approver or a slash command (the owner's line, a run of a schedule, a
   note of the hub's own), as it does a fork's note (§6). The note goes with one input at a time
@@ -4984,7 +4986,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
     /api/me/project_order`, `PATCH /api/me` (but the fields below);
   - `PATCH` and `DELETE /api/workspaces/{id}`, `DELETE /api/workspaces/{id}/keys/{name}`, `PATCH`
     and `DELETE /api/schedules/{id}`, `POST /api/mcp/servers/{id}/test`, `POST
-    /api/cards/{id}/press|stop`, `DELETE /api/artifacts/{id}/publication`.
+    /api/cards/{id}/press|stop` (a stop without the note that the user stopped the card, §7
+    `hqc_card`), `DELETE /api/artifacts/{id}/publication`.
+
+  A room's Stop made so tells its senders "stopped by an agent through hqc_api" (§7.1.1); a
+  session's Stop, and a room's agents at its Stop, are stopped as by the owner's `quiet` Stop
+  (§17.2), so an input a worker drops is told to its agent as dropped at the owner's Stop.
 
   What gives agents more, or reaches past the session's own machine, asks the owner in every
   mode: `POST /api/workspaces`; `POST /api/workspaces/{id}/rules` and `DELETE
@@ -5591,9 +5598,9 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   quiet). A round ends in a `conversation` when every agent but the last message's author passed
   ("every agent but <name> passed"), at the posts limit ("the agents posted 20 times", the
   number the limit's), on any other `room_stopped` (its text) and on the room's Stop ("stopped by
-  the owner", after the agents
-  are stopped); in a `council` when no agent has a turn open or an input from the room pending
-  ("every agent answered"). The reason is cleaned as a name is (§7.1.1 above), its agents' titles
+  the owner", since 0.314 "stopped by an agent through hqc_api" for an agent's `hqc_api` call,
+  §7; after the agents are stopped); in a `council` when no agent has a turn open or an input
+  from the room pending ("every agent answered"). The reason is cleaned as a name is (§7.1.1 above), its agents' titles
   in it too, and names them unquoted (an empty one by its address). The notice is a `peer.message`
   into that session from the room (`from_session_id` the room, `from` its address, author the room,
   `delivery: pending`, so it starts a turn there as a send does, with the send's header), with
@@ -10241,6 +10248,11 @@ only with `HQC_AGENT_API=1`. Client: the card of the call. The call needs no mig
 - the agent's reads share the owner's rate limits;
 - a `PATCH /api/mcp/servers/{id}` may change `url`, always under the owner's card;
 - an MCP server's `url` in an answer is its scheme and host only;
+- a live card the agent stops this way gets no note that the user stopped it, and a room's
+  senders read "stopped by an agent through hqc_api", not "stopped by the owner" (§7.1.1);
+- a session the agent stops this way, and a room's agents at the room's Stop, are stopped as by
+  the owner's Stop (`quiet`, §17.2): an input a worker drops is told to its agent as dropped "at
+  the owner's Stop";
 - the card's notifications answer nothing: the macOS app's Allow opens the session, the APNs
   notice is a `MESSAGE` without `options`;
 - update the hub before the workers: an older hub does not know the tool; an older worker does

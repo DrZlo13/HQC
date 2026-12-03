@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use axum::{
     extract::{Path, State},
-    Json,
+    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use hqc_proto::{
@@ -42,7 +42,7 @@ use crate::{
     api::{self, Action},
     app::{AppState, Notice},
     artifacts::{self, ArtifactRow},
-    auth::CurrentUser,
+    auth::{AgentCaller, CurrentUser},
     db::{self, NewEvent, PendingRow, SessionRow},
     error::{ApiError, ApiResult},
     events::{self, Ingested, Source},
@@ -1077,10 +1077,12 @@ pub async fn press(
 }
 
 /// `POST /api/cards/{id}/stop` (SPEC 0.313 §6): ■. `409` when the card is not live; with the
-/// worker off line the hub ends the card `stopped` itself.
+/// worker off line the hub ends the card `stopped` itself. An agent's `hqc_api` call (SPEC 0.314)
+/// stops it without the note to the card's agent: the user did not press ■.
 pub async fn stop(
     State(app): State<AppState>,
     user: CurrentUser,
+    by_agent: Option<Extension<AgentCaller>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let (s, row) = card_for(&app, &user, id).await?;
@@ -1092,8 +1094,10 @@ pub async fn stop(
     }
     let sent = stop_one(&app, &s, id).await?;
     // The card is stopped by now: a note that cannot be stored does not undo it.
-    if let Err(e) = tell_agent_user_stopped(&app, &s, &row).await {
-        tracing::error!(session_id = %s.id, card_id = %id, error = ?e, "the card-stopped note was not stored");
+    if by_agent.is_none() {
+        if let Err(e) = tell_agent_user_stopped(&app, &s, &row).await {
+            tracing::error!(session_id = %s.id, card_id = %id, error = ?e, "the card-stopped note was not stored");
+        }
     }
     Ok(Json(json!({"sent": sent})))
 }

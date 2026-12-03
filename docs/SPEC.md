@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.313, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
+Version 0.314, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -703,6 +703,18 @@ is written closed with `allowed_by` (the owner's id) in the one statement that o
 result filled in right after, and no event of the request is stored. The hub stores a worker's
 `card` event only for such a closed, marked row (§4).
 
+An `api` (since 0.314) is a row of the session whose agent called `hqc_api` (§7) for a change
+that asks the owner: `request_id` — the `mcp.call`'s, `worker_id` — the session's worker, `payload`
+— the hub's `approval.request` (`tool: hqc_api`, `METHOD path` as `description`, the body as JSON
+in `args_preview`, options `once` "Run" / `deny`, `api: {method, path}`, §4), no `expires_at`,
+`result` — the `mcp.result` frame. At most one open per session. Allowed, the row is closed with
+`allowed_by` and the hub makes the call in a task of its own; the result is stored in the row and
+goes to the worker as that of a publication does. In a mode that does not ask the row is written
+closed with `allowed_by` in the one statement that opens it and the call runs at once. A change
+the hub's restart cut off (a closed, marked row with no result) is not made again: the hub fills
+it in with an error result ("the hub restarted while this call ran"), since a repeated change
+could be made twice.
+
 ### Card
 Since 0.313 (table `cards`, hub migration `0071_cards`): a live card, one per `card` event the
 hub took (§4, §7): `id` (the card's id, `card_id`), `session_id` (deleted with the session),
@@ -753,7 +765,7 @@ the client renders only them. The "source" column is the component that produces
 | `agent.thinking` | `text` | adapter, if the runtime provides it |
 | `tool.call` | `call_id`, `tool`, `args_preview` | adapter |
 | `tool.result` | `call_id`, `result_preview`, `error` (bool), `error_text?` (short error text; since 0.194 an opened call row in the client shows it only when it is not the start of `result_preview`, which the Claude Code adapter cuts from the same text), `duration_ms?`, `artifact_id?` (a diff or a large result, §12; since 0.180 the Claude Code adapter's whole text of a result longer than `result_preview`, its first 2 MiB, kind `text`, §8.1), `artifact_ids[]?` (since 0.180: the result's images, kind `image`, in order; absent when none, §8.1) | adapter |
-| `approval.request` | `request_id`, `tool`, `description`, `args_preview?`, `options[{id, label, canonical, grant?}]`, `expires_at?`, `policy_hint?` (allow/deny), `rule_suggestions?[{part, rule?}]`, `secret?{name, kind, vault?, vault_field?, reads_vault?}`, `subagent?{task_id, description}` (since 0.181: the subagent that asks, §10.1; absent for the agent itself and a subagent the adapter does not know) | adapter; `options` are **the agent's real options**, `canonical` ∈ once/session/always/deny/deny_always for the client's buttons (since 0.213 also the option ids `server_session` and `server_always`, canonical `session` and `always`, on an MCP tool's card, §10.1); `args_preview` (since 0.207) — the call's arguments as `tool.call.args_preview` carries them (the same limit and form), so a card that does not stand right after its call (a subagent's, another session's, one in the Requests list) shows the whole command and every argument; absent from an older worker; `grant` of an option (since 0.207) — what choosing it grants besides this call: `{place, rules?[], exact?}`, `place` ∈ `session` (the worker's session rules, until the process ends) / `local_settings` (Claude Code writes the rules to `.claude/settings.local.json` at the root of the git repository containing the session's cwd, §8.1), `rules` — as Claude Code writes a rule, `toolName` or `toolName(ruleContent)`, at most 10, each at most 256 bytes (a rule cut there ends with `…`; past 10 the tenth item is `… N more`, the count of the rules not listed, which the option grants as well), `exact` — the exact call is allowed too; no field — the option grants nothing more (`once`, `deny`) or the worker does not say; `policy_hint` — the call matches an `allow` or `deny` rule of the worker's `[permissions]` block (§14); no field — it matches neither; the client labels the card with it; `rule_suggestions` (since 0.52, T48) — the hqc rules the worker suggests for "Allow in this folder" (§10.1): one per simple part of a Bash command (`rule` absent when it has none for that part), the tool name for another tool; absent for a session without a workspace and for a command the worker's matcher cannot split; since 0.180 `reason?` — why the runtime asks (Claude Code: `decision_reason`, at most 1024 bytes; since 0.217, for a call an ask rule caught, the rule's tool and settings file, §8.1), `display_name?` — the runtime's name of the tool (at most 256 bytes), both absent when blank, and `human_only?` — `true` when only a person may answer it (§8.1): its `options` are `once` and `deny`, it has no `rule_suggestions`, and the hub's `auto_approve` leaves it to the owner (§10.1); absent when false. The client shows `reason` under the card's title and names the tool by `display_name` when there is one, an MCP server's tool as `<tool> (<server>)` (the runtime's `display_name` of one drops the server); `secret` (since 0.147) — only in the hub's card of an `hqc_secret` (`tool: hqc_secret`, `author {kind: system}`, §7): the name and kind (`secret`, `ssh_key`) asked for and, since 0.216, the Vaultwarden entry the agent named and, since 0.243, the field of it the agent named (`vault_field`) and `reads_vault` (§7); the hub drops it from a worker's event. Since 0.300 (§10.1) the worker adds `turn_cap?` (`ask` or `auto`: the cap of the lowered turn the call stands in, §7.1, the agent's or a subagent's of it while that turn runs; absent — no lowered turn), `approver_mode?` (`true`: the session has its approver flag on the worker now, §5.3), `ask_rule?` (`true`: an ask rule of the runtime's settings caught the call, §8.1) and `safety_check?` (`true`: the runtime marks the call a safety check — Claude Code's `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends also for a safety check inside a compound command of type `subcommandResults`); the hub adds `approver?{session_id, address}` (the request is given to the session's approver) or `handover?{why: unavailable, approver}` (the session has an approver that cannot be asked now, so the card is the owner's at once), and drops both from a worker's event; `card?{title, command, replaces, replaces_title}` (since 0.313) — only in the hub's card of an `hqc_card` (`tool: hqc_card`, `author {kind: system}`, §7): the card's title and command, the id of the card the call replaces (`null` without `replaces`) and that card's title (`null` also when the card named is no live card of the session, which the new one then does not stop); the hub drops it from a worker's event |
+| `approval.request` | `request_id`, `tool`, `description`, `args_preview?`, `options[{id, label, canonical, grant?}]`, `expires_at?`, `policy_hint?` (allow/deny), `rule_suggestions?[{part, rule?}]`, `secret?{name, kind, vault?, vault_field?, reads_vault?}`, `subagent?{task_id, description}` (since 0.181: the subagent that asks, §10.1; absent for the agent itself and a subagent the adapter does not know) | adapter; `options` are **the agent's real options**, `canonical` ∈ once/session/always/deny/deny_always for the client's buttons (since 0.213 also the option ids `server_session` and `server_always`, canonical `session` and `always`, on an MCP tool's card, §10.1); `args_preview` (since 0.207) — the call's arguments as `tool.call.args_preview` carries them (the same limit and form), so a card that does not stand right after its call (a subagent's, another session's, one in the Requests list) shows the whole command and every argument; absent from an older worker; `grant` of an option (since 0.207) — what choosing it grants besides this call: `{place, rules?[], exact?}`, `place` ∈ `session` (the worker's session rules, until the process ends) / `local_settings` (Claude Code writes the rules to `.claude/settings.local.json` at the root of the git repository containing the session's cwd, §8.1), `rules` — as Claude Code writes a rule, `toolName` or `toolName(ruleContent)`, at most 10, each at most 256 bytes (a rule cut there ends with `…`; past 10 the tenth item is `… N more`, the count of the rules not listed, which the option grants as well), `exact` — the exact call is allowed too; no field — the option grants nothing more (`once`, `deny`) or the worker does not say; `policy_hint` — the call matches an `allow` or `deny` rule of the worker's `[permissions]` block (§14); no field — it matches neither; the client labels the card with it; `rule_suggestions` (since 0.52, T48) — the hqc rules the worker suggests for "Allow in this folder" (§10.1): one per simple part of a Bash command (`rule` absent when it has none for that part), the tool name for another tool; absent for a session without a workspace and for a command the worker's matcher cannot split; since 0.180 `reason?` — why the runtime asks (Claude Code: `decision_reason`, at most 1024 bytes; since 0.217, for a call an ask rule caught, the rule's tool and settings file, §8.1), `display_name?` — the runtime's name of the tool (at most 256 bytes), both absent when blank, and `human_only?` — `true` when only a person may answer it (§8.1): its `options` are `once` and `deny`, it has no `rule_suggestions`, and the hub's `auto_approve` leaves it to the owner (§10.1); absent when false. The client shows `reason` under the card's title and names the tool by `display_name` when there is one, an MCP server's tool as `<tool> (<server>)` (the runtime's `display_name` of one drops the server); `secret` (since 0.147) — only in the hub's card of an `hqc_secret` (`tool: hqc_secret`, `author {kind: system}`, §7): the name and kind (`secret`, `ssh_key`) asked for and, since 0.216, the Vaultwarden entry the agent named and, since 0.243, the field of it the agent named (`vault_field`) and `reads_vault` (§7); the hub drops it from a worker's event. Since 0.300 (§10.1) the worker adds `turn_cap?` (`ask` or `auto`: the cap of the lowered turn the call stands in, §7.1, the agent's or a subagent's of it while that turn runs; absent — no lowered turn), `approver_mode?` (`true`: the session has its approver flag on the worker now, §5.3), `ask_rule?` (`true`: an ask rule of the runtime's settings caught the call, §8.1) and `safety_check?` (`true`: the runtime marks the call a safety check — Claude Code's `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends also for a safety check inside a compound command of type `subcommandResults`); the hub adds `approver?{session_id, address}` (the request is given to the session's approver) or `handover?{why: unavailable, approver}` (the session has an approver that cannot be asked now, so the card is the owner's at once), and drops both from a worker's event; `card?{title, command, replaces, replaces_title}` (since 0.313) — only in the hub's card of an `hqc_card` (`tool: hqc_card`, `author {kind: system}`, §7): the card's title and command, the id of the card the call replaces (`null` without `replaces`) and that card's title (`null` also when the card named is no live card of the session, which the new one then does not stop); the hub drops it from a worker's event; `api?{method, path}` (since 0.314) — only in the hub's card of an `hqc_api` (`tool: hqc_api`, `author {kind: system}`, §7): the call asked for, the path with its query; the body is the card's `args_preview`; the hub drops `api` from a worker's event |
 | `approval.response` | `request_id`, `option_id`, `by` (user id, `auto` or, since 0.300, `approver`), `message?` (the user's text instead of the call, only with a `deny`/`deny_always` option, §10.1; an approver's text to the asking agent), since 0.300 `approver?{session_id, address}` (with `by: approver`) and `stopped?` (`true`: an approver's deny without a text, which stopped the turn, §16) | client, or the hub with `auto_approve` or an approver's `hqc_decide` (§7) |
 | `approval.cancel` | `request_id`, `reason` (timeout/stopped/worker_restart/archived, since 0.180 withdrawn — the runtime withdrew its request, §8.1; the client says "withdrawn") | adapter, worker or hub. An answer from another device is not a cancellation: the first answer closes the request, the second gets `409 request_closed` (§10.1) |
 | `approval.handover` | `request_id`, `why` (declined/timeout/unavailable/mode_changed), `note?` (the approver's, with `declined`), `approver{session_id, address}`, `request` (the fields of the request's card: a copy of its `approval.request` payload) | hub, since 0.300 (§10.1): a request an approver had is the owner's now; the client shows the card with a line above its buttons, the hub pushes it and counts it unread |
@@ -1236,7 +1248,7 @@ MCP calls (worker → hub → worker):
   workspace_path | null, cwd, runtime_session_id?, system_prompt?, disallowed_tools[],
   restricted, auto_approve, session_token, owner_is_worker_owner, ask_timeout_s,
   requested_by_owner?, permission_mode?, approver?, allow_rules?[], fork?, has_history?, provider?,
-  browser?, agent_reactions?}
+  browser?, agent_reactions?, agent_api?}
   — `mode`: `new` | `resume` (§5.2); `agent_config` (since 0.281) — the session's
   `agent.agent_config` (§3), absent when empty: the ACP adapter sets each through the agent's
   config option of that category after the model (§8.2), the worker drops a category that is
@@ -1273,6 +1285,10 @@ MCP calls (worker → hub → worker):
   and a worker's service session: the session's hqc MCP server does not list `hqc_react` (§7.2).
   The worker keeps it per session across the agent's processes; later changes come as
   `session.agent_reactions`.
+  `agent_api` (since 0.314) — `true` when the session gets the tool `hqc_api` (§7): the hub's
+  `HQC_AGENT_API=1` is on and the session is an unrestricted one of a worker its owner owns, no
+  room's agent; the worker lists the tool only then (the `hqc` server gets `HQC_AGENT_API=1` in
+  its own `env`) and only for an unrestricted session of its owner; absent — false;
   `skills` (since 0.245) — `[{name, sha256}]`, the owner's skills the session's project gets
   (§6 `/api/skills`), on the same terms as `mcp_servers` (not for a restricted session, another
   runtime than Claude Code or a worker that is not the owner's); the worker takes them only in
@@ -4928,6 +4944,66 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   script starts by a click only. The description fits Claude Code's cut of 4096 UTF-16 units (a
   test checks it); `INSTRUCTIONS` (§7.2) name the tool.
 
+- `hqc_api(method, path, body?)` (since 0.314) — the hub's own REST API (`/api/*`, §6) as the
+  session's owner, so an agent need not drive the owner's browser on the web client. Off unless the
+  hub has `HQC_AGENT_API=1`, checked at every call; the hub answers `unavailable` at once on a
+  hub without it, to a room's agent, to a `restricted` session and to a session of a worker its
+  owner does not own, and does not tell such a session's worker to list the tool
+  (`session.start.agent_api`, §5.3). `path` is `/api/` and segments of `[A-Za-z0-9._~:-]`, no `.`
+  or `..` segment, no `%`, no `//`, with an optional query (no `#`); `{id}` is one segment;
+  `method` is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `body` is a JSON object, only for
+  `POST`, `PUT` and `PATCH`. Else `invalid_args`. Reads: every `GET` under `/api/` except
+  `/api/artifacts/{id}/url`, `/api/mcp/oauth/callback`, `/api/ws` and anything under
+  `/api/native/` (`unavailable`); no card. Changes are what the owner does with the web client's
+  buttons, a table of method and route in the hub (`crates/hqc-hub/src/agent_api.rs`). These
+  follow the session's mode, lowered to the cap of the turn's chain (§7.1): in `ask`, and in a
+  session with an approver, the owner is asked; in `auto` and `allow_all` the call runs at once:
+  - a session: `POST /api/sessions/{id}/archive|unarchive|stop|pause|resume|restart|fork|
+    takeover|background|retry`, `POST /api/sessions/{id}/tasks/{task}/stop`, `POST
+    /api/sessions/{id}/inputs/{event}/withdraw|now`, `PATCH /api/sessions/{id}` with no field
+    but `title`, `model` and `provider_id`, `PUT /api/sessions/{id}/read_cursor`, `PUT` and
+    `DELETE /api/sessions/{id}/favorite`, `DELETE /api/sessions/{id}`;
+  - projects and the lists: `POST /api/projects`, `PATCH` and `DELETE /api/projects/{id}`, `POST
+    /api/projects/{id}/archive|unarchive`, `PUT` and `DELETE /api/projects/{id}/favorite`, `PUT
+    /api/projects/{id}/session_order` (the order and the sections of the list, §6), `PUT
+    /api/me/project_order`, `PATCH /api/me` (but the fields below);
+  - `PATCH` and `DELETE /api/workspaces/{id}`, `DELETE /api/workspaces/{id}/keys/{name}`, `PATCH`
+    and `DELETE /api/schedules/{id}`, `POST /api/mcp/servers/{id}/test`, `POST
+    /api/cards/{id}/press|stop`, `DELETE /api/artifacts/{id}/publication`.
+
+  What gives agents more, or reaches past the session's own machine, asks the owner in every
+  mode: `POST /api/workspaces`; `POST /api/workspaces/{id}/rules` and `DELETE
+  /api/workspaces/{id}/rules/{rule}`; `DELETE /api/workspaces/{id}` whose query has
+  `remove_folder` or `force` (the key in any spelling); `POST /api/sessions/{id}/move` (it may
+  land the session in another environment or in a folder that is no workspace yet, which
+  `hqc_move` asks for in every mode); a `PATCH /api/sessions/{id}` with any other field
+  (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
+  `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled` or
+  `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
+  goes to agents in the user's name, or into every agent's `hqc_react` description); `POST
+  /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
+  `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
+  `DELETE /api/mcp/servers/{id}` (a `PATCH` may change `url`), `POST` and `DELETE
+  /api/mcp/servers/{id}/sign_in`, `POST /api/mcp/probe`; `PATCH` and `DELETE /api/skills/{id}`;
+  `POST /api/providers`, `POST /api/providers/probe`, `PATCH` and `DELETE /api/providers/{id}`.
+  Any other route is refused, `unavailable`, naming the method and path: what has a tool of its
+  own (`/input` and `/side_question`, a new session, room or schedule), the answer to a request
+  and a secret. The owner's card is a
+  PendingRequest `api` (§3) and the hub's `approval.request` (`tool: hqc_api`, `METHOD path` as
+  `description`, the body as JSON, options `once` "Run" / `deny`, `api`, §4); a session has at
+  most one open (`unavailable`); the call is deferred and cancelled as that of `hqc_publish`
+  (nothing is made); `deny` answers `{denied: true}`. Only the worker's owner answers it, and the
+  owner's Enter and Esc do not (a click only). The hub makes the call through its own router
+  (`tower::ServiceExt::oneshot`), as the session's owner, with no header of the agent's and no
+  Origin; a change runs in a task of its own that a closed connection does not cancel (its
+  result is sent after the worker's next `hello`), a read is dropped with the connection. The
+  answer is `{status,
+  body}`: `body` the JSON of a JSON response, else its text, `null` when empty; over 64 KiB it is
+  the first 64 KiB as text with `truncated: true` and `bytes`, the full size. Under `/api/mcp/
+  servers` every `url` string of an answer is its scheme and host only (`https://host:port/…`):
+  a remote server's key may sit in its user part, path or query. The description fits
+  Claude Code's cut of 4096 UTF-16 units (a test checks it); `INSTRUCTIONS` (§7.2) name the tool.
+
 Session address: `<project-slug>/<session-slug>` or the id. A slug is unique within the project
 and does not change on rename.
 
@@ -4935,7 +5011,9 @@ A tool is listed in `tools/list` only once its task lands (iteration 3: `hqc_lis
 since 0.33, T30; `hqc_attach` since 0.34, T31; `hqc_send`, `hqc_ask` since 0.35, T32;
 `hqc_search_history` since 0.36, T33; `hqc_spawn` since 0.37, T34; `hqc_schedule` since 0.38, T35;
 `hqc_move` since 0.76; `hqc_rename` since 0.103; `hqc_room` since 0.172; `hqc_publish` since
-0.209; `hqc_card` since 0.313; `hqc_secret` and `hqc_ssh_keygen` since 0.147,
+0.209; `hqc_card` since 0.313; `hqc_api` since 0.314, listed by the worker's MCP server only
+with `HQC_AGENT_API=1` in its environment, which the worker sets for a session whose
+`session.start` has `agent_api` (§5.3); `hqc_secret` and `hqc_ssh_keygen` since 0.147,
 listed by the worker's MCP server only with `HQC_SECRET_TOOLS=1` in its environment, which the
 worker sets for a session that may have secrets); the list is shared by the worker's MCP
 server and the hub (`hqc_proto::mcp::TOOLS`), the hub's implementations are a registry next
@@ -5604,6 +5682,10 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   longer says what `hqc_room` is (its description does), so that with the lines of 0.311 below
   they stay within the 4096 units (3701 UTF-16 units, 4085 with those lines); the tool's contract
   is its description.
+  Since 0.314 the list has, after `hqc_card`, "the hub's API, not a browser: hqc_api" in place of
+  "renaming a session: hqc_rename" (the renaming rule at their start names that tool): 3708 UTF-16
+  units, 4092 with the lines of 0.311. The list names `hqc_api` also where the hub does not give
+  the tool, which the agent then does not see.
   Since 0.303 they also say what the owner's reaction (§6) is, and since 0.306 only briefly: a message of a
   quote of the agent's text, then an emoji and what it means; one sent without a turn is read with
   the next message. The meaning comes in the reaction itself (§4), from the user's own list (§3
@@ -5616,9 +5698,9 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   questionable spot, the question itself in the text, 👀 on a big task taken on), never on a whole
   message just to be polite; with another session a reaction replaces a short reply ("got it",
   "done"), as it starts no turn there. Before 0.312 the second rule stood for the user too. With
-  them the instructions are 4085 units. The server learns whether to add them at `initialize`: it
-  connects to the daemon then and asks for the session's agent reactions, which the daemon has
-  from `session.start` (§5.3); without an answer within 12 s they are left out. Every
+  them the instructions are 4092 units (since 0.314). The server learns whether to add them at
+  `initialize`: it connects to the daemon then and asks for the session's agent reactions, which
+  the daemon has from `session.start` (§5.3); without an answer within 12 s they are left out. Every
   `tools/list` asks again, so `hqc_react` and its `enum` follow the owner's list; the server
   declares `tools.listChanged` and sends `notifications/tools/list_changed` when the daemon says
   the hub changed them (`session.agent_reactions`). The lines stay as `initialize` gave them
@@ -8064,6 +8146,17 @@ name the server (the canonical captions of both would read as "Always in this se
 `mcp__<server>` is an ordinary rule of the folder: the rules screen lists and deletes it; the
 session that pressed the button keeps allowing the server until its process restarts.
 
+**A call of the hub's API** (since 0.314). An agent's `hqc_api` change that asks the owner (§7) is
+an `approval.request` the hub writes in the calling session, `author {kind: system}`, `tool:
+hqc_api`, `METHOD path` as the description, the body as JSON in `args_preview`, `api {method,
+path}`, options `once` "Run" / `deny`, no `expires_at`, with a PendingRequest `api` (§3). Only the
+worker's owner answers it (`403` for anyone else); it takes no `message` (`400`); neither
+`auto_approve` nor an approver answers it. It counts, and is cancelled, as a move's. The client
+draws it as a worker's request (§10.2), "The agent asks to call the hub's API", "Run" and
+"Deny", never answered on Enter or Esc. Its notifications answer nothing, as the body is not on
+them: the macOS app's Allow opens the session, and its APNs notice (§16) goes as a `MESSAGE`
+without `options`.
+
 **A move of the session** (since 0.76). An agent's `hqc_move` into anything but a ready
 workspace of the owner in the environment of the session's folder (§7) is an
 `approval.request` the hub writes in the calling session, `author {kind: system}`, `tool:
@@ -9204,7 +9297,9 @@ id, whether the device is `sandbox` and when a notice is sent. The app opens `en
 (on iOS in its notification extension) and shows the notice, its category and its thread (the
 session) restored, or the generic alert if it cannot; from the fields it answers an approval
 with the notification's "Allow once" (the `once` option, else `session`) and "Deny" (`deny`)
-buttons without opening, and a tap opens `open_session_id` or `session_id`. No notice goes in
+buttons without opening, and a tap opens `open_session_id` or `session_id`. The hub's card of an
+`hqc_api` call (§10.1, since 0.314) goes as `MESSAGE` without `options`: its body is not on the
+notice. No notice goes in
 the clear: before 0.305 a device that registered no key got the notice itself in `aps.alert`,
 where Apple and a relay could read it. APNs answering `410`, `BadDeviceToken`, `Unregistered` or
 `DeviceTokenNotForTopic` deletes the device, as a gone Web Push subscription is deleted.
@@ -9866,6 +9961,18 @@ is not asked, does not see the question or the answer, and does not work on it.
   (§16), on a hub that relays, limited per address;
   `artifacts.<hub-domain>` is public, signed links with a TTL only; the publication domain
   (`HQC_PUBLISH_BASE`, since 0.209) is public too, published files only (§12).
+- `hqc_api` (since 0.314, §7): off unless `HQC_AGENT_API=1` on the hub. The agent's call goes
+  through the router as the owner, so it has the owner's rights over `/api/*` that the list of
+  §7 names and no more: reads, the web client's buttons by the session's mode, what gives agents
+  more (a folder or a folder rule, a move, a session's mode or approver, a text that later goes
+  to agents in the owner's name, a worker, an MCP server, a skill, a model provider) always by
+  the owner's card, nothing else; a path is checked by segments before it is routed; the answer
+  is at most 64 KiB, an MCP server's `url` its scheme and host only; one open `api` card per
+  session.
+  Limitation: the agent's reads share the owner's rate limits (search 30 a minute, enroll code
+  lookup 30 a minute, §6), so an agent can use them up for the owner's browser; and a read of
+  `/api/*` returns whatever the owner may read, including other sessions' history, so give the
+  tool to sessions whose agents may read it.
 - The hub's dev mode (`HQC_DEV=1`, no Access) is allowed only on a loopback
   `HQC_HUB_LISTEN` address and without `HQC_ACCESS_*` or `HQC_OIDC_*`; otherwise the hub does
   not start (§6).
@@ -10095,6 +10202,30 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.313 → 0.314 (hqc_api: an agent calls the hub's API as its owner)
+Agents drove the owner's browser on the web client because `/api/*` is behind sign-in. Now
+`hqc_api(method, path, body?)` (§7) calls it as the session's owner: every `GET` freely, what the
+user does with the web client's buttons (favorites, the sections and order of the lists, a
+session's title and model, settings) by the session's mode and the turn's cap, what gives agents
+more (a move, a session's mode, a text that later goes to agents in the owner's name, workers,
+MCP servers, skills, providers) always by the owner's card, the rest refused. Off unless the hub
+has `HQC_AGENT_API=1` (§20), and then only for an unrestricted session of a worker its owner owns,
+no room's agent. §3: PendingRequest `api`. §4: `api` of
+`approval.request`. §5.3: `session.start.agent_api`. §7: `hqc_api`; `INSTRUCTIONS` (§7.2) name
+it in place of `hqc_rename`, which their renaming rule names already (4092 of the 4096 units with
+the reaction lines). §10.1: the card is answered by the worker's owner, on a click only. §20: the
+flag, the limits. Hub: `crates/hqc-hub/src/agent_api.rs`; the call goes through `router` with the
+owner in a private request extension that `CurrentUser` reads. Worker: the `hqc` MCP server lists the tool
+only with `HQC_AGENT_API=1`. Client: the card of the call. No migration.
+- a change the hub's restart cut off is not made again (an error result instead);
+- the agent's reads share the owner's rate limits;
+- a `PATCH /api/mcp/servers/{id}` may change `url`, always under the owner's card;
+- an MCP server's `url` in an answer is its scheme and host only;
+- the card's notifications answer nothing: the macOS app's Allow opens the session, the APNs
+  notice is a `MESSAGE` without `options`;
+- update the hub before the workers: an older hub does not know the tool; an older worker does
+  not list it.
+
 ### 0.312 → 0.313 (live cards: a script the worker runs updates a card above the input)
 An agent shows a state the user watches change (a ride it ordered, a device on the bench, a
 build) as a live card: `hqc_card(title, command, page_file, replaces?)` (§7) runs a script on the

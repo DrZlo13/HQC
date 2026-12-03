@@ -880,7 +880,7 @@ describe('archive from the row (T50)', () => {
   it('the menu: a link to a new tab, no folder rules (in the chat\'s "More"), the move form in the column; Esc or a press away closes it', async () => {
     const api = {
       ...hubApi(),
-      workerDirs: vi.fn(async () => []),
+      workerDirs: vi.fn(async (_w: string, path?: string) => (path ? [] : [{ name: 'work', path: '/Users/me/work' }])),
       moveSession: vi.fn(async (id: string, body: { path: string }) => sess(id, 'Network sync', 'idle', at(0), { cwd: body.path })),
     };
     const app = makeApp(LIST, api);
@@ -911,18 +911,22 @@ describe('archive from the row (T50)', () => {
     await menuOf('Network sync');
     await click(root.querySelector('.menu .btn-move'));
     expect(root.querySelector('.ctx-menu')).toBeNull();
-    const form = root.querySelector('.move-panel form.move-session')!;
+    const dialog = root.querySelector('.move-dialog')!;
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    // A new project, named after the folder typed; nothing moves before a folder is there.
+    await vi.waitFor(() => expect(dialog.querySelector<HTMLButtonElement>('.move-prow.is-new')!.disabled).toBe(false));
+    await click([...dialog.querySelectorAll('.move-prow')].find((b) => b.textContent?.includes('New project'))!);
+    expect(dialog.querySelector<HTMLButtonElement>('.btn-move')!.disabled).toBe(true);
     await act(async () => {
-      const path = form.querySelector<HTMLInputElement>('input[name=path]')!;
+      const path = dialog.querySelector<HTMLTextAreaElement>('textarea[name=folder-path]')!;
       path.value = '/Users/me/work/games/phys-mp/netcode';
       path.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => {
-      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-      for (let i = 0; i < 5; i++) await Promise.resolve();
-    });
-    expect(api.moveSession).toHaveBeenCalledWith('net', { path: '/Users/me/work/games/phys-mp/netcode', project: undefined, create: undefined });
-    expect(root.querySelector('.move-panel')).toBeNull();
+    // The folder is not in the listing of its parent: the move makes it.
+    await vi.waitFor(() => expect(dialog.querySelector('.btn-create-folder')).not.toBeNull());
+    await click(dialog.querySelector('.btn-create-folder'));
+    expect(api.moveSession).toHaveBeenCalledWith('net', { path: '/Users/me/work/games/phys-mp/netcode', project: undefined, create: true });
+    expect(root.querySelector('.move-dialog')).toBeNull();
   });
 });
 
@@ -950,8 +954,8 @@ describe('a session row dragged onto the project bar', () => {
   async function mountBoth(folders: Workspace[], move: (id: string, body: { path: string; project?: string }) => Promise<SessionInfo> = moved) {
     const api = {
       ...hubApi(),
-      workspaces: vi.fn(async (projectId: string) => (projectId === 'p2' ? folders : [])),
-      workerDirs: vi.fn(async () => []),
+      workspaces: vi.fn(async (projectId?: string) => (!projectId || projectId === 'p2' ? folders : [])),
+      workerDirs: vi.fn(async (_w: string, path?: string) => (path ? [] : [{ name: 'work', path: '/Users/me/work' }])),
       moveSession: vi.fn(move),
     };
     const app = makeApp(LIST, api as unknown as ReturnType<typeof hubApi>);
@@ -1001,7 +1005,7 @@ describe('a session row dragged onto the project bar', () => {
     expect(marked()).toEqual([]);
     expect(api.moveSession).toHaveBeenCalledWith('net', { path: '/Users/me/work/kiln', project: 'p2' });
     expect(titles()).not.toContain('Network sync');
-    expect(root.querySelector('.move-panel')).toBeNull();
+    expect(root.querySelector('.move-dialog')).toBeNull();
   });
 
   it('onto a project with two ready folders there: no move, "Move to project…" opens with that project', async () => {
@@ -1013,14 +1017,15 @@ describe('a session row dragged onto the project bar', () => {
     await drag(tile('p2'), 'drop', dt);
     await drag(a, 'dragend', dt);
     expect(api.moveSession).not.toHaveBeenCalled();
-    const form = root.querySelector('.move-panel form.move-session')!;
-    expect(form.querySelector<HTMLSelectElement>('select[name=project]')!.value).toBe('p2');
-    expect(form.querySelectorAll('.move-folders li')).toHaveLength(2);
+    const dialog = root.querySelector('.move-dialog')!;
+    expect(dialog.querySelector('.move-prow.is-on')!.textContent).toContain('kiln');
+    const rows = dialog.querySelectorAll('[role=radio]');
+    expect([rows.length, [...rows].filter((r) => r.getAttribute('aria-checked') === 'true').length]).toEqual([2, 0]);
     // The form belongs to the list it opened over: the archive in its place and back, and it is
     // gone.
     await act(async () => api.app.setArchiveMode(true));
     await act(async () => api.app.setArchiveMode(false));
-    expect(root.querySelector('.move-panel')).toBeNull();
+    expect(root.querySelector('.move-dialog')).toBeNull();
   });
 
   it('a drag that is no row of this page — a link, a row of another tab — no project takes', async () => {
@@ -1036,7 +1041,7 @@ describe('a session row dragged onto the project bar', () => {
     }
     expect(marked()).toEqual([]);
     expect(api.moveSession).not.toHaveBeenCalled();
-    expect(root.querySelector('.move-panel')).toBeNull();
+    expect(root.querySelector('.move-dialog')).toBeNull();
   });
 
   it('onto its own project: the tile does not take it and a drop there moves nothing; another one takes it', async () => {
@@ -1049,7 +1054,7 @@ describe('a session row dragged onto the project bar', () => {
     expect(marked()).toEqual([]);
     await drag(tile('p1'), 'drop', dt);
     expect(api.moveSession).not.toHaveBeenCalled();
-    expect(root.querySelector('.move-panel')).toBeNull();
+    expect(root.querySelector('.move-dialog')).toBeNull();
     expect((await drag(tile('p2'), 'dragover', dt)).defaultPrevented).toBe(true);
     await drag(a, 'dragend', dt);
   });

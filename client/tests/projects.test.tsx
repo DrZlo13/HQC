@@ -95,12 +95,6 @@ function type(sel: string, value: string) {
   el.dispatchEvent(new win.Event('input', { bubbles: true }) as unknown as Event);
 }
 
-function choose(sel: string, value: string) {
-  const el = $<HTMLSelectElement>(sel)!;
-  el.value = value;
-  el.dispatchEvent(new win.Event('change', { bubbles: true }) as unknown as Event);
-}
-
 /** Lets Preact re-render after an input, so handlers see the new state. */
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
@@ -151,17 +145,24 @@ it('creates a project, adds a workspace from the folder tree and starts a sessio
   expect($$('.session-row')).toHaveLength(0);
   await until('no workspaces yet', () => $('.workspaces .empty-inline'));
 
-  // Folder tree of the online worker: roots, then down to kicad/power-board.
+  // Folder picker of the online worker: it has one allowed root, so the field starts inside
+  // it; a press on a row opens the folder, and the folder in the field is the path.
   button('Add a workspace')!.click();
-  const entry = (name: string) => $$('.dir-entry').find((b) => b.textContent?.includes(name));
-  (await until('roots', () => entry('work')))!.click();
+  const entry = (name: string) => $$('.add-workspace .folder-picker-trow:not(.is-up) button').find((b) => b.querySelector('.folder-picker-pname')?.textContent === name);
+  const field = () => $<HTMLTextAreaElement>('.add-workspace textarea[name=folder-path]');
   (await until('work/', () => entry('kicad')))!.click();
-  (await until('kicad/', () => entry('power-board')))!.click();
-  await until('power-board/', () => $('.dir-browser')?.textContent?.includes('No subfolders'));
-  button('Pick this folder')!.click();
+  await until('kicad/', () => entry('power-board'));
+  expect(field()!.value).toBe('/Users/home-mac/work/kicad/');
+  entry('power-board')!.click();
   await until('path picked', () => $<HTMLInputElement>('input[name=path]')?.value.endsWith('/kicad/power-board'));
-  button('↑ Up')!.click();
+  expect(field()!.value.endsWith('/kicad/power-board/')).toBe(true);
+  await until('power-board/', () => $('.add-workspace .folder-picker-tree')?.textContent?.includes('has no folders inside'));
+  // "Up to kicad" goes back; the folder shown is then kicad itself, so power-board is picked again.
+  $<HTMLButtonElement>('.add-workspace .folder-picker-trow.is-up button')!.click();
   await until('back up', () => entry('power-board'));
+  expect($<HTMLInputElement>('input[name=path]')!.value.endsWith('/work/kicad')).toBe(true);
+  entry('power-board')!.click();
+  await until('picked again', () => $<HTMLInputElement>('input[name=path]')?.value.endsWith('/kicad/power-board'));
   await settle();
   submit('.add-workspace');
   await until('workspace listed', () => $$('.workspace-row').find((r) => r.textContent?.includes('/kicad/power-board')));
@@ -439,6 +440,90 @@ it('archives from the row, restores and deletes from the archive', async () => {
   $<HTMLButtonElement>('.btn-archive-back')?.click();
 });
 
+it('the path-field picker of the add and clone forms narrows by the typed name, completes with Tab and takes a root as a folder', async () => {
+  promptAnswer = 'Pickers';
+  $<HTMLButtonElement>('button[aria-label="New project"]')!.click();
+  await until('new project settings', () => settingsOf('Pickers'));
+  await until('no workspaces yet', () => $('.workspaces .empty-inline'));
+  const names = (form: string) =>
+    $$(`${form} .folder-picker-trow:not(.is-up) .folder-picker-pname`).map((n) => n.textContent);
+  const field = (form: string) => $<HTMLTextAreaElement>(`${form} textarea[name=folder-path]`)!;
+  const key = (form: string, k: string) => {
+    const ev = new win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+    field(form).dispatchEvent(ev as unknown as Event);
+    return ev;
+  };
+
+  button('Add a workspace')!.click();
+  await until('listed', () => names('.add-workspace').includes('kicad'));
+  expect(field('.add-workspace').value).toBe('/Users/home-mac/work/');
+  // The root itself is a folder to add.
+  type('.add-workspace textarea[name=folder-path]', '/Users/home-mac/work');
+  await until('root as the path', () => $<HTMLInputElement>('.add-workspace input[name=path]')!.value === '/Users/home-mac/work');
+  // A typed name narrows the list, the first match is lit, Tab opens it: the path is that folder.
+  type('.add-workspace textarea[name=folder-path]', '/Users/home-mac/work/kic');
+  await until('narrowed', () => names('.add-workspace').join() === 'kicad');
+  expect($('.add-workspace .folder-picker-trow.is-lit .folder-picker-pname mark')!.textContent).toBe('kic');
+  expect(key('.add-workspace', 'Tab').defaultPrevented).toBe(true);
+  await until('opened', () => field('.add-workspace').value === '/Users/home-mac/work/kicad/');
+  await until('path of the field', () => $<HTMLInputElement>('.add-workspace input[name=path]')!.value === '/Users/home-mac/work/kicad');
+  // The caller's own field and the picker follow each other.
+  type('.add-workspace input[name=path]', '/Users/home-mac/work/hqc');
+  await until('picker follows', () => field('.add-workspace').value === '/Users/home-mac/work/hqc');
+  button('Cancel', '.add-workspace')!.click();
+
+  (await until('clone button', () => button('Clone a repository')))!.click();
+  await until('clone form', () => names('.clone-repository').includes('hqc'));
+  type('.clone-repository textarea[name=folder-path]', '/Users/home-mac/work/hqc/');
+  await until('parent from the field', () => $<HTMLInputElement>('.clone-repository input[name=parent]')!.value === '/Users/home-mac/work/hqc');
+  await until('its folders', () => names('.clone-repository').join() === 'client,crates,docs,tools');
+  type('.clone-repository textarea[name=folder-path]', '/Users/home-mac/work/hqc/c');
+  await until('narrowed', () => names('.clone-repository').join() === 'client,crates,docs');
+});
+
+it('the add form: the root the picker opens is no choice, a path it does not read stays, Enter adds', async () => {
+  promptAnswer = 'Adds';
+  $<HTMLButtonElement>('button[aria-label="New project"]')!.click();
+  await until('new project settings', () => settingsOf('Adds'));
+  await until('no workspaces yet', () => $('.workspaces .empty-inline'));
+  button('Add a workspace')!.click();
+  await until('listed', () => $$('.add-workspace .folder-picker-trow').length > 0);
+  await settle();
+  // The worker's only root is opened in the picker, and is not the path: Add stays disabled.
+  expect($<HTMLTextAreaElement>('.add-workspace textarea[name=folder-path]')!.value).toBe('/Users/home-mac/work/');
+  expect($<HTMLInputElement>('.add-workspace input[name=path]')!.value).toBe('');
+  expect(button('Add', '.add-workspace')!.disabled).toBe(true);
+  // A path with no leading slash is kept as typed.
+  type('.add-workspace input[name=path]', '~/work/mine');
+  await settle();
+  expect($<HTMLInputElement>('.add-workspace input[name=path]')!.value).toBe('~/work/mine');
+  // Enter in the picker's field presses Add.
+  type('.add-workspace textarea[name=folder-path]', '/Users/home-mac/work/cad/');
+  await until('path from the field', () => $<HTMLInputElement>('.add-workspace input[name=path]')!.value === '/Users/home-mac/work/cad');
+  await settle();
+  $<HTMLTextAreaElement>('.add-workspace textarea[name=folder-path]')!.dispatchEvent(
+    new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }) as unknown as Event,
+  );
+  await until('workspace listed', () => $$('.workspace-row').find((r) => r.textContent?.includes('/work/cad')));
+});
+
+it('the clone form: Enter in the picker clones', async () => {
+  promptAnswer = 'Clones2';
+  $<HTMLButtonElement>('button[aria-label="New project"]')!.click();
+  await until('new project settings', () => settingsOf('Clones2'));
+  await until('no workspaces yet', () => $('.workspaces .empty-inline'));
+  button('Clone a repository')!.click();
+  await until('clone form', () => $('.clone-repository input[name=url]'));
+  type('.clone-repository input[name=url]', 'git@github.com:drzlo/enter-clone.git');
+  // The worker's root is the default parent folder.
+  await until('parent', () => $<HTMLInputElement>('.clone-repository input[name=parent]')!.value === '/Users/home-mac/work');
+  await settle();
+  $<HTMLTextAreaElement>('.clone-repository textarea[name=folder-path]')!.dispatchEvent(
+    new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }) as unknown as Event,
+  );
+  await until('cloning on the row', () => $$('.workspace-row').find((r) => r.textContent?.includes('/work/enter-clone')));
+});
+
 it('clones a repository into a folder of the tree, follows it on the row and deletes it with its folder (T45)', async () => {
   promptAnswer = 'Clones';
   $<HTMLButtonElement>('button[aria-label="New project"]')!.click();
@@ -450,11 +535,9 @@ it('clones a repository into a folder of the tree, follows it on the row and del
   type('.clone-repository input[name=url]', 'git@github.com:drzlo/hold-c6.git');
   await settle();
   expect($<HTMLInputElement>('.clone-repository input[name=name]')!.value).toBe('hold-c6');
-  const entry = (name: string) => $$('.clone-repository .dir-entry').find((b) => b.textContent?.includes(name));
-  (await until('roots', () => entry('work')))!.click();
+  const entry = (name: string) => $$('.clone-repository .folder-picker-trow:not(.is-up) button').find((b) => b.querySelector('.folder-picker-pname')?.textContent === name);
+  // The picker starts inside the worker's one root; a press on a row opens the parent folder.
   (await until('work/', () => entry('kicad')))!.click();
-  await until('kicad/', () => entry('power-board'));
-  button('Pick this folder', '.clone-repository')!.click();
   await until('parent picked', () => $<HTMLInputElement>('.clone-repository input[name=parent]')?.value === '/Users/home-mac/work/kicad');
   expect($('.clone-target')!.textContent).toBe('Clones into /Users/home-mac/work/kicad/hold-c6');
   await settle();
@@ -949,15 +1032,19 @@ it('moves a session from its chat into a new project, and into a folder of anoth
   location.hash = `#/s/${s.id}`;
   await until('chat', () => $('.chat'));
   (await menuItem('.btn-move'))!.click();
-  await until('move form', () => $('.move-session input[name=path]'));
-  type('.move-session input[name=path]', '/Users/home-mac/work/moved');
-  await settle();
-  submit('.move-session');
-  await until('missing', () => $('.move-session .error-text')?.textContent?.includes('does not exist on the worker'));
-  $<HTMLButtonElement>('.move-session .btn-create-folder')!.click();
+  await until('move dialog', () => $('.move-dialog'));
+  // The projects wait for the folders of the user's projects to load.
+  const newProject = await until('projects enabled', () => $$('.move-prow').find((b) => b.textContent?.includes('New project') && !(b as HTMLButtonElement).disabled));
+  newProject.click();
+  await until('path field', () => $('.move-dialog textarea[name=folder-path]'));
+  type('.move-dialog textarea[name=folder-path]', '/Users/home-mac/work/moved');
+  // The folder is not in the listing of its parent: the button is "Create folder and move".
+  const create = await until('missing', () => $<HTMLButtonElement>('.move-dialog .btn-create-folder'));
+  await until('note', () => $('.move-dialog .move-note.is-warn')?.textContent === '/Users/home-mac/work/moved is not on home-mac yet: Move creates it.');
+  create.click();
   // A new project named after the folder joins the rail; the session opens there.
   await until('new project', () => projectRow('moved'));
-  await until('gone from the form', () => !$('.move-session'));
+  await until('gone from the window', () => !$('.move-dialog'));
   const moved = app.sessions.get(s.id)!;
   expect(moved.project_id).not.toBe(personal);
   expect(app.projects.get(moved.project_id)?.name).toBe('moved');
@@ -967,15 +1054,14 @@ it('moves a session from its chat into a new project, and into a folder of anoth
 
   // Back into a folder of the personal project, picked from its list.
   (await menuItem('.btn-move'))!.click();
-  await until('move form', () => $('.move-session select[name=project]'));
-  choose('.move-session select[name=project]', personal);
-  const hqc = await until('its folders', () =>
-    $$('.move-session .move-folders button').find((b) => b.textContent?.trim().endsWith('/work/hqc')),
-  );
+  await until('move dialog', () => $('.move-dialog'));
+  await until('projects enabled', () => $$('.move-prow').find((b) => b.textContent?.includes('Personal') && !(b as HTMLButtonElement).disabled));
+  $$('.move-prow').find((b) => b.textContent?.includes('Personal'))!.click();
+  const hqc = await until('its folder', () => $$('.move-dialog [role=radio]').find((b) => b.textContent?.includes('/work/hqc')));
   hqc.click();
   await settle();
-  expect($<HTMLInputElement>('.move-session input[name=path]')!.value).toBe('/Users/home-mac/work/hqc');
-  submit('.move-session');
+  expect(hqc.getAttribute('aria-checked')).toBe('true');
+  $<HTMLButtonElement>('.move-dialog .btn-move')!.click();
   await until('back', () => app.sessions.get(s.id)?.project_id === personal);
   await until('personal current', () => app.currentProject()?.id === personal);
 });

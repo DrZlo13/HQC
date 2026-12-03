@@ -7259,7 +7259,8 @@ button.ps-look {
   padding: 24px;
 }
 
-.appearance {
+.appearance,
+.move-dialog {
   width: 100%;
   max-width: 760px;
   max-height: 100%;
@@ -7273,7 +7274,8 @@ button.ps-look {
   overflow: hidden;
 }
 
-.appearance-head {
+.appearance-head,
+.move-head {
   flex: none;
   padding: 18px 20px;
   border-bottom: 1px solid var(--border);
@@ -7282,19 +7284,57 @@ button.ps-look {
   gap: 12px;
 }
 
-.appearance-title {
+.appearance-title,
+.move-title {
   flex: 1;
   min-width: 0;
 }
 
-.appearance-title .title {
+.appearance-title .title,
+.move-title .title {
   font-size: 17px;
   font-weight: 700;
 }
 
-.appearance-title .sub {
+.appearance-title .sub,
+.move-title .sub {
   font-size: 13px;
   color: var(--muted);
+}
+
+.move-title .title {
+  overflow-wrap: anywhere;
+}
+
+/* "from" and "to" of the head: the whole route, wrapped where it is long, never cut */
+.move-route {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text2);
+}
+
+.move-k {
+  flex: none;
+  width: 34px;
+  color: var(--muted);
+}
+
+.move-rv {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.move-rv b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.move-missing {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .appearance-body {
@@ -7583,7 +7623,8 @@ button.ps-look {
   padding: 0 20px 10px;
 }
 
-.appearance-foot {
+.appearance-foot,
+.move-foot {
   flex: none;
   padding: 14px 20px;
   border-top: 1px solid var(--border);
@@ -7607,7 +7648,8 @@ button.ps-look {
   padding: 0;
 }
 
-.modal-phone .appearance {
+.modal-phone .appearance,
+.modal-phone .move-dialog {
   max-width: none;
   height: 100%;
   border: 0;
@@ -7615,7 +7657,8 @@ button.ps-look {
   font-size: 15px;
 }
 
-.modal-phone .appearance-head {
+.modal-phone .appearance-head,
+.modal-phone .move-head {
   padding: 10px 8px 10px 16px;
   padding-top: calc(10px + env(safe-area-inset-top));
 }
@@ -7633,11 +7676,13 @@ button.ps-look {
   height: 44px;
 }
 
-.modal-phone .appearance-foot {
+.modal-phone .appearance-foot,
+.modal-phone .move-foot {
   padding-bottom: calc(14px + env(safe-area-inset-bottom));
 }
 
-.modal-phone .appearance-foot .btn {
+.modal-phone .appearance-foot .btn,
+.modal-phone .move-foot .btn {
   flex: 1;
   height: 48px;
   border-radius: 12px;
@@ -7979,8 +8024,7 @@ button.ps-look {
   color: var(--muted);
 }
 
-.candidate-list,
-.dir-list {
+.candidate-list {
   list-style: none;
   margin: 4px 0;
   padding: 0;
@@ -8012,40 +8056,6 @@ button.ps-look {
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface);
-}
-
-.dir-browser {
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 8px;
-  background: var(--bg);
-}
-
-.dir-path {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--mono);
-  overflow-wrap: anywhere;
-}
-
-.dir-entry {
-  width: 100%;
-  min-height: 34px;
-  padding: 0 8px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: 13px var(--mono);
-  text-align: left;
-  cursor: pointer;
-  border-radius: 6px;
-}
-
-.dir-entry:hover {
-  background: var(--row-hover);
 }
 
 .enroll-info {
@@ -8892,12 +8902,716 @@ button.ps-look {
   }
 }
 
-.move-panel {
-  max-height: 60vh;
+/* ---- the Move session window: the shell is the Appearance dialog's (shared rules above) ---- */
+
+.move-dialog {
+  height: min(640px, 100%);
+}
+
+/* While a move runs, and on its failure, the window is as tall as its steps (a phone's stays a
+   full screen). */
+.move-dialog.is-moving {
+  height: auto;
+}
+
+/* The name wraps; the tag after it does not break. */
+.move-prow .move-tag {
+  flex: none;
+}
+
+.move-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 12px 16px;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+}
+
+.move-left {
+  min-height: 100%;
+  padding: 14px 10px;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 60%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.move-right {
+  min-width: 0;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.move-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.move-summary b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.move-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.move-prow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 14px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.move-prow:hover {
+  background: var(--row-hover);
+}
+
+.move-prow.is-on {
+  background: var(--row-on);
+  font-weight: 600;
+}
+
+.move-prow.is-new {
+  color: var(--accent-text);
+}
+
+.move-prow .icon {
+  color: var(--muted);
+}
+
+.move-name {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.move-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.move-plus {
+  flex: none;
+  width: 10px;
+  text-align: center;
+  font-weight: 700;
+}
+
+.move-tag,
+.folder-picker-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.move-tag.is-current,
+.folder-picker-tag.is-current {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+}
+
+.move-pane-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.move-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.move-note {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text2);
+  font-size: 13px;
+}
+
+.move-note.is-warn {
+  border-color: color-mix(in srgb, var(--waiting) 45%, var(--border));
+}
+
+.move-note.is-error {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger);
+}
+
+.move-placeholder {
+  flex: 1;
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.move-link {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  color: var(--accent-text);
+  font: 500 13px var(--sans);
+  cursor: pointer;
+}
+
+/* the machine: a pill in the pane's head, a menu under it */
+.move-machine {
+  display: inline-flex;
+}
+
+/* The machine menu spans the pane under its head row, wherever the pill stands (a long
+   project name pushes the pill right, and a menu from the pill would cross the edge). */
+.move-pane-headrow {
+  position: relative;
+}
+
+.move-mpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: 600 12.5px var(--sans);
+  cursor: pointer;
+}
+
+.move-mpill:hover {
+  border-color: var(--accent-line);
+}
+
+.move-mpill.is-plain {
+  padding-right: 10px;
+  cursor: default;
+}
+
+.move-mpill.is-plain:hover {
+  border-color: var(--border);
+}
+
+.move-mdot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--online);
+}
+
+.move-mdot.is-off {
+  background: var(--muted);
+  opacity: 0.6;
+}
+
+.move-mmenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 5;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--shade) 45%, transparent);
+}
+
+.move-mrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text);
+  font: 13.5px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.move-mrow:hover {
+  background: var(--row-hover);
+}
+
+.move-mrow:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.move-mrow:disabled:hover {
+  background: none;
+}
+
+.move-mrow .icon {
+  color: var(--accent-text);
+}
+
+.move-mtext {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.move-mname {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.move-msub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* the project's folders on the machine: rows with a radio mark */
+.move-flist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.move-frow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: 14px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.move-frow:hover {
+  border-color: var(--accent-line);
+}
+
+.move-frow.is-on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.move-frow:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.move-frow:disabled:hover {
+  border-color: var(--border);
+}
+
+.move-ftext {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.move-fname {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* A folder's path is what tells two folders apart: shown whole, wrapped, never cut. */
+.move-fpath {
+  font: 12px var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.move-radio {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.is-on > .move-radio {
+  border-color: var(--accent);
+}
+
+.is-on > .move-radio::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* the folder picker: the path field over the list of the folders in it */
+.folder-picker {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.folder-picker:focus-within {
+  border-color: var(--accent-line);
+}
+
+.folder-picker-paddr-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+}
+
+.folder-picker-paddr-wrap .folder-picker-fold {
+  margin-top: 2px;
+}
+
+/* A textarea, so that a long path wraps instead of scrolling out of sight. */
+.folder-picker-paddr {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.5em;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 13px/1.5 var(--mono);
+  resize: none;
+  overflow: hidden;
+  outline: none;
+  field-sizing: content;
+  word-break: break-all;
+}
+
+.folder-picker-fold {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.folder-picker-tree {
+  max-height: 236px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.folder-picker-trow {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+}
+
+.folder-picker-trow:hover {
+  background: var(--row-hover);
+}
+
+.folder-picker-trow.is-lit {
+  background: var(--row-on);
+}
+
+.folder-picker-tpick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 14px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-picker-pname {
+  min-width: 0;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.folder-picker-pname mark {
+  background: none;
+  color: inherit;
+  font-weight: 700;
+}
+
+.folder-picker-trow.is-off .folder-picker-pname {
+  color: var(--muted);
+}
+
+.folder-picker-trow.is-up .folder-picker-pname {
+  color: var(--text2);
+}
+
+.folder-picker-go {
+  margin-left: auto;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.folder-picker-pkeys {
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.folder-picker-empty {
+  padding: 10px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.folder-picker-empty.is-error {
+  color: var(--danger);
+}
+
+/* the size of what a move to another machine carries */
+.move-size > div + div {
+  margin-top: 2px;
+}
+
+.move-size b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* the move under way: steps with a mark each */
+.move-moving {
+  grid-column: 1 / -1;
+  padding: 20px 24px;
+}
+
+.move-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.move-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.move-step.is-todo {
+  color: var(--muted);
+}
+
+.move-step.is-done {
+  color: var(--text2);
+}
+
+.move-step.is-now {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.move-step.is-fail {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.move-sicon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.move-step.is-todo .move-sicon {
+  border: 1.5px solid var(--border);
+}
+
+.move-step.is-done .move-sicon {
+  color: var(--online);
+}
+
+.move-step.is-fail .move-sicon {
+  color: var(--danger);
+}
+
+.move-spin {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-line);
+  border-top-color: var(--accent);
+  animation: move-spin 0.9s linear infinite;
+}
+
+@keyframes move-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .move-spin {
+    animation-duration: 3s;
+  }
+}
+
+.move-sbody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.move-sub {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.move-moving > .move-note {
+  margin-top: 14px;
+}
+
+.move-sbody .move-note {
+  font-weight: 400;
+}
+
+.move-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--code);
+  overflow: hidden;
+}
+
+.move-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s;
+}
+
+.move-step.is-fail .move-bar > i {
+  background: var(--danger);
+}
+
+/* the phone: two steps, the projects and then the folder */
+.modal-phone .move-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.modal-phone .move-left {
+  border-right: 0;
+  background: none;
+  padding: 12px;
+}
+
+.modal-phone .move-right {
+  padding: 14px 16px;
+}
+
+.modal-phone .move-moving {
+  padding: 18px 16px;
+}
+
+.modal-phone .folder-picker-tree {
+  max-height: 300px;
+}
+
+.modal-phone .folder-picker-tpick {
+  min-height: 44px;
+  font-size: 15px;
+}
+
+.modal-phone .folder-picker-paddr {
+  font-size: 14px;
+}
+
+.modal-phone .move-foot {
+  flex-wrap: wrap;
+}
+
+.modal-phone .move-summary {
+  flex-basis: 100%;
+}
+
+.modal-phone .move-prow {
+  min-height: 46px;
+  font-size: 15px;
+}
+
+.modal-phone .move-mrow {
+  min-height: 46px;
 }
 
 /* ---- another session's request (T37): its own card inside a frame naming it ---- */

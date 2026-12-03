@@ -2556,6 +2556,46 @@ describe('the request card through the chat', () => {
   });
 });
 
+describe('the request card behind a modal dialog', () => {
+  it('hears neither Enter nor Escape while a dialog (the Move session window) is open over the chat', async () => {
+    const { api, app } = setup('waiting');
+    await mount(app);
+    const dialog = document.createElement('section');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.appendChild(dialog);
+    try {
+      for (const key of ['Enter', 'Escape']) {
+        await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+        await act(async () => void dialog.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      }
+      expect(api.approve).not.toHaveBeenCalled();
+    } finally {
+      dialog.remove();
+    }
+    // The dialog gone, the card hears Enter again.
+    await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(api.approve).toHaveBeenCalledTimes(1);
+  });
+
+  it('a request that arrives leaves the cursor in an empty field of the dialog', async () => {
+    const dialog = document.createElement('section');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    const search = document.createElement('input');
+    dialog.appendChild(search);
+    document.body.appendChild(dialog);
+    try {
+      search.focus();
+      const { app } = setup('waiting');
+      await mount(app);
+      expect(document.activeElement).toBe(search);
+    } finally {
+      dialog.remove();
+    }
+  });
+});
+
 describe("an answer of this client, before the hub's state and events come", () => {
   const enter = () => act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 50))));

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.318, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
+Version 0.319, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2733,14 +2733,70 @@ the rest is marked "later"):
   a worker that does not report
   `capabilities.claude_code.moves` (§5.4). These refusals are checked before `fs.stat` and again
   after it, on the session read anew: it may change meanwhile. The client offers it as "Move to
-  project…" in the chat's "More" menu: the project (one of the user's, or a new one named after the folder), one
-  of that project's folders on the session's worker, the folder tree or a typed path, and
-  "Create the folder and move" after `path_not_found`, as when a workspace is added; after the
-  move the session leaves the old project's list and opens in the new one, which joins the rail.
-  A `session.summary` with another `project_id` (a move made elsewhere) does the same. A desktop
+  project…" in the chat's "More" menu and the row's menu, as the "Move session" window (since
+  0.319; a dialog over the page, built like "Project appearance"; on a phone a full-screen
+  sheet of two steps, the projects and then the folder). Text in it is never cut: a name, a
+  path, a machine or a tag that does not fit wraps. Its head is the title `Move «<session
+  title>»` and two lines, `from` and `to`, each a muted key and the value: `from` is the
+  session's project › the basename of its folder · its machine, `to` the same for the current
+  choice, with a "new folder" tag when the move will make the folder; while the choice is not
+  complete `to` says what is missing in muted italics, the foot's hint with its first letter
+  lowercased ("pick a folder"). Left, the user's projects (a search field, the session's own
+  marked "current", "New project" last); right, for a project its `ready` folders on the chosen
+  machine as radio rows (name, the whole path wrapped; the session's own folder disabled,
+  "current"), with one folder to choose from that one picked, "Another folder…" opening the
+  folder picker at the machine's root with nothing selected, and the picker open at once when
+  there is no folder to choose; for a new project (named after the folder) the picker. A row of
+  the project's folders (or the named one) selects its folder and sets the picker's field to
+  `<folder>/`. A project with no workspace on the machine in any state is offered the folder
+  `<first allowed root>/<its slug>` as a picked row ("new folder" when the root's listing lacks
+  it), unless a workspace is in its way. The machine is a pill in the pane's head: a plain label
+  when the window offers one machine (the session's own, the only one so far), a menu when it
+  offers several. The menu hangs under the pane's head row across the pane's width, wherever
+  the pill stands; a row is the machine's name, a "now here" tag on the session's machine, a
+  line of "N folders", "no folder" (of the chosen project) or "offline", and a check on the
+  chosen one; an offline machine cannot be picked. Esc closes the menu first and the window
+  second (and, in the picker's field, takes the light off a row first); the window takes Esc on
+  `window` in the capture phase and prevents it, and it is a modal dialog the request card of the
+  chat behind does not answer (Enter allows and Esc denies it only with no menu or modal dialog
+  open), so neither key reaches the card or puts the session column away. On another machine
+  than the session's the pane shows what the move carries: it moves to the machine with the
+  conversation (its size), the histories of the subagents and the saved outputs are deleted
+  on the session's machine (their size), the files of the folder are not copied, the agent is
+  told it was moved; both sizes read "counting…" until the hub gives them. The hub moves a
+  session only within its worker, so Move to another machine stays closed ("Moving to another
+  machine is not available yet") and the window sends no machine to the hub. The foot says why
+  Move is impossible, and only then: "Pick a project", "Pick a folder", "Pick another folder"
+  (the folder is taken), "Pick a folder inside <the allowed roots>"; with nothing in the way it holds Cancel and Move at the right, and Move reads
+  "Create folder and move" when the folder is missing. The folder picker (§13.1) serves this
+  window, "Add a workspace" and "Clone a repository". A folder the hub would refuse is tagged
+  in the picker's list with its name muted but still opens, and the same check on the selected
+  folder shows a neutral note under the picker and keeps Move disabled: "The session is in this
+  folder now", "<name> holds <project>’s folder: pick a folder in it", "<name> is inside
+  <project>’s folder", "<name> is the folder of <project>" (a workspace of another project, and
+  for a new project of any project); a workspace of the chosen project is tagged and can be
+  picked. A selected folder the machine lacks is a valid target, at any depth: the note says
+  "<path> is not on <machine> yet: Move creates it." (not under the folder named after the
+  project while the picker is folded: its row says "new folder") and Move sends `create: true`
+  (the worker makes the folders with `create_dir_all`, §5.3); the client takes the folder for
+  missing from the listing of its parent, but not a hidden name nor one a listing of 500 entries
+  (the worker's cap, possibly cut) lacks, and `path_not_found` from the hub, should the machine
+  have changed meanwhile, turns the button into "Create folder and move" the same way. An allowed
+  root "/" holds every absolute path. While the request
+  runs the window shrinks to its content (on a phone it stays a full screen) and shows one step,
+  "Moving…", under the same head, with no foot and no way out: the cross is not shown, Esc and the
+  scrim do nothing, so the answer cannot be lost; a failed request is shown in its place (a failed step in
+  the danger colour with the reason) with Close and Back, and Back returns to the choice with the
+  selection kept. A click closes the window only if it went down on the scrim too. The projects'
+  folders (`GET /api/workspaces`) are needed to tell what is where: when they do not load the pane
+  (on a phone the first screen) says so with Retry, the projects and Move wait, and a project
+  dropped on the window is chosen once they have. After the move the
+  session leaves the old project's list and opens in the new one, which joins the rail. A
+  `session.summary` with another `project_id` (a move made elsewhere) does the same. A desktop
   row of the session list dragged onto another project on the bar moves the session there
-  without the form when that project has exactly one `ready` folder on the session's worker;
-  otherwise the form opens over the list with that project chosen.
+  without the window when that project has exactly one `ready` folder on the session's worker;
+  otherwise the window opens over the list with that project chosen (closed when the list gives
+  way to the archive).
 - `POST /api/sessions/{id}/requests/{request_id}` {option_id, message? | answers?, action?} →
   `{event_id, seq}`
   of the stored answer; closed request: `409 request_closed` (§10.1). The same call answers a
@@ -8902,7 +8958,27 @@ worker owner through the service session (§10.2), unless the owner is the one w
 initiated it.
 Since 0.16 `dir` is implemented (`POST /api/workspaces`, §6): the folder is picked in the client
 from the `fs.list_dirs` tree or its path is typed in, the worker checks it with `fs.stat` (§5.3),
-the hub stores the canonical path. Since 0.64, when the folder is missing (`400
+the hub stores the canonical path. Since 0.319 the folder is picked in the client with one
+path field over the list of the folders in it (the same picker serves "Move session", §6, and
+"Clone a repository"): a field ending in "/" lists that folder's `fs.list_dirs` subfolders,
+otherwise the list shows the parent's, narrowed to the names that hold the last part (case
+ignored, those starting with it first, the match in bold); a field above every allowed root
+(empty, "/", an ancestor of a root) lists the roots, and with one allowed root an empty field is
+opened into it the first time the picker is shown (that opening is no choice of the user's: "Add a
+workspace" does not take it as the path, a clone takes the root as its default parent folder);
+roots that could not be read (the worker is offline) are said so, "Could not read the folders of
+<machine>: …", and rule no path out; a field outside the roots says "Only folders inside <roots>" and one whose folder is not on
+the machine "<path> is not on <machine> yet". A press on a row opens it (the field becomes
+`<path>/`, so that folder is the selection), a first row "Up to <parent>" goes up while the folder
+is inside a root. The selection is the field's path without the trailing "/": none for an empty
+field and (for a move) for a root itself, a root being a folder to pick when a workspace is added
+or a clone's parent is. The field is a one-row textarea that grows with its text and never takes a
+newline; each folder is read once while the window is open and only when the folder part of the
+field changes. Keys (a computer; a phone has no key hint and the field takes no cursor after a
+tap): a typed name lights the first match, ↑ and ↓ move the light round, Enter or Tab opens the
+lit row (Tab with one match and none lit opens it), Esc takes the light off, Enter with none lit
+presses the form's primary button, Backspace over a trailing "/" goes up a level; the field is a
+combobox over a listbox (`aria-activedescendant`). Since 0.64, when the folder is missing (`400
 path_not_found`) the form offers "Create the folder and add" in place of "Add" (until the path
 or the worker changes), which sends `create: true`. Only the worker's owner can add a workspace to a worker (until
 the sharing of iteration 11 a worker has no other users), so there is no confirmation through the
@@ -10463,6 +10539,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.318 → 0.319 (one "Move session" window: project, folder and machine)
+"Move to project…" was a form of a dropdown, a list of folders, the tree and a path field in a
+panel under the chat's header. It is a window now (§6, `POST /api/sessions/{id}/move`): the
+project first, then its folders on a machine, with the taken folders tagged and the machine
+a pill the window can turn into a menu once the hub moves between workers; the hub's side did not
+change. The head names the whole route, `from` and `to`; the foot speaks only when Move is
+impossible; text is never cut. The folders are picked with one path field over the list of the
+folders in it (§13.1; also of "Add a workspace" and "Clone a repository"), replacing the tree
+with "Up", "Pick this folder" and the double click; a folder the machine lacks is a target at any
+depth that Move makes. A project with no folder on the machine is offered the folder named after
+its slug. A move shows "Moving…" while the request runs and its failure in place, with Close and
+Back. §6: the passage on the client's window. §13.1: the picker.
+
 ### 0.317 → 0.318 (voice input)
 The owner dictates a message instead of typing it. A microphone button beside attach in the
 message field (the chat's and the new session's; where the browser has `getUserMedia` and an audio

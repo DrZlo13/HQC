@@ -1,16 +1,19 @@
-//! The skills of the hub (SPEC 0.245, iteration 8): the archives `session.start.skills` names,
-//! fetched once per hash, and the plugin folders the agents get with `--plugin-dir`.
+//! The skills and agents of the hub (SPEC 0.245, iteration 8; agents 0.315): the archives
+//! `session.start.skills` and `session.start.agents` name, fetched once per hash, and the plugin
+//! folders the agents get with `--plugin-dir`.
 //!
 //! `$HQC_HOME/hub-skills/`:
 //! - `zips/<sha256>.zip` — an archive as the hub served it, its hash checked and its content
 //!   checked ([`check_archive`]) before it is kept;
-//! - `sets/<hash of the set>/` — `.claude-plugin/plugin.json` (`{"name": "hqc"}`, written here)
-//!   and `skills/<name>/` for each skill of a set, built once and shared by the sessions with
-//!   that set. Nothing of the hub's lands outside `skills/<name>/`, so it never becomes a
-//!   plugin's hooks, MCP servers, agents or commands.
+//! - `sets/<hash of the set>/` — `.claude-plugin/plugin.json` (`{"name": "hqc"}`, written here),
+//!   `skills/<name>/` for each skill of a set and `agents/<name>.md` for each agent, built once
+//!   and shared by the sessions with that set. Nothing of the hub's lands outside those, so it
+//!   never becomes a plugin's hooks, MCP servers or commands.
 //!
 //! The worker does not trust the hub for what runs outside its `deny` (SPEC §2.1): a skill with
-//! `hooks` is refused here as on the hub ([`hqc_proto::skills::check_skill_md`]).
+//! `hooks` is refused here as on the hub ([`hqc_proto::skills::check_skill_md`]), and so is an
+//! agent with `hooks` or a frontmatter key not in [`hqc_proto::skills::AGENT_KEYS`]
+//! ([`hqc_proto::skills::check_agent_md`]).
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -19,7 +22,8 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, bail, Context};
 use hqc_proto::skills::{
-    check_path, check_skill_md, SkillRef, MAX_SKILL_BYTES, MAX_SKILL_FILES, SKILL_MD,
+    check_agent_md, check_path, check_skill_md, SkillKind, SkillRef, AGENT_MD, MAX_AGENT_BYTES,
+    MAX_SKILL_BYTES, MAX_SKILL_FILES, SKILL_MD,
 };
 use sha2::{Digest, Sha256};
 
@@ -27,9 +31,10 @@ use crate::inbox::ArtifactClient;
 
 /// An archive is fetched up to this size (its content is capped at [`MAX_SKILL_BYTES`]).
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
-/// The version of [`check_archive`] and [`hqc_proto::skills::check_skill_md`]; raised with
+/// The version of [`check_archive`], [`check_agent_archive`],
+/// [`hqc_proto::skills::check_skill_md`] and [`hqc_proto::skills::check_agent_md`]; raised with
 /// every change that refuses more, so that no set built before it is used again.
-const CHECKS: u32 = 3;
+const CHECKS: u32 = 4;
 /// Archives and sets not used for this long go at the worker's start.
 pub const UNUSED: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -56,48 +61,59 @@ impl HubSkills {
         }
     }
 
-    /// The plugin folder with the `skills` that could be had, and those skills. A skill that
-    /// cannot be fetched or fails the checks is left out and logged; `None` when none is left.
+    /// The plugin folder with the `skills` and `agents` that could be had, and those skills and
+    /// agents. One that cannot be fetched or fails the checks is left out and logged; `None`
+    /// when none is left.
     pub async fn prepare(
         &self,
         session_id: uuid::Uuid,
         skills: &[SkillRef],
-    ) -> Option<(PathBuf, Vec<SkillRef>)> {
-        if skills.is_empty() {
+        agents: &[SkillRef],
+    ) -> Option<(PathBuf, Vec<SkillRef>, Vec<SkillRef>)> {
+        if skills.is_empty() && agents.is_empty() {
             return None;
         }
         let _g = self.lock.lock().await;
-        let mut have = vec![];
-        for s in skills {
-            match self.archive(s).await {
-                Ok(()) => have.push(s.clone()),
-                Err(e) => tracing::warn!(
-                    session_id = %session_id,
-                    skill = %s.name,
-                    "the hub's skill is left out of this start: {e:#}"
-                ),
+        let mut have_skills = vec![];
+        let mut have_agents = vec![];
+        for (kind, wanted, have) in [
+            (SkillKind::Skill, skills, &mut have_skills),
+            (SkillKind::Agent, agents, &mut have_agents),
+        ] {
+            for s in wanted {
+                match self.archive(s, kind).await {
+                    Ok(()) => have.push(s.clone()),
+                    Err(e) => tracing::warn!(
+                        session_id = %session_id,
+                        kind = kind.as_str(),
+                        name = %s.name,
+                        "the hub's {} is left out of this start: {e:#}",
+                        kind.as_str()
+                    ),
+                }
             }
         }
-        if have.is_empty() {
+        if have_skills.is_empty() && have_agents.is_empty() {
             return None;
         }
         let root = self.root.clone();
-        let set = have.clone();
-        match tokio::task::spawn_blocking(move || build_set(&root, &set)).await {
-            Ok(Ok(dir)) => Some((dir, have)),
+        let (set_skills, set_agents) = (have_skills.clone(), have_agents.clone());
+        match tokio::task::spawn_blocking(move || build_set(&root, &set_skills, &set_agents)).await
+        {
+            Ok(Ok(dir)) => Some((dir, have_skills, have_agents)),
             Ok(Err(e)) => {
-                tracing::warn!(session_id = %session_id, "the hub's skills are left out of this start: {e:#}");
+                tracing::warn!(session_id = %session_id, "the hub's skills and agents are left out of this start: {e:#}");
                 None
             }
             Err(e) => {
-                tracing::warn!(session_id = %session_id, "the hub's skills are left out of this start: {e}");
+                tracing::warn!(session_id = %session_id, "the hub's skills and agents are left out of this start: {e}");
                 None
             }
         }
     }
 
-    /// `zips/<sha256>.zip`, fetched and checked unless it is there already.
-    async fn archive(&self, s: &SkillRef) -> anyhow::Result<()> {
+    /// `zips/<sha256>.zip`, fetched and checked as a `kind` unless it is there already.
+    async fn archive(&self, s: &SkillRef, kind: SkillKind) -> anyhow::Result<()> {
         let path = zip_path(&self.root, &s.sha256);
         if path.is_file() {
             let _ = touch(&path);
@@ -109,7 +125,7 @@ impl HubSkills {
                     let _ = std::fs::remove_file(&path);
                     bail!("the kept archive is not the one whose sha256 is {sha}");
                 }
-                check_archive(&data, &name).map(drop)
+                check_for(kind, &data, &name)
             })
             .await?;
         }
@@ -123,7 +139,7 @@ impl HubSkills {
         }
         let name = s.name.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            check_archive(&data, &name)?;
+            check_for(kind, &data, &name)?;
             let dir = path.parent().expect("zips/");
             std::fs::create_dir_all(dir)?;
             let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
@@ -134,6 +150,14 @@ impl HubSkills {
             Ok(())
         })
         .await?
+    }
+}
+
+/// An archive checked as the `kind` it is given as.
+fn check_for(kind: SkillKind, data: &[u8], name: &str) -> anyhow::Result<()> {
+    match kind {
+        SkillKind::Skill => check_archive(data, name).map(drop),
+        SkillKind::Agent => check_agent_archive(data, name).map(drop),
     }
 }
 
@@ -227,8 +251,38 @@ fn check_archive(data: &[u8], name: &str) -> anyhow::Result<Vec<Entry>> {
     Ok(out)
 }
 
-/// `sets/<hash>/` with `skills` (their archives in `zips/`), built unless it is there.
-fn build_set(root: &Path, skills: &[SkillRef]) -> anyhow::Result<PathBuf> {
+/// The file of an agent's archive, checked: the one entry `AGENT.md`, not a link, at most
+/// [`MAX_AGENT_BYTES`], with a frontmatter [`check_agent_md`] takes whose `name` is `name`.
+fn check_agent_archive(data: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).context("not a zip")?;
+    if z.len() != 1 {
+        bail!("an agent's archive has one entry, not {}", z.len());
+    }
+    let mut f = z.by_index(0)?;
+    if f.name()? != AGENT_MD {
+        bail!(
+            "the entry of an agent's archive is {AGENT_MD}, not {:?}",
+            f.name()?
+        );
+    }
+    if f.is_symlink() || f.is_dir() {
+        bail!("{AGENT_MD} is a link or a folder");
+    }
+    let mut buf = vec![];
+    (&mut f).take(MAX_AGENT_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_AGENT_BYTES {
+        bail!("{AGENT_MD} is over {MAX_AGENT_BYTES} bytes");
+    }
+    let text = std::str::from_utf8(&buf).map_err(|_| anyhow!("{AGENT_MD} is not UTF-8"))?;
+    let agent = check_agent_md(text).map_err(|m| anyhow!("{AGENT_MD}: {m}"))?;
+    if agent.name != name {
+        bail!("{AGENT_MD} names it {:?}, not {name:?}", agent.name);
+    }
+    Ok(buf)
+}
+
+/// The name of a set's folder: a hash of the checks' version and of the skills and agents.
+fn set_key(skills: &[SkillRef], agents: &[SkillRef]) -> String {
     // The version of the checks is in the key: a stricter check builds a new folder instead of
     // reusing one an older check let through.
     let mut key = Sha256::new();
@@ -236,8 +290,19 @@ fn build_set(root: &Path, skills: &[SkillRef]) -> anyhow::Result<PathBuf> {
     for s in skills {
         key.update(format!("{}:{}\n", s.name, s.sha256));
     }
+    // A skill's name has no space, so an agent's line is never a skill's.
+    for a in agents {
+        key.update(format!("agent {}:{}\n", a.name, a.sha256));
+    }
+    hex(&key.finalize())[..32].to_string()
+}
+
+/// `sets/<hash>/` with `skills` and `agents` (their archives in `zips/`), built unless it is
+/// there.
+fn build_set(root: &Path, skills: &[SkillRef], agents: &[SkillRef]) -> anyhow::Result<PathBuf> {
+    let key = set_key(skills, agents);
     let sets = root.join("sets");
-    let dir = sets.join(&hex(&key.finalize())[..32]);
+    let dir = sets.join(&key);
     let manifest = dir.join(".claude-plugin/plugin.json");
     if manifest.is_file() {
         let _ = touch(&manifest);
@@ -251,7 +316,7 @@ fn build_set(root: &Path, skills: &[SkillRef]) -> anyhow::Result<PathBuf> {
             tmp.join(".claude-plugin/plugin.json"),
             serde_json::json!({
                 "name": "hqc",
-                "description": "Skills the owner keeps on the hqc hub",
+                "description": "Skills and agents the owner keeps on the hqc hub",
             })
             .to_string(),
         )?;
@@ -267,6 +332,18 @@ fn build_set(root: &Path, skills: &[SkillRef]) -> anyhow::Result<PathBuf> {
                 write_new(&p, &e.data, if e.executable { 0o755 } else { 0o644 })
                     .with_context(|| format!("{}/{}", s.name, e.path))?;
             }
+        }
+        if !agents.is_empty() {
+            std::fs::create_dir_all(tmp.join("agents"))?;
+        }
+        for a in agents {
+            let data = std::fs::read(zip_path(root, &a.sha256))?;
+            write_new(
+                &tmp.join("agents").join(format!("{}.md", a.name)),
+                &check_agent_archive(&data, &a.name)?,
+                0o644,
+            )
+            .with_context(|| format!("agents/{}.md", a.name))?;
         }
         Ok(())
     })();
@@ -441,7 +518,8 @@ pub(crate) mod tests {
             },
         ];
         let id = uuid::Uuid::new_v4();
-        let (plugin, have) = hs.prepare(id, &refs).await.unwrap();
+        let (plugin, have, no_agents) = hs.prepare(id, &refs, &[]).await.unwrap();
+        assert!(no_agents.is_empty());
         assert_eq!(have, refs[..1]);
         let manifest: serde_json::Value = serde_json::from_slice(
             &std::fs::read(plugin.join(".claude-plugin/plugin.json")).unwrap(),
@@ -457,7 +535,7 @@ pub(crate) mod tests {
         }
         assert!(!plugin.join("skills/hooked").exists());
         let before = hits.load(std::sync::atomic::Ordering::SeqCst);
-        let (again, _) = hs.prepare(id, &refs[..1]).await.unwrap();
+        let (again, _, _) = hs.prepare(id, &refs[..1], &[]).await.unwrap();
         assert_eq!(again, plugin, "the same set shares its folder");
         // `bench` was kept, the others were asked for again.
         assert_eq!(
@@ -465,10 +543,10 @@ pub(crate) mod tests {
             before,
             "fetched once per hash"
         );
-        assert!(hs.prepare(id, &refs[1..]).await.is_none());
+        assert!(hs.prepare(id, &refs[1..], &[]).await.is_none());
         // A kept archive changed since (by an agent of the same user): refused, not used.
         std::fs::write(zip_path(dir.path(), &sha(&good)), &hooked).unwrap();
-        assert!(hs.prepare(id, &refs[..1]).await.is_none());
+        assert!(hs.prepare(id, &refs[..1], &[]).await.is_none());
 
         // The sweep keeps what is in use and removes what is old.
         sweep(dir.path(), UNUSED);
@@ -476,6 +554,149 @@ pub(crate) mod tests {
         sweep(dir.path(), Duration::ZERO);
         assert!(!plugin.exists());
         assert!(!zip_path(dir.path(), &sha(&good)).exists());
+    }
+
+    const AGENT: &str =
+        "---\nname: architect\ndescription: Designs it.\ntools: Read\n---\nDesign.\n";
+
+    #[test]
+    fn an_agent_archive_is_checked() {
+        let ok = zip_of(&[("AGENT.md", AGENT, 0o644)]);
+        assert_eq!(
+            check_agent_archive(&ok, "architect").unwrap(),
+            AGENT.as_bytes()
+        );
+        assert!(
+            check_agent_archive(&ok, "other").is_err(),
+            "the name must match"
+        );
+        let with = |extra: &str| format!("---\nname: architect\ndescription: d\n{extra}\n---\n");
+        for (bad, why) in [
+            (zip_of(&[("agent.md", AGENT, 0o644)]), "another entry name"),
+            (zip_of(&[("sub/AGENT.md", AGENT, 0o644)]), "a folder"),
+            (
+                zip_of(&[("AGENT.md", AGENT, 0o644), ("x", "", 0o644)]),
+                "two entries",
+            ),
+            (zip_of(&[]), "no entry"),
+            (zip_of(&[("AGENT.md", "", 0o644)]), "no frontmatter"),
+            (
+                zip_of(&[("AGENT.md", "---\nname: architect\n---\n", 0o644)]),
+                "no description",
+            ),
+            (
+                zip_of(&[("AGENT.md", &with("hooks:\n  Stop: []"), 0o644)]),
+                "hooks",
+            ),
+            (
+                zip_of(&[("AGENT.md", &with("mcpServers: {}"), 0o644)]),
+                "mcpServers",
+            ),
+            (
+                zip_of(&[(
+                    "AGENT.md",
+                    &with("permissionMode: bypassPermissions"),
+                    0o644,
+                )]),
+                "permissionMode",
+            ),
+            (
+                zip_of(&[("AGENT.md", &with("memory: user"), 0o644)]),
+                "memory",
+            ),
+            (
+                zip_of(&[(
+                    "AGENT.md",
+                    &with(&"x".repeat(MAX_AGENT_BYTES as usize)),
+                    0o644,
+                )]),
+                "over a MiB",
+            ),
+            (b"not a zip".to_vec(), "not a zip"),
+        ] {
+            assert!(check_agent_archive(&bad, "architect").is_err(), "{why}");
+        }
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.add_symlink(
+            "AGENT.md",
+            "/etc/passwd",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        let link = z.finish().unwrap().into_inner();
+        assert!(check_agent_archive(&link, "architect").is_err(), "a link");
+    }
+
+    #[tokio::test]
+    async fn a_set_with_agents_has_them_in_agents_and_a_bad_agent_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = zip_of(&[("SKILL.md", "---\nname: bench\ndescription: d\n---\n", 0o644)]);
+        let agent = zip_of(&[("AGENT.md", AGENT, 0o644)]);
+        let hooked = zip_of(&[(
+            "AGENT.md",
+            "---\nname: hooked\ndescription: d\nhooks: {}\n---\n",
+            0o644,
+        )]);
+        let (url, _) = serve(vec![skill.clone(), agent.clone(), hooked.clone()]).await;
+        let client = ArtifactClient::new(&url, crate::token::Secret::new("t"));
+        let hs = HubSkills::new(dir.path().to_path_buf(), client);
+        let skills = vec![SkillRef {
+            name: "bench".into(),
+            sha256: sha(&skill),
+        }];
+        let agents = vec![
+            SkillRef {
+                name: "architect".into(),
+                sha256: sha(&agent),
+            },
+            SkillRef {
+                name: "hooked".into(),
+                sha256: sha(&hooked),
+            },
+        ];
+        let id = uuid::Uuid::new_v4();
+        let (plugin, have_skills, have_agents) = hs.prepare(id, &skills, &agents).await.unwrap();
+        assert_eq!(have_skills, skills);
+        assert_eq!(have_agents, agents[..1], "the hooked agent is left out");
+        let file = plugin.join("agents/architect.md");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), AGENT);
+        assert!(!plugin.join("agents/hooked.md").exists());
+        assert!(plugin.join("skills/bench/SKILL.md").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(&file).unwrap();
+            assert_eq!(m.permissions().mode() & 0o777, 0o644);
+        }
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(plugin.join(".claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            manifest["description"],
+            "Skills and agents the owner keeps on the hqc hub"
+        );
+
+        // Agents alone make a set; it is not the set of the skills alone, and an agent is not
+        // a skill of its name in the set key.
+        let (only_agents, none, _) = hs.prepare(id, &[], &agents[..1]).await.unwrap();
+        assert!(none.is_empty());
+        assert_ne!(only_agents, plugin);
+        assert!(!only_agents.join("skills").exists());
+        assert!(only_agents.join("agents/architect.md").is_file());
+        let as_skill = SkillRef {
+            name: "architect".into(),
+            sha256: sha(&agent),
+        };
+        assert_ne!(
+            set_key(&[], std::slice::from_ref(&as_skill)),
+            set_key(std::slice::from_ref(&as_skill), &[]),
+            "the key tells an agent from a skill"
+        );
+        // The agent as a skill is refused: it has no SKILL.md.
+        assert!(hs.prepare(id, &[as_skill], &[]).await.is_none());
+        // The skill as an agent is refused: its entry is not AGENT.md.
+        assert!(hs.prepare(id, &[], &skills).await.is_none());
     }
 
     /// A hub that serves `archives` at `/worker/skills/{sha256}`, counting the requests.

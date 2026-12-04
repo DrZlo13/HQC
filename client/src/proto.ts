@@ -2113,9 +2113,14 @@ export function parseMcpServer(v: unknown): McpServer {
 }
 
 /** A skill of the owner (SPEC 0.245, iteration 8): `GET /api/skills`. The agents of
- *  `all_projects` or of `project_ids` get it as `hqc:<name>` on workers with `hub_skills`. */
+ *  `all_projects` or of `project_ids` get it as `hqc:<name>` on workers with `hub_skills`.
+ *  The same list holds the owner's agents (`kind: 'agent'`): a Claude Code agent definition, one
+ *  `.md` file with frontmatter, which the sessions of those projects get as `hqc:<name>` the
+ *  same way; for it `files` is 1 and `allowed_tools` empty. A hub that sends no `kind` has
+ *  skills only. */
 export interface Skill {
   id: Uuid;
+  kind: 'skill' | 'agent';
   name: string;
   description?: string;
   /** `allowed-tools` of its `SKILL.md`: these run without a permission card while it is active. */
@@ -2134,6 +2139,7 @@ export function parseSkill(v: unknown): Skill {
   const o = obj(v, 'skill');
   return {
     id: str(o, 'id'),
+    kind: optStr(o, 'kind') === 'agent' ? 'agent' : 'skill',
     name: str(o, 'name'),
     description: optStr(o, 'description'),
     allowed_tools: optStrArr(o, 'allowed_tools') ?? [],

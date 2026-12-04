@@ -40,7 +40,7 @@
 //!                                # connectors included (no --strict-mcp-config); prefer mcp_servers
 //! project_settings = false       # true: the repository's CLAUDE.md and .claude/settings.json too
 //! hub_mcp = false                # true: the remote MCP servers the hub keeps (SPEC 0.235)
-//! hub_skills = false             # true: the skills the hub keeps (SPEC 0.245)
+//! hub_skills = false             # true: the skills and agents the hub keeps (SPEC 0.245, 0.315)
 //! [environments.infra.permissions]
 //! unblock = ["Bash(ssh:*)"]      # rules of the worker's deny lifted here only
 //! allow = ["Bash(ssh debian@192.168.1.20:*)"]
@@ -1007,8 +1007,8 @@ pub struct Config {
     /// Where sessions without a workspace get their empty folder (SPEC §8.4):
     /// `$HQC_HOME/scratch/<session_id>`.
     pub scratch_root: PathBuf,
-    /// The skills of the hub (SPEC 0.245): `$HQC_HOME/hub-skills`, its archives and plugin
-    /// folders ([`crate::hub_skills`]).
+    /// The skills and agents of the hub (SPEC 0.245, 0.315): `$HQC_HOME/hub-skills`, their
+    /// archives and plugin folders ([`crate::hub_skills`]).
     pub skills_root: PathBuf,
     /// The key store `$HQC_HOME/keys` and the agent sockets `$HQC_HOME/agents` (T44).
     pub ssh: crate::ssh::Store,
@@ -1106,9 +1106,11 @@ pub struct StartSpec {
     /// `session.start.agent_api` (SPEC 0.314) for an unrestricted session of the worker's owner:
     /// the hqc MCP server lists `hqc_api`. The hub decides each call itself; this only lists.
     pub agent_api: bool,
-    /// The plugin folder with [`Self::skills`] the supervisor built before the start
-    /// ([`crate::hub_skills::HubSkills::prepare`]): `--plugin-dir`. `None`: no skill of the
-    /// hub could be had, or none was given.
+    /// `session.start.agents` (SPEC 0.315), on exactly the terms of [`Self::skills`].
+    pub agents: Vec<hqc_proto::skills::SkillRef>,
+    /// The plugin folder with [`Self::skills`] and [`Self::agents`] the supervisor built before
+    /// the start ([`crate::hub_skills::HubSkills::prepare`]): `--plugin-dir`. `None`: neither a
+    /// skill nor an agent of the hub could be had, or none was given.
     pub skill_dir: Option<PathBuf>,
     /// The agent of a `runtime: acp` session (SPEC §8.2), from `worker.toml`; `None` otherwise.
     pub acp_agent: Option<Arc<AcpAgent>>,
@@ -1452,9 +1454,10 @@ impl Config {
                 mcp_servers.retain(|n| !local.contains(n));
             }
         }
-        // SPEC 0.245: the hub's skills, only where `worker.toml` takes them.
-        let skills = if s.skills.is_empty() {
-            vec![]
+        // SPEC 0.245: the hub's skills, and since 0.315 its agents, only where `worker.toml`
+        // takes them.
+        let (skills, agents) = if s.skills.is_empty() && s.agents.is_empty() {
+            (vec![], vec![])
         } else if !environment.hub_skills
             || !s.owner_is_worker_owner
             || s.restricted
@@ -1463,23 +1466,26 @@ impl Config {
             tracing::info!(
                 session_id = %s.session_id,
                 skills = ?s.skills.iter().map(|k| &k.name).collect::<Vec<_>>(),
-                "the hub's skills not taken: hub_skills is off here or the session is not \
-                 the owner's unrestricted Claude Code session"
+                agents = ?s.agents.iter().map(|k| &k.name).collect::<Vec<_>>(),
+                "the hub's skills and agents not taken: hub_skills is off here or the session \
+                 is not the owner's unrestricted Claude Code session"
             );
-            vec![]
+            (vec![], vec![])
         } else {
-            let mut skills: Vec<hqc_proto::skills::SkillRef> = s
-                .skills
-                .iter()
-                .filter(|k| {
-                    hqc_proto::skills::valid_skill_name(&k.name)
-                        && hqc_proto::skills::valid_sha256(&k.sha256)
-                })
-                .cloned()
-                .collect();
-            skills.sort();
-            skills.dedup_by(|a, b| a.name == b.name);
-            skills
+            let taken = |refs: &[hqc_proto::skills::SkillRef]| {
+                let mut refs: Vec<hqc_proto::skills::SkillRef> = refs
+                    .iter()
+                    .filter(|k| {
+                        hqc_proto::skills::valid_skill_name(&k.name)
+                            && hqc_proto::skills::valid_sha256(&k.sha256)
+                    })
+                    .cloned()
+                    .collect();
+                refs.sort();
+                refs.dedup_by(|a, b| a.name == b.name);
+                refs
+            };
+            (taken(&s.skills), taken(&s.agents))
         };
         Ok(StartSpec {
             session_id: s.session_id,
@@ -1515,6 +1521,7 @@ impl Config {
             local_mcp,
             skills,
             agent_api: s.agent_api && s.owner_is_worker_owner && !s.restricted,
+            agents,
             skill_dir: None,
             acp_agent,
         })
@@ -2762,8 +2769,9 @@ environment = "fw"
         );
     }
 
-    /// SPEC 0.245: the hub's skills only in an environment with `hub_skills`, for an
-    /// unrestricted session of the worker's owner, valid names and hashes, one per name.
+    /// SPEC 0.245: the hub's skills (and agents, SPEC 0.315) only in an environment with
+    /// `hub_skills`, for an unrestricted session of the worker's owner, valid names and hashes,
+    /// one per name.
     #[cfg(unix)]
     #[test]
     fn the_hubs_skills_only_where_hub_skills_is_on() {
@@ -2798,16 +2806,35 @@ environment = "sk"
                     {"name": "bench", "sha256": b}, {"name": "Bad", "sha256": a},
                     {"name": "x", "sha256": "../.."},
                 ],
+                "agents": [
+                    {"name": "reviewer", "sha256": b}, {"name": "architect", "sha256": a},
+                    {"name": "architect", "sha256": b}, {"name": "Bad", "sha256": a},
+                    {"name": "x", "sha256": "../.."},
+                ],
             }))
             .unwrap();
             c.check_start(&s)
-                .map(|s| s.skills.into_iter().map(|k| k.name).collect::<Vec<_>>())
+                .map(|s| {
+                    let names = |l: Vec<hqc_proto::skills::SkillRef>| {
+                        l.into_iter().map(|k| k.name).collect::<Vec<_>>()
+                    };
+                    (names(s.skills), names(s.agents))
+                })
                 .unwrap_or_default()
         };
-        assert_eq!(start("on", true, false), ["bench", "wiki"]);
-        assert!(start("off", true, false).is_empty(), "no hub_skills");
-        assert!(start("on", true, true).is_empty(), "restricted");
-        assert!(start("on", false, false).is_empty(), "not the owner's");
+        // Agents are taken on exactly the terms of skills.
+        let taken = (
+            vec!["bench".to_string(), "wiki".to_string()],
+            vec!["architect".to_string(), "reviewer".to_string()],
+        );
+        assert_eq!(start("on", true, false), taken);
+        for (got, why) in [
+            (start("off", true, false), "no hub_skills"),
+            (start("on", true, true), "restricted"),
+            (start("on", false, false), "not the owner's"),
+        ] {
+            assert_eq!(got, (vec![], vec![]), "{why}");
+        }
     }
 
     /// T43: a session.start resolves the environment from the canonical workspace path,

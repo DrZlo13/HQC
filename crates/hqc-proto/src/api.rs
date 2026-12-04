@@ -371,13 +371,17 @@ pub struct LocalMcpServer {
     pub environment: String,
 }
 
-/// A skill the owner keeps on the hub (SPEC 0.245, iteration 8): `GET /api/skills`. The
-/// content is the hub's normalized archive, whose sha256 sessions get in `session.start.skills`.
+/// A skill or an agent the owner keeps on the hub (SPEC 0.245, iteration 8; agents 0.315):
+/// `GET /api/skills`. The content is the hub's normalized archive, whose sha256 sessions get in
+/// `session.start.skills` or `session.start.agents`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Skill {
     pub id: Uuid,
-    /// The folder the agents' CLI names it by: `hqc:<name>`, `/<name>`.
+    /// A skill or an agent; a name is unique within its kind.
+    #[serde(default)]
+    pub kind: crate::skills::SkillKind,
+    /// The name the agents' CLI knows it by: `hqc:<name>`, and for a skill also `/<name>`.
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,

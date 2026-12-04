@@ -1031,7 +1031,7 @@ export class Api {
     await this.req('DELETE', `/api/mcp/servers/${enc(id)}/sign_in`);
   }
 
-  /** The owner's skills (SPEC 0.245). */
+  /** The owner's skills and agents (SPEC 0.245): one list, told apart by `kind`. */
   async skills(): Promise<Skill[]> {
     const data = (await this.req('GET', '/api/skills')) as { skills?: unknown };
     if (!Array.isArray(data?.skills)) throw new ApiError(500, 'skills: expected a list');
@@ -1046,6 +1046,19 @@ export class Api {
     if ('zip' in u) form.append('zip', u.zip, `${u.name}.zip`);
     else for (const f of u.files) form.append('file', f.file, f.path);
     if (u.name) form.append('name', u.name);
+    return this.postSkill(form);
+  }
+
+  /** Uploads an agent definition: one `.md` file under its own file name. `replaced`: as for
+   *  `uploadSkill`, the owner's agent of that name has the new content (and keeps its projects). */
+  async uploadAgent(file: File): Promise<{ skill: Skill; replaced: boolean }> {
+    const form = new FormData();
+    form.append('kind', 'agent');
+    form.append('file', file, file.name);
+    return this.postSkill(form);
+  }
+
+  private async postSkill(form: FormData): Promise<{ skill: Skill; replaced: boolean }> {
     const r = await this.send('POST', '/api/skills', form);
     return { skill: parseSkill(r.data), replaced: r.status === 200 };
   }

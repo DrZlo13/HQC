@@ -18,6 +18,7 @@ use hqc_proto::{
         error_code, HubFrame, InputApproval, PeerHeader, PermissionMode, Runtime, SessionInput,
         SessionStart, StartMode, WireError,
     },
+    skills::SkillKind,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -384,6 +385,8 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
     } else {
         StartMode::New
     };
+    let hub_skills_go =
+        !s.restricted && s.runtime == "claude_code" && worker_owner == Some(s.owner_id);
     Ok(SessionStart {
         session_id: s.id,
         mode,
@@ -430,11 +433,17 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
             crate::mcp_servers::names_for(&app.db, s.owner_id, s.project_id).await?
         },
         // SPEC 0.245: names and hashes; the worker takes them where its environment has
-        // `hub_skills`. Only for the owner's own worker, as the MCP servers.
-        skills: if s.restricted || s.runtime != "claude_code" || worker_owner != Some(s.owner_id) {
-            vec![]
+        // `hub_skills`. Only for the owner's own worker, as the MCP servers. Agents (SPEC 0.315)
+        // go on the same terms.
+        skills: if hub_skills_go {
+            crate::skills::refs_for(&app.db, s.owner_id, s.project_id, SkillKind::Skill).await?
         } else {
-            crate::skills::refs_for(&app.db, s.owner_id, s.project_id).await?
+            vec![]
+        },
+        agents: if hub_skills_go {
+            crate::skills::refs_for(&app.db, s.owner_id, s.project_id, SkillKind::Agent).await?
+        } else {
+            vec![]
         },
         approver: s.approver_id.is_some(),
         // SPEC 0.311: while the owner lets agents react; later changes go as

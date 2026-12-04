@@ -14,7 +14,7 @@ import { QuickMessagesEditor } from './QuickMessagesEditor';
 import { ReactionsEditor } from './ReactionsEditor';
 import { ProvidersSection } from './Providers';
 import { McpServersSection } from './McpServers';
-import { SkillsSection } from './Skills';
+import { AgentsSection, SkillsSection } from './Skills';
 import { ClaudeSignIn, signsIn } from './ClaudeSignIn';
 
 const THEME_GROUPS = [
@@ -449,6 +449,8 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
         <McpServersSection app={app} />
 
         <SkillsSection app={app} />
+
+        <AgentsSection app={app} />
 
         <h2>Notifications</h2>
         <p class="muted">{push ? PUSH_TEXT[push] : '…'}</p>

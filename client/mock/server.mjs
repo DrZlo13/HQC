@@ -831,14 +831,19 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   });
   // SPEC 0.245 (iteration 8): the owner's skills. A folder comes as `file` parts (paths in
   // the file names), a `.zip` as one `zip` part; the mock does not open a zip, it takes the
-  // `name` part for its name. A `SKILL.md` with `hooks` is refused, as the hub refuses it.
+  // `name` part for its name. A `SKILL.md` with `hooks` is refused, as the hub refuses it. An
+  // agent definition shares the list (`kind: 'agent'`): a text part `kind` and one `file` part
+  // under any file name, kept as `AGENT.md`; as on the hub, its frontmatter needs a `name` and a
+  // `description`, and only the hub's keys are taken (`AGENT_KEYS` of hqc-proto, SPEC 0.315).
+  const AGENT_KEYS = ['name', 'description', 'tools', 'disallowedTools', 'model', 'color', 'effort', 'maxTurns', 'skills', 'background', 'autoCompactWindow'];
   const skills = new Map();
   const SKILL_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   {
-    const sample = (name, description, allowed_tools, files, size, all_projects) => {
+    const sample = (name, description, allowed_tools, files, size, all_projects, kind = 'skill') => {
       const id = randomUUID();
       skills.set(id, {
         id,
+        kind,
         name,
         description,
         allowed_tools,
@@ -848,11 +853,12 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
         all_projects,
         project_ids: [],
         updated_at: now(),
-        file_list: [{ path: 'SKILL.md', size: 1200 }, ...(files > 1 ? [{ path: 'scripts/run.sh', size: size - 1200, executable: true }] : [])],
+        file_list: [{ path: kind === 'agent' ? 'AGENT.md' : 'SKILL.md', size: 1200 }, ...(files > 1 ? [{ path: 'scripts/run.sh', size: size - 1200, executable: true }] : [])],
       });
     };
     sample('bench', 'Runs the benchmarks and compares them with the last run.', ['Bash(cargo bench:*)', 'Read'], 2, 5300, true);
     sample('release-notes', 'Writes release notes from the merged pull requests.', [], 1, 1900, false);
+    sample('architect', 'Plans a change before any code is written.', [], 1, 2400, true, 'agent');
   }
   /** The parts of a multipart body: `{name, filename?, data}`. */
   const multipartParts = (raw) => {
@@ -883,7 +889,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
     const out = {};
     for (const line of (m?.[1] ?? '').split(/\r?\n/)) {
-      const kv = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
+      const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
       if (kv) out[kv[1]] = kv[2].trim();
     }
     return out;
@@ -900,9 +906,22 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     const zip = parts.find((x) => x.name === 'zip');
     const files = parts.filter((x) => x.name === 'file');
     const given = parts.find((x) => x.name === 'name')?.data.toString('utf8');
+    const kind = parts.find((x) => x.name === 'kind')?.data.toString('utf8') || 'skill';
+    if (kind !== 'skill' && kind !== 'agent') throw fail(400, 'bad_request', `a bad kind: "${kind}"`);
     let fm = {};
     let fileList;
-    if (zip) {
+    if (kind === 'agent') {
+      if (zip || files.length !== 1) throw fail(400, 'bad_request', 'an agent is one file');
+      const [f] = files;
+      if (f.data.length > 1 << 20) throw fail(413, 'too_large', 'an agent is at most 1 MiB');
+      fm = frontmatter(f.data.toString('utf8'));
+      for (const key of Object.keys(fm)) {
+        if (!AGENT_KEYS.includes(key)) throw fail(422, 'agent_key', `an agent with the frontmatter key ${key} is not taken: it could act outside the worker’s deny or the session’s mode; the keys taken are ${AGENT_KEYS.join(', ')}`);
+      }
+      if (!fm.name) throw fail(400, 'bad_request', 'the agent file has no name: give its frontmatter a name');
+      if (!fm.description) throw fail(400, 'bad_request', 'the agent file has no description: give its frontmatter a description');
+      fileList = [{ path: 'AGENT.md', size: f.data.length }];
+    } else if (zip) {
       if (files.length) throw fail(400, 'bad_request', 'either a zip or files');
       fileList = [{ path: 'SKILL.md', size: zip.data.length }];
     } else {
@@ -916,17 +935,20 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       if ('hooks' in fm) throw fail(422, 'skill_hooks', 'SKILL.md has hooks, which would run outside the worker’s deny; remove them');
       fileList = files.map((f) => ({ path: f.filename, size: f.data.length })).sort((a, b) => (a.path < b.path ? -1 : 1));
     }
-    const name = fm.name || given || '';
-    if (!SKILL_NAME.test(name)) throw fail(400, 'bad_request', `a bad skill name: "${name}"`);
+    const name = fm.name || (kind === 'agent' ? '' : given) || '';
+    if (!SKILL_NAME.test(name)) throw fail(400, 'bad_request', `a bad ${kind} name: "${name}"`);
     const size = fileList.reduce((n, f) => n + f.size, 0);
     if (size > 4 << 20) throw fail(413, 'too_large', 'a skill is at most 4 MiB unpacked');
-    const old = [...skills.values()].find((x) => x.name === name);
-    if (!old && skills.size >= 100) throw fail(409, 'too_many_skills', 'at most 100 skills');
+    const ofKind = [...skills.values()].filter((x) => x.kind === kind);
+    const old = ofKind.find((x) => x.name === name);
+    if (!old && kind === 'skill' && ofKind.length >= 100) throw fail(409, 'too_many_skills', 'at most 100 skills');
+    if (!old && kind === 'agent' && ofKind.length >= 100) throw fail(409, 'too_many_agents', 'at most 100 agents');
     const s = {
       id: old?.id ?? randomUUID(),
+      kind,
       name,
       description: fm.description || undefined,
-      allowed_tools: (fm['allowed-tools'] ?? '').split(/,\s*/).filter(Boolean),
+      allowed_tools: (kind === 'agent' ? '' : (fm['allowed-tools'] ?? '')).split(/,\s*/).filter(Boolean),
       sha256: createHash('sha256').update(body).digest('hex'),
       size,
       files: fileList.length,

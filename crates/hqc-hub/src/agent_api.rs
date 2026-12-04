@@ -789,6 +789,8 @@ mod tests {
             ("PATCH", "/api/providers/x"),
             ("DELETE", "/api/workers/x"),
             ("PATCH", "/api/skills/x"),
+            // Deletes a skill and (SPEC 0.315) an agent.
+            ("DELETE", "/api/skills/x"),
         ] {
             assert_eq!(class(m, p), Ok(Class::AlwaysAsk), "{m} {p}");
         }

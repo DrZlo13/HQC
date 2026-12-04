@@ -17,10 +17,11 @@ afterAll(() => mock?.close());
 
 const SKILL_MD = '---\nname: deploy\ndescription: Deploys the site.\nallowed-tools: Bash, Read\n---\n# Deploy\n';
 
-it('lists the sample skills', async () => {
+it('lists the sample skills and agents in one list, told apart by kind', async () => {
   const list = await api.skills();
-  expect(list.map((s) => s.name)).toEqual(['bench', 'release-notes']);
-  expect(list[0].allowed_tools.length).toBeGreaterThan(0);
+  expect(list.filter((s) => s.kind === 'skill').map((s) => s.name)).toEqual(['bench', 'release-notes']);
+  expect(list.filter((s) => s.kind === 'agent').map((s) => s.name)).toEqual(['architect']);
+  expect(list.find((s) => s.name === 'bench')!.allowed_tools.length).toBeGreaterThan(0);
 });
 
 it('uploads a folder, then replaces it by name, keeping its projects', async () => {
@@ -53,4 +54,41 @@ it('refuses a folder without SKILL.md, and hooks', async () => {
   expect(await err(api.uploadSkill({ name: 'x', files: [{ file: new Blob(['a']), path: 'README.md' }] }))).toEqual([400, 'bad_request']);
   const hooks = '---\nname: evil\nhooks: {}\n---\n';
   expect(await err(api.uploadSkill({ name: 'x', files: [{ file: new Blob([hooks]), path: 'SKILL.md' }] }))).toEqual([422, 'skill_hooks']);
+});
+
+const AGENT_MD = '---\nname: critic\ndescription: Attacks a design.\ntools: Read, Grep\n---\nYou are a critic.\n';
+
+it('uploads an agent .md, then replaces it by name, keeping its projects; it stays out of the skills', async () => {
+  const first = await api.uploadAgent(new File([AGENT_MD], 'critic.md'));
+  expect(first.replaced).toBe(false);
+  expect(first.skill).toMatchObject({ kind: 'agent', name: 'critic', description: 'Attacks a design.', allowed_tools: [], files: 1 });
+
+  const projectId = (await api.projects())[0].id;
+  await api.updateSkill(first.skill.id, { all_projects: false, project_ids: [projectId] });
+  const again = await api.uploadAgent(new File([AGENT_MD + 'More.\n'], 'critic.md'));
+  expect(again.replaced).toBe(true);
+  expect(again.skill).toMatchObject({ id: first.skill.id, kind: 'agent', all_projects: false, project_ids: [projectId] });
+
+  // A skill of the same name is another thing.
+  const skill = await api.uploadSkill({ name: 'critic', files: [{ file: new Blob(['---\nname: critic\n---\n']), path: 'SKILL.md' }] });
+  expect(skill).toMatchObject({ replaced: false, skill: { kind: 'skill', name: 'critic' } });
+  expect(skill.skill.id).not.toBe(first.skill.id);
+
+  await api.deleteSkill(first.skill.id);
+  await api.deleteSkill(skill.skill.id);
+  expect((await api.skills()).some((s) => s.name === 'critic')).toBe(false);
+});
+
+it('takes an agent under any file name, and refuses what the hub refuses', async () => {
+  const any = await api.uploadAgent(new File([AGENT_MD], 'notes.txt'));
+  expect(any.skill).toMatchObject({ kind: 'agent', name: 'critic' });
+  await api.deleteSkill(any.skill.id);
+
+  const err = (p: Promise<unknown>) => p.then(() => null, (e: ApiError) => [e.status, e.code]);
+  expect(await err(api.uploadAgent(new File(['no frontmatter\n'], 'plain.md')))).toEqual([400, 'bad_request']);
+  expect(await err(api.uploadAgent(new File(['---\nname: plain\n---\n'], 'plain.md')))).toEqual([400, 'bad_request']);
+  for (const key of ['hooks', 'mcpServers', 'permissionMode', 'memory', 'someKeyOfALaterVersion']) {
+    expect(await err(api.uploadAgent(new File([`---\nname: bad\n${key}: x\n---\n`], 'bad.md')))).toEqual([422, 'agent_key']);
+  }
+  expect(await err(api.uploadAgent(new File([new Uint8Array((1 << 20) + 1)], 'big.md')))).toEqual([413, 'too_large']);
 });

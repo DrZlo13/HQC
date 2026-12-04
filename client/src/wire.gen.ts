@@ -2036,6 +2036,7 @@ export type SessionStart = {
   skills?: Array<SkillRef>,
   agent_reactions?: AgentReactions | null,
   agent_api?: boolean,
+  agents?: Array<SkillRef>,
 };
 
 export type SessionState = "archived" | "locked_vscode" | "worker_offline" | "waiting" | "error" | "running" | "paused" | "queued" | "idle" | "unknown";
@@ -2077,6 +2078,7 @@ export type SideQuestionRequest = {
 
 export type Skill = {
   id: string,
+  kind: SkillKind,
   name: string,
   description?: string | null,
   allowed_tools: Array<string>,
@@ -2097,6 +2099,8 @@ export type SkillFile = {
 export type SkillFiles = {
   files: Array<SkillFile>,
 };
+
+export type SkillKind = "skill" | "agent";
 
 export type SkillList = {
   skills: Array<Skill>,

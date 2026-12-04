@@ -29,7 +29,7 @@ sketch); editing a skill in the browser.
   not get these skills.
   - The worker writes `plugin.json` itself and puts the hub's files only under
     `skills/<name>/`, so nothing from the hub becomes a plugin's hooks, MCP servers, agents or
-    commands.
+    commands (until 0.315; since then the hub's agents go to `agents/<name>.md`, SPEC §8.1).
   - The folder is per set of skills (a hash of the sorted `name:sha256` pairs) under
     `$HQC_HOME/hub-skills/sets/`, built once into a temporary folder and renamed into place;
     sessions with the same set share it. Each skill's archive is fetched once per hash into

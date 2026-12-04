@@ -1439,6 +1439,7 @@ export type Me = {
   agent_reactions: Array<AgentReactionOption>,
   agent_reactions_enabled: boolean,
   limit_notice_percent: number,
+  voice_input?: VoiceInput | null,
 };
 
 export type MirrorEvent = {
@@ -2196,6 +2197,10 @@ export type VapidKey = {
 };
 
 export type Verdict = "deny" | "allow" | "ask";
+
+export type VoiceInput = {
+  sample_rate: number,
+};
 
 export type WaitingSession = {
   session_id: string,

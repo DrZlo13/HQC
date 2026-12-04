@@ -2987,20 +2987,21 @@ describe('quick messages', () => {
     const row = () => [...$('.composer .composer-row')!.children].filter((c) => !c.classList.contains('composer-mirror'));
     const last = () => row()[row().length - 1].getAttribute('aria-label');
 
-    it('holds the bolt in the last slot while there is nothing to send, and send once there is a letter', async () => {
+    it('stands the bolt before the field while there is nothing to send, and takes it away at the first letter; send stays last', async () => {
       await chat(MESSAGES, [], true);
-      expect(row().map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Message', 'Quick messages']);
-      expect($('.btn-send')).toBeNull();
+      expect(row().map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Quick messages', 'Message', 'Send']);
+      expect($('.btn-send')!.hasAttribute('disabled')).toBe(true);
       await type('a');
       expect(row().map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Message', 'Send']);
       expect($('.btn-quick')).toBeNull();
+      expect($('.btn-send')!.hasAttribute('disabled')).toBe(false);
       await type('  ');
-      expect(last()).toBe('Quick messages');
+      expect(row().map((c) => c.getAttribute('aria-label'))).toEqual(['Attach files', 'Quick messages', 'Message', 'Send']);
       await type('');
-      expect(last()).toBe('Quick messages');
+      expect(last()).toBe('Send');
     });
 
-    it('holds send, not the bolt, once a file is attached with no text', async () => {
+    it('has no bolt once a file is attached with no text', async () => {
       await chat(MESSAGES, [], true);
       const input = $('input[type=file]') as HTMLInputElement;
       Object.defineProperty(input, 'files', { value: [new File(['x'], 'note.txt', { type: 'text/plain' })], configurable: true });
@@ -3008,6 +3009,7 @@ describe('quick messages', () => {
       await vi.waitFor(() => expect($('.composer-files .attachment-chip')?.textContent).toContain('note.txt'));
       expect(last()).toBe('Send');
       expect($('.btn-quick')).toBeNull();
+      expect($('.btn-send')!.hasAttribute('disabled')).toBe(false);
     });
 
     it('closes the open list on the first letter and keeps the field as it was', async () => {

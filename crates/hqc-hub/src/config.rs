@@ -24,6 +24,9 @@ pub struct Config {
     /// `HQC_AGENT_API=1`: an agent calls the hub's REST API as its session's owner with `hqc_api`
     /// (SPEC 0.314, [`crate::agent_api`]). Off by default.
     pub agent_api: bool,
+    /// `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`, `HQC_ASR_MODEL`, `HQC_ASR_KEY`: the speech
+    /// recognizer voice input relays audio to (SPEC 0.318, [`crate::voice`]). `None`: voice input is off.
+    pub voice: Option<VoiceConfig>,
     /// The built web client (`client/dist`) served on `/`; `None`: the hub serves only the APIs.
     pub client_dir: Option<PathBuf>,
     pub timing: Timing,
@@ -41,6 +44,76 @@ pub struct Config {
     pub client_ip_header: Option<axum::http::HeaderName>,
     /// The remote MCP servers of owners (SPEC 0.235).
     pub mcp: McpConfig,
+}
+
+/// The recognizer of voice input (SPEC 0.318).
+#[derive(Clone, PartialEq, Eq)]
+pub struct VoiceConfig {
+    /// `ws://` or `wss://` URL of the recognizer, used as it is.
+    pub url: String,
+    /// The PCM rate the recognizer expects, in Hz.
+    pub sample_rate: u32,
+    /// `HQC_ASR_MODEL`: the transcription model the hub names to the recognizer.
+    pub model: Option<String>,
+    /// `HQC_ASR_KEY`: sent as `Authorization: Bearer` on the handshake; never shown.
+    pub key: Option<String>,
+}
+
+impl std::fmt::Debug for VoiceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceConfig")
+            .field("url", &self.url)
+            .field("sample_rate", &self.sample_rate)
+            .field("model", &self.model)
+            .field("key", &self.key.as_ref().map(|_| "<set>"))
+            .finish()
+    }
+}
+
+pub const DEFAULT_ASR_SAMPLE_RATE: u32 = 24_000;
+const ASR_SAMPLE_RATES: std::ops::RangeInclusive<u32> = 8_000..=48_000;
+
+/// `HQC_ASR_URL` (a `ws://` or `wss://` URL; unset = voice input off), `HQC_ASR_SAMPLE_RATE`
+/// (a whole number of Hz from 8000 to 48000, unset = [`DEFAULT_ASR_SAMPLE_RATE`]),
+/// `HQC_ASR_MODEL` and `HQC_ASR_KEY` (both optional). The rate and the key are checked whether
+/// the URL is set or not; the key's value is never in an error.
+pub fn voice_from(
+    url: Option<&str>,
+    rate: Option<&str>,
+    model: Option<&str>,
+    key: Option<&str>,
+) -> anyhow::Result<Option<VoiceConfig>> {
+    let sample_rate = match rate.map(str::trim).filter(|v| !v.is_empty()) {
+        None => DEFAULT_ASR_SAMPLE_RATE,
+        Some(v) => v
+            .parse::<u32>()
+            .ok()
+            .filter(|n| ASR_SAMPLE_RATES.contains(n))
+            .with_context(|| {
+                format!("HQC_ASR_SAMPLE_RATE={v}: expected a whole number from 8000 to 48000")
+            })?,
+    };
+    let key = key.map(str::trim).filter(|v| !v.is_empty());
+    if let Some(key) = key {
+        if axum::http::HeaderValue::from_str(&format!("Bearer {key}")).is_err() {
+            bail!("HQC_ASR_KEY: not usable in an Authorization header");
+        }
+    }
+    let Some(url) = url.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if !(url.starts_with("ws://") || url.starts_with("wss://")) {
+        bail!("HQC_ASR_URL={url}: expected a ws:// or wss:// URL");
+    }
+    Ok(Some(VoiceConfig {
+        url: url.to_string(),
+        sample_rate,
+        model: model
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
+        key: key.map(str::to_string),
+    }))
 }
 
 /// `HQC_MCP_KEY` and `HQC_MCP_ALLOW_PRIVATE` (SPEC 0.235).
@@ -391,6 +464,14 @@ pub struct Timing {
     /// How long the hub waits for the worker's answer to `title.request` (T24, SPEC §3
     /// Session) before the title comes from the first prompt.
     pub title_request: Duration,
+    /// Voice input (SPEC §20): how long the hub waits for the recognizer to accept the
+    /// connection and show its first event (`session.created`).
+    pub voice_connect: Duration,
+    /// Voice input: a dictation whose client sent nothing for this long, and has not
+    /// stopped, is ended.
+    pub voice_idle: Duration,
+    /// Voice input: how long after `stop` the hub waits for the last words.
+    pub voice_finish: Duration,
 }
 
 impl Default for Timing {
@@ -405,6 +486,9 @@ impl Default for Timing {
             ask_timeout_s: 600,
             turn_watchdog: Some(Duration::from_secs(DEFAULT_TURN_WATCHDOG_S)),
             title_request: Duration::from_secs(30),
+            voice_connect: Duration::from_secs(5),
+            voice_idle: Duration::from_secs(10),
+            voice_finish: Duration::from_secs(10),
         }
     }
 }
@@ -494,7 +578,8 @@ impl Config {
     /// `HQC_ARTIFACT_DIR`, `HQC_ARTIFACT_PUBLIC_BASE`, `HQC_ARTIFACT_KEY`,
     /// `HQC_ARTIFACT_RETENTION_DAYS`, `HQC_PUBLISH_BASE`, `HQC_PUBLIC_ORIGINS`,
     /// `HQC_CLIENT_IP_HEADER`, `HQC_MIRROR_SESSIONS_PER_DAY`, `HQC_PEER_MESSAGES_PER_CHAIN`,
-    /// `HQC_PEER_HOPS_PER_CHAIN`, `HQC_LIMIT_NOTICE_PERCENT`.
+    /// `HQC_PEER_HOPS_PER_CHAIN`, `HQC_LIMIT_NOTICE_PERCENT`, `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`,
+    /// `HQC_ASR_MODEL`, `HQC_ASR_KEY`.
     pub fn from_env() -> anyhow::Result<Self> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let database_url = var("HQC_DATABASE_URL").context("HQC_DATABASE_URL is not set")?;
@@ -558,6 +643,12 @@ impl Config {
         let apns_relay_serve = var("HQC_APNS_RELAY").as_deref() == Some("1");
         let native_sign_in = var("HQC_NATIVE_SIGN_IN").as_deref() == Some("1");
         let agent_api = var("HQC_AGENT_API").as_deref() == Some("1");
+        let voice = voice_from(
+            var("HQC_ASR_URL").as_deref(),
+            var("HQC_ASR_SAMPLE_RATE").as_deref(),
+            var("HQC_ASR_MODEL").as_deref(),
+            var("HQC_ASR_KEY").as_deref(),
+        )?;
         if apns_relay_serve && apns.is_none() {
             bail!("HQC_APNS_RELAY=1 needs the APNs key (HQC_APNS_KEY*, HQC_APNS_KEY_ID, HQC_APNS_TEAM_ID, HQC_APNS_TOPIC)");
         }
@@ -609,6 +700,7 @@ impl Config {
             apns_relay_serve,
             native_sign_in,
             agent_api,
+            voice,
             client_dir,
             timing: Timing {
                 turn_watchdog: turn_watchdog_from(var("HQC_TURN_WATCHDOG_S").as_deref())?,
@@ -840,6 +932,64 @@ mod tests {
         for bad in ["0", "255", "300", "-1", "1k"] {
             assert!(peer_hops_per_chain_from(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn voice_variables() {
+        assert_eq!(voice_from(None, None, None, None).unwrap(), None);
+        assert!(
+            voice_from(Some(" "), Some("96000"), None, None).is_err(),
+            "rate checked alone"
+        );
+        let v = voice_from(
+            Some("wss://asr.example/v1/realtime?model=m"),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(v.url, "wss://asr.example/v1/realtime?model=m");
+        assert_eq!(v.sample_rate, 24_000);
+        let v = voice_from(Some("ws://asr:8000/x"), Some("16000"), None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.sample_rate, 16_000);
+        for ok in ["8000", "48000"] {
+            assert!(voice_from(None, Some(ok), None, None).is_ok(), "{ok}");
+        }
+        for bad in ["7999", "48001", "abc", "-1", "24.5"] {
+            let e = voice_from(None, Some(bad), None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("HQC_ASR_SAMPLE_RATE"), "{bad}: {e}");
+        }
+        for bad in ["http://asr", "asr:8000", "ftp://x"] {
+            let e = voice_from(Some(bad), None, None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("HQC_ASR_URL"), "{bad}: {e}");
+        }
+        // The model and the key are optional, trimmed, and empty is unset.
+        let v = voice_from(Some("ws://a/"), None, Some(" m "), Some(" sk-abc "))
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.model.as_deref(), Some("m"));
+        assert_eq!(v.key.as_deref(), Some("sk-abc"));
+        let v = voice_from(Some("ws://a/"), None, Some(" "), Some(""))
+            .unwrap()
+            .unwrap();
+        assert_eq!((v.model, v.key), (None, None));
+        // A key that cannot be a header value is refused by name, never echoed; and it is not
+        // in the Debug of the configuration.
+        let e = voice_from(Some("ws://a/"), None, None, Some("bad\nkey-secret"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("HQC_ASR_KEY") && !e.contains("secret"), "{e}");
+        let v = voice_from(Some("ws://a/"), None, None, Some("sk-visible"))
+            .unwrap()
+            .unwrap();
+        assert!(!format!("{v:?}").contains("sk-visible"), "{v:?}");
     }
 
     #[test]

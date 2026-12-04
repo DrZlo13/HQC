@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.317, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
+Version 0.318, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2065,7 +2065,9 @@ the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
   thinking, project_sort, new_session_project_id, quick_messages, reactions, agent_reactions,
-  agent_reactions_enabled, limit_notice_percent}` (`api.me.json`; `limit_notice_percent` since 0.190: the hub's
+  agent_reactions_enabled, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
+  since 0.318, `{sample_rate}`, present only when the hub has `HQC_ASR_URL`, voice input below;
+  `limit_notice_percent` since 0.190: the hub's
   `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
   since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
   one is saved, the defaults, §3 User; `agent_reactions` and `agent_reactions_enabled` since 0.311,
@@ -3304,17 +3306,21 @@ field as the message leaves it: the keyboard goes down and the chat shows the an
 Send on a computer, leave the caret in the field.
 On a phone (since 0.279) the composer's text is 14 px, as on a computer (the page's viewport has
 `maximum-scale=1`, so iOS does not zoom the page into a field under 16 px; Chrome on Android also
-takes it as a ban on pinching the page), and its buttons take less of the width: attach and the
-key 32 × 28 px, Send 40 × 36 px. While the text fits one line at the field's full width the
-composer is one row: attach, the key, the field, Send (a row that wrapped beside attach stays a
-row); a text that needs two lines there puts attach over Send in a column right of the field, and
+takes it as a ban on pinching the page), and its buttons take less of the width: attach, the
+microphone (with voice input, below) and the key 32 × 28 px, Send 40 × 36 px. While the text fits
+one line at the field's full width the composer is one row: attach, the microphone, the key, the
+field, Send (a row that wrapped beside attach stays a row); a text that needs two lines there puts
+attach and the microphone over Send in a column right of the field (since 0.318 the microphone
+makes the column 32 px taller: a composer of two lines is 114 px high with it, 82 without), and
 from four lines, when the text is about as tall as the column with it, the key goes over attach. A
 text shorter than the column stands in the middle of its height. The lines are counted at that one
 width, so the composer does not switch back and forth while a word is typed. While there is
-nothing to send (no text, no files, none being read) the quick messages' bolt stands in Send's
-place, and the first letter puts Send back; attach and the text do not move. When the cache
+nothing to send (no text, no files, none being read) the quick messages' bolt stands in the row as
+on a computer, after attach, the microphone and the key and before the field, 32 × 28 px like
+them; the first letter takes it away (the field widens) and Send is always where it is, disabled
+while there is nothing to send. In the column there is no bolt. When the cache
 has expired (Compact and send, below) the button stands between the field and Send, 32 × 28 px,
-and in the column between attach and Send.
+and in the column right over Send.
 
 Compact and send (since 0.316). While the header's cache item says "cache expired" and the
 session is Idle (not paused, waiting or queued: there another input reaches the model first, the
@@ -3323,10 +3329,10 @@ not held by VS Code, and not on a provider, the composer has a button "Compact a
 before Send, on a computer and on a phone. It shows only while there is something to send and
 sending is allowed, and not for a text that starts with `/` (a command). The chat re-renders once
 the cache ends, so the button comes up without other activity. Quote moves left of it (4 px from
-it) while it stands in the row; in a phone's column it is the middle one of three, attach,
-Compact and send, Send, so the column is 100 px high (132 with the key) and Quote stays left of
-the column. A press clears the field as Send does, and the client sends `/compact` as an ordinary
-input, waits until the hub has answered that `POST .../input`, and only then posts the message:
+it) while it stands in the row; in a phone's column it stands right over Send — attach, Compact
+and send, Send, so the column is 100 px high (132 with the key; with voice input the microphone
+stands under attach and adds its 32 px) — and Quote stays left of the column. A press clears
+the field as Send does, and the client sends `/compact` as an ordinary input, waits until the hub has answered that `POST .../input`, and only then posts the message:
 two POSTs started together can be stored in reverse order. Both bubbles show at once, `/compact`
 first. Claude Code 2.1.312 does not fold a slash command into another line and runs the message
 as a turn of its own after the compaction, on the compacted conversation. If the first POST
@@ -3356,9 +3362,10 @@ the project in use, and, called before `/api/me` has answered and that project i
 as soon as they are. The macOS app hangs its global shortcut on it.
 
 Quick messages (since 0.167, §3 Project; the user's own since 0.255, §3 User). A chat whose
-project is known has a lightning-bolt button in the composer's row, right after the attach one (and
-after the key button, when there is one); on a phone (since 0.279) it stands in Send's place while
-there is nothing to send, as the composer's paragraph above says. It opens a list above the
+project is known has a lightning-bolt button in the composer's row, after attach, the microphone
+(with voice input) and the key (when there is one); on a phone it stands there too while there
+is nothing to send (since 0.318; from 0.279 to 0.317 it stood in Send's place), as the
+composer's paragraph above says. It opens a list above the
 field, in the look of the command list: a row per message, the user's own in their order, then the project's in its stored
 order, a text in both once at its place in the user's list (since 0.255); its first line on one
 line ending in "…" when it does not fit, the
@@ -4413,6 +4420,82 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   `system` with code `worker_log` (worker logs in the service session, §10.2). Intermediate
   `agent.message` (`final: false`), `status`, `usage`, tool calls and inputs do not count as
   unread.
+
+Voice input (since 0.318): with `HQC_ASR_URL` on the hub (a `ws://` or `wss://` URL of a speech
+recognizer, used as it is, path and query included; unset: voice input is off, `/api/voice` is
+`404` and `/api/me` has no `voice_input`) and `HQC_ASR_SAMPLE_RATE` (the PCM rate the recognizer
+expects, 24000 by default, a whole number from 8000 to 48000; anything else: the hub does not
+start and names the variable), the message field has a microphone button. Two more variables,
+both optional: `HQC_ASR_MODEL`, the transcription model the hub names to the recognizer, and
+`HQC_ASR_KEY`, sent as `Authorization: Bearer <key>` on the handshake with the recognizer (a key
+that cannot be a header value: the hub does not start and names the variable, never the value;
+the key is not logged, not in `/api/me`, not in any frame or error text of the hub, and not in the
+`Debug` of the configuration). WebSocket `/api/voice`
+(upgrade only with the hub's `Origin`, §20; the signed-in user's; messages up to 1 MiB): the client
+sends binary messages of PCM16 little-endian mono at `voice_input.sample_rate`, the client makes
+them ~100 ms long, and the text `{"type":"stop"}` when the speech has ended; the hub answers with
+text JSON frames `{type: delta, item, text}` (words of an item being said), `{type: completed,
+item, text}` (the whole text of that item, replacing its deltas), `{type: error, message}` and,
+last, `{type: done}`, after which both sides close. Nothing is sent to the agent: the client puts
+the words into the message field, which the owner edits and sends himself. The button (in the chat
+and in the new-session window, where the browser has `getUserMedia` and an audio worklet) stands
+after attach, on a phone in the row and in the column under attach (above); a press starts the
+dictation, the button turns into a red dot, "Stop dictation", and a press on it sends `stop`;
+from `stop` to `done` the button is off and pulses, "Finishing dictation". From the press to
+`done` the field is read-only, Send is off and no key acts on the field (Enter does not send,
+ArrowUp does not recall a message, Tab takes no command), so a message cannot leave half said.
+The words go in at the caret of the press and replace only their own range as they grow, so a
+text that reached the field meanwhile stays; at `done` the caret is after them. An `error` frame
+is a notice in the chat, "Voice input failed: …". The hub speaks to the
+recognizer a subset of the OpenAI Realtime transcription protocol, in the two dialects of the
+servers that have it, so these are connected without a change of hqc, and the model is changed in
+the recognizer (or in `HQC_ASR_MODEL`):
+- the dialect is told by the recognizer's first event, which the hub waits for before it sends
+  anything (within the connect time below): a `session.created` without a `session` object is
+  vLLM's; any other first event is OpenAI's (and that of servers that copy its naming, such as a
+  GigaAM recognizer kept outside hqc, whose `session.created` carries a `session`); an `error`
+  as the first event is an `error` frame, then `done`. There is no setting for it;
+- OpenAI dialect, hub → recognizer: `{type: session.update, session: {type: transcription, audio:
+  {input: {format: {type: audio/pcm, rate}, transcription: {model}, turn_detection: null}}}}` at
+  once (`transcription` only with `HQC_ASR_MODEL`; `turn_detection: null` is manual commits, as
+  OpenAI's transcription models without voice detection need; a server that reads only the rate
+  ignores the rest); each binary message of the client as `{type: input_audio_buffer.append, audio:
+  <base64>}`; on `stop`, `{type: input_audio_buffer.commit}`. The end is the `completed` of the
+  item `input_audio_buffer.committed` names (deltas may come before `committed`);
+- vLLM dialect, hub → recognizer: `{type: session.update, model}` at once (the model at the top
+  level, as vLLM reads it; without `HQC_ASR_MODEL` the field is left out and vLLM's own error
+  reaches the client), then `{type: input_audio_buffer.commit}` without `final` before any audio
+  (vLLM refuses a commit before the model is set and starts generating at the first one, taking
+  the audio live), the audio as `input_audio_buffer.append`, and on `stop` `{type:
+  input_audio_buffer.commit, final: true}`. vLLM takes 16 kHz audio: `HQC_ASR_SAMPLE_RATE=16000`.
+  The end is the next `transcription.done` (one utterance, no item ids);
+- recognizer → hub, both namings: `conversation.item.input_audio_transcription.delta`
+  (`item_id`, `delta`) and `.completed` (`item_id`, `transcript`), as in OpenAI, and
+  `transcription.delta` (`delta`) and `transcription.done` (`text`), as in
+  vLLM, which have no item id: the hub numbers the items of such a recognizer with a counter that
+  advances after each `done`; `input_audio_buffer.committed` (`item_id`), the item the committed
+  audio became; `error`, whose message is `error.message` (OpenAI) or the string `error` itself
+  (vLLM), and OpenAI's `conversation.item.input_audio_transcription.failed` (the audio of an item
+  could not be transcribed), whose message is its `error.message`: every one reaches the client
+  as an `error` frame, an answer to `session.update` too. Other events are ignored;
+- after `stop` the hub waits for the end above or for the recognizer to close, at most 10 s, then
+  sends `done`. The client closing its socket closes the recognizer's connection, and so does a
+  failed send to it. The hub waits 5 s for the recognizer to accept the connection and show its
+  first event; one that cannot be reached, refuses the handshake (the frame names its HTTP status,
+  a wrong key's 401 for one), answers an error, or does not answer in time, and one that closes
+  before `stop`, is an `error` frame, then `done`, and the socket closes, so `done`
+  is always the last frame. A client that sends nothing for 10 s before `stop` is ended the same
+  way (`error`, `done`). The three times are the hub's `Timing` (`voice_connect`, `voice_idle`,
+  `voice_finish`), not settings. The client bounds its own wait: with no `done` 12 s after it sent
+  `stop`, it fails the dictation, closes the socket and makes the field editable. A recognizer
+  with server-side voice detection may complete items on its own while the client speaks: they
+  come as `completed` all the same.
+- covered: a GigaAM recognizer kept outside hqc that speaks the OpenAI naming (a
+  `session.created` with a `session`, reads only the rate; tried live), OpenAI's Realtime API
+  (`HQC_ASR_URL=wss://api.openai.com/v1/realtime?intent=transcription`, `HQC_ASR_MODEL`
+  `gpt-live-transcribe`, `HQC_ASR_KEY`) and vLLM (`HQC_ASR_MODEL`, `HQC_ASR_SAMPLE_RATE=16000`).
+  OpenAI's real service (a paid key) and a real vLLM (a GPU) have been tried only as fakes of them
+  in the hub's tests.
 
 A session is created in a workspace of its project (§13.4) and on that workspace's worker:
 `workspace_id` is that workspace (of another project, or not on `worker_id` if that is given:
@@ -10202,6 +10285,19 @@ is not asked, does not see the question or the answer, and does not work on it.
   is scheme `https`, or `http` for a loopback host (dev), with host and port equal to `Host`.
   Protects against cross-site WebSocket hijacking and CSRF with an Access cookie with
   `SameSite=None`; Access additionally has SameSite Lax (RUNBOOK §1.6).
+- Voice input (since 0.318): the hub opens an outgoing WebSocket to `HQC_ASR_URL`, which is set by
+  whoever runs the hub and never comes from a request, so a user cannot aim it. The audio of
+  `/api/voice` goes only there; the hub keeps none of it and none of the text. The recognizer
+  sees the audio of every user of the hub. The credential it takes is the hub's own `HQC_ASR_KEY`,
+  one for all users, sent as a bearer token on the handshake only (`set_sensitive`); it is in no
+  log line, no frame to a client, no error text, not in `/api/me` and not in the `Debug` of the
+  configuration. The WebSocket library logs the handshake request, the key's header included,
+  at `TRACE` level (`tungstenite::handshake::client`): that level is not to be enabled for it in
+  production (`RUST_LOG=trace` does). A key put in the URL's query instead is in the
+  environment of the hub and in the URL the hub may name in a startup error. The hub puts no limit on the number or the length
+  of the dictations of a signed-in user. In the macOS app the page gets the microphone only on the
+  server's own origin, and the app is signed with the audio entitlement and asks the user once for
+  macOS's permission (`NSMicrophoneUsageDescription`).
 - Headers on all of the hub's responses: `Content-Security-Policy: default-src 'self';
   connect-src 'self' wss: https:; img-src 'self' data:; style-src 'self' 'unsafe-inline';
   object-src 'none'; base-uri 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`,
@@ -10367,6 +10463,27 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.317 → 0.318 (voice input)
+The owner dictates a message instead of typing it. A microphone button beside attach in the
+message field (the chat's and the new session's; where the browser has `getUserMedia` and an audio
+worklet) captures the microphone, an audio worklet resamples it to the hub's rate and cuts it into
+PCM16 frames of ~100 ms, and the hub relays it to a speech recognizer over a subset of the OpenAI
+Realtime transcription protocol, with the words coming back into the field where the dictation
+began (the field is read-only meanwhile, the send button off, nothing goes to the agent; words
+replace only their own range, so text that reached the field meanwhile stays). §6:
+`HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`, `HQC_ASR_MODEL` and `HQC_ASR_KEY`, `voice_input` of
+`/api/me`, `/api/voice` and its frames, the recognizer's two dialects (OpenAI and vLLM, told by the
+first event) and both event namings; §20: the outgoing connection, what the recognizer sees, the
+key's handling, the macOS app's microphone permission and entitlement. The worklet is a file of its
+own, same-origin, as the CSP wants. Every wait is bounded: 5 s to connect to the recognizer and
+see its first event, 10 s of the client's silence before `stop`, 10 s for the last words after it
+(the client gives up 2 s later), and `done` is always the last frame. No migration. Not checked
+live: OpenAI's real service and a real vLLM, only fakes of them. On a phone the microphone stands
+in the row after attach and in the column under it (a two-line composer grows from 82 to 114
+px), and the quick messages' bolt moves from Send's place into the row, after attach, the
+microphone and the key, where it is on a computer (§6). **Not decided** (left as it is):
+a limit on dictations per user.
+
 ### 0.316 → 0.317 (a path in an agent's message opens in the macOS app)
 §6: in the macOS app a path in an agent's message could only be copied or opened in VS Code, so a
 video or an image the agent made on this Mac had to be found in Finder by hand. The app now gives

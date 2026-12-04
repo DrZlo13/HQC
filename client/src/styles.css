@@ -5982,15 +5982,16 @@ a.relay-peer {
 }
 
 /* A phone: the field has the default 14 px (the viewport forbids the zoom iOS would make into a
-   field under 16 px). Attach, the key and Compact and send are small, 32 x 28, 4 px over the row's bottom (centred on
-   a 36 px send); send and the bolt in the last slot are the buttons aimed at most, 40 x 36, the
-   height of a one-line field, so the composer is 50 px high empty and with one line. */
-.composer-phone :is(.btn-attach, .btn-secret, .btn-compact) {
+   field under 16 px). Attach, the microphone, the key, the bolt and Compact and send are small,
+   32 x 28, 4 px over the row's bottom (centred on a 36 px send); send is the button aimed at
+   most, 40 x 36, the height of a one-line field, so the composer is 50 px high empty and with
+   one line. */
+.composer-phone :is(.btn-attach, .btn-mic, .btn-secret, .btn-quick, .btn-compact) {
   width: 32px;
   height: 28px;
   margin-bottom: 4px;
 }
-.composer-phone :is(.btn-send, .btn-quick) {
+.composer-phone .btn-send {
   width: 40px;
   height: 36px;
 }
@@ -6039,7 +6040,7 @@ a.relay-peer {
   line-height: 1.45;
   padding: 4.2px 6px;
 }
-:root.feed-column .composer:not(.composer-phone) :is(.btn-attach, .btn-secret, .btn-quick, .btn-compact, .btn-send) {
+:root.feed-column .composer:not(.composer-phone) :is(.btn-attach, .btn-mic, .btn-secret, .btn-quick, .btn-compact, .btn-send) {
   width: 28px;
   height: 28px;
 }
@@ -9500,4 +9501,39 @@ button.ps-look {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* SPEC 0.318: the microphone beside attach. While recording it is red with a pulsing dot; while
+   the last words are awaited it is dimmed and breathes. */
+.btn-mic {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  color: var(--muted);
+}
+.btn-mic.is-recording {
+  color: #d64545;
+}
+.mic-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: mic-pulse 1.1s ease-in-out infinite;
+}
+.btn-mic.is-finishing {
+  opacity: 0.55;
+  animation: mic-pulse 1.1s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mic-dot,
+  .btn-mic.is-finishing {
+    animation: none;
+  }
 }

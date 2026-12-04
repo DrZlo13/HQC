@@ -35,10 +35,12 @@ interface Opts {
   compact?: boolean;
   /** A computer's composer, not a phone's. */
   desktop?: boolean;
+  /** The hub has voice input (SPEC 0.318). */
+  voice?: boolean;
 }
 
 /** A phone's composer at `width` px, as the chat shows it. */
-async function open(width: number, { quick = true, key = false, quote = false, compact = false, desktop = false }: Opts = {}) {
+async function open(width: number, { quick = true, key = false, quote = false, compact = false, desktop = false, voice = false }: Opts = {}) {
   await page.viewport(width, 800);
   const el = (host = document.createElement('div'));
   el.className = 'chat-phone';
@@ -50,6 +52,7 @@ async function open(width: number, { quick = true, key = false, quote = false, c
         onSend={() => {}}
         onCompactSend={compact ? () => {} : undefined}
         giveSecret={key ? async () => ({ note: '' }) as never : undefined}
+        voice={voice ? { sample_rate: 16000 } : undefined}
         quoteSelection={quote ? { shown: true, text: () => 'q', press() {}, release() {} } : undefined}
         quick={quick ? { messages: ['Continue'], send() {}, refresh() {}, settingsHref: '#/settings', projectSettingsHref: '#/p/p1/settings' } : undefined}
       />,
@@ -120,9 +123,9 @@ for (const width of [390, 375])
       expect(back[back.length - 1]).toBe(50);
     });
 
-    it('keeps attach and the start of the text where they were when the first letter is typed', async () => {
+    it('keeps attach and the key where they were when the first letter is typed; the bolt goes and the field takes its place', async () => {
       await open(width, { key: true });
-      const before = { attach: rect('.btn-attach'), key: rect('.btn-secret'), area: rect('.composer-input') };
+      const before = { attach: rect('.btn-attach'), key: rect('.btn-secret'), area: rect('.composer-input'), bolt: rect('.btn-quick') };
       await type('a');
       for (const [name, sel] of [
         ['attach', '.btn-attach'],
@@ -130,29 +133,60 @@ for (const width of [390, 375])
         ['area', '.composer-input'],
       ] as const) {
         const now = rect(sel);
-        expect(now.left, `${name} left`).toBe(before[name].left);
         expect(now.top, `${name} top`).toBe(before[name].top);
+        if (name !== 'area') expect(now.left, `${name} left`).toBe(before[name].left);
+      }
+      expect(rect('.composer-input').left, 'area left').toBe(before.bolt.left);
+    });
+
+    it('has the microphone as one more small button of attach\'s group, inside the composer and clear of the others in every shape', async () => {
+      await open(width, { key: true, voice: true });
+      for (const [shape, text] of [
+        ['row', ''],
+        ['col', 'one\ntwo'],
+        ['col-key', 'one\ntwo\nthree\nfour'],
+      ] as const) {
+        await type(text);
+        const c = rect('.composer');
+        const row = q('.composer-row');
+        expect(row.scrollWidth, `${shape}: the row does not overflow`).toBeLessThanOrEqual(row.clientWidth);
+        expect(!!stack(), `${shape}: a column or a row`).toBe(shape !== 'row');
+        expect(q('.btn-mic').parentElement, `${shape}: in attach's group`).toBe(q('.btn-attach').parentElement);
+        const mic = rect('.btn-mic');
+        expect([mic.width, mic.height], `${shape}: size`).toEqual([32, 28]);
+        expect(mic.left >= c.left && mic.right <= c.right && mic.top >= c.top && mic.bottom <= c.bottom, `${shape}: inside`).toBe(true);
+        const others = ['.btn-attach', '.btn-secret', '.btn-send', '.btn-quick', '.composer-input'].flatMap((sel) => (host!.querySelector(sel) ? [[sel, rect(sel)] as const] : []));
+        for (const [sel, r] of others) {
+          const apart = mic.right <= r.left || r.right <= mic.left || mic.bottom <= r.top || r.bottom <= mic.top;
+          expect(apart, `${shape}: the microphone clear of ${sel}`).toBe(true);
+        }
       }
     });
 
-    it('puts send where the bolt was, in a row and in a column alike', async () => {
-      await open(width);
+    it('puts the bolt in the row after attach and before the field, 32 x 28, and send always in its own slot, 40 x 36, gone from the column', async () => {
+      await open(width, { key: true });
       const composer = () => rect('.composer');
       const place = (sel: string) => {
         const r = rect(sel);
         return { right: composer().right - r.right, bottom: composer().bottom - r.bottom, width: r.width, height: r.height };
       };
-      expect(host!.querySelector('.btn-send')).toBeNull();
-      const bolt = place('.btn-quick');
-      expect(bolt.width).toBe(40);
-      expect(bolt.height).toBe(36);
+      const bolt = rect('.btn-quick');
+      expect([bolt.width, bolt.height]).toEqual([32, 28]);
+      expect(rect('.btn-attach').right).toBeLessThanOrEqual(bolt.left);
+      expect(rect('.btn-secret').right).toBeLessThanOrEqual(bolt.left);
+      expect(bolt.right).toBeLessThanOrEqual(rect('.composer-input').left);
+      expect(rect('.btn-send').left).toBeGreaterThanOrEqual(rect('.composer-input').right);
+      const slot = place('.btn-send');
+      expect([slot.width, slot.height]).toEqual([40, 36]);
       await type('a');
-      const one = place('.btn-send');
-      expect(one).toEqual(bolt);
+      expect(host!.querySelector('.btn-quick')).toBeNull();
+      expect(place('.btn-send')).toEqual(slot);
       await type('one\ntwo');
-      expect(place('.btn-send')).toEqual(bolt);
+      expect(host!.querySelector('.btn-quick')).toBeNull();
+      expect(place('.btn-send')).toEqual(slot);
       await type('one\ntwo\nthree\nfour');
-      expect(place('.btn-send')).toEqual(bolt);
+      expect(host!.querySelector('.btn-quick')).toBeNull();
+      expect(place('.btn-send')).toEqual(slot);
     });
 
     it('has attach and the key 32 x 28', async () => {

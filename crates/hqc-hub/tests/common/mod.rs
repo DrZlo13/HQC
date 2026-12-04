@@ -119,6 +119,9 @@ pub fn test_timing() -> Timing {
         ask_timeout_s: 600,
         turn_watchdog: None,
         title_request: Duration::from_millis(300),
+        voice_connect: Duration::from_millis(300),
+        voice_idle: Duration::from_millis(400),
+        voice_finish: Duration::from_millis(400),
     }
 }
 
@@ -297,6 +300,7 @@ impl TestHub {
             apns_relay_serve: false,
             native_sign_in: true,
             agent_api: false,
+            voice: None,
             client_dir: None,
             timing,
             limits,

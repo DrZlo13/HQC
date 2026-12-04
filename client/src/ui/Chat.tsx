@@ -8,10 +8,11 @@ import { homeScreenApp, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
 import { keyMatches, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
-import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand } from '../proto';
+import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand, type VoiceInput } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
 import { duringText, type Timeline } from '../timeline';
 import { holdReload } from '../version';
+import { Dictation, canDictate, insertSaid, type VoiceState } from '../voice';
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
 import { ArtifactViewer, type ViewedArtifact } from './attachments';
 import { LimitBar, Limits } from './limits';
@@ -26,6 +27,7 @@ import { ComposerSecret } from './secrets';
 import {
   IconArchive,
   IconAttach,
+  IconMic,
   IconBolt,
   IconCompact,
   IconChevronDown,
@@ -1575,6 +1577,8 @@ export function Chat({
               : undefined
           }
           giveSecret={!system && app.takesSecrets(info?.worker_id) ? (f) => app.api.giveSecret(sessionId, f) : undefined}
+          voice={app.me?.voice_input}
+          onNotice={setNotice}
           quick={
             project && {
               messages: app.quickMessages(project),
@@ -2480,6 +2484,8 @@ export function Composer({
   giveSecret,
   quick,
   onCompactSend,
+  voice,
+  onNotice,
 }: {
   /** What is sent. A promise it returns that is rejected puts the text back into the field (a
    *  side question the hub refused). */
@@ -2539,6 +2545,12 @@ export function Composer({
    *  out: the conversation is compacted, then the text goes. Not for a text that starts with
    *  `/`, which is a command and not a message. */
   onCompactSend?: (text: string) => void;
+  /** Voice input (SPEC 0.318): the hub's (`Me.voice_input`), with it a microphone button beside
+   *  attach, where the browser can capture one. What is said goes into the text at the caret
+   *  where the dictation began, and the text is read-only meanwhile. */
+  voice?: VoiceInput;
+  /** Why a dictation failed, for the chat's notice. */
+  onNotice?: (message: string) => void;
 }) {
   const [text, setText] = useState(initial);
   // Where ArrowUp went in `recall`, while the field shows that message unchanged.
@@ -2585,6 +2597,48 @@ export function Composer({
       insertText.current = null;
     };
   }, [insertText]);
+  const canVoice = voice && canDictate();
+  const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const dictation = useRef<Dictation | null>(null);
+  // Where the dictation began in the field, what was in the field then, and how long the words
+  // put in so far are; and where the caret goes when the field is editable again. Only the
+  // words' range is replaced by the next ones: text that reached the field meanwhile stays.
+  const dictated = useRef({ base: '', start: 0, len: 0, end: null as number | null });
+  const toggleDictation = () => {
+    if (dictation.current) return dictation.current.stop();
+    if (!voice) return;
+    const el = area.current;
+    walk.current = null;
+    dictated.current = { base: text, start: el ? el.selectionStart : text.length, len: 0, end: null };
+    const d = (dictation.current = new Dictation({
+      sampleRate: voice.sample_rate,
+      onText: (said) => {
+        const at = dictated.current;
+        // The spaces around the words are as the field was when the dictation began.
+        const r = insertSaid(at.base, at.start, said);
+        const piece = r.text.slice(at.start, r.text.length - (at.base.length - at.start));
+        const prev = at.len;
+        at.len = piece.length;
+        at.end = r.caret;
+        setText((cur) => cur.slice(0, at.start) + piece + cur.slice(at.start + prev));
+      },
+      onState: (st) => {
+        if (st === 'idle' && dictation.current === d) dictation.current = null;
+        setVoiceState(st);
+      },
+      onError: (reason) => onNotice?.(`Voice input failed: ${reason}`),
+    }));
+    void d.start();
+  };
+  useEffect(() => () => dictation.current?.abort(), []);
+  useEffect(() => {
+    // The dictation ended: the field is editable, the caret after what was said.
+    const end = dictated.current.end;
+    if (voiceState !== 'idle' || end === null) return;
+    dictated.current.end = null;
+    area.current?.focus();
+    area.current?.setSelectionRange(end, end);
+  }, [voiceState]);
   const picker = useRef<HTMLInputElement>(null);
   const [secretOpen, setSecretOpen] = useState(false);
   const addNote = (note: string) => {
@@ -2592,7 +2646,7 @@ export function Composer({
     setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, '')}\n${note}` : note));
     area.current?.focus();
   };
-  const canSend = !wait && (text.trim() !== '' || files.length > 0) && reading === 0;
+  const canSend = !wait && (text.trim() !== '' || files.length > 0) && reading === 0 && voiceState === 'idle';
   // "Compact and send" shows for a message and not for a `/` command. A boolean of its own, since
   // the layout effects below measure the column it stands in.
   const compactShown = !!onCompactSend && canSend && !text.trimStart().startsWith('/');
@@ -2672,10 +2726,11 @@ export function Composer({
       area.current?.focus();
     });
   };
-  // A phone's composer is a row while the text is short and a column (attach, and with four
-  // lines the key, stand over send) once it takes two lines. The shape comes from a hidden
-  // mirror of the field, measured always at the column's width: measuring the field itself would
-  // flip the shape back as soon as the column made the text shorter.
+  // A phone's composer is a row while the text is short and a column (attach, the microphone,
+  // and with four lines the key, Compact when shown, stand over send) once it takes two lines.
+  // The shape comes from a hidden mirror of the field, measured always at the column's width:
+  // measuring the field itself would flip the shape back as soon as the column made the text
+  // shorter.
   const [shape, setShape] = useState<'row' | 'col' | 'col-key'>('row');
   const rowEl = useRef<HTMLDivElement>(null);
   const mirror = useRef<HTMLTextAreaElement>(null);
@@ -2744,6 +2799,21 @@ export function Composer({
       <IconAttach />
     </button>
   );
+  const micButton = canVoice && (
+    <button
+      key="mic"
+      type="button"
+      class={`icon-btn btn-mic ${voiceState === 'recording' ? 'is-recording' : ''} ${voiceState === 'finishing' ? 'is-finishing' : ''}`}
+      aria-label={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'finishing' ? 'Finishing dictation' : 'Dictate'}
+      title={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'finishing' ? 'Finishing dictation…' : 'Dictate the message'}
+      aria-pressed={voiceState === 'recording'}
+      aria-busy={voiceState === 'starting' || voiceState === 'finishing'}
+      disabled={voiceState === 'starting' || voiceState === 'finishing'}
+      onClick={toggleDictation}
+    >
+      {voiceState === 'recording' ? <span class="mic-dot" aria-hidden="true" /> : <IconMic />}
+    </button>
+  );
   const secretButton = giveSecret && (
     <button
       key="secret"
@@ -2803,6 +2873,7 @@ export function Composer({
       rows={1}
       placeholder={placeholder ?? (phone ? 'Message' : 'Message · Enter to send, Shift+Enter for a new line')}
       value={text}
+      readOnly={voiceState !== 'idle'}
       onInput={(e) => edit((e.currentTarget as HTMLTextAreaElement).value)}
       onPaste={(e) => {
         const pasted = [...(e.clipboardData?.files ?? [])];
@@ -2811,6 +2882,9 @@ export function Composer({
         onFiles(pasted);
       }}
       onKeyDown={(e) => {
+        // While dictating the field is the dictation's: readOnly stops typing, and no key may
+        // recall a message, take a command from the list or send in its place.
+        if (voiceState !== 'idle') return;
         if (popup) {
           const n = matches.length;
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -2863,10 +2937,9 @@ export function Composer({
       }}
     />
   );
-  // On a phone the bolt and send share the last slot, the bolt while there is nothing to send:
-  // one button fewer in the row.
+  // On a phone the bolt stands in the row only while there is nothing to send: a quick message
+  // makes sense for an empty field.
   const nothingToSend = text.trim() === '' && files.length === 0 && reading === 0;
-  const slot = phone && quickButtonEl && nothingToSend ? quickButtonEl : send;
   const quote = quoteSelection?.shown && (
     <button
       key="quote"
@@ -3005,19 +3078,21 @@ export function Composer({
               <div key="stack" class="composer-stack" ref={stackEl}>
                 {shape === 'col-key' && secretButton}
                 {attach}
+                {micButton}
                 {compactButton}
-                {slot}
+                {send}
               </div>
             </>
           ) : (
             <>
               {attach}
+              {micButton}
               {secretButton}
-              {!phone && quickButtonEl}
+              {(!phone || nothingToSend) && quickButtonEl}
               {textarea}
               {quote}
               {compactButton}
-              {slot}
+              {send}
             </>
           )}
           {phone && (

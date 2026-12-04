@@ -1,0 +1,205 @@
+// Voice input (SPEC 0.318): the microphone's audio goes to the hub on `/api/voice` as PCM16
+// little-endian mono at the hub's rate (binary messages, ~100 ms each), and the words come back
+// as text frames: `delta {item, text}`, `completed {item, text}` (the whole text of that item,
+// replacing its deltas), `error {message}`, `done`. `{"type":"stop"}` tells the hub the speech
+// has ended.
+
+import workletUrl from './voice.worklet.ts?worker&url';
+
+export type VoiceState = 'idle' | 'starting' | 'recording' | 'finishing';
+
+/** The words heard so far: the completed items and the deltas of the ones still being said, in
+ *  the order the items came. */
+export class Transcript {
+  private readonly items = new Map<string, string>();
+
+  delta(item: string, text: string): void {
+    this.items.set(item, (this.items.get(item) ?? '') + text);
+  }
+
+  completed(item: string, text: string): void {
+    this.items.set(item, text);
+  }
+
+  /** The text of the items, one space between the ones that do not part with their own. */
+  text(): string {
+    let out = '';
+    for (const t of this.items.values()) {
+      if (t === '') continue;
+      out += out === '' || /\s$/.test(out) || /^\s/.test(t) ? t : ` ${t}`;
+    }
+    return out;
+  }
+}
+
+/** `base` with `said` put in at `caret`, a space before it and after it where it would
+ *  otherwise run into a word; and the caret after it. */
+export function insertSaid(base: string, caret: number, said: string): { text: string; caret: number } {
+  if (said === '') return { text: base, caret };
+  const before = base.slice(0, caret);
+  const after = base.slice(caret);
+  const lead = before !== '' && !/\s$/.test(before) ? ' ' : '';
+  const trail = after !== '' && !/^\s/.test(after) ? ' ' : '';
+  const put = lead + said + trail;
+  return { text: before + put + after, caret: before.length + lead.length + said.length };
+}
+
+export function voiceSocketUrl(loc: Location = location): string {
+  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/api/voice`;
+}
+
+/** How long after `stop` the client waits for the hub's `done`: the hub's own wait for the last
+ *  words (10 s, SPEC 0.318) and a margin. */
+export const FINISH_BOUND_MS = 12_000;
+
+/** Whether this browser can capture the microphone and run an audio worklet. */
+export function canDictate(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    !!navigator.mediaDevices?.getUserMedia &&
+    typeof AudioContext !== 'undefined' &&
+    typeof AudioWorkletNode !== 'undefined'
+  );
+}
+
+export interface DictationOptions {
+  /** The PCM rate the hub takes (`Me.voice_input`). */
+  sampleRate: number;
+  /** What was said so far, whole, each time it changes. */
+  onText: (said: string) => void;
+  onState: (state: VoiceState) => void;
+  /** Why the dictation failed; it has ended by then. */
+  onError: (reason: string) => void;
+}
+
+/** One dictation: the microphone and the hub's socket, from the press to `done`. */
+export class Dictation {
+  private readonly transcript = new Transcript();
+  private ctx?: AudioContext;
+  private stream?: MediaStream;
+  private source?: MediaStreamAudioSourceNode;
+  private node?: AudioWorkletNode;
+  private socket?: WebSocket;
+  private state: VoiceState = 'idle';
+  private over = false;
+  private finishTimer?: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly opts: DictationOptions) {}
+
+  /** Starts listening. The audio context is made before anything is awaited, as Safari wants it
+   *  made in the press. */
+  async start(): Promise<void> {
+    this.set('starting');
+    try {
+      const ctx = (this.ctx = new AudioContext());
+      const stream = (this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      }));
+      if (this.over) return this.release();
+      await Promise.all([ctx.resume(), ctx.audioWorklet.addModule(workletUrl)]);
+      if (this.over) return this.release();
+      const socket = (this.socket = new WebSocket(voiceSocketUrl()));
+      socket.binaryType = 'arraybuffer';
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => resolve();
+        socket.onerror = () => reject(new Error('the hub did not open the voice connection'));
+      });
+      if (this.over) return this.release();
+      socket.onmessage = (e) => this.heard(e.data);
+      socket.onerror = () => this.fail('the voice connection broke');
+      socket.onclose = () => this.end();
+      const node = (this.node = new AudioWorkletNode(ctx, 'voice-capture', {
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        processorOptions: { rate: this.opts.sampleRate },
+      }));
+      node.port.onmessage = (e) => this.frame(e.data);
+      // The worklet is pulled only while it leads to the destination: through a muted gain, so
+      // the microphone is not played back.
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      (this.source = ctx.createMediaStreamSource(stream)).connect(node).connect(mute).connect(ctx.destination);
+      this.set('recording');
+    } catch (e) {
+      this.fail(e instanceof DOMException && e.name === 'NotAllowedError' ? 'microphone access was denied' : e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** The speech has ended: what the worklet holds goes to the hub, then the stop; the dictation
+   *  ends with the hub's `done`. */
+  stop(): void {
+    if (this.state !== 'recording') return;
+    this.set('finishing');
+    // The hub answers `done` within its own wait; a hub that does not is given up on.
+    this.finishTimer = setTimeout(() => this.fail('the speech recognizer did not finish'), FINISH_BOUND_MS);
+    // Nothing more reaches the worklet: what it holds is the last of the speech.
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.source?.disconnect();
+    this.node?.port.postMessage('flush');
+  }
+
+  /** The dictation is dropped, e.g. the field is gone: nothing more is sent or told. */
+  abort(): void {
+    this.over = true;
+    this.release();
+  }
+
+  private frame(data: unknown): void {
+    if (data === 'flushed') {
+      this.socket?.send('{"type":"stop"}');
+    } else if (data instanceof ArrayBuffer && this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(data);
+    }
+  }
+
+  private heard(data: unknown): void {
+    if (typeof data !== 'string') return;
+    let f: { type?: unknown; item?: unknown; text?: unknown; message?: unknown };
+    try {
+      f = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if ((f.type === 'delta' || f.type === 'completed') && typeof f.item === 'string' && typeof f.text === 'string') {
+      if (f.type === 'delta') this.transcript.delta(f.item, f.text);
+      else this.transcript.completed(f.item, f.text);
+      this.opts.onText(this.transcript.text());
+    } else if (f.type === 'error') {
+      this.fail(typeof f.message === 'string' ? f.message : 'the speech recognizer failed');
+    } else if (f.type === 'done') {
+      this.end();
+    }
+  }
+
+  private fail(reason: string): void {
+    if (this.over) return;
+    this.release();
+    this.opts.onError(reason);
+    this.set('idle');
+  }
+
+  private end(): void {
+    if (this.over) return;
+    // The hub closed the socket before the stop: the dictation broke off.
+    if (this.state === 'recording') return this.fail('the voice connection closed');
+    this.release();
+    this.set('idle');
+  }
+
+  private set(state: VoiceState): void {
+    this.state = state;
+    this.opts.onState(state);
+  }
+
+  private release(): void {
+    this.over = true;
+    clearTimeout(this.finishTimer);
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.node?.disconnect();
+    if (this.socket) {
+      this.socket.onmessage = this.socket.onerror = this.socket.onclose = null;
+      this.socket.close();
+    }
+    void this.ctx?.close().catch(() => {});
+  }
+}

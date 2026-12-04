@@ -392,6 +392,11 @@ export function NewChatWindow({
         onFiles={addFiles}
         onRemove={(i) => setFiles((cur) => cur.filter((_, j) => j !== i))}
         onSend={send}
+        voice={app.me?.voice_input}
+        onNotice={(m) => {
+          setNotice(m);
+          setWay(null);
+        }}
       />
     </section>
   );

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.316, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
+Version 0.317, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4066,9 +4066,40 @@ absolute path, and on `~/…` when the client knows the home folder of the sessi
 (`/Users/<name>`, `/home/<name>` or `/root` at the start of the session's folder), ⌘-click
 (Ctrl-click elsewhere) opens `vscode://file/<path>[:line[:col]]` instead, as the header's Open in
 VS Code does, and the tooltip says "<path> · click to copy, ⌘-click to open in VS Code". A
-relative path is only copied. Paths in prose and in code blocks stay text. A link of any other
-scheme than http, https and mailto (`javascript:`, `data:`, …) is its text alone, never its URL
-and never an `href`.
+relative path is only copied. In the macOS app (since 0.317), which gives the page the script
+message handler `hqcOpen`, a click on a path that has such a VS Code link hands it to the app
+(the path without its line, `~/` resolved as for the link) and copies nothing; a right click (on
+a Mac also Control-click) copies any path and says "Copied", unless the click is inside a
+selection (then the chat's menu of the selection stays); ⌘-click opens VS Code as before; the
+tooltip says "<path> · click to open, right-click to copy, ⌘-click to open in VS Code". The app
+answers only the server's own page (not a frame inside it). It opens the path only when macOS
+knows its type as an image, audio or video, a PDF or a 3D model (STL), with the default app of
+that type, or as plain text that is not a script (Markdown, source code, logs), JSON, CSV, HTML, a
+zip, gzip, bzip2, tar, 7z, RAR or xz archive that is not an executable (a `.jar`), or a folder,
+with the default app of that family (of plain text, JSON, HTML, the archive, a folder): an app may
+declare its own format inside one of those (on one Mac a media-key app's JavaScript strategy as
+source code, which it imports when it opens it; a VPN client's profile as plain text; Mail its
+mailboxes as folders), so the app of the file's own type is never used there. Players declare
+their own media types (a video player `.mkv`), so images, audio and video, PDF and 3D models keep
+the app of their type, and an app put on the Mac and registered with Launch Services gets the
+files of a type it declares inside those (a limitation: placing and registering it takes running
+a command first). The app is taken for the type, never for the file, which can
+name its own (Open With for this document in Finder, an extended attribute an archive restores),
+and it must be neither Terminal nor one in `/System/Library/CoreServices` other than Finder and
+Archive Utility (those install, mount, launch or run what they open: Installer,
+DiskImageMounter, ProfileHelper, JavaLauncher). Anything else
+(an extension macOS does not know, XML and YAML, 3MF, STEP…) is selected in Finder and the path
+says "Shown in Finder": the path comes from an agent's text, and many files run something when
+opened (a program or a script, a Terminal settings file its command, an alias the app it points
+to, a location file its link, a package its installer, a profile its installation, a Java Web
+Start file its program), and the wider families `public.text` and `public.archive` hold many of
+those. A `.ts` or `.mts` file, which macOS takes for an MPEG-2 transport stream, opens in the app
+for plain text unless its first two packets start with the stream's sync byte (TypeScript). A path not
+on this Mac says "Not found on this Mac" (a path of another machine's session that exists here
+too opens the file of this Mac, as ⌘-click does), any other failure "Open failed". In a browser
+nothing changes. Paths in prose and in code blocks stay text. A link of any other scheme than
+http, https and mailto (`javascript:`, `data:`, …) is its text alone, never its URL and never an
+`href`.
 `permission_mode` and `effective_permission_mode` (since 0.42, T38): §3 Session; absent —
 null. The client shows the mode in the chat header as a round pill beside the state:
 `effective_permission_mode`, else `permission_mode`; "Auto" and (since 0.129) "Allow all" in
@@ -10336,6 +10367,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.316 → 0.317 (a path in an agent's message opens in the macOS app)
+§6: in the macOS app a path in an agent's message could only be copied or opened in VS Code, so a
+video or an image the agent made on this Mac had to be found in Finder by hand. The app now gives
+the page the script message handler `hqcOpen` (with a reply), answered only for the server's own
+page: it opens the path when its type only shows — images, audio and video, PDF and 3D models
+with the default app of the type; plain text other than scripts, JSON, CSV, HTML, the common
+archives other than executables and folders with the default app of their family, as apps declare
+formats they import inside those; TypeScript named `.ts`/`.mts`, which macOS takes for video, in
+the app for plain text — when that app, taken for the type and not for the file, is neither
+Terminal nor a CoreServices app other than Finder and Archive Utility, and replies `opened`,
+selects anything else in Finder (`revealed`), or replies `missing` (not on this Mac) or `failed`.
+Where the handler is, the client hands it a path with a VS Code link on a click, copies any path
+on a right click (a Control-click on a Mac) outside a selection — on the press, as
+WebKit refuses the clipboard to a `contextmenu` handler — and keeps ⌘-click for VS Code; in a
+browser and in an older app nothing changes.
+
 ### 0.315 → 0.316 (Compact and send)
 §6, §17.2: a button "Compact and send" before Send while the header shows "cache expired" of an
 idle Claude Code session (not a room, not held by VS Code), for a text that is no `/` command: the

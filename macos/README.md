@@ -3,7 +3,13 @@
 A native macOS app that shows the hqc web client in its own window instead of a browser tab:
 Swift, AppKit and WKWebView, built with SwiftPM. Logins persist between launches. Links to other
 sites open in the default browser, VS Code's links (Open in VS Code, a ⌘-clicked path) in VS
-Code; the app never opens a second window.
+Code; a path in an agent's message opens on a click when macOS knows it as an image, audio or
+video, a PDF or a 3D model (STL) (with the default app of its type), or as plain text (not a
+script), JSON, CSV, HTML, a common archive (zip, gzip, bzip2, tar, 7z, RAR, xz; not a program) or
+a folder, which open with the default app of plain text, JSON, HTML, that archive or folders, never
+with an app that claims the file's own type; anything else, and a file whose app would be Terminal or a
+system app that installs or mounts what it opens, is shown in Finder. A right click copies the
+path. The app never opens a second window.
 
 The window's title bar is the colour of the page's project bar (of the page itself where the
 client shows none) and holds, after the window buttons, ‹ › (the page's back and forward, as

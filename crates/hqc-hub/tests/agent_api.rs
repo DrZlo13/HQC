@@ -543,42 +543,131 @@ async fn some_changes_ask_in_every_mode() {
     hub.finish().await;
 }
 
-/// Removing a workspace's folder from the worker asks the owner whatever the mode, in the plain
-/// and the percent-encoded spelling of the key; archiving its sessions does not.
+/// A delete the owner cannot undo, called in `auto`: a card to the owner (its `api` names the
+/// call), not the call at once; after "Deny" the agent gets `{denied: true}`. The caller checks
+/// that what the path names is still there.
+async fn deny_a_delete_in_auto(hub: &TestHub, a: &mut Agent, path: &str) {
+    set_mode(hub, &a.sid, "auto").await;
+    let rid = rid();
+    let f = api(a, &rid, json!({"method": "DELETE", "path": path})).await;
+    assert_eq!(f["type"], "ack", "{path}: {f}");
+    let events = hub.events(&a.sid).await;
+    let card = of_type(&events, "approval.request")
+        .into_iter()
+        .find(|e| e["payload"]["request_id"] == rid.as_str())
+        .unwrap_or_else(|| panic!("{path}: no card in {events:?}"));
+    assert_eq!(
+        card["payload"]["api"],
+        json!({"method": "DELETE", "path": path})
+    );
+    let r = answer(hub, a, &rid, "deny").await;
+    assert_eq!(r["result"], json!({"denied": true}), "{path}: {r}");
+}
+
+/// A workspace of the agent's worker in the session's project, as a row.
+async fn a_workspace(hub: &TestHub, a: &Agent) -> Uuid {
+    let (project, owner, worker): (Uuid, Uuid, Uuid) =
+        sqlx::query_as("SELECT project_id, owner_id, worker_id FROM sessions WHERE id = $1")
+            .bind(a.sid.parse::<Uuid>().unwrap())
+            .fetch_one(&hub.app.db)
+            .await
+            .unwrap();
+    let ws = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO workspaces (id, project_id, owner_id, worker_id, path)
+         VALUES ($1, $2, $3, $4, '/w/victim')",
+    )
+    .bind(ws)
+    .bind(project)
+    .bind(owner)
+    .bind(worker)
+    .execute(&hub.app.db)
+    .await
+    .unwrap();
+    ws
+}
+
+async fn rows(hub: &TestHub, table: &str, id: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE id = $1"))
+        .bind(id.parse::<Uuid>().unwrap())
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap()
+}
+
+/// A session's delete asks the owner in `auto`; denied, the session stays.
 #[tokio::test]
-async fn removing_a_workspaces_folder_asks_in_every_mode() {
+async fn deleting_a_session_asks_in_auto() {
     let hub = agent_hub().await;
     let mut a = agent(&hub).await;
-    set_mode(&hub, &a.sid, "allow_all").await;
-    let ws = Uuid::now_v7();
-    for q in [
-        "remove_folder=1",
-        "force=true",
-        "x=1&remove_folder",
-        "remo%76e_folder=1",
-    ] {
-        let rid = rid();
-        let f = api(
-            &mut a,
-            &rid,
-            json!({"method": "DELETE", "path": format!("/api/workspaces/{ws}?{q}")}),
-        )
-        .await;
-        assert_eq!(f["type"], "ack", "{q}: {f}");
-        let r = answer(&hub, &mut a, &rid, "deny").await;
-        assert_eq!(r["result"], json!({"denied": true}), "{q}: {r}");
+    let b = hub.create_session("Victim").await;
+    deny_a_delete_in_auto(&hub, &mut a, &format!("/api/sessions/{b}")).await;
+    assert_eq!(rows(&hub, "sessions", &b).await, 1);
+    hub.finish().await;
+}
+
+/// A project's delete asks the owner in `auto`; denied, the project stays.
+#[tokio::test]
+async fn deleting_a_project_asks_in_auto() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let (s, p) = hub.post("/api/projects", json!({"name": "Victim"})).await;
+    assert_eq!(s, 201, "{p}");
+    let id = p["id"].as_str().unwrap();
+    deny_a_delete_in_auto(&hub, &mut a, &format!("/api/projects/{id}")).await;
+    assert_eq!(rows(&hub, "projects", id).await, 1);
+    hub.finish().await;
+}
+
+/// A workspace's delete asks the owner in `auto`, also of the record alone and with its sessions
+/// archived, and with the folder removed; denied, the workspace stays.
+#[tokio::test]
+async fn deleting_a_workspace_asks_in_auto() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let ws = a_workspace(&hub, &a).await;
+    for q in ["", "?archive_sessions=true", "?remove_folder=1"] {
+        deny_a_delete_in_auto(&hub, &mut a, &format!("/api/workspaces/{ws}{q}")).await;
     }
-    let f = api(
+    assert_eq!(rows(&hub, "workspaces", &ws.to_string()).await, 1);
+    hub.finish().await;
+}
+
+/// A workspace key's delete asks the owner in `auto`; denied, nothing goes to the worker.
+#[tokio::test]
+async fn deleting_a_workspace_key_asks_in_auto() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let ws = a_workspace(&hub, &a).await;
+    deny_a_delete_in_auto(
+        &hub,
         &mut a,
-        &rid(),
-        json!({"method": "DELETE", "path": format!("/api/workspaces/{ws}?archive_sessions=true")}),
+        &format!("/api/workspaces/{ws}/keys/id_ed25519"),
     )
     .await;
-    assert_eq!(
-        result(&f)["status"],
-        404,
-        "runs, and the hub says no such workspace: {f}"
+    let frames = a.w.within(std::time::Duration::from_millis(300)).await;
+    assert!(
+        frames.iter().all(|f| f["type"] != "workspace.key_delete"),
+        "{frames:?}"
     );
+    hub.finish().await;
+}
+
+/// A schedule's delete asks the owner in `auto`; denied, the schedule stays.
+#[tokio::test]
+async fn deleting_a_schedule_asks_in_auto() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let (s, v) = hub
+        .post(
+            "/api/schedules",
+            json!({"session_id": a.sid, "cron": "0 9 * * *", "message": "Morning report"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let id = v["id"].as_str().unwrap();
+    deny_a_delete_in_auto(&hub, &mut a, &format!("/api/schedules/{id}")).await;
+    assert_eq!(rows(&hub, "scheduled_messages", id).await, 1);
     hub.finish().await;
 }
 

@@ -84,7 +84,6 @@ const CHANGES: &[(&str, &str, Class)] = &[
     ("POST", "/api/sessions/{id}/pause", Class::Change),
     ("POST", "/api/sessions/{id}/resume", Class::Change),
     ("POST", "/api/sessions/{id}/restart", Class::Change),
-    ("DELETE", "/api/sessions/{id}", Class::Change),
     ("PATCH", "/api/sessions/{id}", Class::Change),
     ("PUT", "/api/sessions/{id}/favorite", Class::Change),
     ("DELETE", "/api/sessions/{id}/favorite", Class::Change),
@@ -107,7 +106,6 @@ const CHANGES: &[(&str, &str, Class)] = &[
     // session list are its `session_order`.
     ("POST", "/api/projects", Class::Change),
     ("PATCH", "/api/projects/{id}", Class::Change),
-    ("DELETE", "/api/projects/{id}", Class::Change),
     ("POST", "/api/projects/{id}/archive", Class::Change),
     ("POST", "/api/projects/{id}/unarchive", Class::Change),
     ("PUT", "/api/projects/{id}/favorite", Class::Change),
@@ -117,11 +115,17 @@ const CHANGES: &[(&str, &str, Class)] = &[
     ("PATCH", "/api/me", Class::Change),
     // Workspaces, schedules, MCP servers.
     ("PATCH", "/api/workspaces/{id}", Class::Change),
-    ("DELETE", "/api/workspaces/{id}", Class::Change),
-    ("DELETE", "/api/workspaces/{id}/keys/{id}", Class::Change),
     ("PATCH", "/api/schedules/{id}", Class::Change),
-    ("DELETE", "/api/schedules/{id}", Class::Change),
     ("POST", "/api/mcp/servers/{id}/test", Class::Change),
+    // A delete the owner cannot undo: asked in every mode. A session's or a project's goes from
+    // the hub for good (a project's with its sessions, whose agents are stopped); a workspace's,
+    // also of the record alone; a workspace key's removes a credential on the worker that holds
+    // the workspace; a schedule's.
+    ("DELETE", "/api/sessions/{id}", Class::AlwaysAsk),
+    ("DELETE", "/api/projects/{id}", Class::AlwaysAsk),
+    ("DELETE", "/api/workspaces/{id}", Class::AlwaysAsk),
+    ("DELETE", "/api/workspaces/{id}/keys/{id}", Class::AlwaysAsk),
+    ("DELETE", "/api/schedules/{id}", Class::AlwaysAsk),
     // What gives agents more, or reaches past the session's own machine: asked in every mode.
     // A move may land a session in another environment or a folder that is no workspace yet,
     // which `hqc_move` asks the owner for in every mode.
@@ -160,13 +164,12 @@ const CHANGES: &[(&str, &str, Class)] = &[
     ("DELETE", "/api/providers/{id}", Class::AlwaysAsk),
 ];
 
-/// Whether the body or the query of a listed change makes it ask in every mode (SPEC 0.314): a
-/// session's permission mode, auto-approval, approver, browser or agent settings (any field of
-/// its `PATCH` but the title, the model and the provider); a text that reaches agents later in
-/// the user's name or in every agent's tool description (the user's reactions, agent reactions
-/// and quick messages, a project's quick messages); a workspace's delete that removes the folder
-/// from the worker (its key in any spelling).
-fn raised(method: &str, pattern: &str, query: Option<&str>, body: Option<&Value>) -> bool {
+/// Whether the body of a listed change makes it ask in every mode (SPEC 0.314): a session's
+/// permission mode, auto-approval, approver, browser or agent settings (any field of its `PATCH`
+/// but the title, the model and the provider); a text that reaches agents later in the user's name
+/// or in every agent's tool description (the user's reactions, agent reactions and quick
+/// messages, a project's quick messages).
+fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
     let has_any = |keys: &[&str]| {
         body.and_then(Value::as_object)
             .is_some_and(|b| keys.iter().any(|k| b.contains_key(*k)))
@@ -183,14 +186,6 @@ fn raised(method: &str, pattern: &str, query: Option<&str>, body: Option<&Value>
             "quick_messages",
         ]),
         ("PATCH", "/api/projects/{id}") => has_any(&["quick_messages"]),
-        ("DELETE", "/api/workspaces/{id}") => query.is_some_and(|q| {
-            q.split('&').any(|kv| {
-                matches!(
-                    decoded_key(kv.split('=').next().unwrap_or("")).as_str(),
-                    "remove_folder" | "force"
-                )
-            })
-        }),
         _ => false,
     }
 }
@@ -243,32 +238,6 @@ fn segment_fits(s: &str) -> bool {
 fn matches(pattern: &str, segs: &[&str]) -> bool {
     let want: Vec<&str> = pattern.trim_start_matches('/').split('/').collect();
     want.len() == segs.len() && want.iter().zip(segs).all(|(w, s)| *w == "{id}" || w == s)
-}
-
-/// A key of a query string as the router reads it: `+` is a space, `%xx` a byte.
-fn decoded_key(k: &str) -> String {
-    let raw = k.replace('+', " ");
-    let b = raw.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        match (
-            b[i],
-            b.get(i + 1).and_then(|c| hex(*c)),
-            b.get(i + 2).and_then(|c| hex(*c)),
-        ) {
-            (b'%', Some(h), Some(l)) => {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-            }
-            (c, _, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Checks the call: the method, the path (`/api/` and segments of letters, digits and `._~:-`,
@@ -331,7 +300,7 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
             "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room or schedule have their own tools; answering a request and a secret are the user's)"
         )));
     };
-    let class = if raised(method, pattern, query, a.body.as_ref()) {
+    let class = if raised(method, pattern, a.body.as_ref()) {
         &Class::AlwaysAsk
     } else {
         class
@@ -783,7 +752,6 @@ mod tests {
     #[test]
     fn changes_are_listed_by_method_and_route() {
         assert_eq!(class("POST", "/api/sessions/x/archive"), Ok(Class::Change));
-        assert_eq!(class("delete", "/api/sessions/x"), Ok(Class::Change));
         assert_eq!(class("POST", "/api/projects"), Ok(Class::Change));
         assert_eq!(class("PATCH", "/api/schedules/x"), Ok(Class::Change));
         assert_eq!(class("POST", "/api/mcp/servers/x/test"), Ok(Class::Change));
@@ -803,7 +771,10 @@ mod tests {
             ("PATCH", "/api/me"),
             ("PATCH", "/api/sessions/x"),
             ("POST", "/api/sessions/x/inputs/y/withdraw"),
-            ("DELETE", "/api/projects/x"),
+            ("POST", "/api/sessions/x/archive"),
+            ("PUT", "/api/sessions/x/read_cursor"),
+            ("POST", "/api/sessions/x/stop"),
+            ("POST", "/api/sessions/x/pause"),
         ] {
             assert_eq!(class(m, p), Ok(Class::Change), "{m} {p}");
         }
@@ -835,27 +806,19 @@ mod tests {
         }
     }
 
+    /// A delete the owner cannot undo asks in every mode, whatever its query.
     #[test]
-    fn removing_a_workspace_folder_always_asks() {
-        assert_eq!(class("DELETE", "/api/workspaces/x"), Ok(Class::Change));
-        assert_eq!(
-            class("DELETE", "/api/workspaces/x?archive_sessions=true"),
-            Ok(Class::Change)
-        );
-        for q in [
-            "remove_folder=1",
-            "force=1",
-            "a=1&force=true",
-            "remove_folder",
-            "remo%76e_folder=1",
-            "fo%72ce=1",
-            "remove%5Ffolder=1",
+    fn a_delete_always_asks() {
+        for p in [
+            "/api/sessions/x",
+            "/api/projects/x",
+            "/api/workspaces/x",
+            "/api/workspaces/x?archive_sessions=true",
+            "/api/workspaces/x?remove_folder=1",
+            "/api/workspaces/x/keys/id_ed25519",
+            "/api/schedules/x",
         ] {
-            assert_eq!(
-                class("DELETE", &format!("/api/workspaces/x?{q}")),
-                Ok(Class::AlwaysAsk),
-                "{q}"
-            );
+            assert_eq!(class("DELETE", p), Ok(Class::AlwaysAsk), "{p}");
         }
     }
 

@@ -760,18 +760,20 @@ pub const TOOLS: &[Tool] = &[
             /restart, /fork, /takeover, /background, /retry, \
             /tasks/{task}/stop, /inputs/{event}/withdraw, /inputs/{event}/now; PATCH \
             /api/sessions/{id} (title, model, provider_id); PUT /api/sessions/{id}/read_cursor; \
-            PUT, DELETE /api/sessions/{id}/favorite; DELETE /api/sessions/{id}\n\
-            - projects and lists: POST /api/projects; PATCH, DELETE /api/projects/{id}; POST \
+            PUT, DELETE /api/sessions/{id}/favorite\n\
+            - projects and lists: POST /api/projects; PATCH /api/projects/{id}; POST \
             /api/projects/{id}/archive, /unarchive; PUT, DELETE /api/projects/{id}/favorite; \
             PUT /api/projects/{id}/session_order (the order and the sections of its session \
             list); PUT /api/me/project_order; PATCH /api/me (the user's settings)\n\
-            - PATCH, DELETE /api/workspaces/{id}; DELETE /api/workspaces/{id}/keys/{name}; \
-            PATCH, DELETE /api/schedules/{id}; POST /api/mcp/servers/{id}/test; POST \
-            /api/cards/{id}/press, /stop; DELETE /api/artifacts/{id}/publication\n\
-            In every mode the user is asked first for what gives agents more:\n\
+            - PATCH /api/workspaces/{id}; PATCH /api/schedules/{id}; POST \
+            /api/mcp/servers/{id}/test; POST /api/cards/{id}/press, /stop; DELETE \
+            /api/artifacts/{id}/publication\n\
+            In every mode the user is asked first for a delete that cannot be undone and for what \
+            gives agents more:\n\
+            - DELETE /api/sessions/{id}, /api/projects/{id}, /api/workspaces/{id} (with any \
+            query), /api/workspaces/{id}/keys/{name}, /api/schedules/{id}\n\
             - POST /api/workspaces; POST, DELETE folder rules under /api/workspaces/{id}/rules; \
-            DELETE /api/workspaces/{id} with `remove_folder` or `force`; POST \
-            /api/sessions/{id}/move\n\
+            POST /api/sessions/{id}/move\n\
             - PATCH /api/sessions/{id} with any other field (permission mode, auto-approval, \
             approver, browser, agent settings); PATCH /api/me with `reactions`, \
             `agent_reactions`, `agent_reactions_enabled` or `quick_messages`, PATCH \

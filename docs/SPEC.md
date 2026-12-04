@@ -4979,26 +4979,32 @@ Tools act with the session owner's rights; the agent has no rights of its own.
     takeover|background|retry`, `POST /api/sessions/{id}/tasks/{task}/stop`, `POST
     /api/sessions/{id}/inputs/{event}/withdraw|now`, `PATCH /api/sessions/{id}` with no field
     but `title`, `model` and `provider_id`, `PUT /api/sessions/{id}/read_cursor`, `PUT` and
-    `DELETE /api/sessions/{id}/favorite`, `DELETE /api/sessions/{id}`;
-  - projects and the lists: `POST /api/projects`, `PATCH` and `DELETE /api/projects/{id}`, `POST
+    `DELETE /api/sessions/{id}/favorite`;
+  - projects and the lists: `POST /api/projects`, `PATCH /api/projects/{id}`, `POST
     /api/projects/{id}/archive|unarchive`, `PUT` and `DELETE /api/projects/{id}/favorite`, `PUT
     /api/projects/{id}/session_order` (the order and the sections of the list, §6), `PUT
     /api/me/project_order`, `PATCH /api/me` (but the fields below);
-  - `PATCH` and `DELETE /api/workspaces/{id}`, `DELETE /api/workspaces/{id}/keys/{name}`, `PATCH`
-    and `DELETE /api/schedules/{id}`, `POST /api/mcp/servers/{id}/test`, `POST
-    /api/cards/{id}/press|stop` (a stop without the note that the user stopped the card, §7
-    `hqc_card`), `DELETE /api/artifacts/{id}/publication`.
+  - `PATCH /api/workspaces/{id}`, `PATCH /api/schedules/{id}`, `POST /api/mcp/servers/{id}/test`,
+    `POST /api/cards/{id}/press|stop` (a stop without the note that the user stopped the card,
+    §7 `hqc_card`), `DELETE /api/artifacts/{id}/publication`.
 
   A room's Stop made so tells its senders "stopped by an agent through hqc_api" (§7.1.1); a
   session's Stop, and a room's agents at its Stop, are stopped as by the owner's `quiet` Stop
   (§17.2), so an input a worker drops is told to its agent as dropped at the owner's Stop.
 
+  A delete the owner cannot undo asks the owner in every mode, a card in `auto` and `allow_all`
+  too: `DELETE /api/sessions/{id}` and `DELETE /api/projects/{id}` (the hub's copy goes for
+  good, a project's with its sessions, whose agents are stopped), `DELETE /api/workspaces/{id}`
+  with any query (the record alone, its sessions archived, its folder removed), `DELETE
+  /api/workspaces/{id}/keys/{name}` (a credential on the worker that holds the workspace) and
+  `DELETE /api/schedules/{id}`. Archiving, a favorite, an order, the read cursor, Stop and pause
+  can be undone and follow the mode.
+
   What gives agents more, or reaches past the session's own machine, asks the owner in every
   mode: `POST /api/workspaces`; `POST /api/workspaces/{id}/rules` and `DELETE
-  /api/workspaces/{id}/rules/{rule}`; `DELETE /api/workspaces/{id}` whose query has
-  `remove_folder` or `force` (the key in any spelling); `POST /api/sessions/{id}/move` (it may
-  land the session in another environment or in a folder that is no workspace yet, which
-  `hqc_move` asks for in every mode); a `PATCH /api/sessions/{id}` with any other field
+  /api/workspaces/{id}/rules/{rule}`; `POST /api/sessions/{id}/move` (it may land the session
+  in another environment or in a folder that is no workspace yet, which `hqc_move` asks for in
+  every mode); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
   `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled` or
   `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
@@ -9990,12 +9996,13 @@ is not asked, does not see the question or the answer, and does not work on it.
   (`HQC_PUBLISH_BASE`, since 0.209) is public too, published files only (§12).
 - `hqc_api` (since 0.314, §7): off unless `HQC_AGENT_API=1` on the hub. The agent's call goes
   through the router as the owner, so it has the owner's rights over `/api/*` that the list of
-  §7 names and no more: reads, the web client's buttons by the session's mode, what gives agents
-  more (a folder or a folder rule, a move, a session's mode or approver, a text that later goes
-  to agents in the owner's name, a worker, an MCP server, a skill, a model provider) always by
-  the owner's card, nothing else; a path is checked by segments before it is routed; the answer
-  is at most 64 KiB, an MCP server's `url` its scheme and host only; one open `api` card per
-  session.
+  §7 names and no more: reads, the web client's buttons by the session's mode, a delete the
+  owner cannot undo (a session, a project, a workspace, a workspace key, a schedule) and what
+  gives agents more (a folder or a folder rule, a move, a session's mode or approver, a text that
+  later goes to agents in the owner's name, a worker, an MCP server, a skill, a model provider)
+  always by the owner's card, nothing else; a path is checked by segments before it is routed;
+  the answer is at most 64 KiB, an MCP server's `url` its scheme and host only; one open `api`
+  card per session.
   Limitation: the agent's reads share the owner's rate limits (search 30 a minute, enroll code
   lookup 30 a minute, §6), so an agent can use them up for the owner's browser; and a read of
   `/api/*` returns whatever the owner may read, including other sessions' history, so give the
@@ -10233,7 +10240,8 @@ without a hub each of these would have to be done peer-to-peer.
 Agents drove the owner's browser on the web client because `/api/*` is behind sign-in. Now
 `hqc_api(method, path, body?)` (§7) calls it as the session's owner: every `GET` freely, what the
 user does with the web client's buttons (favorites, the sections and order of the lists, a
-session's title and model, settings) by the session's mode and the turn's cap, what gives agents
+session's title and model, settings) by the session's mode and the turn's cap, a delete the owner
+cannot undo (a session, a project, a workspace, a workspace key, a schedule) and what gives agents
 more (a move, a session's mode, a text that later goes to agents in the owner's name, workers,
 MCP servers, skills, providers) always by the owner's card, the rest refused. Off unless the hub
 has `HQC_AGENT_API=1` (§20), and then only for an unrestricted session of a worker its owner owns,

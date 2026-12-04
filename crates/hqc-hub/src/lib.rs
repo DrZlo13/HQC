@@ -55,6 +55,7 @@ pub mod skills;
 pub mod spawn;
 pub mod state;
 pub mod titles;
+pub mod voice;
 pub mod watchdog;
 pub mod worker_ws;
 pub mod workspaces;
@@ -266,6 +267,7 @@ pub fn router(app: AppState) -> Router {
             axum::routing::patch(schedules::patch).delete(schedules::delete),
         )
         .route("/api/ws", get(client_ws::handler))
+        .route("/api/voice", get(voice::handler))
         .route("/worker/enroll", post(api::worker_enroll))
         .route("/worker/enroll/poll", post(api::worker_enroll_poll))
         .route("/worker/ws", get(worker_ws::handler));

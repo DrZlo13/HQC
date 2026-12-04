@@ -1538,6 +1538,17 @@ pub struct Me {
     /// the input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, `0` no bar; 70 from hubs before it.
     #[serde(default = "default_limit_notice_percent")]
     pub limit_notice_percent: u8,
+    /// Voice input (SPEC 0.318): present only when the hub has `HQC_ASR_URL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_input: Option<VoiceInput>,
+}
+
+/// The hub's voice input (`GET /api/voice`, SPEC 0.318).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VoiceInput {
+    /// The rate, in Hz, of the PCM16 mono audio the client sends on `/api/voice`.
+    pub sample_rate: u32,
 }
 
 fn yes() -> bool {
@@ -2159,11 +2170,19 @@ mod tests {
         assert_eq!(m.agent_reactions.as_ref().unwrap()[1].emoji, "🚧");
         assert_eq!(m.agent_reactions_enabled, Some(false));
         assert_eq!(me.limit_notice_percent, 90);
+        assert_eq!(
+            me.voice_input,
+            Some(VoiceInput {
+                sample_rate: 24_000
+            })
+        );
         let mut old: Value =
             serde_json::from_str(include_str!("../examples/wire/api.me.json")).unwrap();
         old.as_object_mut().unwrap().remove("limit_notice_percent");
+        old.as_object_mut().unwrap().remove("voice_input");
         let old: Me = serde_json::from_value(old).unwrap();
         assert_eq!(old.limit_notice_percent, 70, "a hub before it");
+        assert_eq!(old.voice_input, None, "absent when voice input is off");
         assert!(serde_json::from_str::<PatchMe>(r#"{"project_sort":"Name"}"#).is_err());
         for o in [ProjectSort::Custom, ProjectSort::Name, ProjectSort::Recent] {
             assert_eq!(ProjectSort::parse(o.as_str()), Some(o));

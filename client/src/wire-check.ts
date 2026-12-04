@@ -100,6 +100,7 @@ export type WireChecks = [
   Ok<Fields<P.WaitingSession, W.WaitingSession>>,
   Ok<Fields<P.OpenRequest, W.OpenRequest>>,
   Ok<Fields<P.Me, W.Me>>,
+  Ok<Fields<P.VoiceInput, W.VoiceInput>>,
   // The client takes the fields of `agent` it needs up into the session.
   Ok<Fields<Omit<P.SessionInfo, AgentFields> & { agent: unknown }, W.Session, SessionIgnored>>,
   Ok<Fields<Pick<P.SessionInfo, AgentFields>, W.Agent, AgentIgnored>>,

@@ -35,10 +35,12 @@ interface Opts {
   compact?: boolean;
   /** A computer's composer, not a phone's. */
   desktop?: boolean;
+  /** The hub has voice input (SPEC 0.318). */
+  voice?: boolean;
 }
 
 /** A phone's composer at `width` px, as the chat shows it. */
-async function open(width: number, { quick = true, key = false, quote = false, compact = false, desktop = false }: Opts = {}) {
+async function open(width: number, { quick = true, key = false, quote = false, compact = false, desktop = false, voice = false }: Opts = {}) {
   await page.viewport(width, 800);
   const el = (host = document.createElement('div'));
   el.className = 'chat-phone';
@@ -50,6 +52,7 @@ async function open(width: number, { quick = true, key = false, quote = false, c
         onSend={() => {}}
         onCompactSend={compact ? () => {} : undefined}
         giveSecret={key ? async () => ({ note: '' }) as never : undefined}
+        voice={voice ? { sample_rate: 16000 } : undefined}
         quoteSelection={quote ? { shown: true, text: () => 'q', press() {}, release() {} } : undefined}
         quick={quick ? { messages: ['Continue'], send() {}, refresh() {}, settingsHref: '#/settings', projectSettingsHref: '#/p/p1/settings' } : undefined}
       />,
@@ -132,6 +135,30 @@ for (const width of [390, 375])
         const now = rect(sel);
         expect(now.left, `${name} left`).toBe(before[name].left);
         expect(now.top, `${name} top`).toBe(before[name].top);
+      }
+    });
+
+    it('has the microphone as one more small button of attach\'s group, inside the composer and clear of the others in every shape', async () => {
+      await open(width, { key: true, voice: true });
+      for (const [shape, text] of [
+        ['row', ''],
+        ['col', 'one\ntwo'],
+        ['col-key', 'one\ntwo\nthree\nfour'],
+      ] as const) {
+        await type(text);
+        const c = rect('.composer');
+        const row = q('.composer-row');
+        expect(row.scrollWidth, `${shape}: the row does not overflow`).toBeLessThanOrEqual(row.clientWidth);
+        expect(!!stack(), `${shape}: a column or a row`).toBe(shape !== 'row');
+        expect(q('.btn-mic').parentElement, `${shape}: in attach's group`).toBe(q('.btn-attach').parentElement);
+        const mic = rect('.btn-mic');
+        expect([mic.width, mic.height], `${shape}: size`).toEqual([32, 28]);
+        expect(mic.left >= c.left && mic.right <= c.right && mic.top >= c.top && mic.bottom <= c.bottom, `${shape}: inside`).toBe(true);
+        const others = ['.btn-attach', '.btn-secret', '.btn-send', '.btn-quick', '.composer-input'].flatMap((sel) => (host!.querySelector(sel) ? [[sel, rect(sel)] as const] : []));
+        for (const [sel, r] of others) {
+          const apart = mic.right <= r.left || r.right <= mic.left || mic.bottom <= r.top || r.bottom <= mic.top;
+          expect(apart, `${shape}: the microphone clear of ${sel}`).toBe(true);
+        }
       }
     });
 

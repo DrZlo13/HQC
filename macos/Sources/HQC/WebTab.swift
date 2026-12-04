@@ -431,6 +431,16 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
         }
     }
 
+    // The microphone of voice input (SPEC 0.318): only for the server's own page, and not the
+    // camera. macOS asks the user once more, for the app (NSMicrophoneUsageDescription).
+    func webView(_ webView: WKWebView,
+                 requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(type == .microphone && isServerPage(frame) ? .grant : .deny)
+    }
+
     // alert(), confirm() and prompt(): without these WKWebView silently answers
     // undefined / false / null. The client uses prompt() to rename and confirm() to delete.
 

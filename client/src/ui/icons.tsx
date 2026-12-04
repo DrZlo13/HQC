@@ -180,6 +180,13 @@ export const IconAttach = ({ size = 17 }: { size?: number }) => (
   </Svg>
 );
 
+export const IconMic = ({ size = 17 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="7.5" y="2.5" width="5" height="9" rx="2.5" />
+    <path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5M7 17.5h6" />
+  </Svg>
+);
+
 export const IconBolt = ({ size = 17 }: { size?: number }) => (
   <Svg size={size}>
     <path d="M11 2.5L4.5 11h4.5l-1 6.5L15.5 9H11z" />

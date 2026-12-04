@@ -16,6 +16,10 @@ ICON_SRC  := ../client/public/icon-512.png
 ICONSET   := .build/AppIcon.iconset
 ICON      := .build/AppIcon.icns
 
+# The hardened runtime (`--options runtime`) keeps the microphone from an app without this
+# entitlement: voice input.
+ENTITLEMENTS := HQC.entitlements
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -71,6 +75,8 @@ build: $(ICON) ## Build a release HQC.app bundle (compile + assemble + sign: ad-
 		'    <string>1</string>' \
 		'    <key>LSMinimumSystemVersion</key>' \
 		'    <string>14.0</string>' \
+		'    <key>NSMicrophoneUsageDescription</key>' \
+		'    <string>Voice input: what you say is turned into text in the message field.</string>' \
 		'    <key>NSPrincipalClass</key>' \
 		'    <string>NSApplication</string>' \
 		'    <key>NSHighResolutionCapable</key>' \
@@ -84,7 +90,7 @@ build: $(ICON) ## Build a release HQC.app bundle (compile + assemble + sign: ad-
 		'</plist>' \
 		> "$(APP)/Contents/Info.plist"
 	@echo "==> Signing ($(SIGN_IDENTITY))..."
-	codesign --force --deep --options runtime --sign "$(SIGN_IDENTITY)" "$(APP)"
+	codesign --force --deep --options runtime --entitlements "$(ENTITLEMENTS)" --sign "$(SIGN_IDENTITY)" "$(APP)"
 	@echo "==> Done. Created $(APP) (run: open $(APP))"
 
 .PHONY: run

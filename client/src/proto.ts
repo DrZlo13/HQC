@@ -1906,6 +1906,13 @@ export interface Me {
   /** The share of a usage window, in percent, from which the chat shows the limit bar above the
    *  input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, 0 no bar; absent from hubs before it (70). */
   limit_notice_percent?: number;
+  /** Voice input (SPEC 0.318): present only when the hub has a speech recognizer. */
+  voice_input?: VoiceInput;
+}
+
+/** The hub's voice input: the rate, in Hz, of the PCM16 mono audio `/api/voice` takes. */
+export interface VoiceInput {
+  sample_rate: number;
 }
 
 /** The fields of the hub's session object (SPEC §6) the client uses. */
@@ -2197,6 +2204,7 @@ export function parseMe(v: unknown): Me {
     agent_reactions: (present(o, 'agent_reactions') ? arr(o, 'agent_reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning }] : [])),
     agent_reactions_enabled: optBool(o, 'agent_reactions_enabled') ?? true,
     limit_notice_percent: optNum(o, 'limit_notice_percent'),
+    voice_input: present(o, 'voice_input') ? { sample_rate: num(obj(o.voice_input, 'voice_input'), 'sample_rate') } : undefined,
   };
 }
 

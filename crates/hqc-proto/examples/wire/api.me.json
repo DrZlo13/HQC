@@ -25,5 +25,6 @@
     {"emoji": "👌", "meaning": "Accepted"}
   ],
   "agent_reactions_enabled": true,
-  "limit_notice_percent": 90
+  "limit_notice_percent": 90,
+  "voice_input": {"sample_rate": 24000}
 }

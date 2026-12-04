@@ -102,6 +102,9 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         agent_reactions: user.agent_reactions,
         agent_reactions_enabled: user.agent_reactions_enabled,
         limit_notice_percent: app.config.limits.limit_notice_percent,
+        voice_input: app.config.voice.as_ref().map(|v| api::VoiceInput {
+            sample_rate: v.sample_rate,
+        }),
     })
 }
 

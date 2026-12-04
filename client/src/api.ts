@@ -385,6 +385,17 @@ export interface WorkerLimits {
   reported_at: string;
 }
 
+/** A typed folder as the hub takes `cwd` (SPEC §3 Session): relative, `/` between the parts.
+ *  A Windows user types `\`: it becomes `/`, and a leading one means the workspace's root, as
+ *  on the worker's drive no folder outside the workspace is reachable anyway. Anything else
+ *  goes as typed, for the hub to judge. */
+export function wireCwd(typed: string): string {
+  const t = typed.trim();
+  if (!t.includes('\\')) return t;
+  const s = t.replace(/\\/g, '/');
+  return t.startsWith('\\') ? s.replace(/^\/+/, '') || '.' : s;
+}
+
 export class Api {
   constructor(
     private readonly base = '',
@@ -534,7 +545,8 @@ export class Api {
     const body: Record<string, string | boolean> = {};
     if (title) body.title = title;
     if (opts.workspace_id) body.workspace_id = opts.workspace_id;
-    if (opts.cwd && opts.cwd !== '.') body.cwd = opts.cwd;
+    const cwd = opts.cwd ? wireCwd(opts.cwd) : '';
+    if (cwd && cwd !== '.') body.cwd = cwd;
     if (opts.approver) body.approver = opts.approver;
     else if (opts.permission_mode) body.permission_mode = opts.permission_mode;
     if (opts.model) body.model = opts.model;

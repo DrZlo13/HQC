@@ -3,6 +3,13 @@
 
 #![allow(dead_code)]
 
+/// `p` as it reads inside a JSON string, to put in place of a fixture's path: a Windows path has
+/// backslashes.
+pub fn json_path(p: &std::path::Path) -> String {
+    let s = serde_json::to_string(&p.display().to_string()).unwrap();
+    s[1..s.len() - 1].to_string()
+}
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -416,7 +423,7 @@ impl Env {
     }
 
     pub fn root(&self) -> PathBuf {
-        self.dir.path().join("root").canonicalize().unwrap()
+        hqc_worker::sys::canonical(self.dir.path().join("root")).unwrap()
     }
 
     pub fn workspace(&self) -> PathBuf {

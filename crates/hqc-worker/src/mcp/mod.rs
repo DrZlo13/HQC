@@ -22,6 +22,7 @@
 pub mod attach;
 pub mod card;
 pub mod daemon;
+pub mod ipc;
 pub mod local;
 pub mod pins;
 pub mod procs;

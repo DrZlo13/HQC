@@ -48,7 +48,6 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 use super::{pins, FromDaemon, ToDaemon, MAX_LINE};
@@ -108,6 +107,7 @@ pub fn base_env() -> Vec<(String, String)> {
 
 /// `command` as an absolute path: as written when it is one, else the first executable file
 /// of that name in `path` (a `PATH` value).
+#[cfg(unix)]
 pub fn find_program(command: &str, path: Option<&str>) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let runnable = |p: &Path| {
@@ -126,6 +126,49 @@ pub fn find_program(command: &str, path: Option<&str>) -> Result<PathBuf, String
     std::env::split_paths(path.unwrap_or(""))
         .filter(|d| d.is_absolute())
         .map(|d| d.join(command))
+        .find(|p| runnable(p))
+        .ok_or_else(|| format!("the program {command} is not found in PATH"))
+}
+
+/// `command` as an absolute path: as written when it is one, else the first file of that name
+/// in `path` (a `PATH` value), with each extension of `PATHEXT` (`.COM;.EXE;.BAT;.CMD` when
+/// unset) when the name has none of them, as `cmd` looks a program up.
+#[cfg(windows)]
+pub fn find_program(command: &str, path: Option<&str>) -> Result<PathBuf, String> {
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.to_ascii_lowercase())
+        .collect();
+    let has_ext = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| exts.contains(&format!(".{}", e.to_ascii_lowercase())))
+    };
+    let candidates = |p: PathBuf| -> Vec<PathBuf> {
+        if has_ext(&p) {
+            vec![p]
+        } else {
+            exts.iter()
+                .map(|e| {
+                    let mut s = p.clone().into_os_string();
+                    s.push(e);
+                    PathBuf::from(s)
+                })
+                .collect()
+        }
+    };
+    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
+    if command.contains(['/', '\\']) {
+        return candidates(PathBuf::from(command))
+            .into_iter()
+            .find(|p| runnable(p))
+            .ok_or_else(|| format!("the program {command} is missing or not executable"));
+    }
+    std::env::split_paths(path.unwrap_or(""))
+        .filter(|d| d.is_absolute())
+        .flat_map(|d| candidates(d.join(command)))
         .find(|p| runnable(p))
         .ok_or_else(|| format!("the program {command} is not found in PATH"))
 }
@@ -163,12 +206,12 @@ pub async fn resolve(local: &LocalMcp, name: &str, workdir: &Path) -> Result<Loc
             let mut all = base_env();
             let path = all
                 .iter()
-                .find(|(k, _)| k == "PATH")
+                .find(|(k, _)| crate::sys::same_var(k, "PATH"))
                 .map(|(_, v)| v.clone());
             let command = find_program(command, path.as_deref())?;
             for (k, v) in env {
                 let v = value(v, &local.rbw, &format!("env.{k}")).await?;
-                all.retain(|(x, _)| x != k);
+                all.retain(|(x, _)| !crate::sys::same_var(x, k));
                 all.push((k.clone(), v));
             }
             let cwd = cwd.clone().unwrap_or_else(|| workdir.to_path_buf());
@@ -208,18 +251,18 @@ pub async fn resolve(local: &LocalMcp, name: &str, workdir: &Path) -> Result<Loc
 
 /// The launcher's connection to the daemon.
 pub struct Daemon {
-    rd: BufReader<tokio::net::unix::OwnedReadHalf>,
-    wr: tokio::net::unix::OwnedWriteHalf,
+    rd: BufReader<tokio::io::ReadHalf<super::ipc::Stream>>,
+    wr: tokio::io::WriteHalf<super::ipc::Stream>,
     server: String,
 }
 
 impl Daemon {
     async fn connect(socket: &Path, token: Option<String>, server: &str) -> anyhow::Result<Self> {
         let token = token.with_context(|| format!("{} is not set", super::TOKEN_ENV))?;
-        let stream = UnixStream::connect(socket)
+        let stream = super::ipc::connect(socket)
             .await
             .context("the hqc worker daemon is not reachable")?;
-        let (rd, wr) = stream.into_split();
+        let (rd, wr) = tokio::io::split(stream);
         let mut d = Self {
             rd: BufReader::new(rd),
             wr,
@@ -1013,6 +1056,7 @@ fn shown(mut t: Value) -> Value {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn programs_are_found_in_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -1029,6 +1073,32 @@ mod tests {
         // Not executable.
         std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(find_program("figma-mcp", Some(&path)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn programs_are_found_in_path_with_pathext() {
+        let dir = tempfile::tempdir().unwrap();
+        let prog = dir.path().join("figma-mcp.cmd");
+        std::fs::write(
+            &prog,
+            "@echo off
+",
+        )
+        .unwrap();
+        let path = format!("relative;{}", dir.path().display());
+        assert_eq!(find_program("figma-mcp", Some(&path)).unwrap(), prog);
+        assert_eq!(find_program("figma-mcp.cmd", Some(&path)).unwrap(), prog);
+        assert_eq!(find_program(prog.to_str().unwrap(), None).unwrap(), prog);
+        assert!(find_program(
+            "figma-mcp",
+            Some(
+                r"C:
+onexistent"
+            )
+        )
+        .unwrap_err()
+        .contains("not found in PATH"));
     }
 
     #[test]

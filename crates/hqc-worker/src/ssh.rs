@@ -13,22 +13,33 @@
 //! - The worker reads key material only to copy it in `add-key`; logs, frames and `hqc-worker
 //!   env` carry key names, never the keys.
 
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Stdio;
+#[cfg(unix)]
 use std::time::Duration;
 
 use anyhow::{bail, Context};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 /// The variable of an agent process with keys; never passed otherwise.
 pub const SSH_AUTH_SOCK: &str = "SSH_AUTH_SOCK";
+/// Windows in the first version: environments have no `ssh_keys` (SPEC §14).
+#[cfg(not(unix))]
+const NO_KEYS: &str = "ssh keys of environments do not work on Windows yet (SPEC §14)";
 /// How long `ssh-agent` may take to listen and `ssh-add` to load the keys.
+#[cfg(unix)]
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest socket path every unix takes (`sun_path` is 104 bytes on macOS).
+#[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 100;
 /// `SSH_AGENTC_REMOVE_ALL_IDENTITIES` as a whole message (length 1, type 19).
+#[cfg(unix)]
 const REMOVE_ALL_IDENTITIES: [u8; 5] = [0, 0, 0, 1, 19];
 
 /// A key name: letters, digits, `_`, `-` and `.`, not starting with `.` or `-`.
@@ -73,6 +84,11 @@ impl Store {
             private(&self.agents, true)?;
         }
         for name in names {
+            #[cfg(not(unix))]
+            if !name.is_empty() {
+                bail!("ssh key {name:?}: {NO_KEYS}");
+            }
+            #[cfg(unix)]
             if !self.keys.join(name).exists() {
                 bail!(
                     "ssh key {name:?} is not in the key store {}; add it with `hqc-worker env add-key {name} <file>`",
@@ -85,6 +101,14 @@ impl Store {
 
     /// `hqc-worker env add-key`: copies `file` into the store as `name` (0600), creating the
     /// store (0700) if needed. An existing key is not replaced.
+    #[cfg(not(unix))]
+    pub fn add_key(&self, _name: &str, file: &Path) -> anyhow::Result<PathBuf> {
+        bail!("{NO_KEYS}; {} is left as it is", file.display())
+    }
+
+    /// `hqc-worker env add-key`: copies `file` into the store as `name` (0600), creating the
+    /// store (0700) if needed. An existing key is not replaced.
+    #[cfg(unix)]
     pub fn add_key(&self, name: &str, file: &Path) -> anyhow::Result<PathBuf> {
         if !valid_key_name(name) {
             bail!("{name:?} is not a key name (letters, digits, _ - ., not starting with . or -)");
@@ -125,6 +149,14 @@ impl Store {
 
     /// An `ssh-agent` of its own for one agent process, with the key files `files` loaded
     /// (none: an empty agent, for keys given later, SPEC 0.147).
+    #[cfg(not(unix))]
+    pub async fn start_agent(&self, _files: &[PathBuf]) -> anyhow::Result<SshAgent> {
+        bail!(NO_KEYS)
+    }
+
+    /// An `ssh-agent` of its own for one agent process, with the key files `files` loaded
+    /// (none: an empty agent, for keys given later, SPEC 0.147).
+    #[cfg(unix)]
     pub async fn start_agent(&self, files: &[PathBuf]) -> anyhow::Result<SshAgent> {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -174,6 +206,15 @@ impl Store {
     /// At the worker's start, before any session: the sockets left in the agents folder
     /// belong to no session (a worker that died could not stop its agents). An agent still
     /// listening is emptied of its keys; every socket is removed. Returns how many went.
+    #[cfg(not(unix))]
+    pub fn clean_agents(&self) -> anyhow::Result<usize> {
+        Ok(0)
+    }
+
+    /// At the worker's start, before any session: the sockets left in the agents folder
+    /// belong to no session (a worker that died could not stop its agents). An agent still
+    /// listening is emptied of its keys; every socket is removed. Returns how many went.
+    #[cfg(unix)]
     pub fn clean_agents(&self) -> anyhow::Result<usize> {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -207,6 +248,14 @@ impl Store {
 
 /// Load the key files `files` into the ssh-agent at `socket`. A key with a passphrase fails
 /// instead of prompting on the worker's terminal; the error names the files, never a key.
+#[cfg(not(unix))]
+pub async fn ssh_add(_socket: &Path, _files: &[PathBuf]) -> anyhow::Result<()> {
+    bail!(NO_KEYS)
+}
+
+/// Load the key files `files` into the ssh-agent at `socket`. A key with a passphrase fails
+/// instead of prompting on the worker's terminal; the error names the files, never a key.
+#[cfg(unix)]
 pub async fn ssh_add(socket: &Path, files: &[PathBuf]) -> anyhow::Result<()> {
     let mut add = tokio::process::Command::new("ssh-add");
     add.arg("-q")
@@ -262,6 +311,16 @@ pub(crate) fn private(path: &Path, dir: bool) -> anyhow::Result<()> {
             path.display()
         );
     }
+    // On Windows the folder's ACL is the profile's (see `crate::sys`).
+    #[cfg(not(unix))]
+    let _ = fix;
+    #[cfg(unix)]
+    check_owner_and_mode(path, &m, fix)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_owner_and_mode(path: &Path, m: &std::fs::Metadata, fix: u32) -> anyhow::Result<()> {
     // SAFETY: geteuid(2) has no preconditions and touches no memory.
     if m.uid() != unsafe { libc::geteuid() } {
         bail!(
@@ -301,9 +360,11 @@ impl Drop for SshAgent {
     }
 }
 
-#[cfg(test)]
+// Unix only: modes, ssh-agent and ssh-add.
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
+    use crate::sys::Canonical;
 
     /// A store under `/tmp`: socket paths must stay short.
     fn store() -> (tempfile::TempDir, Store) {
@@ -311,7 +372,7 @@ pub(crate) mod tests {
             .prefix("hqc-t44-")
             .tempdir_in("/tmp")
             .unwrap();
-        let s = Store::in_home(&dir.path().canonicalize().unwrap());
+        let s = Store::in_home(&dir.path().canonical().unwrap());
         (dir, s)
     }
 

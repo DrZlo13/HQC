@@ -11,8 +11,7 @@
 //! command exits with 1.
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
-use std::os::fd::FromRawFd;
+use std::io::Read;
 use std::path::Path;
 
 use base64::Engine;
@@ -127,7 +126,16 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+#[cfg(not(unix))]
+fn set(_args: &[String]) -> i32 {
+    eprintln!("hqc-card: live cards do not run on this system");
+    2
+}
+
+#[cfg(unix)]
 fn set(args: &[String]) -> i32 {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
     let line = match build(args) {
         Ok(l) => l,
         Err(e) => {

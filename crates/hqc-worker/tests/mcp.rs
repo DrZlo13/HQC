@@ -5,6 +5,7 @@
 //! process tree is refused; calls carry the input of their turn. The worker runs in process with
 //! the fake adapter; the MCP server is the real binary (a child of the test process, which the
 //! fake adapter reports as the agent).
+#![cfg(unix)]
 
 mod common;
 

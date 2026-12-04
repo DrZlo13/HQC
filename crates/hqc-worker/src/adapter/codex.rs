@@ -809,9 +809,9 @@ impl Shared {
             // against that folder: any other `cwd`, or one that does not resolve, is a card
             // (SPEC §8.6).
             let here = p["cwd"].as_str().is_some_and(|c| {
-                let real = std::fs::canonicalize(c).ok();
+                let real = crate::sys::canonical(c).ok();
                 let same = |dir: &std::path::Path| {
-                    real.is_some() && std::fs::canonicalize(dir).ok() == real
+                    real.is_some() && crate::sys::canonical(dir).ok() == real
                 };
                 same(&self.workspace) || same(&self.workdir)
             });

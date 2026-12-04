@@ -101,6 +101,8 @@ fn labels(out: &[Output]) -> Vec<String> {
 
 /// Fixture a: the `claude -p` part is imported; then the adapter takes over and its records
 /// are neither emitted nor taken for another writer, however long they wait.
+// Unix only: byte offsets of LF fixtures.
+#[cfg(unix)]
 #[test]
 fn own_records_are_not_foreign() {
     let mut s = setup("vscode-takeover", VSCODE);

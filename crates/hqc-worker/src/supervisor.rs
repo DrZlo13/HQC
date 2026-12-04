@@ -134,6 +134,7 @@
 //!   connect; a session whose agent runs that transcript stops after its turn, as for
 //!   another writer.
 
+use crate::sys::Canonical;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1185,7 +1186,7 @@ impl Supervisor {
     /// `allowed_roots`.
     fn workspace(&self, path: &str) -> Option<PathBuf> {
         let p = Path::new(path);
-        let c = p.canonicalize().ok()?;
+        let c = p.canonical().ok()?;
         (p.is_absolute() && c.is_dir() && self.cfg.inside_roots(&c)).then_some(c)
     }
 
@@ -1339,7 +1340,7 @@ impl Supervisor {
             return refuse("the mirror is not configured on this worker");
         };
         let path = std::path::Path::new(&m.workspace_path);
-        let canonical = match path.canonicalize() {
+        let canonical = match path.canonical() {
             Ok(p) if path.is_absolute() && p.is_dir() && self.cfg.inside_roots(&p) => p,
             // Stopping needs no check: the folder may be gone already.
             _ if !m.enabled => path.to_path_buf(),
@@ -3531,7 +3532,7 @@ impl Session {
             AdapterEvent::Cwd(c) => {
                 let w = &self.spec.workdir;
                 let home = std::path::Path::new(&c) == w.as_path()
-                    || std::fs::canonicalize(w).is_ok_and(|w| std::path::Path::new(&c) == w);
+                    || crate::sys::canonical(w).is_ok_and(|w| std::path::Path::new(&c) == w);
                 let c = (!home).then_some(c);
                 if self.agent_cwd != c {
                     self.agent_cwd = c;

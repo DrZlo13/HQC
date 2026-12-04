@@ -17,8 +17,8 @@
 //! - Values, keys and passphrases are never in a log line, an error or a frame but
 //!   `secret.put`.
 
+use crate::sys::{DirBuilderExt, OpenOptionsExt};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
@@ -326,16 +326,18 @@ impl WorkspaceKeys {
     }
 }
 
-#[cfg(test)]
+// Unix only: modes 0700 and 0600.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::sys::Canonical;
 
     fn stores() -> (tempfile::TempDir, Stores) {
         let dir = tempfile::Builder::new()
             .prefix("hqc-sec-")
             .tempdir_in("/tmp")
             .unwrap();
-        let s = Stores::in_home(&dir.path().canonicalize().unwrap());
+        let s = Stores::in_home(&dir.path().canonical().unwrap());
         (dir, s)
     }
 

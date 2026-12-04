@@ -1462,6 +1462,38 @@ non-revoked worker first.
 If a laptop or a token is stolen, revoke from the client right away: the hub stores only a hash,
 and a new token is issued only through code confirmation under your Access login.
 
+### 2.8 Worker on Windows
+
+The same binary, built on Windows (`cargo build -p hqc-worker --release`, the MSVC toolchain):
+`target\release\hqc-worker.exe`. What differs from §2.1–§2.7:
+
+- `HQC_HOME` is `%USERPROFILE%\.hqc` (`$HOME\.hqc` when `HOME` is set, as in Git Bash). The token
+  is always the file `$HQC_HOME\token`; it and the rest of `HQC_HOME` keep the ACL of the user's
+  profile, which already keeps other users out.
+- The MCP channel is a named pipe instead of `mcp.sock` (SPEC §7.2); nothing to configure.
+- Claude Code: the native install (`claude.exe` in `%USERPROFILE%\.local\bin`) is found in
+  `PATH`, with `PATHEXT`. Otherwise set `claude_bin` in `worker.toml`. Keep it current
+  (`claude update`): the worker is checked against the versions the fixtures name.
+- `worker.toml` paths are Windows paths; TOML literal strings keep the backslashes:
+  `allowed_roots = ['C:\Users\me\work']`. Workspaces show as plain drive paths (`C:\Users\me\work\x`).
+- Agents' Bash runs in Git Bash: a path such as `/c/Users/me/x` or `C:\Users\me\x` counts as
+  absolute for the permission rules (`[permissions]`).
+- Not on Windows yet: live cards (`hqc_card` scripts), `ssh_keys` of environments. The hub checks a
+  new clone's or worktree's path as a POSIX one, so add a project's folder as an existing folder.
+- Enrollment as in §2.3: `hqc-worker.exe enroll https://hqc.example.com`.
+- Start at logon: a Task Scheduler task that runs `hqc-worker.exe run` at the user's logon,
+  "Run only when user is logged on" (the agents use the user's profile and Claude Code sign-in):
+
+  ```powershell
+  schtasks /Create /TN "hqc-worker" /SC ONLOGON /RL LIMITED /TR "\"C:\path\to\hqc-worker.exe\" run"
+  ```
+
+  The worker logs to stderr only (`RUST_LOG` as on macOS): while setting it up, run
+  `hqc-worker.exe run` in a terminal; for a log file, have the task run it through `cmd /c` with
+  `>> "%USERPROFILE%\.hqc\worker.log" 2>&1` (its console window stays open while it runs).
+- Git: keep `core.autocrlf` off in this repository (`.gitattributes` keeps LF): fixtures are read
+  byte for byte.
+
 ## 3. Client
 
 Build: `cd client && npm ci && npm run build` → `client/dist`; serving is in §1.7. For

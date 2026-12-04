@@ -7,6 +7,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use hqc_proto::frame::PermissionMode;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -392,7 +393,9 @@ async fn in_auto_the_card_runs_at_once() {
     .fetch_one(&hub.app.db)
     .await
     .unwrap();
-    assert!(closed && mark.is_some(), "{mark:?}");
+    // Marked as allowed by the mode, not with the owner's id: the owner was not asked.
+    assert!(closed);
+    assert_eq!(mark.as_deref(), Some("mode:allow_all"));
     assert_eq!(result.unwrap()["payload"]["result"], v);
     let page = hub
         .get(&format!("/api/artifacts/{}", v["page"].as_str().unwrap()))
@@ -1482,10 +1485,17 @@ async fn card_frames_do_not_reset_the_turn_watchdog() {
     hub.finish().await;
 }
 
-/// A hub that stopped after the owner allowed a card and before it stored the result carries the
-/// run out when it starts again: the worker that comes back gets `{card, run: true, page}`.
+/// A hub that stopped after a card was allowed and before it stored the result carries the run out
+/// when it starts again: the worker that comes back gets `{card, run: true, page}`. So for the
+/// owner's mark (the owner answered the card) and for the mode's (it ran at once in `auto`).
 #[tokio::test]
 async fn an_allowed_card_is_carried_out_after_the_hub_restarts() {
+    for by_mode in [false, true] {
+        carried_out_after_a_restart(by_mode).await;
+    }
+}
+
+async fn carried_out_after_a_restart(by_mode: bool) {
     let hub = hub().await;
     let mut a = agent(&hub).await;
     let aid = upload(&hub, &a, PAGE).await;
@@ -1494,13 +1504,24 @@ async fn an_allowed_card_is_carried_out_after_the_hub_restarts() {
         card_call(&mut a, &rid, card_args(&aid, "true")).await["type"],
         "ack"
     );
-    // The owner's mark and no result: what a hub that stopped mid-way leaves.
+    let mark = if by_mode {
+        "mode:auto".to_string()
+    } else {
+        sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM sessions WHERE id = $1")
+            .bind(a.sid.parse::<Uuid>().unwrap())
+            .fetch_one(&hub.app.db)
+            .await
+            .unwrap()
+            .to_string()
+    };
+    // The mark and no result: what a hub that stopped mid-way leaves.
     sqlx::query(
         "UPDATE pending_requests SET closed_at = now(),
-                payload = payload || jsonb_build_object('allowed_by', 'someone')
+                payload = payload || jsonb_build_object('allowed_by', $2::text)
          WHERE kind = 'card' AND request_id = $1",
     )
     .bind(&rid)
+    .bind(&mark)
     .execute(&hub.app.db)
     .await
     .unwrap();
@@ -1677,21 +1698,18 @@ async fn a_rooms_agent_and_a_worker_not_the_users_get_no_card() {
     hub.finish().await;
 }
 
-/// An allowed request is written closed with the owner's mark in one statement: there is no moment
-/// in which it is open with nobody to answer it, and a repeat of the call finds it as it is.
+/// A request the mode allowed is written closed with the mode's mark in one statement: there is
+/// no moment in which it is open with nobody to answer it, and a repeat of the call finds it as it
+/// is.
 #[tokio::test]
 async fn an_allowed_request_is_written_closed() {
     let hub = hub().await;
     let a = agent(&hub).await;
     let sid: Uuid = a.sid.parse().unwrap();
-    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM sessions WHERE id = $1")
-        .bind(sid)
-        .fetch_one(&hub.app.db)
-        .await
-        .unwrap();
+    let auto = PermissionMode::Auto;
     let payload = json!({"request_id": "r1", "tool": "hqc_card"});
     let opened =
-        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, owner)
+        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, auto)
             .await
             .unwrap();
     assert!(matches!(opened, hqc_hub::db::Opened::New));
@@ -1702,13 +1720,13 @@ async fn an_allowed_request_is_written_closed() {
     .fetch_one(&hub.app.db)
     .await
     .unwrap();
-    assert_eq!((closed, mark), (true, Some(owner.to_string())));
+    assert_eq!((closed, mark.as_deref()), (true, Some("mode:auto")));
     assert!(hqc_hub::db::open_requests_of_session(&hub.app.db, sid)
         .await
         .unwrap()
         .is_empty());
     let again =
-        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, owner)
+        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, auto)
             .await
             .unwrap();
     assert!(matches!(again, hqc_hub::db::Opened::Repeat));

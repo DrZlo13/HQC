@@ -31,7 +31,7 @@ use hqc_proto::{
     api::CardPressRequest,
     client_frame::LiveCard,
     event::{CancelReason, CardState, Event, EventKind, CARD_MAX_VALUES},
-    frame::{worker_approval, Ack, HubFrame, McpCall, McpError, McpResult},
+    frame::{worker_approval, Ack, HubFrame, McpCall, McpError, McpResult, PermissionMode},
     mcp::{error_code, CardCall, CARD},
 };
 use serde_json::{json, Map, Value};
@@ -207,6 +207,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         .await
         .map_err(internal)?;
     let ask = crate::peers::asks_owner(caller, turn.as_ref());
+    let mode = crate::peers::turn_mode(caller, turn.as_ref());
     let replaces = match a.replaces.as_deref().map(Uuid::parse_str) {
         None => None,
         Some(Ok(id)) => Some(id),
@@ -244,7 +245,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         ask_owner(app, caller, &c.request_id, &stored, event_payload).await?;
         Ok(Answer::Later)
     } else {
-        run_at_once(app, caller, &c.request_id, &stored)
+        run_at_once(app, caller, &c.request_id, &stored, mode)
             .await
             .map(Answer::Now)
     }
@@ -300,27 +301,21 @@ async fn ask_owner(
     Ok(())
 }
 
-/// A card that needs no answer (`auto`, `allow_all`): the request is written closed, with the
-/// owner's mark, in one statement (a failure cannot leave it open with nobody to answer), so a
-/// repeat, the event check and `replaces` read the one record, and its result is the call's
-/// answer; no event of the request is written.
+/// A card that needs no answer (`auto`, `allow_all`): the request is written closed, marked as
+/// allowed by the `mode` the call runs in (not by the owner, who was not asked), in one statement
+/// (a failure cannot leave it open with nobody to answer), so a repeat, the event check and
+/// `replaces` read the one record, and its result is the call's answer; no event of the request
+/// is written.
 async fn run_at_once(
     app: &AppState,
     s: &SessionRow,
     request_id: &str,
     stored: &Value,
+    mode: PermissionMode,
 ) -> Result<Value, McpError> {
-    match db::open_request_allowed(
-        &app.db,
-        KIND,
-        s.id,
-        request_id,
-        stored,
-        s.worker_id,
-        s.owner_id,
-    )
-    .await
-    .map_err(internal)?
+    match db::open_request_allowed(&app.db, KIND, s.id, request_id, stored, s.worker_id, mode)
+        .await
+        .map_err(internal)?
     {
         db::Opened::New => {}
         db::Opened::Repeat => return Err(unavailable("the card request was cancelled")),
@@ -595,7 +590,7 @@ pub async fn on_event(
                 || c["title"] != json!(title)
                 || c["command"] != json!(command)
             {
-                tracing::warn!(session_id = %s.id, %card_id, "a card the owner did not allow dropped");
+                tracing::warn!(session_id = %s.id, %card_id, "a card nobody allowed dropped");
                 return Ok(dropped);
             }
             let new = NewEvent {

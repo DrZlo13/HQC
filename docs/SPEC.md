@@ -699,8 +699,10 @@ with an approver) it is opened and waits for the worker owner's answer as a `pub
 most one open per session; an allowed one is closed first, without a `result`, and filled in
 once the page is wrapped (§12), and on start the hub carries out every such row closed without
 a `result` that carries `allowed_by`, at once, as a `publish`. In `auto` and `allow_all` the row
-is written closed with `allowed_by` (the owner's id) in the one statement that opens it, its
-result filled in right after, and no event of the request is stored. The hub stores a worker's
+is written closed with `allowed_by` in the one statement that opens it, its result filled in
+right after, and no event of the request is stored; since 0.314 that mark is `mode:<mode>`, the
+mode the call ran in (`mode:auto`, `mode:allow_all`), as nobody was asked (0.313 put the owner's
+id there), and the owner's `once` keeps putting the owner's id. The hub stores a worker's
 `card` event only for such a closed, marked row (§4).
 
 An `api` (since 0.314) is a row of the session whose agent called `hqc_api` (§7) for a change
@@ -708,9 +710,10 @@ that asks the owner: `request_id` — the `mcp.call`'s, `worker_id` — the sess
 — the hub's `approval.request` (`tool: hqc_api`, `METHOD path` as `description`, the body as JSON
 in `args_preview`, options `once` "Run" / `deny`, `api: {method, path}`, §4), no `expires_at`,
 `result` — the `mcp.result` frame. At most one open per session. Allowed, the row is closed with
-`allowed_by` and the hub makes the call in a task of its own; the result is stored in the row and
-goes to the worker as that of a publication does. In a mode that does not ask the row is written
-closed with `allowed_by` in the one statement that opens it and the call runs at once. A change
+`allowed_by` (the owner's id) and the hub makes the call in a task of its own; the result is
+stored in the row and goes to the worker as that of a publication does. In a mode that does not
+ask the row is written closed with `allowed_by` `mode:<mode>`, as a card's, in the one statement
+that opens it and the call runs at once. A change
 the hub's restart cut off (a closed, marked row with no result) is not made again: the hub fills
 it in with an error result ("the hub restarted while this call ran"), since a repeated change
 could be made twice.
@@ -10250,9 +10253,12 @@ no room's agent. §3: PendingRequest `api`. §4: `api` of
 it in place of `hqc_rename`, which their renaming rule names already (4092 of the 4096 units with
 the reaction lines). §10.1: the card is answered by the worker's owner, on a click only. §20: the
 flag, the limits. Hub: `crates/hqc-hub/src/agent_api.rs`; the call goes through `router` with the
-owner in a private request extension that `CurrentUser` reads. Worker: the `hqc` MCP server lists the tool
-only with `HQC_AGENT_API=1`. Client: the card of the call. The call needs no migration.
+owner in a private request extension that `CurrentUser` reads. Worker: the `hqc` MCP server lists
+the tool only with `HQC_AGENT_API=1`. Client: the card of the call. The call needs no migration.
 - a change the hub's restart cut off is not made again (an error result instead);
+- a change that runs at once has `allowed_by` `mode:auto` or `mode:allow_all` in its row, not the
+  owner's id, as the owner was not asked; the owner's `once` puts the owner's id (§3). A live card
+  run at once, which 0.313 marked with the owner's id, is marked so as well;
 - the agent's reads share the owner's rate limits;
 - a `PATCH /api/mcp/servers/{id}` may change `url`, always under the owner's card;
 - an MCP server's `url` in an answer is its scheme and host only;

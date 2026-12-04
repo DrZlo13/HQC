@@ -10,7 +10,7 @@
 //!   what the user does with the web client's buttons. Refused, naming the method and path:
 //!   what has a tool of its own (a message in the user's name, a new session, room or
 //!   schedule), the answer to a request and a secret.
-//! - A change follows the session's mode as `hqc_card` does ([`crate::peers::owner_is_asked`]):
+//! - A change follows the session's mode as `hqc_card` does ([`crate::peers::asks_owner`]):
 //!   in `ask`, and in a session with an approver, the owner is asked (a request of kind
 //!   [`KIND`], one at a time per session); in `auto` and `allow_all` it runs at once. Some
 //!   changes ask in every mode ([`Class::AlwaysAsk`]).
@@ -28,7 +28,7 @@ use axum::{
 };
 use hqc_proto::{
     event::CancelReason,
-    frame::{worker_approval, McpCall, McpError, McpResult},
+    frame::{worker_approval, McpCall, McpError, McpResult, PermissionMode},
     mcp::{error_code, ApiCall, API},
 };
 use serde_json::{json, Value};
@@ -350,8 +350,11 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             execute(&app, owner, &call, a.body.as_ref()).await.map(Some)
         })));
     }
-    let ask =
-        call.class == Class::AlwaysAsk || crate::peers::owner_is_asked(app, caller, c).await?;
+    // What the turn's chain allows: a turn a session's message began runs under its cap.
+    let turn = crate::peers::call_chain(app, caller, c)
+        .await
+        .map_err(internal)?;
+    let ask = call.class == Class::AlwaysAsk || crate::peers::asks_owner(caller, turn.as_ref());
     let mut shown = json!({"method": call.method, "path": call.target});
     let mut stored = json!({
         "request_id": c.request_id,
@@ -377,7 +380,8 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         ask_owner(app, caller, &c.request_id, &stored, event_payload).await?;
         Ok(Answer::Later)
     } else {
-        run_at_once(app, caller, &c.request_id, &stored).await
+        let mode = crate::peers::turn_mode(caller, turn.as_ref());
+        run_at_once(app, caller, &c.request_id, &stored, mode).await
     }
 }
 
@@ -430,27 +434,20 @@ async fn ask_owner(
     Ok(())
 }
 
-/// A change that needs no answer (`auto`, `allow_all`): the request is written closed, with the
-/// owner's mark, in one statement, so a repeat reads the one record and its result is the call's
-/// answer; no event of the request is written. The call runs in a task of its own
-/// ([`spawn_run`]) that this answer waits for.
+/// A change that needs no answer (`auto`, `allow_all`): the request is written closed, marked as
+/// allowed by the `mode` the call runs in (not by the owner, who was not asked), in one statement,
+/// so a repeat reads the one record and its result is the call's answer; no event of the request
+/// is written. The call runs in a task of its own ([`spawn_run`]) that this answer waits for.
 async fn run_at_once(
     app: &AppState,
     s: &SessionRow,
     request_id: &str,
     stored: &Value,
+    mode: PermissionMode,
 ) -> Result<Answer, McpError> {
-    match db::open_request_allowed(
-        &app.db,
-        KIND,
-        s.id,
-        request_id,
-        stored,
-        s.worker_id,
-        s.owner_id,
-    )
-    .await
-    .map_err(internal)?
+    match db::open_request_allowed(&app.db, KIND, s.id, request_id, stored, s.worker_id, mode)
+        .await
+        .map_err(internal)?
     {
         db::Opened::New => {}
         db::Opened::Repeat => return Err(unavailable("the call was cancelled")),

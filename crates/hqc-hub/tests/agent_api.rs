@@ -5,6 +5,7 @@
 mod common;
 
 use common::*;
+use hqc_proto::frame::PermissionMode;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -126,6 +127,25 @@ async fn answer(hub: &TestHub, a: &mut Agent, rid: &str, option: &str) -> Value 
     f["payload"].clone()
 }
 
+/// The `allowed_by` mark of the `api` request of the call `rid`.
+async fn mark_of(hub: &TestHub, rid: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT payload ->> 'allowed_by' FROM pending_requests WHERE kind = 'api' AND request_id = $1",
+    )
+    .bind(rid)
+    .fetch_one(&hub.app.db)
+    .await
+    .unwrap()
+}
+
+async fn owner_of(hub: &TestHub, a: &Agent) -> Uuid {
+    sqlx::query_scalar("SELECT owner_id FROM sessions WHERE id = $1")
+        .bind(a.sid.parse::<Uuid>().unwrap())
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap()
+}
+
 async fn archived(hub: &TestHub, sid: &str) -> bool {
     hub.session(sid).await["archived"] == true
 }
@@ -241,7 +261,7 @@ async fn a_route_off_the_list_is_refused_by_name() {
 }
 
 /// In `allow_all` a change runs at once: no card in the feed, the request is kept closed with the
-/// owner's mark and the result, and a repeat of the call answers the same.
+/// mark of the mode that let it run and the result, and a repeat of the call answers the same.
 #[tokio::test]
 async fn in_allow_all_a_change_runs_at_once() {
     let hub = agent_hub().await;
@@ -263,7 +283,8 @@ async fn in_allow_all_a_change_runs_at_once() {
     .fetch_one(&hub.app.db)
     .await
     .unwrap();
-    assert!(closed && mark.is_some(), "{mark:?}");
+    assert!(closed);
+    assert_eq!(mark.as_deref(), Some("mode:allow_all"));
     assert_eq!(stored.unwrap()["payload"]["result"], r);
     // A repeat answers from the request: nothing runs twice.
     let again = api(&mut a, &rid, call).await;
@@ -378,6 +399,11 @@ async fn in_ask_the_owner_runs_or_denies_the_call() {
     let r = answer(&hub, &mut a, &rid, "once").await;
     assert_eq!(r["result"]["status"], 200, "{r}");
     assert!(archived(&hub, &b).await);
+    // The owner answered: the request carries the owner's id.
+    assert_eq!(
+        mark_of(&hub, &rid).await,
+        Some(owner_of(&hub, &a).await.to_string())
+    );
     // A repeat after the answer reads the same.
     assert_eq!(result(&api(&mut a, &rid, call).await), r["result"]);
 
@@ -453,6 +479,69 @@ async fn a_turn_lowered_to_ask_by_its_chain_asks_the_owner() {
         of_type(&hub.events(&a.sid).await, "approval.request").len(),
         1
     );
+    hub.finish().await;
+}
+
+/// A change run at once is marked as allowed by the mode it ran in, never with the owner's id,
+/// which the owner did not give: `mode:allow_all`, `mode:auto`, and `mode:auto` for a turn of a
+/// session in `allow_all` that a message capped at `auto` began.
+#[tokio::test]
+async fn a_change_run_at_once_is_marked_with_its_mode() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let archive = |sid: &str| post(&format!("/api/sessions/{sid}/archive"), json!({}));
+    set_mode(&hub, &a.sid, "allow_all").await;
+    let (b, c, d) = (
+        hub.create_session("B").await,
+        hub.create_session("C").await,
+        hub.create_session("D").await,
+    );
+    let rid_b = rid();
+    assert_eq!(
+        result(&api(&mut a, &rid_b, archive(&b)).await)["status"],
+        200
+    );
+    assert_eq!(
+        mark_of(&hub, &rid_b).await.as_deref(),
+        Some("mode:allow_all")
+    );
+    set_mode(&hub, &a.sid, "auto").await;
+    let rid_c = rid();
+    assert_eq!(
+        result(&api(&mut a, &rid_c, archive(&c)).await)["status"],
+        200
+    );
+    assert_eq!(mark_of(&hub, &rid_c).await.as_deref(), Some("mode:auto"));
+    set_mode(&hub, &a.sid, "allow_all").await;
+    let chain = json!({"chain_id": Uuid::now_v7(), "depth": 1, "hops": 1,
+                       "permission_cap": "auto", "capped_by": "personal/asker"});
+    hqc_hub::db::insert_event(
+        &hub.app.db,
+        &hqc_hub::db::NewEvent {
+            event_id: Uuid::now_v7(),
+            session_id: a.sid.parse().unwrap(),
+            ts: chrono::Utc::now(),
+            author: json!({"kind": "system"}),
+            kind: "user.message".into(),
+            payload: json!({"text": "from a session in auto", "artifact_ids": []}),
+            chain: Some(chain),
+            client_op_id: None,
+            delivery: Some("delivered".into()),
+            delivered_at: Some(chrono::Utc::now()),
+        },
+    )
+    .await
+    .unwrap();
+    let rid_d = rid();
+    assert_eq!(
+        result(&api(&mut a, &rid_d, archive(&d)).await)["status"],
+        200
+    );
+    assert_eq!(mark_of(&hub, &rid_d).await.as_deref(), Some("mode:auto"));
+    let owner = owner_of(&hub, &a).await.to_string();
+    for r in [&rid_b, &rid_c, &rid_d] {
+        assert_ne!(mark_of(&hub, r).await, Some(owner.clone()));
+    }
     hub.finish().await;
 }
 
@@ -854,12 +943,7 @@ async fn a_change_cut_off_by_a_restart_is_not_made_again() {
     let call = post(&format!("/api/sessions/{b}/archive"), json!({}));
     let stored = json!({"request_id": rid, "tool": "hqc_api", "description": "x",
                         "api": {"method": "POST", "path": format!("/api/sessions/{b}/archive")}});
-    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM sessions WHERE id = $1")
-        .bind(a.sid.parse::<Uuid>().unwrap())
-        .fetch_one(&hub.app.db)
-        .await
-        .unwrap();
-    // Allowed, the process stopped before it stored a result.
+    // Run at once, the process stopped before it stored a result.
     hqc_hub::db::open_request_allowed(
         &hub.app.db,
         "api",
@@ -867,7 +951,7 @@ async fn a_change_cut_off_by_a_restart_is_not_made_again() {
         &rid,
         &stored,
         None,
-        owner,
+        PermissionMode::AllowAll,
     )
     .await
     .unwrap();

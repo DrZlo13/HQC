@@ -3576,9 +3576,11 @@ pub async fn open_request_for(
     .await
 }
 
-/// [`open_request_as`] for a request that needs no answer: it is written closed, with the mark
-/// of `allowed_by` that [`close_allowed`] would put on it, in the one statement, so a failure
-/// cannot leave it open with nobody to answer.
+/// [`open_request_as`] for a request the session's `mode` lets run without an answer (`auto`,
+/// `allow_all`): it is written closed, with the mark `allowed_by` that [`allowed_without_result`]
+/// looks for, in the one statement, so a failure cannot leave it open with nobody to answer.
+/// The mark says the mode allowed it, `mode:<mode>` (SPEC 0.314), not a person: the owner's id
+/// is the mark [`close_allowed`] puts on a request the owner answered.
 pub async fn open_request_allowed(
     db: &PgPool,
     kind: &str,
@@ -3586,7 +3588,7 @@ pub async fn open_request_allowed(
     request_id: &str,
     payload: &Value,
     worker_id: Option<Uuid>,
-    allowed_by: Uuid,
+    mode: PermissionMode,
 ) -> sqlx::Result<Opened> {
     open_request_inner(
         db,
@@ -3597,7 +3599,7 @@ pub async fn open_request_allowed(
         None,
         worker_id,
         None,
-        Some(allowed_by),
+        Some(format!("mode:{}", mode.as_str())),
     )
     .await
 }
@@ -3612,7 +3614,7 @@ async fn open_request_inner(
     expires_at: Option<DateTime<Utc>>,
     worker_id: Option<Uuid>,
     approver_id: Option<Uuid>,
-    allowed_by: Option<Uuid>,
+    allowed_by: Option<String>,
 ) -> sqlx::Result<Opened> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/' || $2, 0))")
@@ -3645,7 +3647,7 @@ async fn open_request_inner(
     .bind(expires_at)
     .bind(worker_id)
     .bind(approver_id)
-    .bind(allowed_by.map(|u| u.to_string()))
+    .bind(allowed_by)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -3836,9 +3838,9 @@ pub async fn set_session_approver(
     Ok(())
 }
 
-/// Close an open `move` or `publish` request the owner allowed, without a result, and mark it
-/// with the owner (`allowed_by` in its payload); `false` if someone closed it first. The mark
-/// is what [`allowed_without_result`] looks for.
+/// Close an open request the owner allowed (`move`, `publish`, `card`, `api`), without a result,
+/// and mark it with the owner's id (`allowed_by` in its payload); `false` if someone closed it
+/// first. The mark is what [`allowed_without_result`] looks for.
 pub async fn close_allowed(db: &PgPool, id: Uuid, by: Uuid) -> sqlx::Result<bool> {
     let r = sqlx::query(
         "UPDATE pending_requests
@@ -3867,8 +3869,9 @@ pub async fn set_request_result(db: &PgPool, id: Uuid, result: &Value) -> sqlx::
     Ok(())
 }
 
-/// Requests of `kind` (`move`, `publish`) closed without a result that the owner allowed: the
-/// request itself carries the mark [`close_allowed`] puts on it (SPEC §7). The feed is not
+/// Requests of `kind` (`move`, `publish`, `card`, `api`) closed without a result that the owner
+/// or the session's mode allowed: the request itself carries the mark [`close_allowed`] or
+/// [`open_request_allowed`] puts on it (SPEC §7). The feed is not
 /// consulted: a worker's own approval may reuse the request id of the call, and an
 /// `approval.response` in the feed, the hub's own `auto` among them, proves nothing about this
 /// request. A request a cancellation closed without a frame (`mcp.cancel`, a worker restart)

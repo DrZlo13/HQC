@@ -527,26 +527,19 @@ pub fn session_mode(s: &SessionRow) -> PermissionMode {
     asked.map_or(runs, |a| a.min(runs))
 }
 
-/// Whether the owner is asked before an action of the agent that `c` makes runs (SPEC 0.313,
-/// 0.314: `hqc_card`, `hqc_api`): see [`asks_owner`], with the chain of `c`'s turn.
-pub(crate) async fn owner_is_asked(
-    app: &AppState,
-    caller: &SessionRow,
-    c: &McpCall,
-) -> Result<bool, McpError> {
-    let turn = call_chain(app, caller, c).await.map_err(internal)?;
-    Ok(asks_owner(caller, turn.as_ref()))
+/// The mode an action of the agent made in a turn with chain `turn` runs in (SPEC 0.313, 0.314:
+/// `hqc_card`, `hqc_api`): the session's mode ([`session_mode`]) lowered to the turn's cap.
+pub(crate) fn turn_mode(caller: &SessionRow, turn: Option<&Chain>) -> PermissionMode {
+    let mode = session_mode(caller);
+    turn.and_then(|t| t.permission_cap)
+        .map_or(mode, |cap| cap.min(mode))
 }
 
 /// Whether the owner is asked before an action of the agent made in a turn with chain `turn`
-/// runs: the session's mode ([`session_mode`]) lowered to the turn's cap says `ask`, or the
-/// session has an approver. Else the action runs at once.
+/// runs: its [`turn_mode`] is `ask`, or the session has an approver. Else the action runs at
+/// once.
 pub(crate) fn asks_owner(caller: &SessionRow, turn: Option<&Chain>) -> bool {
-    let mode = session_mode(caller);
-    let mode = turn
-        .and_then(|t| t.permission_cap)
-        .map_or(mode, |cap| cap.min(mode));
-    mode == PermissionMode::Ask || caller.approver_id.is_some()
+    turn_mode(caller, turn) == PermissionMode::Ask || caller.approver_id.is_some()
 }
 
 /// The cap of a message sent in `mode` by `from` from a turn with chain `turn` (T39, SPEC

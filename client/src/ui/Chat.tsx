@@ -2937,10 +2937,9 @@ export function Composer({
       }}
     />
   );
-  // On a phone the bolt and send share the last slot, the bolt while there is nothing to send:
-  // one button fewer in the row.
+  // On a phone the bolt stands in the row only while there is nothing to send: a quick message
+  // makes sense for an empty field.
   const nothingToSend = text.trim() === '' && files.length === 0 && reading === 0;
-  const slot = phone && quickButtonEl && nothingToSend ? quickButtonEl : send;
   const quote = quoteSelection?.shown && (
     <button
       key="quote"
@@ -3081,7 +3080,7 @@ export function Composer({
                 {attach}
                 {micButton}
                 {compactButton}
-                {slot}
+                {send}
               </div>
             </>
           ) : (
@@ -3089,11 +3088,11 @@ export function Composer({
               {attach}
               {micButton}
               {secretButton}
-              {!phone && quickButtonEl}
+              {(!phone || nothingToSend) && quickButtonEl}
               {textarea}
               {quote}
               {compactButton}
-              {slot}
+              {send}
             </>
           )}
           {phone && (

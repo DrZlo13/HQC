@@ -5982,15 +5982,16 @@ a.relay-peer {
 }
 
 /* A phone: the field has the default 14 px (the viewport forbids the zoom iOS would make into a
-   field under 16 px). Attach, the key and Compact and send are small, 32 x 28, 4 px over the row's bottom (centred on
-   a 36 px send); send and the bolt in the last slot are the buttons aimed at most, 40 x 36, the
-   height of a one-line field, so the composer is 50 px high empty and with one line. */
-.composer-phone :is(.btn-attach, .btn-mic, .btn-secret, .btn-compact) {
+   field under 16 px). Attach, the microphone, the key, the bolt and Compact and send are small,
+   32 x 28, 4 px over the row's bottom (centred on a 36 px send); send is the button aimed at
+   most, 40 x 36, the height of a one-line field, so the composer is 50 px high empty and with
+   one line. */
+.composer-phone :is(.btn-attach, .btn-mic, .btn-secret, .btn-quick, .btn-compact) {
   width: 32px;
   height: 28px;
   margin-bottom: 4px;
 }
-.composer-phone :is(.btn-send, .btn-quick) {
+.composer-phone .btn-send {
   width: 40px;
   height: 36px;
 }

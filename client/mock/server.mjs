@@ -834,7 +834,8 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   // `name` part for its name. A `SKILL.md` with `hooks` is refused, as the hub refuses it. An
   // agent definition shares the list (`kind: 'agent'`): a text part `kind` and one `file` part
   // under any file name, kept as `AGENT.md`; as on the hub, its frontmatter needs a `name` and a
-  // `description`, and keys that would act outside the worker's deny are refused.
+  // `description`, and only the hub's keys are taken (`AGENT_KEYS` of hqc-proto, SPEC 0.315).
+  const AGENT_KEYS = ['name', 'description', 'tools', 'disallowedTools', 'model', 'color', 'effort', 'maxTurns', 'skills', 'background', 'autoCompactWindow'];
   const skills = new Map();
   const SKILL_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   {
@@ -888,7 +889,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
     const out = {};
     for (const line of (m?.[1] ?? '').split(/\r?\n/)) {
-      const kv = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
+      const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
       if (kv) out[kv[1]] = kv[2].trim();
     }
     return out;
@@ -914,8 +915,8 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       const [f] = files;
       if (f.data.length > 1 << 20) throw fail(413, 'too_large', 'an agent is at most 1 MiB');
       fm = frontmatter(f.data.toString('utf8'));
-      for (const key of ['hooks', 'mcpServers', 'permissionMode']) {
-        if (key in fm) throw fail(422, 'agent_key', `the agent has ${key}, which would act outside the worker’s deny or the session’s mode; remove it`);
+      for (const key of Object.keys(fm)) {
+        if (!AGENT_KEYS.includes(key)) throw fail(422, 'agent_key', `an agent with the frontmatter key ${key} is not taken: it could act outside the worker’s deny or the session’s mode; the keys taken are ${AGENT_KEYS.join(', ')}`);
       }
       if (!fm.name) throw fail(400, 'bad_request', 'the agent file has no name: give its frontmatter a name');
       if (!fm.description) throw fail(400, 'bad_request', 'the agent file has no description: give its frontmatter a description');

@@ -12,7 +12,7 @@
 //!
 //! The worker does not trust the hub for what runs outside its `deny` (SPEC §2.1): a skill with
 //! `hooks` is refused here as on the hub ([`hqc_proto::skills::check_skill_md`]), and so is an
-//! agent with `hooks`, `mcpServers` or `permissionMode`
+//! agent with `hooks` or a frontmatter key not in [`hqc_proto::skills::AGENT_KEYS`]
 //! ([`hqc_proto::skills::check_agent_md`]).
 
 use std::collections::HashSet;
@@ -34,7 +34,7 @@ const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
 /// The version of [`check_archive`], [`check_agent_archive`],
 /// [`hqc_proto::skills::check_skill_md`] and [`hqc_proto::skills::check_agent_md`]; raised with
 /// every change that refuses more, so that no set built before it is used again.
-const CHECKS: u32 = 3;
+const CHECKS: u32 = 4;
 /// Archives and sets not used for this long go at the worker's start.
 pub const UNUSED: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -599,6 +599,10 @@ pub(crate) mod tests {
                     0o644,
                 )]),
                 "permissionMode",
+            ),
+            (
+                zip_of(&[("AGENT.md", &with("memory: user"), 0o644)]),
+                "memory",
             ),
             (
                 zip_of(&[(

@@ -26,7 +26,8 @@ use hqc_proto::{
     api::{Skill, SkillFile, SkillFiles, SkillList, SkillRequest},
     skills::{
         check_agent_md, check_path, check_skill_md, valid_sha256, valid_skill_name, SkillKind,
-        SkillRef, AGENT_MD, MAX_AGENT_BYTES, MAX_SKILL_BYTES, MAX_SKILL_FILES, SKILL_MD,
+        SkillRef, AGENT_MD, KEY_REFUSED, MAX_AGENT_BYTES, MAX_SKILL_BYTES, MAX_SKILL_FILES,
+        SKILL_MD,
     },
 };
 use sha2::{Digest, Sha256};
@@ -308,7 +309,7 @@ pub fn pack_agent(files: Files) -> ApiResult<Packed> {
     }
     let text = std::str::from_utf8(&data).map_err(|_| bad(format!("{path} is not UTF-8 text")))?;
     let agent = check_agent_md(text).map_err(|m| {
-        if m.contains("outside the worker's deny") {
+        if m.contains(KEY_REFUSED) {
             ApiError::Unprocessable("agent_key", format!("{path}: {m}"))
         } else {
             bad(format!("{path}: {m}"))
@@ -382,7 +383,8 @@ pub async fn list(State(app): State<AppState>, user: CurrentUser) -> ApiResult<J
 ///
 /// With a `kind` part of `agent` it is an agent instead: exactly one `file` part, whatever its
 /// file name, and no `zip`; the agent is named by its frontmatter, and the same name and kind
-/// replaces. A refused key (`hooks`, `mcpServers`, `permissionMode`) is `422` `agent_key`.
+/// replaces. A frontmatter key not taken (`hooks`, or any key not in
+/// [`hqc_proto::skills::AGENT_KEYS`]) is `422` `agent_key`.
 pub async fn upload(
     State(app): State<AppState>,
     user: CurrentUser,

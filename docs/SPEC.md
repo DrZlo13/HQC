@@ -4988,8 +4988,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
     /api/projects/{id}/session_order` (the order and the sections of the list, §6), `PUT
     /api/me/project_order`, `PATCH /api/me` (but the fields below);
   - `PATCH /api/workspaces/{id}`, `PATCH /api/schedules/{id}`, `POST /api/mcp/servers/{id}/test`,
-    `POST /api/cards/{id}/press|stop` (a stop without the note that the user stopped the card,
-    §7 `hqc_card`), `DELETE /api/artifacts/{id}/publication`.
+    `POST /api/cards/{id}/stop` (without the note that the user stopped the card, §7
+    `hqc_card`), `DELETE /api/artifacts/{id}/publication`.
 
   A room's Stop made so tells its senders "stopped by an agent through hqc_api" (§7.1.1); a
   session's Stop, and a room's agents at its Stop, are stopped as by the owner's `quiet` Stop
@@ -5018,8 +5018,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   /api/mcp/servers/{id}/sign_in`, `POST /api/mcp/probe`; `PATCH` and `DELETE /api/skills/{id}`;
   `POST /api/providers`, `POST /api/providers/probe`, `PATCH` and `DELETE /api/providers/{id}`.
   Any other route is refused, `unavailable`, naming the method and path: what has a tool of its
-  own (`/input` and `/side_question`, a new session, room or schedule), the answer to a request
-  and a secret. The owner's card is a
+  own (`/input` and `/side_question`, a new session, room or schedule), the answer to a request,
+  a secret, and a live card's button (`POST /api/cards/{id}/press`: its script cannot tell an
+  agent's press from the user's). The owner's card is a
   PendingRequest `api` (§3) and the hub's `approval.request` (`tool: hqc_api`, `METHOD path` as
   `description`, the body as JSON, options `once` "Run" / `deny`, `api`, §4); a session has at
   most one open (`unavailable`); the call is deferred and cancelled as that of `hqc_publish`
@@ -10262,6 +10263,8 @@ the tool only with `HQC_AGENT_API=1`. Client: the card of the call. The call nee
 - the agent's reads share the owner's rate limits;
 - a `PATCH /api/mcp/servers/{id}` may change `url`, always under the owner's card;
 - an MCP server's `url` in an answer is its scheme and host only;
+- a live card's button (`POST /api/cards/{id}/press`) is refused: its script cannot tell an
+  agent's press from the user's;
 - a live card the agent stops this way gets no note that the user stopped it, and a room's
   senders read "stopped by an agent through hqc_api", not "stopped by the owner" (§7.1.1);
 - a session the agent stops this way, and a room's agents at the room's Stop, are stopped as by

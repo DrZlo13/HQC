@@ -766,7 +766,7 @@ pub const TOOLS: &[Tool] = &[
             PUT /api/projects/{id}/session_order (the order and the sections of its session \
             list); PUT /api/me/project_order; PATCH /api/me (the user's settings)\n\
             - PATCH /api/workspaces/{id}; PATCH /api/schedules/{id}; POST \
-            /api/mcp/servers/{id}/test; POST /api/cards/{id}/press, /stop; DELETE \
+            /api/mcp/servers/{id}/test; POST /api/cards/{id}/stop; DELETE \
             /api/artifacts/{id}/publication\n\
             In every mode the user is asked first for a delete that cannot be undone and for what \
             gives agents more:\n\
@@ -786,7 +786,8 @@ pub const TOOLS: &[Tool] = &[
             /api/skills/{id}, /api/providers/{id}; POST, DELETE /api/mcp/servers/{id}/sign_in\n\
             Any other route is refused, with its method and path: a message to a session, a new \
             session, room or schedule have tools of their own (hqc_send, hqc_spawn, hqc_room, \
-            hqc_schedule); answering a request and a secret are the user's.",
+            hqc_schedule); answering a request, a secret and a live card's button are the \
+            user's.",
         input_schema: || {
             json!({
                 "type": "object",

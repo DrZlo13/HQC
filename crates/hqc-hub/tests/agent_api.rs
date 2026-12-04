@@ -234,6 +234,8 @@ async fn a_route_off_the_list_is_refused_by_name() {
         ("POST", format!("/api/sessions/{b}/secrets")),
         ("POST", "/api/schedules".to_string()),
         ("PUT", "/api/me".to_string()),
+        // A live card's button: its script cannot tell an agent's press from the user's.
+        ("POST", format!("/api/cards/{}/press", Uuid::now_v7())),
     ] {
         let f = api(
             &mut a,

@@ -9,7 +9,7 @@
 //!   Every GET but a few is a read and runs at once. A change is on a list, by method and route:
 //!   what the user does with the web client's buttons. Refused, naming the method and path:
 //!   what has a tool of its own (a message in the user's name, a new session, room or
-//!   schedule), the answer to a request and a secret.
+//!   schedule), the answer to a request, a secret and a live card's button.
 //! - A change follows the session's mode as `hqc_card` does ([`crate::peers::asks_owner`]):
 //!   in `ask`, and in a session with an approver, the owner is asked (a request of kind
 //!   [`KIND`], one at a time per session); in `auto` and `allow_all` it runs at once. Some
@@ -99,7 +99,8 @@ const CHANGES: &[(&str, &str, Class)] = &[
         Class::Change,
     ),
     ("POST", "/api/sessions/{id}/inputs/{id}/now", Class::Change),
-    ("POST", "/api/cards/{id}/press", Class::Change),
+    // A live card's ■, but not its buttons: the script cannot tell an agent's press from the
+    // user's.
     ("POST", "/api/cards/{id}/stop", Class::Change),
     ("DELETE", "/api/artifacts/{id}/publication", Class::Change),
     // Projects, the lists and the user's settings: the order and the sections of a project's
@@ -297,7 +298,7 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
         .find(|(m, p, _)| *m == method && matches(p, &segs))
     else {
         return Err(unavailable(format!(
-            "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room or schedule have their own tools; answering a request and a secret are the user's)"
+            "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room or schedule have their own tools; answering a request, a secret and a live card's button are the user's)"
         )));
     };
     let class = if raised(method, pattern, a.body.as_ref()) {

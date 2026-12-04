@@ -140,6 +140,10 @@ pub const REGISTRY: &[HubTool] = &[
         run: |app, caller, c| Box::pin(crate::publish::tool(app, caller, c)),
     },
     HubTool {
+        name: hqc_proto::mcp::API,
+        run: |app, caller, c| Box::pin(crate::agent_api::tool(app, caller, c)),
+    },
+    HubTool {
         name: hqc_proto::mcp::CARD,
         run: |app, caller, c| Box::pin(crate::cards::tool(app, caller, c)),
     },

@@ -471,6 +471,7 @@ fn spec(workdir: &std::path::Path, agent: Arc<AcpAgent>) -> StartSpec {
         mcp_servers: vec![],
         local_mcp: None,
         skills: vec![],
+        agent_api: false,
         skill_dir: None,
         acp_agent: Some(agent),
         fork: None,

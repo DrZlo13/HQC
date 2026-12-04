@@ -1501,9 +1501,14 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec, policy: &Policy) -> Va
         .as_ref()
         .map(|l| l.names())
         .unwrap_or_default();
-    let config: Value =
-        serde_json::from_str(&mcp.config(&spec.session_token, false, &spec.mcp_servers, &local))
-            .unwrap_or_default();
+    let config: Value = serde_json::from_str(&mcp.config(
+        &spec.session_token,
+        false,
+        spec.agent_api,
+        &spec.mcp_servers,
+        &local,
+    ))
+    .unwrap_or_default();
     let mut out = serde_json::Map::new();
     if let Some(servers) = config["mcpServers"].as_object() {
         for (name, s) in servers {
@@ -1524,6 +1529,11 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec, policy: &Policy) -> Va
             }
             if name == HQC_SERVER || rules.allow.contains(&None) {
                 server["default_tools_approval_mode"] = json!("approve");
+            }
+            // The hub gave this session its API (SPEC 0.314): the `hqc` server lists `hqc_api`.
+            // Not a secret, so it may sit in the thread's config.
+            if name == HQC_SERVER && spec.agent_api {
+                server["env"] = json!({ crate::mcp::AGENT_API_ENV: "1" });
             }
             for tool in rules.allow.iter().flatten() {
                 server["tools"][tool] = json!({"approval_mode": "approve"});

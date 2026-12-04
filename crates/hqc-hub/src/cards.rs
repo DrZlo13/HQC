@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use axum::{
     extract::{Path, State},
-    Json,
+    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use hqc_proto::{
@@ -42,7 +42,7 @@ use crate::{
     api::{self, Action},
     app::{AppState, Notice},
     artifacts::{self, ArtifactRow},
-    auth::CurrentUser,
+    auth::{AgentCaller, CurrentUser},
     db::{self, NewEvent, PendingRow, SessionRow},
     error::{ApiError, ApiResult},
     events::{self, Ingested, Source},
@@ -206,12 +206,8 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     let turn = crate::peers::call_chain(app, caller, c)
         .await
         .map_err(internal)?;
-    let mode = crate::peers::session_mode(caller);
-    let mode = turn
-        .as_ref()
-        .and_then(|t| t.permission_cap)
-        .map_or(mode, |cap| cap.min(mode));
-    let ask = mode == PermissionMode::Ask || caller.approver_id.is_some();
+    let ask = crate::peers::asks_owner(caller, turn.as_ref());
+    let mode = crate::peers::turn_mode(caller, turn.as_ref());
     let replaces = match a.replaces.as_deref().map(Uuid::parse_str) {
         None => None,
         Some(Ok(id)) => Some(id),
@@ -249,7 +245,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         ask_owner(app, caller, &c.request_id, &stored, event_payload).await?;
         Ok(Answer::Later)
     } else {
-        run_at_once(app, caller, &c.request_id, &stored)
+        run_at_once(app, caller, &c.request_id, &stored, mode)
             .await
             .map(Answer::Now)
     }
@@ -305,27 +301,21 @@ async fn ask_owner(
     Ok(())
 }
 
-/// A card that needs no answer (`auto`, `allow_all`): the request is written closed, with the
-/// owner's mark, in one statement (a failure cannot leave it open with nobody to answer), so a
-/// repeat, the event check and `replaces` read the one record, and its result is the call's
-/// answer; no event of the request is written.
+/// A card that needs no answer (`auto`, `allow_all`): the request is written closed, marked as
+/// allowed by the `mode` the call runs in (not by the owner, who was not asked), in one statement
+/// (a failure cannot leave it open with nobody to answer), so a repeat, the event check and
+/// `replaces` read the one record, and its result is the call's answer; no event of the request
+/// is written.
 async fn run_at_once(
     app: &AppState,
     s: &SessionRow,
     request_id: &str,
     stored: &Value,
+    mode: PermissionMode,
 ) -> Result<Value, McpError> {
-    match db::open_request_allowed(
-        &app.db,
-        KIND,
-        s.id,
-        request_id,
-        stored,
-        s.worker_id,
-        s.owner_id,
-    )
-    .await
-    .map_err(internal)?
+    match db::open_request_allowed(&app.db, KIND, s.id, request_id, stored, s.worker_id, mode)
+        .await
+        .map_err(internal)?
     {
         db::Opened::New => {}
         db::Opened::Repeat => return Err(unavailable("the card request was cancelled")),
@@ -349,10 +339,10 @@ async fn run_at_once(
     r
 }
 
-/// The owner allowed the request `p` (closed already, without a result): the page is wrapped
-/// ([`carry_out`]) off the answer's HTTP request, and the call gets `{card, run: true, page}` as
-/// an `mcp.result` of its own, kept in the request until the worker acknowledges it; one that is
-/// not stored is stored again after a pause.
+/// The owner or the session's mode allowed the request `p` (closed already, without a result):
+/// the page is wrapped ([`carry_out`]) off the answer's HTTP request, and the call gets `{card,
+/// run: true, page}` as an `mcp.result` of its own, kept in the request until the worker
+/// acknowledges it; one that is not stored is stored again after a pause.
 pub fn allowed(app: &AppState, p: PendingRow) {
     let app = app.clone();
     tokio::spawn(async move {
@@ -379,9 +369,9 @@ pub fn allowed(app: &AppState, p: PendingRow) {
     });
 }
 
-/// On hub start, before it serves anything: the cards the owner allowed whose result the previous
-/// process did not store are carried out again ([`allowed`]); one done before the stop answers
-/// as a repeat.
+/// On hub start, before it serves anything: the cards the owner or the session's mode allowed
+/// whose result the previous process did not store are carried out again ([`allowed`]); one done
+/// before the stop answers as a repeat.
 pub async fn left_on_start(app: &AppState) {
     let rows = match db::allowed_without_result(&app.db, KIND).await {
         Ok(rows) => rows,
@@ -600,7 +590,7 @@ pub async fn on_event(
                 || c["title"] != json!(title)
                 || c["command"] != json!(command)
             {
-                tracing::warn!(session_id = %s.id, %card_id, "a card the owner did not allow dropped");
+                tracing::warn!(session_id = %s.id, %card_id, "a card nobody allowed dropped");
                 return Ok(dropped);
             }
             let new = NewEvent {
@@ -1082,10 +1072,12 @@ pub async fn press(
 }
 
 /// `POST /api/cards/{id}/stop` (SPEC 0.313 §6): ■. `409` when the card is not live; with the
-/// worker off line the hub ends the card `stopped` itself.
+/// worker off line the hub ends the card `stopped` itself. An agent's `hqc_api` call (SPEC 0.314)
+/// stops it without the note to the card's agent: the user did not press ■.
 pub async fn stop(
     State(app): State<AppState>,
     user: CurrentUser,
+    by_agent: Option<Extension<AgentCaller>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let (s, row) = card_for(&app, &user, id).await?;
@@ -1096,7 +1088,42 @@ pub async fn stop(
         ));
     }
     let sent = stop_one(&app, &s, id).await?;
+    // The card is stopped by now: a note that cannot be stored does not undo it.
+    if by_agent.is_none() {
+        if let Err(e) = tell_agent_user_stopped(&app, &s, &row).await {
+            tracing::error!(session_id = %s.id, card_id = %id, error = ?e, "the card-stopped note was not stored");
+        }
+    }
     Ok(Json(json!({"sent": sent})))
+}
+
+/// A user pressed ■ on `row`: the card's agent is told so, since the card's end alone tells it
+/// nothing and a card gone without a failure is a riddle to it (SPEC 0.313). The note is no input:
+/// it waits in the feed with no `delivery`, and goes in front of the agent's next input
+/// (`db::take_card_stop_notes`), so ■ starts no agent and no turn. Its event id is made of the
+/// card's, so a second press before the card ends writes no second note.
+async fn tell_agent_user_stopped(
+    app: &AppState,
+    s: &SessionRow,
+    row: &CardRow,
+) -> anyhow::Result<()> {
+    let id = row.id;
+    let text = format!(
+        "[hqc] The user stopped your live card {} (card {id}) with its ■ button; its script is stopped.",
+        crate::leftovers::quoted(&row.title),
+    );
+    events::store_hub_event_with_id(
+        app,
+        s,
+        crate::mcp::once_id("card_stopped", s.id, &id.to_string()),
+        events::user_author(s.owner_id),
+        "user.message",
+        json!({"text": text, "artifact_ids": [], "card_stopped": id}),
+        None,
+        None,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn card_for(

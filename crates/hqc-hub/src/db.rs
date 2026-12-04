@@ -126,6 +126,14 @@ pub async fn ensure_user(db: &PgPool, email: &str) -> sqlx::Result<UserRow> {
     Ok(u)
 }
 
+/// The user `id`, as an agent's `hqc_api` call runs as them (SPEC 0.314).
+pub async fn user_by_id(db: &PgPool, id: Uuid) -> sqlx::Result<Option<UserRow>> {
+    sqlx::query_as::<_, UserRow>("SELECT * FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
 /// An OIDC sign-in (SPEC §3 User, §6): the user bound to `sub`; else the user of `email`
 /// ([`ensure_user`]), bound to `sub` now if it has no subject yet. `None`: the user of `email`
 /// is bound to another subject.
@@ -2640,7 +2648,7 @@ pub async fn running_turns(db: &PgPool) -> sqlx::Result<Vec<(Uuid, Option<Uuid>)
          WHERE s.turn_open AND NOT s.archived AND NOT s.last_turn_error AND s.locked_by <> 'vscode'
            AND NOT EXISTS (SELECT 1 FROM pending_requests p WHERE p.session_id = s.id
                            AND p.closed_at IS NULL
-                           AND p.kind IN ('approval', 'clarify', 'ask', 'move', 'secret', 'follow', 'publish', 'card'))
+                           AND p.kind IN ('approval', 'clarify', 'ask', 'move', 'secret', 'follow', 'publish', 'card', 'api'))
            AND NOT {UNANSWERED_FAILED_INPUT}",
     ))
     .fetch_all(db)
@@ -3330,12 +3338,14 @@ pub struct InputRow {
     pub seq: i64,
     pub payload: Value,
     pub chain: Option<Value>,
+    /// When it was first handed to a worker (SPEC 0.219); none for one never handed.
+    pub handed_at: Option<DateTime<Utc>>,
 }
 
 /// `pending` input of a session in `seq` order (SPEC §5.2).
 pub async fn pending_inputs(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<InputRow>> {
     sqlx::query_as(
-        "SELECT event_id, seq, payload, chain FROM events
+        "SELECT event_id, seq, payload, chain, handed_at FROM events
          WHERE session_id = $1 AND delivery = 'pending' ORDER BY seq",
     )
     .bind(session_id)
@@ -3566,9 +3576,11 @@ pub async fn open_request_for(
     .await
 }
 
-/// [`open_request_as`] for a request that needs no answer: it is written closed, with the mark
-/// of `allowed_by` that [`close_allowed`] would put on it, in the one statement, so a failure
-/// cannot leave it open with nobody to answer.
+/// [`open_request_as`] for a request the session's `mode` lets run without an answer (`auto`,
+/// `allow_all`): it is written closed, with the mark `allowed_by` that [`allowed_without_result`]
+/// looks for, in the one statement, so a failure cannot leave it open with nobody to answer.
+/// The mark says the mode allowed it, `mode:<mode>` (SPEC 0.314), not a person: the owner's id
+/// is the mark [`close_allowed`] puts on a request the owner answered.
 pub async fn open_request_allowed(
     db: &PgPool,
     kind: &str,
@@ -3576,7 +3588,7 @@ pub async fn open_request_allowed(
     request_id: &str,
     payload: &Value,
     worker_id: Option<Uuid>,
-    allowed_by: Uuid,
+    mode: PermissionMode,
 ) -> sqlx::Result<Opened> {
     open_request_inner(
         db,
@@ -3587,7 +3599,7 @@ pub async fn open_request_allowed(
         None,
         worker_id,
         None,
-        Some(allowed_by),
+        Some(format!("mode:{}", mode.as_str())),
     )
     .await
 }
@@ -3602,7 +3614,7 @@ async fn open_request_inner(
     expires_at: Option<DateTime<Utc>>,
     worker_id: Option<Uuid>,
     approver_id: Option<Uuid>,
-    allowed_by: Option<Uuid>,
+    allowed_by: Option<String>,
 ) -> sqlx::Result<Opened> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/' || $2, 0))")
@@ -3635,7 +3647,7 @@ async fn open_request_inner(
     .bind(expires_at)
     .bind(worker_id)
     .bind(approver_id)
-    .bind(allowed_by.map(|u| u.to_string()))
+    .bind(allowed_by)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -3654,7 +3666,7 @@ pub async fn find_open_request(
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
          WHERE session_id = $1 AND request_id = $2 AND closed_at IS NULL
-           AND kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card')"
+           AND kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card', 'api')"
     ))
     .bind(session_id)
     .bind(request_id)
@@ -3826,9 +3838,9 @@ pub async fn set_session_approver(
     Ok(())
 }
 
-/// Close an open `move` or `publish` request the owner allowed, without a result, and mark it
-/// with the owner (`allowed_by` in its payload); `false` if someone closed it first. The mark
-/// is what [`allowed_without_result`] looks for.
+/// Close an open request the owner allowed (`move`, `publish`, `card`, `api`), without a result,
+/// and mark it with the owner's id (`allowed_by` in its payload); `false` if someone closed it
+/// first. The mark is what [`allowed_without_result`] looks for.
 pub async fn close_allowed(db: &PgPool, id: Uuid, by: Uuid) -> sqlx::Result<bool> {
     let r = sqlx::query(
         "UPDATE pending_requests
@@ -3857,8 +3869,9 @@ pub async fn set_request_result(db: &PgPool, id: Uuid, result: &Value) -> sqlx::
     Ok(())
 }
 
-/// Requests of `kind` (`move`, `publish`) closed without a result that the owner allowed: the
-/// request itself carries the mark [`close_allowed`] puts on it (SPEC §7). The feed is not
+/// Requests of `kind` (`move`, `publish`, `card`, `api`) closed without a result that the owner
+/// or the session's mode allowed: the request itself carries the mark [`close_allowed`] or
+/// [`open_request_allowed`] puts on it (SPEC §7). The feed is not
 /// consulted: a worker's own approval may reuse the request id of the call, and an
 /// `approval.response` in the feed, the hub's own `auto` among them, proves nothing about this
 /// request. A request a cancellation closed without a frame (`mcp.cancel`, a worker restart)
@@ -3894,7 +3907,7 @@ pub async fn open_requests_of_session(
 ) -> sqlx::Result<Vec<PendingRow>> {
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE session_id = $1 AND closed_at IS NULL AND kind IN ('approval', 'clarify', 'move', 'secret', 'publish', 'card')"
+         WHERE session_id = $1 AND closed_at IS NULL AND kind IN ('approval', 'clarify', 'move', 'secret', 'publish', 'card', 'api')"
     ))
     .bind(session_id)
     .fetch_all(db)
@@ -3907,7 +3920,7 @@ pub async fn open_requests_of_worker(
 ) -> sqlx::Result<Vec<PendingRow>> {
     sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests p
-         WHERE p.closed_at IS NULL AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'publish', 'card')
+         WHERE p.closed_at IS NULL AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'publish', 'card', 'api')
            AND p.session_id IN (SELECT id FROM sessions WHERE worker_id = $1)"
     ))
     .bind(worker_id)
@@ -4103,6 +4116,45 @@ pub async fn fork_cut_before_input(
     .fetch_optional(db)
     .await
     .map(Option::flatten)
+}
+
+/// The texts, in the order they were written, of the hub's notes that the user stopped a live card
+/// (SPEC 0.313) that go in front of input `input_id` of session `id`; each is marked with that
+/// input (`told_in`). A note goes with one input at a time. The notes it went with go again with
+/// that same input handed again after a reconnect. Any other note goes only with an input handed
+/// for the `first` time, since a worker that already holds an input keeps the text it got first,
+/// and only while the input the note went with is neither waiting for the worker's ack nor
+/// delivered (it failed or was withdrawn, or there was none). A fork's copy of a note has no card
+/// and its agent is not told. The partial index `events_card_stop` (the predicate repeated word
+/// for word) keeps the session's other events out of it.
+pub async fn take_card_stop_notes(
+    db: &PgPool,
+    id: Uuid,
+    input_id: Uuid,
+    first: bool,
+) -> sqlx::Result<Vec<String>> {
+    let mut notes: Vec<(i64, String)> = sqlx::query_as(
+        "WITH due AS (
+             SELECT n.event_id FROM events n
+             WHERE n.session_id = $1 AND n.type = 'user.message'
+               AND n.payload ? 'card_stopped' AND n.origin_id IS NULL
+               AND (n.payload ->> 'told_in' = $2::text
+                    OR ($3 AND NOT EXISTS (
+                        SELECT 1 FROM events i
+                        WHERE i.event_id = (n.payload ->> 'told_in')::uuid
+                          AND i.delivery IN ('pending', 'delivered'))))
+             FOR UPDATE)
+         UPDATE events e SET payload = jsonb_set(e.payload, '{told_in}', to_jsonb($2::text))
+         FROM due WHERE e.event_id = due.event_id AND e.session_id = $1
+         RETURNING e.seq, e.payload ->> 'text'",
+    )
+    .bind(id)
+    .bind(input_id)
+    .bind(first)
+    .fetch_all(db)
+    .await?;
+    notes.sort_by_key(|(seq, _)| *seq);
+    Ok(notes.into_iter().map(|(_, text)| text).collect())
 }
 
 /// The `agent.message` events of session `id` before `seq`, newest first, at most `limit`:

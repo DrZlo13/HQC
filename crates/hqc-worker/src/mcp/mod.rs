@@ -43,6 +43,8 @@ use crate::token::Secret;
 
 /// The variable the MCP process reads its session token from (SPEC §7.2).
 pub const TOKEN_ENV: &str = "HQC_SESSION_TOKEN";
+/// In the hqc MCP server's environment: it lists [`hqc_proto::mcp::API`] (SPEC 0.314).
+pub const AGENT_API_ENV: &str = "HQC_AGENT_API";
 
 /// The daemon's socket in `$HQC_HOME`.
 pub fn socket_path(hqc_home: &Path) -> PathBuf {

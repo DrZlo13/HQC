@@ -50,8 +50,9 @@ type IgnoredOf<T> = T extends keyof PayloadIgnored ? PayloadIgnored[T] : never;
 
 /** Payload fields the client reads that hqc-proto does not type yet, by event type. */
 type PayloadClientOnly = {
-  // The hub's card of an agent's `hqc_card` (SPEC 0.313) writes `card` into its request.
-  'approval.request': 'card';
+  // The hub's card of an agent's `hqc_card` (SPEC 0.313) writes `card` into its request, that of
+  // an agent's `hqc_api` (SPEC 0.314) `api`.
+  'approval.request': 'card' | 'api';
 };
 type ClientOnlyOf<T> = T extends keyof PayloadClientOnly ? PayloadClientOnly[T] : never;
 

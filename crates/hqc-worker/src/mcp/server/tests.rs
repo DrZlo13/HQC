@@ -398,8 +398,8 @@ fn secret_tools_only_where_secrets_are_given() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
-    let off = names(listed_tools(false, None));
-    let on = names(listed_tools(true, None));
+    let off = names(listed_tools(false, None, false));
+    let on = names(listed_tools(true, None, false));
     for t in hqc_proto::mcp::SECRET_TOOLS {
         assert!(
             !off.iter().any(|n| n == t) && on.iter().any(|n| n == t),
@@ -412,7 +412,25 @@ fn secret_tools_only_where_secrets_are_given() {
     let r = AgentReactions {
         list: hqc_proto::event::default_agent_reactions(),
     };
-    let with = names(listed_tools(false, Some(&r)));
+    let with = names(listed_tools(false, Some(&r), false));
     assert_eq!(with.len(), off.len() + 1);
     assert!(with.iter().any(|n| n == "hqc_react"));
+}
+
+/// SPEC 0.314: `hqc_api` is listed only with `HQC_AGENT_API=1`, and not with the secret tools.
+#[test]
+fn hqc_api_only_where_the_hub_gave_the_api() {
+    let names = |v: Vec<Value>| -> Vec<String> {
+        v.iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let off = names(listed_tools(false, None, false));
+    let on = names(listed_tools(false, None, true));
+    assert!(!off.iter().any(|n| n == hqc_proto::mcp::API));
+    assert!(on.iter().any(|n| n == hqc_proto::mcp::API));
+    assert_eq!(on.len(), off.len() + 1);
+    assert!(!names(listed_tools(true, None, false))
+        .iter()
+        .any(|n| n == hqc_proto::mcp::API));
 }

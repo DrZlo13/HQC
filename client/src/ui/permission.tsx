@@ -95,7 +95,9 @@ export function requestView(event: EventOf<'approval.request'>, call?: EventOf<'
     fields.length === 1 &&
     !!rec &&
     (callLineText(rec).length > ONE_LINE_LIMIT || Object.values(rec).some((x) => typeof x === 'string' && x.includes('\n')));
-  const showArgs = command !== undefined ? fields.length > 0 : p.tool !== 'Bash' && (fields.length > 1 || longOnly);
+  // The hub's card of an `hqc_api` change shows its body as JSON under the call (SPEC 0.314).
+  const apiBody = worker && p.tool === 'hqc_api' && !!p.api && rec !== undefined;
+  const showArgs = apiBody || (command !== undefined ? fields.length > 0 : p.tool !== 'Bash' && (fields.length > 1 || longOnly));
   // The preview ends where the cut value ends: the last key of the record is the cut one.
   const cutCommand = command !== undefined && !!read?.cut && Object.keys(rec!).at(-1) === 'command';
   const commandLines = command !== undefined ? command.replace(/\n$/, '').split('\n').length : 0;
@@ -113,7 +115,7 @@ export function requestView(event: EventOf<'approval.request'>, call?: EventOf<'
     shell: p.tool === 'Bash' && !!what,
     what: text,
     // What the frame shows: the whole command, else the one line; with several arguments, none.
-    frame: showArgs && command === undefined ? '' : command ?? text,
+    frame: showArgs && command === undefined && !apiBody ? '' : command ?? text,
     cutCommand,
     commandLines,
     preview,
@@ -529,9 +531,16 @@ function PermissionCard({
 
   // Enter allows once, Esc denies: only for the request the chat gives the keys to, while
   // its card is on screen and the focus is not in a field.
-  // Never a publication (`hqc_publish`) nor a live card (`hqc_card`): a public link is made and a
-  // script started by a click on its button only.
-  const hotkeys = live && !busy && actions.hotkeyRequest === p.request_id && p.tool !== 'hqc_publish' && p.tool !== 'hqc_card';
+  // Never a publication (`hqc_publish`), a live card (`hqc_card`) nor a call of the hub's API
+  // (`hqc_api`): a public link is made, a script started and a change made by a click on its
+  // button only.
+  const hotkeys =
+    live &&
+    !busy &&
+    actions.hotkeyRequest === p.request_id &&
+    p.tool !== 'hqc_publish' &&
+    p.tool !== 'hqc_card' &&
+    p.tool !== 'hqc_api';
   useEffect(() => {
     if (!hotkeys) return;
     const doc = card.current?.ownerDocument;
@@ -558,12 +567,15 @@ function PermissionCard({
     return () => doc.removeEventListener('keydown', onKey);
   }, [hotkeys, p.request_id]);
 
-  // The hub's cards of an agent's `hqc_move`, `hqc_publish` and `hqc_card` (SPEC §7, §10.1,
-  // 0.313) and of a move after the transcript (SPEC §9.2) have a worker request's form.
+  // The hub's cards of an agent's `hqc_move`, `hqc_publish`, `hqc_card` and `hqc_api` (SPEC §7,
+  // §10.1, 0.313, 0.314) and of a move after the transcript (SPEC §9.2) have a worker request's
+  // form.
   const publish = v.worker && p.tool === 'hqc_publish' && !actions.system;
   // `card` is the hub's own: it strips it from a worker's request, so a request that has it is the
   // hub's card, not a worker's request of the same tool name.
   const liveCard = v.worker && p.tool === 'hqc_card' && !actions.system && !!p.card;
+  // `api` is the hub's own too, stripped from a worker's request.
+  const apiCall = v.worker && p.tool === 'hqc_api' && !actions.system && !!p.api;
   const title = v.worker
     ? p.tool === 'hqc_move' && !actions.system
       ? 'The agent asks to move this session'
@@ -573,7 +585,9 @@ function PermissionCard({
           ? 'The agent asks to publish'
           : liveCard
             ? `Live card: ${p.card?.title ?? ''}`
-            : 'The worker asks for permission'
+            : apiCall
+              ? "The agent asks to call the hub's API"
+              : 'The worker asks for permission'
     : sheet && p.tool === 'Bash'
       ? p.subagent
         ? `${asker(p.subagent, '')}: run the command?`
@@ -705,7 +719,7 @@ function PermissionCard({
               disabled={busy}
               onClick={() => answer(once)}
             >
-              {publish ? 'Publish' : liveCard ? 'Run' : optionLabel(once)}
+              {publish ? 'Publish' : liveCard || apiCall ? 'Run' : optionLabel(once)}
               {!sheet && hotkeys && <kbd class="kbd">⏎</kbd>}
             </button>
           )}

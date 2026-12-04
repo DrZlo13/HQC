@@ -233,7 +233,9 @@ impl Session<'_> {
                 // SPEC 0.147: the secret tools only where the worker gives secrets.
                 let secrets = std::env::var(crate::secrets::SECRET_TOOLS_ENV).as_deref() == Ok("1");
                 let reactions = self.reactions().await;
-                let tools = listed_tools(secrets, reactions.as_ref());
+                // SPEC 0.314: `hqc_api` only where the hub gave the session its API.
+                let agent_api = std::env::var(crate::mcp::AGENT_API_ENV).as_deref() == Ok("1");
+                let tools = listed_tools(secrets, reactions.as_ref(), agent_api);
                 self.respond(id, json!({ "tools": tools }));
             }
             "tools/call" => self.call(id, &params).await,
@@ -614,12 +616,18 @@ async fn read_reply_within<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 /// `tools/list`: every tool, the secret ones (`hqc_secret`, `hqc_ssh_keygen`) only for an agent
-/// whose worker gives secrets (`HQC_SECRET_TOOLS=1`, SPEC 0.147), and `hqc_react` only with the
-/// owner's agent reactions, its `emoji` an `enum` of them (SPEC 0.311).
-pub fn listed_tools(secrets: bool, reactions: Option<&AgentReactions>) -> Vec<Value> {
+/// whose worker gives secrets (`HQC_SECRET_TOOLS=1`, SPEC 0.147), `hqc_react` only with the
+/// owner's agent reactions, its `emoji` an `enum` of them (SPEC 0.311), and `hqc_api` only for a
+/// session the hub gave its API (`HQC_AGENT_API=1`, SPEC 0.314).
+pub fn listed_tools(
+    secrets: bool,
+    reactions: Option<&AgentReactions>,
+    agent_api: bool,
+) -> Vec<Value> {
     TOOLS
         .iter()
         .filter(|t| secrets || !hqc_proto::mcp::SECRET_TOOLS.contains(&t.name))
+        .filter(|t| agent_api || t.name != hqc_proto::mcp::API)
         .filter_map(|t| {
             if t.name != hqc_proto::mcp::REACT {
                 return Some(t.listing());

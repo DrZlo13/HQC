@@ -484,6 +484,8 @@ enum NotificationScript {
               const deny = options.find((o) => o && o.canonical === 'deny') || options.find((o) => o && o.canonical === 'deny_always');
               m.request_id = p.request_id;
               m.allow_option = once ? once.id : null;
+              // A hub API call's body is not on the banner (SPEC 0.314): Allow opens the session.
+              if (p.tool === 'hqc_api') m.allow_option = null;
               m.deny_option = deny ? deny.id : null;
             }
             handler.postMessage(m);

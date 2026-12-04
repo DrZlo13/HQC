@@ -5056,6 +5056,62 @@ async fn an_input_the_stop_made_fail_adds_no_line_and_no_notice() {
     hub.finish().await;
 }
 
+/// SPEC 0.314: a room's Stop that an agent made with `hqc_api` tells the room's senders an agent
+/// stopped it, not the owner.
+#[tokio::test]
+async fn a_room_stopped_through_hqc_api_names_no_owner() {
+    let hub = TestHub::start_config(|c| c.agent_api = true).await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (me, token) = caller(&hub, &mut w).await;
+    let agents = json!([{"name": "A", "model": "opus"}, {"name": "B", "model": "opus"}]);
+    let (r, _) = room_call(
+        &mut w,
+        &token,
+        json!({"project": "personal", "title": "Debate", "mode": "conversation",
+               "agents": agents, "message": "Which store?"}),
+        "room-1",
+        1,
+    )
+    .await;
+    let (room, _) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
+    // In `auto` the change runs at once.
+    sqlx::query(
+        "UPDATE sessions SET permission_mode = 'auto', effective_permission_mode = 'auto'
+         WHERE id = $1",
+    )
+    .bind(id(&me).parse::<Uuid>().unwrap())
+    .execute(&hub.app.db)
+    .await
+    .unwrap();
+    w.send(
+        "mcp.call",
+        json!({"request_id": "stop-1", "session_token": token, "tool": "hqc_api",
+               "args": {"method": "POST", "path": format!("/api/sessions/{}/stop", id(&room))}}),
+    )
+    .await;
+    let frames = w
+        .until(
+            Vec::new(),
+            |fs| fs.iter().any(|f| f["type"] == "mcp.result"),
+            Duration::from_millis(300),
+        )
+        .await;
+    let result = frames.iter().find(|f| f["type"] == "mcp.result").unwrap();
+    assert_eq!(result["payload"]["result"]["status"], 200, "{result}");
+    let frames = frames
+        .into_iter()
+        .filter(|f| f["type"] != "mcp.result")
+        .collect();
+    let n = notice_of(&mut w, frames, &me).await;
+    let text = n["payload"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("the discussion ended: stopped by an agent through hqc_api"),
+        "{text}"
+    );
+    hub.finish().await;
+}
+
 /// SPEC §5.2, §7.1.1: an input from the room that fails ends a conversation's round with the
 /// failure as the reason, and a council's, whose only agent has then no turn, as answered.
 #[tokio::test]

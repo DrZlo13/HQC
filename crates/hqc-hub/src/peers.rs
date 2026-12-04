@@ -527,6 +527,21 @@ pub fn session_mode(s: &SessionRow) -> PermissionMode {
     asked.map_or(runs, |a| a.min(runs))
 }
 
+/// The mode an action of the agent made in a turn with chain `turn` runs in (SPEC 0.313, 0.314:
+/// `hqc_card`, `hqc_api`): the session's mode ([`session_mode`]) lowered to the turn's cap.
+pub(crate) fn turn_mode(caller: &SessionRow, turn: Option<&Chain>) -> PermissionMode {
+    let mode = session_mode(caller);
+    turn.and_then(|t| t.permission_cap)
+        .map_or(mode, |cap| cap.min(mode))
+}
+
+/// Whether the owner is asked before an action of the agent made in a turn with chain `turn`
+/// runs: its [`turn_mode`] is `ask`, or the session has an approver. Else the action runs at
+/// once.
+pub(crate) fn asks_owner(caller: &SessionRow, turn: Option<&Chain>) -> bool {
+    turn_mode(caller, turn) == PermissionMode::Ask || caller.approver_id.is_some()
+}
+
 /// The cap of a message sent in `mode` by `from` from a turn with chain `turn` (T39, SPEC
 /// §7.1): the lowest mode of the sender and every session up the chain, i.e. the lower of
 /// `mode` and the cap of the sender's turn; a human's turn has no cap. Below `allow_all`,
@@ -1884,13 +1899,13 @@ pub async fn expire(app: &AppState) -> anyhow::Result<()> {
 
 /// `mcp.cancel` from `worker_id`: an open ask of that call is closed and the asking
 /// session gets `system ask_cancelled`; the target's turn goes on (SPEC §5.2). An open request
-/// of an `hqc_move`, an `hqc_publish` or an `hqc_card` that waits for the owner gets
-/// `approval.cancel {stopped}`, and nothing moves, is published or runs (SPEC §7, §10.1). A fast
-/// call has nothing open here.
+/// of an `hqc_move`, an `hqc_publish`, an `hqc_card` or an `hqc_api` that waits for the owner
+/// gets `approval.cancel {stopped}`, and nothing moves, is published or runs (SPEC §7, §10.1). A
+/// fast call has nothing open here.
 pub async fn cancelled(app: &AppState, worker_id: Uuid, c: &McpCancel) -> anyhow::Result<()> {
     let open: Option<PendingRow> = sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE kind IN ('ask', 'move', 'secret', 'publish', 'card') AND request_id = $1 AND worker_id = $2
+         WHERE kind IN ('ask', 'move', 'secret', 'publish', 'card', 'api') AND request_id = $1 AND worker_id = $2
            AND closed_at IS NULL"
     ))
     .bind(&c.request_id)
@@ -1901,6 +1916,7 @@ pub async fn cancelled(app: &AppState, worker_id: Uuid, c: &McpCancel) -> anyhow
     if p.kind == crate::moves::KIND
         || p.kind == crate::publish::KIND
         || p.kind == crate::cards::KIND
+        || p.kind == crate::agent_api::KIND
         || p.kind == crate::secrets::KIND
     {
         // Without a frame, as the ask: nobody waits for the call's result.
@@ -1955,13 +1971,13 @@ pub async fn worker_restarted(app: &AppState, worker_id: Uuid) -> anyhow::Result
     Ok(())
 }
 
-/// Answers to asks and to `hqc_move`s, `hqc_publish`es and `hqc_card`s that asked the owner (SPEC §7) of
+/// Answers to asks and to `hqc_move`s, `hqc_publish`es, `hqc_card`s and `hqc_api`s that asked the owner (SPEC §7) of
 /// `worker_id` it has not acknowledged: sent after `hello`, no `session.start` needed (the
 /// worker routes `mcp.result` itself).
 pub async fn after_hello(app: &AppState, worker_id: Uuid) -> anyhow::Result<()> {
     let rows: Vec<PendingRow> = sqlx::query_as(&format!(
         "SELECT {PENDING_COLS} FROM pending_requests
-         WHERE kind IN ('ask', 'move', 'secret', 'publish', 'card') AND worker_id = $1 AND result IS NOT NULL
+         WHERE kind IN ('ask', 'move', 'secret', 'publish', 'card', 'api') AND worker_id = $1 AND result IS NOT NULL
            AND result_delivered_at IS NULL
          ORDER BY closed_at"
     ))

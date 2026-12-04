@@ -193,6 +193,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         mcp_servers: vec![],
         local_mcp: None,
         skills: vec![],
+        agent_api: false,
         skill_dir: None,
         acp_agent: None,
         fork: None,
@@ -13507,6 +13508,38 @@ async fn the_hubs_mcp_servers_are_relays_under_their_own_names() {
         !cmd.args.iter().any(|a| a.contains("mcp__github")),
         "not allowed outright"
     );
+}
+
+/// SPEC 0.314: the hqc server lists `hqc_api` only where the hub gave the session the API: the
+/// flag goes in the server's own `env` as `HQC_AGENT_API`, nowhere else.
+#[tokio::test]
+async fn the_hqc_server_gets_the_api_flag_only_when_the_session_has_the_api() {
+    for api in [false, true] {
+        let work = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let claude = ScriptedClaude::new("");
+        let launch = super::McpLaunch {
+            program: "/opt/hqc/hqc-worker".into(),
+            socket: "/home/u/.hqc/mcp.sock".into(),
+        };
+        let factory = ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone()))
+            .with_mcp(launch);
+        let mut s = spec(Uuid::now_v7(), work.path(), Uuid::new_v4());
+        s.session_token = crate::token::Secret::new("hqcs_the_token");
+        s.agent_api = api;
+        let (tx, _rx) = mpsc::channel(16);
+        let mut a = factory.create(&s, tx);
+        a.start(&s).await.unwrap();
+        let cmd = claude.commands()[0].clone();
+        let i = cmd.args.iter().position(|a| a == "--mcp-config").unwrap();
+        let cfg: serde_json::Value = serde_json::from_str(&cmd.args[i + 1]).unwrap();
+        let env = &cfg["mcpServers"]["hqc"]["env"];
+        assert_eq!(
+            env["HQC_AGENT_API"],
+            if api { json!("1") } else { json!(null) }
+        );
+        assert_eq!(env["HQC_SESSION_TOKEN"], "hqcs_the_token");
+    }
 }
 
 /// Iteration 9: each local MCP server goes in `--mcp-config` as the launcher

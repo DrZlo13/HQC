@@ -24,7 +24,8 @@ function snap(why) {
   var q = function (s) { var e = document.querySelector(s); return e ? e.textContent : null; };
   up({ type: 'dom', why: why, text: q('#t'), weird: q('#w'), shown: document.querySelector('#s') ? !document.querySelector('#s').hidden : null,
        disabled: b ? b.disabled : null, vis: getComputedStyle(document.body).visibility,
-       bg: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme });
+       bg: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme,
+       at: document.querySelector('#t') ? [document.querySelector('#t').getBoundingClientRect().left, document.querySelector('#t').getBoundingClientRect().top] : null });
 }
 document.addEventListener('DOMContentLoaded', function () { snap('before'); });
 addEventListener('message', function (e) { if (e.source === parent) snap('message'); });
@@ -38,6 +39,8 @@ hqc.onSet(function (c) {
 const PAGES: Record<string, string> = {
   '/kit-bind.html': documentOf(`<div class="hqc-card"><span id="t" data-hqc="status"></span><i id="w" data-hqc="we&quot;ird&#10;key"></i><b id="s" data-hqc-show="flag" hidden>on</b><button data-hqc-send="go">Go</button></div><script>${PAGE_SCRIPT}</script>`),
   '/kit-tall.html': documentOf(`<style>body { min-height: 100vh; padding: 12px }</style><div id="t" data-hqc="status">x</div><script>${PAGE_SCRIPT}</script>`),
+  '/kit-plain.html': documentOf(`<div id="t" data-hqc="status" style="font: 20px/30px sans-serif">x</div><script>${PAGE_SCRIPT}</script>`),
+  '/kit-flush.html': documentOf(`<style>body { padding: 0 }</style><div id="t" data-hqc="status" style="font: 20px/30px sans-serif">x</div><script>${PAGE_SCRIPT}</script>`),
 };
 
 let port = 0;
@@ -152,6 +155,25 @@ describe('the card kit', () => {
     // Whatever was reported, it is the same, and the frame took it without growing.
     expect(new Set(heights())).toEqual(new Set([first]));
     expect(f.getBoundingClientRect().height).toBe(first);
+  });
+
+  it('keeps a page 12 px off the border, `.hqc-card` too, unless the page sets `body { padding: 0 }`', async () => {
+    const heights = () => seen.filter((m) => m.type === 'height').map((m) => m.h as number);
+    // A page with no styles of its own: its line 12 px in, and the padding counted in its height.
+    const plain = await open('/kit-plain.html');
+    expect(await send(plain, { type: 'init', values: { status: 'x' }, live: true })).toMatchObject({ at: [12, 12] });
+    await vi.waitFor(() => expect(heights().at(-1)).toBe(30 + 24), { timeout: 8000 });
+    // The kit's own card is not padded twice. Each frame goes before the next opens: a frame below
+    // the window gets no animation frames in WebKit, so it would report no height.
+    plain.remove();
+    const card = await open('/kit-bind.html');
+    expect(await send(card, { type: 'init', values: { status: 'x' }, live: true })).toMatchObject({ at: [12, 12] });
+    // A page that draws edge to edge.
+    card.remove();
+    seen = [];
+    const flush = await open('/kit-flush.html');
+    expect(await send(flush, { type: 'init', values: { status: 'x' }, live: true })).toMatchObject({ at: [0, 0] });
+    await vi.waitFor(() => expect(heights().at(-1)).toBe(30), { timeout: 8000 });
   });
 
   it('acks each message after the page\'s handlers ran, also after one that throws', async () => {

@@ -13,6 +13,7 @@ use axum::{
 };
 use sqlx::PgPool;
 
+pub mod agent_api;
 pub mod agent_reactions;
 pub mod api;
 pub mod apns;
@@ -313,6 +314,7 @@ async fn run(app: AppState) -> AppState {
     moves::left_on_start(&app).await;
     publish::left_on_start(&app).await;
     cards::left_on_start(&app).await;
+    agent_api::left_on_start(&app).await;
     tokio::spawn(requests::expiry_loop(app.clone()));
     if let Some(limit) = app.config.timing.turn_watchdog {
         tokio::spawn(watchdog::turn_watchdog_loop(app.clone(), limit));

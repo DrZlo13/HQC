@@ -7,6 +7,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use hqc_proto::frame::PermissionMode;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -191,7 +192,15 @@ fn of_type<'a>(events: &'a [Value], ty: &str) -> Vec<&'a Value> {
 fn wakes(events: &[Value]) -> Vec<&Value> {
     of_type(events, "user.message")
         .into_iter()
-        .filter(|e| e["payload"]["human"] != true)
+        .filter(|e| e["payload"]["human"] != true && e["payload"].get("card_stopped").is_none())
+        .collect()
+}
+
+/// The hub's notes to the agent that the user stopped a card.
+fn stop_notes(events: &[Value]) -> Vec<&Value> {
+    of_type(events, "user.message")
+        .into_iter()
+        .filter(|e| e["payload"].get("card_stopped").is_some())
         .collect()
 }
 
@@ -360,9 +369,10 @@ async fn in_ask_the_owner_runs_or_denies_the_card() {
 }
 
 /// In `auto` the call is answered in the call itself, with no card in the feed; the request is
-/// kept closed with the owner's mark and its result, and the page of the answer is the agent's
-/// page after the kit's styles and binder. (The turn's chain cap and an approver, which ask the
-/// owner instead, are `a_turn_lowered_to_ask_by_its_chain_asks_the_owner` and
+/// kept closed with the mark of the mode it ran in (`mode:allow_all`, not the owner's id) and its
+/// result, and the page of the answer is the agent's page after the kit's styles and binder. (The
+/// turn's chain cap and an approver, which ask the owner instead, are
+/// `a_turn_lowered_to_ask_by_its_chain_asks_the_owner` and
 /// `a_session_with_an_approver_asks_the_owner`.)
 #[tokio::test]
 async fn in_auto_the_card_runs_at_once() {
@@ -384,7 +394,9 @@ async fn in_auto_the_card_runs_at_once() {
     .fetch_one(&hub.app.db)
     .await
     .unwrap();
-    assert!(closed && mark.is_some(), "{mark:?}");
+    // Marked as allowed by the mode, not with the owner's id: the owner was not asked.
+    assert!(closed);
+    assert_eq!(mark.as_deref(), Some("mode:allow_all"));
     assert_eq!(result.unwrap()["payload"]["result"], v);
     let page = hub
         .get(&format!("/api/artifacts/{}", v["page"].as_str().unwrap()))
@@ -1051,6 +1063,322 @@ async fn archive_and_stop_without_a_worker_end_the_card_for_the_hub() {
     hub.finish().await;
 }
 
+/// ■ tells the agent with a note in the feed that is no input (no `delivery`): once per card
+/// however many presses, and also when the worker is off line. The worker's own `stopped` end
+/// writes none.
+#[tokio::test]
+async fn stop_leaves_a_note_for_the_agent_that_is_no_input() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let (s, v) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!((s, v["sent"].clone()), (200, json!(true)), "{v}");
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let events = hub.events(&a.sid).await;
+    let notes = stop_notes(&events);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let n = notes[0];
+    assert_eq!(n["payload"]["card_stopped"], json!(card), "{n}");
+    let text = n["payload"]["text"].as_str().unwrap();
+    assert!(text.contains("\"Taxi\"") && text.contains(&card), "{text}");
+    assert_eq!(n["author"]["kind"], "user", "{n}");
+    assert!(n["delivery"].is_null() && n["chain"].is_null(), "{n}");
+    assert!(wakes(&events).is_empty(), "{events:?}");
+    // The worker's own `stopped` end, after the press, writes no second note.
+    ended(&mut a, &hub, &card, json!({"state": "stopped"})).await;
+    assert_eq!(stop_notes(&hub.events(&a.sid).await).len(), 1);
+
+    // The worker off line: the hub ends the card itself and writes the note too.
+    let (card2, _) = running(&hub, &mut a, "true").await;
+    let left = a.leave().await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card2}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let events = hub.events(&left.1).await;
+    let notes: Vec<_> = stop_notes(&events)
+        .into_iter()
+        .filter(|e| e["payload"]["card_stopped"] == json!(card2))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    hub.finish().await;
+}
+
+/// An agent's `hqc_api` call to the stop route (SPEC 0.314) stops the card without the note: the
+/// note says the user pressed ■, and the user did not. The user's press on the next card still
+/// writes it.
+#[tokio::test]
+async fn an_agents_stop_through_hqc_api_writes_no_note() {
+    let hub = TestHub::start_config(|c| {
+        c.artifacts.public_base = Some("https://att.example.net".into());
+        c.agent_api = true;
+    })
+    .await;
+    let mut a = agent(&hub).await;
+    // `running` leaves the session in `auto`: the change runs at once.
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let id =
+        a.w.send(
+            "mcp.call",
+            json!({"request_id": rid(), "session_token": a.token, "tool": "hqc_api",
+                   "args": {"method": "POST", "path": format!("/api/cards/{card}/stop")}}),
+        )
+        .await;
+    let f = loop {
+        let f = a.w.recv().await;
+        if f["id"] == id.as_str() && matches!(f["type"].as_str(), Some("ack" | "mcp.result")) {
+            break f;
+        }
+        a.stash.push(f);
+    };
+    assert_eq!(f["type"], "mcp.result", "{f}");
+    let r = &f["payload"]["result"];
+    assert_eq!(
+        (r["status"].clone(), r["body"]["sent"].clone()),
+        (json!(200), json!(true)),
+        "{f}"
+    );
+    assert!(stop_notes(&hub.events(&a.sid).await).is_empty());
+    ended(&mut a, &hub, &card, json!({"state": "stopped"})).await;
+    assert!(stop_notes(&hub.events(&a.sid).await).is_empty());
+
+    let (card2, _) = running(&hub, &mut a, "true").await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card2}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let notes = stop_notes(&hub.events(&a.sid).await)
+        .into_iter()
+        .map(|e| e["payload"]["card_stopped"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(notes, vec![json!(card2)]);
+    hub.finish().await;
+}
+
+/// ■ on a card of an agent that is not loaded (the worker's connection has not started it)
+/// starts no agent and hands the worker no input.
+#[tokio::test]
+async fn stop_starts_no_agent() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let left = a.leave().await;
+    let mut a = Agent::back(&hub, left, hub.boot_id).await;
+    for _ in 0..2 {
+        let (s, _) = hub
+            .post(&format!("/api/cards/{card}/stop"), json!({}))
+            .await;
+        assert_eq!(s, 200);
+    }
+    let frames = a.w.within(Duration::from_millis(500)).await;
+    assert!(
+        frames
+            .iter()
+            .all(|f| f["type"] != "session.start" && f["type"] != "session.input"),
+        "{frames:?}"
+    );
+    let events = hub.events(&a.sid).await;
+    assert_eq!(stop_notes(&events).len(), 1, "{events:?}");
+    hub.finish().await;
+}
+
+/// The note goes in front of the agent's next ordinary input, as a line of its own and a blank
+/// line before the typed text; the feed keeps the text as typed. A slash command carries no note
+/// (the ordinary input after it does), and the input after that is told nothing.
+#[tokio::test]
+async fn the_stop_note_goes_in_front_of_the_next_ordinary_input() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let events = hub.events(&a.sid).await;
+    let note = stop_notes(&events)[0]["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut texts = Vec::new();
+    for typed in ["/status", "hello", "again"] {
+        let (s, r) = hub
+            .post(
+                &format!("/api/sessions/{}/input", a.sid),
+                json!({"text": typed}),
+            )
+            .await;
+        assert_eq!(s, 201, "{r}");
+        let si = a.frame("session.input").await;
+        a.w.reply(
+            &si["id"],
+            "ack",
+            json!({"event_id": si["payload"]["event_id"]}),
+        )
+        .await;
+        // The owner's line stays human with the note in front, as with a fork's note.
+        assert_eq!(si["payload"]["human"], true, "{typed}: {si}");
+        let stored = hub
+            .wait_events(&a.sid, "the delivery", |es| {
+                es.iter()
+                    .any(|e| e["payload"]["text"] == typed && e["delivery"] == "delivered")
+            })
+            .await;
+        let stored = stored
+            .iter()
+            .find(|e| e["payload"]["text"] == typed)
+            .unwrap();
+        assert_eq!(stored["payload"]["text"], typed);
+        texts.push(si["payload"]["text"].as_str().unwrap().to_string());
+    }
+    assert_eq!(
+        texts,
+        [
+            "/status".to_string(),
+            format!("{note}\n\nhello"),
+            "again".to_string()
+        ]
+    );
+    hub.finish().await;
+}
+
+/// The owner's line `text` typed in session `a`, and the `session.input` the worker gets for it.
+async fn typed(hub: &TestHub, a: &mut Agent, text: &str) -> Value {
+    let (s, r) = hub
+        .post(
+            &format!("/api/sessions/{}/input", a.sid),
+            json!({ "text": text }),
+        )
+        .await;
+    assert_eq!(s, 201, "{r}");
+    let si = a.frame("session.input").await;
+    assert!(
+        si["payload"]["text"].as_str().unwrap().ends_with(text),
+        "{si}"
+    );
+    si
+}
+
+async fn ack_input(a: &mut Agent, si: &Value) {
+    a.w.reply(
+        &si["id"],
+        "ack",
+        json!({"event_id": si["payload"]["event_id"]}),
+    )
+    .await;
+}
+
+/// The note goes with one input at a time: an input handed while the one it went with waits for
+/// its ack carries none; that one handed again after a reconnect carries it again; once it failed,
+/// the next input carries the note, and the one after an input that reached the agent nothing.
+#[tokio::test]
+async fn the_stop_note_goes_with_one_input_at_a_time() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let note = stop_notes(&hub.events(&a.sid).await)[0]["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let with_note = |text: &str| json!(format!("{note}\n\n{text}"));
+
+    let one = typed(&hub, &mut a, "one").await;
+    assert_eq!(one["payload"]["text"], with_note("one"));
+    let two = typed(&hub, &mut a, "two").await;
+    assert_eq!(two["payload"]["text"], "two", "one still waits for its ack");
+
+    // The connection drops before either ack: both are handed again, the note again with one.
+    let left = a.leave().await;
+    hub.wait_session(&left.1, "worker offline", |v| {
+        v["state"] == "worker_offline"
+    })
+    .await;
+    let mut a = Agent::back(&hub, left, hub.boot_id).await;
+    let start = a.frame("session.start").await;
+    a.w.reply(&start["id"], "ack", json!({})).await;
+    let one = a.frame("session.input").await;
+    let two = a.frame("session.input").await;
+    assert_eq!(one["payload"]["text"], with_note("one"));
+    assert_eq!(two["payload"]["text"], "two");
+
+    // One fails: the note waits for the next input, as two went without it.
+    a.w.reply(
+        &one["id"],
+        "error",
+        json!({"code": "internal", "message": "dropped", "retryable": false}),
+    )
+    .await;
+    ack_input(&mut a, &two).await;
+    hub.wait_events(&a.sid, "one failed, two delivered", |es| {
+        es.iter()
+            .any(|e| e["payload"]["text"] == "one" && e["delivery"] == "failed")
+            && es
+                .iter()
+                .any(|e| e["payload"]["text"] == "two" && e["delivery"] == "delivered")
+    })
+    .await;
+    let three = typed(&hub, &mut a, "three").await;
+    assert_eq!(three["payload"]["text"], with_note("three"));
+    ack_input(&mut a, &three).await;
+    hub.wait_events(&a.sid, "three delivered", |es| {
+        es.iter()
+            .any(|e| e["payload"]["text"] == "three" && e["delivery"] == "delivered")
+    })
+    .await;
+    let four = typed(&hub, &mut a, "four").await;
+    assert_eq!(four["payload"]["text"], "four");
+    hub.finish().await;
+}
+
+/// ■ pressed while an input waits in the worker for its ack: that input, handed again after a
+/// reconnect, carries no note (a worker that holds it keeps the text it got first); the next new
+/// input does.
+#[tokio::test]
+async fn a_stop_note_does_not_go_with_an_input_the_worker_holds() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let (card, _) = running(&hub, &mut a, "true").await;
+    let one = typed(&hub, &mut a, "one").await;
+    assert_eq!(one["payload"]["text"], "one");
+    let (s, _) = hub
+        .post(&format!("/api/cards/{card}/stop"), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    let note = stop_notes(&hub.events(&a.sid).await)[0]["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let left = a.leave().await;
+    hub.wait_session(&left.1, "worker offline", |v| {
+        v["state"] == "worker_offline"
+    })
+    .await;
+    let mut a = Agent::back(&hub, left, hub.boot_id).await;
+    let start = a.frame("session.start").await;
+    a.w.reply(&start["id"], "ack", json!({})).await;
+    let one = a.frame("session.input").await;
+    assert_eq!(one["payload"]["text"], "one");
+    ack_input(&mut a, &one).await;
+    hub.wait_events(&a.sid, "one delivered", |es| {
+        es.iter()
+            .any(|e| e["payload"]["text"] == "one" && e["delivery"] == "delivered")
+    })
+    .await;
+    let two = typed(&hub, &mut a, "two").await;
+    assert_eq!(two["payload"]["text"], json!(format!("{note}\n\ntwo")));
+    hub.finish().await;
+}
+
 /// The owner's buttons: a press goes to the worker with its id; a line break or more than 256
 /// bytes is `400`; a card that is not live, or whose worker is off line, `409`; a card that does
 /// not exist, `404`; ■ goes to the worker as `card.stop`. (Another user's card:
@@ -1158,10 +1486,17 @@ async fn card_frames_do_not_reset_the_turn_watchdog() {
     hub.finish().await;
 }
 
-/// A hub that stopped after the owner allowed a card and before it stored the result carries the
-/// run out when it starts again: the worker that comes back gets `{card, run: true, page}`.
+/// A hub that stopped after a card was allowed and before it stored the result carries the run out
+/// when it starts again: the worker that comes back gets `{card, run: true, page}`. So for the
+/// owner's mark (the owner answered the card) and for the mode's (it ran at once in `auto`).
 #[tokio::test]
 async fn an_allowed_card_is_carried_out_after_the_hub_restarts() {
+    for by_mode in [false, true] {
+        carried_out_after_a_restart(by_mode).await;
+    }
+}
+
+async fn carried_out_after_a_restart(by_mode: bool) {
     let hub = hub().await;
     let mut a = agent(&hub).await;
     let aid = upload(&hub, &a, PAGE).await;
@@ -1170,13 +1505,24 @@ async fn an_allowed_card_is_carried_out_after_the_hub_restarts() {
         card_call(&mut a, &rid, card_args(&aid, "true")).await["type"],
         "ack"
     );
-    // The owner's mark and no result: what a hub that stopped mid-way leaves.
+    let mark = if by_mode {
+        "mode:auto".to_string()
+    } else {
+        sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM sessions WHERE id = $1")
+            .bind(a.sid.parse::<Uuid>().unwrap())
+            .fetch_one(&hub.app.db)
+            .await
+            .unwrap()
+            .to_string()
+    };
+    // The mark and no result: what a hub that stopped mid-way leaves.
     sqlx::query(
         "UPDATE pending_requests SET closed_at = now(),
-                payload = payload || jsonb_build_object('allowed_by', 'someone')
+                payload = payload || jsonb_build_object('allowed_by', $2::text)
          WHERE kind = 'card' AND request_id = $1",
     )
     .bind(&rid)
+    .bind(&mark)
     .execute(&hub.app.db)
     .await
     .unwrap();
@@ -1353,21 +1699,18 @@ async fn a_rooms_agent_and_a_worker_not_the_users_get_no_card() {
     hub.finish().await;
 }
 
-/// An allowed request is written closed with the owner's mark in one statement: there is no moment
-/// in which it is open with nobody to answer it, and a repeat of the call finds it as it is.
+/// A request the mode allowed is written closed with the mode's mark in one statement: there is
+/// no moment in which it is open with nobody to answer it, and a repeat of the call finds it as it
+/// is.
 #[tokio::test]
 async fn an_allowed_request_is_written_closed() {
     let hub = hub().await;
     let a = agent(&hub).await;
     let sid: Uuid = a.sid.parse().unwrap();
-    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM sessions WHERE id = $1")
-        .bind(sid)
-        .fetch_one(&hub.app.db)
-        .await
-        .unwrap();
+    let auto = PermissionMode::Auto;
     let payload = json!({"request_id": "r1", "tool": "hqc_card"});
     let opened =
-        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, owner)
+        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, auto)
             .await
             .unwrap();
     assert!(matches!(opened, hqc_hub::db::Opened::New));
@@ -1378,13 +1721,13 @@ async fn an_allowed_request_is_written_closed() {
     .fetch_one(&hub.app.db)
     .await
     .unwrap();
-    assert_eq!((closed, mark), (true, Some(owner.to_string())));
+    assert_eq!((closed, mark.as_deref()), (true, Some("mode:auto")));
     assert!(hqc_hub::db::open_requests_of_session(&hub.app.db, sid)
         .await
         .unwrap()
         .is_empty());
     let again =
-        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, owner)
+        hqc_hub::db::open_request_allowed(&hub.app.db, "card", sid, "r1", &payload, None, auto)
             .await
             .unwrap();
     assert!(matches!(again, hqc_hub::db::Opened::Repeat));
@@ -1672,7 +2015,7 @@ async fn another_users_cards_are_not_theirs() {
         matches!(pressed, Err(hqc_hub::error::ApiError::NotFound)),
         "{pressed:?}"
     );
-    let stopped = hqc_hub::cards::stop(State(hub.app.clone()), user(), Path(id)).await;
+    let stopped = hqc_hub::cards::stop(State(hub.app.clone()), user(), None, Path(id)).await;
     assert!(
         matches!(stopped, Err(hqc_hub::error::ApiError::NotFound)),
         "{stopped:?}"

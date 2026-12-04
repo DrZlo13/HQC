@@ -237,6 +237,7 @@ fn spec(workdir: &std::path::Path) -> StartSpec {
         mcp_servers: vec![],
         local_mcp: None,
         skills: vec![],
+        agent_api: false,
         skill_dir: None,
         acp_agent: None,
         fork: None,
@@ -364,6 +365,8 @@ async fn a_thread_starts_in_the_sessions_mode_with_hqcs_servers() {
         json!(["HQC_SESSION_TOKEN"])
     );
     assert!(!start.to_string().contains("\"st\""), "{start}");
+    // Without the hub's API the server is started without its flag (SPEC 0.314).
+    assert!(start["config"]["mcp_servers"]["hqc"].get("env").is_none());
     assert_eq!(
         start["config"]["shell_environment_policy"]["exclude"],
         json!(["HQC_*"])
@@ -373,6 +376,24 @@ async fn a_thread_starts_in_the_sessions_mode_with_hqcs_servers() {
     assert_eq!(
         fake.commands.lock().unwrap()[0].args,
         vec!["app-server".to_string()]
+    );
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn hqcs_server_lists_the_hubs_api_when_the_hub_gives_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let mut s = spec(dir.path());
+    s.agent_api = true;
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    let start = &fake.calls("thread/start")[0]["params"];
+    assert_eq!(
+        start["config"]["mcp_servers"]["hqc"]["env"],
+        json!({"HQC_AGENT_API": "1"})
     );
     ad.kill().await.unwrap();
 }

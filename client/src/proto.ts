@@ -345,6 +345,13 @@ export interface CardAsk {
   replaces?: Uuid;
   replaces_title?: string;
 }
+/** The hub's card of an agent's `hqc_api` change (SPEC 0.314): the call it asks to make; the body,
+ *  if any, is in the request's `args_preview`. */
+export interface ApiAsk {
+  method: string;
+  /** The path and the query. */
+  path: string;
+}
 /** Output tokens per second of the agent and its subagents. Transport only: the hub keeps it
  *  as the session's `output_per_s`. */
 export interface TokensRate {
@@ -417,6 +424,8 @@ export interface ApprovalRequest {
   secret?: SecretAsked;
   /** The hub's card of an agent's `hqc_card` (SPEC 0.313): the live card it runs. */
   card?: CardAsk;
+  /** The hub's card of an agent's `hqc_api` (SPEC 0.314): the call it asks to make. */
+  api?: ApiAsk;
   /** Why the runtime asks (since 0.180). */
   reason?: string;
   /** The runtime's name of the tool (since 0.180). */
@@ -911,6 +920,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     rule_suggestions: present(p, 'rule_suggestions') ? parseSuggestions(p, 'rule_suggestions') : undefined,
     secret: present(p, 'secret') ? parseSecretAsked(obj(p.secret, 'secret')) : undefined,
     card: present(p, 'card') ? parseCardAsk(obj(p.card, 'card')) : undefined,
+    api: present(p, 'api') ? { method: str(obj(p.api, 'api'), 'method'), path: str(obj(p.api, 'api'), 'path') } : undefined,
     reason: optStr(p, 'reason'),
     display_name: optStr(p, 'display_name'),
     human_only: optBool(p, 'human_only'),

@@ -248,6 +248,7 @@ macro_rules! types {
         v.visit::<crate::mcp::AttachCall>();
         v.visit::<crate::mcp::PublishCall>();
         v.visit::<crate::mcp::CardCall>();
+        v.visit::<crate::mcp::ApiCall>();
         v.visit::<crate::skills::SkillRef>();
     }};
 }

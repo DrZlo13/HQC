@@ -5895,7 +5895,7 @@ a.relay-peer {
 
 /* Quote: over the right end of the field, left of Send, taking no room (the field, its wraps
    and the feed stay as they are when it comes and goes); the end of the draft's last line fades
-   under it. */
+   under it. With Compact and send in the row it goes left of that too (below). */
 .btn-quote {
   position: absolute;
   right: 40px;
@@ -5921,6 +5921,12 @@ a.relay-peer {
   padding: 0 6px 0 20px;
   /* Left of the last slot (40 px) and its gap, in the column too. */
   right: 44px;
+}
+/* Compact and send stands between the field and Send in the row (Send 36 or 40 px, Compact 36 or
+   32, two 4 px gaps: 80 either way); in a phone's column it is inside the stack, and Quote is left
+   of the stack as before. The selector out-specifies the phone rule above. */
+.composer-row.has-compact .btn-quote {
+  right: 80px;
 }
 
 .btn-attach {
@@ -5976,10 +5982,10 @@ a.relay-peer {
 }
 
 /* A phone: the field has the default 14 px (the viewport forbids the zoom iOS would make into a
-   field under 16 px). Attach and the key are small, 32 x 28, 4 px over the row's bottom (centred on
+   field under 16 px). Attach, the key and Compact and send are small, 32 x 28, 4 px over the row's bottom (centred on
    a 36 px send); send and the bolt in the last slot are the buttons aimed at most, 40 x 36, the
    height of a one-line field, so the composer is 50 px high empty and with one line. */
-.composer-phone :is(.btn-attach, .btn-secret) {
+.composer-phone :is(.btn-attach, .btn-secret, .btn-compact) {
   width: 32px;
   height: 28px;
   margin-bottom: 4px;
@@ -6033,7 +6039,7 @@ a.relay-peer {
   line-height: 1.45;
   padding: 4.2px 6px;
 }
-:root.feed-column .composer:not(.composer-phone) :is(.btn-attach, .btn-secret, .btn-quick, .btn-send) {
+:root.feed-column .composer:not(.composer-phone) :is(.btn-attach, .btn-secret, .btn-quick, .btn-compact, .btn-send) {
   width: 28px;
   height: 28px;
 }
@@ -6041,6 +6047,10 @@ a.relay-peer {
 :root.feed-column .composer:not(.composer-phone) .btn-quote {
   right: 32px;
   height: 28px;
+}
+/* The Compact look with Compact and send in the row: 28 + 4 + 28 + 4. */
+:root.feed-column .composer:not(.composer-phone) .composer-row.has-compact .btn-quote {
+  right: 64px;
 }
 
 /* A session VS Code has (SPEC §9.3), in place of the composer: only what to do; where it is
@@ -9235,6 +9245,13 @@ button.ps-look {
 }
 .btn-quick.is-on {
   color: var(--accent);
+}
+/* Compact and send, before Send while the session's prompt cache has run out. */
+.btn-compact {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  color: var(--muted);
 }
 .quick-edit {
   padding: 6px 10px;

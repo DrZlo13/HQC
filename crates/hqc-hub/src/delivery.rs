@@ -172,8 +172,14 @@ async fn kick_inner(
                 // The buffer of messages of other sessions goes with the next other input, not over
                 // the hub's request to an approver, which no text of theirs may stand in front of,
                 // and not over a quiet one: it is written without the check of the buffered
-                // messages' mode that a turn's cap makes, so they wait for the next input.
-                if frame.approval.is_none() && !frame.quiet {
+                // messages' mode that a turn's cap makes, so they wait for the next input. Nor
+                // over a slash command, which text in front of it would turn into a plain
+                // message (no compaction, the whole context written to the cache, the turn run
+                // under the buffer's cap): the buffer waits for the next input.
+                if frame.approval.is_none()
+                    && !frame.quiet
+                    && !frame.text.trim_start().starts_with('/')
+                {
                     let prefix = crate::peers::take_prefix(app, session_id, p.event_id).await?;
                     // Messages of other sessions in front of the owner's text: the line is no
                     // longer what the owner typed.

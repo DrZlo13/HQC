@@ -4030,6 +4030,88 @@ async fn send_now_leaves_a_slash_command_and_a_sessions_message_queued() {
     w.stop().await;
 }
 
+// SPEC 0.316: Send now of a message waiting behind a running `/compact` (with or without
+// arguments) is refused: written into the compaction with priority now it would abort it
+// ("Compaction canceled") and run on the whole conversation. Written as usual it stays in the
+// runtime's queue and runs after the compaction.
+#[tokio::test]
+async fn send_now_is_refused_while_a_compact_turn_runs() {
+    for compact in [
+        "/compact",
+        "/compact keep the plan",
+        "/compact\nkeep the plan",
+    ] {
+        let env = Env::new();
+        let adapters = FakeAdapters::new();
+        adapters.set_injectable(true);
+        let mut hub = FakeHub::start().await;
+        let w = start_worker(&env, &hub.url(), &adapters);
+        let sid = Uuid::now_v7();
+        let mut c = hub.accept().await;
+        c.handshake().await;
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        start_session(&mut c, &env, sid).await;
+        c.frame("session.input", input(sid, a, compact)).await;
+        adapters
+            .wait_for("the compaction", has_call(input_call(sid, a)))
+            .await;
+        adapters.accept_input(sid, a).await;
+        assert_eq!(c.expect("ack").await["payload"], json!({"event_id": a}));
+
+        // B is written into the turn as usual: Claude Code keeps it queued behind the slash
+        // command and runs it after the compaction.
+        c.frame("session.input", input(sid, b, "B")).await;
+        adapters
+            .wait_for("B in the turn", has_call(inject_call(sid, b)))
+            .await;
+        c.frame("session.input_now", input_ref("n-1", sid, b)).await;
+        assert_eq!(c.expect("error").await["payload"]["code"], "not_now");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !adapters
+                .calls()
+                .iter()
+                .any(|c| matches!(c, FakeCall::InjectNow { .. } | FakeCall::Withdraw { .. })),
+            "{:?}",
+            adapters.calls()
+        );
+        w.stop().await;
+    }
+}
+
+// SPEC 0.316: another session's send with the text `/compact` is no compaction (it reaches the
+// CLI with its header), so the message behind it is written into the turn as with any other.
+#[tokio::test]
+async fn a_peer_message_that_says_compact_is_no_compaction() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+    start_session(&mut c, &env, sid).await;
+    c.frame("session.input", {
+        let mut v = input(sid, a, "/compact");
+        v["peer"] = json!({"from": "hqc/y", "mode": "send"});
+        v
+    })
+    .await;
+    adapters
+        .wait_for("the peer message", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    assert_eq!(c.expect("ack").await["payload"], json!({"event_id": a}));
+
+    c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("B in the turn", has_call(inject_call(sid, b)))
+        .await;
+    w.stop().await;
+}
+
 // SPEC §17.2: a capped input does not go into a turn: it waits for its end and runs as a turn
 // of its own.
 #[tokio::test]

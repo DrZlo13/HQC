@@ -1605,6 +1605,19 @@ struct Lowering {
     deadline: Instant,
 }
 
+/// The input is the `/compact` command, with or without arguments (Claude Code ends the command's
+/// name at any whitespace). Only an input with no peer header and no `peer_prefix` reaches the
+/// CLI as a command; with either in front of it the text is a plain message.
+fn is_compact(input: &SessionInput) -> bool {
+    input.peer.is_none()
+        && input.peer_prefix.is_empty()
+        && input
+            .text
+            .trim()
+            .strip_prefix("/compact")
+            .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+}
+
 /// The highest mode the input's turn may run in (T39): its cap, `allow_all` without one.
 fn cap(input: &SessionInput) -> PermissionMode {
     input.permission_cap.unwrap_or(PermissionMode::AllowAll)
@@ -2938,8 +2951,12 @@ impl Session {
     /// runs, the runtime asks for an answer, a move waits, the turn answers an `hqc_ask`), or
     /// the input is no person's plain message (a slash command, a capped one, one of another
     /// session, a quiet one that goes into the history without a turn), or this input is the
-    /// turn's own, which the runtime starts by itself. An input
-    /// the runtime holds back is taken out of its queue first ([`Session::withdraw`]) and
+    /// turn's own, which the runtime starts by itself, or the running turn is a `/compact`
+    /// (SPEC 0.316: an input written into it with priority now aborts the compaction,
+    /// "Compaction canceled", and runs on the whole conversation, which is what "Compact and
+    /// send" is there to avoid; written as usual it stays in the runtime's queue, a slash
+    /// command takes no other line, and it runs as the turn after the compaction). An
+    /// input the runtime holds back is taken out of its queue first ([`Session::withdraw`]) and
     /// written again as it was, with a new `uuid` of the runtime's.
     async fn input_now(&mut self, event_id: Uuid) -> anyhow::Result<Option<bool>> {
         let may = |i: &SessionInput| {
@@ -2953,6 +2970,7 @@ impl Session {
         let turn_takes = self.turn.is_some()
             && !self.stop_quiet
             && self.moving.is_none()
+            && !self.turn.as_ref().is_some_and(|t| is_compact(&t.input))
             && !self.turn.as_ref().is_some_and(|t| {
                 t.input
                     .peer

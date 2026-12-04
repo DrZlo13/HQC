@@ -21,6 +21,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  document.documentElement.classList.remove('feed-column');
   if (host) render(null, host);
   host?.remove();
   host = undefined;
@@ -30,10 +31,14 @@ interface Opts {
   quick?: boolean;
   key?: boolean;
   quote?: boolean;
+  /** "Compact and send" is offered (SPEC 0.316). */
+  compact?: boolean;
+  /** A computer's composer, not a phone's. */
+  desktop?: boolean;
 }
 
 /** A phone's composer at `width` px, as the chat shows it. */
-async function open(width: number, { quick = true, key = false, quote = false }: Opts = {}) {
+async function open(width: number, { quick = true, key = false, quote = false, compact = false, desktop = false }: Opts = {}) {
   await page.viewport(width, 800);
   const el = (host = document.createElement('div'));
   el.className = 'chat-phone';
@@ -41,8 +46,9 @@ async function open(width: number, { quick = true, key = false, quote = false }:
   await act(async () =>
     render(
       <Composer
-        phone
+        phone={!desktop}
         onSend={() => {}}
+        onCompactSend={compact ? () => {} : undefined}
         giveSecret={key ? async () => ({ note: '' }) as never : undefined}
         quoteSelection={quote ? { shown: true, text: () => 'q', press() {}, release() {} } : undefined}
         quick={quick ? { messages: ['Continue'], send() {}, refresh() {}, settingsHref: '#/settings', projectSettingsHref: '#/p/p1/settings' } : undefined}
@@ -178,6 +184,51 @@ for (const width of [390, 375])
       }
     });
 
+    it('stands Compact and send just left of send in a row, 32 x 28, 4 px apart', async () => {
+      await open(width, { compact: true });
+      expect(host!.querySelector('.btn-compact'), 'nothing to send').toBeNull();
+      await type('a');
+      expect(stack()).toBeNull();
+      expect(host!.querySelector('.composer-row > .btn-compact')).not.toBeNull();
+      expect([rect('.btn-compact').width, rect('.btn-compact').height]).toEqual([32, 28]);
+      expect(rect('.btn-send').left - rect('.btn-compact').right).toBeCloseTo(4, 0);
+    });
+
+    it('stands Compact and send in the column between attach and send, the field as high as the stack', async () => {
+      await open(width, { compact: true });
+      await type('one\ntwo');
+      const inStack = q('.composer-stack').querySelector<HTMLElement>('.btn-compact');
+      expect(inStack, 'in the stack').not.toBeNull();
+      expect(rect('.btn-attach').bottom).toBeLessThanOrEqual(rect('.btn-compact').top);
+      expect(rect('.btn-compact').bottom).toBeLessThanOrEqual(rect('.btn-send').top);
+      expect(rect('.composer-stack').height).toBe(100);
+      expect(rect('.composer-input').height).toBeCloseTo(rect('.composer-stack').height, 0);
+    });
+
+    it('measures the column again when Compact and send comes while the text stays', async () => {
+      const el = await open(width);
+      await type('one\ntwo');
+      expect(rect('.composer-stack').height).toBe(68);
+      expect(rect('.composer-input').height).toBeCloseTo(68, 0);
+      await act(async () => render(<Composer phone onSend={() => {}} onCompactSend={() => {}} />, el));
+      expect(rect('.composer-stack').height).toBe(100);
+      expect(rect('.composer-input').height).toBeCloseTo(100, 0);
+    });
+
+    it('keeps Quote clear of Compact and send, 4 px left of it in a row', async () => {
+      await open(width, { quote: true, compact: true });
+      await type('a');
+      const quote = rect('.btn-quote');
+      const compact = rect('.btn-compact');
+      expect(quote.right <= compact.left || quote.left >= compact.right, 'no overlap').toBe(true);
+      expect(compact.left - quote.right).toBeCloseTo(4, 0);
+      await type('one\ntwo');
+      const col = rect('.btn-compact');
+      const stackRect = rect('.composer-stack');
+      expect(rect('.btn-quote').right).toBeLessThanOrEqual(stackRect.left);
+      expect(col.left).toBeGreaterThanOrEqual(stackRect.left);
+    });
+
     it('keeps the field, and its focus, through every change of shape', async () => {
       await open(width, { key: true });
       const field = area();
@@ -212,3 +263,20 @@ for (const width of [390, 375])
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
     });
   });
+
+describe('Compact and send on a computer', () => {
+  for (const look of ['Spacious', 'Compact']) {
+    it(`keeps Quote 4 px left of it, and it 4 px left of send, in the ${look} look`, async () => {
+      if (look === 'Compact') document.documentElement.classList.add('feed-column');
+      await open(1280, { desktop: true, quote: true, compact: true });
+      await type('a');
+      const size = look === 'Compact' ? 28 : 36;
+      expect([rect('.btn-compact').width, rect('.btn-compact').height]).toEqual([size, size]);
+      expect(rect('.btn-send').left - rect('.btn-compact').right).toBeCloseTo(4, 0);
+      const quote = rect('.btn-quote');
+      const compact = rect('.btn-compact');
+      expect(quote.right <= compact.left, 'no overlap').toBe(true);
+      expect(compact.left - quote.right).toBeCloseTo(4, 0);
+    });
+  }
+});

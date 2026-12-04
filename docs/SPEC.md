@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.315, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
+Version 0.316, 2026-12-03. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1404,16 +1404,19 @@ MCP calls (worker → hub → worker):
   absent otherwise (a message of another session, a room's input, a run of a schedule, a note of the
   hub's own: a resume, `hqc_move`, subagent leftovers, long runs). The worker writes Claude Code's
   `origin: {kind: "human"}` for such an input alone (§8.1); one with a `peer`, a `peer_prefix` or a
-  `schedule_id` is not human whatever the frame says. The two exceptions are hqc's own notes that
-  stand in front of a human input without taking its mark: a fork's first-input note and the
-  worker's note of the background tasks a move stopped.
+  `schedule_id` is not human whatever the frame says. The exceptions are hqc's own notes that
+  stand in front of a human input without taking its mark: a fork's first-input note, the
+  worker's note of the background tasks a move stopped and (since 0.314) the hub's notes that the
+  user stopped a live card.
   `quiet?` (since 0.303) — `true` on the owner's reaction (§6) to a Claude Code session whose
   `reaction.quiet` is set (since 0.306 the user's choice in the list, §3 User `reactions`; by
   default the 👌): the
   worker writes the input into the agent's history without a turn, as a quiet line of the owner's
   Stop (§8.1), and acks it `quiet`; absent when false (any other reaction, input or runtime). Such
   an input carries no `peer_prefix`: the buffered `send` messages wait for the next input, so that
-  none of them reaches the history past the cap of its chain. A worker older than 0.303 ignores the
+  none of them reaches the history past the cap of its chain. Since 0.316 neither does an input
+  whose text starts with `/` (§7.1): text in front of a slash command makes it a plain message.
+  A worker older than 0.303 ignores the
   field and runs a turn on it. Another session's reaction (`peer.message` of mode `reaction`, since
   0.311, §7.1) is never sent quiet: written quiet it would reach the agent's history past the cap
   of its chain, so it waits in the send buffer (`peer_prefix`) for every runtime.
@@ -2596,7 +2599,8 @@ the rest is marked "later"):
   the worker connection that holds the message in `inflight` (§5.3), whose `sent_now` comes back as
   it is. `409 not_now` when the worker answers `not_now` (no turn runs, the turn waits for an
   answer to a card of the agent's, a move waits, the turn answers an `hqc_ask`, since 0.303 the
-  message is a reaction that goes in without a turn, §5.3), or when no started
+  message is a reaction that goes in without a turn, §5.3, since 0.316 the running turn's input is
+  `/compact`, §17.2), or when no started
   connection holds the message (the worker is offline, the session paused or not started, the
   message handed in an earlier connection); a worker's other `error` is `502` as for `/withdraw`,
   and the other refusals are those of `/withdraw`
@@ -3308,7 +3312,30 @@ from four lines, when the text is about as tall as the column with it, the key g
 text shorter than the column stands in the middle of its height. The lines are counted at that one
 width, so the composer does not switch back and forth while a word is typed. While there is
 nothing to send (no text, no files, none being read) the quick messages' bolt stands in Send's
-place, and the first letter puts Send back; attach and the text do not move.
+place, and the first letter puts Send back; attach and the text do not move. When the cache
+has expired (Compact and send, below) the button stands between the field and Send, 32 × 28 px,
+and in the column between attach and Send.
+
+Compact and send (since 0.316). While the header's cache item says "cache expired" and the
+session is Idle (not paused, waiting or queued: there another input reaches the model first, the
+resume note, a card's turn or the queue, and writes the cache anyway), Claude Code's, not a room,
+not held by VS Code, and not on a provider, the composer has a button "Compact and send" right
+before Send, on a computer and on a phone. It shows only while there is something to send and
+sending is allowed, and not for a text that starts with `/` (a command). The chat re-renders once
+the cache ends, so the button comes up without other activity. Quote moves left of it (4 px from
+it) while it stands in the row; in a phone's column it is the middle one of three, attach,
+Compact and send, Send, so the column is 100 px high (132 with the key) and Quote stays left of
+the column. A press clears the field as Send does, and the client sends `/compact` as an ordinary
+input, waits until the hub has answered that `POST .../input`, and only then posts the message:
+two POSTs started together can be stored in reverse order. Both bubbles show at once, `/compact`
+first. Claude Code 2.1.312 does not fold a slash command into another line and runs the message
+as a turn of its own after the compaction, on the compacted conversation. If the first POST
+fails, the message is not posted: its bubble reads "Not sent: /compact was not sent", with Retry
+(which sends the message alone, without compacting). Limitation: the message is posted once the
+hub took `/compact`, not once the compaction succeeded, so when Claude Code does not compact (an
+error, "Not compacted"), the message runs on the whole conversation. The point is the price: with
+the cache gone, a plain message writes the whole context to it again, while `/compact` reads it
+only.
 
 Keys to move around (since 0.242; before, the macOS app's own shortcuts did this by clicking
 the page), each set in Settings ▸ Keys; the default on a Mac, then elsewhere: New session (⌘N,
@@ -5170,7 +5197,7 @@ Queues (two different ones):
   with it: its entry in `peer_prefix` has its `event_id` and `artifact_ids` (§5.3). When the hub sends an input it marks the buffered
   messages not carried by another input still `pending` as carried by this one and puts them
   in its `peer_prefix`, oldest first; the input's `ack` removes them from the buffer (their
-  events keep no `delivery`; since 0.54, T51, they get `delivered_at`), a send that arrives meanwhile waits for the next input. The
+  events keep no `delivery`; since 0.54, T51, they get `delivered_at`), a send that arrives meanwhile waits for the next input. Since 0.316 an input whose text starts with `/` (a slash command) does not carry the buffer either, nor the cap of its messages: text in front of the command would make it a plain message, so the buffer waits for the next input. The
   input queue takes `wake_on_send` as it is when the message is sent; there is no API to set
   it yet. Since 0.55 (T52) it is on by default and on every existing session, so a send wakes
   its target (2026-11-01: sends to idle sessions waited until the user typed there); the buffer
@@ -9683,7 +9710,10 @@ request, no slash command, no cap, since 0.303 no reaction that goes in without 
 turn that waits for an answer to a card of the agent's takes
 nothing, so that is `409 not_now` (the client says "The agent cannot take this message into its turn
 now"); one the agent took meanwhile is `sent_now: false` (the client says "Not sent now: the agent
-took it already, or it goes next") and nothing else. A turn's own input is not sent now; it is not taken back once the CLI
+took it already, or it goes next") and nothing else. While a `/compact` turn runs (since 0.316; the turn's input is `/compact`, with or without
+arguments after any whitespace, and no other session's message: one with that text is no compaction) nothing is sent now either, `409 not_now`: written into the compaction with priority now the message would
+abort it ("Compaction canceled") and run on the whole conversation, which "Compact and send" (§6)
+exists to avoid; the message waits and runs after the compaction. A turn's own input is not sent now; it is not taken back once the CLI
 started it. A message the hub handed to a worker in an earlier connection is neither taken back nor
 sent now until that worker is connected (§6).
 
@@ -10306,6 +10336,20 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.315 → 0.316 (Compact and send)
+§6, §17.2: a button "Compact and send" before Send while the header shows "cache expired" of an
+idle Claude Code session (not a room, not held by VS Code), for a text that is no `/` command: the
+client posts `/compact`, and the message only after the hub answered that POST (two POSTs in a row
+could be stored in reverse order); a failed `/compact` leaves the message unsent, with the reason.
+The worker refuses Send now (`not_now`) while a `/compact` turn runs, since a message written into
+the compaction with priority now aborts it (written as usual, Claude Code keeps it queued behind
+the slash command and runs it after the compaction); the `/now` route in §6 names this refusal.
+Quote moves left of the button; in a phone's column it is the middle of three. §5.3, §7.1: the hub
+no longer puts the buffer of other sessions' messages (`peer_prefix`) in front of an input that
+starts with `/`, any command the owner types, not only the button's; the buffer and its cap go
+with the next input. §5.3 `human?` now names the hub's notes that the user stopped a live card
+among the notes that leave an input human, as §8.1 does since 0.314. Client, hub and worker.
+
 ### 0.314 → 0.315 (agents from the hub)
 Skills are given to the sessions from the hub, and agents (a Claude Code agent definition, like
 `~/.claude/agents/architect.md`) were not: the owner kept them on every machine. An agent is now a

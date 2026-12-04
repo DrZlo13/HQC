@@ -186,6 +186,12 @@ export const IconBolt = ({ size = 17 }: { size?: number }) => (
   </Svg>
 );
 
+export const IconCompact = ({ size = 17 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M10 2.5v5M7.5 5.5L10 8l2.5-2.5M10 17.5v-5M7.5 14.5L10 12l2.5 2.5" />
+  </Svg>
+);
+
 export const IconArchive = ({ size = 16 }: { size?: number }) => (
   <Svg size={size}>
     <rect x="3" y="4" width="14" height="4" rx="1" />

@@ -339,10 +339,10 @@ async fn run_at_once(
     r
 }
 
-/// The owner allowed the request `p` (closed already, without a result): the page is wrapped
-/// ([`carry_out`]) off the answer's HTTP request, and the call gets `{card, run: true, page}` as
-/// an `mcp.result` of its own, kept in the request until the worker acknowledges it; one that is
-/// not stored is stored again after a pause.
+/// The owner or the session's mode allowed the request `p` (closed already, without a result):
+/// the page is wrapped ([`carry_out`]) off the answer's HTTP request, and the call gets `{card,
+/// run: true, page}` as an `mcp.result` of its own, kept in the request until the worker
+/// acknowledges it; one that is not stored is stored again after a pause.
 pub fn allowed(app: &AppState, p: PendingRow) {
     let app = app.clone();
     tokio::spawn(async move {
@@ -369,9 +369,9 @@ pub fn allowed(app: &AppState, p: PendingRow) {
     });
 }
 
-/// On hub start, before it serves anything: the cards the owner allowed whose result the previous
-/// process did not store are carried out again ([`allowed`]); one done before the stop answers
-/// as a repeat.
+/// On hub start, before it serves anything: the cards the owner or the session's mode allowed
+/// whose result the previous process did not store are carried out again ([`allowed`]); one done
+/// before the stop answers as a repeat.
 pub async fn left_on_start(app: &AppState) {
     let rows = match db::allowed_without_result(&app.db, KIND).await {
         Ok(rows) => rows,

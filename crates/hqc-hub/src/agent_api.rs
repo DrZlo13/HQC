@@ -93,16 +93,10 @@ const CHANGES: &[(&str, &str, Class)] = &[
     ("POST", "/api/sessions/{id}/background", Class::Change),
     ("POST", "/api/sessions/{id}/tasks/{id}/stop", Class::Change),
     ("POST", "/api/sessions/{id}/retry", Class::Change),
-    (
-        "POST",
-        "/api/sessions/{id}/inputs/{id}/withdraw",
-        Class::Change,
-    ),
     ("POST", "/api/sessions/{id}/inputs/{id}/now", Class::Change),
     // A live card's ■, but not its buttons: the script cannot tell an agent's press from the
     // user's.
     ("POST", "/api/cards/{id}/stop", Class::Change),
-    ("DELETE", "/api/artifacts/{id}/publication", Class::Change),
     // Projects, the lists and the user's settings: the order and the sections of a project's
     // session list are its `session_order`.
     ("POST", "/api/projects", Class::Change),
@@ -121,12 +115,24 @@ const CHANGES: &[(&str, &str, Class)] = &[
     // A delete the owner cannot undo: asked in every mode. A session's or a project's goes from
     // the hub for good (a project's with its sessions, whose agents are stopped); a workspace's,
     // also of the record alone; a workspace key's removes a credential on the worker that holds
-    // the workspace; a schedule's.
+    // the workspace; a schedule's. A publication's link answers 404 for good (publishing again
+    // gives a new one), and a waiting message of the owner taken back is shown by no client and
+    // delivered to nobody.
     ("DELETE", "/api/sessions/{id}", Class::AlwaysAsk),
     ("DELETE", "/api/projects/{id}", Class::AlwaysAsk),
     ("DELETE", "/api/workspaces/{id}", Class::AlwaysAsk),
     ("DELETE", "/api/workspaces/{id}/keys/{id}", Class::AlwaysAsk),
     ("DELETE", "/api/schedules/{id}", Class::AlwaysAsk),
+    (
+        "DELETE",
+        "/api/artifacts/{id}/publication",
+        Class::AlwaysAsk,
+    ),
+    (
+        "POST",
+        "/api/sessions/{id}/inputs/{id}/withdraw",
+        Class::AlwaysAsk,
+    ),
     // What gives agents more, or reaches past the session's own machine: asked in every mode.
     // A move may land a session in another environment or a folder that is no workspace yet,
     // which `hqc_move` asks the owner for in every mode.
@@ -768,7 +774,7 @@ mod tests {
             ("PUT", "/api/me/project_order"),
             ("PATCH", "/api/me"),
             ("PATCH", "/api/sessions/x"),
-            ("POST", "/api/sessions/x/inputs/y/withdraw"),
+            ("POST", "/api/sessions/x/inputs/y/now"),
             ("POST", "/api/sessions/x/archive"),
             ("PUT", "/api/sessions/x/read_cursor"),
             ("POST", "/api/sessions/x/stop"),
@@ -815,9 +821,14 @@ mod tests {
             "/api/workspaces/x?remove_folder=1",
             "/api/workspaces/x/keys/id_ed25519",
             "/api/schedules/x",
+            "/api/artifacts/x/publication",
         ] {
             assert_eq!(class("DELETE", p), Ok(Class::AlwaysAsk), "{p}");
         }
+        assert_eq!(
+            class("POST", "/api/sessions/x/inputs/y/withdraw"),
+            Ok(Class::AlwaysAsk)
+        );
     }
 
     #[test]

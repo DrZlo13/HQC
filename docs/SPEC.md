@@ -4980,7 +4980,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   session with an approver, the owner is asked; in `auto` and `allow_all` the call runs at once:
   - a session: `POST /api/sessions/{id}/archive|unarchive|stop|pause|resume|restart|fork|
     takeover|background|retry`, `POST /api/sessions/{id}/tasks/{task}/stop`, `POST
-    /api/sessions/{id}/inputs/{event}/withdraw|now`, `PATCH /api/sessions/{id}` with no field
+    /api/sessions/{id}/inputs/{event}/now`, `PATCH /api/sessions/{id}` with no field
     but `title`, `model` and `provider_id`, `PUT /api/sessions/{id}/read_cursor`, `PUT` and
     `DELETE /api/sessions/{id}/favorite`;
   - projects and the lists: `POST /api/projects`, `PATCH /api/projects/{id}`, `POST
@@ -4989,7 +4989,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
     /api/me/project_order`, `PATCH /api/me` (but the fields below);
   - `PATCH /api/workspaces/{id}`, `PATCH /api/schedules/{id}`, `POST /api/mcp/servers/{id}/test`,
     `POST /api/cards/{id}/stop` (without the note that the user stopped the card, §7
-    `hqc_card`), `DELETE /api/artifacts/{id}/publication`.
+    `hqc_card`).
 
   A room's Stop made so tells its senders "stopped by an agent through hqc_api" (§7.1.1); a
   session's Stop, and a room's agents at its Stop, are stopped as by the owner's `quiet` Stop
@@ -4999,9 +4999,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   too: `DELETE /api/sessions/{id}` and `DELETE /api/projects/{id}` (the hub's copy goes for
   good, a project's with its sessions, whose agents are stopped), `DELETE /api/workspaces/{id}`
   with any query (the record alone, its sessions archived, its folder removed), `DELETE
-  /api/workspaces/{id}/keys/{name}` (a credential on the worker that holds the workspace) and
-  `DELETE /api/schedules/{id}`. Archiving, a favorite, an order, the read cursor, Stop and pause
-  can be undone and follow the mode.
+  /api/workspaces/{id}/keys/{name}` (a credential on the worker that holds the workspace),
+  `DELETE /api/schedules/{id}`, `DELETE /api/artifacts/{id}/publication` (the public link
+  answers `404` for good; publishing again gives another, §12) and `POST
+  /api/sessions/{id}/inputs/{event}/withdraw` (the owner's waiting message is then shown by no
+  client and delivered to nobody). Archiving, a favorite, an order, the read cursor, Stop and
+  pause can be undone and follow the mode.
 
   What gives agents more, or reaches past the session's own machine, asks the owner in every
   mode: `POST /api/workspaces`; `POST /api/workspaces/{id}/rules` and `DELETE
@@ -5610,7 +5613,8 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   number the limit's), on any other `room_stopped` (its text) and on the room's Stop ("stopped by
   the owner", since 0.314 "stopped by an agent through hqc_api" for an agent's `hqc_api` call,
   §7; after the agents are stopped); in a `council` when no agent has a turn open or an input
-  from the room pending ("every agent answered"). The reason is cleaned as a name is (§7.1.1 above), its agents' titles
+  from the room pending
+  ("every agent answered"). The reason is cleaned as a name is (§7.1.1 above), its agents' titles
   in it too, and names them unquoted (an empty one by its address). The notice is a `peer.message`
   into that session from the room (`from_session_id` the room, `from` its address, author the room,
   `delivery: pending`, so it starts a turn there as a send does, with the send's header), with
@@ -8657,9 +8661,9 @@ from the click to the `pressed` of that id. The page's own script has `window.hq
 `onSet((changes, all) => …)` (called after every `init` and `set`), `send(id)`. The kit's classes:
 `.hqc-card`, `.hqc-row` with `.hqc-spacer`, `.hqc-mark`, `.hqc-big`, `.hqc-muted`, `dl.hqc-fields`,
 `.hqc-progress`, `.hqc-log`, `.hqc-buttons`, `.hqc-btn`, `.hqc-btn-primary`, `.hqc-btn-danger`,
-`.hqc-img`. Since 0.314 the kit pads the body by 12 px, as far in as the card's head (§6), so any page stands
-off the card's border and `.hqc-card` adds no padding of its own; a page that draws edge to edge
-sets `body { padding: 0 }`.
+`.hqc-img`. Since 0.314 the kit pads the body by 12 px, as far in as the card's head (§6), so any
+page stands off the card's border and `.hqc-card` adds no padding of its own; a page that draws
+edge to edge sets `body { padding: 0 }`.
 The theme is the user's (§3 User `theme`) as `color-scheme` and the variables
 `--hqc-bg`, `--hqc-surface`, `--hqc-text`, `--hqc-text2`, `--hqc-muted`, `--hqc-border`,
 `--hqc-code`, `--hqc-accent` (the project's colour), `--hqc-accent-ink`, `--hqc-accent-line`,
@@ -10000,13 +10004,13 @@ is not asked, does not see the question or the answer, and does not work on it.
   (`HQC_PUBLISH_BASE`, since 0.209) is public too, published files only (§12).
 - `hqc_api` (since 0.314, §7): off unless `HQC_AGENT_API=1` on the hub. The agent's call goes
   through the router as the owner, so it has the owner's rights over `/api/*` that the list of
-  §7 names and no more: reads, the web client's buttons by the session's mode, a delete the
-  owner cannot undo (a session, a project, a workspace, a workspace key, a schedule) and what
-  gives agents more (a folder or a folder rule, a move, a session's mode or approver, a text that
-  later goes to agents in the owner's name, a worker, an MCP server, a skill, a model provider)
-  always by the owner's card, nothing else; a path is checked by segments before it is routed;
-  the answer is at most 64 KiB, an MCP server's `url` its scheme and host only; one open `api`
-  card per session.
+  §7 names and no more: reads, the web client's buttons by the session's mode, a delete the owner
+  cannot undo (a session, a project, a workspace, a workspace key, a schedule, a publication, a
+  waiting message taken back) and what gives agents more (a folder or a folder rule, a move, a
+  session's mode or approver, a text that later goes to agents in the owner's name, a worker, an MCP
+  server, a skill, a model provider) always by the owner's card, nothing else; a path is checked by
+  segments before it is routed; the answer is at most 64 KiB, an MCP server's `url` its scheme and
+  host only; one open `api` card per session.
   Limitation: the agent's reads share the owner's rate limits (search 30 a minute, enroll code
   lookup 30 a minute, §6), so an agent can use them up for the owner's browser; and a read of
   `/api/*` returns whatever the owner may read, including other sessions' history, so give the
@@ -10243,19 +10247,19 @@ without a hub each of these would have to be done peer-to-peer.
 ### 0.313 → 0.314 (hqc_api: an agent calls the hub's API as its owner; a live card's page padding and the note on its stop)
 Agents drove the owner's browser on the web client because `/api/*` is behind sign-in. Now
 `hqc_api(method, path, body?)` (§7) calls it as the session's owner: every `GET` freely, what the
-user does with the web client's buttons (favorites, the sections and order of the lists, a
-session's title and model, settings) by the session's mode and the turn's cap, a delete the owner
-cannot undo (a session, a project, a workspace, a workspace key, a schedule) and what gives agents
-more (a move, a session's mode, a text that later goes to agents in the owner's name, workers,
-MCP servers, skills, providers) always by the owner's card, the rest refused. Off unless the hub
-has `HQC_AGENT_API=1` (§20), and then only for an unrestricted session of a worker its owner owns,
-no room's agent. §3: PendingRequest `api`. §4: `api` of
-`approval.request`. §5.3: `session.start.agent_api`. §7: `hqc_api`; `INSTRUCTIONS` (§7.2) name
-it in place of `hqc_rename`, which their renaming rule names already (4092 of the 4096 units with
-the reaction lines). §10.1: the card is answered by the worker's owner, on a click only. §20: the
-flag, the limits. Hub: `crates/hqc-hub/src/agent_api.rs`; the call goes through `router` with the
-owner in a private request extension that `CurrentUser` reads. Worker: the `hqc` MCP server lists
-the tool only with `HQC_AGENT_API=1`. Client: the card of the call. The call needs no migration.
+user does with the web client's buttons (favorites, the sections and order of the lists, a session's
+title and model, settings) by the session's mode and the turn's cap, a delete the owner cannot undo
+(a session, a project, a workspace, a workspace key, a schedule, a publication, a waiting message
+taken back) and what gives agents more (a move, a session's mode, a text that later goes to agents
+in the owner's name, workers, MCP servers, skills, providers) always by the owner's card, the rest
+refused. Off unless the hub has `HQC_AGENT_API=1` (§20), and then only for an unrestricted session
+of a worker its owner owns, no room's agent. §3: PendingRequest `api`. §4: `api` of
+`approval.request`. §5.3: `session.start.agent_api`. §7: `hqc_api`; `INSTRUCTIONS` (§7.2) name it in
+place of `hqc_rename`, which their renaming rule names already (4092 of the 4096 units with the
+reaction lines). §10.1: the card is answered by the worker's owner, on a click only. §20: the flag,
+the limits. Hub: `crates/hqc-hub/src/agent_api.rs`; the call goes through `router` with the owner in
+a private request extension that `CurrentUser` reads. Worker: the `hqc` MCP server lists the tool
+only with `HQC_AGENT_API=1`. Client: the card of the call. The call needs no migration.
 - a change the hub's restart cut off is not made again (an error result instead);
 - a change that runs at once has `allowed_by` `mode:auto` or `mode:allow_all` in its row, not the
   owner's id, as the owner was not asked; the owner's `once` puts the owner's id (§3). A live card

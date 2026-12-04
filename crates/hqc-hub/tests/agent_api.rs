@@ -638,9 +638,15 @@ async fn some_changes_ask_in_every_mode() {
 /// call), not the call at once; after "Deny" the agent gets `{denied: true}`. The caller checks
 /// that what the path names is still there.
 async fn deny_a_delete_in_auto(hub: &TestHub, a: &mut Agent, path: &str) {
+    deny_in_auto(hub, a, "DELETE", path).await
+}
+
+/// In `auto` the call `method path` raises the owner's card and does not run; denied, it
+/// answers `{denied: true}`.
+async fn deny_in_auto(hub: &TestHub, a: &mut Agent, method: &str, path: &str) {
     set_mode(hub, &a.sid, "auto").await;
     let rid = rid();
-    let f = api(a, &rid, json!({"method": "DELETE", "path": path})).await;
+    let f = api(a, &rid, json!({"method": method, "path": path})).await;
     assert_eq!(f["type"], "ack", "{path}: {f}");
     let events = hub.events(&a.sid).await;
     let card = of_type(&events, "approval.request")
@@ -649,7 +655,7 @@ async fn deny_a_delete_in_auto(hub: &TestHub, a: &mut Agent, path: &str) {
         .unwrap_or_else(|| panic!("{path}: no card in {events:?}"));
     assert_eq!(
         card["payload"]["api"],
-        json!({"method": "DELETE", "path": path})
+        json!({"method": method, "path": path})
     );
     let r = answer(hub, a, &rid, "deny").await;
     assert_eq!(r["result"], json!({"denied": true}), "{path}: {r}");
@@ -759,6 +765,29 @@ async fn deleting_a_schedule_asks_in_auto() {
     let id = v["id"].as_str().unwrap();
     deny_a_delete_in_auto(&hub, &mut a, &format!("/api/schedules/{id}")).await;
     assert_eq!(rows(&hub, "scheduled_messages", id).await, 1);
+    hub.finish().await;
+}
+
+/// Unpublishing a page asks in `auto`: its public link would answer 404 for good, and publishing
+/// it again gives another link.
+#[tokio::test]
+async fn unpublishing_asks_in_auto() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let path = format!("/api/artifacts/{}/publication", Uuid::now_v7());
+    deny_in_auto(&hub, &mut a, "DELETE", &path).await;
+    hub.finish().await;
+}
+
+/// Taking back a waiting message of the owner asks in `auto`: a message taken back is shown by
+/// no client and delivered to nobody.
+#[tokio::test]
+async fn taking_back_a_waiting_message_asks_in_auto() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let b = hub.create_session("B").await;
+    let path = format!("/api/sessions/{b}/inputs/{}/withdraw", Uuid::now_v7());
+    deny_in_auto(&hub, &mut a, "POST", &path).await;
     hub.finish().await;
 }
 

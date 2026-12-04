@@ -369,9 +369,10 @@ async fn in_ask_the_owner_runs_or_denies_the_card() {
 }
 
 /// In `auto` the call is answered in the call itself, with no card in the feed; the request is
-/// kept closed with the owner's mark and its result, and the page of the answer is the agent's
-/// page after the kit's styles and binder. (The turn's chain cap and an approver, which ask the
-/// owner instead, are `a_turn_lowered_to_ask_by_its_chain_asks_the_owner` and
+/// kept closed with the mark of the mode it ran in (`mode:allow_all`, not the owner's id) and its
+/// result, and the page of the answer is the agent's page after the kit's styles and binder. (The
+/// turn's chain cap and an approver, which ask the owner instead, are
+/// `a_turn_lowered_to_ask_by_its_chain_asks_the_owner` and
 /// `a_session_with_an_approver_asks_the_owner`.)
 #[tokio::test]
 async fn in_auto_the_card_runs_at_once() {

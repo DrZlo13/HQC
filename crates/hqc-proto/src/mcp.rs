@@ -758,7 +758,7 @@ pub const TOOLS: &[Tool] = &[
             mode):\n\
             - sessions: POST /api/sessions/{id}/archive, /unarchive, /stop, /pause, /resume, \
             /restart, /fork, /takeover, /background, /retry, \
-            /tasks/{task}/stop, /inputs/{event}/withdraw, /inputs/{event}/now; PATCH \
+            /tasks/{task}/stop, /inputs/{event}/now; PATCH \
             /api/sessions/{id} (title, model, provider_id); PUT /api/sessions/{id}/read_cursor; \
             PUT, DELETE /api/sessions/{id}/favorite\n\
             - projects and lists: POST /api/projects; PATCH /api/projects/{id}; POST \
@@ -766,12 +766,12 @@ pub const TOOLS: &[Tool] = &[
             PUT /api/projects/{id}/session_order (the order and the sections of its session \
             list); PUT /api/me/project_order; PATCH /api/me (the user's settings)\n\
             - PATCH /api/workspaces/{id}; PATCH /api/schedules/{id}; POST \
-            /api/mcp/servers/{id}/test; POST /api/cards/{id}/stop; DELETE \
-            /api/artifacts/{id}/publication\n\
+            /api/mcp/servers/{id}/test; POST /api/cards/{id}/stop\n\
             In every mode the user is asked first for a delete that cannot be undone and for what \
             gives agents more:\n\
             - DELETE /api/sessions/{id}, /api/projects/{id}, /api/workspaces/{id} (with any \
-            query), /api/workspaces/{id}/keys/{name}, /api/schedules/{id}\n\
+            query), /api/workspaces/{id}/keys/{name}, /api/schedules/{id}, \
+            /api/artifacts/{id}/publication; POST /api/sessions/{id}/inputs/{event}/withdraw\n\
             - POST /api/workspaces; POST, DELETE folder rules under /api/workspaces/{id}/rules; \
             POST /api/sessions/{id}/move\n\
             - PATCH /api/sessions/{id} with any other field (permission mode, auto-approval, \

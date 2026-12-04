@@ -198,17 +198,56 @@ pub fn provider_env(p: &crate::config::SessionProvider) -> Vec<(String, String)>
 /// `SSH_AUTH_SOCK` either (T44): a session gets the socket of its own ssh-agent, and only in
 /// an environment with `ssh_keys`. The `env` of the session's environment comes on top (T43,
 /// [`ClaudeCodeAdapter::command`]).
+///
+/// On Windows also what programs there cannot start or find their folders without (none of
+/// them a secret), and names compare without case, as Windows does (`Path` is `PATH`).
 pub fn child_env(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
     const NAMES: &[&str] = &[
         "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR",
     ];
+    #[cfg(windows)]
+    const WINDOWS_NAMES: &[&str] = &[
+        "SYSTEMROOT",
+        "WINDIR",
+        "SYSTEMDRIVE",
+        "COMSPEC",
+        "PATHEXT",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "ALLUSERSPROFILE",
+        "PUBLIC",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
+        "TEMP",
+        "TMP",
+        "USERNAME",
+        "USERDOMAIN",
+        "COMPUTERNAME",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+    ];
     const PREFIXES: &[&str] = &["LC_", "CLAUDE_", "ANTHROPIC_"];
-    let mut env: Vec<(String, String)> = vars
-        .filter(|(k, _)| {
-            !k.starts_with("HQC_")
-                && (NAMES.contains(&k.as_str()) || PREFIXES.iter().any(|p| k.starts_with(p)))
-        })
-        .collect();
+    let kept = |k: &str| {
+        #[cfg(windows)]
+        let upper = k.to_ascii_uppercase();
+        #[cfg(windows)]
+        let k: &str = &upper;
+        #[cfg(windows)]
+        if WINDOWS_NAMES.contains(&k) {
+            return true;
+        }
+        !k.starts_with("HQC_") && (NAMES.contains(&k) || PREFIXES.iter().any(|p| k.starts_with(p)))
+    };
+    let mut env: Vec<(String, String)> = vars.filter(|(k, _)| kept(k)).collect();
     env.sort();
     env
 }
@@ -1924,5 +1963,6 @@ async fn drain_stderr(
     }
 }
 
-#[cfg(test)]
+// Unix only: the fake `claude` is a shell script.
+#[cfg(all(test, unix))]
 mod tests;

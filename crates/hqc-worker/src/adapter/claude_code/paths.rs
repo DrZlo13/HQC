@@ -6,6 +6,7 @@
 //! string hash (`h = h * 31 + unit`). The CLI encodes `process.cwd()`, which is the real
 //! path (`/tmp` on macOS is `/private/tmp`), so the working directory is canonicalized first.
 
+use crate::sys::Canonical;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
@@ -56,14 +57,12 @@ pub fn default_config_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".claude"))
+    crate::sys::home_dir().map(|h| h.join(".claude"))
 }
 
 pub fn transcript_path(config_dir: &Path, workdir: &Path, session: &Uuid) -> PathBuf {
     let real = workdir
-        .canonicalize()
+        .canonical()
         .unwrap_or_else(|_| workdir.to_path_buf());
     config_dir
         .join("projects")

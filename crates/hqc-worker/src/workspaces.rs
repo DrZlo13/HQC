@@ -23,6 +23,7 @@
 //! - `workspace.inspect` reports what deleting a folder would lose: uncommitted changes and
 //!   commits that are on no remote branch.
 
+use crate::sys::Canonical;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -177,9 +178,22 @@ impl Created {
     }
 }
 
+/// The path of a `file:///<path>` clone URL: on Windows `file:///C:/x` names `C:/x`, not a
+/// folder `C:` under the root of the current drive.
+fn file_url_path(p: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let b = p.as_bytes();
+        if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            return PathBuf::from(&p[1..]);
+        }
+    }
+    PathBuf::from(p)
+}
+
 /// `git worktree prune` in a worktree's origin, if it is still a folder inside the roots.
 fn prune(cfg: &Config, origin: &Path) -> Result<(), String> {
-    match origin.canonicalize() {
+    match origin.canonical() {
         Ok(c) if c == origin && c.is_dir() && cfg.inside_roots(&c) => {
             git_output(&cfg.environment(&c), &c, &["worktree", "prune"]).map(drop)
         }
@@ -269,7 +283,7 @@ impl Workspaces {
             WorkspaceSource::Clone { url, branch } => {
                 let protocols = match check_clone_url(url)? {
                     CloneFrom::Remote => "https:ssh",
-                    CloneFrom::File(p) => match Path::new(&p).canonicalize() {
+                    CloneFrom::File(p) => match file_url_path(&p).canonical() {
                         Ok(c) if self.cfg.inside_roots(&c) => "file",
                         _ => return Err(format!("{url} is not a repository inside allowed_roots")),
                     },
@@ -383,7 +397,7 @@ impl Workspaces {
         let p = Path::new(origin);
         let created = self.created.get(p);
         let listed = known.iter().any(|k| k == p) || created.is_some();
-        match p.canonicalize() {
+        match p.canonical() {
             Ok(c) if listed && c == p && c.is_dir() && self.cfg.inside_roots(&c) => {}
             _ => return Err(format!("{origin} is not a workspace of this worker")),
         }
@@ -396,7 +410,7 @@ impl Workspaces {
             &["rev-parse", "--show-toplevel"],
         )
         .ok()
-        .and_then(|t| Path::new(t.trim()).canonicalize().ok());
+        .and_then(|t| Path::new(t.trim()).canonical().ok());
         if top.as_deref() != Some(p) {
             return Err(format!(
                 "{origin} is not the top folder of a git repository"
@@ -414,10 +428,14 @@ impl Workspaces {
         origin: Option<&Path>,
     ) -> Result<PathBuf, String> {
         let p = Path::new(path);
+        // On Windows an absolute path starts with its drive (`Prefix`) before the root.
         if !p.is_absolute()
-            || !p
-                .components()
-                .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+            || !p.components().all(|c| {
+                matches!(
+                    c,
+                    Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+                )
+            })
         {
             return Err(format!("{path} is not an absolute path without . or .."));
         }
@@ -426,7 +444,7 @@ impl Workspaces {
         };
         // A parent outside the roots and a missing one read the same: nothing is told about
         // paths outside (SPEC §2.1).
-        let parent = match parent.canonicalize() {
+        let parent = match parent.canonical() {
             Ok(c) if self.cfg.inside_roots(&c) && c.is_dir() => c,
             _ => {
                 return Err(format!(
@@ -481,7 +499,7 @@ impl Workspaces {
                 .forget(p)
                 .map_err(|e| format!("the list of created folders: {e:#}"))
         };
-        match p.canonicalize() {
+        match p.canonical() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(origin) = &entry.origin {
                     if let Err(e) = prune(&self.cfg, origin) {
@@ -503,7 +521,7 @@ impl Workspaces {
         match &entry.origin {
             // git removes only a worktree of that repository; the branch stays.
             Some(origin) => {
-                let origin = match origin.canonicalize() {
+                let origin = match origin.canonical() {
                     Ok(c) if &c == origin && self.cfg.inside_roots(&c) => c,
                     _ => {
                         return Err(format!(
@@ -535,7 +553,7 @@ impl Workspaces {
 /// `workspace.inspect`: a folder inside `allowed_roots`; one without `.git` is `git: false`.
 pub fn inspect(cfg: &Config, path: &str) -> Result<WorkspaceInspectResult, String> {
     let p = Path::new(path);
-    let dir = match p.canonicalize() {
+    let dir = match p.canonical() {
         Ok(d) if p.is_absolute() && d.is_dir() && cfg.inside_roots(&d) => d,
         _ => return Err(format!("{path} is not a folder inside allowed_roots")),
     };
@@ -764,6 +782,8 @@ async fn git_run(
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("starting git: {e}"))?;
+    // The group is killed by its pid on Unix; elsewhere `kill_on_drop` stops the child.
+    #[cfg(unix)]
     let pid = child.id();
     let mut stderr = child.stderr.take().expect("piped stderr");
     let read = tokio::spawn(async move {
@@ -853,6 +873,13 @@ mod tests {
     use super::*;
     use crate::outbox::Outbox;
 
+    /// `file:///<path>` of a folder, with forward slashes and without Windows' `\\?\` prefix.
+    fn file_url(p: &Path) -> String {
+        let s = p.display().to_string();
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+        format!("file://{}{s}", if s.starts_with('/') { "" } else { "/" })
+    }
+
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -890,7 +917,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("root");
             std::fs::create_dir_all(root.join("repos/src")).unwrap();
-            let root = root.canonicalize().unwrap();
+            let root = root.canonical().unwrap();
             let src = root.join("repos/src");
             git(&src, &["init", "-q"]);
             std::fs::write(src.join("README.md"), "hello\n").unwrap();
@@ -928,7 +955,7 @@ mod tests {
         }
 
         fn url(&self) -> String {
-            format!("file://{}", self.origin.display())
+            file_url(&self.origin)
         }
     }
 
@@ -984,7 +1011,10 @@ mod tests {
         let got = ws.make(&clone_req(&target, &fx.url()), &[]).await.unwrap();
         assert_eq!(got, target);
         assert_eq!(
-            std::fs::read_to_string(target.join("README.md")).unwrap(),
+            // A checkout with core.autocrlf (Windows) writes it with \r\n.
+            std::fs::read_to_string(target.join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "hello\n"
         );
         assert_eq!(
@@ -1052,7 +1082,7 @@ mod tests {
             ),
             (
                 fx.root.join("x"),
-                format!("file://{}", outside.display()),
+                file_url(&outside),
                 "not a repository inside allowed_roots",
             ),
         ];

@@ -428,6 +428,8 @@ pub(crate) mod tests {
         hex(&Sha256::digest(d))
     }
 
+    // Unix only: the executable bit.
+    #[cfg(unix)]
     #[test]
     fn an_archive_is_checked() {
         let ok = zip_of(&[

@@ -12,6 +12,7 @@
 //! are written to a fresh temporary file and renamed into place, so an existing symlink is
 //! replaced, never followed.
 
+use crate::sys::Canonical;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -572,7 +573,7 @@ async fn fetch_one(
 fn inbox_dir(workspace: &Path, workdir: &Path, folder: Uuid) -> Result<PathBuf, InboxError> {
     crate::config::recheck_workdir(workspace, workdir)?;
     let mut dir = workdir
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("resolve {}", workdir.display()))?;
     for part in [HQC_DIR, "inbox", &folder.to_string()] {
         dir.push(part);
@@ -694,9 +695,9 @@ pub fn exclude_hqc(workspace: &Path, allowed_roots: &[PathBuf]) -> anyhow::Resul
     if !git_dir.is_dir() {
         bail!("{}: not a directory", git_dir.display());
     }
-    let canonical = std::fs::canonicalize(&git_dir)?;
+    let canonical = crate::sys::canonical(&git_dir)?;
     let inside = allowed_roots.iter().any(|r| {
-        std::fs::canonicalize(r)
+        crate::sys::canonical(r)
             .map(|r| canonical.starts_with(r))
             .unwrap_or(false)
     });

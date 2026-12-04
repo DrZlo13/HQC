@@ -1,5 +1,6 @@
 //! The ACP adapter against a fake agent that speaks ACP v1 over in-memory pipes.
 
+use crate::sys::Canonical;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -442,7 +443,7 @@ fn agent(modes: AcpModes) -> Arc<AcpAgent> {
 }
 
 fn spec(workdir: &std::path::Path, agent: Arc<AcpAgent>) -> StartSpec {
-    let workdir = workdir.canonicalize().unwrap();
+    let workdir = workdir.canonical().unwrap();
     StartSpec {
         agent_config: Default::default(),
         session_id: Uuid::now_v7(),

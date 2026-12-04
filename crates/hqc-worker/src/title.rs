@@ -196,6 +196,8 @@ impl Titler {
         let mut child = cmd
             .spawn()
             .map_err(|e| failed(format!("spawning {}: {e}", self.program.display())))?;
+        // The group is killed by its pid on Unix; elsewhere `kill_on_drop` stops the child.
+        #[cfg(unix)]
         let pid = child.id();
         let mut stdin = child.stdin.take().expect("piped stdin");
         let text = input(user_text, agent_text);
@@ -247,6 +249,8 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     b.create(dir)
 }
 
+// Some tests are Unix only (their fixtures are), and so are the helpers they share.
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +372,8 @@ mod tests {
     const OK: &str =
         r#"{"type":"result","subtype":"success","is_error":false,"result":"«Починка сборки.»"}"#;
 
+    // Unix only: a fake `claude` in sh.
+    #[cfg(unix)]
     #[tokio::test]
     async fn one_run_in_a_fresh_folder_that_goes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -391,6 +397,8 @@ mod tests {
         assert!(root.exists());
     }
 
+    // Unix only: a fake `claude` in sh.
+    #[cfg(unix)]
     #[tokio::test]
     async fn at_most_two_at_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -414,6 +422,8 @@ mod tests {
         assert!(t.title("e", "f").await.is_ok());
     }
 
+    // Unix only: a fake `claude` in sh.
+    #[cfg(unix)]
     #[tokio::test]
     async fn failures_and_timeout_clean_up() {
         let tmp = tempfile::tempdir().unwrap();

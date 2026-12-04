@@ -12,6 +12,7 @@
 //! only `<scratch_root>/<uuid>`, are ever removed; a symlink there is removed as a link, never
 //! followed.
 
+use crate::sys::Canonical;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -41,7 +42,7 @@ pub fn session(cfg: &Config, c: &SessionCleanup) -> anyhow::Result<usize> {
             Ok(n)
         }
         None => {
-            let root = match cfg.scratch_root.canonicalize() {
+            let root = match cfg.scratch_root.canonical() {
                 Ok(r) => r,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
                 Err(e) => return Err(e).context("scratch root"),
@@ -59,7 +60,7 @@ fn inbox_of(cfg: &Config, ws: &str, cwd: &str) -> anyhow::Result<Option<PathBuf>
     if !ws.is_absolute() {
         bail!("workspace_path {} is not absolute", ws.display());
     }
-    let ws = match ws.canonicalize() {
+    let ws = match ws.canonical() {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("workspace {}", ws.display())),
@@ -74,7 +75,7 @@ fn inbox_of(cfg: &Config, ws: &str, cwd: &str) -> anyhow::Result<Option<PathBuf>
     {
         bail!("cwd {cwd:?} must be relative to the workspace, without `..`");
     }
-    let workdir = match ws.join(rel).canonicalize() {
+    let workdir = match ws.join(rel).canonical() {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("cwd {cwd:?}")),
@@ -134,12 +135,12 @@ pub fn sweep(
     let mut n = 0;
     let mut seen = std::collections::BTreeSet::new();
     for d in workspaces.iter().chain(workdirs) {
-        let Ok(real) = d.canonicalize() else {
+        let Ok(real) = d.canonical() else {
             continue;
         };
         let known = workspaces
             .iter()
-            .filter_map(|w| w.canonicalize().ok())
+            .filter_map(|w| w.canonical().ok())
             .any(|w| real.starts_with(&w));
         if !known || !cfg.inside_roots(&real) || !seen.insert(real.clone()) {
             continue;
@@ -178,6 +179,8 @@ pub fn sweep(
     n
 }
 
+// Some tests are Unix only (their fixtures are), and so are the helpers they share.
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,10 +209,12 @@ mod tests {
         }
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn removes_only_the_listed_inboxes() {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = d.path().canonical().unwrap();
         let cfg = config(&root);
         let ws = root.join("ws");
         let (mine, other) = (Uuid::new_v4(), Uuid::new_v4());
@@ -230,11 +235,13 @@ mod tests {
         assert_eq!(session(&cfg, &cleanup(&ws, ".", &[other])).unwrap(), 0);
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn refuses_paths_outside() {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap().join("root");
-        let outside = d.path().canonicalize().unwrap().join("outside");
+        let root = d.path().canonical().unwrap().join("root");
+        let outside = d.path().canonical().unwrap().join("outside");
         let cfg = config(&root);
         let id = Uuid::new_v4();
         let victim = outside.join(format!(".hqc/inbox/{id}/secret"));
@@ -276,10 +283,12 @@ mod tests {
         assert!(victim.exists(), "nothing outside the workspace is removed");
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn scratch_folder_of_a_session_without_workspace() {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = d.path().canonical().unwrap();
         let cfg = config(&root);
         let (sid, other) = (Uuid::new_v4(), Uuid::new_v4());
         touch(&cfg.scratch_root.join(sid.to_string()).join("notes.md"));
@@ -297,10 +306,12 @@ mod tests {
         assert_eq!(session(&cfg, &c).unwrap(), 0);
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn sweep_removes_only_old_event_folders_in_known_places() {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap().join("root");
+        let root = d.path().canonical().unwrap().join("root");
         let cfg = config(&root);
         let ws = root.join("ws");
         let (old, fresh) = (Uuid::new_v4(), Uuid::new_v4());
@@ -314,7 +325,7 @@ mod tests {
         let stranger = root.join("other/.hqc/inbox").join(old.to_string());
         touch(&stranger.join("a"));
         // An inbox outside allowed_roots, even if listed.
-        let outside = d.path().canonicalize().unwrap().join("outside");
+        let outside = d.path().canonical().unwrap().join("outside");
         touch(&outside.join(".hqc/inbox").join(old.to_string()).join("a"));
         // `fresh` was written just now; pretend the others are 15 days old by moving `now`.
         let later = SystemTime::now() + Duration::from_secs(15 * 86_400);

@@ -202,11 +202,9 @@ impl Locked {
             .write(true)
             .open(&lock_path)
             .with_context(|| format!("opening {}", lock_path.display()))?;
-        use std::os::fd::AsRawFd;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error())
-                .with_context(|| format!("locking {}", lock_path.display()));
-        }
+        // flock(2) on Unix, LockFileEx on Windows.
+        lock.lock()
+            .with_context(|| format!("locking {}", lock_path.display()))?;
         Ok(Self {
             path: path.to_path_buf(),
             _lock: lock,
@@ -223,7 +221,7 @@ impl Locked {
     }
 
     fn write(&self, f: &PinFile) -> anyhow::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
+        use crate::sys::OpenOptionsExt;
         let tmp = self.path.with_extension("json.tmp");
         let mut out = std::fs::OpenOptions::new()
             .create(true)
@@ -233,8 +231,11 @@ impl Locked {
             .open(&tmp)
             .with_context(|| format!("writing {}", tmp.display()))?;
         // A file left with another mode by hand keeps 0600 from here on.
-        use std::os::unix::fs::PermissionsExt;
-        out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
         out.write_all(&serde_json::to_vec_pretty(f).expect("pins serialize"))?;
         out.write_all(b"\n")?;
         out.sync_all()?;
@@ -474,6 +475,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn record_check_change_approve() {
         let dir = tempfile::tempdir().unwrap();

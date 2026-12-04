@@ -37,10 +37,7 @@ const RUNTIME: &str = "0ac7a6fd-7974-49ec-8a6c-8c8d141d6630";
 fn transcript(env: &Env, folder: &str, cwd: &Path) -> PathBuf {
     let (projects, _) = env.mirror.clone().unwrap();
     let file = projects.join(folder).join(format!("{RUNTIME}.jsonl"));
-    write(
-        &file,
-        &TRANSCRIPT.replace(FIXTURE_CWD, &cwd.display().to_string()),
-    );
+    write(&file, &TRANSCRIPT.replace(FIXTURE_CWD, &json_path(cwd)));
     file
 }
 

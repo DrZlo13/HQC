@@ -3,6 +3,7 @@
 //! `env` are printed as `***`, ssh keys by name; editing stays in `worker.toml`. `env add-key
 //! <name> <file>` puts a key into the store (T44).
 
+use crate::sys::Canonical;
 use std::fmt::Write;
 use std::path::Path;
 
@@ -213,7 +214,7 @@ pub fn summary(cfg: &Config) -> String {
 /// `hqc-worker env which <path>`: as a `session.start` in that folder would resolve it.
 pub fn which(cfg: &Config, path: &Path) -> anyhow::Result<String> {
     let path = path
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("{}", path.display()))?;
     let e = cfg.environment(&path);
     let mut out = format!("path: {}\n", path.display());
@@ -392,10 +393,14 @@ fn acp_agents(out: &mut String, cfg: &Config, only: Option<&str>) {
     }
 }
 
+// Some tests are Unix only (their fixtures are), and so are the helpers they share.
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn acp_agents_are_listed_with_their_warning_and_no_values() {
         let c = Config::parse(
@@ -413,6 +418,8 @@ mod tests {
         assert!(!out.contains("secret-value"));
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn providers_are_listed_without_keys() {
         let c = Config::parse(
@@ -428,6 +435,8 @@ mod tests {
         assert!(!out.contains("sk-zai-secret"));
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn a_vault_key_is_listed_by_its_entry() {
         let c = Config::parse(
@@ -453,10 +462,12 @@ mod tests {
         );
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn values_are_never_printed() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::create_dir_all(root.join("infra/sub")).unwrap();
         let cfg = Config::parse(&format!(
             r#"hub_url = "https://h"
@@ -498,10 +509,12 @@ environment = "infra"
 
     /// A permissions table under another environment's name makes an environment no folder
     /// runs in; the listing says so.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn local_mcp_servers_are_listed_without_values() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let c = Config::parse(&format!(
             "hub_url = \"https://h\"\nallowed_roots = [\"{r}\"]\n\
              [environments.firmware]\nallow_local_mcp = true\n\
@@ -545,6 +558,8 @@ environment = "infra"
         .contains("mcp_servers: none"));
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn unbound_environment_is_marked() {
         let cfg = Config::parse(
@@ -562,10 +577,12 @@ environment = "infra"
     }
 
     /// T44: keys are listed by name; `add-key` says where the key went, never what it is.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn ssh_keys_by_name() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::create_dir_all(root.join("infra")).unwrap();
         let cfg = Config::parse(&format!(
             "hub_url = \"https://h\"\nallowed_roots = [{root:?}]\n[environments.infra]\n\

@@ -190,10 +190,18 @@ pub fn parse_version(s: &str) -> Option<String> {
         .map(String::from)
 }
 
+#[cfg(not(windows))]
 fn find_in_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|d| d.join(name))
         .find(|p| p.is_file())
+}
+
+/// On Windows with the extensions of `PATHEXT`: `claude` is `claude.exe` or `claude.cmd`.
+#[cfg(windows)]
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var("PATH").ok()?;
+    crate::mcp::local::find_program(name, Some(&path)).ok()
 }
 
 #[cfg(test)]

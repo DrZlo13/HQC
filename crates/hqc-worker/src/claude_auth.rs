@@ -321,6 +321,7 @@ mod tests {
         assert!(!says_signed_out("API Error: 529 overloaded"));
     }
 
+    #[cfg(unix)]
     /// A fake `claude` that prints a sign-in page and takes a code: `ok` signs in.
     #[tokio::test]
     async fn a_sign_in_takes_the_code() {

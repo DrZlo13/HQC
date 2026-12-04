@@ -30,6 +30,7 @@ pub mod provider_probe;
 pub mod secrets;
 pub mod ssh;
 pub mod supervisor;
+pub mod sys;
 pub mod title;
 pub mod token;
 pub mod vault;

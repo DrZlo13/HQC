@@ -3,6 +3,7 @@
 //! `allowed_roots`, after resolving symlinks: the hub learns nothing about other paths
 //! (SPEC §2.1), except that they are outside.
 
+use crate::sys::Canonical;
 use std::path::{Component, Path, PathBuf};
 
 use hqc_proto::frame::{DirEntry, FsListDirsResult, FsStatResult, MAX_DIR_ENTRIES};
@@ -19,7 +20,7 @@ pub fn stat(cfg: &Config, path: &str, create: bool) -> Result<FsStatResult, Stri
     if !p.is_absolute() {
         return Err(format!("{path} is not an absolute path"));
     }
-    if create && p.canonicalize().is_err() {
+    if create && p.canonical().is_err() {
         let target = resolve_missing(p);
         if cfg.inside_roots(&target) {
             std::fs::create_dir_all(&target).map_err(|e| format!("cannot make {path}: {e}"))?;
@@ -34,7 +35,7 @@ pub fn stat(cfg: &Config, path: &str, create: bool) -> Result<FsStatResult, Stri
         environment: None,
     };
     let environment = |p: &Path| Some(cfg.environment(p).name.clone());
-    match p.canonicalize() {
+    match p.canonical() {
         Ok(c) if cfg.inside_roots(&c) => Ok(FsStatResult {
             exists: true,
             is_dir: c.is_dir(),
@@ -82,7 +83,7 @@ pub fn list_dirs(cfg: &Config, path: Option<&str>) -> Result<FsListDirsResult, S
     if !p.is_absolute() {
         return Err(format!("{path} is not an absolute path"));
     }
-    let dir = match p.canonicalize() {
+    let dir = match p.canonical() {
         Ok(d) if cfg.inside_roots(&d) => d,
         Ok(_) => return Err(format!("{path} is outside allowed_roots")),
         Err(_) if !cfg.inside_roots(&resolve_missing(p)) => {
@@ -101,7 +102,7 @@ pub fn list_dirs(cfg: &Config, path: Option<&str>) -> Result<FsListDirsResult, S
             let ft = e.file_type().ok()?;
             let full = dir.join(&name);
             let is_dir = if ft.is_symlink() {
-                full.canonicalize()
+                full.canonical()
                     .is_ok_and(|t| t.is_dir() && cfg.inside_roots(&t))
             } else {
                 ft.is_dir()
@@ -137,7 +138,7 @@ fn resolve_missing(p: &Path) -> PathBuf {
     let mut rest = vec![];
     let mut base = p;
     loop {
-        if let Ok(c) = base.canonicalize() {
+        if let Ok(c) = base.canonical() {
             let mut out = c;
             for comp in rest.iter().rev() {
                 match comp {
@@ -192,7 +193,10 @@ mod tests {
         // Made on request, with its parents, only inside.
         let r = stat(&c, root.join("missing/deeper").to_str().unwrap(), true).unwrap();
         assert!(r.exists && r.is_dir && r.inside_allowed_roots);
-        assert_eq!(r.canonical.as_deref(), root.join("missing/deeper").to_str());
+        assert_eq!(
+            r.canonical.as_deref(),
+            root.join("missing").join("deeper").to_str()
+        );
         let r = stat(&c, dir.path().join("made-outside").to_str().unwrap(), true).unwrap();
         assert!(!r.exists && !r.inside_allowed_roots);
         assert!(!dir.path().join("made-outside").exists());
@@ -262,7 +266,7 @@ mod tests {
     #[test]
     fn stat_names_the_environment() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("root");
+        let root = dir.path().canonical().unwrap().join("root");
         std::fs::create_dir_all(root.join("real")).unwrap();
         std::fs::create_dir_all(root.join("plain")).unwrap();
         let c = Config::parse(&format!(
@@ -281,6 +285,8 @@ mod tests {
         assert_eq!(env(dir.path()), None);
     }
 
+    // Unix only: roots under `/`.
+    #[cfg(unix)]
     #[test]
     fn list_dirs_inside_roots_only() {
         let dir = tempfile::tempdir().unwrap();

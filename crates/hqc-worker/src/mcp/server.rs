@@ -38,7 +38,6 @@ use hqc_proto::frame::{AgentReactions, McpError};
 use hqc_proto::mcp::{error_code, MAX_ARGS, TOOLS};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{FromDaemon, ToDaemon, MAX_LINE};
@@ -513,10 +512,10 @@ impl Session<'_> {
                 format!("{} is not set", super::TOKEN_ENV),
             ));
         };
-        let stream = UnixStream::connect(&self.server.socket)
+        let stream = super::ipc::connect(&self.server.socket)
             .await
             .map_err(|e| unavailable(format!("the hqc worker daemon is not reachable: {e}")))?;
-        let (rd, mut wr) = stream.into_split();
+        let (rd, mut wr) = tokio::io::split(stream);
         let mut rd = BufReader::new(rd);
         let hello = ToDaemon::Hello {
             token,
@@ -536,15 +535,6 @@ impl Session<'_> {
         }
         let waiting: Waiting = Arc::default();
         let (tx, mut rx) = mpsc::unbounded_channel::<ToDaemon>();
-        tokio::spawn(async move {
-            while let Some(m) = rx.recv().await {
-                let mut line = serde_json::to_vec(&m).expect("daemon messages serialize");
-                line.push(b'\n');
-                if wr.write_all(&line).await.is_err() {
-                    break;
-                }
-            }
-        });
         let (w, alive) = (waiting.clone(), Arc::new(AtomicBool::new(true)));
         let alive_r = alive.clone();
         let out = self.out.clone();
@@ -554,7 +544,7 @@ impl Session<'_> {
         } else {
             MAX_LINE * 16
         };
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut buf = Vec::new();
             while let Some(m) = read_reply_within(&mut rd, &mut buf, limit).await {
                 match m {
@@ -585,6 +575,21 @@ impl Session<'_> {
                     "the connection to the hqc worker daemon was lost".into(),
                 )));
             }
+        });
+        // When the session lets go of the daemon (stdin ended), the connection closes whole, so
+        // that the daemon sees the end and cancels the open calls (`eof`). Dropping a write half
+        // of `tokio::io::split` closes nothing while the reader holds the other half, and a
+        // named pipe has no half-close: the reader goes too.
+        tokio::spawn(async move {
+            while let Some(m) = rx.recv().await {
+                let mut line = serde_json::to_vec(&m).expect("daemon messages serialize");
+                line.push(b'\n');
+                if wr.write_all(&line).await.is_err() {
+                    break;
+                }
+            }
+            let _ = wr.shutdown().await;
+            reader.abort();
         });
         self.daemon = Some(Daemon { tx, waiting, alive });
         Ok(())
@@ -651,5 +656,5 @@ pub fn tool_result(outcome: Result<Value, McpError>) -> Value {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

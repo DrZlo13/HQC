@@ -4,6 +4,7 @@
 //! agent), starts a fake stdio server (a shell script) in the session's working folder with its
 //! own environment, and pins its tools: a changed list fails the server with a `system` line
 //! until it is approved.
+#![cfg(unix)]
 
 mod common;
 

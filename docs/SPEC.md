@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.319, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
+Version 0.320, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -5971,14 +5971,19 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   results, runtime logs or files (§7).
 - Forwards every call to the worker daemon over a Unix socket `$HQC_HOME/mcp.sock` (mode
   0600, one per daemon: a second daemon with the same `HQC_HOME` does not start; a peer of
-  another OS user is refused) with this token; the daemon sends it to the hub in an
+  another OS user is refused) with this token; on Windows (since 0.320) over a named pipe
+  `\\.\pipe\hqc-mcp-<hash of that path>` (first instance only, so again one per daemon; local
+  clients only), where both ends check the other's user, because pipe names are one namespace for
+  every user of the machine: the daemon takes a client only from a process of its own user's SID,
+  and the MCP server talks only to a pipe whose server process runs as its own user; the daemon sends it to the hub in an
   `mcp.call` frame (§5.2). Keeps no state of its own except its open calls (since 0.35 not
   the `chain` either: the hub sets it, §7.1).
 - The daemon accepts on the socket only the token a running agent of one of its sessions was
   started with, and since 0.39 (T36) only from a process that descends from that session's
   agent process: the peer's pid comes from the kernel (`LOCAL_PEEREPID` on macOS,
-  `SO_PEERCRED` on Linux) when the connection is accepted, and its parents are walked
-  (`proc_pidinfo` / `/proc/<pid>/stat`, at most 32 levels) up to the pid the adapter started
+  `SO_PEERCRED` on Linux, `GetNamedPipeClientProcessId` on Windows) when the connection is
+  accepted, and its parents are walked (`proc_pidinfo` / `/proc/<pid>/stat` / a Toolhelp snapshot,
+  where a parent created after its child is a reused pid and ends the walk; at most 32 levels) up to the pid the adapter started
   (`Adapter::pid`; a hello waits up to 10 s for it while the agent starts; an adapter that
   reports no process gets no MCP server). The token is on the agent's command line, which every
   process of the OS user can read; another session's agent that uses it is refused (T30
@@ -10539,6 +10544,23 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.319 → 0.320 (the worker on Windows)
+The worker builds and runs on Windows (§20 planned it). §7.2: the daemon and the hqc MCP server
+talk over a named pipe there, both ends checking the other's user, the peer's pid from
+`GetNamedPipeClientProcessId` and its parents from a Toolhelp snapshot. Not on Windows in this
+version: live cards (`hqc_card` scripts, §7; the worker does not run them), `ssh_keys` of
+environments (§14 said so already). Paths the worker reports (roots, workspaces, cwd) are plain
+drive paths, `C:\x`, without the `\\?\` prefix; the hub's checks of a clone's or worktree's
+path are still POSIX ones, so on a Windows worker a project's folder is added as an existing one.
+Worker: `src/mcp/ipc.rs`, `src/sys.rs`, Windows parts in `mcp/procs.rs`, `mirror/holders.rs`,
+`permissions.rs` (a Git Bash path such as `/c/x` or `C:\x` is absolute), `adapter/claude_code.rs`
+(the agent keeps `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `TEMP`, `PATHEXT` and the like, matched
+without case); `.gitattributes` keeps LF, which the fixtures' byte offsets need. Client: a folder
+typed with `\` (§13.4) goes as `cwd` with `/`, a leading `\` meaning the workspace's root.
+Checked on 2026-12-04 on Windows 11 with Claude Code 2.1.336 against a hub in Docker: enrollment, a
+session's turn in a folder of `allowed_roots`, and the sign-in of the worker's Claude Code from the
+hub (§5.3). Claude Code 2.1.195 does not start (no `--permission-prompts`).
+
 ### 0.318 → 0.319 (one "Move session" window: project, folder and machine)
 "Move to project…" was a form of a dropdown, a list of folders, the tree and a path field in a
 panel under the chat's header. It is a window now (§6, `POST /api/sessions/{id}/move`): the

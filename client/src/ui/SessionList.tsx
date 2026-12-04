@@ -549,16 +549,14 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
         </div>
       )}
       {moveFor && (
-        <div class="move-panel" role="region" aria-label="Move to project">
-          {/* A drop on another project opens the form anew with that project. */}
-          <MoveSession
-            key={`${moveFor.id} ${moving?.project ?? ''}`}
-            app={app}
-            session={moveFor}
-            project={moving?.project}
-            onDone={() => app.setMoving(null)}
-          />
-        </div>
+        // A drop on another project opens the window anew with that project.
+        <MoveSession
+          key={`${moveFor.id} ${moving?.project ?? ''}`}
+          app={app}
+          session={moveFor}
+          project={moving?.project}
+          onDone={() => app.setMoving(null)}
+        />
       )}
       <div
         class="session-scroll"

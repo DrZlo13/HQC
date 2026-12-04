@@ -452,9 +452,10 @@ function FolderForm({
 }
 
 /** An open menu (the session column's, the project bar's, the chat header's pills and
- *  "More"), the workers' list above the column's bottom line, or the session column slid out
- *  over the chat (a narrow window: its Esc puts the column away). */
-const OPEN_POPUP = '[role="menu"], .wline-pop, .sidebar-slide';
+ *  "More"), a modal dialog over the page (Move session), the workers' list above the column's
+ *  bottom line, or the session column slid out over the chat (a narrow window: its Esc puts the
+ *  column away). */
+const OPEN_POPUP = '[role="menu"], [role="dialog"][aria-modal="true"], .wline-pop, .sidebar-slide';
 
 function isTyping(el: Element | null): boolean {
   if (!el) return false;
@@ -546,9 +547,11 @@ function PermissionCard({
     const doc = card.current?.ownerDocument;
     if (!doc) return;
     // A request arrived while the focus sits in an empty field (the composer after sending):
-    // let the keys reach the card. A field with text keeps the focus, so typing is not lost.
+    // let the keys reach the card. A field with text keeps the focus, so typing is not lost; so
+    // does a field of a modal dialog over the page, which the card does not answer anyway.
     const active = doc.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
-    if (isTyping(active) && !card.current?.contains(active) && !(active?.value ?? '').trim()) {
+    const inDialog = active?.closest?.('[role="dialog"][aria-modal="true"]');
+    if (isTyping(active) && !inDialog && !card.current?.contains(active) && !(active?.value ?? '').trim()) {
       (active as HTMLElement).blur();
     }
     const onKey = (e: KeyboardEvent) => {

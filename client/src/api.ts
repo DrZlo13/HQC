@@ -636,8 +636,9 @@ export class Api {
     await this.req('DELETE', `/api/projects/${enc(id)}`);
   }
 
-  async workspaces(projectId: string): Promise<Workspace[]> {
-    return parseWorkspaceList(await this.req('GET', `/api/workspaces?project_id=${enc(projectId)}`));
+  /** A project's workspaces; without `projectId` all of the user's. */
+  async workspaces(projectId?: string): Promise<Workspace[]> {
+    return parseWorkspaceList(await this.req('GET', `/api/workspaces${projectId ? `?project_id=${enc(projectId)}` : ''}`));
   }
 
   /** The worker checks the folder (`fs.stat`); `409 workspace_conflict` carries the

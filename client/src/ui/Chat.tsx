@@ -1364,11 +1364,7 @@ export function Chat({
           </span>
         </div>
       )}
-      {moving && info && (
-        <div class="move-panel" role="region" aria-label="Move to project">
-          <MoveSession app={app} session={info} onDone={() => setMoving(false)} />
-        </div>
-      )}
+      {moving && info && <MoveSession app={app} session={info} onDone={() => setMoving(false)} />}
       {/* The button to the bottom stands in the middle of the feed's bottom edge, outside its scroll. */}
       <div class="timeline-wrap">
         <div

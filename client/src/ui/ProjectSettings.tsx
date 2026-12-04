@@ -1,21 +1,22 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, type WorkerInfo } from '../api';
 import type { AppState } from '../app';
 import { goUp, onBack } from '../nav';
 import {
   parseWorkspaceConflict,
   type Candidate,
-  type DirEntry,
   type Project,
   type SessionInfo,
   type Workspace,
   type WorkspaceInspection,
 } from '../proto';
-import { colorLabel } from '../theme';
+import { colorHex, colorLabel, themeVars } from '../theme';
+import { FolderPicker, LISTING_CAP, makeDirCache, type DirCache, type PickedFolder, type TakenFolder } from './FolderPicker';
+import { MovingView, MoveSizeNote } from './MoveParts';
 import { AppearanceDialog, ProjectGlyph, projectName } from './Appearance';
-import { useSubscription } from './hooks';
+import { useIsPhone, useSubscription } from './hooks';
 import { QuickMessagesEditor } from './QuickMessagesEditor';
-import { IconBack, IconCross, IconPlus, IconShield } from './icons';
+import { IconBack, IconCheck, IconChevron, IconChevronDown, IconCross, IconFolder, IconPlus, IconShield } from './icons';
 import { Loading } from './Loading';
 import { ProjectMcpServers } from './McpServers';
 import { ProjectAgents, ProjectSkills } from './Skills';
@@ -560,66 +561,6 @@ function ImportFromClaude({
   );
 }
 
-/** The worker's folders (`fs.list_dirs`), from its allowed_roots down; "Pick this folder"
- *  (or a double click on one) hands a path to the form. Mount it with `key={worker}`. */
-function FolderTree({ app, worker, onPick }: { app: AppState; worker: string; onPick: (path: string) => void }) {
-  // `null`: the worker's allowed_roots.
-  const [dir, setDir] = useState<string | null>(null);
-  const [entries, setEntries] = useState<DirEntry[] | null>(null);
-  const [roots, setRoots] = useState<string[]>([]);
-  const [browseError, setBrowseError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!worker) return;
-    setEntries(null);
-    setBrowseError(null);
-    app.api.workerDirs(worker, dir ?? undefined).then((list) => {
-      setEntries(list);
-      if (dir === null) setRoots(list.map((d) => d.path));
-    }, (e) => {
-      setEntries([]);
-      setBrowseError(addError(e, app).text);
-    });
-  }, [app, worker, dir]);
-
-  const parent = dir === null ? null : dir.replace(/\/[^/]+\/?$/, '') || '/';
-  return (
-    <div class="dir-browser">
-      <div class="dir-path">
-        <span class="muted small">{dir ?? "The worker's allowed roots"}</span>
-        {dir !== null && (
-          <button type="button" class="btn btn-small btn-ghost btn-dir-up" onClick={() => setDir(roots.includes(dir) ? null : parent)}>
-            ↑ Up
-          </button>
-        )}
-        {dir !== null && (
-          <button type="button" class="btn btn-small btn-pick-dir" onClick={() => onPick(dir)}>
-            Pick this folder
-          </button>
-        )}
-      </div>
-      {browseError && <div class="error-text">{browseError}</div>}
-      {entries === null && !browseError && (
-        <div class="muted small">
-          <Loading />
-        </div>
-      )}
-      {entries && entries.length === 0 && !browseError && <div class="muted small">No subfolders</div>}
-      {entries && entries.length > 0 && (
-        <ul class="dir-list">
-          {entries.map((d) => (
-            <li key={d.path}>
-              <button type="button" class="dir-entry" onClick={() => setDir(d.path)} onDblClick={() => onPick(d.path)}>
-                📁 {d.name}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 /** The worker select of the add and clone forms. */
 function WorkerSelect({ workers, value, onChange }: { workers: WorkerInfo[]; value: string; onChange: (id: string) => void }) {
   return (
@@ -651,8 +592,8 @@ function NoWorkers({ cls, onDone }: { cls: string; onDone: () => void }) {
   );
 }
 
-/** Pick a worker, then a folder: from the tree the worker lists (`fs.list_dirs`), or typed
- *  by hand. The worker checks it again when it is added (`fs.stat`). */
+/** Pick a worker, then a folder: with the picker over the folders the worker lists
+ *  (`fs.list_dirs`), or typed by hand. The worker checks it again when it is added (`fs.stat`). */
 function AddWorkspace({
   app,
   projectId,
@@ -667,6 +608,11 @@ function AddWorkspace({
   const online = workers.filter((w) => w.status === 'online');
   const [worker, setWorker] = useState(online[0]?.id ?? workers[0]?.id ?? '');
   const [path, setPath] = useState('');
+  // The picker's field, and the value the picker opened itself (the worker's only root): that
+  // one is no choice of the user's, so it does not become the path.
+  const [typed, setTyped] = useState('');
+  const auto = useRef<string | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ReturnType<typeof addError> | null>(null);
@@ -702,7 +648,7 @@ function AddWorkspace({
 
   if (workers.length === 0) return <NoWorkers cls="add-workspace" onDone={onDone} />;
   return (
-    <form class="add-workspace" onSubmit={add}>
+    <form ref={form} class="add-workspace" onSubmit={add}>
       <WorkerSelect
         workers={workers}
         value={worker}
@@ -711,13 +657,29 @@ function AddWorkspace({
           setMissing(false);
         }}
       />
-      <FolderTree
+      <FolderPicker
         key={worker}
         app={app}
         worker={worker}
-        onPick={(p) => {
-          setPath(p);
+        workerName={workers.find((w) => w.id === worker)?.name ?? worker}
+        value={typed}
+        onChange={(v, opened) => {
+          auto.current = opened ? v : null;
+          setTyped(v);
+        }}
+        rootIsFolder
+        onPick={(f) => {
+          // The field's folder is the path. A path the picker does not read (not absolute), an
+          // opening of the root and the path already there change nothing; a path typed below
+          // keeps its own trailing slash.
+          if (f.path === null || typed === auto.current || f.path === path.trim().replace(/\/+$/, '')) return;
+          setPath(f.path);
           setMissing(false);
+        }}
+        onSubmit={() => {
+          if (busy || !worker || !path.trim()) return;
+          if (missing) void add(new Event('submit'), true);
+          else form.current?.requestSubmit();
         }}
       />
       <label class="field">
@@ -729,6 +691,7 @@ function AddWorkspace({
           value={path}
           onInput={(e) => {
             setPath((e.target as HTMLInputElement).value);
+            setTyped((e.target as HTMLInputElement).value);
             setMissing(false);
           }}
         />
@@ -760,124 +723,604 @@ function AddWorkspace({
   );
 }
 
-/** "Move to project…" (SPEC §6): the project, one of the user's or a new one named after the
- *  folder, and the folder on the session's worker, as when a workspace is added: one of that
- *  project's folders there, one from the tree, or typed; a missing one the worker can make.
- *  The session then continues there, with its next input. */
+/** The `project` value of a new project (a project id is a UUID). */
+const NEW_PROJECT = '@new';
+
+/** A machine the session can move to: the same fields the hub's worker list has. */
+export type MoveMachine = Pick<WorkerInfo, 'id' | 'name' | 'status'>;
+
+/** The last component of a path. */
+function lastPart(p: string): string {
+  return p.replace(/\/+$/, '').split('/').pop() || p;
+}
+
+/** "Move session" (SPEC §6): one window for the project (one of the user's or a new one
+ *  named after the folder), the folder in it and the machine. The head says in full which
+ *  session moves from which project, folder and machine to which; the project comes first, then
+ *  its folders on the machine as radio rows and a path field over the folders for another one
+ *  (`FolderPicker`); a folder another project holds is shown taken, and a folder the machine
+ *  lacks is made by the move. The session then continues there, with its next input. A phone
+ *  shows two steps: the projects, then the folder. While the request runs the window shows
+ *  "Moving…", and a failure in its place with Close and Back. */
 export function MoveSession({
   app,
   session,
   project: initial,
+  machines,
   onDone,
 }: {
   app: AppState;
   session: SessionInfo;
-  /** The project chosen when the form opens. */
+  /** The project chosen when the window opens. */
   project?: string;
+  /** The machines the window offers, the session's own by default. */
+  machines?: MoveMachine[];
   onDone: () => void;
 }) {
-  // `''`: a new project.
-  const [project, setProject] = useState(initial ?? '');
-  const [path, setPath] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ReturnType<typeof addError> | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [folders, setFolders] = useState<Workspace[]>([]);
-  const worker = session.worker_id ?? '';
+  const phone = useIsPhone();
+  const own = session.worker_id ?? '';
+  // By default the session's own machine, online unless its service session says otherwise.
+  const ownOnline = app.workerSessions().find((x) => x.worker_id === own)?.state !== 'worker_offline';
+  const offered = machines ?? [{ id: own, name: app.workerName(own) ?? own, status: ownOnline ? 'online' : 'offline' }];
+  const machineName = (id: string) => offered.find((m) => m.id === id)?.name ?? app.workerName(id) ?? id;
 
-  useEffect(() => {
-    setFolders([]);
-    if (project) app.loadWorkspaces(project).then(setFolders, () => {});
-  }, [app, project]);
-  const here = folders.filter((w) => w.worker_id === worker && (w.state ?? 'ready') === 'ready' && w.id !== session.workspace_id);
-  const pick = (p: string) => {
-    setPath(p);
+  // `null`: nothing chosen yet; `NEW_PROJECT`: a new project named after the folder.
+  const [project, setProject] = useState<string | null>(null);
+  const [worker, setWorker] = useState(own);
+  // The path field of the picker, and the folder it names (the picker reports it).
+  const [typed, setTyped] = useState('');
+  const [pick, setPick] = useState<PickedFolder | null>(null);
+  const [browse, setBrowse] = useState(false);
+  const [step, setStep] = useState<'project' | 'folder'>('project');
+  const [menu, setMenu] = useState(false);
+  const [q, setQ] = useState('');
+  // Every workspace of the user, for the folders of the project and for the taken ones.
+  const [all, setAll] = useState<Workspace[] | null>(null);
+  // Why the list did not load: the pane says so, with Retry, and Move waits for it.
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Why the request failed: the window then shows it, with Close and Back.
+  const [failure, setFailure] = useState<ReturnType<typeof addError> | null>(null);
+  // The hub said the folder is missing, though the listing had it: the move makes it.
+  const [missing, setMissing] = useState(false);
+  // The folder named after the project, offered when it has none on the machine: `fresh`
+  // when the machine has no such folder yet (the move makes it). `looking`: not known yet.
+  const [named, setNamed] = useState<{ path: string; fresh: boolean } | null>(null);
+  const [looking, setLooking] = useState(false);
+  const lookup = useRef(0);
+  const box = useRef<HTMLElement>(null);
+  // The latest busy and menu for the key handler, which is set up once.
+  const live = useRef({ busy: false, menu: false, onDone });
+  live.current = { busy, menu, onDone };
+  // A click closes the window only if it also went down on the scrim: a selection of text in
+  // the path field that ends past the window is not a click outside it.
+  const downOnScrim = useRef(false);
+  // Each folder of each machine is read once while the window is open.
+  const dirs = useRef<DirCache | undefined>(undefined);
+  dirs.current ??= makeDirCache(app);
+
+  const ready = (list: Workspace[], proj: string, w: string) =>
+    list.filter((x) => x.project_id === proj && x.worker_id === w && (x.state ?? 'ready') === 'ready');
+  /** A folder of the project's rows (or the named one) picked: the field is `<folder>/`. */
+  const pickFolder = (p: string, exists: boolean) => {
+    setTyped(`${p}/`);
+    setPick({ path: p, exists, inside: true, roots: pick?.roots ?? [] });
     setMissing(false);
   };
+  /** A project or a machine chosen: the project's one folder there is picked; with no folder
+   *  of the project there at all, the one named after it; otherwise the picker opens. */
+  const choose = (proj: string, w: string, list: Workspace[]) => {
+    const choosable = proj === NEW_PROJECT ? [] : ready(list, proj, w).filter((x) => x.id !== session.workspace_id);
+    const lookingUp = proj !== NEW_PROJECT && !list.some((x) => x.project_id === proj && x.worker_id === w);
+    setProject(proj);
+    setWorker(w);
+    setTyped(choosable.length === 1 ? `${choosable[0].path}/` : '');
+    setPick(choosable.length === 1 ? { path: choosable[0].path, exists: !choosable[0].missing, inside: true, roots: [] } : null);
+    setBrowse(choosable.length === 0 && !lookingUp);
+    setMissing(false);
+    setFailure(null);
+    setMenu(false);
+    setStep('folder');
+    setNamed(null);
+    setLooking(lookingUp);
+    const seq = ++lookup.current;
+    if (lookingUp) {
+      void nameFolder(proj, w, list).then((n) => {
+        if (seq !== lookup.current) return;
+        setLooking(false);
+        setBrowse(!n);
+        setNamed(n);
+        if (n) pickFolder(n.path, !n.fresh);
+      });
+    }
+  };
+  /** `<first allowed root of the machine>/<slug of the project>`, unless a workspace is in its
+   *  way; `fresh` when the root's listing lacks it and is not cut at the worker's cap. */
+  const nameFolder = async (proj: string, w: string, list: Workspace[]) => {
+    const slug = app.project(proj)?.slug;
+    try {
+      const root = (await dirs.current!.get(w))[0]?.path;
+      if (!root || !slug) return null;
+      const path = `${root.replace(/\/+$/, '')}/${slug}`;
+      if (takenFolder(list, w, proj, path)?.off) return null;
+      const listing = await dirs.current!.get(w, root);
+      return { path, fresh: listing.length < LISTING_CAP && !listing.some((d) => d.path === path) };
+    } catch {
+      return null;
+    }
+  };
 
-  const move = async (e: Event, create = false) => {
-    e.preventDefault();
+  useEffect(() => {
+    // A phone's keyboard would come up over the projects.
+    if (!phone) box.current?.querySelector<HTMLElement>('input[name=q]')?.focus();
+    // On `window` in the capture phase, as the image viewer does, and prevented: the request
+    // card of the chat behind (Enter allows, Esc denies on `document`) and the column's Esc
+    // stay out of it. The picker's field with a row lit takes its own Esc first.
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if ((e.target as Element | null)?.hasAttribute?.('aria-activedescendant')) return;
+      e.preventDefault();
+      const { busy: sending, menu: open, onDone: done } = live.current;
+      // While the request runs there is no way out: its error would be lost.
+      if (sending) return;
+      if (open) setMenu(false);
+      else done();
+    };
+    addEventListener('keydown', key, true);
+    return () => removeEventListener('keydown', key, true);
+  }, []);
+  const load = () => {
+    setLoadError(null);
+    app.api.workspaces().then(
+      (list) => {
+        setAll(list);
+        if (initial) choose(initial, own, list);
+      },
+      (e) => setLoadError(addError(e, app).text),
+    );
+  };
+  useEffect(load, [app]);
+  // A press outside the machine menu closes it.
+  useEffect(() => {
+    if (!menu) return;
+    const away = (e: Event) => !(e.target as Element).closest('.move-machine, .move-mmenu') && setMenu(false);
+    addEventListener('pointerdown', away);
+    return () => removeEventListener('pointerdown', away);
+  }, [menu]);
+
+  const workspaces = all ?? [];
+  const ownWorkspace = workspaces.find((x) => x.id === session.workspace_id);
+  const projectLabel = (id: string) => {
+    const p = app.project(id);
+    return p ? projectName(p) : 'another project';
+  };
+  const picked = pick?.path ?? '';
+  /** What stands in the way of the folder `p` on the chosen machine, if anything: the
+   *  session's own folder, another project's, one that holds or sits inside a project's
+   *  folder (the hub's `workspace_conflict`). */
+  const takenFolder = (list: Workspace[], w: string, proj: string | null, p: string): TakenFolder | null => {
+    const there = list.filter((x) => x.worker_id === w);
+    const exact = there.find((x) => x.path === p);
+    const name = lastPart(p);
+    if (exact) {
+      if (exact.id === session.workspace_id) return { tag: 'current', off: true, current: true, note: 'The session is in this folder now' };
+      const owner = projectLabel(exact.project_id);
+      return { tag: owner, off: proj === NEW_PROJECT || exact.project_id !== proj, note: `${name} is the folder of ${owner}` };
+    }
+    for (const x of there) {
+      const owner = projectLabel(x.project_id);
+      if (x.path.startsWith(`${p}/`)) return { tag: `holds ${owner}’s folder`, off: true, note: `${name} holds ${owner}’s folder: pick a folder in it` };
+      if (p.startsWith(`${x.path}/`)) return { tag: `inside ${owner}’s folder`, off: true, note: `${name} is inside ${owner}’s folder` };
+    }
+    return null;
+  };
+  const taken = (p: string) => takenFolder(workspaces, worker, project, p);
+
+  const blocked = picked ? taken(picked) : null;
+  const chosenName = project === NEW_PROJECT ? `new project “${lastPart(picked)}”` : project ? projectLabel(project) : '';
+  const state: { ok: boolean; text: string } = all === null
+    ? { ok: false, text: loadError ? 'The folders did not load' : 'Loading the folders…' }
+    : !project
+    ? { ok: false, text: 'Pick a project' }
+    : !picked
+      ? { ok: false, text: 'Pick a folder' }
+      : pick && !pick.inside
+        ? { ok: false, text: `Pick a folder inside ${pick.roots.map(homePath).join(', ')}` }
+        : blocked?.off
+          ? { ok: false, text: 'Pick another folder' }
+          : worker !== own
+            ? // The hub moves a session only within its worker: a path sent for another
+              // machine would be made on the session's own.
+              { ok: false, text: 'Moving to another machine is not available yet' }
+            : { ok: true, text: '' };
+  // The folder is made by the move when the machine lacks it.
+  const createFolder = state.ok && (missing || pick?.exists === false);
+  const move = async () => {
+    if (!state.ok || busy) return;
     setBusy(true);
-    setError(null);
+    setFailure(null);
     setMissing(false);
     try {
-      await app.moveSession(session.id, { path: path.trim(), project: project || undefined, create: create || undefined });
+      await app.moveSession(session.id, {
+        path: picked,
+        project: project === NEW_PROJECT ? undefined : (project ?? undefined),
+        create: createFolder || undefined,
+      });
       onDone();
     } catch (err) {
-      setError(addError(err, app));
-      setMissing(err instanceof ApiError && err.code === 'path_not_found');
+      if (err instanceof ApiError && err.code === 'path_not_found') setMissing(true);
+      else setFailure(addError(err, app));
     } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <form class="add-workspace move-session" onSubmit={move}>
-      <label class="field">
-        <span class="muted small">Project</span>
-        <select
-          class="input"
-          name="project"
-          value={project}
-          onChange={(e) => {
-            setProject((e.target as HTMLSelectElement).value);
-            setMissing(false);
-          }}
-        >
-          <option value="">New project, named after the folder</option>
-          {app.sortedProjects().map((p) => (
-            <option key={p.id} value={p.id}>
-              {projectName(p)}
-            </option>
-          ))}
-        </select>
-      </label>
-      {here.length > 0 && (
-        <ul class="dir-list move-folders">
-          {here.map((w) => (
-            <li key={w.id}>
-              <button type="button" class="dir-entry" onClick={() => pick(w.path)}>
-                📁 {workspaceName(w)} <span class="muted small">{homePath(w.path)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <FolderTree app={app} worker={worker} onPick={pick} />
-      <label class="field">
-        <span class="muted small">Path on the worker</span>
+  const projectRows = () => {
+    const needle = q.trim().toLowerCase();
+    const rows = app.sortedProjects().filter((p) => !needle || projectName(p).toLowerCase().includes(needle));
+    const chev = phone ? <IconChevron size={14} /> : null;
+    return (
+      <>
+        {phone && all === null && loadError !== null && loadFailed()}
         <input
           class="input"
-          name="path"
-          placeholder="/Users/me/work/project"
-          value={path}
-          onInput={(e) => pick((e.target as HTMLInputElement).value)}
+          name="q"
+          placeholder="Find a project"
+          aria-label="Find a project"
+          autocomplete="off"
+          value={q}
+          onInput={(e) => setQ((e.target as HTMLInputElement).value)}
         />
-      </label>
-      {error && (
-        <div class="error-text">
-          {error.text} {error.link && <a href={error.link.href}>{error.link.label}</a>}
+        <div class="move-projects">
+          {rows.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              class={`move-prow ${project === p.id ? 'is-on' : ''}`}
+              aria-pressed={project === p.id}
+              disabled={all === null}
+              onClick={() => choose(p.id, worker, workspaces)}
+            >
+              <span class="move-dot" style={{ background: colorHex(p.color) }} />
+              <span class="move-name">{projectName(p)}</span>
+              {p.id === session.project_id && <span class="move-tag is-current">current</span>}
+              {chev}
+            </button>
+          ))}
+          <button
+            type="button"
+            class={`move-prow is-new ${project === NEW_PROJECT ? 'is-on' : ''}`}
+            aria-pressed={project === NEW_PROJECT}
+            disabled={all === null}
+            onClick={() => choose(NEW_PROJECT, worker, workspaces)}
+          >
+            <span class="move-plus">+</span>
+            <span class="move-name">New project</span>
+            {chev}
+          </button>
         </div>
-      )}
-      <div class="row">
-        {missing ? (
-          <button type="button" class="btn btn-small btn-primary btn-create-folder" disabled={busy} onClick={(e) => move(e, true)}>
-            Create the folder and move
-          </button>
-        ) : (
-          <button type="submit" class="btn btn-small btn-primary btn-move" disabled={busy || !path.trim()}>
-            Move
-          </button>
-        )}
-        <button type="button" class="btn btn-small" onClick={onDone}>
-          Cancel
+      </>
+    );
+  };
+
+  /** The machine of the pane's head: a plain label with one machine, a menu with several. */
+  const machinePill = () => {
+    const dot = <span class="move-mdot" />;
+    if (offered.length < 2) {
+      return (
+        <span class="move-machine">
+          <span class="move-mpill is-plain">
+            <span class={`move-mdot ${offered.find((m) => m.id === worker)?.status === 'offline' ? 'is-off' : ''}`} />
+            {machineName(worker)}
+          </span>
+        </span>
+      );
+    }
+    return (
+      <span class="move-machine">
+        <button type="button" class="move-mpill" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          {dot}
+          {machineName(worker)}
+          <IconChevronDown size={11} />
         </button>
+      </span>
+    );
+  };
+  /** The menu spans the pane under its head row, wherever the pill stands. */
+  const machineMenu = () => (
+    <div class="move-mmenu" role="menu">
+      {offered.map((m) => {
+        const online = m.status === 'online';
+        const n = project && project !== NEW_PROJECT ? ready(workspaces, project, m.id).length : null;
+        const sub = !online ? 'offline' : n === null ? '' : n ? `${n} folder${n > 1 ? 's' : ''}` : 'no folder';
+        return (
+          <button key={m.id} type="button" role="menuitem" class="move-mrow" disabled={!online} onClick={() => choose(project!, m.id, workspaces)}>
+            <span class={`move-mdot ${online ? '' : 'is-off'}`} />
+            <span class="move-mtext">
+              <span class="move-mname">
+                <span>{m.name}</span>
+                {m.id === own && <span class="move-tag is-current">now here</span>}
+              </span>
+              {sub && <span class="move-msub">{sub}</span>}
+            </span>
+            {m.id === worker && <IconCheck size={14} />}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const picker = () => (
+    <FolderPicker
+      key={`${project} ${worker}`}
+      app={app}
+      worker={worker}
+      workerName={machineName(worker)}
+      value={typed}
+      onChange={(v) => {
+        setTyped(v);
+        setMissing(false);
+      }}
+      onPick={setPick}
+      onSubmit={() => void move()}
+      taken={taken}
+      dirs={dirs.current}
+      focusOnMount={!phone}
+    />
+  );
+  const folderRow = (p: string, name: string, current: boolean, tag?: string, onPress?: () => void) => (
+    <button
+      key={p}
+      type="button"
+      role="radio"
+      aria-checked={picked === p}
+      class={`move-frow ${picked === p ? 'is-on' : ''}`}
+      disabled={current}
+      onClick={onPress}
+    >
+      <span class="move-radio" />
+      <span class="move-ftext">
+        <span class="move-fname">
+          {name}
+          {tag && <span class="move-tag">{tag}</span>}
+        </span>
+        <span class="move-fpath">{homePath(p)}</span>
+      </span>
+      {current && <span class="move-tag is-current">current</span>}
+    </button>
+  );
+  const another = () => {
+    setBrowse(true);
+    setTyped('');
+    setPick(null);
+    setMissing(false);
+  };
+
+  /** The folders of the user's projects did not come: nothing is known of what is where. */
+  const loadFailed = () => (
+    <div class="move-note is-error" role="alert">
+      Could not load the folders: {loadError}{' '}
+      <button type="button" class="btn btn-small btn-retry-folders" onClick={load}>
+        Retry
+      </button>
+    </div>
+  );
+  const folderPane = () => {
+    if (all === null) return loadError !== null ? loadFailed() : <Loading />;
+    if (!project) {
+      return (
+        <div class="move-placeholder">
+          <IconFolder size={18} />
+          <span>
+            Pick a project on the left.
+            <br />
+            Its folders on {machineName(worker)} show here.
+          </span>
+        </div>
+      );
+    }
+    const proj = project === NEW_PROJECT ? undefined : app.project(project);
+    const listed = project === NEW_PROJECT ? [] : ready(workspaces, project, worker);
+    const elsewhere =
+      worker !== own ? <MoveSizeNote to={machineName(worker)} from={machineName(own)} sizes={null} /> : null;
+    const head = (
+      <div class="move-pane-headrow">
+        <div class="move-pane-head">
+          {project === NEW_PROJECT ? 'New project' : proj ? projectName(proj) : projectLabel(project)} on {machinePill()}
+        </div>
+        {menu && machineMenu()}
       </div>
-    </form>
+    );
+    let body;
+    if (project === NEW_PROJECT) {
+      body = (
+        <>
+          <div class="move-hint">The new project is named after the folder.</div>
+          {elsewhere}
+          {picker()}
+        </>
+      );
+    } else if (listed.length) {
+      body = (
+        <>
+          {elsewhere}
+          <div class="move-flist" role="radiogroup" aria-label="Folder">
+            {listed.map((x) => folderRow(x.path, workspaceName(x), x.id === session.workspace_id, undefined, () => pickFolder(x.path, !x.missing)))}
+          </div>
+          {browse ? (
+            <>
+              <div class="move-hint">
+                Another folder on {machineName(worker)}: it is added to {projectLabel(project)}.
+              </div>
+              {picker()}
+            </>
+          ) : (
+            <button type="button" class="move-link" onClick={another}>
+              Another folder…
+            </button>
+          )}
+        </>
+      );
+    } else {
+      body = (
+        <>
+          <div class="move-hint">
+            {projectLabel(project)} has no folder on {machineName(worker)} yet. The folder you pick is added to it.
+          </div>
+          {elsewhere}
+          {looking && <Loading />}
+          {named && (
+            <div class="move-flist" role="radiogroup" aria-label="Folder">
+              {folderRow(named.path, lastPart(named.path), false, named.fresh ? 'new folder' : undefined, () => pickFolder(named.path, !named.fresh))}
+            </div>
+          )}
+          {!looking &&
+            (named && !browse ? (
+              <button type="button" class="move-link" onClick={another}>
+                Another folder…
+              </button>
+            ) : (
+              picker()
+            ))}
+        </>
+      );
+    }
+    return (
+      <>
+        {head}
+        {body}
+        {blocked?.off && picked && <div class="move-note">{blocked.note}</div>}
+        {/* The named folder's own row already says "new folder" while the picker is folded. */}
+        {createFolder && state.ok && !(named?.fresh && !browse && picked === named.path) && (
+          <div class="move-note is-warn">
+            {picked} is not on {machineName(worker)} yet: Move creates it.
+          </div>
+        )}
+      </>
+    );
+  };
+
+  const onProjectStep = phone && (step === 'project' || !project);
+  const p = app.project(session.project_id);
+  const fromFolder = ownWorkspace ? lastPart(ownWorkspace.path) : '';
+  return (
+    <div
+      class={`modal-scrim ${phone ? 'modal-phone' : ''}`}
+      onPointerDown={(e) => (downOnScrim.current = e.target === e.currentTarget)}
+      onClick={(e) => downOnScrim.current && e.target === e.currentTarget && !busy && onDone()}
+    >
+      <section
+        ref={box}
+        class={`move-dialog ${!phone && (busy || failure) ? 'is-moving' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Move session"
+        style={p ? themeVars(colorHex(p.color), app.theme()) : undefined}
+      >
+        <header class="move-head">
+          {phone && !onProjectStep && !busy && !failure && (
+            <button type="button" class="icon-btn move-back" aria-label="Back to projects" onClick={() => setStep('project')}>
+              <IconBack size={20} />
+            </button>
+          )}
+          <div class="move-title">
+            <div class="title">{session.title ? `Move «${session.title}»` : 'Move session'}</div>
+            <div class="move-route">
+              <span class="move-k">from</span>
+              <span class="move-rv">
+                <b>{projectLabel(session.project_id)}</b>
+                {fromFolder && ` › ${fromFolder}`} · <b>{machineName(own)}</b>
+              </span>
+            </div>
+            <div class="move-route">
+              <span class="move-k">to</span>
+              <span class="move-rv">
+                {state.ok ? (
+                  <>
+                    <b>{chosenName}</b> › {lastPart(picked)}
+                    {createFolder && (
+                      <>
+                        {' '}
+                        <span class="move-tag">new folder</span>
+                      </>
+                    )}{' '}
+                    · <b>{machineName(worker)}</b>
+                  </>
+                ) : (
+                  <span class="move-missing">{state.text.charAt(0).toLowerCase() + state.text.slice(1)}</span>
+                )}
+              </span>
+            </div>
+          </div>
+          {/* No way out while the request runs, so the cross is not shown. */}
+          {!busy && (
+            <button type="button" class="icon-btn" aria-label="Close" onClick={onDone}>
+              <IconCross size={13} />
+            </button>
+          )}
+        </header>
+        <div class="move-body">
+          {busy ? (
+            <MovingView />
+          ) : failure ? (
+            <MovingView
+              error={
+                <>
+                  {failure.text} {failure.link && <a href={failure.link.href}>{failure.link.label}</a>}
+                </>
+              }
+            />
+          ) : phone ? (
+            onProjectStep ? (
+              <div class="move-left">{projectRows()}</div>
+            ) : (
+              <div class="move-right">{folderPane()}</div>
+            )
+          ) : (
+            <>
+              <div class="move-left">{projectRows()}</div>
+              <div class="move-right">{folderPane()}</div>
+            </>
+          )}
+        </div>
+        {!busy && (
+          <footer class="move-foot">
+            {failure ? (
+              <>
+                <button type="button" class="btn btn-ghost btn-cancel-move" onClick={onDone}>
+                  Close
+                </button>
+                <button type="button" class="btn btn-primary btn-move-back" onClick={() => setFailure(null)}>
+                  Back
+                </button>
+              </>
+            ) : (
+              <>
+                {!state.ok && <span class="move-summary">{state.text}</span>}
+                <button type="button" class="btn btn-ghost btn-cancel-move" onClick={onDone}>
+                  Cancel
+                </button>
+                {!onProjectStep && (
+                  <button
+                    type="button"
+                    class={`btn btn-primary ${createFolder ? 'btn-create-folder' : 'btn-move'}`}
+                    disabled={!state.ok}
+                    title={state.ok ? undefined : state.text}
+                    onClick={() => void move()}
+                  >
+                    {createFolder ? 'Create folder and move' : 'Move'}
+                  </button>
+                )}
+              </>
+            )}
+          </footer>
+        )}
+      </section>
+    </div>
   );
 }
 
-/** "Clone a repository" (T45, SPEC §13.1): the URL, the parent folder from the tree (or
+/** "Clone a repository" (T45, SPEC §13.1): the URL, the parent folder from the picker (or
  *  typed) and the new folder's name, by default the repository's. The worker clones into
  *  the new folder in the environment of its path; the row shows the clone until it is
  *  ready or failed. */
@@ -896,6 +1339,9 @@ function CloneRepository({
   const [worker, setWorker] = useState(online[0]?.id ?? workers[0]?.id ?? '');
   const [url, setUrl] = useState('');
   const [parent, setParent] = useState('');
+  // The picker's field.
+  const [typed, setTyped] = useState('');
+  const form = useRef<HTMLFormElement>(null);
   // `null`: the repository's name, following the URL.
   const [name, setName] = useState<string | null>(null);
   const [branch, setBranch] = useState('');
@@ -932,7 +1378,7 @@ function CloneRepository({
 
   if (workers.length === 0) return <NoWorkers cls="add-workspace clone-repository" onDone={onDone} />;
   return (
-    <form class="add-workspace clone-repository" onSubmit={clone}>
+    <form ref={form} class="add-workspace clone-repository" onSubmit={clone}>
       <WorkerSelect workers={workers} value={worker} onChange={setWorker} />
       <label class="field">
         <span class="muted small">Repository URL</span>
@@ -945,7 +1391,19 @@ function CloneRepository({
           onInput={(e) => setUrl((e.target as HTMLInputElement).value)}
         />
       </label>
-      <FolderTree key={worker} app={app} worker={worker} onPick={setParent} />
+      <FolderPicker
+        key={worker}
+        app={app}
+        worker={worker}
+        workerName={workers.find((w) => w.id === worker)?.name ?? worker}
+        value={typed}
+        onChange={setTyped}
+        rootIsFolder
+        // The worker's root is the default parent. A path the picker does not read (not
+        // absolute) changes nothing.
+        onPick={(f) => f.path !== null && f.path !== parent.trim().replace(/\/+$/, '') && setParent(f.path)}
+        onSubmit={() => !busy && worker && url.trim() && path && form.current?.requestSubmit()}
+      />
       <label class="field">
         <span class="muted small">Parent folder on the worker</span>
         <input
@@ -953,7 +1411,10 @@ function CloneRepository({
           name="parent"
           placeholder="/Users/me/work"
           value={parent}
-          onInput={(e) => setParent((e.target as HTMLInputElement).value)}
+          onInput={(e) => {
+            setParent((e.target as HTMLInputElement).value);
+            setTyped((e.target as HTMLInputElement).value);
+          }}
         />
       </label>
       <div class="row clone-fields">

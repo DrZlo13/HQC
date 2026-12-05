@@ -398,8 +398,8 @@ fn secret_tools_only_where_secrets_are_given() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
-    let off = names(listed_tools(false, None, false));
-    let on = names(listed_tools(true, None, false));
+    let off = names(listed_tools(false, None, false, false));
+    let on = names(listed_tools(true, None, false, false));
     for t in hqc_proto::mcp::SECRET_TOOLS {
         assert!(
             !off.iter().any(|n| n == t) && on.iter().any(|n| n == t),
@@ -412,7 +412,7 @@ fn secret_tools_only_where_secrets_are_given() {
     let r = AgentReactions {
         list: hqc_proto::event::default_agent_reactions(),
     };
-    let with = names(listed_tools(false, Some(&r), false));
+    let with = names(listed_tools(false, Some(&r), false, false));
     assert_eq!(with.len(), off.len() + 1);
     assert!(with.iter().any(|n| n == "hqc_react"));
 }
@@ -425,12 +425,33 @@ fn hqc_api_only_where_the_hub_gave_the_api() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
-    let off = names(listed_tools(false, None, false));
-    let on = names(listed_tools(false, None, true));
+    let off = names(listed_tools(false, None, false, false));
+    let on = names(listed_tools(false, None, true, false));
     assert!(!off.iter().any(|n| n == hqc_proto::mcp::API));
     assert!(on.iter().any(|n| n == hqc_proto::mcp::API));
     assert_eq!(on.len(), off.len() + 1);
-    assert!(!names(listed_tools(true, None, false))
+    assert!(!names(listed_tools(true, None, false, false))
         .iter()
         .any(|n| n == hqc_proto::mcp::API));
+}
+
+/// SPEC 0.321: the `hqc_card` description says how its script reaches the hub's MCP servers only
+/// with `HQC_SCRIPT_MCP=1`.
+#[test]
+fn hqc_card_names_hqc_mcp_only_where_scripts_may_call() {
+    let card = |script_mcp: bool| -> String {
+        listed_tools(false, None, false, script_mcp)
+            .iter()
+            .find(|t| t["name"] == hqc_proto::mcp::CARD)
+            .map(|t| t["description"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    assert!(!card(false).contains("hqc-mcp"));
+    let on = card(true);
+    assert!(on.contains("hqc-mcp call <server> <tool>"));
+    assert!(on.starts_with(
+        hqc_proto::mcp::tool(hqc_proto::mcp::CARD)
+            .unwrap()
+            .description
+    ));
 }

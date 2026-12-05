@@ -295,6 +295,9 @@ function gutter(b: Block, actions: ChatActions): Gutter {
         : { mark: mark('error', <IconCross size={13} />) };
     case 'task':
       return { mark: mark('fold', <IconChevron size={12} />) };
+    case 'script-calls':
+      // One call is a plain service line, from two they fold.
+      return b.events.length > 1 ? { mark: mark('fold', <IconChevron size={12} />) } : { full: true };
     case 'sent':
     case 'reply-to':
       return { mark: mark('relay', <IconArrowOut />) };
@@ -346,6 +349,8 @@ export function blockSeq(b: Block): number | undefined {
     case 'reply-to':
     case 'task':
       return b.event.seq;
+    case 'script-calls':
+      return b.events[0].seq;
     case 'sent':
     case 'reply-from':
       return (b.kind === 'sent' ? b.call : b.result).seq;
@@ -390,6 +395,8 @@ export function drawingBlock(blocks: readonly Block[], seq: number, question?: s
         return is(b.end);
       case 'task':
         return is(b.event) || b.files.some(is);
+      case 'script-calls':
+        return b.events.some(is);
       case 'tools':
         return b.rows.some((r) => (r.kind === 'call' ? is(r.call) || is(r.result) : is(r.event)));
       case 'item':
@@ -411,6 +418,8 @@ function BlockView({ block, actions }: { block: Block; actions: ChatActions }) {
       return <SubagentEndCard block={block} />;
     case 'task':
       return <TaskNotification note={block.event.payload} files={block.files} actions={actions} />;
+    case 'script-calls':
+      return <ScriptCalls events={block.events} actions={actions} />;
     case 'sent':
       return <SentBlock block={block} actions={actions} />;
     case 'reply-from':
@@ -853,6 +862,23 @@ function TaskNotification({
           caption={f.payload.caption}
           actions={actions}
         />
+      ))}
+    </details>
+  );
+}
+
+/** A script's MCP calls (SPEC 0.321): one is a service line; from two, a fold of "N script
+ *  calls" that opens to the lines, as a card's script may call every few seconds. */
+function ScriptCalls({ events, actions }: { events: EventOf<'system'>[]; actions: ChatActions }) {
+  if (events.length === 1) return <EventView event={events[0]} actions={actions} />;
+  return (
+    <details class="line-fold line-system-script_call">
+      <summary>
+        <IconChevron size={12} />
+        <span class="fold-label">{events.length} script calls</span>
+      </summary>
+      {events.map((e) => (
+        <EventView key={e.seq} event={e} actions={actions} />
       ))}
     </details>
   );

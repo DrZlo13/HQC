@@ -1505,6 +1505,7 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec, policy: &Policy) -> Va
         &spec.session_token,
         false,
         spec.agent_api,
+        false,
         &spec.mcp_servers,
         &local,
     ))

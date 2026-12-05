@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use hqc_proto::event::{Author, CardState, EventKind};
-use hqc_proto::frame::{McpError, WorkerFrame};
+use hqc_proto::frame::{McpError, PermissionMode, WorkerFrame};
 use hqc_proto::mcp::error_code;
 use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
@@ -96,6 +96,9 @@ pub struct Launch {
     /// The session runs on a model provider: the worker's own Anthropic credentials are not in
     /// the script's environment, as they are not in its agent's.
     pub provider: bool,
+    /// The cap of the agent's turn that made the card: its script's MCP calls are held to it
+    /// (SPEC 0.321).
+    pub cap: Option<PermissionMode>,
 }
 
 /// What a line of the channel was refused for; its words go to the card's error tail.
@@ -298,6 +301,11 @@ enum Admission {
 /// A card that runs.
 struct Live {
     session_id: Uuid,
+    /// The script's `/bin/sh`, until it is reaped: a process that descends from it is the
+    /// card's script, to which the session's hub MCP servers are open ([`Cards::script_session`]).
+    script_pid: Option<u32>,
+    /// The cap of the turn that made the card, which holds the script's MCP calls down.
+    cap: Option<PermissionMode>,
     ctl: mpsc::UnboundedSender<Ctl>,
     /// The stored `card` event; its ack with a number opens the flow of values.
     start_event: Uuid,
@@ -334,6 +342,20 @@ struct Shared {
     wake: Arc<Notify>,
 }
 
+/// Puts the link `name` into `dir`, to `program`, the worker's own binary, which acts as `name`
+/// when started under it (`hqc-card`, `hqc-mcp`); a link left there is replaced.
+pub fn link_into(dir: &Path, name: &str, program: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let link = dir.join(name);
+    match std::fs::remove_file(&link) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("replacing {}", link.display())),
+    }
+    std::os::unix::fs::symlink(program, &link)
+        .with_context(|| format!("linking {}", link.display()))
+}
+
 /// The live cards of the worker (see the module doc).
 #[derive(Clone, Default)]
 pub struct Cards {
@@ -348,16 +370,7 @@ impl Cards {
     /// Gives the cards their environment and puts the link `hqc-card` into `env.bin_dir`, to
     /// `program`, the worker's own binary: it acts as `hqc-card` when started under that name.
     pub fn configure(&self, env: CardEnv, program: &Path) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&env.bin_dir)
-            .with_context(|| format!("creating {}", env.bin_dir.display()))?;
-        let link = env.bin_dir.join(crate::card_cmd::NAME);
-        match std::fs::remove_file(&link) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("replacing {}", link.display())),
-        }
-        std::os::unix::fs::symlink(program, &link)
-            .with_context(|| format!("linking {}", link.display()))?;
+        link_into(&env.bin_dir, crate::card_cmd::NAME, program)?;
         let _ = self.shared.env.set(env);
         Ok(())
     }
@@ -424,6 +437,8 @@ impl Cards {
         let (ctl, ctl_rx) = mpsc::unbounded_channel();
         let mut live = Live {
             session_id: l.session_id,
+            script_pid: u32::try_from(pgid).ok(),
+            cap: l.cap,
             ctl: ctl.clone(),
             start_event: start.event_id,
             acked: false,
@@ -637,6 +652,22 @@ impl Cards {
         }
     }
 
+    /// The session whose live card runs process `pid` as its script's shell, and the cap of the
+    /// turn that made the card: not a process that is gone, whose number may be another's now.
+    pub fn script_session(&self, pid: u32) -> Option<(Uuid, Option<PermissionMode>)> {
+        self.lock()
+            .values()
+            .find(|l| l.script_pid == Some(pid))
+            .map(|l| (l.session_id, l.cap))
+    }
+
+    /// The script's shell was reaped: its number is nobody's proof from now on.
+    fn script_reaped(&self, card_id: Uuid) {
+        if let Some(l) = self.lock().get_mut(&card_id) {
+            l.script_pid = None;
+        }
+    }
+
     /// The card ended: its last values and error tail.
     fn forget(&self, card_id: Uuid) -> Option<(Map<String, Value>, String)> {
         let l = self.lock().remove(&card_id)?;
@@ -695,19 +726,7 @@ fn spawn_script(env: &CardEnv, l: &Launch, agent: Option<&Path>) -> anyhow::Resu
     if l.provider {
         crate::adapter::claude_code::drop_provider_credentials(&mut vars);
     }
-    let path = match vars.iter().position(|(k, _)| k == "PATH") {
-        Some(i) => vars.remove(i).1,
-        None => String::new(),
-    };
-    let rest = (!path.is_empty()).then(|| std::env::split_paths(&path));
-    let dirs = std::iter::once(env.bin_dir.clone()).chain(rest.into_iter().flatten());
-    vars.push((
-        "PATH".into(),
-        std::env::join_paths(dirs)
-            .context("PATH")?
-            .to_string_lossy()
-            .into_owned(),
-    ));
+    crate::adapter::claude_code::prepend_path(&mut vars, &env.bin_dir)?;
     vars.push(("HQC_CARD_FD".into(), "3".into()));
     vars.push(("HQC_CARD_PRESS_FD".into(), "4".into()));
     if let Some(sock) = agent {
@@ -914,6 +933,7 @@ async fn drive(run: Run) {
             }
         }
     };
+    cards.script_reaped(card_id);
     // The values `sh` wrote last.
     if values_open {
         let _ = tokio::time::timeout(DRAIN, async {

@@ -188,6 +188,7 @@ async fn live_list_sessions_sees_its_own_session() {
     let adapters = ClaudeCodeAdapters::new(opts, Arc::new(rec.clone())).with_mcp(McpLaunch {
         program,
         socket: socket.clone(),
+        bin_dir: socket.with_file_name("bin"),
     });
     let worker = Worker {
         config,

@@ -25,6 +25,8 @@
 //!                                  # (TaskCreate, TaskUpdate, TaskList, TaskGet)
 //! # long_run_note = 3300           # seconds: tell the agent every so long that a background
 //!                                  # command or subagent of its own still runs; 0 = never
+//! # script_mcp = false             # true: a script the agent or a live card starts may call the
+//!                                  # hub's MCP servers of its session with `hqc-mcp call`
 //!
 //! [permissions]                  # optional, see crate::permissions
 //! mode = "ask"                   # "ask" | "auto" | "allow_all": sessions that ask for none
@@ -139,6 +141,8 @@ struct RawConfig {
     task_tools: bool,
     #[serde(default = "default_long_run_note")]
     long_run_note: u64,
+    #[serde(default)]
+    script_mcp: bool,
     #[serde(default)]
     permissions: Option<RawPermissions>,
     #[serde(default)]
@@ -995,6 +999,10 @@ pub struct Config {
     /// from the task's start (SPEC §14, §8.1, since 0.244); `None` (`long_run_note = 0`): never.
     /// [`DEFAULT_LONG_RUN_NOTE`] unless written.
     pub long_run_note: Option<Duration>,
+    /// A script the agent starts (Bash, Monitor) or a live card runs may call the hub's MCP
+    /// servers of its session through the worker, with `hqc-mcp` (SPEC §14, §7.2, since 0.321).
+    /// Off by default.
+    pub script_mcp: bool,
     /// `[permissions]`: the worker's allow/deny rules and the ask/auto mode (SPEC §14). A
     /// session runs with its environment's [`Environment::permissions`], built on these.
     pub permissions: Permissions,
@@ -1270,6 +1278,7 @@ impl Config {
             browser: raw.browser,
             task_tools: raw.task_tools,
             long_run_note: (raw.long_run_note > 0).then(|| Duration::from_secs(raw.long_run_note)),
+            script_mcp: raw.script_mcp,
             default_environment: Arc::new(Environment::default_of(&permissions)),
             permissions,
             environments,
@@ -1934,6 +1943,24 @@ mod tests {
             Config::parse(&toml("task_tools = true\n"))
                 .unwrap()
                 .task_tools
+        );
+    }
+
+    /// SPEC 0.321: `script_mcp` is off unless `script_mcp = true` is written.
+    #[test]
+    fn the_script_mcp_is_off_unless_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = |extra: &str| {
+            format!(
+                "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\n{extra}",
+                dir.path().display().to_string(),
+            )
+        };
+        assert!(!Config::parse(&toml("")).unwrap().script_mcp);
+        assert!(
+            Config::parse(&toml("script_mcp = true\n"))
+                .unwrap()
+                .script_mcp
         );
     }
 

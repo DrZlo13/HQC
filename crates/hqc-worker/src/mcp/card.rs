@@ -154,6 +154,11 @@ pub async fn run(
             "the hub's answer to hqc_card names no card and page",
         ));
     };
+    // The cap of the turn that made the card, as the hub stored it; one this worker cannot read
+    // is held as the lowest mode.
+    let cap = answer.get("cap").map(|c| {
+        serde_json::from_value::<hqc_proto::frame::PermissionMode>(c.clone()).unwrap_or_default()
+    });
     link.cards()
         .start(
             link,
@@ -167,6 +172,7 @@ pub async fn run(
                 workdir: card.workdir,
                 environment: card.environment,
                 provider: card.provider,
+                cap,
             },
         )
         .await?;

@@ -974,6 +974,7 @@ async fn command_line_carries_the_hqc_mcp_server() {
     let launch = super::McpLaunch {
         program: "/opt/hqc/hqc-worker".into(),
         socket: "/home/u/.hqc/mcp.sock".into(),
+        bin_dir: "/home/u/.hqc/bin".into(),
     };
     let factory =
         ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone())).with_mcp(launch);
@@ -13482,6 +13483,7 @@ async fn the_hubs_mcp_servers_are_relays_under_their_own_names() {
     let launch = super::McpLaunch {
         program: "/opt/hqc/hqc-worker".into(),
         socket: "/home/u/.hqc/mcp.sock".into(),
+        bin_dir: "/home/u/.hqc/bin".into(),
     };
     let factory =
         ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone())).with_mcp(launch);
@@ -13522,6 +13524,7 @@ async fn the_hqc_server_gets_the_api_flag_only_when_the_session_has_the_api() {
         let launch = super::McpLaunch {
             program: "/opt/hqc/hqc-worker".into(),
             socket: "/home/u/.hqc/mcp.sock".into(),
+            bin_dir: "/home/u/.hqc/bin".into(),
         };
         let factory = ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone()))
             .with_mcp(launch);
@@ -13555,6 +13558,7 @@ async fn local_mcp_servers_are_launchers_and_strict_stays() {
     let launch = super::McpLaunch {
         program: "/opt/hqc/hqc-worker".into(),
         socket: "/home/u/.hqc/mcp.sock".into(),
+        bin_dir: "/home/u/.hqc/bin".into(),
     };
     let factory =
         ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone())).with_mcp(launch);
@@ -13681,4 +13685,24 @@ async fn the_hubs_agents_alone_are_a_plugin_dir_without_skill_overrides() {
     let settings: serde_json::Value = serde_json::from_str(&cmd.args[i + 1]).unwrap();
     assert!(settings.get("skillOverrides").is_none(), "{settings}");
     assert!(settings["permissions"].is_object(), "the rules stay");
+}
+
+/// SPEC 0.321: the bin folder goes first in the agent's `PATH`, once; with no `PATH` it is alone.
+#[test]
+fn the_bin_folder_goes_first_in_the_path() {
+    let mut env = vec![
+        ("A".to_string(), "1".to_string()),
+        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+    ];
+    super::prepend_path(&mut env, std::path::Path::new("/h/bin")).unwrap();
+    let path = |e: &[(String, String)]| {
+        let v: Vec<_> = e.iter().filter(|(k, _)| k == "PATH").collect();
+        assert_eq!(v.len(), 1, "one PATH");
+        v[0].1.clone()
+    };
+    assert_eq!(path(&env), "/h/bin:/usr/bin:/bin");
+    assert!(env.iter().any(|(k, v)| k == "A" && v == "1"));
+    let mut none = vec![];
+    super::prepend_path(&mut none, std::path::Path::new("/h/bin")).unwrap();
+    assert_eq!(path(&none), "/h/bin");
 }

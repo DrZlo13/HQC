@@ -86,6 +86,7 @@ async fn live_attach_writes_the_event() {
     let adapters = ClaudeCodeAdapters::new(opts, Arc::new(OsSpawner)).with_mcp(McpLaunch {
         program: worker_binary(),
         socket: socket.clone(),
+        bin_dir: socket.with_file_name("bin"),
     });
     let worker = Worker {
         config,

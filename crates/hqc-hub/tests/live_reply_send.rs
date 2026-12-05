@@ -122,6 +122,7 @@ async fn live_b_answers_with_a_send_and_a_gets_its_file() {
     let adapters = ClaudeCodeAdapters::new(opts, Arc::new(OsSpawner)).with_mcp(McpLaunch {
         program,
         socket: socket.clone(),
+        bin_dir: (socket.clone()).with_file_name("bin"),
     });
     let worker = Worker {
         config,

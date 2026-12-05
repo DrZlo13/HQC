@@ -59,6 +59,16 @@ impl SessionRules {
         self.push(Rule::McpServer(server.into()));
     }
 
+    /// The server whose whole set of tools was remembered and covers `tool`.
+    pub fn server_of(&self, tool: &str) -> Option<&str> {
+        self.0.iter().find_map(|r| match r {
+            Rule::McpServer(srv) if hqc_proto::rules::mcp_server(tool) == Some(srv.as_str()) => {
+                Some(srv.as_str())
+            }
+            _ => None,
+        })
+    }
+
     pub fn matches(&self, tool: &str, input: &Value) -> bool {
         let command = input["command"].as_str();
         self.0.iter().any(|r| match r {

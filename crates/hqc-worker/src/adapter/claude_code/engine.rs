@@ -932,6 +932,11 @@ impl Core {
         self.rules.len()
     }
 
+    /// An earlier "Allow for this session" covers the call.
+    pub fn allowed_for_session(&self, tool: &str, input: &Value) -> bool {
+        self.rules.matches(tool, input)
+    }
+
     /// The main agent's output tokens since the last call (thinking and tool input included):
     /// those of the response being written as estimated from its deltas, the rest of its
     /// `usage.output_tokens` at its end.

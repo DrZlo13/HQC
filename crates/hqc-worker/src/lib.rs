@@ -195,14 +195,21 @@ impl Worker {
             Some(p) => p,
             None => std::env::current_exe()?,
         };
+        let bin_dir = self
+            .adapters
+            .mcp_bin_dir()
+            .unwrap_or_else(|| self.known_paths_file.with_file_name("bin"));
         link.cards().configure(
             cards::CardEnv {
                 ssh: self.config.ssh.clone(),
-                bin_dir: self.known_paths_file.with_file_name("bin"),
+                bin_dir: bin_dir.clone(),
                 boot_id: self.boot_id,
             },
             &program,
         )?;
+        // SPEC 0.321: `hqc-mcp`, the command a script reaches the hub's MCP servers with. The link
+        // is there whether or not `script_mcp` is on: the daemon refuses with the reason.
+        cards::link_into(&bin_dir, mcp::script::NAME, &program)?;
         let artifacts = inbox::ArtifactClient::new(&self.config.hub_url, self.token.clone())
             .with_inboxes(inboxes);
         // Bound before anything can start an agent whose MCP server would connect to it.
@@ -213,6 +220,7 @@ impl Worker {
                 if let Some(program) = self.adapters.mcp_program() {
                     socket = socket.with_launcher(program);
                 }
+                socket = socket.with_script_mcp(self.config.script_mcp);
                 tracing::info!(path = %socket.path().display(), "mcp socket ready");
                 let attacher = mcp::attach::Attacher {
                     allowed_roots: self.config.allowed_roots.clone(),

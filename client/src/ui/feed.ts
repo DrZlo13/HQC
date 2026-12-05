@@ -66,7 +66,10 @@ export type Block =
   /** A background task's notification that is no subagent's end (the "Background task ·"
    *  line), with the output file the worker uploaded after it (SPEC §8.1), drawn inside the
    *  line. */
-  | { kind: 'task'; key: string; event: EventOf<'system'>; files: EventOf<'attachment'>[] };
+  | { kind: 'task'; key: string; event: EventOf<'system'>; files: EventOf<'attachment'>[] }
+  /** The `script_call` lines of a script's MCP calls (SPEC 0.321) that follow each other with
+   *  nothing between them: one line, or, from two, a fold of "N script calls". */
+  | { kind: 'script-calls'; key: string; events: EventOf<'system'>[] };
 
 /** Events the feed does not draw at all: `status` but an error with a reason (SPEC §17.1). */
 function hidden(e: HqcEvent): boolean {
@@ -136,7 +139,14 @@ function relays(items: Item[], timeline: Timeline): Relays {
 export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThinking): Block[] {
   const out: Block[] = [];
   let group: Extract<Block, { kind: 'tools' }> | null = null;
+  // The `script_call` lines that came while a group of calls was open: an event taken into a line
+  // must not split a group, so they stand right after it, where it closes.
+  let held: { key: string; event: EventOf<'system'> }[] = [];
   const close = () => {
+    if (group && held.length) {
+      out.push({ kind: 'script-calls', key: held[0].key, events: held.map((h) => h.event) });
+      held = [];
+    }
     group = null;
   };
   const rel = relays(items, timeline);
@@ -313,6 +323,20 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
         // the row above the input shows a set one. The feed draws neither, and a group of calls
         // goes on past it.
         if (p.code === 'goal' && (p.goal?.state === 'set' || p.goal?.state === 'cleared')) continue;
+        if (p.code === 'script_call') {
+          // A card's script may call every few seconds: the calls that follow each other fold.
+          if (group) {
+            held.push({ key: it.key, event: e });
+            continue;
+          }
+          const prev = out.at(-1);
+          if (prev?.kind === 'script-calls') prev.events.push(e);
+          else {
+            close();
+            out.push({ kind: 'script-calls', key: it.key, events: [e] });
+          }
+          continue;
+        }
         if (p.code !== 'task_notification') break;
         const byCall = p.call_id === undefined ? undefined : timeline.callFor(p.call_id);
         const call =

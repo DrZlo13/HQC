@@ -76,6 +76,10 @@ pub enum FakeCall {
 struct State {
     /// What [`AdapterFactory::mcp_program`] answers (iteration 9's launchers).
     mcp_program: Option<std::path::PathBuf>,
+    /// The tools [`Adapter::allowed_for_session`] says yes to, as a runtime's session rules would.
+    session_allowed: Vec<String>,
+    /// Runtimes besides Claude Code the factory takes sessions of (the fake runs none of them).
+    runtimes: Vec<Runtime>,
     calls: Vec<FakeCall>,
     created: usize,
     fail_start: bool,
@@ -113,6 +117,16 @@ pub struct FakeAdapters {
 impl FakeAdapters {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The runtime now has "allow for the session" for `tool` ([`Adapter::allowed_for_session`]).
+    pub fn allow_for_session(&self, tool: &str) {
+        self.lock().session_allowed.push(tool.into());
+    }
+
+    /// Takes sessions of `runtime` too, which the fake adapter then plays like any other.
+    pub fn support(&self, runtime: Runtime) {
+        self.lock().runtimes.push(runtime);
     }
 
     /// The program its runtimes would start as the hqc MCP server and the local servers'
@@ -300,7 +314,7 @@ pub fn agent_event(session_id: Uuid, kind: EventKind) -> Event {
 
 impl AdapterFactory for FakeAdapters {
     fn supports(&self, runtime: Runtime) -> bool {
-        runtime == Runtime::ClaudeCode
+        runtime == Runtime::ClaudeCode || self.lock().runtimes.contains(&runtime)
     }
 
     fn mcp_program(&self) -> Option<std::path::PathBuf> {
@@ -512,6 +526,10 @@ impl Adapter for FakeAdapter {
     async fn close(&mut self) -> anyhow::Result<()> {
         self.record(FakeCall::Close(self.session_id));
         Ok(())
+    }
+
+    fn allowed_for_session(&self, tool: &str, _input: &serde_json::Value) -> bool {
+        self.shared.lock().session_allowed.iter().any(|t| t == tool)
     }
 
     fn pid(&self) -> Option<u32> {

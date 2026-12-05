@@ -86,6 +86,11 @@ async fn mcp(State(f): State<Fake>, h: HeaderMap, Json(m): Json<Value>) -> Respo
                 ),
             )
                 .into_response(),
+            // A call that outlasts the hub's timeout for the server.
+            Some("hang") => {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": []}})).into_response()
+            }
             Some("big") => Json(json!({"jsonrpc": "2.0", "id": id, "result": {
                 "content": [{"type": "text", "text": "x".repeat(3 * 1024 * 1024)}],
             }}))
@@ -848,4 +853,161 @@ async fn the_workers_local_servers_are_listed() {
             {"name": "kicad", "worker_id": worker_id, "worker_name": "drzlo-mac", "environment": "infra"},
         ])
     );
+}
+
+/// Sends `mcp.upstream` with `script_call` (SPEC 0.321) and returns its request id.
+async fn script_upstream(
+    w: &mut FakeWorker,
+    token: &str,
+    method: &str,
+    params: Value,
+    script_call: Option<&str>,
+) -> String {
+    let rid = uuid::Uuid::now_v7().to_string();
+    let mut p = json!({"request_id": rid, "session_token": token, "server": "fake",
+                       "method": method, "params": params});
+    if let Some(t) = script_call {
+        p["script_call"] = json!(t);
+    }
+    w.send("mcp.upstream", p).await;
+    rid
+}
+
+async fn answer_of(w: &mut FakeWorker, rid: &str) -> Value {
+    loop {
+        let f = w.recv().await;
+        if f["type"] == "mcp.result" && f["payload"]["request_id"] == rid {
+            return f["payload"].clone();
+        }
+    }
+}
+
+fn script_lines(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "system" && e["payload"]["code"] == "script_call")
+        .map(|e| e["payload"]["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A hub with the `fake` server, a worker and a started session: its token and id.
+async fn script_hub(hub: &TestHub) -> (FakeWorker, String, String) {
+    let (url, _fake) = fake_server().await;
+    let (s, v) = hub
+        .post(
+            "/api/mcp/servers",
+            json!({"name": "fake", "url": url, "headers": [{"name": "Authorization", "value": TOKEN}]}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(hub, &token, WS_PATH).await;
+    let sid = hub.create_session("script").await;
+    let start = ack_start(&mut w, &sid).await;
+    let st = start["payload"]["session_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (w, sid, st)
+}
+
+/// SPEC 0.321: the line of a script's `tools/call` is stored when the hub dispatches the call,
+/// so it is there when the server then times out or the worker cancels; a call without
+/// `script_call`, `initialize` and `tools/list` store none, and the line is cut to 2 KiB.
+#[tokio::test]
+async fn the_line_of_a_script_call_is_stored_when_the_hub_dispatches_it() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, st) = script_hub(&hub).await;
+    // The server answers.
+    let rid = script_upstream(
+        &mut w,
+        &st,
+        "tools/call",
+        json!({"name": "ping", "arguments": {"x": 1}}),
+        Some("A script of the agent called `mcp__fake__ping`: the rule R. Arguments: `{}`"),
+    )
+    .await;
+    assert!(answer_of(&mut w, &rid).await["result"].is_object());
+    // Without `script_call`, and for `tools/list` and `initialize` even with it: none.
+    let rid = script_upstream(&mut w, &st, "tools/call", json!({"name": "ping"}), None).await;
+    answer_of(&mut w, &rid).await;
+    for method in ["tools/list", "initialize"] {
+        let rid = script_upstream(&mut w, &st, method, json!({}), Some("not a call")).await;
+        answer_of(&mut w, &rid).await;
+    }
+    assert_eq!(
+        script_lines(&hub.events(&sid).await),
+        ["A script of the agent called `mcp__fake__ping`: the rule R. Arguments: `{}`"]
+    );
+    // A long line is cut at a character boundary to 2 KiB.
+    let long = "é".repeat(2000);
+    let rid = script_upstream(
+        &mut w,
+        &st,
+        "tools/call",
+        json!({"name": "ping"}),
+        Some(&long),
+    )
+    .await;
+    answer_of(&mut w, &rid).await;
+    let lines = script_lines(&hub.events(&sid).await);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].len(), 2048, "{}", lines[1].len());
+    hub.finish().await;
+}
+
+/// The call the worker cancels while the server has not answered was dispatched: it leaves its
+/// line (the hub's own timeout takes the same path after the dispatch; its minimum, 30 s, is too
+/// long for a test).
+#[tokio::test]
+async fn a_dispatched_script_call_leaves_its_line_after_a_cancel() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, st) = script_hub(&hub).await;
+    let rid = script_upstream(
+        &mut w,
+        &st,
+        "tools/call",
+        json!({"name": "hang"}),
+        Some("cancelled call"),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    w.send("mcp.cancel", json!({"request_id": rid, "reason": "eof"}))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(script_lines(&hub.events(&sid).await), ["cancelled call"]);
+    hub.finish().await;
+}
+
+/// A call the hub refuses before it dispatches (here the per-minute limit of a session) stores no
+/// line: a runaway loop of refused calls does not fill the chat.
+#[tokio::test]
+async fn a_script_call_the_hub_refuses_leaves_no_line() {
+    let hub = TestHub::start_limited(hqc_hub::config::Limits {
+        mcp_calls_per_session_min: 1,
+        ..Default::default()
+    })
+    .await;
+    let (mut w, sid, st) = script_hub(&hub).await;
+    let rid = script_upstream(
+        &mut w,
+        &st,
+        "tools/call",
+        json!({"name": "ping"}),
+        Some("first"),
+    )
+    .await;
+    assert!(answer_of(&mut w, &rid).await["result"].is_object());
+    let rid = script_upstream(
+        &mut w,
+        &st,
+        "tools/call",
+        json!({"name": "ping"}),
+        Some("second"),
+    )
+    .await;
+    let r = answer_of(&mut w, &rid).await;
+    assert!(r["error"].is_object(), "refused: {r}");
+    assert_eq!(script_lines(&hub.events(&sid).await), ["first"]);
+    hub.finish().await;
 }

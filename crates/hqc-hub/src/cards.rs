@@ -7,8 +7,9 @@
 //!   of the turn's chain: in `ask`, and in a session with an approver, the owner is asked (a
 //!   request of kind [`KIND`], one at a time per session, deferred as `hqc_publish` is); in `auto`
 //!   and `allow_all` the request is written closed and allowed at once. Either way the call gets
-//!   `{card, run: true, page}`, `page` being the agent's page wrapped into a document with the
-//!   card kit ([`document`]); the worker runs the script on it. Deny: `{denied: true}`.
+//!   `{card, run: true, page, cap?}`, `page` being the agent's page wrapped into a document with the
+//!   card kit ([`document`]) and `cap` the cap of the turn's chain when it has one; the worker
+//!   runs the script on it and holds its MCP calls to that cap. Deny: `{denied: true}`.
 //! - The worker then stores `card` ([`on_event`]): the hub checks it against the allowed request,
 //!   writes the event and the row of `cards` in one transaction, and keeps the card's values in
 //!   memory ([`Slot`]). `card.state` ([`on_state`]) only changes those values and tells clients;
@@ -387,7 +388,7 @@ pub async fn left_on_start(app: &AppState) {
 }
 
 /// The page of the allowed request `p` wrapped into the document and stored as an `html`
-/// artifact of the session: `{card, run: true, page}`. The card's id is [`once_id`] of the call,
+/// artifact of the session: `{card, run: true, page, cap?}`. The card's id is [`once_id`] of the call,
 /// so a repeat gets the same one.
 async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
     let artifact_id: Uuid =
@@ -418,11 +419,20 @@ async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
     )
     .await
     .map_err(internal)?;
-    Ok(json!({
+    let mut answer = json!({
         "card": once_id(CARD, s.id, &p.request_id),
         "run": true,
         "page": wrapped.id,
-    }))
+    });
+    // The cap of the agent's turn that made the card: the worker holds the script's MCP calls
+    // to it (SPEC 0.321).
+    if let Some(cap) = p.payload["card"]["chain"]["permission_cap"]
+        .as_str()
+        .filter(|c| !c.is_empty())
+    {
+        answer["cap"] = json!(cap);
+    }
+    Ok(answer)
 }
 
 /// The result of a card the owner denied: nothing runs.

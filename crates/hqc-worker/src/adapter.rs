@@ -400,6 +400,13 @@ pub trait Adapter: Send {
         let _ = task_id;
         None
     }
+    /// The owner already allowed this call for the rest of the session, with "Allow for this
+    /// session" on an earlier request of the runtime (Claude Code: its session rules), which a
+    /// script's call (SPEC 0.321) is held to as the agent's is. By default none.
+    fn allowed_for_session(&self, tool: &str, input: &serde_json::Value) -> bool {
+        let _ = (tool, input);
+        false
+    }
     /// `message`: the user's text with a deny option (T26), the reason the runtime sees.
     async fn answer_approval(
         &mut self,
@@ -423,6 +430,12 @@ pub trait AdapterFactory: Send + Sync + 'static {
     /// The program the runtimes start as the hqc MCP server and the launchers of the local
     /// MCP servers (iteration 9); `None`: they get none.
     fn mcp_program(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// The worker's `bin` folder the links `hqc-card` and `hqc-mcp` go into; `None`: beside the
+    /// worker's known-paths file.
+    fn mcp_bin_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
 }
@@ -465,6 +478,10 @@ impl AdapterFactory for BuiltinAdapters {
 
     fn mcp_program(&self) -> Option<std::path::PathBuf> {
         self.claude.mcp_program()
+    }
+
+    fn mcp_bin_dir(&self) -> Option<std::path::PathBuf> {
+        self.claude.mcp_bin_dir()
     }
 
     fn create(&self, spec: &StartSpec, events: EventSink) -> Box<dyn Adapter> {

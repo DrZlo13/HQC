@@ -3617,6 +3617,49 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     expect(root.querySelectorAll("details.line-system-task_notification")).toHaveLength(2);
   });
 
+  it("script calls that follow each other fold into one line, one alone is a plain line", () => {
+    const scriptCall = (seq: number, text: string) =>
+      ev("event.system", (e) => {
+        e.seq = seq;
+        e.ts = at(seq);
+        e.payload = { text, code: "script_call" };
+      });
+    const t = new Timeline();
+    t.apply(scriptCall(1, "A live card's script called `mcp__a__x`: allowed once by the owner. Arguments: `{}`"));
+    t.apply(scriptCall(2, "A live card's script called `mcp__a__y`: the session runs in Allow all. Arguments: `{}`"));
+    t.apply(call(3, "c1", "Bash", { command: "ls" }));
+    t.apply(result(4, "c1"));
+    t.apply(scriptCall(5, "A script of the agent called `mcp__a__z`: the rule X. Arguments: `{}`"));
+    show(t);
+    const folds = root.querySelectorAll("details.line-system-script_call");
+    expect(folds).toHaveLength(1);
+    expect(folds[0].querySelector("summary")!.textContent).toContain("2 script calls");
+    expect(folds[0].querySelectorAll(".line-system-script_call")).toHaveLength(2);
+    // The third call stands alone after the Bash group: a line with the label, no fold.
+    const lines = [...root.querySelectorAll(".line-system-script_call")].filter((l) => !l.closest("details"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toContain("Script call");
+  });
+
+  it("a script call line does not split a group of calls: it stands right after it", () => {
+    const t = new Timeline();
+    t.apply(call(1, "c1", "Bash", { command: "ls" }));
+    t.apply(result(2, "c1"));
+    t.apply(
+      ev("event.system", (e) => {
+        e.seq = 3;
+        e.ts = at(3);
+        e.payload = { text: "A live card's script called `mcp__a__x`", code: "script_call" };
+      }),
+    );
+    t.apply(call(4, "c2", "Bash", { command: "pwd" }));
+    t.apply(result(5, "c2"));
+    const blocks = buildFeed(t.items(), t, "separate");
+    expect(blocks.map((b) => b.kind)).toEqual(["tools", "script-calls"]);
+    expect(blocks[0].kind === "tools" && blocks[0].rows).toHaveLength(2);
+    expect(blocks[1].kind === "script-calls" && blocks[1].events).toHaveLength(1);
+  });
+
   it("a finished task's output file folds into its Background task line", () => {
     const t = new Timeline();
     t.apply(call(1, "sh", "Bash", { command: "cargo build", run_in_background: true }));

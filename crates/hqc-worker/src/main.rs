@@ -63,6 +63,11 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum McpCmd {
+    /// For a script (SPEC 0.321): call a hub MCP server's tool of the session the script
+    /// belongs to, or list its tools; with `script_mcp` in worker.toml. Also the command
+    /// `hqc-mcp` in `$HQC_HOME/bin`.
+    #[command(flatten)]
+    Script(hqc_worker::mcp::script::Cmd),
     /// Show how the tools of a local MCP server changed since they were pinned, and pin the
     /// new ones, so that its sessions get the server again.
     Approve {
@@ -101,6 +106,17 @@ fn main() -> anyhow::Result<()> {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         std::process::exit(hqc_worker::card_cmd::run(&args));
+    }
+    // The link `hqc-mcp` (SPEC 0.321) likewise: a script's command, before any runtime.
+    if let Some(arg0) = std::env::args_os()
+        .next()
+        .filter(|a| hqc_worker::mcp::script::invoked_as(a))
+    {
+        let cli = hqc_worker::mcp::script::Cli::parse();
+        std::process::exit(hqc_worker::mcp::script::run(
+            cli.cmd,
+            hqc_worker::mcp::script::socket_of_link(&arg0),
+        ));
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -172,10 +188,13 @@ async fn run_worker() -> anyhow::Result<()> {
         }
         Cmd::Run => run(logs).await,
         Cmd::Mcp { cmd: Some(cmd), .. } => {
-            let path = config::hqc_home()?.join(hqc_worker::mcp::pins::FILE);
+            let pins = || -> anyhow::Result<_> {
+                Ok(config::hqc_home()?.join(hqc_worker::mcp::pins::FILE))
+            };
             match cmd {
-                McpCmd::Pins => print!("{}", hqc_worker::mcp::pins::list(&path)?),
-                McpCmd::Approve { server, yes } => approve(&path, &server, yes)?,
+                McpCmd::Script(cmd) => std::process::exit(hqc_worker::mcp::script::run(cmd, None)),
+                McpCmd::Pins => print!("{}", hqc_worker::mcp::pins::list(&pins()?)?),
+                McpCmd::Approve { server, yes } => approve(&pins()?, &server, yes)?,
             }
             Ok(())
         }
@@ -327,6 +346,7 @@ async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
         BuiltinAdapters::from_config(&config, permission_mode).with_mcp(McpLaunch {
             program: std::env::current_exe().context("the worker's own binary")?,
             socket: mcp_socket.clone(),
+            bin_dir: config::hqc_home()?.join("bin"),
         }),
     );
     // The mirror reads the same config dir as the adapter (SPEC §9).

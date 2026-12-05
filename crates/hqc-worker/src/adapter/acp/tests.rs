@@ -487,6 +487,7 @@ fn adapters(fake: &FakeAgent) -> AcpAdapters {
             mcp: Some(McpLaunch {
                 program: "/opt/test/hqc-worker".into(),
                 socket: dir.join("mcp.sock"),
+                bin_dir: dir.join("bin"),
             }),
             ssh: crate::ssh::Store::in_home(&dir),
             setup_timeout: Duration::from_secs(5),

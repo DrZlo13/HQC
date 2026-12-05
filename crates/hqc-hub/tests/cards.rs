@@ -266,6 +266,9 @@ async fn running_in_capped_turn(
     }
     let r = &f["payload"]["result"];
     assert_eq!(r["run"], true, "{f}");
+    // The cap of the turn goes to the worker with the answer, which holds the script's MCP calls
+    // to it (SPEC 0.321).
+    assert_eq!(r["cap"], cap, "{f}");
     let (card, page) = (r["card"].as_str().unwrap(), r["page"].as_str().unwrap());
     let ack = a
         .event(agent_event(
@@ -385,6 +388,8 @@ async fn in_auto_the_card_runs_at_once() {
     assert_eq!(f["type"], "mcp.result", "{f}");
     let v = f["payload"]["result"].clone();
     assert_eq!(v["run"], true);
+    // A turn of the owner's own has no cap to send.
+    assert!(v.get("cap").is_none(), "{v}");
     assert!(of_type(&hub.events(&a.sid).await, "approval.request").is_empty());
     let (closed, mark, result): (bool, Option<String>, Option<Value>) = sqlx::query_as(
         "SELECT closed_at IS NOT NULL, payload ->> 'allowed_by', result FROM pending_requests
@@ -1483,6 +1488,55 @@ async fn card_frames_do_not_reset_the_turn_watchdog() {
         events.iter().any(|e| e["payload"]["code"] == "turn_lost"),
         "{events:?}"
     );
+    hub.finish().await;
+}
+
+/// The line of a script's MCP call (`system script_call`, SPEC 0.321) is not unread: a card's
+/// script that calls every few seconds does not light the badge.
+#[tokio::test]
+async fn script_call_lines_do_not_count_unread() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let unread = hub.session(&a.sid).await["unread"].clone();
+    for _ in 0..3 {
+        let ack = a
+            .event(agent_event(
+                &a.sid,
+                "system",
+                json!({"code": "script_call", "text": "A live card's script called `mcp__a__b`"}),
+            ))
+            .await;
+        assert!(ack["seq"].is_number(), "stored: {ack}");
+    }
+    let v = hub.session(&a.sid).await;
+    assert_eq!(v["unread"], unread, "a script call is not unread: {v}");
+    hub.finish().await;
+}
+
+/// The line of a script's MCP call takes a `seq` but leaves the session where it stands in the
+/// list, which sorts by `updated_at`: a card that calls every few seconds does not pin its session
+/// to the top. Any other event moves it.
+#[tokio::test]
+async fn a_script_call_line_does_not_move_the_session_in_the_list() {
+    let hub = hub().await;
+    let mut a = agent(&hub).await;
+    let before = hub.session(&a.sid).await["updated_at"].clone();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let line = agent_event(
+        &a.sid,
+        "system",
+        json!({"code": "script_call", "text": "A live card's script called `mcp__a__b`"}),
+    );
+    let ack = a.event(line).await;
+    assert!(ack["seq"].is_number(), "stored: {ack}");
+    assert_eq!(hub.session(&a.sid).await["updated_at"], before);
+    let other = agent_event(
+        &a.sid,
+        "system",
+        json!({"code": "something_else", "text": "another system line"}),
+    );
+    a.event(other).await;
+    assert_ne!(hub.session(&a.sid).await["updated_at"], before);
     hub.finish().await;
 }
 

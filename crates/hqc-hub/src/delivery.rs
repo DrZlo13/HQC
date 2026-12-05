@@ -383,7 +383,8 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         Some(w) => db::workspace_rule_texts(&app.db, w.id).await?,
         None => vec![],
     };
-    // A fresh token per start: only the current agent process holds a valid one.
+    // A fresh token per start: the agent's process and the worker's scripts of this session
+    // (SPEC 0.321) hold the latest one; the previous one is accepted until the next start.
     let token = new_secret("hqcs_");
     db::set_session_token_hash(&app.db, s.id, &hash_secret(&token)).await?;
     let mode = if db::mark_start_sent(&app.db, s.id).await? {

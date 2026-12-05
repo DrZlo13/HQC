@@ -218,13 +218,15 @@ impl Session<'_> {
                 self.protocol_version = Some(version.to_string());
                 self.client = params.get("clientInfo").cloned();
                 let react = self.reactions().await.is_some();
+                // SPEC 0.321: only where the worker lets the agent's scripts call MCP servers.
+                let script_mcp = script_mcp();
                 self.respond(
                     id,
                     json!({
                         "protocolVersion": version,
                         "capabilities": {"tools": {"listChanged": true}},
                         "serverInfo": {"name": "hqc", "version": env!("CARGO_PKG_VERSION")},
-                        "instructions": hqc_proto::mcp::instructions(react),
+                        "instructions": hqc_proto::mcp::instructions(react, script_mcp),
                     }),
                 );
             }
@@ -235,7 +237,7 @@ impl Session<'_> {
                 let reactions = self.reactions().await;
                 // SPEC 0.314: `hqc_api` only where the hub gave the session its API.
                 let agent_api = std::env::var(crate::mcp::AGENT_API_ENV).as_deref() == Ok("1");
-                let tools = listed_tools(secrets, reactions.as_ref(), agent_api);
+                let tools = listed_tools(secrets, reactions.as_ref(), agent_api, script_mcp());
                 self.respond(id, json!({ "tools": tools }));
             }
             "tools/call" => self.call(id, &params).await,
@@ -615,20 +617,37 @@ async fn read_reply_within<R: tokio::io::AsyncBufRead + Unpin>(
     serde_json::from_slice(buf).ok()
 }
 
+/// The worker lets the agent's scripts call the hub's MCP servers (`HQC_SCRIPT_MCP=1`, SPEC
+/// 0.321).
+fn script_mcp() -> bool {
+    std::env::var(crate::mcp::SCRIPT_MCP_ENV).as_deref() == Ok("1")
+}
+
 /// `tools/list`: every tool, the secret ones (`hqc_secret`, `hqc_ssh_keygen`) only for an agent
 /// whose worker gives secrets (`HQC_SECRET_TOOLS=1`, SPEC 0.147), `hqc_react` only with the
 /// owner's agent reactions, its `emoji` an `enum` of them (SPEC 0.311), and `hqc_api` only for a
-/// session the hub gave its API (`HQC_AGENT_API=1`, SPEC 0.314).
+/// session the hub gave its API (`HQC_AGENT_API=1`, SPEC 0.314); with `script_mcp` the
+/// `hqc_card` description says how its script reaches the hub's MCP servers (SPEC 0.321).
 pub fn listed_tools(
     secrets: bool,
     reactions: Option<&AgentReactions>,
     agent_api: bool,
+    script_mcp: bool,
 ) -> Vec<Value> {
     TOOLS
         .iter()
         .filter(|t| secrets || !hqc_proto::mcp::SECRET_TOOLS.contains(&t.name))
         .filter(|t| agent_api || t.name != hqc_proto::mcp::API)
         .filter_map(|t| {
+            if t.name == hqc_proto::mcp::CARD && script_mcp {
+                let mut card = t.listing();
+                card["description"] = json!(format!(
+                    "{}{}",
+                    t.description,
+                    hqc_proto::mcp::CARD_SCRIPT_MCP
+                ));
+                return Some(card);
+            }
             if t.name != hqc_proto::mcp::REACT {
                 return Some(t.listing());
             }

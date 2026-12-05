@@ -173,6 +173,8 @@ fn card(cards: &Cards, acked: bool) -> (Uuid, Uuid, mpsc::UnboundedReceiver<Ctl>
         id,
         Live {
             session_id: session,
+            script_pid: None,
+            cap: None,
             ctl,
             start_event: Uuid::now_v7(),
             acked,
@@ -510,6 +512,7 @@ impl Home {
                 ..Environment::default_of(&Default::default())
             }),
             provider,
+            cap: None,
         }
     }
 }
@@ -579,4 +582,18 @@ fn a_provider_session_script_gets_no_anthropic_credentials() {
     .collect();
     crate::adapter::claude_code::drop_provider_credentials(&mut env);
     assert_eq!(env, [("PATH".to_string(), "/bin".to_string())]);
+}
+
+/// SPEC 0.321: the shell of a live card's script is its session's proof for `hqc-mcp` while it
+/// is not reaped, and no longer after: its number may be another process's then.
+#[test]
+fn a_scripts_shell_proves_its_session_until_it_is_reaped() {
+    let cards = Cards::default();
+    let (id, session, _rx) = card(&cards, true);
+    assert_eq!(cards.script_session(777), None);
+    cards.lock().get_mut(&id).unwrap().script_pid = Some(777);
+    assert_eq!(cards.script_session(777), Some((session, None)));
+    assert_eq!(cards.script_session(778), None);
+    cards.script_reaped(id);
+    assert_eq!(cards.script_session(777), None);
 }

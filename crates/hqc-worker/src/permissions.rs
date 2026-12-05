@@ -906,6 +906,69 @@ fn settings_rules(source: &str, path: &Path) -> RuleSource {
     out
 }
 
+/// What the rules say about one call, by kind ([`tool_rules`]); each hit names its source.
+#[derive(Debug, Default, PartialEq)]
+pub struct ToolRules {
+    /// The deny rule that stops the call, with its source.
+    pub deny: Option<String>,
+    /// The ask rule that makes the CLI ask, even in `allow_all`, with its source.
+    pub ask: Option<String>,
+    /// The allow rule that lets the call run, with its source.
+    pub allow: Option<String>,
+}
+
+/// What the rules the agent's CLI obeys say about a call of the MCP tool `tool` (SPEC 0.321): the
+/// rules of `[permissions]` merged with the environment's (`perms`), the user's
+/// `<claude_dir>/settings.json`, `<root>/.claude/settings.json` when the environment has
+/// `project_settings` and `<root>/.claude/settings.local.json`, the sources the CLI is started
+/// with (SPEC §8.1), and `hqc`, hqc's rules of the folder. `root` is the canonical workspace.
+/// It is for a call the CLI does not decide itself: a script's.
+pub fn tool_rules(
+    perms: &Permissions,
+    project_settings: bool,
+    claude_dir: Option<&Path>,
+    root: &Path,
+    hqc: &[String],
+    tool: &str,
+) -> ToolRules {
+    let mut sources = vec![RuleSource {
+        source: rule_source::WORKER.into(),
+        allow: perms.allow.clone(),
+        deny: perms.deny.clone(),
+        ..RuleSource::default()
+    }];
+    if let Some(d) = claude_dir {
+        sources.push(settings_rules(rule_source::USER, &d.join("settings.json")));
+    }
+    if project_settings {
+        sources.push(settings_rules(
+            rule_source::PROJECT,
+            &root.join(".claude").join("settings.json"),
+        ));
+    }
+    sources.push(settings_rules(
+        rule_source::LOCAL,
+        &root.join(".claude").join("settings.local.json"),
+    ));
+    let (mut deny, mut ask, mut allow) =
+        (RuleSet::default(), RuleSet::default(), RuleSet::default());
+    allow.add(rule_source::HQC, hqc);
+    for s in &sources {
+        deny.add(&s.source, &s.deny);
+        ask.add(&s.source, &s.ask);
+        allow.add(&s.source, &s.allow);
+    }
+    let named = |(source, rule): (&str, &str)| format!("{rule} ({source})");
+    ToolRules {
+        deny: deny.denies(tool, None, &BTreeMap::new()).map(named),
+        ask: ask.denies(tool, None, &BTreeMap::new()).map(named),
+        allow: allow
+            .cover(tool, None, root)
+            .and_then(|c| c.into_iter().find_map(|(_, by)| by))
+            .map(named),
+    }
+}
+
 /// `permissions.inspect` (T48, SPEC §5.3): the rules of `worker.toml` (`[permissions]`
 /// without what the folder's environment unblocks, then the environment's own as a source of
 /// their own, T43), the user's Claude Code settings (`<claude_dir>/settings.json`), the
@@ -1237,6 +1300,62 @@ fn glob(pattern: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SPEC 0.321: the rules a script's call is held to are those of every source the CLI reads.
+    #[test]
+    fn a_scripts_mcp_call_is_held_to_every_source_of_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let claude = root.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let tool = "mcp__fake__ping";
+        let rules = |perms: &Permissions, project: bool, hqc: &[String], tool: &str| {
+            tool_rules(perms, project, Some(&user), &root, hqc, tool)
+        };
+        let none = Permissions::default();
+        assert_eq!(rules(&none, true, &[], tool), ToolRules::default());
+        // The shared file only with `project_settings`.
+        std::fs::write(
+            claude.join("settings.json"),
+            r#"{"permissions": {"allow": ["mcp__fake"]}}"#,
+        )
+        .unwrap();
+        assert!(rules(&none, true, &[], tool).allow.is_some());
+        assert_eq!(rules(&none, false, &[], tool).allow, None);
+        // The local file, deny and ask included.
+        std::fs::write(
+            claude.join("settings.local.json"),
+            r#"{"permissions": {"allow": ["mcp__fake__ping"], "ask": ["mcp__fake__ask"], "deny": ["mcp__fake__bad"]}}"#,
+        )
+        .unwrap();
+        assert!(rules(&none, false, &[], tool).allow.is_some());
+        assert!(rules(&none, false, &[], "mcp__fake__ask").ask.is_some());
+        assert!(rules(&none, false, &[], "mcp__fake__bad").deny.is_some());
+        assert_eq!(
+            rules(&none, false, &[], "mcp__else__x"),
+            ToolRules::default()
+        );
+        // The user's own file.
+        std::fs::write(
+            user.join("settings.json"),
+            r#"{"permissions": {"deny": ["mcp__else"]}}"#,
+        )
+        .unwrap();
+        assert!(rules(&none, false, &[], "mcp__else__x").deny.is_some());
+        // The worker's and hqc's rules.
+        let perms = Permissions {
+            allow: vec!["mcp__w".into()],
+            deny: vec!["mcp__d".into()],
+            ..Permissions::default()
+        };
+        assert!(rules(&perms, false, &[], "mcp__w__x").allow.is_some());
+        assert!(rules(&perms, false, &[], "mcp__d__x").deny.is_some());
+        assert!(rules(&none, false, &["mcp__h".into()], "mcp__h__x")
+            .allow
+            .is_some());
+    }
 
     fn bash(c: &str) -> Value {
         json!({"command": c})

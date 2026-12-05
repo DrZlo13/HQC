@@ -1421,6 +1421,7 @@ export type McpUpstream = {
   server: string,
   method: string,
   params: JsonValue,
+  script_call?: string | null,
 };
 
 export type Me = {

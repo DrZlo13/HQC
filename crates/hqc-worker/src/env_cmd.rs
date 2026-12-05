@@ -192,6 +192,11 @@ pub fn summary(cfg: &Config) -> String {
             None => "off".into(),
         }
     );
+    let _ = writeln!(
+        out,
+        "script_mcp: {}",
+        if cfg.script_mcp { "on" } else { "off" }
+    );
     out.push_str("workspace keys:\n");
     match cfg.secrets.all() {
         Ok(all) if all.is_empty() => out.push_str("  none\n"),

@@ -213,6 +213,21 @@ pub fn child_env(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, S
     env
 }
 
+/// Puts `dir` first in the `PATH` of `env`, which is `dir` alone when it has none, so that the
+/// worker's own commands (`hqc-card`, `hqc-mcp`) are found before same-named ones elsewhere in
+/// `PATH`.
+pub fn prepend_path(env: &mut Vec<(String, String)>, dir: &Path) -> anyhow::Result<()> {
+    let path = match env.iter().position(|(k, _)| k == "PATH") {
+        Some(i) => env.remove(i).1,
+        None => String::new(),
+    };
+    let rest = (!path.is_empty()).then(|| std::env::split_paths(&path));
+    let dirs = std::iter::once(dir.to_path_buf()).chain(rest.into_iter().flatten());
+    let joined = std::env::join_paths(dirs).context("PATH")?;
+    env.push(("PATH".into(), joined.to_string_lossy().into_owned()));
+    Ok(())
+}
+
 /// What a session keeps of Claude Code's own cross-session messaging (SPEC §8.1): one value,
 /// so `--disallowedTools` and `crossSessionInbound` cannot disagree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +289,10 @@ pub struct ClaudeOptions {
     /// How often the agent is told that a background command or subagent of its own still runs
     /// (`long_run_note` in the worker config, SPEC §8.1); `None`: never.
     pub long_run_note: Option<Duration>,
+    /// Scripts the agent starts may call the hub's MCP servers (`script_mcp` in the worker
+    /// config, SPEC 0.321): the hqc MCP server's instructions say so, and the worker's `bin`
+    /// folder with `hqc-mcp` is first in the agent's `PATH`.
+    pub script_mcp: bool,
     /// Claude Code's own cross-session messaging, on top of `session.start.disallowed_tools`
     /// (`allow_native_messaging` and `allow_subagent_messages` in the worker config).
     pub native_messaging: NativeMessaging,
@@ -306,6 +325,7 @@ impl Default for ClaudeOptions {
             ask_mode: "default".into(),
             task_tools: false,
             long_run_note: Some(DEFAULT_LONG_RUN_NOTE),
+            script_mcp: false,
             native_messaging: NativeMessaging::Off,
             stop_grace: Duration::from_secs(10),
             interrupt_answer: Duration::from_secs(2),
@@ -326,6 +346,10 @@ pub struct McpLaunch {
     pub program: PathBuf,
     /// The daemon's socket ([`crate::mcp::socket_path`]).
     pub socket: PathBuf,
+    /// The worker's `bin` folder, `<home>/bin`, where the links `hqc-card` and `hqc-mcp` are:
+    /// the cards' scripts and (with `script_mcp`) the agent's `PATH` start with it, and the worker
+    /// makes the links there. One value, so that the three cannot differ.
+    pub bin_dir: PathBuf,
 }
 
 impl McpLaunch {
@@ -334,7 +358,9 @@ impl McpLaunch {
     /// read (T30, SPEC §7), and not in the CLI's environment, which the agent's Bash tool
     /// inherits. `secret_tools`: the server lists `hqc_secret` and `hqc_ssh_keygen` too
     /// (a session with [`crate::config::SessionSecrets`], SPEC 0.147). `agent_api`: the server
-    /// lists `hqc_api` too (`session.start.agent_api`, SPEC 0.314).
+    /// lists `hqc_api` too (`session.start.agent_api`, SPEC 0.314). `script_mcp`: its
+    /// instructions tell the agent that its scripts reach the hub's MCP servers with `hqc-mcp`
+    /// (SPEC 0.321).
     ///
     /// `upstreams` (SPEC 0.235): the hub's remote MCP servers, each under its own name as a relay
     /// `<program> mcp --socket <socket> --upstream <name>` with the same token: the CLI names
@@ -350,6 +376,7 @@ impl McpLaunch {
         token: &crate::token::Secret,
         secret_tools: bool,
         agent_api: bool,
+        script_mcp: bool,
         upstreams: &[String],
         local: &[String],
     ) -> String {
@@ -359,6 +386,9 @@ impl McpLaunch {
         }
         if agent_api {
             env[crate::mcp::AGENT_API_ENV] = "1".into();
+        }
+        if script_mcp {
+            env[crate::mcp::SCRIPT_MCP_ENV] = "1".into();
         }
         let mut servers = serde_json::json!({
             "hqc": {
@@ -419,6 +449,11 @@ impl ClaudeCodeAdapters {
         self.opts.mcp.as_ref().map(|m| m.program.clone())
     }
 
+    /// The worker's `bin` folder ([`McpLaunch::bin_dir`]).
+    pub fn mcp_bin_dir(&self) -> Option<PathBuf> {
+        self.opts.mcp.as_ref().map(|m| m.bin_dir.clone())
+    }
+
     /// The registry of own transcript records, for the mirror.
     pub fn own_records(&self) -> Arc<OwnRecords> {
         self.opts.own_records.clone()
@@ -434,6 +469,7 @@ impl ClaudeCodeAdapters {
                 ssh: cfg.ssh.clone(),
                 task_tools: cfg.task_tools,
                 long_run_note: cfg.long_run_note,
+                script_mcp: cfg.script_mcp,
                 native_messaging: NativeMessaging::from_config(cfg),
                 ..ClaudeOptions::default()
             },
@@ -866,6 +902,7 @@ impl ClaudeCodeAdapter {
                     &spec.session_token,
                     secrets.is_some(),
                     spec.agent_api,
+                    self.opts.script_mcp,
                     &spec.mcp_servers,
                     &spec
                         .local_mcp
@@ -1019,6 +1056,11 @@ impl ClaudeCodeAdapter {
                     env.push((TASK_TOOLS_ENV.into(), "1".into()));
                 }
                 env.push((ARTIFACT_OFF_ENV.into(), "1".into()));
+                if let Some(bin) = self.opts.mcp.as_ref().filter(|_| self.opts.script_mcp) {
+                    if let Err(e) = prepend_path(&mut env, &bin.bin_dir) {
+                        tracing::warn!(session_id = %self.session_id, "hqc-mcp not put on the agent's PATH: {e:#}");
+                    }
+                }
                 env.push((
                     "MCP_TOOL_TIMEOUT".into(),
                     mcp_tool_timeout_ms(spec.ask_timeout_s).to_string(),
@@ -1738,6 +1780,11 @@ impl Adapter for ClaudeCodeAdapter {
         tracing::info!(session_id = %self.session_id, ?task_id, "stopping a task");
         let action = lock(&p.core).stop_task(task_id);
         p.io.run(vec![action]).await
+    }
+
+    fn allowed_for_session(&self, tool: &str, input: &serde_json::Value) -> bool {
+        self.running()
+            .is_ok_and(|p| lock(&p.core).allowed_for_session(tool, input))
     }
 
     async fn answer_approval(

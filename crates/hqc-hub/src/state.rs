@@ -58,7 +58,8 @@ pub fn compute_state(i: StateInputs) -> SessionState {
 
 /// Events that count as unread (SPEC §6): the final `agent.message`, requests, peer
 /// messages and `system`, except the worker's log lines in its service session (SPEC
-/// §10.2): they would keep the badge lit. Where approvers decide permission requests (SPEC
+/// §10.2) and the lines of a script's MCP calls (`script_call`, SPEC 0.321): they would keep
+/// the badge lit. Where approvers decide permission requests (SPEC
 /// 0.300) the owner is told of what comes to him: a request given to an approver, the hub's
 /// request to an approver and the approver's reply do not count; a request handed over
 /// (`approval.handover`) and a session an approver stopped do. Another session's reaction (SPEC
@@ -69,7 +70,8 @@ const UNREAD_FILTER: &str = "((((e.type = 'approval.request' AND e.payload->'app
         AND e.payload->>'mode' IS DISTINCT FROM 'reaction')
     OR (e.type = 'approval.response' AND e.payload->>'by' = 'approver'
         AND e.payload->>'stopped' = 'true')
-    OR (e.type = 'system' AND e.payload->>'code' IS DISTINCT FROM 'worker_log'))
+    OR (e.type = 'system' AND e.payload->>'code' IS DISTINCT FROM 'worker_log'
+        AND e.payload->>'code' IS DISTINCT FROM 'script_call'))
     OR (e.type = 'agent.message' AND e.payload->>'final' = 'true'
         AND e.payload->>'approval_turn' IS DISTINCT FROM 'true'))";
 

@@ -704,6 +704,7 @@ async fn secrets_and_keys_reach_the_running_agent() {
             mcp: Some(hqc_worker::adapter::claude_code::McpLaunch {
                 program: "/bin/hqc-worker".into(),
                 socket: env.mcp_socket(),
+                bin_dir: env.mcp_socket().with_file_name("bin"),
             }),
             ..ClaudeOptions::default()
         },

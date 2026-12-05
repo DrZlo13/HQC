@@ -386,6 +386,12 @@ pub struct McpUpstream {
     pub method: String,
     #[serde(default)]
     pub params: serde_json::Value,
+    /// Only on a script's `tools/call` the worker let run (SPEC 0.321): the finished text of the
+    /// `system script_call` line (who called, what, why, with which arguments), which the hub
+    /// stores in the caller's session when it dispatches the call, after its checks and limits.
+    /// Absent on the agent's own relay calls and on `initialize` and `tools/list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_call: Option<String>,
 }
 
 /// The `result` of the `mcp.result` that answers [`McpUpstream`]: the server's JSON-RPC result

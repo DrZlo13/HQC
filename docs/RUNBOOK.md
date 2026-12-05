@@ -844,8 +844,10 @@ claude_bin = "/Users/me/.local/bin/claude"
 
 # Give agents Claude Code's task list tools (TaskCreate, TaskUpdate, TaskList, TaskGet), which
 # CLI 2.1.312 gives the 5.x models only with CLAUDE_CODE_ENABLE_TODO_TOOLS=1: the worker sets it
-# for every agent it starts. The client then shows the list as "Tasks: 3 of 7 completed" above the
-# input, after the goal's row and before the main agent's (SPEC §6, §14). Default false.
+# for every agent it starts. An owner's "Settings" → "Task list" sets it for that owner's agents
+# on any worker, with this flag off as well. The client then shows the list as a "Tasks 3/7" bar
+# above the input, after the goal's row and before the main agent's, and the task calls as a block
+# of the feed (SPEC §6, §14). Default false.
 # task_tools = false
 
 # The [workspace] block is gone (since T14): workspaces are hub objects added in the client
@@ -1166,12 +1168,16 @@ upload files. Watch the tab group: a page can carry instructions, and a click th
 Every other session runs with `--no-chrome`.
 
 **The task list** (SPEC §14, since 0.223). With `task_tools = true` at the top of `worker.toml`
-(then restart the worker) the agents of that worker get Claude Code's task tools, and the chat
-shows the list they keep as a "Tasks: 3 of 7 completed" row above the input, which opens to the
-whole list; in the block above the input the goal's row (`/goal`) stands first, then the task
-list, then the main agent's row. Off (the default): the 5.x models of Claude Code have none of
-these tools, so their sessions show no row; the older models in the CLI's list (Opus 4.7 and
-4.6, Sonnet 4.6, Haiku 4.5) have the tools without the flag and their list shows.
+(then restart the worker) the agents of that worker get Claude Code's task tools; since 0.328 an
+owner's "Settings" → "Task list" gives them to that owner's agents on any worker, from the next
+start or restart of an agent. The chat shows the list they keep as a "Tasks" row above the input,
+a bar of one piece for each task and "3/7", which opens to the whole list, and the task calls,
+consecutive ones in one "Tasks" block of the feed, each row opening to the list after that call;
+in the block above the input the goal's row (`/goal`) stands first, then the task list, then the
+main agent's row. Both off (the default):
+the 5.x models of Claude Code have none of these tools, so their sessions show no row; the older
+models in the CLI's list (Opus 4.7 and 4.6, Sonnet 4.6, Haiku 4.5) have the tools without the
+flag and their list shows.
 
 `show_in_vscode` (default `true`): the worker starts Claude Code with
 `CLAUDE_CODE_ENTRYPOINT=claude-vscode`; otherwise the CLI writes the transcript with

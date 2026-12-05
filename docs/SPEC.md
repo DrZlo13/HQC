@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.327, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
+Version 0.328, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -202,7 +202,7 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
 `look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`,
-`agent_reactions`, `agent_reactions_enabled`.
+`agent_reactions`, `agent_reactions_enabled`, `task_tools`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -272,6 +272,12 @@ fixed when it was sent, and the receiver never reads it through its own (Setting
 `agent_reactions_enabled` (since 0.311, same migration, `true` by default) — "Let agents react":
 when false the user's agents get no `hqc_react` (not in `tools/list`, not in the instructions,
 §7.2) and the hub refuses a call of it.
+
+`task_tools` (since 0.328, hub migration `0075_user_task_tools`, `false` by default) — "Task
+list": the user's Claude Code agents get the task tools (§14 the task list tools): the hub puts it
+in `session.start` (§5.3) when it starts an agent, so it applies to an agent when that agent next
+starts, resumes or restarts, and one that runs is not changed. `PATCH /api/me`, the same on every
+device (§6).
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -1297,6 +1303,10 @@ MCP calls (worker → hub → worker):
   `HQC_AGENT_API=1` is on and the session is an unrestricted one of a worker its owner owns, no
   room's agent; the worker lists the tool only then (the `hqc` server gets `HQC_AGENT_API=1` in
   its own `env`) and only for an unrestricted session of its owner; absent — false;
+  `task_tools` (since 0.328) — `true` when the session's owner gives their Claude Code agents the
+  task tools (§3 User `task_tools`); the Claude Code adapter then sets
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the agent it starts, as the worker's own `task_tools`
+  does (§14); Codex and ACP ignore it; absent — false;
   `skills` (since 0.245) — `[{name, sha256}]`, the owner's skills the session's project gets
   (§6 `/api/skills`), on the same terms as `mcp_servers` (not for a restricted session, another
   runtime than Claude Code or a worker that is not the owner's); the worker takes them only in
@@ -2087,15 +2097,16 @@ the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
   thinking, project_sort, new_session_project_id, quick_messages, reactions, agent_reactions,
-  agent_reactions_enabled, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
+  agent_reactions_enabled, task_tools, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
   since 0.318, `{sample_rate}`, present only when the hub has `HQC_ASR_URL`, voice input below;
   `limit_notice_percent` since 0.190: the hub's
   `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
   since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
   one is saved, the defaults, §3 User; `agent_reactions` and `agent_reactions_enabled` since 0.311,
-  the same way, `[]` and `true` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
+  the same way, `[]` and `true` from a hub before it; `task_tools` since 0.328, `false` from a hub
+  before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
   project_sort?, new_session_project_id?, quick_messages?, reactions?, agent_reactions?,
-  agent_reactions_enabled?} (since 0.38, `api.me.patch.request.json`; an unknown
+  agent_reactions_enabled?, task_tools?} (since 0.38, `api.me.patch.request.json`; an unknown
   zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
   0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
@@ -2103,7 +2114,8 @@ the rest is marked "later"):
   not even another field of the request; `reactions` since 0.306: the whole list, replacing the
   stored one, refused by the rules of §3 User `reactions` with `400`, nothing stored;
   `agent_reactions` since 0.311 the same by the rules of §3 User `agent_reactions`; a change of it
-  or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3) →
+  or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3;
+  `task_tools` since 0.328 is stored for the next start of an agent and sent to none) →
   the same object;
   later keys; `PUT /api/me/project_order` {project_ids} (since 0.64,
   `api.project_order.request.json`) → `{projects[]}` in that order: the user's own order of the
@@ -3010,7 +3022,9 @@ file, a chevron for what folds; the user's messages as plates from the feed's le
 service lines across the feed), the platform's UI font (SF on a Mac) instead of Inter, a row
 with each project's full name on the bar, a line per session. Apart from the look, "Settings" →
 "Thinking" (§3 User `thinking`, applied once the hub has stored it) picks how the feed draws the
-agent's thinking (below). Since 0.73 the tab's icon keeps
+agent's thinking (below), and "Task list" (§3 User `task_tools`, since 0.328) is a switch, "Give agents a task list", with a line
+under it, "Claude Code agents keep a task list (shown above the input and in the feed). Takes
+effect when an agent starts or restarts.", saved with `PATCH /api/me`. Since 0.73 the tab's icon keeps
 two of the project bar's marks across all projects: an amber dot while a session waits, else a
 light one while one has unread events. Since 0.64 a project opened on a desktop opens the
 session last open in it on this device (kept in the browser's storage; none, archived or
@@ -3611,6 +3625,42 @@ with the thinking before it, and no run when it had none. A run whose last row i
 being written is running (its mark pulses), with calls or without; in the one-column look a stored
 run of thinking only is marked with the chevron of a thinking, not a call's state. In both looks
 nothing already drawn moves between a run and a block of its own as the feed grows.
+Since 0.328 the calls of the agent's task tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
+`TaskList`, `TaskGet`) are not rows of a run: they end the run, and the ones that follow each other
+(only results and hidden events between) are one block of their own, in the subagent's history too.
+Its head is a chevron, a list icon, "Tasks", what the calls changed and "3 of 7", the tasks done
+in the list after the last call (none when no list is known or it is empty): what they changed is
+"5 planned" for the tasks a call created or a `TodoWrite` brought, then each task whose status a
+call set, led by the mark of the new status, `✓ Fix the parser · ◐ Run the suite`, and the tools
+they called, as a run names them, when they changed nothing. Open, it has a row per call, in a
+call's row form: the tool, a line of what the call did, its time and state. The line is the
+subject of the created task (from the result's `Task #3 created successfully: <subject>`, else the
+call's `subject`); the subject of the updated task with the mark of its new status (found where the
+list before the call and the list after it differ, in the one before for a deleted task, else the
+call's `subject`, else `#<id>`; with no `status` in the call, the subject alone; ✕ for
+`deleted`); for a `TodoWrite` its changes as in the head ("2 tasks planned · ✓ Fix the parser", the
+list after it being the call's own `tasks` event when it brought a non-empty one, else the call's
+`todos` (read as far as the preview goes; a `TodoWrite` that completed every task stored an empty
+list), against the list before it, tasks matched by subject; with no list before it known, a
+`TodoWrite` has no "planned" and no tags); `#<id>` for a `TaskGet`; none for a `TaskList`; a failed call shows the line
+and the error of any call's row. A call's row opens to the created task's `description` and "The
+list after this call", the list with a mark and the words of each task, the ones the call added
+or whose status it changed in bold with a tag (added, started, done, reopened); with no list
+after the call known, or with the call failed, it opens to the call's arguments and result as any
+call's does. The list around a call is found by its result: the call's own `tasks` event is the last one
+stored before its result with no result of any call between them (the worker stores the event of
+the call that changed the list just before that call's result, and the results of several calls
+of one response come after all the calls), the list after the call is that event, the list before
+it the event ahead of it; a call with no such event changed nothing, and its lists, before and
+after, are the last event before its result; a call with no result yet has no list. With no event
+ahead of the call's own in the loaded history, the list before is empty when the history is
+loaded from its start, else unknown (the tasks the call added are not told from the ones that
+were there). The client keeps every `tasks` event it knows, not only the latest: a `tasks` event
+it did not have changes what the feed draws. Only the adapters that run the agent write `tasks`
+events (§8.1; the Claude Code, Codex and ACP ones), so the mirror of a session VS Code holds
+writes none: for the calls made there the block shows the last list written while hqc ran the
+agent, which may not be the list of that time. The one-column look marks the block
+with a chevron, as a run of thinking only.
 A run of tool calls is
 "N tool calls · time" and the call's line when it is one, else the tools it called, each once, in
 the order first called ("(Bash, Read, chrome-devtools/take_screenshot)", an MCP tool as
@@ -4046,7 +4096,12 @@ schedule waits, the block keeps a line "Scheduled: none waiting", which holds it
 Since 0.223 the agent's task list (`tasks`, §4, §8.1) is a row of the block, after the goal's
 (below) and ahead of the main agent's, while it has a task that is not completed: "Tasks: 3 of 7
 completed", the completed tasks of all of them, and, when a task is in progress, ` · ` and its
-`active_form` (else its subject), with a ▸ at the right end that turns to ▾ when it is open; a
+`active_form` (else its subject), with a ▸ at the right end that turns to ▾ when it is open; since
+0.328 the row is "Tasks", a bar of one piece for each task (a completed one filled in the online
+colour, the one in progress in the accent colour and pulsing, the others muted; no animation under
+`prefers-reduced-motion`), "3/7" in place of "3 of 7 completed", the rest as before, and the
+button's accessible name is "Tasks: 3 of 7 completed", and ` · ` with the `active_form` (else the
+subject) of the task in progress when there is one; a
 press opens the list under the row, a mark and the words of each task in the list's order, ✓
 completed (dimmed), ◐ in progress (its `active_form`, else its subject, in the accent colour), ○
 pending (a status this client does not know is shown as pending), and a second press closes it.
@@ -5281,9 +5336,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   in another environment or in a folder that is no workspace yet, which `hqc_move` asks for in
   every mode); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
-  `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled` or
-  `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
-  goes to agents in the user's name, or into every agent's `hqc_react` description); `POST
+  `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`
+  or `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
+  goes to agents in the user's name, or into every agent's `hqc_react` description; `task_tools`
+  gives every agent of the user the task tools); `POST
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
   `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
   `DELETE /api/mcp/servers/{id}` (a `PATCH` may change `url`), `POST` and `DELETE
@@ -6359,7 +6415,8 @@ The process environment is scrubbed: from the worker's environment only `PATH`, 
 those, e.g. `PATH`), then the worker's own `SSH_AUTH_SOCK` (only in an environment with
 `ssh_keys`: the socket of this process's own ssh-agent, §14; since 0.57 the user's
 `SSH_AUTH_SOCK` no longer passes), `CLAUDE_CODE_ENTRYPOINT`, `MCP_TOOL_TIMEOUT`,
-`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` with `task_tools` (since 0.223) and
+`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` with `task_tools` (since 0.223; since 0.328 also with the
+start's `task_tools`) and
 `CLAUDE_CODE_DISABLE_ARTIFACT=1` always (since 0.268);
 `HQC_*` never, except `HQC_SECRETS`: a session that may have secrets (since 0.147, §14
 `session_secrets`) gets an ssh-agent of its own in any environment, empty when nothing is to be
@@ -9618,14 +9675,16 @@ raises the same one).
 `hello.capabilities.vault` tells the hub (§5.4);
 `hqc-worker env` shows `vault`.
 
-The task list tools (since 0.223). `task_tools = true` at the top of `worker.toml` (off by default;
-the hub cannot turn it on) starts every agent process of the worker with
+The task list tools (since 0.223). `task_tools = true` at the top of `worker.toml` (off by default)
+starts every agent process of the worker, and, since 0.328, the owner's setting (§3 User
+`task_tools`, `session.start.task_tools`, §5.3) starts the agents of that owner, with
 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, which gives the 5.x models of Claude Code 2.1.312 and later the
 task tools (`TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet`, §8.1, and then no `TodoWrite`) that
 fill the task list row above the input (§6); the older models of the CLI's list (Opus 4.7 and 4.6,
 Sonnet 4.6, Haiku 4.5) have them without it. The worker's own value wins over one of the
-environment's `env`; without `task_tools` the variable is removed from the child's environment.
-`hqc-worker env` shows `task_tools`.
+environment's `env`; with neither the worker's nor the start's `task_tools` the variable is removed
+from the child's environment. An agent that runs is not changed: the start's flag applies when the
+agent starts, resumes or restarts. `hqc-worker env` shows the worker's `task_tools`.
 
 The MCP calls of scripts (since 0.321). `script_mcp = true` at the top of `worker.toml` (off by
 default; the hub cannot turn it on) lets a script the agent started, and the script of a live
@@ -10784,6 +10843,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.327 → 0.328 (the agent's task calls as a block of the feed, a bar in the task row, the task tools as a user setting)
+§6: the calls of `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList` and `TaskGet` leave the runs
+of tool calls and, following each other, form a "Tasks" block that says what they did to the list
+(tasks planned, each status set, "3 of 7"), its rows reading as a line of what each call did and
+opening to the list after it; the block needs the list around each call, so the client keeps every
+`tasks` event by `seq` (a new one redraws the feed) instead of the latest only. The task row above
+the input shows a bar of a piece for each task and "3/7". The agents have the tools only where
+the worker's `task_tools` gave them, which the owner could not turn on from the client: §3 User
+`task_tools` (hub migration `0075_user_task_tools`), `PATCH /api/me` and the Settings switch "Give agents a task list"
+now give them to the owner's Claude Code agents, through `session.start.task_tools` (§5.3), when
+an agent next starts; §14 says the adapter sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for either.
 ### 0.326 → 0.327 (scripts' MCP calls: `cap` always, no allow rules of the folder's files)
 Three notes of the review of 0.321. The hub sent `cap` in its answer to `hqc_card` only for a card
 made in a capped turn, so a worker could not tell an older hub's answer from a card of an

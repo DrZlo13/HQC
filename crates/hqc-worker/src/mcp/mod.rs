@@ -172,6 +172,22 @@ struct Tokens {
     upstreams: Vec<String>,
     /// The machine's MCP servers the agent was started with (iteration 9).
     local: Option<crate::config::LocalMcp>,
+    /// The agent may start its MCP servers with the env of an earlier start (an ACP agent that
+    /// stored its `mcpServers` with the conversation, SPEC §8.2): a hello with a token of no
+    /// running session is taken for this session when the peer descends from its agent.
+    by_ancestry: bool,
+}
+
+/// The session a peer's process ancestry leads to, for a hello whose token is no running
+/// session's ([`McpCalls::by_ancestry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ancestry {
+    /// The nearest ancestor that is a session's agent is that of this session, which takes a
+    /// stale token; the token its agent was started with.
+    Found(Uuid, Secret),
+    /// None found yet, but such a session's agent is being started.
+    Starting,
+    None,
 }
 
 /// What the hub gave the session in its latest `session.start`: the token the session's calls go
@@ -270,8 +286,46 @@ impl McpCalls {
                 turn: None,
                 upstreams: vec![],
                 local: None,
+                by_ancestry: false,
             },
         );
+    }
+
+    /// The session's agent may start its MCP servers with a stale token (see
+    /// [`Ancestry`]): the daemon then takes the session from the peer's ancestry.
+    pub fn set_by_ancestry(&self, session_id: Uuid) {
+        if let Some(t) = self.lock().sessions.get_mut(&session_id) {
+            t.by_ancestry = true;
+        }
+    }
+
+    /// For a hello whose token is no running session's: the session whose agent is the nearest
+    /// of `ancestors` (the peer and its parents, nearest first), if that session takes a stale
+    /// token. The nearest agent decides: a peer inside an agent that does not is refused, even
+    /// when a farther one would.
+    pub fn by_ancestry(&self, ancestors: &[u32]) -> Ancestry {
+        let g = self.lock();
+        for pid in ancestors {
+            if let Some((id, t)) = g
+                .sessions
+                .iter()
+                .find(|(_, t)| t.pid == AgentPid::Known(*pid))
+            {
+                return if t.by_ancestry {
+                    Ancestry::Found(*id, t.process.clone())
+                } else {
+                    Ancestry::None
+                };
+            }
+        }
+        if g.sessions
+            .values()
+            .any(|t| t.by_ancestry && t.pid == AgentPid::Starting)
+        {
+            Ancestry::Starting
+        } else {
+            Ancestry::None
+        }
     }
 
     /// The hub's agent reactions of the session (SPEC 0.311), `None`: it may not react. The MCP
@@ -628,6 +682,54 @@ mod tests {
         assert_eq!(m.session_for("hqcs_first"), None);
         assert_eq!(m.pid(sid), None);
         assert_eq!(m.turn(sid), None);
+    }
+
+    /// SPEC §7.2, §8.2: a token of no running session is taken by the peer's ancestry only for
+    /// a session that allows it, and the nearest agent decides.
+    #[test]
+    fn a_stale_token_goes_by_the_nearest_agent() {
+        let m = McpCalls::default();
+        let home = card::CardHome {
+            environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
+            restricted: false,
+            provider: false,
+        };
+        let folders = attach::Folders {
+            workspace: "/w".into(),
+            workdir: "/w".into(),
+        };
+        let (acp, cc) = (Uuid::now_v7(), Uuid::now_v7());
+        let token = Secret::new("hqcs_acp");
+        m.bind(acp, &token, folders.clone(), home.clone());
+        m.bind(cc, &Secret::new("hqcs_cc"), folders, home);
+        assert_eq!(m.by_ancestry(&[7, 6]), Ancestry::None, "no ACP session yet");
+        m.set_by_ancestry(acp);
+        assert_eq!(
+            m.by_ancestry(&[7, 6]),
+            Ancestry::Starting,
+            "its agent starts"
+        );
+        m.set_pid(acp, Some(100));
+        m.set_pid(cc, Some(200));
+        assert_eq!(
+            m.by_ancestry(&[7, 6]),
+            Ancestry::None,
+            "outside every agent"
+        );
+        assert_eq!(
+            m.by_ancestry(&[7, 100, 1]),
+            Ancestry::Found(acp, token.clone())
+        );
+        assert_eq!(m.by_ancestry(&[7, 200]), Ancestry::None, "Claude Code: no");
+        // A Claude Code agent inside the ACP agent's tree: the nearest agent decides.
+        assert_eq!(m.by_ancestry(&[7, 200, 100]), Ancestry::None);
+        assert_eq!(m.by_ancestry(&[7, 100, 200]), Ancestry::Found(acp, token));
+        m.unbind(acp);
+        assert_eq!(
+            m.by_ancestry(&[7, 100]),
+            Ancestry::None,
+            "the agent stopped"
+        );
     }
 
     fn start(token: &Secret, upstreams: &[&str], claude_code: bool) -> HubStart {

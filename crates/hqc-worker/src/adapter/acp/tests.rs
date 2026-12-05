@@ -24,6 +24,12 @@ struct FakeAgent {
     new_error: Option<i64>,
     /// `initialize` offers `session/resume`.
     resume: bool,
+    /// The process's pid, as the spawner reports it.
+    pid: Option<u32>,
+    /// What the adapter's spawn hook was told ([`Adapter::on_spawn`]), and what of it there
+    /// was at each `session/load`.
+    told: Arc<Mutex<Vec<u32>>>,
+    told_at_load: Arc<Mutex<Vec<Vec<u32>>>>,
 }
 
 impl FakeAgent {
@@ -146,10 +152,14 @@ impl Spawner for FakeAgent {
                             )
                             .await
                         }
-                        Some(
-                            "session/resume" | "session/load" | "session/set_mode"
-                            | "session/close",
-                        ) => send(&mut out, reply(json!({}))).await,
+                        Some("session/load") => {
+                            let told = me.told.lock().unwrap().clone();
+                            me.told_at_load.lock().unwrap().push(told);
+                            send(&mut out, reply(json!({}))).await
+                        }
+                        Some("session/resume" | "session/set_mode" | "session/close") => {
+                            send(&mut out, reply(json!({}))).await
+                        }
                         Some("session/prompt") => {
                             let text = v["params"]["prompt"][0]["text"].as_str().unwrap_or("");
                             if let Some((first, "slow")) = prompt.take() {
@@ -411,7 +421,7 @@ impl Spawner for FakeAgent {
             }
         });
         Ok(Spawned {
-            pid: None,
+            pid: self.pid,
             stdin: Box::pin(stdin),
             stdout: Box::pin(stdout),
             stderr: None,
@@ -1852,4 +1862,25 @@ async fn with_steer_input_joins_a_turn_of_the_agents_own() {
     );
     assert!(!seen.contains(&AdapterEvent::OwnTurnEnded));
     ad.kill().await.unwrap();
+}
+
+/// SPEC §7.2, §8.2: an agent may wait in `session/load` for its MCP servers (Antigravity CLI
+/// preloads them, with a deadline), and their hello needs the agent's process: the adapter tells
+/// it as soon as the process runs, not when the start returns.
+#[tokio::test]
+async fn the_agents_process_is_told_before_the_session_is_set_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent {
+        pid: Some(4242),
+        ..Default::default()
+    };
+    let mut s = spec(dir.path(), agent(AcpModes::default()));
+    s.runtime_session_id = Some("s1".into());
+    let (tx, _rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    let told = fake.told.clone();
+    ad.on_spawn(Arc::new(move |pid| told.lock().unwrap().push(pid)));
+    ad.resume(&s).await.unwrap();
+    assert_eq!(*fake.told_at_load.lock().unwrap(), [vec![4242]]);
+    assert_eq!(ad.pid(), Some(4242));
 }

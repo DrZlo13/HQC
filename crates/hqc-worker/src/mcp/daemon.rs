@@ -10,6 +10,11 @@
 //!   process of the OS user can read, the agents of the worker's other sessions included
 //!   (SPEC §2.1). The peer's pid is the kernel's (`LOCAL_PEEREPID` / `SO_PEERCRED`), taken
 //!   when the connection is accepted.
+//! - A token of no running session is taken for the session whose agent is the peer's nearest
+//!   ancestor when that session's agent may start its servers with a stale env (an ACP agent,
+//!   [`super::Ancestry`], SPEC §7.2): the connection then goes on with the token that agent
+//!   was started with. The peer gains nothing it does not have: it runs inside that agent,
+//!   which holds the current token.
 //! - Every [`ToDaemon::Call`] is checked again (the agent may have been replaced since) and
 //!   goes to the hub as `mcp.call` ([`HubLink::mcp_call`]); its `mcp.result` comes back as
 //!   [`FromDaemon::Result`].
@@ -206,6 +211,23 @@ async fn from_the_agent(link: &HubLink, sid: Uuid, peer: Option<u32>) -> bool {
     ok
 }
 
+/// For a hello whose token is no running session's: the session whose agent is the peer's
+/// nearest ancestor, if it takes a stale token ([`super::Ancestry`]), and the token its agent was
+/// started with. Waits, as [`agent_pid`] does, while such an agent is being started.
+async fn by_ancestry(link: &HubLink, peer: Option<u32>) -> Option<(Uuid, crate::token::Secret)> {
+    let peer = peer?;
+    let deadline = tokio::time::Instant::now() + PID_TIMEOUT;
+    loop {
+        match link.mcp().by_ancestry(&super::procs::ancestors(peer)) {
+            super::Ancestry::Found(sid, token) => return Some((sid, token)),
+            super::Ancestry::Starting if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// One MCP process.
 async fn serve(
     stream: UnixStream,
@@ -258,14 +280,23 @@ async fn serve(
                 let _ = out_tx.send(FromDaemon::Ready);
                 Some(token)
             }
-            None => {
-                tracing::warn!("mcp socket: a token of no running session refused");
-                let _ = out_tx.send(refused(
-                    error_code::UNAUTHORIZED,
-                    "the session token is not one of a session this worker runs",
-                ));
-                None
-            }
+            None => match by_ancestry(&link, peer_pid).await {
+                // An ACP agent started its server with the env of an earlier start (SPEC §8.2):
+                // its token is stale, the agent it runs in is not.
+                Some((sid, current)) => {
+                    tracing::info!(session_id = %sid, ?protocol_version, client = %client.unwrap_or_default(), "mcp server connected with a stale token: the session is its agent's");
+                    let _ = out_tx.send(FromDaemon::Ready);
+                    Some(current.expose().to_string())
+                }
+                None => {
+                    tracing::warn!("mcp socket: a token of no running session refused");
+                    let _ = out_tx.send(refused(
+                        error_code::UNAUTHORIZED,
+                        "the session token is not one of a session this worker runs",
+                    ));
+                    None
+                }
+            },
         },
         Some(Ok(_)) => {
             let _ = out_tx.send(refused(error_code::INVALID_ARGS, "hello expected"));

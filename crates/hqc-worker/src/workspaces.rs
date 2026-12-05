@@ -12,7 +12,9 @@
 //! - `workspace.create {kind: worktree}` (T46): the origin must be a workspace the worker knows,
 //!   inside `allowed_roots` and the top folder of a git repository; the new path is checked and
 //!   created as for a clone, recorded with its origin, and `git worktree add` runs in the origin
-//!   in the environment of the new path. A branch checked out in another worktree is refused.
+//!   in the environment of the new path, which is the origin's unless a binding at or inside
+//!   the new path names another (SPEC §14, since 0.323; the record is what `Config::environment`
+//!   goes by). A branch checked out in another worktree is refused.
 //!   A new branch starts from the origin's `HEAD`, or from `base` (SPEC 0.265), which git
 //!   resolves to a commit in the origin: the branch tracks nothing, and an existing branch is
 //!   never reset.
@@ -40,7 +42,7 @@ use hqc_proto::frame::{
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt as _;
 
-use crate::config::{Config, Environment};
+use crate::config::{Config, Environment, WorktreeOrigins};
 use crate::link::HubLink;
 
 /// The list of folders the worker created, next to `known_workspaces.json`.
@@ -70,19 +72,18 @@ struct Entry {
 pub struct Created {
     file: PathBuf,
     list: Mutex<Vec<Entry>>,
+    /// The config's copy of the worktrees' origins, kept in step with `list`.
+    origins: WorktreeOrigins,
 }
 
 impl Created {
     /// Reads the list (a missing file is an empty list, an unreadable one an error) and
     /// removes the folders of clones and worktrees a previous run did not finish.
     pub fn load(file: &Path, cfg: &Config) -> anyhow::Result<Self> {
-        let list: Vec<Entry> = match std::fs::read(file) {
-            Ok(b) => {
-                serde_json::from_slice(&b).with_context(|| format!("reading {}", file.display()))?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
-        };
+        let list = read(file)?;
+        for e in &list {
+            cfg.worktrees.set(&e.path, e.origin.as_deref());
+        }
         let partial: Vec<PathBuf> = list
             .iter()
             .filter(|e| e.creating)
@@ -91,6 +92,7 @@ impl Created {
         let created = Self {
             file: file.to_path_buf(),
             list: Mutex::new(list),
+            origins: cfg.worktrees.clone(),
         };
         for p in partial {
             if !cfg.inside_roots(&p) {
@@ -137,6 +139,8 @@ impl Created {
     }
 
     fn begin(&self, path: &Path, origin: Option<&Path>) -> anyhow::Result<()> {
+        // Before `git worktree add`, which runs in the environment this gives the new folder.
+        self.origins.set(path, origin);
         self.change(|l| {
             l.retain(|e| e.path != path);
             l.push(Entry {
@@ -156,6 +160,7 @@ impl Created {
     }
 
     fn forget(&self, path: &Path) -> anyhow::Result<()> {
+        self.origins.set(path, None);
         self.change(|l| l.retain(|e| e.path != path))
     }
 
@@ -175,6 +180,24 @@ impl Created {
         }
         self.forget(path)
     }
+}
+
+/// `created_workspaces.json`; a missing file is an empty list.
+fn read(file: &Path) -> anyhow::Result<Vec<Entry>> {
+    match std::fs::read(file) {
+        Ok(b) => serde_json::from_slice(&b).with_context(|| format!("reading {}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
+    }
+}
+
+/// Puts the worktrees of `file` into `cfg` without touching anything, for `hqc-worker env
+/// which`, which resolves a folder as a running worker does.
+pub fn read_origins(file: &Path, cfg: &Config) -> anyhow::Result<()> {
+    for e in read(file)? {
+        cfg.worktrees.set(&e.path, e.origin.as_deref());
+    }
+    Ok(())
 }
 
 /// `git worktree prune` in a worktree's origin, if it is still a folder inside the roots.
@@ -1465,31 +1488,83 @@ mod tests {
     }
 
     /// `git worktree add` runs in the environment of the new path (its `env` reaches the
-    /// origin's `post-checkout` hook), not of the origin.
+    /// origin's `post-checkout` hook): the origin's (SPEC 0.323), or that of a binding of the
+    /// new path itself. Sessions there and git for the workspace resolve the same, also for a
+    /// worktree of the worktree, and the record is what they go by.
     #[cfg(unix)]
     #[tokio::test]
-    async fn worktree_runs_in_the_environment_of_its_path() {
+    async fn worktree_runs_in_the_environment_of_its_origin() {
         use std::os::unix::fs::PermissionsExt as _;
         let fx = Fx::new();
-        std::fs::create_dir(fx.root.join("bound")).unwrap();
         let cfg = fx.config(&format!(
             "[environments.infra]\nenv = {{ T46_MARK = \"infra\" }}\n\
-             [[env_bindings]]\npath = {:?}\nenvironment = \"infra\"\n",
-            fx.root.join("bound").display().to_string()
+             [environments.lab]\nenv = {{ T46_MARK = \"lab\" }}\n\
+             [[env_bindings]]\npath = {:?}\nenvironment = \"infra\"\n\
+             [[env_bindings]]\npath = {:?}\nenvironment = \"lab\"\n",
+            fx.root.join("c6").display().to_string(),
+            fx.root.join("c6-lab").display().to_string()
         ));
         let ws = fx.workspaces(cfg);
         let c6 = origin(&fx, &ws).await;
         let hook = c6.join(".git/hooks/post-checkout");
         std::fs::write(&hook, "#!/bin/sh\necho \"${T46_MARK:-none}\" > mark.txt\n").unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let wt = fx.root.join("bound/c6-infra");
+        let mark = |p: &Path| std::fs::read_to_string(p.join("mark.txt")).unwrap();
+
+        // Beside the origin, no binding covers it: the origin's environment.
+        let wt = fx.root.join("c6-infra");
         ws.make(&worktree_req(&wt, &c6, "infra", true), &[])
             .await
             .unwrap();
+        assert_eq!(mark(&wt), "infra\n");
+        assert_eq!(ws.cfg.environment(&wt).name, "infra");
+        assert_eq!(ws.cfg.environment(&wt.join("src")).name, "infra");
+
+        // A binding of the worktree's own path wins.
+        let lab = fx.root.join("c6-lab");
+        ws.make(&worktree_req(&lab, &c6, "lab", true), &[])
+            .await
+            .unwrap();
+        assert_eq!(mark(&lab), "lab\n");
+        assert_eq!(ws.cfg.environment(&lab).name, "lab");
+
+        // A worktree of the worktree goes on to the root origin.
+        let deeper = fx.root.join("c6-infra-2");
+        ws.make(&worktree_req(&deeper, &wt, "infra-2", true), &[])
+            .await
+            .unwrap();
+        assert_eq!(ws.cfg.environment(&deeper).name, "infra");
+        // `hello` lists them for the hub (SPEC §5.4).
+        let mut listed: Vec<(String, String)> = ws
+            .cfg
+            .worktrees
+            .list()
+            .into_iter()
+            .map(|w| (w.path, w.origin))
+            .collect();
+        listed.sort();
+        let s = |p: &Path| p.display().to_string();
         assert_eq!(
-            std::fs::read_to_string(wt.join("mark.txt")).unwrap(),
-            "infra\n"
+            listed,
+            [(s(&wt), s(&c6)), (s(&deeper), s(&wt)), (s(&lab), s(&c6)),]
         );
+
+        // Read again from the file, as a restarted worker or `hqc-worker env which` does.
+        let again = fx.config(&format!(
+            "[environments.infra]\n[[env_bindings]]\npath = {:?}\nenvironment = \"infra\"\n",
+            c6.display().to_string()
+        ));
+        read_origins(&fx.file(), &again).unwrap();
+        assert_eq!(again.environment(&deeper).name, "infra");
+        assert_eq!(fx.config("").environment(&deeper).name, "default");
+
+        // Removed (the hook's mark is an untracked file), the folder is no worktree any more.
+        ws.delete(&WorkspaceDelete {
+            force: true,
+            ..del(&deeper)
+        })
+        .unwrap();
+        assert_eq!(ws.cfg.environment(&deeper).name, "default");
     }
 
     #[tokio::test]

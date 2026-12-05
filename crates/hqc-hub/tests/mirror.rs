@@ -1491,3 +1491,150 @@ async fn a_mirrored_prompt_carries_no_reaction() {
     }
     hub.finish().await;
 }
+
+/// SPEC 0.323: a transcript continued in a worktree of the session's folder. A worker that says
+/// `worktree_origins` and reports the worktree runs it in the origin's environment, so the hub
+/// shows that and the session follows at once; an older worker runs it by its own path, here in
+/// `default` while the origin is in `infra`, so the hub shows that and the move asks the owner.
+#[tokio::test]
+async fn a_follow_into_a_worktree_goes_by_the_workers_rule() {
+    for rule in [false, true] {
+        let hub = TestHub::start().await;
+        let (_, token) = hub.enroll("home-mac").await;
+        let mut hello = json!({
+            "capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": []},
+            "environments": [{"name": "infra"}],
+            "env_bindings": [{"path": HOME, "environment": "infra"}],
+        });
+        if rule {
+            hello["capabilities"]["worktree_origins"] = json!(true);
+            hello["worktrees"] = json!([{"path": POPCORN, "origin": HOME}]);
+        }
+        let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+        w.hello_with(ROOT, hub.boot_id, hello.clone()).await;
+        w.see_mirror_set = true;
+        let pa = project(&hub, "home").await;
+        let wa = import_workspace_at(&hub, &mut w, &pa, HOME).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let pb = project(&hub, "popcorn").await;
+        let wb = import_workspace_at(&hub, &mut w, &pb, POPCORN).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // As `POST /api/workspaces {kind: worktree}` would have made it; the next `hello` sets
+        // the environments.
+        sqlx::query(
+            "UPDATE workspaces SET kind = 'worktree', origin_workspace_id = $2::uuid,
+                branch = 'fix', created_by_hqc = true WHERE id = $1::uuid",
+        )
+        .bind(&wb)
+        .bind(&wa)
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+        w.close().await;
+        // The `mirror.set`s the hub sends again after this `hello` are set aside.
+        let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+        w.hello_with(ROOT, hub.boot_id, hello).await;
+        let env = |v: Value| v["environment"].as_str().unwrap().to_string();
+        assert_eq!(env(workspace(&hub, &wa).await), "infra");
+        assert_eq!(
+            env(workspace(&hub, &wb).await),
+            if rule { "infra" } else { "default" }
+        );
+
+        let runtime = Uuid::new_v4().to_string();
+        mirror_event_in(&mut w, HOME, HOME, &runtime, &answer_in(-1, "one")).await;
+        let sid = only_session(&hub, &pa).await;
+        mirror_event_in(&mut w, POPCORN, POPCORN, &runtime, &answer_in(1, "two")).await;
+        let evs = hub.events(&sid).await;
+        if rule {
+            assert!(follow_cards(&evs).is_empty(), "{evs:?}");
+            assert_eq!(
+                place(&hub.session(&sid).await),
+                (pb.clone(), wb.clone(), ".".to_string())
+            );
+        } else {
+            assert_eq!(follow_cards(&evs).len(), 1, "{evs:?}");
+            assert_eq!(place(&hub.session(&sid).await).0, pa);
+        }
+        hub.finish().await;
+    }
+}
+
+/// SPEC 0.323: a worktree's record removed from the hub without its folder stays on the worker,
+/// which runs that folder in the origin's environment. Imported again as a folder before the
+/// next `hello`, it shows that environment too (the hub keeps the worker's worktrees), so a
+/// transcript continued there from the origin takes its session along without asking.
+#[tokio::test]
+async fn a_worktree_kept_on_disk_keeps_its_origins_environment() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    w.hello_with(
+        ROOT,
+        hub.boot_id,
+        json!({
+            "capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": [],
+                             "worktree_origins": true},
+            "environments": [{"name": "infra"}],
+            "env_bindings": [{"path": HOME, "environment": "infra"}],
+        }),
+    )
+    .await;
+    w.see_mirror_set = true;
+    let pa = project(&hub, "home").await;
+    let wa = import_workspace_at(&hub, &mut w, &pa, HOME).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    w.see_mirror_set = false;
+    let body = json!({"kind": "worktree", "project_id": pa, "worker_id": w.worker_id,
+                      "origin_workspace_id": wa, "branch": "fix", "new_branch": true,
+                      "path": "/w/home-missing-fix"});
+    let (s, v) = hub
+        .while_worker_answers(&mut w, hub.post("/api/workspaces", body))
+        .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["environment"], "infra", "{v}");
+    let (id, path) = (
+        v["id"].as_str().unwrap().to_string(),
+        v["path"].as_str().unwrap().to_string(),
+    );
+    create_frame(&mut w, &id).await;
+    created(&mut w, json!({"request_id": id, "canonical": path})).await;
+    // Only the hub's record goes; the worker is not told.
+    assert_eq!(hub.delete(&format!("/api/workspaces/{id}")).await, 204);
+
+    // The fake worker answers a path with `missing` as there only with `create`.
+    let pb = project(&hub, "popcorn").await;
+    let body = json!({"project_id": pb, "worker_id": w.worker_id, "path": path,
+                      "mirror_enabled": true, "create": true});
+    let (s, wb) = hub
+        .while_worker_answers(&mut w, hub.post("/api/workspaces", body))
+        .await;
+    assert_eq!(s, 201, "{wb}");
+    assert_eq!(wb["environment"], "infra", "{wb}");
+    let wb = wb["id"].as_str().unwrap().to_string();
+    // The folder's mirror is on (the worktree's own `mirror.set`s may come first).
+    w.see_mirror_set = true;
+    loop {
+        let set = w.expect("mirror.set").await;
+        w.reply(&set["id"], "ack", json!({})).await;
+        if set["payload"] == json!({"workspace_path": path, "enabled": true}) {
+            break;
+        }
+    }
+    w.see_mirror_set = false;
+
+    let runtime = Uuid::new_v4().to_string();
+    mirror_event_in(&mut w, HOME, HOME, &runtime, &answer_in(-1, "one")).await;
+    let sid = only_session(&hub, &pa).await;
+    mirror_event_in(&mut w, &path, &path, &runtime, &answer_in(1, "two")).await;
+    let evs = hub.events(&sid).await;
+    assert!(follow_cards(&evs).is_empty(), "{evs:?}");
+    assert_eq!(place(&hub.session(&sid).await), (pb, wb, ".".to_string()));
+    hub.finish().await;
+}

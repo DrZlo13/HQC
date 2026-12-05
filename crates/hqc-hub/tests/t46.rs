@@ -339,3 +339,119 @@ async fn delete_a_worktree() {
     assert!(workspace(&hub, &ids[1]).await.is_null());
     hub.finish().await;
 }
+
+/// SPEC 0.323: a worktree of a worker that says `worktree_origins` shows its origin's
+/// environment, as that worker runs it, unless a binding at or inside its folder names another;
+/// a binding above it does not take it from the origin. A new `hello` keeps it so by the
+/// worktrees the worker reports. An older worker's (no capability) goes by its path, as that
+/// worker resolves it, and so does one the worker no longer reports (its record lost).
+#[tokio::test]
+async fn worktree_shows_its_origins_environment() {
+    for rule in [true, false] {
+        let hub = TestHub::start().await;
+        let (_, token) = hub.enroll("home-mac").await;
+        let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+        let mut hello = json!({
+            "capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": []},
+            "environments": [{"name": "infra"}, {"name": "lab"}],
+            "env_bindings": [
+                {"path": "/w", "environment": "lab"},
+                {"path": "/w/c6-missing", "environment": "infra"},
+                {"path": "/w/c6-missing-own", "environment": "default"},
+            ],
+        });
+        if rule {
+            hello["capabilities"]["worktree_origins"] = json!(true);
+        }
+        w.hello_with(ROOT, hub.boot_id, hello.clone()).await;
+        let pid = hub.personal_project().await;
+        let c6 = ready_clone(&hub, &mut w, &pid, "/w/c6-missing").await;
+        assert_eq!(workspace(&hub, &c6).await["environment"], "infra");
+        let mut made = vec![];
+        for (branch, env) in [
+            ("hqc/fix", if rule { "infra" } else { "lab" }),
+            ("own", "default"),
+        ] {
+            let (s, v) = worktree(&hub, &mut w, &pid, &c6, branch, json!({})).await;
+            assert_eq!(s, 201, "{v}");
+            assert_eq!(v["environment"], env, "{rule} {branch}: {v}");
+            let id = v["id"].as_str().unwrap().to_string();
+            create_frame(&mut w, &id).await;
+            let path = v["path"].as_str().unwrap().to_string();
+            created(&mut w, json!({"request_id": id, "canonical": path})).await;
+            made.push((id, path, env));
+        }
+        w.close().await;
+        if rule {
+            hello["worktrees"] = made
+                .iter()
+                .map(|(_, path, _)| json!({"path": path, "origin": "/w/c6-missing"}))
+                .collect();
+        } else {
+            // An older worker does not know the field; were it sent, it would be ignored.
+            hello["worktrees"] = json!([{"path": made[0].1, "origin": "/w/c6-missing"}]);
+        }
+        let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+        w.hello_with(ROOT, uuid::Uuid::new_v4(), hello.clone())
+            .await;
+        for (id, _, env) in &made {
+            assert_eq!(workspace(&hub, id).await["environment"], *env, "{rule}");
+        }
+        w.close().await;
+        if rule {
+            // A worker that lost its records (a fresh `$HQC_HOME`) runs them by their paths.
+            hello["worktrees"] = json!([]);
+            let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+            w.hello_with(ROOT, uuid::Uuid::new_v4(), hello).await;
+            assert_eq!(workspace(&hub, &made[0].0).await["environment"], "lab");
+            w.close().await;
+        }
+        hub.finish().await;
+    }
+}
+
+/// SPEC 0.323: the worker reconnects (same `boot_id`) after the hub asked for a worktree and
+/// before it recorded it, so its `hello` does not list it. The hub counts it as recorded, as it
+/// will be once the request it sends again is done: the workspace keeps its origin's
+/// environment, and still has it when the worktree is made.
+#[tokio::test]
+async fn a_reconnect_before_the_worktree_is_made_keeps_its_environment() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let hello = json!({
+        "capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": [],
+                         "worktree_origins": true},
+        "environments": [{"name": "infra"}, {"name": "lab"}],
+        "env_bindings": [
+            {"path": "/w", "environment": "lab"},
+            {"path": "/w/c6-missing", "environment": "infra"},
+        ],
+    });
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    w.hello_with(ROOT, hub.boot_id, hello.clone()).await;
+    let pid = hub.personal_project().await;
+    let c6 = ready_clone(&hub, &mut w, &pid, "/w/c6-missing").await;
+    let (s, v) = worktree(&hub, &mut w, &pid, &c6, "hqc/fix", json!({})).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["environment"], "infra", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    // Gone before it took `workspace.create`.
+    w.close().await;
+
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    w.hello_with(ROOT, hub.boot_id, hello.clone()).await;
+    assert_eq!(workspace(&hub, &id).await["environment"], "infra");
+    create_frame(&mut w, &id).await;
+    created(
+        &mut w,
+        json!({"request_id": id, "canonical": "/w/c6-missing-hqc-fix"}),
+    )
+    .await;
+    let ws = workspace(&hub, &id).await;
+    assert_eq!(
+        (&ws["state"], &ws["environment"]),
+        (&json!("ready"), &json!("infra"))
+    );
+    w.close().await;
+    hub.finish().await;
+}

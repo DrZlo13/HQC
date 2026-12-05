@@ -235,7 +235,15 @@ async fn run_worker() -> anyhow::Result<()> {
             let load = || Config::load(&config::config_path()?);
             let out = match cmd {
                 None => hqc_worker::env_cmd::summary(&load()?),
-                Some(EnvCmd::Which { path }) => hqc_worker::env_cmd::which(&load()?, &path)?,
+                Some(EnvCmd::Which { path }) => {
+                    let cfg = load()?;
+                    // A worktree's folder resolves by its origin (SPEC §14).
+                    hqc_worker::workspaces::read_origins(
+                        &config::hqc_home()?.join(hqc_worker::workspaces::CREATED_FILE),
+                        &cfg,
+                    )?;
+                    hqc_worker::env_cmd::which(&cfg, &path)?
+                }
                 // The store needs no worker.toml.
                 Some(EnvCmd::AddKey { name, file }) => hqc_worker::env_cmd::add_key(
                     &hqc_worker::ssh::Store::in_home(&config::hqc_home()?),

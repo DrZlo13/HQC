@@ -8,7 +8,7 @@ import { Window } from 'happy-dom';
 // @ts-expect-error plain JS module without types
 import { startMock } from '../mock/server.mjs';
 import { Api } from '../src/api';
-import { AppState, environmentFor } from '../src/app';
+import { AppState, environmentFor, worktreeEnvironment } from '../src/app';
 import { App } from '../src/ui/App';
 import { HubSocket } from '../src/ws';
 
@@ -964,6 +964,12 @@ it("resolves a folder's environment as the worker does: the longest binding cont
   // A new worktree of /w/repo is its sibling, /w/repo-<branch>: outside the binding of /w/repo.
   expect(environmentFor(b, '/w/repo-hqc-session-N')).toBe('outer');
   expect(environmentFor([], '/w')).toBe('default');
+  // SPEC 0.323: the worker gives it its origin's environment instead, unless a binding at or
+  // inside the worktree's folder names one.
+  expect(worktreeEnvironment(b, '/w/repo-hqc-session-N', 'repo')).toBe('repo');
+  b.push({ path: '/w/repo-own', environment: 'own' });
+  expect(worktreeEnvironment(b, '/w/repo-own', 'repo')).toBe('own');
+  expect(worktreeEnvironment(b, '/w/repo-own-x', 'repo')).toBe('repo');
 });
 
 it('orders the project bar by name or by hand, and keeps the order in the hub', async () => {

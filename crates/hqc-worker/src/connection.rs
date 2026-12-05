@@ -107,6 +107,9 @@ pub struct Connection {
     pub inbound: mpsc::Sender<Inbound>,
     pub status: watch::Sender<Status>,
     pub opts: ConnOptions,
+    /// The worktrees on record, read again for every `hello` (SPEC §5.4, since 0.323): one
+    /// made since the last connection is in the next.
+    pub worktrees: Option<crate::config::WorktreeOrigins>,
     next_id: u64,
 }
 
@@ -144,6 +147,7 @@ impl Connection {
             inbound,
             status,
             opts,
+            worktrees: None,
             next_id: 0,
         }
     }
@@ -237,7 +241,11 @@ impl Connection {
         };
 
         let hello_id = self.frame_id();
-        let hello = Envelope::new(hello_id.clone(), WorkerFrame::Hello(self.hello.clone()));
+        let mut hello = self.hello.clone();
+        if let Some(w) = &self.worktrees {
+            hello.worktrees = w.list();
+        }
+        let hello = Envelope::new(hello_id.clone(), WorkerFrame::Hello(hello));
         if let Err(e) = send_json(&mut ws, &hello).await {
             return lost(format!("sending hello: {e}"));
         }

@@ -220,17 +220,23 @@ pub fn which(cfg: &Config, path: &Path) -> anyhow::Result<String> {
     let path = path
         .canonicalize()
         .with_context(|| format!("{}", path.display()))?;
-    let e = cfg.environment(&path);
+    let r = cfg.resolve(&path);
+    let e = r.environment;
     let mut out = format!("path: {}\n", path.display());
     if !cfg.inside_roots(&path) {
         out.push_str("  (outside allowed_roots: no session can run here)\n");
     }
-    match cfg.binding(&path) {
+    // A worktree's folder goes by its origin's (SPEC §14, since 0.323).
+    let by = match &r.origin {
+        Some(o) => format!("worktree of {}, ", o.display()),
+        None => String::new(),
+    };
+    match r.binding {
         Some(b) => {
-            let _ = writeln!(out, "environment: {} (binding {})", e.name, b.path);
+            let _ = writeln!(out, "environment: {} ({by}binding {})", e.name, b.path);
         }
         None => {
-            let _ = writeln!(out, "environment: {} (no binding)", e.name);
+            let _ = writeln!(out, "environment: {} ({by}no binding)", e.name);
         }
     }
     vars(&mut out, &e);

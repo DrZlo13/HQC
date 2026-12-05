@@ -6,7 +6,8 @@
     "boot_id": "0199f3a2-7c10-7000-8000-0000000000c1",
     "capabilities": {
       "claude_code": { "version": "2.1.307" },
-      "acp_agents": []
+      "acp_agents": [],
+      "worktree_origins": true
     },
     "environments": [
       {
@@ -26,6 +27,12 @@
     "allowed_roots": ["/Users/home-mac/work"],
     "allow_foreign_sessions": false,
     "share_local_models": false,
-    "local_models": []
+    "local_models": [],
+    "worktrees": [
+      {
+        "path": "/Users/home-mac/work/lab/infra-hqc-fix",
+        "origin": "/Users/home-mac/work/lab/infra"
+      }
+    ]
   }
 }

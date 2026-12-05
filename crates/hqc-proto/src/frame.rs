@@ -1587,7 +1587,38 @@ pub struct Hello {
     /// the salt `hqc`; the id itself never leaves the machine. Absent from older workers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
+    /// The worktrees the worker made and still has on record, each with its origin (since
+    /// SPEC 0.323, sent with `capabilities.worktree_origins`): the hub shows their environments
+    /// as the worker resolves them ([`resolve_environment`]). Absent — none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<WorktreeOrigin>,
 }
+
+/// A worktree the worker made (SPEC §5.4, §14, since 0.323): its canonical path and that of
+/// its origin, from the worker's `created_workspaces.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorktreeOrigin {
+    pub path: String,
+    pub origin: String,
+}
+
+/// An entry of `hello.worktrees` the hub goes by: both paths absolute (an empty prefix would
+/// cover every folder, and a relative origin names none).
+pub fn valid_worktree_origin(w: &WorktreeOrigin) -> bool {
+    use std::path::{Component, Path};
+    let ok = |p: &str| {
+        Path::new(p).is_absolute()
+            && Path::new(p)
+                .components()
+                .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+    };
+    ok(&w.path) && ok(&w.origin)
+}
+
+/// Worktrees of worktrees followed at most (SPEC §14); a longer chain (or a loop) ends in
+/// `default`.
+pub const MAX_WORKTREE_DEPTH: usize = 16;
 
 /// The environment of a folder with no binding (SPEC §14).
 pub const DEFAULT_ENVIRONMENT: &str = "default";
@@ -1691,6 +1722,50 @@ pub fn binding_for<'a>(bindings: &'a [EnvBinding], path: &str) -> Option<&'a Env
         .iter()
         .filter(|b| path.starts_with(&b.path))
         .max_by_key(|b| std::path::Path::new(&b.path).components().count())
+}
+
+/// The environment of a worktree's folder `path` whose origin is in `origin_environment` (SPEC
+/// §14, since 0.323): a binding that covers the folder and lies at or inside it wins, else the
+/// origin's environment, as the worker resolves it. A binding of a folder above the worktree
+/// (one beside the origin, or the allowed root) does not take it from its origin.
+pub fn worktree_environment<'a>(
+    bindings: &'a [EnvBinding],
+    path: &str,
+    origin_environment: &'a str,
+) -> &'a str {
+    binding_for(bindings, path)
+        .filter(|b| std::path::Path::new(&b.path).starts_with(path))
+        .map_or(origin_environment, |b| b.environment.as_str())
+}
+
+/// The environment of `path` as a worker that sends `worktrees` resolves it (SPEC §14, since
+/// 0.323): a folder of one of its worktrees goes by a binding at or inside that worktree, else
+/// as the same folder of its origin, on to the root origin; any other folder by
+/// [`environment_for`].
+pub fn resolve_environment<'a>(
+    bindings: &'a [EnvBinding],
+    worktrees: &[WorktreeOrigin],
+    path: &str,
+) -> &'a str {
+    use std::path::{Path, PathBuf};
+    let mut at = PathBuf::from(path);
+    for _ in 0..=MAX_WORKTREE_DEPTH {
+        let b = binding_for(bindings, &at.to_string_lossy());
+        let wt = worktrees
+            .iter()
+            .filter(|w| valid_worktree_origin(w) && at.starts_with(&w.path))
+            .max_by_key(|w| Path::new(&w.path).components().count());
+        match wt {
+            Some(w) if !b.is_some_and(|b| Path::new(&b.path).starts_with(&w.path)) => {
+                at = match at.strip_prefix(&w.path) {
+                    Ok(rel) if !rel.as_os_str().is_empty() => Path::new(&w.origin).join(rel),
+                    _ => PathBuf::from(&w.origin),
+                };
+            }
+            _ => return b.map_or(DEFAULT_ENVIRONMENT, |b| b.environment.as_str()),
+        }
+    }
+    DEFAULT_ENVIRONMENT
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2855,6 +2930,60 @@ mod tests {
         );
         assert_eq!(env("/ab"), DEFAULT_ENVIRONMENT);
         assert_eq!(environment_for(&[], "/a"), DEFAULT_ENVIRONMENT);
+    }
+
+    /// SPEC 0.323: a worktree's folder keeps its origin's environment unless a binding at or
+    /// inside the folder names one.
+    #[test]
+    fn worktree_environment_lookup() {
+        let b = |path: &str, environment: &str| EnvBinding {
+            path: path.into(),
+            environment: environment.into(),
+        };
+        let bindings = [b("/w", "lab"), b("/w/o", "infra"), b("/w/o-x", "default")];
+        let env = |p: &str| worktree_environment(&bindings, p, "infra");
+        assert_eq!(
+            env("/w/o-y"),
+            "infra",
+            "the binding of /w is above the worktree"
+        );
+        assert_eq!(
+            env("/w/o-x"),
+            "default",
+            "a binding of the worktree's own path wins"
+        );
+        assert_eq!(env("/elsewhere/o-z"), "infra");
+        assert_eq!(worktree_environment(&[], "/w/o-y", "default"), "default");
+
+        // From the worktrees a worker reports.
+        let wt = |path: &str, origin: &str| WorktreeOrigin {
+            path: path.into(),
+            origin: origin.into(),
+        };
+        let reported = [
+            wt("/w/o-y", "/w/o"),
+            wt("/w/o-x", "/w/o"),
+            wt("/w/o-y-2", "/w/o-y"),
+        ];
+        let env = |p: &str| resolve_environment(&bindings, &reported, p);
+        assert_eq!(env("/w/o-y"), "infra");
+        assert_eq!(env("/w/o-y/sub"), "infra");
+        assert_eq!(env("/w/o-x"), "default");
+        assert_eq!(env("/w/o-y-2"), "infra", "on to the root origin");
+        assert_eq!(env("/w/o-z"), "lab", "not reported: by its path");
+        let junk = [
+            wt("", "/w/o"),
+            wt("/w/o-z", "rel"),
+            wt("/w/o-y", ""),
+            wt("/w/o-z/..", "/w/o"),
+        ];
+        assert_eq!(resolve_environment(&bindings, &junk, "/w/o-z"), "lab");
+        assert_eq!(resolve_environment(&bindings, &junk, "/w/o-y"), "lab");
+        let looped = [wt("/a", "/b"), wt("/b", "/a")];
+        assert_eq!(
+            resolve_environment(&bindings, &looped, "/a"),
+            DEFAULT_ENVIRONMENT
+        );
     }
 
     /// Workers before 0.56 send environment names only.

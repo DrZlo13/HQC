@@ -79,6 +79,7 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use hqc_proto::frame::{
     EnvBinding, EnvPermissions, EnvironmentInfo, Runtime, SessionStart, DEFAULT_ENVIRONMENT,
+    MAX_WORKTREE_DEPTH,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -1030,6 +1031,64 @@ pub struct Config {
     pub secrets: crate::secrets::Stores,
     /// The pins of the local MCP servers' tools: `$HQC_HOME/mcp-pins.json` (iteration 9).
     pub mcp_pins: PathBuf,
+    /// The worktrees this worker made, with their origins (SPEC §14, since 0.323): filled from
+    /// `created_workspaces.json` by `workspaces::Created`, empty until then.
+    pub worktrees: WorktreeOrigins,
+}
+
+/// The worktrees of `created_workspaces.json` by canonical path, each with the canonical path
+/// of its origin: a worktree's folder gets its origin's environment (SPEC §14). Never from the
+/// hub nor from the folder's own `.git` file, which its sessions can write (SPEC §2.1). Clones
+/// of a [`Config`] share it.
+#[derive(Debug, Clone, Default)]
+pub struct WorktreeOrigins(Arc<std::sync::RwLock<BTreeMap<PathBuf, PathBuf>>>);
+
+impl WorktreeOrigins {
+    /// Records `path` as a worktree of `origin`, or forgets it with `None`.
+    pub fn set(&self, path: &Path, origin: Option<&Path>) {
+        let mut m = self.0.write().unwrap();
+        match origin {
+            Some(o) => m.insert(path.to_path_buf(), o.to_path_buf()),
+            None => m.remove(path),
+        };
+    }
+
+    /// Every recorded worktree with its origin, for `hello` (SPEC §5.4).
+    pub fn list(&self) -> Vec<hqc_proto::frame::WorktreeOrigin> {
+        self.0
+            .read()
+            .unwrap()
+            .iter()
+            .filter_map(|(w, o)| {
+                Some(hqc_proto::frame::WorktreeOrigin {
+                    path: w.to_str()?.to_string(),
+                    origin: o.to_str()?.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// The recorded worktree that is or contains `path` (the deepest), with its origin.
+    fn containing(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+        self.0
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(w, _)| path.starts_with(w))
+            .max_by_key(|(w, _)| w.components().count())
+            .map(|(w, o)| (w.clone(), o.clone()))
+    }
+}
+
+/// How [`Config::resolve`] found a folder's environment.
+#[derive(Debug, Clone)]
+pub struct Resolved {
+    pub environment: Arc<Environment>,
+    /// The binding it went by, canonical now; `None`: `default`.
+    pub binding: Option<EnvBinding>,
+    /// For a folder of a worktree that takes its origin's environment: the same folder in the
+    /// root origin, whose binding that is.
+    pub origin: Option<PathBuf>,
 }
 
 /// What a session that may have secrets gets (SPEC §14, since 0.147): the stores, the keys
@@ -1290,6 +1349,7 @@ impl Config {
             ssh: crate::ssh::Store::in_home(&home),
             secrets: crate::secrets::Stores::in_home(&home),
             mcp_pins: home.join(crate::mcp::pins::FILE),
+            worktrees: WorktreeOrigins::default(),
             providers,
             acp_agents,
             codex,
@@ -1570,17 +1630,57 @@ impl Config {
     }
 
     /// The environment of a canonical folder (SPEC §14): the binding with the longest path
-    /// that contains it, by components, else `default`. Binding paths are canonicalized again
-    /// here, so a binding through a symlink made after the start names its target.
+    /// that contains it, by components, else `default`; for a folder of a worktree this worker
+    /// made, a binding at or inside the worktree, else its origin's environment (since 0.323).
+    /// Binding paths are canonicalized again here, so a binding through a symlink made after
+    /// the start names its target.
     pub fn environment(&self, path: &Path) -> Arc<Environment> {
-        self.binding(path)
-            .as_ref()
-            .and_then(|b| self.environments.iter().find(|e| e.name == b.environment))
-            .unwrap_or(&self.default_environment)
-            .clone()
+        self.resolve(path).environment
     }
 
-    /// The binding [`Config::environment`] goes by, with its path canonical now.
+    /// [`Config::environment`] with what it went by. A worktree of a worktree goes on to its
+    /// origin, up to the root origin.
+    pub fn resolve(&self, path: &Path) -> Resolved {
+        let mut at = path.to_path_buf();
+        let mut origin = None;
+        for _ in 0..=MAX_WORKTREE_DEPTH {
+            let binding = self.binding(&at);
+            match self.worktrees.containing(&at) {
+                Some((wt, o))
+                    if !binding
+                        .as_ref()
+                        .is_some_and(|b| Path::new(&b.path).starts_with(&wt)) =>
+                {
+                    at = match at.strip_prefix(&wt) {
+                        Ok(rel) if !rel.as_os_str().is_empty() => o.join(rel),
+                        _ => o,
+                    };
+                    origin = Some(at.clone());
+                }
+                _ => {
+                    let environment = binding
+                        .as_ref()
+                        .and_then(|b| self.environments.iter().find(|e| e.name == b.environment))
+                        .unwrap_or(&self.default_environment)
+                        .clone();
+                    return Resolved {
+                        environment,
+                        binding,
+                        origin,
+                    };
+                }
+            }
+        }
+        tracing::warn!(path = %path.display(), "worktree origins too deep: default environment");
+        Resolved {
+            environment: self.default_environment.clone(),
+            binding: None,
+            origin,
+        }
+    }
+
+    /// The binding that covers `path`, with its path canonical now; for a worktree's folder
+    /// [`Config::resolve`] may go by its origin's instead.
     pub fn binding(&self, path: &Path) -> Option<EnvBinding> {
         let bindings: Vec<EnvBinding> = self
             .env_bindings
@@ -1804,6 +1904,87 @@ mod tests {
         };
         s.workspace_path = Some(ws.display().to_string());
         s.clone()
+    }
+
+    /// SPEC 0.323: a session in a worktree this worker made runs in its origin's environment
+    /// (local MCP servers included), unless a binding at or inside the worktree names one; a
+    /// binding above the worktree does not take it from its origin.
+    #[test]
+    fn worktree_takes_its_origins_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for d in ["p/o/pub", "p/o-wt/pub", "p/o-own", "p/o-wt2", "p/plain"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let c = Config::parse(&format!(
+            r#"hub_url = "https://h"
+allowed_roots = [{root:?}]
+[environments.infra.mcp_servers.tool]
+command = "/bin/true"
+[environments.lab]
+[[env_bindings]]
+path = "{root}/p"
+environment = "lab"
+[[env_bindings]]
+path = "{root}/p/o"
+environment = "infra"
+[[env_bindings]]
+path = "{root}/p/o/pub"
+environment = "default"
+[[env_bindings]]
+path = "{root}/p/o-own"
+environment = "lab"
+"#,
+            root = root.display()
+        ))
+        .unwrap();
+        c.worktrees
+            .set(&root.join("p/o-wt"), Some(&root.join("p/o")));
+        c.worktrees
+            .set(&root.join("p/o-own"), Some(&root.join("p/o")));
+        c.worktrees
+            .set(&root.join("p/o-wt2"), Some(&root.join("p/o-wt")));
+        let env = |p: &str| c.environment(&root.join(p)).name.clone();
+        assert_eq!(
+            env("p/o-wt"),
+            "infra",
+            "the binding of p is above the worktree"
+        );
+        assert_eq!(
+            env("p/o-wt/pub"),
+            "default",
+            "as the same folder of the origin"
+        );
+        assert_eq!(
+            env("p/o-own"),
+            "lab",
+            "a binding of the worktree's own path wins"
+        );
+        assert_eq!(
+            env("p/o-wt2"),
+            "infra",
+            "a worktree of a worktree: the root origin"
+        );
+        assert_eq!(env("p/plain"), "lab");
+        let r = c.resolve(&root.join("p/o-wt2"));
+        assert_eq!(r.origin, Some(root.join("p/o")));
+        assert_eq!(
+            r.binding.unwrap().path,
+            root.join("p/o").display().to_string()
+        );
+
+        let mut s = start(&root.join("p/o-wt"));
+        s.owner_is_worker_owner = true;
+        s.restricted = false;
+        let spec = c.check_start(&s).unwrap();
+        assert_eq!(spec.environment.name, "infra");
+        assert_eq!(spec.local_mcp.unwrap().environment, "infra");
+        let spec = c.check_start(&start(&root.join("p/o-own"))).unwrap();
+        assert_eq!(spec.environment.name, "lab");
+        // Forgotten (removed), the folder goes by its own path again.
+        c.worktrees.set(&root.join("p/o-wt"), None);
+        assert_eq!(env("p/o-wt"), "lab");
+        assert_eq!(env("p/o-wt2"), "lab", "its origin is no worktree any more");
     }
 
     /// SPEC 0.314: `session.start.agent_api` reaches the adapter only for an unrestricted session

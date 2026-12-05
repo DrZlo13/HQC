@@ -160,6 +160,9 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   /** The environment of `path` by the bindings: the longest bound folder containing it. */
   const environmentOf = (path) =>
     ENV_BINDINGS.filter((b) => path === b.path || path.startsWith(`${b.path}/`)).sort((a, b) => b.path.length - a.path.length)[0]?.environment ?? 'default';
+  /** A worktree's (SPEC 0.323): its origin's, unless a binding at or inside `path` names one. */
+  const worktreeEnvironmentOf = (path, origin) =>
+    ENV_BINDINGS.some((b) => b.path === path || b.path.startsWith(`${path}/`)) ? environmentOf(path) : origin.environment;
   const vapidPublicKey = generateKeyPairSync('ec', { namedCurve: 'P-256' })
     .publicKey.export({ format: 'jwk' });
   const vapid = Buffer.concat([
@@ -1336,7 +1339,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       }
       const path = `${ws.path}-${branch.replace(/\//g, '-')}`;
       const w = {
-        ...ws, id: randomUUID(), path, environment: environmentOf(path), label: '', kind: 'worktree', origin_workspace_id: ws.id, branch,
+        ...ws, id: randomUUID(), path, environment: worktreeEnvironmentOf(path, ws), label: '', kind: 'worktree', origin_workspace_id: ws.id, branch,
         ephemeral: true, created_by_hqc: true, mirror_enabled: false, hqc_rules: 0, state: 'ready',
         created_at: now(), updated_at: now(),
       };
@@ -1407,7 +1410,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       });
     }
     const w = {
-      ...ex['api.workspace'], id: randomUUID(), project_id: pr.id, worker_id: body.worker_id, path, environment: environmentOf(path),
+      ...ex['api.workspace'], id: randomUUID(), project_id: pr.id, worker_id: body.worker_id, path, environment: origin ? worktreeEnvironmentOf(path, origin) : environmentOf(path),
       // Mirrored by default (T21); only the explicit import brings sessions in the mock.
       label: String(body?.label ?? ''), mirror_enabled: body?.mirror_enabled !== false,
       created_at: now(), updated_at: now(),
@@ -1772,7 +1775,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   route('GET', '/api/mock/artifacts/:id', (p) => ({ artifact_id: p.id, note: 'mock artifact' }));
   // Workers as the hub lists them (SPEC §6): `revoked` only with `include_revoked=1`.
   const allWorkers = () =>
-    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', environments: ['default'], config: AGY_CONFIG }], codex: { version: '0.172.0', signed_in: true, environments: ['default'], models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
+    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', environments: ['default'], config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, environments: ['default'], models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
       revoked.has(w.id) ? { ...w, status: 'revoked', revoked_at: new Date().toISOString() } : w,
     );
   route('GET', '/api/workers', (_, __, q) => ({

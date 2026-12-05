@@ -1220,6 +1220,7 @@ async fn bare_connection(
         session_secrets: false,
         browser: false,
         machine_id: None,
+        worktrees: vec![],
     };
     let conn = Connection::new(
         hub.url(),

@@ -3,9 +3,31 @@
 //! that session. Another session's agent, same OS user, can read the token from the agent's
 //! command line, but its own processes descend from its own agent.
 
-/// The parent of `pid`; `None` if it is gone or cannot be read.
+/// A process by its number and its start time: a number alone may be another process's once
+/// the first one has exited and been reaped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Proc {
+    pub pid: u32,
+    /// When it started, in the system's own unit (microseconds since the epoch on macOS, clock
+    /// ticks since boot on Linux): only compared.
+    pub start: u64,
+}
+
+impl Proc {
+    /// Process `pid` as it is now; `None` if it is gone or cannot be read.
+    pub fn of(pid: u32) -> Option<Self> {
+        info(pid).map(|(start, _)| Self { pid, start })
+    }
+
+    /// The process still runs: its number is not another process's now.
+    pub fn alive(&self) -> bool {
+        info(self.pid).is_some_and(|(start, _)| start == self.start)
+    }
+}
+
+/// The start time and the parent of `pid`, read at once; `None` if it is gone or cannot be read.
 #[cfg(target_os = "macos")]
-pub fn parent(pid: u32) -> Option<u32> {
+fn info(pid: u32) -> Option<(u64, u32)> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let n = unsafe {
@@ -17,22 +39,32 @@ pub fn parent(pid: u32) -> Option<u32> {
             size,
         )
     };
-    (n == size).then_some(info.pbi_ppid)
+    (n == size).then(|| {
+        (
+            info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            info.pbi_ppid,
+        )
+    })
+}
+
+/// The start time and the parent of `pid`, read at once; `None` if it is gone or cannot be read.
+#[cfg(target_os = "linux")]
+fn info(pid: u32) -> Option<(u64, u32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (comm) state ppid ... starttime(22) ...`; `comm` may contain spaces and parentheses.
+    let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    Some((fields.get(19)?.parse().ok()?, fields.get(1)?.parse().ok()?))
+}
+
+/// Elsewhere nothing is known of a process, and no connection is accepted.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn info(_pid: u32) -> Option<(u64, u32)> {
+    None
 }
 
 /// The parent of `pid`; `None` if it is gone or cannot be read.
-#[cfg(target_os = "linux")]
 pub fn parent(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // `pid (comm) state ppid ...`; `comm` may contain spaces and parentheses.
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-/// Elsewhere the parent is not known, and no connection is accepted.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn parent(_pid: u32) -> Option<u32> {
-    None
+    info(pid).map(|(_, ppid)| ppid)
 }
 
 /// The executable `pid` runs; `None` if it is gone or cannot be read.
@@ -74,16 +106,27 @@ pub fn runs(pid: u32, program: &std::path::Path) -> bool {
 /// Longest chain of parents walked from a peer to its agent.
 const MAX_DEPTH: usize = 32;
 
-/// `pid` and its parents, nearest first, up to [`MAX_DEPTH`] of them; the walk stops before
-/// pid 1 (launchd or init is nobody's agent).
-pub fn ancestors(pid: u32) -> Vec<u32> {
-    let mut chain = vec![pid];
-    let mut p = pid;
-    while chain.len() < MAX_DEPTH {
-        match parent(p) {
-            Some(next) if next != p && next > 1 => {
-                chain.push(next);
-                p = next;
+/// `peer` and its parents, nearest first, up to [`MAX_DEPTH`] of them; the walk stops before
+/// pid 1 (launchd or init is nobody's agent). Empty when `peer` is gone or its number is
+/// another process's now. A parent that started after its child is not that child's parent but
+/// a process that took the number of one that exited during the walk: the walk stops there.
+pub fn ancestors(peer: Proc) -> Vec<Proc> {
+    let Some((start, mut ppid)) = info(peer.pid) else {
+        return vec![];
+    };
+    if start != peer.start {
+        return vec![];
+    }
+    let mut chain = vec![peer];
+    while chain.len() < MAX_DEPTH && ppid > 1 {
+        let child = chain[chain.len() - 1];
+        if ppid == child.pid {
+            break;
+        }
+        match info(ppid) {
+            Some((start, next)) if start <= child.start => {
+                chain.push(Proc { pid: ppid, start });
+                ppid = next;
             }
             _ => break,
         }
@@ -91,9 +134,9 @@ pub fn ancestors(pid: u32) -> Vec<u32> {
     chain
 }
 
-/// `pid` is `ancestor` or one of its descendants.
-pub fn descends_from(pid: u32, ancestor: u32) -> bool {
-    ancestors(pid).contains(&ancestor)
+/// `peer` is `ancestor` or one of its descendants, both as they were recorded.
+pub fn descends_from(peer: Proc, ancestor: Proc) -> bool {
+    ancestors(peer).contains(&ancestor)
 }
 
 #[cfg(test)]
@@ -102,21 +145,55 @@ mod tests {
 
     #[test]
     fn ancestry() {
-        let me = std::process::id();
+        let me = Proc::of(std::process::id()).unwrap();
+        assert!(me.alive());
         assert!(descends_from(me, me));
-        let parent_pid = parent(me).expect("our parent");
-        assert!(descends_from(me, parent_pid));
+        let up = Proc::of(parent(me.pid).expect("our parent")).unwrap();
+        assert!(descends_from(me, up));
         let mut child = std::process::Command::new("sleep")
             .arg("30")
             .spawn()
             .unwrap();
-        let c = child.id();
-        assert_eq!(parent(c), Some(me));
+        let c = Proc::of(child.id()).unwrap();
+        assert_eq!(parent(c.pid), Some(me.pid));
         assert!(descends_from(c, me), "a child descends from us");
         assert!(!descends_from(me, c), "we do not descend from our child");
-        assert!(!descends_from(me, 1), "launchd / init is never walked into");
+        let init = Proc { pid: 1, start: 0 };
+        assert!(
+            !descends_from(me, init),
+            "launchd / init is never walked into"
+        );
         assert_eq!(ancestors(c)[..2], [c, me], "nearest first");
         assert!(ancestors(c).len() <= MAX_DEPTH);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!c.alive(), "reaped: its number proves nothing");
+        assert!(ancestors(c).is_empty());
+        assert!(!descends_from(c, me));
+    }
+
+    /// The same number with another start time is another process: one that took the number
+    /// of one that exited (SPEC §7.2).
+    #[test]
+    fn a_number_with_another_start_time_is_another_process() {
+        let me = Proc::of(std::process::id()).unwrap();
+        let reused = Proc {
+            start: me.start + 1,
+            ..me
+        };
+        assert!(!reused.alive());
+        assert!(ancestors(reused).is_empty(), "the peer is not that process");
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let c = Proc::of(child.id()).unwrap();
+        assert!(c.start >= me.start, "a child starts after its parent");
+        assert!(
+            !descends_from(c, reused),
+            "an agent recorded with another start time is not an ancestor"
+        );
+        assert!(descends_from(c, me));
         child.kill().unwrap();
         child.wait().unwrap();
     }

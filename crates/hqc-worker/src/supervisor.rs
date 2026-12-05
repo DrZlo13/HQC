@@ -3902,8 +3902,9 @@ impl Session {
         }
         // An agent may wait for its MCP servers before the start returns (SPEC §7.2).
         let (mcp, id) = (self.link.mcp.clone(), self.id);
-        self.adapter
-            .on_spawn(Arc::new(move |pid| mcp.set_pid(id, Some(pid))));
+        self.adapter.on_spawn(Arc::new(move |pid| {
+            mcp.set_pid(id, crate::mcp::procs::Proc::of(pid))
+        }));
         // `mode: resume` from the hub, or this process ran the agent before (kill, idle
         // timeout, crash). The Claude Code adapter checks for the transcript either way.
         let mode = self.start_mode();
@@ -3955,7 +3956,9 @@ impl Session {
                 self.permission_mode = Some(mode);
                 self.asked_mode = mode;
                 // Its MCP server is accepted only from inside this process (SPEC §7.2).
-                self.link.mcp().set_pid(self.id, self.adapter.pid());
+                // With its start time: its number after it exits proves nothing.
+                let agent = self.adapter.pid().and_then(crate::mcp::procs::Proc::of);
+                self.link.mcp().set_pid(self.id, agent);
                 self.set_state(ProcessState::Running);
                 Ok(())
             }

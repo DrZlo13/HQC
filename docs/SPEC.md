@@ -6041,7 +6041,13 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   agent process: the peer's pid comes from the kernel (`LOCAL_PEEREPID` on macOS,
   `SO_PEERCRED` on Linux) when the connection is accepted, and its parents are walked
   (`proc_pidinfo` / `/proc/<pid>/stat`, at most 32 levels) up to the pid the adapter started
-  (`Adapter::pid`; a hello waits up to 10 s for it while the agent starts; an adapter that
+  (since 0.326 a process is its pid with its start time, `pbi_start_tvsec`/`usec` on macOS,
+  `starttime` on Linux, read when the connection is accepted and when the agent is recorded,
+  and compared each time the daemon trusts the pid: at the hello, on every call, for a
+  script's connection; a peer that is gone or whose pid now has another start time is refused,
+  an agent pid reused after its exit is no ancestor, and the walk stops at a parent that
+  started after its child, a pid taken over during the walk;
+  `Adapter::pid`; a hello waits up to 10 s for it while the agent starts; an adapter that
   reports no process gets no MCP server). Since 0.326 the ACP adapter reports the process as
   soon as it is spawned, before `session/new` or `session/load` is answered: an agent may start
   its MCP servers there and wait for them (§8.2). Also since 0.326, in an ACP session only, a
@@ -10766,8 +10772,11 @@ the servers again for the prompt with the `env` it stored with the conversation,
 which the conversation had from its start, got the token of that first start. §7.2: the ACP
 adapter reports its process when spawned (`Adapter::on_spawn`), and in an ACP session a hello
 with a token of no running session is taken for the session whose agent is the peer's nearest
-ancestor, with that agent's token; Claude Code and Codex sessions are unchanged. §8.2: what
-Antigravity CLI does with stored `mcpServers`.
+ancestor, with that agent's token; Claude Code and Codex sessions are unchanged. A garbage
+token is no longer refused outright there, so a reused pid would bind it: the daemon now knows
+every peer and agent by its pid and start time, and a pid with another start time, or a gone
+peer, proves nothing (in every runtime). §8.2: what Antigravity CLI does with stored
+`mcpServers`.
 ### 0.324 → 0.325 (a local MCP server knows its session)
 A local `stdio` MCP server could not tell which session it served, so a server that keeps state
 per session (an editor of its own for each one) had nothing to key it on. §14: its environment

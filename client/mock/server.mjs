@@ -1775,7 +1775,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   route('GET', '/api/mock/artifacts/:id', (p) => ({ artifact_id: p.id, note: 'mock artifact' }));
   // Workers as the hub lists them (SPEC §6): `revoked` only with `include_revoked=1`.
   const allWorkers = () =>
-    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', environments: ['default'], config: AGY_CONFIG }], codex: { version: '0.172.0', signed_in: true, environments: ['default'], models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
+    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', environments: ['default'], config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, environments: ['default'], models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
       revoked.has(w.id) ? { ...w, status: 'revoked', revoked_at: new Date().toISOString() } : w,
     );
   route('GET', '/api/workers', (_, __, q) => ({

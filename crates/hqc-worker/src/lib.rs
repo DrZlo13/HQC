@@ -125,6 +125,9 @@ impl Worker {
             // `approver_mode` on its requests (SPEC 0.300); without it the hub hands no request
             // of the session to an approver.
             o.insert("approver".into(), true.into());
+            // A worktree's folder runs in its origin's environment, and `worktrees` lists the
+            // ones on record (SPEC 0.323); the hub shows an older worker's by their paths.
+            o.insert("worktree_origins".into(), true.into());
         }
         // Workspaces are hub objects (SPEC §3); only `allowed_roots` bounds them here.
         Hello {
@@ -148,6 +151,7 @@ impl Worker {
             session_secrets: self.config.session_secrets,
             browser: self.config.browser,
             machine_id: self.machine_id.clone(),
+            worktrees: self.config.worktrees.list(),
         }
     }
 
@@ -241,7 +245,7 @@ impl Worker {
             .map(|rx| tokio::spawn(worker_log::forward(rx, link.clone(), log_stop.clone())));
         let (inbound_tx, inbound_rx) = mpsc::channel(256);
         let inbound_tx_mirror = inbound_tx.clone();
-        let conn = Connection::new(
+        let mut conn = Connection::new(
             self.config.hub_url.clone(),
             self.token.clone(),
             self.hello(),
@@ -251,6 +255,7 @@ impl Worker {
             status,
             self.conn.clone(),
         );
+        conn.worktrees = Some(self.config.worktrees.clone());
         let conn_stop = CancellationToken::new();
         let conn_task = tokio::spawn(conn.run(conn_stop.clone()));
 

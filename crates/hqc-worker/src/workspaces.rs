@@ -1534,6 +1534,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ws.cfg.environment(&deeper).name, "infra");
+        // `hello` lists them for the hub (SPEC §5.4).
+        let mut listed: Vec<(String, String)> = ws
+            .cfg
+            .worktrees
+            .list()
+            .into_iter()
+            .map(|w| (w.path, w.origin))
+            .collect();
+        listed.sort();
+        let s = |p: &Path| p.display().to_string();
+        assert_eq!(
+            listed,
+            [(s(&wt), s(&c6)), (s(&deeper), s(&wt)), (s(&lab), s(&c6)),]
+        );
 
         // Read again from the file, as a restarted worker or `hqc-worker env which` does.
         let again = fx.config(&format!(

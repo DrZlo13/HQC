@@ -1718,6 +1718,9 @@ export class AppState {
   codexes = new Map<string, CodexInfo>();
   /** Each worker's `env_bindings` (SPEC §14), by worker id. */
   envBindings = new Map<string, EnvBinding[]>();
+  /** The workers that run a worktree in its origin's environment (`worktree_origins`, SPEC
+   *  0.323), by id. */
+  worktreeOrigins = new Set<string>();
 
   async loadWorkers(): Promise<void> {
     const ws = await this.api.workers();
@@ -1732,13 +1735,15 @@ export class AppState {
     );
     this.codexes = new Map(ws.flatMap((w) => (w.capabilities?.codex ? [[w.id, w.capabilities.codex] as const] : [])));
     this.envBindings = new Map(ws.map((w) => [w.id, w.env_bindings ?? []]));
+    this.worktreeOrigins = new Set(ws.filter((w) => w.capabilities?.worktree_origins === true).map((w) => w.id));
     this.changed();
   }
 
   /** The environment a new session's folder is in, as its worker's bindings give it: the
-   *  workspace's, or for a new worktree (SPEC 0.265) the origin's unless a binding of the folder
-   *  the hub names for it, `<origin>-<branch>`, names another (0.323). The worker decides at the
-   *  start; this only keeps the client from offering an agent that would fail there. */
+   *  workspace's, or for a new worktree (SPEC 0.265) that of the folder the hub names for it,
+   *  `<origin>-<branch>`: since 0.323, on a worker that says `worktree_origins`, the origin's
+   *  unless a binding at or inside that folder names another. The worker decides at the start;
+   *  this only keeps the client from offering an agent that would fail there. */
   newSessionEnvironment(d: NewSessionDraft): string | undefined {
     const id = this.newSessionWorkspace(d);
     const w = this.workspaces.get(d.projectId)?.find((x) => x.id === id);
@@ -1746,7 +1751,9 @@ export class AppState {
     if (!d.worktree || w.kind === 'worktree') return w.environment;
     // Without a branch, `hqc/session-N`: N, not known yet, names no binding of its own.
     const branch = d.worktree.branch.trim() || 'hqc/session-N';
-    return worktreeEnvironment(this.envBindings.get(w.worker_id) ?? [], `${w.path.replace(/\/+$/, '')}-${branch.replace(/\//g, '-')}`, w.environment);
+    const bindings = this.envBindings.get(w.worker_id) ?? [];
+    const path = `${w.path.replace(/\/+$/, '')}-${branch.replace(/\//g, '-')}`;
+    return this.worktreeOrigins.has(w.worker_id) ? worktreeEnvironment(bindings, path, w.environment) : environmentFor(bindings, path);
   }
 
   /** Why agent `agent` (an ACP agent's name, or Codex) may not start in environment `env` of

@@ -714,7 +714,9 @@ async fn on_hello(
     };
     let restarted = previous_boot != Some(h.boot_id);
     // The environment each workspace shows follows the worker's bindings (T43).
-    let changed = db::set_workspace_environments(&app.db, conn.worker_id, &h.env_bindings).await?;
+    let worktrees = db::worktree_origins(&h.capabilities).then_some(h.worktrees.as_slice());
+    let changed =
+        db::set_workspace_environments(&app.db, conn.worker_id, &h.env_bindings, worktrees).await?;
     if changed > 0 {
         tracing::info!(worker_id = %conn.worker_id, changed, "workspace environments from hello");
     }

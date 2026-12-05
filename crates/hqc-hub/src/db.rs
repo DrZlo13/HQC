@@ -1284,25 +1284,27 @@ pub fn env_bindings(v: Value) -> Vec<hqc_proto::frame::EnvBinding> {
 }
 
 /// Sets `environment` of the worker's workspaces from the bindings of its `hello` (SPEC §3
-/// Workspace, §14: a display; the worker resolves sessions' environments itself), a worktree's
-/// from its origin's unless a binding at or inside it names one (since 0.323). Returns how
-/// many changed.
+/// Workspace, §14: a display, which a mirror move also compares; the worker resolves sessions'
+/// environments itself). `worktrees`: those the worker reported in `hello`, `None` for a worker
+/// without `capabilities.worktree_origins` (before 0.323), which resolves every folder by its
+/// path. Returns how many changed.
 pub async fn set_workspace_environments(
     db: &PgPool,
     worker_id: Uuid,
     bindings: &[hqc_proto::frame::EnvBinding],
+    worktrees: Option<&[hqc_proto::frame::WorktreeOrigin]>,
 ) -> sqlx::Result<usize> {
-    let rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT w.id, w.path, w.environment, o.path FROM workspaces w
-         LEFT JOIN workspaces o ON o.id = w.origin_workspace_id
-         WHERE w.worker_id = $1",
-    )
-    .bind(worker_id)
-    .fetch_all(db)
-    .await?;
+    let rows: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT id, path, environment FROM workspaces WHERE worker_id = $1")
+            .bind(worker_id)
+            .fetch_all(db)
+            .await?;
     let mut changed = 0;
-    for (id, path, old, origin) in rows {
-        let env = workspace_environment(bindings, &path, origin.as_deref());
+    for (id, path, old) in rows {
+        let env = match worktrees {
+            Some(w) => hqc_proto::frame::resolve_environment(bindings, w, &path),
+            None => hqc_proto::frame::environment_for(bindings, &path),
+        };
         if env != old {
             sqlx::query("UPDATE workspaces SET environment = $2, updated_at = now() WHERE id = $1")
                 .bind(id)
@@ -1315,19 +1317,10 @@ pub async fn set_workspace_environments(
     Ok(changed)
 }
 
-/// The environment of a workspace at `path` by the worker's bindings, as the worker resolves
-/// it (SPEC §14): a worktree's (`origin`: its origin's path; an origin is no worktree, §3) is
-/// its origin's unless a binding at or inside it names one.
-fn workspace_environment<'a>(
-    bindings: &'a [hqc_proto::frame::EnvBinding],
-    path: &str,
-    origin: Option<&str>,
-) -> &'a str {
-    let at = |p| hqc_proto::frame::environment_for(bindings, p);
-    match origin {
-        Some(o) => hqc_proto::frame::worktree_environment(bindings, path, at(o)),
-        None => at(path),
-    }
+/// `capabilities.worktree_origins` of a worker's `hello` (SPEC §5.4, since 0.323): it runs a
+/// worktree's folder in its origin's environment and reports its worktrees.
+pub fn worktree_origins(capabilities: &Value) -> bool {
+    capabilities["worktree_origins"] == true
 }
 
 /// Two folders overlap when they are the same or one lies inside the other (compared by
@@ -1417,12 +1410,13 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     if let Some(w) = existing.iter().find(|w| paths_overlap(&w.path, n.path)) {
         return Ok(WorkspaceInsert::Conflict(w.clone()));
     }
-    let bindings: Option<Value> =
-        sqlx::query_scalar("SELECT env_bindings FROM workers WHERE id = $1")
+    let worker: Option<(Value, Value)> =
+        sqlx::query_as("SELECT env_bindings, capabilities FROM workers WHERE id = $1")
             .bind(n.worker_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let bindings = env_bindings(bindings.unwrap_or_default());
+    let (bindings, capabilities) = worker.unwrap_or_default();
+    let bindings = env_bindings(bindings);
     let (kind, url, branch, origin, new_branch, base) = match n.source {
         Source::Dir => ("dir", None, None, None, false, None),
         Source::Clone { url, branch } => ("clone", Some(url), branch, None, false, None),
@@ -1455,11 +1449,18 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     .bind(n.path)
     .bind(n.label)
     .bind(n.mirror_enabled)
-    .bind(workspace_environment(
-        &bindings,
-        n.path,
-        origin.and_then(|o| existing.iter().find(|w| w.id == o).map(|w| w.path.as_str())),
-    ))
+    // A new worktree of a worker that runs it in its origin's environment shows the origin's
+    // (SPEC §14, since 0.323); the worker records it before `git worktree add`.
+    .bind(
+        match origin
+            .and_then(|o| existing.iter().find(|w| w.id == o))
+            .filter(|_| worktree_origins(&capabilities))
+        {
+            Some(o) => hqc_proto::frame::worktree_environment(&bindings, n.path, &o.environment)
+                .to_string(),
+            None => hqc_proto::frame::environment_for(&bindings, n.path).to_string(),
+        },
+    )
     .bind(kind)
     .bind(made)
     .bind(

@@ -79,6 +79,7 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use hqc_proto::frame::{
     EnvBinding, EnvPermissions, EnvironmentInfo, Runtime, SessionStart, DEFAULT_ENVIRONMENT,
+    MAX_WORKTREE_DEPTH,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -1052,6 +1053,21 @@ impl WorktreeOrigins {
         };
     }
 
+    /// Every recorded worktree with its origin, for `hello` (SPEC §5.4).
+    pub fn list(&self) -> Vec<hqc_proto::frame::WorktreeOrigin> {
+        self.0
+            .read()
+            .unwrap()
+            .iter()
+            .filter_map(|(w, o)| {
+                Some(hqc_proto::frame::WorktreeOrigin {
+                    path: w.to_str()?.to_string(),
+                    origin: o.to_str()?.to_string(),
+                })
+            })
+            .collect()
+    }
+
     /// The recorded worktree that is or contains `path` (the deepest), with its origin.
     fn containing(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
         self.0
@@ -1074,10 +1090,6 @@ pub struct Resolved {
     /// root origin, whose binding that is.
     pub origin: Option<PathBuf>,
 }
-
-/// Worktrees of worktrees followed at most; a longer chain (or a loop in a hand-edited file)
-/// ends in `default`.
-const MAX_WORKTREE_DEPTH: usize = 16;
 
 /// What a session that may have secrets gets (SPEC §14, since 0.147): the stores, the keys
 /// kept for its workspace (none for a session without one) and, with `vault` on, the `rbw` its

@@ -1044,6 +1044,7 @@ export type Hello = {
   session_secrets?: boolean,
   browser?: boolean,
   machine_id?: string | null,
+  worktrees?: Array<WorktreeOrigin>,
 };
 
 export type HubFrame = {
@@ -2418,3 +2419,8 @@ export type WorkspaceSource = {
 };
 
 export type WorkspaceState = "creating" | "ready" | "failed";
+
+export type WorktreeOrigin = {
+  path: string,
+  origin: string,
+};

@@ -1587,7 +1587,25 @@ pub struct Hello {
     /// the salt `hqc`; the id itself never leaves the machine. Absent from older workers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
+    /// The worktrees the worker made and still has on record, each with its origin (since
+    /// SPEC 0.323, sent with `capabilities.worktree_origins`): the hub shows their environments
+    /// as the worker resolves them ([`resolve_environment`]). Absent — none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<WorktreeOrigin>,
 }
+
+/// A worktree the worker made (SPEC §5.4, §14, since 0.323): its canonical path and that of
+/// its origin, from the worker's `created_workspaces.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorktreeOrigin {
+    pub path: String,
+    pub origin: String,
+}
+
+/// Worktrees of worktrees followed at most (SPEC §14); a longer chain (or a loop) ends in
+/// `default`.
+pub const MAX_WORKTREE_DEPTH: usize = 16;
 
 /// The environment of a folder with no binding (SPEC §14).
 pub const DEFAULT_ENVIRONMENT: &str = "default";
@@ -1705,6 +1723,36 @@ pub fn worktree_environment<'a>(
     binding_for(bindings, path)
         .filter(|b| std::path::Path::new(&b.path).starts_with(path))
         .map_or(origin_environment, |b| b.environment.as_str())
+}
+
+/// The environment of `path` as a worker that sends `worktrees` resolves it (SPEC §14, since
+/// 0.323): a folder of one of its worktrees goes by a binding at or inside that worktree, else
+/// as the same folder of its origin, on to the root origin; any other folder by
+/// [`environment_for`].
+pub fn resolve_environment<'a>(
+    bindings: &'a [EnvBinding],
+    worktrees: &[WorktreeOrigin],
+    path: &str,
+) -> &'a str {
+    use std::path::{Path, PathBuf};
+    let mut at = PathBuf::from(path);
+    for _ in 0..=MAX_WORKTREE_DEPTH {
+        let b = binding_for(bindings, &at.to_string_lossy());
+        let wt = worktrees
+            .iter()
+            .filter(|w| at.starts_with(&w.path))
+            .max_by_key(|w| Path::new(&w.path).components().count());
+        match wt {
+            Some(w) if !b.is_some_and(|b| Path::new(&b.path).starts_with(&w.path)) => {
+                at = match at.strip_prefix(&w.path) {
+                    Ok(rel) if !rel.as_os_str().is_empty() => Path::new(&w.origin).join(rel),
+                    _ => PathBuf::from(&w.origin),
+                };
+            }
+            _ => return b.map_or(DEFAULT_ENVIRONMENT, |b| b.environment.as_str()),
+        }
+    }
+    DEFAULT_ENVIRONMENT
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2893,6 +2941,28 @@ mod tests {
         );
         assert_eq!(env("/elsewhere/o-z"), "infra");
         assert_eq!(worktree_environment(&[], "/w/o-y", "default"), "default");
+
+        // From the worktrees a worker reports.
+        let wt = |path: &str, origin: &str| WorktreeOrigin {
+            path: path.into(),
+            origin: origin.into(),
+        };
+        let reported = [
+            wt("/w/o-y", "/w/o"),
+            wt("/w/o-x", "/w/o"),
+            wt("/w/o-y-2", "/w/o-y"),
+        ];
+        let env = |p: &str| resolve_environment(&bindings, &reported, p);
+        assert_eq!(env("/w/o-y"), "infra");
+        assert_eq!(env("/w/o-y/sub"), "infra");
+        assert_eq!(env("/w/o-x"), "default");
+        assert_eq!(env("/w/o-y-2"), "infra", "on to the root origin");
+        assert_eq!(env("/w/o-z"), "lab", "not reported: by its path");
+        let looped = [wt("/a", "/b"), wt("/b", "/a")];
+        assert_eq!(
+            resolve_environment(&bindings, &looped, "/a"),
+            DEFAULT_ENVIRONMENT
+        );
     }
 
     /// Workers before 0.56 send environment names only.

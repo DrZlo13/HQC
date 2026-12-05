@@ -53,6 +53,8 @@ pub struct UserRow {
     pub agent_reactions: Option<sqlx::types::Json<Vec<hqc_proto::event::AgentReactionOption>>>,
     /// The user lets agents react (SPEC 0.311).
     pub agent_reactions_enabled: bool,
+    /// The user's Claude Code agents get the task tools (SPEC §3 User).
+    pub task_tools: bool,
 }
 
 #[derive(Debug, Clone, FromRow, serde::Serialize)]

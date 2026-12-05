@@ -1944,6 +1944,12 @@ export class AppState {
     this.changed();
   }
 
+  /** Give Claude Code agents the task tools or not: an agent takes it when it next starts. */
+  async setTaskTools(on: boolean): Promise<void> {
+    this.me = await this.api.setTaskTools(on);
+    this.changed();
+  }
+
   /** The quick messages a project's composer offers (SPEC §6): the user's own first, then the
    *  project's, a text in both once, at its place in the user's list. */
   quickMessages(project: Project): string[] {

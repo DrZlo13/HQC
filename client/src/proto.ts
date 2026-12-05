@@ -1903,6 +1903,8 @@ export interface Me {
   agent_reactions: AgentReactionOption[];
   /** The user lets agents react (SPEC 0.311); true from hubs before it. */
   agent_reactions_enabled: boolean;
+  /** The user's Claude Code agents get the task tools (SPEC §3 User); off from hubs before it. */
+  task_tools: boolean;
   /** The share of a usage window, in percent, from which the chat shows the limit bar above the
    *  input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, 0 no bar; absent from hubs before it (70). */
   limit_notice_percent?: number;
@@ -2203,6 +2205,7 @@ export function parseMe(v: unknown): Me {
     reactions: (present(o, 'reactions') ? arr(o, 'reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning, quiet: r.quiet === true }] : [])),
     agent_reactions: (present(o, 'agent_reactions') ? arr(o, 'agent_reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning }] : [])),
     agent_reactions_enabled: optBool(o, 'agent_reactions_enabled') ?? true,
+    task_tools: optBool(o, 'task_tools') ?? false,
     limit_notice_percent: optNum(o, 'limit_notice_percent'),
     voice_input: present(o, 'voice_input') ? { sample_rate: num(obj(o.voice_input, 'voice_input'), 'sample_rate') } : undefined,
   };

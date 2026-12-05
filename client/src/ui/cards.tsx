@@ -11,7 +11,7 @@ import type { SecretFields } from '../api';
 import type { AppState } from '../app';
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Activity, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, FeedThinking, GoalNote, HqcEvent, ModelProvider, Reaction, SessionState, Usage } from '../proto';
+import type { Activity, AgentTask, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, FeedThinking, GoalNote, HqcEvent, ModelProvider, Reaction, SessionState, Usage } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
@@ -29,18 +29,30 @@ import {
   callPeek,
   callRows,
   cutJson,
+  diffTasks,
   fieldsLine,
   fileChange,
   groupDuration,
   groupState,
   isRecord,
+  mergeTaskEffects,
   relativePaths,
   resultLine,
   subagentEnd,
   subagentState,
+  taskEffect,
+  taskListAfter,
+  taskMark,
+  taskParts,
+  taskRowParts,
+  taskStatusWord,
+  taskTag,
   toolKind,
   toolLabel,
   type Block,
+  type TaskCallRow,
+  type TaskEffect,
+  type TaskPart,
   type ToolRow,
 } from './feed';
 import { useAction, useIsPhone, useNow, useRunUp } from './hooks';
@@ -56,6 +68,7 @@ import {
   IconClock,
   IconCross,
   IconFork,
+  IconList,
   IconQuestion,
   IconQuote,
   IconReply,
@@ -282,6 +295,8 @@ function gutter(b: Block, actions: ChatActions): Gutter {
       // A call its turn left without a result is marked as a failed one, as the VS Code tab does.
       return { mark: state === 'ok' ? mark('ok', <IconCheck size={13} />) : mark('error', <IconCross size={13} />) };
     }
+    case 'tasks':
+      return { mark: mark('fold', <IconChevron size={12} />) };
     case 'subagent': {
       const { state } = subagentState(b.call, b.result, timeline);
       if (state === 'running') return { mark: mark('running', <span class="pulse-dot" />) };
@@ -358,7 +373,8 @@ export function blockSeq(b: Block): number | undefined {
       return b.call.seq;
     case 'subagent-end':
       return b.end.seq;
-    case 'tools': {
+    case 'tools':
+    case 'tasks': {
       const first = b.rows[0];
       const row = first?.kind === 'call' ? (first.call ?? first.result) : first?.event;
       return row?.seq;
@@ -398,6 +414,7 @@ export function drawingBlock(blocks: readonly Block[], seq: number, question?: s
       case 'script-calls':
         return b.events.some(is);
       case 'tools':
+      case 'tasks':
         return b.rows.some((r) => (r.kind === 'call' ? is(r.call) || is(r.result) : is(r.event)));
       case 'item':
         return b.item.kind === 'event' && (is(b.item.event) || (question !== undefined && b.item.event.event_id === question));
@@ -412,6 +429,8 @@ function BlockView({ block, actions }: { block: Block; actions: ChatActions }) {
       return <AgentMessage event={block.event} usage={block.usage} actions={actions} />;
     case 'tools':
       return <ToolGroup block={block} actions={actions} />;
+    case 'tasks':
+      return <TasksBlock block={block} actions={actions} />;
     case 'subagent':
       return <SubagentCard block={block} actions={actions} />;
     case 'subagent-end':
@@ -1643,6 +1662,159 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
         </div>
       ))}
     </>
+  );
+}
+
+/** One call of a task tool with the list around it. */
+interface TaskCallView {
+  row: TaskCallRow;
+  result?: EventOf<'tool.result'>;
+  /** The list before the call and the list it leaves, when known (`Timeline.tasksAround`; a
+   *  `TodoWrite` may carry its own). */
+  before?: readonly AgentTask[];
+  after?: readonly AgentTask[];
+  effect: TaskEffect;
+}
+
+function taskCallView(row: TaskCallRow, timeline: Timeline): TaskCallView {
+  const { call } = row;
+  const result = timeline.resultFor(call.payload.call_id) ?? row.result;
+  const around = result ? timeline.tasksAround(result.seq!) : { own: false };
+  const { before } = around;
+  const after = taskListAfter(call.payload.tool, call.payload.args_preview, around.own, around.after);
+  return { row, result, before, after, effect: taskEffect(call.payload.tool, call.payload.args_preview, result?.payload, before, after) };
+}
+
+/** A task's mark, hidden from a screen reader, and its status in words that only a screen reader
+ *  gets, next to it. */
+function TaskMark({ status, cls }: { status: string; cls: string }) {
+  return (
+    <>
+      <span class={cls} aria-hidden="true">
+        {taskMark(status)}{' '}
+      </span>
+      <span class="visually-hidden">{taskStatusWord(status)}: </span>
+    </>
+  );
+}
+
+/** What a call changed, as pieces: a task's words led by the mark of its new status. */
+function TaskParts({ parts }: { parts: TaskPart[] }) {
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span class="task-sep"> · </span>}
+          {p.status && <TaskMark status={p.status} cls={`task-glyph task-glyph-${p.status}`} />}
+          {p.text}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+/** The task list, a mark and the words of each task; the tasks `before` lacks or has with another
+ *  status are bold with a tag (added, started, done). */
+function TaskChecklist({ items, before }: { items: readonly AgentTask[]; before: readonly AgentTask[] | undefined }) {
+  const diff = diffTasks(before, items);
+  const tags = new Map<number, string>();
+  for (const i of diff.added) tags.set(i, 'added');
+  for (const i of diff.moved) tags.set(i, taskTag(items[i].status));
+  return (
+    <ul class="task-list">
+      {items.map((t, i) => (
+        <li key={i} class={`task-${t.status}${tags.has(i) ? ' task-changed' : ''}`} title={t.status.replace('_', ' ')}>
+          <span class="task-mark" aria-hidden="true">
+            {taskMark(t.status)}
+          </span>
+          <span class="visually-hidden">{taskStatusWord(t.status)}: </span>
+          <span class="task-text">{t.subject}</span>
+          {tags.has(i) && <span class="task-tag">{tags.get(i)}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Calls of the task list tools that follow each other, one block of their own: collapsed, the
+ *  list icon, "Tasks", what the calls changed (how many tasks were planned, each task whose
+ *  status was set; the tools they called when they changed nothing) and how many tasks of the list
+ *  after the last call are done; open, a row per call with the line of what it did. */
+function TasksBlock({ block, actions }: { block: Extract<Block, { kind: 'tasks' }>; actions: ChatActions }) {
+  const [open, setOpen] = useState(false);
+  const views = block.rows.map((row) => taskCallView(row, actions.timeline));
+  const parts = taskParts(mergeTaskEffects(views.map((v) => v.effect)), true);
+  const list = views.at(-1)?.after;
+  const done = list?.filter((t) => t.status === 'completed').length;
+  const kinds = [...new Set(views.map((v) => toolKind(v.row.call.payload.tool)))];
+  return (
+    <div class={`tool-group tasks-block ${open ? 'is-open' : ''}`}>
+      <button type="button" class="tool-group-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span class="chevron">
+          <IconChevron />
+        </span>
+        <span class="tasks-icon">
+          <IconList />
+        </span>
+        <span class="tasks-kind">Tasks</span>
+        <span class="tasks-what">{parts.length ? <TaskParts parts={parts} /> : `(${kinds.join(', ')})`}</span>
+        {list?.length ? <span class="tasks-count">{`${done} of ${list.length}`}</span> : null}
+      </button>
+      {open && (
+        <div class="tool-group-body">
+          {views.map((v) => (
+            <TaskCallRowView key={v.row.key} view={v} actions={actions} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One call of a task tool, as a row of a tool group: the tool, the line of what it did (a failed
+ *  call: its arguments and the error, as any row's), its time and state; open, a task's
+ *  description and the list the call leaves with what it changed, or, when the list after it is
+ *  not known or the call failed, its arguments and result. */
+function TaskCallRowView({ view, actions }: { view: TaskCallView; actions: ChatActions }) {
+  const { row, result, before, after } = view;
+  const { call } = row;
+  const { tool, args_preview: preview } = call.payload;
+  const r = result?.payload;
+  const state = !r ? (row.unfinished ? 'unfinished' : 'running') : r.error ? 'error' : 'ok';
+  const parts = taskRowParts(tool, preview, r, before, after);
+  const line = parts ? undefined : callLine(tool, preview);
+  const shown = parts ? '' : resultLine(tool, preview, r);
+  const ms = r?.duration_ms ?? (result ? between(call.ts, result.ts) : undefined);
+  const description = tool === 'TaskCreate' ? cutJson(preview)?.value : undefined;
+  const text = isRecord(description) && typeof description.description === 'string' ? description.description : '';
+  return (
+    <details class={`tool-row tool-${state}`}>
+      <summary>
+        <span class="tool-name">{toolLabel(tool)}</span>
+        <span class="tool-text">
+          <span class={`tool-line ${parts ? 'task-line' : 'mono'}`}>
+            {parts ? <TaskParts parts={parts} /> : relativePaths(line!.text, actions.workspaceRoot)}
+          </span>
+          {shown && <span class="tool-result mono">{relativePaths(shown, actions.workspaceRoot)}</span>}
+        </span>
+        {ms !== undefined && <span class="tool-time">{formatDuration(ms)}</span>}
+        <StateMark state={state} />
+      </summary>
+      {after?.length && !r?.error ? (
+        <div class="tool-row-body">
+          {text && (
+            <>
+              <div class="label">Description</div>
+              <div class="task-desc">{text}</div>
+            </>
+          )}
+          <div class="label">The list after this call</div>
+          <TaskChecklist items={after} before={before} />
+        </div>
+      ) : (
+        <ToolCallBody call={call} result={result} actions={actions} />
+      )}
+    </details>
   );
 }
 

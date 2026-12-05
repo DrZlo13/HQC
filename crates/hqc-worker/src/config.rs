@@ -992,9 +992,10 @@ pub struct Config {
     /// Chrome on this machine, through the Claude in Chrome extension (SPEC §14, since 0.148).
     /// Off by default; every other session runs with `--no-chrome`.
     pub browser: bool,
-    /// Claude Code's task list tools (`CLAUDE_CODE_ENABLE_TODO_TOOLS=1`): without it CLI
-    /// 2.1.312 gives the 5.x models none, and the chat has no task list to show (SPEC §14, §8.1,
-    /// since 0.223). Off by default.
+    /// Claude Code's task list tools (`CLAUDE_CODE_ENABLE_TODO_TOOLS=1`) for every agent of
+    /// this worker: without it CLI 2.1.312 gives the 5.x models none, and the chat has no task
+    /// list to show (SPEC §14, §8.1, since 0.223). Off by default; an owner's setting gives them
+    /// to that owner's agents with this off too ([`StartSpec::task_tools`], since 0.328).
     pub task_tools: bool,
     /// How often the agent is told that a background command or subagent of its own still runs,
     /// from the task's start (SPEC §14, §8.1, since 0.244); `None` (`long_run_note = 0`): never.
@@ -1173,6 +1174,9 @@ pub struct StartSpec {
     /// `session.start.agent_api` (SPEC 0.314) for an unrestricted session of the worker's owner:
     /// the hqc MCP server lists `hqc_api`. The hub decides each call itself; this only lists.
     pub agent_api: bool,
+    /// `session.start.task_tools` (SPEC 0.328): the owner gives Claude Code agents the task tools;
+    /// the worker's own `task_tools` is [`Config::task_tools`].
+    pub task_tools: bool,
     /// `session.start.agents` (SPEC 0.315), on exactly the terms of [`Self::skills`].
     pub agents: Vec<hqc_proto::skills::SkillRef>,
     /// The plugin folder with [`Self::skills`] and [`Self::agents`] the supervisor built before
@@ -1590,6 +1594,7 @@ impl Config {
             local_mcp,
             skills,
             agent_api: s.agent_api && s.owner_is_worker_owner && !s.restricted,
+            task_tools: s.task_tools,
             agents,
             skill_dir: None,
             acp_agent,
@@ -1985,6 +1990,18 @@ environment = "lab"
         c.worktrees.set(&root.join("p/o-wt"), None);
         assert_eq!(env("p/o-wt"), "lab");
         assert_eq!(env("p/o-wt2"), "lab", "its origin is no worktree any more");
+    }
+
+    /// SPEC 0.328: `session.start.task_tools` reaches the adapter as it is, whoever owns the
+    /// session: it is the owner's own setting for their agents.
+    #[test]
+    fn the_task_tools_flag_of_a_start_reaches_the_adapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cfg(dir.path());
+        let mut s = start(&ws(&c));
+        assert!(!c.check_start(&s).unwrap().task_tools);
+        s.task_tools = true;
+        assert!(c.check_start(&s).unwrap().task_tools);
     }
 
     /// SPEC 0.314: `session.start.agent_api` reaches the adapter only for an unrestricted session

@@ -238,6 +238,7 @@ fn spec(workdir: &std::path::Path) -> StartSpec {
         local_mcp: None,
         skills: vec![],
         agent_api: false,
+        task_tools: false,
         agents: vec![],
         skill_dir: None,
         acp_agent: None,

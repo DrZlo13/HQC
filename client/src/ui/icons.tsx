@@ -120,6 +120,12 @@ export const IconCheck = ({ size = 14 }: { size?: number }) => (
   </Svg>
 );
 
+export const IconList = ({ size = 14 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M7 5.5h9M7 10h9M7 14.5h9M3.8 5.5h.01M3.8 10h.01M3.8 14.5h.01" />
+  </Svg>
+);
+
 export const IconCross = ({ size = 14 }: { size?: number }) => (
   <Svg size={size}>
     <path d="M5 5l10 10M15 5L5 15" />

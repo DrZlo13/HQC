@@ -136,6 +136,26 @@ export class Timeline {
    *  loaded history is newer than it, so an old `seq` is no gap. */
   tasks: AgentTask[] = [];
   private tasksSeq = 0;
+  /** Every `tasks` event known, by `seq`: the feed shows what a task call changed in the list. */
+  private taskLists: { seq: number; items: AgentTask[] }[] = [];
+  /** The `seq` of every `tool.result` known, ascending: which `tasks` event belongs to a call. */
+  private resultSeqs: number[] = [];
+  /** The task list around the call whose `tool.result` has `resultSeq`. The worker writes the
+   *  calls of a response first, then, for each result, a `tasks` event if the list changed and the
+   *  result; so the call's own `tasks` is the last one below the result with no other result
+   *  between it and the result (`own`). Its list after the call is that one and its list before
+   *  the `tasks` before it; the list before is `[]` when none precedes and the history is loaded
+   *  from its start, else undefined (not known). Without its own the call changed nothing: before
+   *  and after are the last `tasks` below the result, undefined when none. */
+  tasksAround(resultSeq: number): { own: boolean; before?: AgentTask[]; after?: AgentTask[] } {
+    let at = this.taskLists.length - 1;
+    while (at >= 0 && this.taskLists[at].seq >= resultSeq) at--;
+    if (at < 0) return { own: false };
+    const last = this.taskLists[at];
+    if (hasSeqBetween(this.resultSeqs, last.seq, resultSeq)) return { own: false, before: last.items, after: last.items };
+    const before = at > 0 ? this.taskLists[at - 1].items : this.olderFrom === 0 ? [] : undefined;
+    return { own: true, before, after: last.items };
+  }
   /** The thinking being written: the first `agent.delta` with `thinking` since the last
    *  `agent.thinking`, `agent.message` or `reset`, with the text of all of them (SPEC §6). */
   thinking: EventOf<"agent.delta"> | null = null;
@@ -223,6 +243,12 @@ export class Timeline {
         this.tasksSeq = ev.seq;
         this.tasks = ev.payload.items;
       }
+      let at = this.taskLists.length;
+      while (at > 0 && this.taskLists[at - 1].seq > ev.seq) at--;
+      if (at === 0 || this.taskLists[at - 1].seq !== ev.seq) {
+        this.taskLists.splice(at, 0, { seq: ev.seq, items: ev.payload.items });
+        this.revision++;
+      }
       return;
     }
     // Events are append-only: a seq seen before (REST page and subscribe backlog overlap,
@@ -298,6 +324,7 @@ export class Timeline {
         break;
       case "tool.result":
         this.results.set(ev.payload.call_id, ev);
+        insertSeq(this.resultSeqs, ev.seq);
         break;
       case "system":
         if (ev.payload.code === "task_notification") {
@@ -727,6 +754,8 @@ export class Timeline {
     this.keys.clear();
     this.tasks = [];
     this.tasksSeq = 0;
+    this.taskLists = [];
+    this.resultSeqs = [];
     this.sorted = null;
     this.lastSeq = 0;
     this.olderFrom = 0;
@@ -1141,6 +1170,31 @@ export function handoverRequest(ev: EventOf<"approval.handover">): EventOf<"appr
     author: { kind: "agent", id: ev.session_id },
     payload: { ...request, request_id, approver: undefined, handover: { why, approver } },
   };
+}
+
+/** `seq` into the ascending `seqs`, once. */
+function insertSeq(seqs: number[], seq: number | undefined): void {
+  if (seq === undefined) return;
+  const i = lowerBound(seqs, seq);
+  if (seqs[i] !== seq) seqs.splice(i, 0, seq);
+}
+
+/** The index of the first of the ascending `seqs` that is not below `seq`. */
+function lowerBound(seqs: number[], seq: number): number {
+  let lo = 0;
+  let hi = seqs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (seqs[mid] < seq) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Whether one of the ascending `seqs` lies strictly between `from` and `to`. */
+function hasSeqBetween(seqs: number[], from: number, to: number): boolean {
+  const i = lowerBound(seqs, from + 1);
+  return i < seqs.length && seqs[i] < to;
 }
 
 /** `ev` under `key` in `m` unless an earlier one (by `seq`) is there: an older page may load

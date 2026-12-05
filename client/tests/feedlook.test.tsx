@@ -1006,7 +1006,7 @@ describe('the one-column gutter', () => {
     expect(rule(':root.feed-column .feed-mark')).toMatch(/position: absolute;/);
     expect(rule(':root.feed-column .feed-block')).toMatch(/padding-left: 22px;/);
     expect(CSS).toMatch(
-      /:root\.feed-column \.feed-block > \.tool-group > \.tool-group-head > :is\(\.mark, \.pulse-dot\),\s*:root\.feed-column \.feed-block > \.tool-group\.tool-thoughts > \.tool-group-head > \.chevron,\s*:root\.feed-column \.feed-block > :is\(\.thinking, \.line-fold\) > summary > \.icon,\s*:root\.feed-column \.feed-block > \.relay > \.relay-head > \.relay-arrow \{\s*display: none;/,
+      /:root\.feed-column \.feed-block > \.tool-group > \.tool-group-head > :is\(\.mark, \.pulse-dot\),\s*:root\.feed-column \.feed-block > \.tool-group:is\(\.tool-thoughts, \.tasks-block\) > \.tool-group-head > \.chevron,\s*:root\.feed-column \.feed-block > :is\(\.thinking, \.line-fold\) > summary > \.icon,\s*:root\.feed-column \.feed-block > \.relay > \.relay-head > \.relay-arrow \{\s*display: none;/,
     );
     // A fold's chevron turns with it: the mark comes after the block; a run of thinking only
     // (folded) is marked with a thinking's chevron, which turns as the run opens.

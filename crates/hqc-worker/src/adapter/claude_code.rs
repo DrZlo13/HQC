@@ -283,8 +283,9 @@ pub struct ClaudeOptions {
     /// does not apply: this, `auto` for a session in auto or `bypassPermissions` for one in
     /// allow_all (T38).
     pub ask_mode: String,
-    /// Claude Code's task list tools for the agent (`task_tools` in the worker config): the child
-    /// gets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`.
+    /// Claude Code's task list tools for every agent (`task_tools` in the worker config): the
+    /// child gets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`; the owner's setting does the same for the
+    /// agents of the sessions it starts for ([`StartSpec::task_tools`]).
     pub task_tools: bool,
     /// How often the agent is told that a background command or subagent of its own still runs
     /// (`long_run_note` in the worker config, SPEC §8.1); `None`: never.
@@ -861,8 +862,9 @@ impl ClaudeCodeAdapter {
     ///   `SSH_AUTH_SOCK` only as `ssh_agent`, the socket of the process's own ssh-agent (T44);
     ///   `HQC_SECRETS` only as `secrets`, the folder of the process's secrets (SPEC 0.147);
     ///   `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` only with `task_tools` ([`ClaudeOptions::task_tools`],
-    ///   SPEC 0.223); `CLAUDE_CODE_DISABLE_ARTIFACT=1` always, over any value of the
-    ///   environment's own ([`ARTIFACT_OFF_ENV`], SPEC 0.268);
+    ///   SPEC 0.223) or the start's ([`StartSpec::task_tools`], SPEC 0.328);
+    ///   `CLAUDE_CODE_DISABLE_ARTIFACT=1` always, over any value of the environment's own
+    ///   ([`ARTIFACT_OFF_ENV`], SPEC 0.268);
     /// - the hub's skills and agents ([`StartSpec::skill_dir`], SPEC 0.245, 0.315) →
     ///   `--plugin-dir`, and `skillOverrides` off for the skills' names in `--settings`;
     /// - `disallowed_tools` → `--disallowedTools`, `system_prompt` →
@@ -1052,7 +1054,7 @@ impl ClaudeCodeAdapter {
                 if let Some(e) = &self.opts.entrypoint {
                     env.push(("CLAUDE_CODE_ENTRYPOINT".into(), e.clone()));
                 }
-                if self.opts.task_tools {
+                if self.opts.task_tools || spec.task_tools {
                     env.push((TASK_TOOLS_ENV.into(), "1".into()));
                 }
                 env.push((ARTIFACT_OFF_ENV.into(), "1".into()));

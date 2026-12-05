@@ -458,6 +458,10 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         agent_reactions: crate::agent_reactions::for_start(app, s).await?,
         // SPEC 0.314: the worker lists `hqc_api` for it; the hub decides each call itself.
         agent_api: crate::agent_api::offered(app, s, worker_owner).is_ok(),
+        // SPEC 0.328: the owner's setting, taken by a Claude Code agent as it starts.
+        task_tools: db::user_by_id(&app.db, s.owner_id)
+            .await?
+            .is_some_and(|u| u.task_tools),
     })
 }
 

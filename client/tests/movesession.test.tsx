@@ -99,7 +99,7 @@ afterEach(() => {
 
 function makeApp(api: Record<string, unknown>) {
   const app = new AppState(api as unknown as Api, { onState: () => () => {} } as unknown as HubSocket);
-  app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'name', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true };
+  app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'name', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false };
   const project = (id: string, name: string) =>
     app.projects.set(id, { id, name, slug: name.toLowerCase(), description: '', is_personal: id === 'p0', color: 'moss', quick_messages: [], created_at: at(100) });
   project('p0', 'Personal');

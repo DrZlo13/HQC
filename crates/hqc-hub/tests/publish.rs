@@ -512,6 +512,7 @@ async fn only_the_owner_answers_a_publication() {
         reactions: hqc_proto::event::default_reactions(),
         agent_reactions: hqc_proto::event::default_agent_reactions(),
         agent_reactions_enabled: true,
+        task_tools: false,
     };
     let s = hqc_hub::db::session(&hub.app.db, sid.parse().unwrap())
         .await

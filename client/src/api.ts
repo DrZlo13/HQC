@@ -507,6 +507,11 @@ export class Api {
     return parseMe(await this.req('PATCH', '/api/me', { agent_reactions_enabled }));
   }
 
+  /** Give the user's Claude Code agents the task tools; an agent takes it when it next starts. */
+  async setTaskTools(task_tools: boolean): Promise<Me> {
+    return parseMe(await this.req('PATCH', '/api/me', { task_tools }));
+  }
+
   async schedules(sessionId: string): Promise<Schedule[]> {
     return parseScheduleList(await this.req('GET', `/api/schedules?session_id=${enc(sessionId)}`));
   }

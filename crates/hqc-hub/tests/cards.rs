@@ -2057,6 +2057,7 @@ async fn another_users_cards_are_not_theirs() {
         reactions: hqc_proto::event::default_reactions(),
         agent_reactions: hqc_proto::event::default_agent_reactions(),
         agent_reactions_enabled: true,
+        task_tools: false,
     };
     let id: Uuid = card.parse().unwrap();
     let pressed = hqc_hub::cards::press(

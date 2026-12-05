@@ -1440,6 +1440,7 @@ export type Me = {
   reactions: Array<ReactionOption>,
   agent_reactions: Array<AgentReactionOption>,
   agent_reactions_enabled: boolean,
+  task_tools: boolean,
   limit_notice_percent: number,
   voice_input?: VoiceInput | null,
 };
@@ -1507,6 +1508,7 @@ export type PatchMe = {
   reactions?: Array<ReactionOption> | null,
   agent_reactions?: Array<AgentReactionOption> | null,
   agent_reactions_enabled?: boolean | null,
+  task_tools?: boolean | null,
 };
 
 export type PatchProject = {
@@ -2039,6 +2041,7 @@ export type SessionStart = {
   skills?: Array<SkillRef>,
   agent_reactions?: AgentReactions | null,
   agent_api?: boolean,
+  task_tools?: boolean,
   agents?: Array<SkillRef>,
 };
 

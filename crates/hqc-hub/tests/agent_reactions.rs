@@ -155,6 +155,34 @@ async fn the_list_and_the_switch_reach_the_agents() {
     hub.finish().await;
 }
 
+/// SPEC 0.328: the task tools of Claude Code agents are the owner's setting, off until it is
+/// turned on in `PATCH /api/me`; the next `session.start` carries it, one already sent is not
+/// changed, and turning it off takes it from the next start.
+#[tokio::test]
+async fn the_task_tools_setting_reaches_the_next_start() {
+    let hub = TestHub::start().await;
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["task_tools"], false, "{me}");
+    let (_, token) = hub.enroll("box").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let (_, _, start) = started(&hub, &mut w, "Before").await;
+    assert!(start["payload"].get("task_tools").is_none(), "{start}");
+
+    let (s, me) = hub.patch("/api/me", json!({"task_tools": true})).await;
+    assert_eq!((s, &me["task_tools"]), (200, &json!(true)), "{me}");
+    // The agent that runs is told nothing.
+    w.expect_silence(Duration::from_millis(200)).await;
+    let (_, _, start) = started(&hub, &mut w, "After").await;
+    assert_eq!(start["payload"]["task_tools"], true, "{start}");
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["task_tools"], true, "{me}");
+
+    hub.patch("/api/me", json!({"task_tools": false})).await;
+    let (_, _, start) = started(&hub, &mut w, "Off again").await;
+    assert!(start["payload"].get("task_tools").is_none(), "{start}");
+    hub.finish().await;
+}
+
 /// A reaction to the owner's message: stored as `agent.reaction` with the piece and the meaning of
 /// the list then; refused for a quote the message does not hold, an emoji not in the list now and
 /// a message that is none of the owner's, and without exactly one of `emoji` and `remove: true`;

@@ -175,7 +175,8 @@ const CHANGES: &[(&str, &str, Class)] = &[
 /// permission mode, auto-approval, approver, browser or agent settings (any field of its `PATCH`
 /// but the title, the model and the provider); a text that reaches agents later in the user's name
 /// or in every agent's tool description (the user's reactions, agent reactions and quick
-/// messages, a project's quick messages).
+/// messages, a project's quick messages); the switch that gives every Claude Code agent of the
+/// user the task tools (`task_tools`).
 fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
     let has_any = |keys: &[&str]| {
         body.and_then(Value::as_object)
@@ -190,6 +191,7 @@ fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
             "reactions",
             "agent_reactions",
             "agent_reactions_enabled",
+            "task_tools",
             "quick_messages",
         ]),
         ("PATCH", "/api/projects/{id}") => has_any(&["quick_messages"]),
@@ -863,6 +865,7 @@ mod tests {
             "reactions",
             "agent_reactions",
             "agent_reactions_enabled",
+            "task_tools",
             "quick_messages",
         ] {
             let mut b = json!({"theme": "warm"});

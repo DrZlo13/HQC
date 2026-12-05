@@ -24,7 +24,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true };
+const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false };
 const socket = { onState: () => {}, onRequests: () => {}, onCards: () => {}, onCardState: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 /** The hub as `init` reaches it: `/api/me` answers `me`, no projects or sessions. */
 const hubApi = (me: Me) =>
@@ -97,8 +97,8 @@ it('Settings has one Look switch next to the theme; a pick goes to the hub as `P
   const heads = [...root.querySelectorAll('.page-body h2')].map((h) => h.textContent);
   expect(heads.slice(0, 2)).toEqual(['Theme', 'Look']);
   expect(heads).not.toContain('Feed');
-  // The one checkbox of Settings is "Let agents react" (SPEC 0.311).
-  expect(root.querySelector('input[type=checkbox]:not([name=agent-reactions-enabled])')).toBeNull();
+  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.328).
+  expect(root.querySelector('input[type=checkbox]:not([name=agent-reactions-enabled]):not([name=task-tools])')).toBeNull();
   const group = root.querySelector('[role=group][aria-label=Look]')!;
   const pick = (label: string) => [...group.querySelectorAll('button')].find((b) => b.textContent === label)!;
   expect([...group.querySelectorAll('button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([

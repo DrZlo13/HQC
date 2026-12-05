@@ -103,12 +103,14 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     device you set up: hqc_ssh_keygen.";
 
 /// What [`instructions`] adds after the sentence on the owner's reactions while the owner lets
-/// agents react (SPEC 0.311).
-pub const REACT_INSTRUCTIONS: &str = "hqc_react: with the user, react on the piece of their \
-    message it concerns, along with your text answer: ✅ on items of their list as you complete \
-    them, ❓ or ⚠️ on an unclear or questionable spot (ask in your text), 👀 on a \
-    big task you take on; never on a whole message just to be polite. With another \
-    session a reaction replaces a short reply (got it, done): it starts no turn there. ";
+/// agents react (SPEC 0.311). It names no emoji: the owner edits the list, and the tool's
+/// description carries it with the meanings and when to use each (SPEC 0.320); `alwaysLoad`
+/// keeps that description in Claude Code's context.
+pub const REACT_INSTRUCTIONS: &str = "hqc_react: with the user, react as its description says. \
+    When your whole answer would be ok, done, got it or you're welcome and an emoji of your list \
+    says it, the reaction is the answer: react and end the turn with no text, and again with no \
+    text if told it had no visible output. With another session a reaction replaces a short \
+    reply: it starts no turn there. ";
 
 /// Where [`REACT_INSTRUCTIONS`] goes in [`INSTRUCTIONS`].
 const REACT_AFTER: &str = "one sent without a turn is read with the next message. ";
@@ -128,21 +130,26 @@ pub fn instructions(react: bool) -> String {
 
 /// The description of `hqc_react` before the list of emoji.
 const REACT_DESCRIPTION: &str = "React with an emoji to a message of your owner in this \
-    session, or of another session that wrote to this one. With your owner, react together with \
-    your text answer, on the piece of the user's message the reaction concerns: done on items of \
-    the user's list as you complete them, unclear or concern on the spot in question (the \
-    question itself goes in your text), seen on a big task as you take it on; do not react to a \
-    whole message just to be polite. With another session a reaction replaces a short reply \
+    session, or of another session that wrote to this one. With your owner, react on the piece \
+    of the user's message the reaction concerns: done on items of the user's list as you \
+    complete them, unclear or concern on the spot in question (the question itself goes in your \
+    text), seen on a big task as you take it on, accepted on an approval or a note that needs no \
+    answer. When your whole answer would be ok, done or got it, the reaction is the answer: end \
+    the turn without text. With another session a reaction replaces a short reply \
     such as \"got it\" or \"done\", not an addition to one, since it starts no turn there. It \
     starts no turn anywhere: the user sees it on the message in the chat, another session reads \
     it with its next input. `message`: `user` for the user's latest message, the address or id \
     of a session for the latest message from it, or the `seq` of a message (hqc_read of this \
     session shows it). `quote`: a piece of that message's text, copied exactly; the latest such \
     message that holds it is meant; leave it out for the whole message. `emoji`: one of the \
-    list, or null to take back this session's reaction on that piece. What each emoji says:";
+    list. `remove: true` instead of `emoji` takes back this session's reaction on that piece. \
+    What each emoji says:";
 
 /// The `tools/list` entry of `hqc_react` for the owner's agent reactions `list` (SPEC 0.311):
-/// `emoji` is an `enum` of them (and null), and their meanings end the description.
+/// `emoji` is an `enum` of them, and their meanings end the description. The `enum` holds
+/// strings only (SPEC 0.320): a constrained-generation grammar (qwen's engine) lets the model
+/// write a free string only when every value is one, and with null among them it wrote null.
+/// `_meta` `anthropic/alwaysLoad` makes Claude Code load it without ToolSearch.
 pub fn react_listing(list: &[crate::event::AgentReactionOption]) -> Value {
     let mut description = REACT_DESCRIPTION.to_string();
     for (i, o) in list.iter().enumerate() {
@@ -150,12 +157,16 @@ pub fn react_listing(list: &[crate::event::AgentReactionOption]) -> Value {
         description.push_str(&format!("{} {}", o.emoji, o.meaning));
     }
     description.push('.');
-    let mut emoji: Vec<Value> = list.iter().map(|o| json!(o.emoji)).collect();
-    emoji.push(Value::Null);
+    let emoji: Vec<Value> = list.iter().map(|o| json!(o.emoji)).collect();
     json!({
         "name": REACT,
         "description": description,
-        "inputSchema": react_schema(json!({"enum": emoji, "description": "One of the listed emoji; null takes the reaction back."})),
+        "inputSchema": react_schema(json!({
+            "type": "string",
+            "enum": emoji,
+            "description": "One of the listed emoji."
+        })),
+        "_meta": {"anthropic/alwaysLoad": true},
     })
 }
 
@@ -171,14 +182,19 @@ fn react_schema(emoji: Value) -> Value {
                 "type": "string",
                 "description": "A piece of the message's text, copied exactly; absent: the whole message."
             },
-            "emoji": emoji
+            "emoji": emoji,
+            "remove": {
+                "type": "boolean",
+                "description": "true takes this session's reaction on that piece back."
+            }
         },
-        "required": ["message", "emoji"],
+        "required": ["message"],
         "additionalProperties": false
     })
 }
 
-/// The arguments of `hqc_react` (SPEC 0.311), as the hub reads them.
+/// The arguments of `hqc_react` (SPEC 0.311), as the hub reads them; [`ReactCall::emoji`]
+/// says what the call asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReactCall {
@@ -186,14 +202,36 @@ pub struct ReactCall {
     pub message: Value,
     #[serde(default)]
     pub quote: Option<String>,
-    /// Null: take the reaction back. Required, so a forgotten emoji is no removal.
-    #[serde(deserialize_with = "present")]
-    pub emoji: Option<String>,
+    /// Absent: see `remove`. `Some(None)` is an explicit null.
+    #[serde(default, deserialize_with = "nullable")]
+    pub emoji: Option<Option<String>>,
+    #[serde(default)]
+    pub remove: Option<bool>,
 }
 
-/// An `Option` that must be there, null or not.
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Option::<String>::deserialize(d)
+impl ReactCall {
+    /// The emoji to put, or `None` to take the reaction back (SPEC 0.320). Exactly one of
+    /// `emoji` and `remove: true` must be given, so a forgotten emoji is no removal.
+    pub fn emoji(&self) -> Result<Option<&str>, &'static str> {
+        let remove = self.remove == Some(true);
+        match (&self.emoji, remove) {
+            (Some(Some(e)), false) => Ok(Some(e)),
+            (None, true) => Ok(None),
+            // TODO(remove after 0.320 is everywhere): `emoji: null` was the removal before
+            // 0.320; sessions still holding the old schema send it.
+            (Some(None), false) => Ok(None),
+            (Some(_), true) => Err("give either emoji or remove: true, not both"),
+            (None, false) => Err(
+                "give emoji (one of the listed emoji) to react, or remove: true to take \
+                 this session's reaction back",
+            ),
+        }
+    }
+}
+
+/// An `Option` that tells a null (`Some(None)`) from an absent field (`None`, by `default`).
+fn nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 pub const TOOLS: &[Tool] = &[
@@ -911,7 +949,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: REACT,
         description: REACT_DESCRIPTION,
-        input_schema: || react_schema(json!({"type": ["string", "null"]})),
+        input_schema: || react_schema(json!({"type": "string"})),
     },
     Tool {
         name: DECIDE,
@@ -1310,33 +1348,74 @@ mod tests {
         assert_eq!(instructions(false), INSTRUCTIONS);
         let with = instructions(true);
         assert!(with.contains(&format!("{REACT_AFTER}{REACT_INSTRUCTIONS}")));
-        assert!(with.contains("along with your text answer"));
-        assert!(with.contains("never on a whole message just to be polite"));
+        assert!(with.contains("the reaction is the answer: react and end the turn with no text"));
+        assert!(with.contains("again with no text if told it had no visible output"));
         assert!(with.contains("With another session a reaction replaces a short reply"));
         let units = with.encode_utf16().count();
         assert!(units <= 4096, "{units} UTF-16 units");
     }
 
-    /// SPEC 0.311: `emoji` of `hqc_react` is an enum of the owner's list and null, and the
-    /// meanings end the description.
+    /// SPEC 0.320: the reaction lines name no emoji either; the owner edits the list, and the
+    /// tool's description carries it.
+    #[test]
+    fn the_react_lines_name_no_emoji() {
+        let with = instructions(true);
+        for o in crate::event::default_agent_reactions() {
+            assert!(!with.contains(&o.emoji), "{}", o.emoji);
+        }
+    }
+
+    /// SPEC 0.320: `emoji` of `hqc_react` is a string `enum` of the owner's list (no null),
+    /// `remove` takes a reaction back, only `message` is required, the meanings end the
+    /// description, and Claude Code loads the tool without ToolSearch.
     #[test]
     fn react_lists_the_owners_emoji() {
         let list = crate::event::default_agent_reactions();
         let l = react_listing(&list);
         assert_eq!(l["name"], REACT);
+        let props = &l["inputSchema"]["properties"];
+        assert_eq!(props["emoji"]["type"], "string");
         assert_eq!(
-            l["inputSchema"]["properties"]["emoji"]["enum"],
-            json!(["✅", "👀", "❓", "⚠️", "👌", null])
+            props["emoji"]["enum"],
+            json!(["✅", "👀", "❓", "⚠️", "👌"])
         );
-        assert_eq!(l["inputSchema"]["required"], json!(["message", "emoji"]));
+        assert_eq!(props["remove"]["type"], "boolean");
+        assert_eq!(l["inputSchema"]["required"], json!(["message"]));
+        assert_eq!(l["_meta"], json!({"anthropic/alwaysLoad": true}));
         let d = l["description"].as_str().unwrap();
         assert!(d.ends_with("✅ Done; 👀 Seen, working on it; ❓ Unclear, need details; ⚠️ Concern, see my message; 👌 Accepted."), "{d}");
-        let c: ReactCall =
-            serde_json::from_value(json!({"message": "user", "emoji": null})).unwrap();
-        assert_eq!(c.emoji, None);
-        assert!(
-            serde_json::from_value::<ReactCall>(json!({"message": 3})).is_err(),
-            "emoji is required"
+        assert!(!d.contains("null"), "{d}");
+    }
+
+    /// SPEC 0.320: exactly one of `emoji` and `remove: true`; the old `emoji: null` still takes
+    /// a reaction back.
+    #[test]
+    fn a_react_call_says_put_or_take_back() {
+        let call = |v: Value| serde_json::from_value::<ReactCall>(v).unwrap();
+        assert_eq!(
+            call(json!({"message": "user", "emoji": "✅"})).emoji(),
+            Ok(Some("✅"))
         );
+        assert_eq!(
+            call(json!({"message": "user", "emoji": "✅", "remove": false})).emoji(),
+            Ok(Some("✅"))
+        );
+        assert_eq!(
+            call(json!({"message": 3, "remove": true})).emoji(),
+            Ok(None)
+        );
+        assert_eq!(
+            call(json!({"message": "user", "emoji": null})).emoji(),
+            Ok(None)
+        );
+        for v in [
+            json!({"message": 3}),
+            json!({"message": 3, "remove": false}),
+            json!({"message": 3, "emoji": "✅", "remove": true}),
+            json!({"message": 3, "emoji": null, "remove": true}),
+        ] {
+            assert!(call(v.clone()).emoji().is_err(), "{v}");
+        }
+        assert!(serde_json::from_value::<ReactCall>(json!({"message": 3, "x": 1})).is_err());
     }
 }

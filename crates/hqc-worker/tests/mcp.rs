@@ -1164,7 +1164,7 @@ async fn hqc_react_follows_the_hubs_reactions() {
         .expect("hqc_react listed");
     assert_eq!(
         react["inputSchema"]["properties"]["emoji"]["enum"],
-        json!(["✅", "👀", null])
+        json!(["✅", "👀"])
     );
 
     // The owner turns agents' reactions off.

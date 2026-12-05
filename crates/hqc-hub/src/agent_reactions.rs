@@ -420,7 +420,8 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         ));
     };
     let a: ReactCall = args(c.args.clone())?;
-    let chosen = match a.emoji.as_deref().map(str::trim) {
+    let wanted = a.emoji().map_err(|m| err(error_code::INVALID_ARGS, m))?;
+    let chosen = match wanted.map(str::trim) {
         Some(e) => Some(list.iter().find(|o| o.emoji == e).cloned().ok_or_else(|| {
             let names: Vec<String> = list
                 .iter()

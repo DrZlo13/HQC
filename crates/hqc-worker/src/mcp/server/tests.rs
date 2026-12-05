@@ -195,7 +195,7 @@ async fn hqc_react_follows_the_reactions_the_daemon_has() {
         .clone();
     assert_eq!(
         react["inputSchema"]["properties"]["emoji"]["enum"],
-        json!(["✅", "🚧", null])
+        json!(["✅", "🚧"])
     );
     assert!(react["description"]
         .as_str()

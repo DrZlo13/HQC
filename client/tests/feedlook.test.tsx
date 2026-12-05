@@ -1023,3 +1023,25 @@ describe('FeedBlocks without `swipe` (ChatItems, a subagent\'s history)', () => 
     expect(root.querySelector('.feed-swipe, .feed-swipe-icon')).toBeNull();
   });
 });
+
+describe('an answer of nothing visible', () => {
+  it('draws no message for a final answer of whitespace or invisible characters', () => {
+    for (const text of ['', '  \n', '​', '​‍﻿', '⁠ ㅤ']) {
+      show([user(1, 'Thanks!'), agent(2, text, 1, true)]);
+      expect(root.querySelector('.msg-agent'), JSON.stringify(text)).toBeNull();
+    }
+  });
+  it('still draws one with text', () => {
+    show([user(1, 'Go'), agent(2, 'Done.​', 1, true)]);
+    expect(root.querySelectorAll('.msg-agent')).toHaveLength(1);
+  });
+});
+
+describe('a highlighted piece', () => {
+  it('keeps its padding and corners on every line it wraps onto', () => {
+    const r = rule('.rx-tint');
+    expect(r).toContain('padding: 0 3px');
+    expect(r).toContain('box-decoration-break: clone');
+    expect(r).toContain('-webkit-box-decoration-break: clone');
+  });
+});

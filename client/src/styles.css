@@ -3796,6 +3796,10 @@ button.btn-mode-pill.perm-allow-all:hover,
 .rx-tint {
   background: color-mix(in srgb, var(--accent) 17%, transparent);
   border-radius: 3px;
+  padding: 0 3px;
+  /* A piece that wraps keeps its padding and corners on every line. */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .rx-chips {
   display: inline-flex;

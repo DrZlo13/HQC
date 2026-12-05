@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.319, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
+Version 0.320, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3783,7 +3783,12 @@ Agents' reactions (since 0.311): an `agent.reaction` (§4) marks its piece of th
 of another session's message in the feed, as an owner's reaction marks a piece of an agent's
 text: the piece tinted and the emoji after it (on the whole message, after its text); the
 tooltip gives the meaning it was sent with, who reacted and when. A later one without `emoji`
-takes the mark away. It has no line of its own in the feed, opens no turn and pushes nothing.
+takes the mark away. A tinted piece, the owner's or an agent's, has 3px of padding at its sides,
+and one that wraps keeps its padding and rounded corners on every line (`box-decoration-break:
+clone`, since 0.320). An agent may answer with a reaction alone (§7.2): since 0.320 the feed draws
+no message for a final `agent.message` whose text is only whitespace and invisible characters
+(format characters such as the zero-width space, and the Hangul and Braille fillers), which an
+agent may send to get past Claude Code's "no visible output" nudge. It has no line of its own in the feed, opens no turn and pushes nothing.
 Another session's reaction (`peer.message` of mode `reaction`) is one line in the feed, as an
 owner's reaction is: the emoji, the start of the quote and whose it is, the meaning in the emoji's
 tooltip. Under Reactions, Settings has Agent reactions: a "Let agents react" switch
@@ -5017,12 +5022,22 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   turn, the result of the approver's call (0.302, §7.1); its own schedules pass, the owner writes
   to it as always, a run of a schedule an agent of another session set in it is skipped, and a
   room does not send it the end of a round.
-- `hqc_react(message, quote?, emoji)` (since 0.311) — the agent's reaction to a message of the
-  owner in this session or of another session that wrote to it, listed only while the owner lets
-  agents react (§3 User `agent_reactions_enabled`): `emoji` is an `enum` of the owner's agent
-  reactions and `null`, their meanings end the description (§7.2). Its description (since 0.312)
-  says to react to the owner together with the text answer, on the piece the reaction concerns,
-  and to another session instead of a short reply, as §7.2 says for the instructions. `message` is `user` (the
+- `hqc_react(message, quote?, emoji?, remove?)` (since 0.311) — the agent's reaction to a message
+  of the owner in this session or of another session that wrote to it, listed only while the owner
+  lets agents react (§3 User `agent_reactions_enabled`): `emoji` is a string `enum` of the owner's
+  agent reactions, their meanings end the description (§7.2); `remove: true` takes this session's
+  reaction on that piece back; only `message` is required. Before 0.320 `emoji` was required and
+  its `enum` held `null` too, the removal: a constrained-generation grammar (qwen's engine) lets
+  the model write a free string only when every value of the `enum` is one, and with `null`
+  among them the model wrote `null` (5 of 5 runs once a failed call was in its history; 5 of 5
+  ✅ with the new schema). The listing carries `_meta: {"anthropic/alwaysLoad": true}` (since
+  0.320), so Claude Code (2.1.336) loads the tool without ToolSearch. Its description says, on
+  the piece of the owner's message the reaction concerns: done on items of the owner's list as
+  they are completed, unclear or concern on a questionable spot (the question in the text), seen
+  on a big task taken on, accepted on an approval or a note that needs no answer; when the whole
+  answer would be ok, done or got it, the reaction is the answer and the turn ends without text
+  (since 0.320; from 0.312 it said to react together with the text answer, never on a whole
+  message just to be polite); and to another session a reaction instead of a short reply. `message` is `user` (the
   owner's latest message that reached the agent, with `quote` the latest that holds it), the
   address or id of a session (the latest message from it that reached this session, the same
   way) or a message's `seq` (as `hqc_read` of the session shows it); the hub looks through the
@@ -5031,13 +5046,16 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   delivered here (`delivery: delivered` or `delivered_at`), not a room's, not the hub's request to
   an approver, not a send kept as an ask's reply. `quote` must occur in that text, letters and
   digits compared (lowercased), else `invalid_args`; absent: the whole message. `emoji` must be
-  in the owner's list now, else `invalid_args` naming the list; its meaning is taken from there
+  in the owner's list now, else `invalid_args` naming the list; a call with neither `emoji` nor
+  `remove: true`, or with both, is `invalid_args` too, so a forgotten emoji is no removal; its meaning is taken from there
   and stored with the reaction (§4 `agent.reaction`), so a later change of the list leaves it.
   The quote the hub stores and sends is the message's own text from the first to the last of the
   matched letters and digits, never the agent's string, whose other characters (punctuation, line
   breaks, invisible ones) the match does not check: the agent puts no text of its own into a
   reaction, its emoji and meaning come from the owner's list.
-  `null` takes this session's reaction on that piece back (`invalid_args` when there is none);
+  `remove: true` takes this session's reaction on that piece back (`invalid_args` when there is
+  none); `emoji: null`, the removal before 0.320, is still read as one for agents holding the old
+  schema, to be dropped later;
   the same emoji again changes nothing (`unchanged: true`). For another session's message the
   hub also makes the checks of `hqc_send` (§7.1): the sender not archived, not a room, not this
   session, not another agent of its room, not driven from VS Code, not an approver
@@ -5948,13 +5966,17 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   User `reactions`), so a list changed meanwhile reaches a running agent at once; before 0.306
   they listed the five emoji and their meanings. A running agent gets them with its next process
   (`initialize`). Since 0.311, while the owner lets agents react, two more lines follow: `hqc_react`
-  puts an emoji on the user's or another session's message (`REACT_INSTRUCTIONS`). Since 0.312
-  they say how: with the user, on the piece of the user's message it concerns and together with
-  the text answer (✅ on items of the user's list as they are done, ❓ or ⚠️ on an unclear or
-  questionable spot, the question itself in the text, 👀 on a big task taken on), never on a whole
-  message just to be polite; with another session a reaction replaces a short reply ("got it",
-  "done"), as it starts no turn there. Before 0.312 the second rule stood for the user too. With
-  them the instructions are 4092 units (since 0.314). The server learns whether to add them at
+  puts an emoji on the user's or another session's message (`REACT_INSTRUCTIONS`). Since 0.320
+  they say: with the user, react as the tool's description says (which emoji on which piece, §7
+  `hqc_react`); when the whole answer would be ok, done, got it or you're welcome and an emoji of
+  the list says it, the reaction is the answer: react and end the turn with no text, and again
+  with no text when told the response had no visible output (Claude Code's nudge after a turn
+  without text); with another session a reaction replaces a short reply, as it starts no turn
+  there. They name no emoji, as the rest of the instructions do not: the owner edits the list,
+  and the description carries it (a test checks the defaults are absent). From 0.312 they said
+  to react together with the text answer, with ✅, ❓ or ⚠️ and 👀 by name, never on a whole
+  message just to be polite; before 0.312 the rule on a short reply stood for the user too. With
+  them the instructions are 4070 units (since 0.320). The server learns whether to add them at
   `initialize`: it connects to the daemon then and asks for the session's agent reactions, which
   the daemon has from `session.start` (§5.3); without an answer within 12 s they are left out. Every
   `tools/list` asks again, so `hqc_react` and its `enum` follow the owner's list; the server
@@ -10539,6 +10561,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.319 → 0.320 (an agent answers the owner with a reaction alone; `hqc_react`'s schema)
+When an agent's whole answer would be ok, done, got it or you're welcome and an emoji of the
+owner's list says it, the reaction is the answer and the turn ends without text, also after
+Claude Code's "no visible output" nudge (§7.2). The reaction lines of the instructions shrink to
+that rule and the short reply to another session, name no emoji (a test checks), and leave which
+emoji goes on which piece to the tool's description, which adds accepted (an approval or a note
+that needs no answer) and drops "together with your text answer" and "not just to be polite";
+the instructions with them are 4070 units. §7 `hqc_react`: `emoji` is a string `enum` without
+`null` and `remove: true` takes a reaction back, only `message` required; a call with neither or
+both is refused; `emoji: null` is still read as a removal for agents with the old schema. With
+`null` in the `enum`, qwen's constrained generation wrote `null` (5 of 5 runs once a failed call
+was in history; 5 of 5 ✅ with the new schema). The listing carries `_meta`
+`anthropic/alwaysLoad`, so Claude Code loads it without ToolSearch. The hub's events and frames
+do not change. §6: no message for a final agent message of only whitespace and invisible
+characters; a tinted piece has side padding that wraps with it.
+
 ### 0.318 → 0.319 (one "Move session" window: project, folder and machine)
 "Move to project…" was a form of a dropdown, a list of folders, the tree and a path field in a
 panel under the chat's header. It is a window now (§6, `POST /api/sessions/{id}/move`): the

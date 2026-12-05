@@ -157,7 +157,8 @@ async fn the_list_and_the_switch_reach_the_agents() {
 
 /// A reaction to the owner's message: stored as `agent.reaction` with the piece and the meaning of
 /// the list then; refused for a quote the message does not hold, an emoji not in the list now and
-/// a message that is none of the owner's; taken back with `emoji: null`; once per `request_id`;
+/// a message that is none of the owner's, and without exactly one of `emoji` and `remove: true`;
+/// taken back with `remove: true` (or the old `emoji: null`); once per `request_id`;
 /// and refused when the switch is off. Nothing goes to the worker: no turn, no push.
 #[tokio::test]
 async fn a_reaction_to_the_owners_message_is_checked_and_keeps_its_meaning() {
@@ -248,6 +249,16 @@ async fn a_reaction_to_the_owners_message_is_checked_and_keeps_its_meaning() {
             json!({"message": "user"}),
             "invalid_args",
         ),
+        (
+            "remove: false and no emoji",
+            json!({"message": "user", "remove": false}),
+            "invalid_args",
+        ),
+        (
+            "both an emoji and remove",
+            json!({"message": "user", "emoji": "✅", "remove": true}),
+            "invalid_args",
+        ),
     ] {
         let r = react(&mut w, &tok, args).await;
         assert_eq!(code(&r), want, "{what}: {r}");
@@ -296,11 +307,12 @@ async fn a_reaction_to_the_owners_message_is_checked_and_keeps_its_meaning() {
     assert_eq!(again["result"], r["result"]);
     assert_eq!(agent_reactions(&hub, &sid).await.len(), 2);
 
-    // Taken back; then there is nothing left to take back.
+    // Taken back; then there is nothing left to take back (`emoji: null`, the removal of the
+    // schema before 0.320, is still read as one).
     let r = react(
         &mut w,
         &tok,
-        json!({"message": "user", "quote": "the migration twice", "emoji": null}),
+        json!({"message": "user", "quote": "the migration twice", "remove": true}),
     )
     .await;
     assert_eq!(r["result"]["taken_back"], true, "{r}");

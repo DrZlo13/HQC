@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.326, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
+Version 0.327, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -5189,10 +5189,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   run: true, page}`: `card` is `once_id("hqc_card", …)` of the session and the call, so a repeat
   gets the same id, `page` the document; since 0.321 also `cap`, the `permission_cap` of the chain
   the hub keeps for a card made in a capped turn, which holds the MCP calls of the card's script
-  (§7.2 "Calls from scripts"). The daemon runs the script (§17.3) only for a call still
-  open in it, the call taken out of its open ones first (a call whose agent's process left meanwhile
-  runs nothing), and writes the `card` event (§4); the agent gets `{card}`. A script that does not
-  start (no `/bin/sh`, no folder) is `unavailable` with the reason, and no `card` is written.
+  (§7.2 "Calls from scripts"); since 0.327 always, `null` for a card of an uncapped turn (a worker
+  holds an answer without the key as capped at Ask). The daemon runs the script (§17.3) only for
+  a call still open in it, the call taken out of its open ones first (a call whose agent's
+  process left meanwhile runs nothing), and writes the `card` event (§4); the agent gets
+  `{card}`. A script that does not start (no `/bin/sh`, no folder) is `unavailable` with the
+  reason, and no `card` is written.
   `replaces` is a card of this session to stop once the new one runs: when the new `card` is
   stored the hub stops the named card, if it is a live card of this session, as ■ does, without
   asking anew. The script's contract is in the tool's description: `/bin/sh -c <command>` in the
@@ -6107,15 +6109,24 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     in the workspace, which the CLI reads from the root of the repository of its folder). In
     order: (1) a deny rule from any source refuses the call; (2) an ask rule from any source asks
     the owner with a card in every mode, Allow all too, and neither an allowance for the session
-    nor an allow rule outranks it; (3) an allow rule from any source, hqc's folder rules, or what
-    the owner allowed for the rest of the session (the runtime's session rules and the answers
-    "session" and "all tools of the server" of an earlier card of a script) run it; (4) otherwise
+    nor an allow rule outranks it; (3) an allow rule of `[permissions]` or of
+    `<claude dir>/settings.json`, hqc's folder rules, or what the owner allowed for the rest of
+    the session (the runtime's session rules and the answers "session" and "all tools of the
+    server" of an earlier card of a script) run it; the folder's two settings files give no allow
+    rule (since 0.327): the agent writes them as it works in the folder, so a script it wrote, or
+    a card's script that runs at once in Auto, could add itself an allow rule there and then call
+    with no card. Claude Code has the same weakness for the agent's own calls; "Always allow" on
+    the agent's own card writes `.claude/settings.local.json`, so it does not cover a script's
+    call. The user's file stays a source of allow rules, though a script, which runs as the
+    worker's user, can write it too (Limits below); (4) otherwise
     the mode, the session's lowered by a cap: for a script of the agent the cap of its running
     turn (§7.1), for a card's script the cap of the turn that made the card. With an approver
     (§10.1), in Ask and in Auto the owner is asked with a card; only Allow all runs it. Auto asks
     because its only gate, Claude Code's classifier, never sees a script's call: it saw the command
     that started the script. A card's cap comes in the hub's answer to `hqc_card` (`cap`, §7) and is
-    kept with the card while its script runs; a card made in an uncapped turn has none. The card's
+    kept with the card while its script runs; a card made in an uncapped turn has none (`cap`
+    `null`). An answer without the key, an older hub's (before 0.327 it sent `cap` only for a
+    capped turn), is held as capped at Ask, and so is a cap the worker cannot read. The card's
     `turn_cap` is the cap that lowered the mode. The card is an
     `approval.request` the worker writes (§10.1): `tool` `mcp__<server>__<tool>`, the arguments,
     `approver_mode` false and `human_only` set (the owner answers: an approver never does, and
@@ -6144,16 +6155,21 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     never got (unreachable, its sign-in refused). The line says who called (a script of the agent
     or a live card's script), the tool (cut to 128 bytes), why it ran (the rule, an allowance of
     the owner, Allow all, the owner's answer on its card) and its arguments cut to 300 bytes, each
-    a Markdown code span; the hub cuts the text to 2 KiB. It is not unread, pushes nothing, is not
-    seen by the turn watchdog and does not move the session's `updated_at` (the order of the
-    session lists); the client folds a run of
+    a Markdown code span; the hub cuts the text to 2 KiB. Those 300 bytes are shown as they are,
+    a token or a password among the arguments included, to everyone who can read the session, as
+    the arguments of the agent's own MCP calls are in its call lines. It is not unread, pushes
+    nothing, is not seen by the turn watchdog and does not move the session's `updated_at` (the
+    order of the session lists); the client folds a run of
     such lines into one line "N script calls", held after a group of the agent's calls it falls
     into rather than splitting it. Before the call goes to the hub, after a card's answer too, the
     process is checked again as at a request.
   - Limits: a process whose parent shell exited, a Codex or ACP agent's script and a machine server are refused;
     a background script of a lowered turn that calls after the turn ended is held by the
     session's mode, as the turn's background work is (§7.1), so in Allow all it runs without a
-    card; the hub's limits are shared with the agent.
+    card; the hub's limits are shared with the agent; an allow rule a script writes into
+    `<claude dir>/settings.json`, which it can since it runs as the worker's user, lets its next
+    calls run with no card (since 0.327 the folder's files give no allow rule, the user's still
+    does).
 - The server name in the runtime config is `hqc`, the tools are `hqc_*`; in Claude Code they
   are allowed up front via `--allowedTools mcp__hqc` (§8.1).
 - While a call waits for a reply (`hqc_ask`), sends `notifications/progress` with the
@@ -9617,9 +9633,13 @@ card, call the hub's MCP servers of their session with `hqc-mcp` (§7.2). Off, e
 refused and the reason names the setting. The link `hqc-mcp` is made in `$HQC_HOME/bin` at start
 whatever the flag says; with it `$HQC_HOME/bin` is first in the agent's `PATH`, and the agent's
 instructions tell it about the command (§7.2). The permission is the session's, as §7.2 says:
-deny, then ask, then allow over the sources §7.2 names (`[permissions]`, the Claude Code
-settings files the agent is started with, hqc's folder rules), then the mode (a card to the owner
-in Ask or with an approver).
+deny over `[permissions]` and the Claude Code settings files the agent is started with, ask over
+those files, then allow over `[permissions]`, the user's Claude Code settings and hqc's folder
+rules only (not the folder's settings files, which the agent writes; the user's file a script can
+write too, §7.2 limits), then the mode (a card to the owner in Ask and Auto, or with an
+approver). Every call that runs is a line
+in the session's feed with the first 300 bytes of its arguments, tokens among them included,
+which everyone who can read the session sees (§7.2).
 `hqc-worker env` shows `script_mcp`.
 
 The note of background work that runs long (since 0.244). `long_run_note` at the top of
@@ -10764,6 +10784,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.326 → 0.327 (scripts' MCP calls: `cap` always, no allow rules of the folder's files)
+Three notes of the review of 0.321. The hub sent `cap` in its answer to `hqc_card` only for a card
+made in a capped turn, so a worker could not tell an older hub's answer from a card of an
+uncapped turn: in Allow all a card from a capped chain ran its script's calls with no card. Now
+the hub always sends `cap`, `null` for none, and the worker holds an answer without the key as
+capped at Ask (§7 `hqc_card`, §7.2). The folder's `.claude/settings.json` and
+`.claude/settings.local.json`, which the agent can write, gave a script's call allow rules: a
+card's script that runs at once in Auto could add itself a rule and then call with no card. Now
+for a script's call allow rules come only from `[permissions]`, the user's Claude Code settings
+and hqc's folder rules; deny and ask still come from every source (§7.2, §14). The user's file is
+not out of a script's reach either, since a script runs as the worker's user: §7.2 lists that
+among the limits. §7.2 and §14 also
+say that the first 300 bytes of a call's arguments, tokens included, are in its line in the feed
+for everyone who can read the session, and §14 that Auto asks too. A hub of 0.327 with a worker
+older than it: that worker reads `cap: null` as a cap it cannot read, the lowest mode, so a card
+of an uncapped turn asks in Allow all until the worker is upgraded.
 ### 0.325 → 0.326 (an ACP agent's MCP servers with a stale token)
 A loaded agy conversation lost the `hqc` tools after the agent's restart: every call failed with
 "the session token is not one of a session this worker runs". The worker told the daemon the

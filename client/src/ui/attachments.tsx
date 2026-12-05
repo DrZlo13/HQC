@@ -4,7 +4,7 @@
 // else a card with name, size and "download". Links are signed and short-lived: asked for
 // when shown or clicked, renewed on 403/410. An image is shown from its bytes kept on this
 // device (`ArtifactStore`), not from a link. An image and a Markdown text open in a viewer
-// over the chat.
+// over the chat. An audio file plays in its card from its signed link (SPEC 0.322).
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { formatSize, MAX_INLINE_TEXT, MAX_OPEN_TEXT, type ArtifactStore } from '../artifacts';
@@ -87,6 +87,8 @@ export function AttachmentView({
   else if (store && k === 'diff' && meta && meta.size <= MAX_INLINE_TEXT)
     body = <DiffView id={id} name={n} store={store} actions={actions} />;
   else if (store && k === 'html') body = <HtmlView id={id} name={n} meta={meta} store={store} actions={actions} />;
+  else if (store && isAudio(k, n, meta))
+    body = <FileCard id={id} name={n} kind={k} meta={meta} actions={actions} audio={store} />;
   else if (k === 'site') body = <SiteCard id={id} name={n} meta={meta} store={store} onMeta={setMeta} />;
   else body = <FileCard id={id} name={n} kind={k} meta={meta} actions={actions} />;
   return (
@@ -103,12 +105,15 @@ function FileCard({
   kind,
   meta,
   actions,
+  audio,
 }: {
   id: string;
   name: string;
   kind: ArtifactKind;
   meta: Artifact | null;
   actions: AttachmentActions;
+  /** An audio file: the card has a player, from this store's links. */
+  audio?: ArtifactStore;
 }) {
   // Large text and diffs are only downloaded: a browser tab would hold all of it (T22). A file
   // opens only when it is Markdown and the viewer is there: a new tab would download it.
@@ -125,26 +130,130 @@ function FileCard({
     actions.viewArtifact && meta && isMarkdown(kind, name, meta)
       ? actions.viewArtifact({ id, name, kind: 'markdown' })
       : actions.openArtifact(id, asAttachment);
+  const download = (
+    <button type="button" class="btn btn-small" onClick={() => actions.openArtifact(id, true)}>
+      Download
+    </button>
+  );
   return (
-    <div class="card card-attachment">
+    <div class={`card card-attachment${audio ? ' card-audio' : ''}`}>
       <div class="card-title">
         <span class="attachment-name">{name}</span>{' '}
         <span class="muted attachment-meta">
-          {KIND_LABELS[kind]}
+          {audio ? 'audio' : KIND_LABELS[kind]}
           {meta ? ` · ${formatSize(meta.size)}` : ''}
         </span>
       </div>
-      <div class="actions attachment-buttons">
-        {openable && (
-          <button type="button" class="btn btn-small" onClick={open}>
-            Open
-          </button>
-        )}
-        <button type="button" class="btn btn-small" onClick={() => actions.openArtifact(id, true)}>
-          Download
-        </button>
-      </div>
+      {audio ? (
+        <div class="attachment-audio-row attachment-buttons">
+          <AudioPlayer id={id} store={audio} />
+          {download}
+        </div>
+      ) : (
+        <div class="actions attachment-buttons">
+          {openable && (
+            <button type="button" class="btn btn-small" onClick={open}>
+              Open
+            </button>
+          )}
+          {download}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** Names the browsers play (WAV, MP3, Ogg/Opus, AAC/M4A, FLAC, WebM audio). */
+const AUDIO_NAME = /\.(wav|mp3|ogg|oga|opus|m4a|aac|flac|weba)$/i;
+
+/** A file the card plays: named as audio or typed `audio/*`. */
+export function isAudio(kind: ArtifactKind, name: string, meta: Artifact | null): boolean {
+  return kind === 'file' && (AUDIO_NAME.test(name) || (meta?.mime ?? '').startsWith('audio/'));
+}
+
+const PLAYER = 'audio.attachment-audio';
+
+/** The player after `el` in the same run of attachments: in the same container, or in the next
+ *  block of the feed. Null: the run ends here. */
+function nextPlayer(el: HTMLAudioElement): HTMLAudioElement | null {
+  const all = Array.from(document.querySelectorAll<HTMLAudioElement>(PLAYER));
+  const next = all[all.indexOf(el) + 1];
+  if (!next) return null;
+  const block = el.closest('.feed-block');
+  const nextBlock = next.closest('.feed-block');
+  if (block && nextBlock && block !== nextBlock) return block.nextElementSibling === nextBlock ? next : null;
+  return el.closest('.attachment')?.parentElement === next.closest('.attachment')?.parentElement ? next : null;
+}
+
+/** The native player of an audio file, by its signed link: the hub serves byte ranges, which
+ *  Safari needs to play and seek. The link is asked for when the card comes near the viewport;
+ *  one that expired (10 minutes) is renewed before a play and once on a load error, at the same
+ *  position. Starting one player pauses the others; one that ends starts the next of its run. */
+function AudioPlayer({ id, store }: { id: string; store: ArtifactStore }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const near = useNearViewport(audio, true, !!store.cachedUrl(id));
+  const [src, setSrc] = useState<string | null>(() => store.cachedUrl(id) ?? null);
+  const [failed, setFailed] = useState(false);
+  const retried = useRef(false);
+  const wantPlay = useRef(false);
+  const restore = useRef<{ time: number; play: boolean } | null>(null);
+  useEffect(() => {
+    if (!near || src) return;
+    let live = true;
+    store.url(id).then(
+      (u) => live && setSrc(u),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [near, store, id]);
+  const renew = (play: boolean) => {
+    const el = audio.current;
+    restore.current = { time: el?.currentTime ?? 0, play };
+    store.url(id, true).then(setSrc, () => setFailed(true));
+  };
+  const onPlay = () => {
+    const el = audio.current!;
+    wantPlay.current = true;
+    for (const other of Array.from(document.querySelectorAll<HTMLAudioElement>(PLAYER)))
+      if (other !== el) other.pause();
+    if (src && !store.cachedUrl(id)) renew(true);
+  };
+  const onLoaded = () => {
+    retried.current = false;
+    const el = audio.current;
+    const r = restore.current;
+    restore.current = null;
+    if (!el || !r) return;
+    if (r.time) el.currentTime = r.time;
+    if (r.play) void el.play().catch(() => {});
+  };
+  const onError = () => {
+    if (!src) return;
+    if (retried.current) return setFailed(true);
+    retried.current = true;
+    renew(wantPlay.current);
+  };
+  const onEnded = () => {
+    wantPlay.current = false;
+    const next = audio.current && nextPlayer(audio.current);
+    if (next) void next.play().catch(() => {});
+  };
+  if (failed) return <span class="error-text attachment-audio-error">The audio failed to load</span>;
+  return (
+    <audio
+      ref={audio}
+      class="attachment-audio"
+      controls
+      preload="metadata"
+      src={src ?? undefined}
+      onPlay={onPlay}
+      onPause={() => (wantPlay.current = false)}
+      onEnded={onEnded}
+      onLoadedMetadata={onLoaded}
+      onError={onError}
+    />
   );
 }
 

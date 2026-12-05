@@ -7,8 +7,8 @@
 //!   of the turn's chain: in `ask`, and in a session with an approver, the owner is asked (a
 //!   request of kind [`KIND`], one at a time per session, deferred as `hqc_publish` is); in `auto`
 //!   and `allow_all` the request is written closed and allowed at once. Either way the call gets
-//!   `{card, run: true, page, cap?}`, `page` being the agent's page wrapped into a document with the
-//!   card kit ([`document`]) and `cap` the cap of the turn's chain when it has one; the worker
+//!   `{card, run: true, page, cap}`, `page` being the agent's page wrapped into a document with the
+//!   card kit ([`document`]) and `cap` the cap of the turn's chain, `null` for none; the worker
 //!   runs the script on it and holds its MCP calls to that cap. Deny: `{denied: true}`.
 //! - The worker then stores `card` ([`on_event`]): the hub checks it against the allowed request,
 //!   writes the event and the row of `cards` in one transaction, and keeps the card's values in
@@ -342,7 +342,7 @@ async fn run_at_once(
 
 /// The owner or the session's mode allowed the request `p` (closed already, without a result):
 /// the page is wrapped ([`carry_out`]) off the answer's HTTP request, and the call gets `{card,
-/// run: true, page}` as an `mcp.result` of its own, kept in the request until the worker
+/// run: true, page, cap}` as an `mcp.result` of its own, kept in the request until the worker
 /// acknowledges it; one that is not stored is stored again after a pause.
 pub fn allowed(app: &AppState, p: PendingRow) {
     let app = app.clone();
@@ -388,8 +388,8 @@ pub async fn left_on_start(app: &AppState) {
 }
 
 /// The page of the allowed request `p` wrapped into the document and stored as an `html`
-/// artifact of the session: `{card, run: true, page, cap?}`. The card's id is [`once_id`] of the call,
-/// so a repeat gets the same one.
+/// artifact of the session: `{card, run: true, page, cap}`. The card's id is [`once_id`] of the
+/// call, so a repeat gets the same one.
 async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
     let artifact_id: Uuid =
         serde_json::from_value(p.payload["card"]["artifact_id"].clone()).map_err(internal)?;
@@ -419,20 +419,18 @@ async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
     )
     .await
     .map_err(internal)?;
-    let mut answer = json!({
+    // The cap of the agent's turn that made the card: the worker holds the script's MCP calls
+    // to it. Always sent, `null` for a turn with no cap: a worker holds an answer without the
+    // key, an older hub's, as capped at Ask.
+    let cap = p.payload["card"]["chain"]["permission_cap"]
+        .as_str()
+        .filter(|c| !c.is_empty());
+    Ok(json!({
         "card": once_id(CARD, s.id, &p.request_id),
         "run": true,
         "page": wrapped.id,
-    });
-    // The cap of the agent's turn that made the card: the worker holds the script's MCP calls
-    // to it (SPEC 0.321).
-    if let Some(cap) = p.payload["card"]["chain"]["permission_cap"]
-        .as_str()
-        .filter(|c| !c.is_empty())
-    {
-        answer["cap"] = json!(cap);
-    }
-    Ok(answer)
+        "cap": cap,
+    }))
 }
 
 /// The result of a card the owner denied: nothing runs.

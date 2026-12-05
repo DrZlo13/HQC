@@ -1231,8 +1231,8 @@ async fn states_within(c: &mut HubConn, d: Duration) -> Vec<Value> {
     }
 }
 
-/// Calls `hqc_card` and answers the call as the hub does once the owner allowed it; returns the
-/// card's id and its `card` event frame.
+/// Calls `hqc_card` and answers the call as the hub does once the owner allowed it, for a turn
+/// with no cap (`cap: null`); returns the card's id and its `card` event frame.
 async fn start_card(
     env: &Env,
     hub: &FakeHub,
@@ -1242,10 +1242,20 @@ async fn start_card(
     card: Uuid,
     command: &str,
 ) -> Value {
-    start_card_with(env, hub, rt, c, call_id, card, command, json!({})).await
+    start_card_with(
+        env,
+        hub,
+        rt,
+        c,
+        call_id,
+        card,
+        command,
+        json!({"cap": null}),
+    )
+    .await
 }
 
-/// [`start_card`] with `extra` fields in the hub's answer (`cap`).
+/// [`start_card`] with only the fields of `extra` added to the hub's answer (`cap`, or none).
 #[allow(clippy::too_many_arguments)]
 async fn start_card_with(
     env: &Env,
@@ -2668,35 +2678,39 @@ fn card_calls_ping(env: &Env) -> (std::path::PathBuf, String) {
 
 /// SPEC 0.321: a live card's script is held to the cap of the turn that made the card, which the
 /// hub's answer to `hqc_card` carries: in an Allow-all session the script of a card made by a turn
-/// capped at Ask raises a card, with the cap on it (a card with no cap runs, as the test of a card
-/// after the agent stopped has it).
+/// capped at Ask raises a card, with the cap on it (a card with `cap: null` runs, as the test of a
+/// card after the agent stopped has it). SPEC 0.327: an answer without the key, an older hub's,
+/// which sent it only for a capped turn, is held as capped at Ask too.
 #[tokio::test]
 async fn a_card_scripts_call_is_held_to_the_cap_of_the_turn_that_made_it() {
-    let (env, hub, w, mut c, _sid, _a) = script_setup(true, "allow_all", "allow_all = true").await;
-    let (trigger, command) = card_calls_ping(&env);
-    let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
-    rt.initialize().await;
-    let ev = start_card_with(
-        &env,
-        &hub,
-        &mut rt,
-        &mut c,
-        2,
-        Uuid::now_v7(),
-        &command,
-        json!({"cap": "ask"}),
-    )
-    .await;
-    c.ack_event(&ev, 1).await;
-    std::fs::write(&trigger, b"1").unwrap();
-    let (_, card) = script_card(&mut c).await;
-    assert_eq!(
-        (&card["tool"], &card["turn_cap"]),
-        (&json!("mcp__fake__ping"), &json!("ask")),
-        "{card}"
-    );
-    drop(rt);
-    w.stop().await;
+    for extra in [json!({"cap": "ask"}), json!({})] {
+        let (env, hub, w, mut c, _sid, _a) =
+            script_setup(true, "allow_all", "allow_all = true").await;
+        let (trigger, command) = card_calls_ping(&env);
+        let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
+        rt.initialize().await;
+        let ev = start_card_with(
+            &env,
+            &hub,
+            &mut rt,
+            &mut c,
+            2,
+            Uuid::now_v7(),
+            &command,
+            extra.clone(),
+        )
+        .await;
+        c.ack_event(&ev, 1).await;
+        std::fs::write(&trigger, b"1").unwrap();
+        let (_, card) = script_card(&mut c).await;
+        assert_eq!(
+            (&card["tool"], &card["turn_cap"]),
+            (&json!("mcp__fake__ping"), &json!("ask")),
+            "{extra}: {card}"
+        );
+        drop(rt);
+        w.stop().await;
+    }
 }
 
 /// SPEC 0.321: `auto` has no classifier and no owner behind a script's call: with no rule that

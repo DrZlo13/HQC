@@ -2310,11 +2310,13 @@ async fn a_card_script_calls_after_the_agent_stopped() {
     w.stop().await;
 }
 
-/// In Ask a call that the folder's Claude Code settings allow ("Always allow" of the CLI) runs at
-/// once, with no card.
+/// SPEC 0.327: an allow rule of the folder's Claude Code settings ("Always allow" of the CLI) does
+/// not let a script's call run, since the agent can write that file: in Ask the call raises a
+/// card. A rule of `[permissions]` still runs it at once.
 #[tokio::test]
-async fn a_script_call_the_folders_settings_allow_runs_in_ask_mode() {
-    let (env, _hub, w, mut c, _sid, _a) = script_setup(true, "ask", "").await;
+async fn a_script_call_the_folders_settings_allow_still_asks_in_ask_mode() {
+    let (env, _hub, w, mut c, _sid, _a) =
+        script_setup(true, "ask", "allow = [\"mcp__fake__other\"]").await;
     let claude = env.workspace().join(".claude");
     std::fs::create_dir_all(&claude).unwrap();
     std::fs::write(
@@ -2322,16 +2324,14 @@ async fn a_script_call_the_folders_settings_allow_runs_in_ask_mode() {
         r#"{"permissions": {"allow": ["mcp__fake__ping"]}}"#,
     )
     .unwrap();
+    runs_at_once(&env, &mut c, "other").await;
     let run = script_call(&env, "fake", "ping", "{}");
-    upstream_answer(&mut c, json!({"content": [], "isError": false})).await;
-    assert_eq!(run.await.unwrap().status.code(), Some(0));
-    // Another tool of the server is not covered: it asks.
-    let run = script_call(&env, "fake", "other", "{}");
-    let ev = event_of(&mut c, "approval.request").await;
-    assert_eq!(
-        ev["payload"]["event"]["payload"]["tool"],
-        "mcp__fake__other"
-    );
+    let (_, card) = script_card(&mut c).await;
+    assert_eq!(card["tool"], "mcp__fake__ping");
+    assert!(c
+        .maybe("mcp.upstream", Duration::from_millis(300))
+        .await
+        .is_none());
     drop(run);
     w.stop().await;
 }

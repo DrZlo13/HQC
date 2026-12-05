@@ -10,9 +10,12 @@
 //!
 //! 1. a deny rule of any source refuses it;
 //! 2. an ask rule of any source asks the owner, in every mode, as the CLI does even in `allow_all`;
-//! 3. an allow rule of any source (`[permissions]` included), hqc's rules of the folder, and what
-//!    the owner allowed for the rest of the session (the runtime's session rules,
+//! 3. an allow rule of `[permissions]` or of the user's settings file, hqc's rules of the folder,
+//!    and what the owner allowed for the rest of the session (the runtime's session rules,
 //!    [`Adapter::allowed_for_session`], and the ones an earlier card of a script gave) run it;
+//!    the workspace's settings files, which the agent writes as it works there, give no allow
+//!    rule (the user's file is trusted although a script, running as the worker's user, can
+//!    write it too);
 //! 4. otherwise the mode decides: the session's mode lowered by the cap of the agent's running
 //!    turn (for a script of the agent) or by the cap of the turn that made the card (for a card's
 //!    script). The owner is asked with a permission card unless the mode is `allow_all` and no
@@ -65,7 +68,8 @@ pub(super) struct ScriptCard {
 
 /// Why a script's call was let run, for its line in the chat.
 enum Why {
-    /// An allow rule of any source, with its source.
+    /// An allow rule of `[permissions]`, the user's settings or hqc's folder rules, with its
+    /// source.
     Rule(String),
     /// The owner allowed it, or the tool, for the rest of the session.
     Session,

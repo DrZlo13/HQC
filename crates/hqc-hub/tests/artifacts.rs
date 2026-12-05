@@ -237,6 +237,67 @@ async fn signed_links() {
     hub.finish().await;
 }
 
+/// An audio file by its signed link (SPEC §12, since 0.322): its own type, inline, and byte
+/// ranges, which Safari's `<audio>` needs to play and seek.
+#[tokio::test]
+async fn audio_and_ranges() {
+    let hub = TestHub::start().await;
+    let wav: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+    let (s, a) = hub
+        .upload(
+            "01_groove.wav",
+            "application/octet-stream",
+            wav.clone(),
+            None,
+        )
+        .await;
+    assert_eq!(s, 201, "{a}");
+    assert_eq!(
+        (a["kind"].as_str(), a["mime"].as_str()),
+        (Some("file"), Some("audio/wav"))
+    );
+    let url = signed_url(&hub, a["id"].as_str().unwrap()).await;
+    let ranged = |range: &'static str| {
+        let url = format!("{}{url}", hub.base);
+        let http = hub.http.clone();
+        async move { http.get(url).header("range", range).send().await.unwrap() }
+    };
+
+    let r = raw_get(&hub, &url, None).await;
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(header(&r, "content-type"), "audio/wav");
+    assert!(header(&r, "content-disposition").starts_with("inline;"));
+    assert_eq!(header(&r, "accept-ranges"), "bytes");
+    assert_eq!(header(&r, "content-length"), "1000");
+    assert_eq!(r.bytes().await.unwrap().as_ref(), &wav[..]);
+
+    let r = ranged("bytes=0-1").await;
+    assert_eq!(r.status().as_u16(), 206);
+    assert_eq!(header(&r, "content-range"), "bytes 0-1/1000");
+    assert_eq!(header(&r, "content-length"), "2");
+    assert_eq!(header(&r, "content-type"), "audio/wav");
+    assert_eq!(r.bytes().await.unwrap().as_ref(), &wav[..2]);
+
+    let r = ranged("bytes=990-").await;
+    assert_eq!(r.status().as_u16(), 206);
+    assert_eq!(header(&r, "content-range"), "bytes 990-999/1000");
+    assert_eq!(r.bytes().await.unwrap().as_ref(), &wav[990..]);
+
+    let r = ranged("bytes=-5").await;
+    assert_eq!(header(&r, "content-range"), "bytes 995-999/1000");
+    assert_eq!(r.bytes().await.unwrap().as_ref(), &wav[995..]);
+
+    let r = ranged("bytes=1000-").await;
+    assert_eq!(r.status().as_u16(), 416);
+    assert_eq!(header(&r, "content-range"), "bytes */1000");
+
+    // Several ranges are not served partly: the whole body.
+    let r = ranged("bytes=0-1,5-6").await;
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.bytes().await.unwrap().len(), 1000);
+    hub.finish().await;
+}
+
 /// Another user's artifact: no metadata, no link, not usable in an input.
 #[tokio::test]
 async fn owner_only() {
@@ -330,6 +391,10 @@ async fn html_and_the_artifact_domain() {
     );
     assert!(
         csp.contains("frame-src https://artifacts.example.com"),
+        "{csp}"
+    );
+    assert!(
+        csp.contains("media-src 'self' https://artifacts.example.com"),
         "{csp}"
     );
     hub.finish().await;

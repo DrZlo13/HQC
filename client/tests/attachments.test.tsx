@@ -441,6 +441,125 @@ describe('rendering attachments', () => {
     expect(actions.openArtifact).toHaveBeenLastCalledWith('img');
   });
 
+  describe('audio (SPEC 0.322)', () => {
+    /** Three agent attachments one after another, and a file that is not audio. */
+    function audioChat(metas: Artifact[], over: Partial<ChatActions> = {}) {
+      const src = fakeSource(metas);
+      const store = new ArtifactStore(src as never, vi.fn() as never, undefined, undefined, undefined, memoryArtifactCache());
+      const events = metas.map((m, i) =>
+        ev('event.attachment', (e) => {
+          e.seq = 10 + i;
+          e.event_id = `ev-${i}`;
+          e.payload = { artifact_id: m.id, kind: m.kind, name: m.name };
+        }),
+      );
+      const { el, actions } = chatWith(events, store, over);
+      const players = () => [...el.querySelectorAll<HTMLAudioElement>('audio.attachment-audio')];
+      return { el, actions, src, players };
+    }
+    /** happy-dom plays nothing: `play()` and `pause()` are counted. */
+    function stubMedia() {
+      const played: HTMLMediaElement[] = [];
+      const paused: HTMLMediaElement[] = [];
+      vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+        played.push(this);
+        this.dispatchEvent(new Event('play'));
+      });
+      vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
+        paused.push(this);
+      });
+      return { played, paused };
+    }
+    const tracks = () => [
+      { ...meta('a1', 'file', '01_groove.wav', 225 * 1024), mime: 'audio/wav' },
+      meta('a2', 'file', '02_bass.MP3', 5),
+      { ...meta('a3', 'file', 'take', 5), mime: 'audio/ogg' },
+      meta('bin', 'file', 'data.bin', 5),
+    ];
+
+    it('an audio file has a native player from its signed link beside "Download"; other files do not', async () => {
+      const { el, actions, players } = audioChat(tracks());
+      await settle();
+      const cards = [...el.querySelectorAll('.card-attachment')];
+      expect(cards.map((c) => c.querySelector('.card-title')!.textContent)).toEqual([
+        '01_groove.wav audio · 225 KB',
+        '02_bass.MP3 audio · 5 B',
+        'take audio · 5 B',
+        'data.bin file · 5 B',
+      ]);
+      const p = players();
+      expect(p).toHaveLength(3);
+      expect(p.map((a) => a.getAttribute('src'))).toEqual([
+        expect.stringMatching(/^\/artifacts\/a1\?/),
+        expect.stringMatching(/^\/artifacts\/a2\?/),
+        expect.stringMatching(/^\/artifacts\/a3\?/),
+      ]);
+      expect(p.every((a) => a.hasAttribute('controls') && a.getAttribute('preload') === 'metadata')).toBe(true);
+      expect(cards[3].querySelector('audio')).toBeNull();
+      const download = cards[0].querySelector('button')!;
+      expect(download.textContent).toBe('Download');
+      await act(async () => download.click());
+      expect(actions.openArtifact).toHaveBeenLastCalledWith('a1', true);
+    });
+
+    it('starting one pauses the others; one that ends starts the next of its run', async () => {
+      const { played, paused } = stubMedia();
+      const { players } = audioChat(tracks());
+      await settle();
+      const [a, b, c] = players();
+      await act(async () => void b.dispatchEvent(new Event('play')));
+      expect(paused).toEqual(expect.arrayContaining([a, c]));
+      expect(paused).not.toContain(b);
+      await act(async () => void b.dispatchEvent(new Event('ended')));
+      expect(played).toEqual([c]);
+      // The last of the run starts nothing.
+      await act(async () => void c.dispatchEvent(new Event('ended')));
+      expect(played).toEqual([c]);
+    });
+
+    it('a link that fails is renewed once, at the same position; a second failure says so', async () => {
+      stubMedia();
+      const { el, src, players } = audioChat([tracks()[0]]);
+      await settle();
+      const first = players()[0].getAttribute('src');
+      expect(src.artifactLink).toHaveBeenCalledTimes(1);
+      Object.defineProperty(players()[0], 'currentTime', { value: 42, writable: true });
+      await act(async () => void players()[0].dispatchEvent(new Event('error')));
+      await settle();
+      expect(src.artifactLink).toHaveBeenCalledTimes(2);
+      const second = players()[0].getAttribute('src');
+      expect(second).not.toBe(first);
+      await act(async () => void players()[0].dispatchEvent(new Event('error')));
+      await settle();
+      expect(src.artifactLink).toHaveBeenCalledTimes(2);
+      expect(el.querySelector('.attachment-audio-error')!.textContent).toBe('The audio failed to load');
+      // "Download" stays.
+      expect(el.querySelector('.card-audio button')!.textContent).toBe('Download');
+    });
+
+    it('a play after the link expired asks for a new one first', async () => {
+      const { played } = stubMedia();
+      let now = Date.now();
+      const src = fakeSource([tracks()[0]]);
+      const store = new ArtifactStore(src as never, vi.fn() as never, () => now, undefined, undefined, memoryArtifactCache());
+      const { el } = chatWith(
+        [ev('event.attachment', (e) => (e.payload = { artifact_id: 'a1', kind: 'file', name: '01_groove.wav' }))],
+        store,
+      );
+      await settle();
+      const player = () => el.querySelector<HTMLAudioElement>('audio.attachment-audio')!;
+      expect(src.artifactLink).toHaveBeenCalledTimes(1);
+      now += 11 * 60_000;
+      await act(async () => void player().dispatchEvent(new Event('play')));
+      await settle();
+      expect(src.artifactLink).toHaveBeenCalledTimes(2);
+      expect(player().getAttribute('src')).toContain('sig=s2');
+      // Once its metadata is in, it plays on.
+      await act(async () => void player().dispatchEvent(new Event('loadedmetadata')));
+      expect(played).toEqual([player()]);
+    });
+  });
+
   it('a diff body waits for its size; large text and diffs only download (T22)', async () => {
     const MB = 1024 * 1024;
     let release!: (m: Artifact) => void;

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.324, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
+Version 0.325, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -9427,8 +9427,9 @@ base_url = "http://192.168.1.229:8082" # must equal the hub's description
   the token from the CLI's command line, `rbw` itself), as it can an environment's `env` or a
   provider's key: a real boundary needs another OS user (`launch = os-user`). A `stdio` program
   runs in the session's working folder (or `cwd`) with the child allowlist of §8.1 without
-  `CLAUDE_*` and `ANTHROPIC_*`, then its `env`, and nothing else (not the session token, not the
-  environment's `env`); an `http` server gets every message as a `POST` with its headers,
+  `CLAUDE_*` and `ANTHROPIC_*`, then its `env`, then `HQC_SESSION_ID` (the session's id, for a
+  server that keeps state per session; its `env` cannot set an `HQC_*` name), and nothing else
+  (not the session token, no other `HQC_*` variable, not the environment's `env`); an `http` server gets every message as a `POST` with its headers,
   `Mcp-Session-Id` and `MCP-Protocol-Version` once named, no redirect followed, and the optional
   `GET` stream of server requests is not opened. The values are in no `hello`, log, file or
   error. **Pinning** (from MCPProxy): the launcher holds the server's answer to `initialize`,
@@ -10741,6 +10742,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.324 → 0.325 (a local MCP server knows its session)
+A local `stdio` MCP server could not tell which session it served, so a server that keeps state
+per session (an editor of its own for each one) had nothing to key it on. §14: its environment
+also has `HQC_SESSION_ID`, the session's id, set after the server's `env` (which refuses
+`HQC_*` names anyway). Not the session's address: the worker does not know the slugs, and a move
+changes them. The session token and every other `HQC_*` variable stay out.
 ### 0.323 → 0.324 (a long send's text in "Sent to")
 `args_preview` of an `hqc_send` / `hqc_ask` call is cut at its limit (§4), so a text past it left
 the "Sent to" card empty: the client fished only whole string fields out of the cut JSON. §6:

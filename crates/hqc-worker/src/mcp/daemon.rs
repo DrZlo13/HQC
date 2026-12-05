@@ -854,7 +854,7 @@ async fn local_spec(
             "the session's agent no longer runs",
         ));
     };
-    match super::local::resolve(&local, server, &folders.workdir).await {
+    match super::local::resolve(&local, server, &folders.workdir, sid).await {
         Ok(spec) => {
             tracing::info!(session_id = %sid, %server, environment = %local.environment, "local mcp server started");
             serde_json::to_value(&spec)

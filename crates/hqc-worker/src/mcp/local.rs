@@ -16,8 +16,8 @@
 //! can still read what a server was given (its process environment, `rbw` itself).
 //! The daemon resolves it ([`resolve`]): the program as an absolute path (from the daemon's
 //! `PATH`), its environment (the child allowlist without `CLAUDE_*`/`ANTHROPIC_*`, then the
-//! server's `env`), its working folder (the session's, unless `cwd`), or the URL and headers.
-//! The spec is never logged or printed.
+//! server's `env`, then `HQC_SESSION_ID`), its working folder (the session's, unless `cwd`), or
+//! the URL and headers. The spec is never logged or printed.
 //!
 //! The launcher then passes the messages between the CLI and the server, and pins the server's
 //! tools ([`super::pins`]) unless its table says `pin = false`: it holds the server's answer to
@@ -50,6 +50,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use super::{pins, FromDaemon, ToDaemon, MAX_LINE};
 use crate::config::{LocalMcp, LocalMcpTransport, McpValue};
@@ -144,9 +145,18 @@ async fn value(v: &McpValue, rbw: &Path, what: &str) -> Result<String, String> {
     }
 }
 
-/// The daemon's half: the spec of server `name` of `local` for a session working in
+/// The variable that names the session a stdio server runs for (its id). A server's `env` cannot
+/// set it: `HQC_*` names are refused there (`config::check_var_name`).
+pub const SESSION_ID_ENV: &str = "HQC_SESSION_ID";
+
+/// The daemon's half: the spec of server `name` of `local` for session `session_id` working in
 /// `workdir`, its Vaultwarden values read now. `Err` says why, without a value.
-pub async fn resolve(local: &LocalMcp, name: &str, workdir: &Path) -> Result<LocalSpec, String> {
+pub async fn resolve(
+    local: &LocalMcp,
+    name: &str,
+    workdir: &Path,
+    session_id: Uuid,
+) -> Result<LocalSpec, String> {
     let Some(server) = local.servers.iter().find(|s| s.name == name) else {
         return Err(format!(
             "{name} is not an MCP server of the environment {}",
@@ -171,6 +181,7 @@ pub async fn resolve(local: &LocalMcp, name: &str, workdir: &Path) -> Result<Loc
                 all.retain(|(x, _)| x != k);
                 all.push((k.clone(), v));
             }
+            all.push((SESSION_ID_ENV.to_string(), session_id.to_string()));
             let cwd = cwd.clone().unwrap_or_else(|| workdir.to_path_buf());
             if !cwd.is_dir() {
                 return Err(format!("the folder {} is missing", cwd.display()));

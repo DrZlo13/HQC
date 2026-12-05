@@ -248,10 +248,13 @@ async fn a_local_server_runs_in_the_session_folder_with_its_own_environment() {
             .contains("unknown tool"),
         "{r}"
     );
-    // Only the allowlist and its own env: not the session token, not the worker's own.
+    // Only the allowlist, its own env and the session's id: not the session token, not the
+    // worker's own variables.
     let env = read(&f.fake, "env");
     assert!(env.contains(&format!("FAKE_TOKEN={SECRET}")), "{env}");
-    assert!(!env.contains("HQC_"), "{env}");
+    let hqc: Vec<&str> = env.lines().filter(|l| l.contains("HQC_")).collect();
+    assert_eq!(hqc, [format!("HQC_SESSION_ID={}", f.sid)], "{env}");
+    assert!(!env.contains(TOKEN), "{env}");
     assert!(env.lines().any(|l| l.starts_with("PATH=")), "{env}");
     assert_eq!(read(&f.fake, "cwd").trim(), ws.display().to_string());
     // The pin is recorded, 0600, with no value of the server in it.

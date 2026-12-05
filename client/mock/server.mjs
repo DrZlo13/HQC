@@ -160,6 +160,9 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   /** The environment of `path` by the bindings: the longest bound folder containing it. */
   const environmentOf = (path) =>
     ENV_BINDINGS.filter((b) => path === b.path || path.startsWith(`${b.path}/`)).sort((a, b) => b.path.length - a.path.length)[0]?.environment ?? 'default';
+  /** A worktree's (SPEC 0.323): its origin's, unless a binding at or inside `path` names one. */
+  const worktreeEnvironmentOf = (path, origin) =>
+    ENV_BINDINGS.some((b) => b.path === path || b.path.startsWith(`${path}/`)) ? environmentOf(path) : origin.environment;
   const vapidPublicKey = generateKeyPairSync('ec', { namedCurve: 'P-256' })
     .publicKey.export({ format: 'jwk' });
   const vapid = Buffer.concat([
@@ -1336,7 +1339,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       }
       const path = `${ws.path}-${branch.replace(/\//g, '-')}`;
       const w = {
-        ...ws, id: randomUUID(), path, environment: environmentOf(path), label: '', kind: 'worktree', origin_workspace_id: ws.id, branch,
+        ...ws, id: randomUUID(), path, environment: worktreeEnvironmentOf(path, ws), label: '', kind: 'worktree', origin_workspace_id: ws.id, branch,
         ephemeral: true, created_by_hqc: true, mirror_enabled: false, hqc_rules: 0, state: 'ready',
         created_at: now(), updated_at: now(),
       };
@@ -1407,7 +1410,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       });
     }
     const w = {
-      ...ex['api.workspace'], id: randomUUID(), project_id: pr.id, worker_id: body.worker_id, path, environment: environmentOf(path),
+      ...ex['api.workspace'], id: randomUUID(), project_id: pr.id, worker_id: body.worker_id, path, environment: origin ? worktreeEnvironmentOf(path, origin) : environmentOf(path),
       // Mirrored by default (T21); only the explicit import brings sessions in the mock.
       label: String(body?.label ?? ''), mirror_enabled: body?.mirror_enabled !== false,
       created_at: now(), updated_at: now(),

@@ -1693,6 +1693,20 @@ pub fn binding_for<'a>(bindings: &'a [EnvBinding], path: &str) -> Option<&'a Env
         .max_by_key(|b| std::path::Path::new(&b.path).components().count())
 }
 
+/// The environment of a worktree's folder `path` whose origin is in `origin_environment` (SPEC
+/// §14, since 0.323): a binding that covers the folder and lies at or inside it wins, else the
+/// origin's environment, as the worker resolves it. A binding of a folder above the worktree
+/// (one beside the origin, or the allowed root) does not take it from its origin.
+pub fn worktree_environment<'a>(
+    bindings: &'a [EnvBinding],
+    path: &str,
+    origin_environment: &'a str,
+) -> &'a str {
+    binding_for(bindings, path)
+        .filter(|b| std::path::Path::new(&b.path).starts_with(path))
+        .map_or(origin_environment, |b| b.environment.as_str())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -2855,6 +2869,30 @@ mod tests {
         );
         assert_eq!(env("/ab"), DEFAULT_ENVIRONMENT);
         assert_eq!(environment_for(&[], "/a"), DEFAULT_ENVIRONMENT);
+    }
+
+    /// SPEC 0.323: a worktree's folder keeps its origin's environment unless a binding at or
+    /// inside the folder names one.
+    #[test]
+    fn worktree_environment_lookup() {
+        let b = |path: &str, environment: &str| EnvBinding {
+            path: path.into(),
+            environment: environment.into(),
+        };
+        let bindings = [b("/w", "lab"), b("/w/o", "infra"), b("/w/o-x", "default")];
+        let env = |p: &str| worktree_environment(&bindings, p, "infra");
+        assert_eq!(
+            env("/w/o-y"),
+            "infra",
+            "the binding of /w is above the worktree"
+        );
+        assert_eq!(
+            env("/w/o-x"),
+            "default",
+            "a binding of the worktree's own path wins"
+        );
+        assert_eq!(env("/elsewhere/o-z"), "infra");
+        assert_eq!(worktree_environment(&[], "/w/o-y", "default"), "default");
     }
 
     /// Workers before 0.56 send environment names only.

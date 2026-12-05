@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.322, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
+Version 0.323, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -363,7 +363,8 @@ from `hello` (§5.4) are the names it allows.
 ### Workspace
 `project_id`, `worker_id`, `path`, `label`, `environment` (a name; a display of the binding
 from the worker's local config: since 0.56 the hub sets it from the worker's `env_bindings` when
-the workspace is created and on every `hello`, by the rule of §14; the worker never reads it), `ephemeral`, `created_by_hqc`, `kind`
+the workspace is created and on every `hello`, by the rule of §14, since 0.323 a worktree's from
+its origin's unless a binding at or inside its folder names one; the worker never reads it), `ephemeral`, `created_by_hqc`, `kind`
 (dir/clone/worktree), `origin_workspace_id` and `branch` (since 0.60, T46; hub migration `0029`),
 `mirror_enabled` (since 0.23 `true` by default: the
 Claude Code session mirror is on for every workspace; the switch is `PATCH`, §6, §9.2), hqc's allow
@@ -1638,7 +1639,8 @@ MCP calls (worker → hub → worker):
   local branch tracking it (`--track -b <branch> ... refs/remotes/<remote>/<branch>`). `path` is
   checked and created as for a clone and recorded with its origin; then `git worktree add --quiet
   [<options>] -- <path> <commit>` runs in the origin, without a shell, in the environment of
-  `path` (its `env`, and an ssh-agent of its own if the environment has `ssh_keys`, as for a
+  `path`, which is the origin's since 0.323 unless a binding at or inside `path` names one (§14)
+  (its `env`, and an ssh-agent of its own if the environment has `ssh_keys`, as for a
   clone, although the command needs no network) and with the same prompt rules and timeout. A
   failed one removes the folder and runs `git worktree prune` in the origin; so does a worker that
   starts and finds one recorded as creating. A worker before 0.60 refuses the frame (`error
@@ -3529,8 +3531,9 @@ draft to the existing branch, and the next Send starts there; a branch that exis
 reset. Rooms have no worktree. Since 0.283 the Agent chip offers an ACP agent or Codex whose
 `environments` leave out the environment of the chosen folder disabled, its tooltip "<agent> is
 not allowed in the environment <env> on <worker>": the workspace's `environment`, for a new
-worktree that of `<origin>-<branch>` by the worker's `env_bindings` (`GET /api/workers`) as the
-worker resolves it (§14). An agent chosen before the workspace or the worktree changed gives way
+worktree, since 0.323, the origin workspace's unless a binding of the worker's `env_bindings`
+(`GET /api/workers`) at or inside `<origin>-<branch>` names another, as the worker resolves it
+(§14). An agent chosen before the workspace or the worktree changed gives way
 to Claude Code, a one-line note under the chips says so, and the first message starts Claude
 Code. The worker still decides. The first message creates the
 session with those choices (`POST /api/projects/{id}/sessions`, no title) and goes in as its
@@ -9144,7 +9147,8 @@ environment (§5.3); the workspace becomes `ready` or `failed` (§3 Workspace). 
 an existing one) and optionally the folder (by default next to the origin,
 `<origin-name>-<branch>`); the hub checks the origin (§3 Workspace) and the parent, the worker
 checks the origin, the branch and the new path itself and runs `git worktree add` in the origin
-with the environment of the new path (§5.3), through the same `creating` → `ready` | `failed`.
+with the environment of the new path (since 0.323 the origin's, §14), through the same
+`creating` → `ready` | `failed`.
 Since 0.61 (T47) `hqc_spawn` with `isolation: "worktree"` makes an `ephemeral` worktree the same
 way for the session it starts (§7); the owner's agent asks for it, so there is no confirmation.
 Since 0.265 the owner does the same from a new session's window ("New worktree…", §6), and a new
@@ -9202,8 +9206,16 @@ The worker's local config is the only source of truth for:
   resolved again at every lookup, so a binding through a symlink names its target); the longest
   binding that equals or contains the path wins, compared by path components (`/a/b` does not
   contain `/a/bc`), otherwise `default`. A binding may name `default` to give a subfolder of a
-  bound folder back. The worker resolves it itself on every `session.start` (since 0.56 the frame
-  carries no environment). A binding to an environment the file does not define, or the same
+  bound folder back. Since 0.323 a folder of a worktree the worker made (its
+  `created_workspaces.json`, below) goes by a binding that covers it and lies at or inside the
+  worktree's folder, else by its origin's environment (the same folder in the origin; a worktree
+  of a worktree goes on to the root origin): hqc puts a worktree beside its origin
+  (`<origin>-<branch>`), where the origin's binding does not reach, and a binding of a folder
+  above (the allowed root) does not take it from its origin either. The record is the worker's
+  own, never the hub's nor the folder's `.git` file, which its sessions can write (§2.1). The
+  worker resolves it itself on every `session.start` (since 0.56 the frame carries no
+  environment), and the same way for git in a workspace, `fs.stat` and `hqc-worker env which`
+  (which names the origin). A binding to an environment the file does not define, or the same
   path bound twice, is a config error;
 - `acp_agents{}` (since 0.266, §8.2) — `[acp_agents.<name>]`: `command` (absolute), `args`,
   `env` (on top of the environment's), `environments` (the environments whose folders may run it;
@@ -9457,10 +9469,11 @@ written to a temporary file and renamed, 0600), next to `known_workspaces.json`:
 folders `workspace.delete` removes; at start the worker removes the folder of every entry still
 marked as creating (and prunes a worktree's origin). `git` for a workspace (§5.3) runs with the same process environment as an
 agent of that folder's environment (`Environment::process_env`), where its keys come in (T44);
-`git worktree add` with the environment of the new folder, not the origin's. A worktree shares
-the origin's `.git` (config, hooks, filters), so whatever runs in one folder's sessions can
-plant what git runs in the other's environment: two folders bound to different environments are
-not separated by making one a worktree of the other.
+`git worktree add` with the environment of the new folder, which since 0.323 is the origin's
+unless a binding at or inside the new folder names another (above). A worktree shares the
+origin's `.git` (config, hooks, filters), so whatever runs in one folder's sessions can plant
+what git runs in the other's environment: two folders bound to different environments are not
+separated by making one a worktree of the other.
 
 The `default` environment: no keys, no tokens, `deny` from `[permissions]` (by default it
 includes ssh/scp too), local MCP off. Keys of one project (for example `infra`) are moved out of
@@ -10704,6 +10717,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.322 → 0.323 (a worktree runs in its origin's environment)
+A worktree hqc made sits beside its origin (`<origin>-<branch>`), where no binding of the origin
+reaches, so its sessions ran in `default`: without the environment's local MCP servers,
+`hub_mcp`, keys and variables. §14: the worker resolves a folder of a worktree it recorded in
+`created_workspaces.json` by a binding at or inside the worktree's folder, else by its origin's
+environment, down to the root origin for a worktree of a worktree; that covers `session.start`,
+git in the workspace, `git worktree add` (§5.3, §13.1), `fs.stat` and `hqc-worker env which`.
+A binding above the worktree's folder does not take it from its origin. §3 Workspace: the hub
+shows a worktree's environment by the same rule, from its origin workspace; §6: the new session
+window offers an ACP agent or Codex for a new worktree by it (`worktree_environment`). No
+protocol change; two folders in different environments are still not separated by a worktree.
+
 ### 0.321 → 0.322 (audio files play in the chat)
 An audio file an agent attached showed as a file card, to be downloaded before it could be heard.
 §12: an audio file (by name or `audio/*` type) has the browser's player in its card beside

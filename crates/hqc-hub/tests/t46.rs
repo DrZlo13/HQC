@@ -339,3 +339,44 @@ async fn delete_a_worktree() {
     assert!(workspace(&hub, &ids[1]).await.is_null());
     hub.finish().await;
 }
+
+/// SPEC 0.323: a worktree shows its origin's environment, as the worker runs it, unless a
+/// binding at or inside its folder names another; a binding above it does not take it from the
+/// origin. A new `hello` keeps it so.
+#[tokio::test]
+async fn worktree_shows_its_origins_environment() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    let envs = json!({
+        "environments": [{"name": "infra"}, {"name": "lab"}],
+        "env_bindings": [
+            {"path": "/w", "environment": "lab"},
+            {"path": "/w/c6-missing", "environment": "infra"},
+            {"path": "/w/c6-missing-own", "environment": "default"},
+        ],
+    });
+    w.hello_with(ROOT, hub.boot_id, envs.clone()).await;
+    let pid = hub.personal_project().await;
+    let c6 = ready_clone(&hub, &mut w, &pid, "/w/c6-missing").await;
+    assert_eq!(workspace(&hub, &c6).await["environment"], "infra");
+    let mut made = vec![];
+    for (branch, env) in [("hqc/fix", "infra"), ("own", "default")] {
+        let (s, v) = worktree(&hub, &mut w, &pid, &c6, branch, json!({})).await;
+        assert_eq!(s, 201, "{v}");
+        assert_eq!(v["environment"], env, "{branch}: {v}");
+        let id = v["id"].as_str().unwrap().to_string();
+        create_frame(&mut w, &id).await;
+        let path = v["path"].as_str().unwrap().to_string();
+        created(&mut w, json!({"request_id": id, "canonical": path})).await;
+        made.push((id, env));
+    }
+    w.close().await;
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    w.hello_with(ROOT, uuid::Uuid::new_v4(), envs).await;
+    for (id, env) in &made {
+        assert_eq!(workspace(&hub, id).await["environment"], *env);
+    }
+    w.close().await;
+    hub.finish().await;
+}

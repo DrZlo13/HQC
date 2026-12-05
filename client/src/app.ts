@@ -128,18 +128,32 @@ export interface AnswerDraft {
  *  (SPEC §14, `environment_for`): the binding with the longest path that contains it, by whole
  *  path components, else `default`. */
 export function environmentFor(bindings: EnvBinding[], path: string): string {
-  const parts = (p: string) => p.split('/').filter((c) => c && c !== '.');
-  const at = parts(path);
+  return bindingFor(bindings, path)?.environment ?? 'default';
+}
+
+const pathParts = (p: string) => p.split('/').filter((c) => c && c !== '.');
+
+/** The binding `environmentFor` goes by. */
+function bindingFor(bindings: EnvBinding[], path: string): EnvBinding | undefined {
+  const at = pathParts(path);
   let best: EnvBinding | undefined;
   let len = -1;
   for (const b of bindings) {
-    const bp = parts(b.path);
+    const bp = pathParts(b.path);
     if (bp.length > len && bp.length <= at.length && bp.every((c, i) => c === at[i])) {
       best = b;
       len = bp.length;
     }
   }
-  return best?.environment ?? 'default';
+  return best;
+}
+
+/** The environment of a worktree's folder `path` whose origin is in `originEnvironment`, as the
+ *  worker resolves it (SPEC §14, since 0.323, `worktree_environment`): a binding at or inside
+ *  the folder wins, else the origin's. */
+export function worktreeEnvironment(bindings: EnvBinding[], path: string, originEnvironment: string): string {
+  const b = bindingFor(bindings, path);
+  return b && pathParts(b.path).length >= pathParts(path).length ? b.environment : originEnvironment;
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -1722,9 +1736,9 @@ export class AppState {
   }
 
   /** The environment a new session's folder is in, as its worker's bindings give it: the
-   *  workspace's, or for a new worktree (SPEC 0.265) that of the folder the hub names for it,
-   *  `<origin>-<branch>`. The worker decides at the start; this only keeps the client from
-   *  offering an agent that would fail there. */
+   *  workspace's, or for a new worktree (SPEC 0.265) the origin's unless a binding of the folder
+   *  the hub names for it, `<origin>-<branch>`, names another (0.323). The worker decides at the
+   *  start; this only keeps the client from offering an agent that would fail there. */
   newSessionEnvironment(d: NewSessionDraft): string | undefined {
     const id = this.newSessionWorkspace(d);
     const w = this.workspaces.get(d.projectId)?.find((x) => x.id === id);
@@ -1732,7 +1746,7 @@ export class AppState {
     if (!d.worktree || w.kind === 'worktree') return w.environment;
     // Without a branch, `hqc/session-N`: N, not known yet, names no binding of its own.
     const branch = d.worktree.branch.trim() || 'hqc/session-N';
-    return environmentFor(this.envBindings.get(w.worker_id) ?? [], `${w.path.replace(/\/+$/, '')}-${branch.replace(/\//g, '-')}`);
+    return worktreeEnvironment(this.envBindings.get(w.worker_id) ?? [], `${w.path.replace(/\/+$/, '')}-${branch.replace(/\//g, '-')}`, w.environment);
   }
 
   /** Why agent `agent` (an ACP agent's name, or Codex) may not start in environment `env` of

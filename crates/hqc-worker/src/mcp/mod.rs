@@ -249,7 +249,7 @@ pub enum AgentPid {
     /// Started, but its runtime reports no process (or it was gone before it could be read):
     /// its MCP server is refused.
     Unknown,
-    /// The process with its start time: its number after it exits proves nothing.
+    /// The process with its start stamp: its number after it exits proves nothing.
     Known(procs::Proc),
 }
 
@@ -465,7 +465,7 @@ impl McpCalls {
             .map(|s| s.start.clone())
     }
 
-    /// The session whose running agent is process `p` (its number and start time).
+    /// The session whose running agent is process `p` (its number and start stamp).
     pub fn session_of_agent(&self, p: procs::Proc) -> Option<Uuid> {
         self.lock()
             .sessions
@@ -512,7 +512,7 @@ impl McpCalls {
     }
 
     /// The session's agent started as process `pid` (`None`: its runtime knows no process, or
-    /// it was gone before its start time could be read, [`procs::Proc::of`]).
+    /// it was gone before its start stamp could be read, [`procs::Proc::of`]).
     pub fn set_pid(&self, session_id: Uuid, pid: Option<procs::Proc>) {
         if let Some(t) = self.lock().sessions.get_mut(&session_id) {
             t.pid = pid.map_or(AgentPid::Unknown, AgentPid::Known);
@@ -740,7 +740,7 @@ mod tests {
             m.by_ancestry(&[p(7), p(100), p(200)]),
             Ancestry::Found(acp, token)
         );
-        // Its number with another start time: a process that took it after the agent exited.
+        // Its number with another start stamp: a process that took it after the agent exited.
         assert_eq!(
             m.by_ancestry(&[p(7), procs::Proc { pid: 100, start: 2 }]),
             Ancestry::None
@@ -795,7 +795,7 @@ mod tests {
         assert_eq!(
             m.session_of_agent(procs::Proc { start: 8, ..agent }),
             None,
-            "its number with another start time is another process"
+            "its number with another start stamp is another process"
         );
 
         let (agent_call, mut agent_rx) = m.open_upstream(sid, false).unwrap();

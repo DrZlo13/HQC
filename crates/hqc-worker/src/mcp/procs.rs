@@ -3,13 +3,14 @@
 //! that session. Another session's agent, same OS user, can read the token from the agent's
 //! command line, but its own processes descend from its own agent.
 
-/// A process by its number and its start time: a number alone may be another process's once
+/// A process by its number and its start stamp: a number alone may be another process's once
 /// the first one has exited and been reaped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Proc {
     pub pid: u32,
-    /// When it started, in the system's own unit (microseconds since the epoch on macOS, clock
-    /// ticks since boot on Linux): only compared.
+    /// When it started, as a stamp that only grows: on macOS the kernel's unique id of the
+    /// process (`p_uniqueid`, a counter never reused until reboot, unmoved by the wall clock),
+    /// on Linux its start time in clock ticks since boot. Only compared.
     pub start: u64,
 }
 
@@ -25,9 +26,47 @@ impl Proc {
     }
 }
 
-/// The start time and the parent of `pid`, read at once; `None` if it is gone or cannot be read.
+/// `PROC_PIDUNIQIDENTIFIERINFO` of `<sys/proc_info.h>`, not in the `libc` crate.
+#[cfg(target_os = "macos")]
+const PROC_PIDUNIQIDENTIFIERINFO: libc::c_int = 17;
+
+/// `struct proc_uniqidentifierinfo` of `<sys/proc_info.h>`.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[allow(dead_code)] // read by the kernel's layout, only `p_uniqueid` by us
+struct UniqIdentifierInfo {
+    p_uuid: [u8; 16],
+    p_uniqueid: u64,
+    p_puniqueid: u64,
+    p_idversion: i32,
+    p_orig_ppidversion: i32,
+    p_reserve2: u64,
+    p_reserve3: u64,
+}
+
+/// The unique id of `pid` (never reused until reboot); `None` if it is gone or cannot be read.
+#[cfg(target_os = "macos")]
+fn unique_id(pid: u32) -> Option<u64> {
+    let mut info: UniqIdentifierInfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<UniqIdentifierInfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            PROC_PIDUNIQIDENTIFIERINFO,
+            0,
+            (&mut info as *mut UniqIdentifierInfo).cast(),
+            size,
+        )
+    };
+    (n == size).then_some(info.p_uniqueid)
+}
+
+/// The start stamp and the parent of `pid`; `None` if it is gone or cannot be read. Two calls:
+/// the id is read before and after the parent, and a change between them (the number taken
+/// over meanwhile) reads as gone.
 #[cfg(target_os = "macos")]
 fn info(pid: u32) -> Option<(u64, u32)> {
+    let id = unique_id(pid)?;
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let n = unsafe {
@@ -39,12 +78,7 @@ fn info(pid: u32) -> Option<(u64, u32)> {
             size,
         )
     };
-    (n == size).then(|| {
-        (
-            info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
-            info.pbi_ppid,
-        )
-    })
+    (n == size && unique_id(pid) == Some(id)).then_some((id, info.pbi_ppid))
 }
 
 /// The start time and the parent of `pid`, read at once; `None` if it is gone or cannot be read.
@@ -108,7 +142,7 @@ const MAX_DEPTH: usize = 32;
 
 /// `peer` and its parents, nearest first, up to [`MAX_DEPTH`] of them; the walk stops before
 /// pid 1 (launchd or init is nobody's agent). Empty when `peer` is gone or its number is
-/// another process's now. A parent that started after its child is not that child's parent but
+/// another process's now. A parent with a later start stamp than its child is not that child's parent but
 /// a process that took the number of one that exited during the walk: the walk stops there.
 pub fn ancestors(peer: Proc) -> Vec<Proc> {
     let Some((start, mut ppid)) = info(peer.pid) else {
@@ -172,7 +206,7 @@ mod tests {
         assert!(!descends_from(c, me));
     }
 
-    /// The same number with another start time is another process: one that took the number
+    /// The same number with another start stamp is another process: one that took the number
     /// of one that exited (SPEC §7.2).
     #[test]
     fn a_number_with_another_start_time_is_another_process() {
@@ -191,11 +225,29 @@ mod tests {
         assert!(c.start >= me.start, "a child starts after its parent");
         assert!(
             !descends_from(c, reused),
-            "an agent recorded with another start time is not an ancestor"
+            "an agent recorded with another start stamp is not an ancestor"
         );
         assert!(descends_from(c, me));
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    /// On macOS the stamp is the kernel's unique id: a counter, so a child's is greater than its
+    /// parent's whatever the wall clock does (SPEC §7.2).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macos_stamp_is_the_unique_id() {
+        let me = Proc::of(std::process::id()).unwrap();
+        assert_eq!(unique_id(me.pid), Some(me.start));
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let c = Proc::of(child.id()).unwrap();
+        assert!(c.start > me.start, "a later process has a greater id");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(unique_id(c.pid), None, "a reaped process has none");
     }
 
     #[test]

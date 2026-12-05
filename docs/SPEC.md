@@ -6041,12 +6041,13 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   agent process: the peer's pid comes from the kernel (`LOCAL_PEEREPID` on macOS,
   `SO_PEERCRED` on Linux) when the connection is accepted, and its parents are walked
   (`proc_pidinfo` / `/proc/<pid>/stat`, at most 32 levels) up to the pid the adapter started
-  (since 0.326 a process is its pid with its start time, `pbi_start_tvsec`/`usec` on macOS,
-  `starttime` on Linux, read when the connection is accepted and when the agent is recorded,
-  and compared each time the daemon trusts the pid: at the hello, on every call, for a
-  script's connection; a peer that is gone or whose pid now has another start time is refused,
-  an agent pid reused after its exit is no ancestor, and the walk stops at a parent that
-  started after its child, a pid taken over during the walk;
+  (since 0.326 a process is its pid with its start stamp: on macOS the kernel's unique id of
+  the process, `p_uniqueid` of `PROC_PIDUNIQIDENTIFIERINFO`, a counter never reused until
+  reboot and unmoved by the wall clock, on Linux `starttime`; read when the connection is
+  accepted and when the agent is recorded, and compared each time the daemon trusts the pid:
+  at the hello, on every call, for a script's connection; a peer that is gone or whose pid now
+  has another stamp is refused, an agent pid reused after its exit is no ancestor, and the walk
+  stops at a parent with a later stamp than its child, a pid taken over during the walk;
   `Adapter::pid`; a hello waits up to 10 s for it while the agent starts; an adapter that
   reports no process gets no MCP server). Since 0.326 the ACP adapter reports the process as
   soon as it is spawned, before `session/new` or `session/load` is answered: an agent may start
@@ -10774,7 +10775,8 @@ adapter reports its process when spawned (`Adapter::on_spawn`), and in an ACP se
 with a token of no running session is taken for the session whose agent is the peer's nearest
 ancestor, with that agent's token; Claude Code and Codex sessions are unchanged. A garbage
 token is no longer refused outright there, so a reused pid would bind it: the daemon now knows
-every peer and agent by its pid and start time, and a pid with another start time, or a gone
+every peer and agent by its pid and start stamp (the unique id of the process on macOS, which
+the wall clock does not move; the start time on Linux), and a pid with another stamp, or a gone
 peer, proves nothing (in every runtime). §8.2: what Antigravity CLI does with stored
 `mcpServers`.
 ### 0.324 → 0.325 (a local MCP server knows its session)

@@ -3956,7 +3956,7 @@ impl Session {
                 self.permission_mode = Some(mode);
                 self.asked_mode = mode;
                 // Its MCP server is accepted only from inside this process (SPEC §7.2).
-                // With its start time: its number after it exits proves nothing.
+                // With its start stamp: its number after it exits proves nothing.
                 let agent = self.adapter.pid().and_then(crate::mcp::procs::Proc::of);
                 self.link.mcp().set_pid(self.id, agent);
                 self.set_state(ProcessState::Running);

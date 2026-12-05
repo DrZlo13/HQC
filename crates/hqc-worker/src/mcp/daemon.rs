@@ -141,7 +141,7 @@ impl McpSocket {
                 },
             };
             let peer = match stream.peer_cred() {
-                // With its start time, read now: its number alone may be another process's
+                // With its start stamp, read now: its number alone may be another process's
                 // by the time the daemon trusts it.
                 Ok(c) if c.uid() == uid => c
                     .pid()

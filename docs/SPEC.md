@@ -1815,10 +1815,15 @@ MCP calls (worker → hub → worker):
   the hub sends a `base` only to a worker that says this (`409 worker_outdated` otherwise, §6).
   `worktree_origins: true` (since 0.323) — the worker runs a folder of a worktree it made in its
   origin's environment (§14) and sends `worktrees`: `{path, origin}` of each worktree in its
-  `created_workspaces.json`, canonical, read again for every `hello`, absent when none. The hub
-  resolves the workspaces' `environment` by them only for such a worker (`resolve_environment`),
-  so a worktree whose record the worker no longer has (a fresh `$HQC_HOME`) shows the
-  environment of its path, as the worker runs it; an older worker's are all by their paths.
+  `created_workspaces.json`, canonical, read again for every `hello`, absent when none; an entry
+  whose `path` or `origin` is not absolute is ignored. The hub resolves the workspaces'
+  `environment` by them only for such a worker (`resolve_environment`), so a worktree whose
+  record the worker no longer has (a fresh `$HQC_HOME`) shows the environment of its path, as
+  the worker runs it; an older worker's are all by their paths. The hub keeps the list on the
+  worker (hub migration `0074`) and keeps it in step until the next `hello`: a worktree it asks
+  for joins it, one that failed or that it removed with its folder leaves it. Every workspace it
+  adds on such a worker meanwhile resolves by the list, also a folder of a worktree whose hub
+  record was removed without the folder (the worker was not told and still has its record).
   `environments` (since 0.56, T43) — the environments of the local config (§14) as `{name,
   allow_local_mcp?, mcp_servers?, permissions {unblock?, allow?, deny?, remote_unblock?}}`, without `default` and never with the
   values (or the names) of `env`; `mcp_servers` (since 0.262) the names of its local MCP
@@ -10745,7 +10750,9 @@ folder made at its path gets the origin's environment until hqc forgets it. §5.
 `capabilities.worktree_origins` and `worktrees[]` (the recorded worktrees with their origins).
 §3 Workspace: the hub resolves a workspace's `environment`, which a mirror move compares (§9.2),
 by those worktrees only for a worker that sends the capability, and an older worker's, or a
-worktree the worker no longer reports, by its path, as that worker runs it; §6: the new session
+worktree the worker no longer reports, by its path, as that worker runs it; it keeps the list on
+the worker (migration `0074`), updated as it makes and removes worktrees, and resolves every
+workspace it adds there by it, a folder left of a worktree whose record it removed included; §6: the new session
 window offers an ACP agent or Codex for a new worktree by the same rule. Two folders in
 different environments are still not separated by a worktree.
 

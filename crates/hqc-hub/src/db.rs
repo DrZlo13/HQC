@@ -507,7 +507,7 @@ pub async fn worker_hello(
             env_bindings = $5, allowed_roots = $6, allow_foreign_sessions = $7,
             share_local_models = $8, local_models = $9, boot_id = $10, last_seen = now(),
             machine_hash = COALESCE($11, machine_hash), providers = $12, session_secrets = $13,
-            browser = $14, updated_at = now()
+            browser = $14, worktrees = $15, updated_at = now()
          WHERE id = $1 AND revoked_at IS NULL
          RETURNING (SELECT boot_id FROM old)",
     )
@@ -525,8 +525,49 @@ pub async fn worker_hello(
     .bind(serde_json::to_value(&h.providers).unwrap_or_default())
     .bind(h.session_secrets)
     .bind(h.browser)
+    .bind(serde_json::to_value(valid_worktrees(&h.worktrees)).unwrap_or_default())
     .fetch_optional(db)
     .await
+}
+
+/// The entries of `hello.worktrees` with absolute paths (SPEC §5.4): an empty prefix would
+/// cover every folder, and a relative origin would not name one.
+fn valid_worktrees(
+    w: &[hqc_proto::frame::WorktreeOrigin],
+) -> Vec<&hqc_proto::frame::WorktreeOrigin> {
+    w.iter()
+        .filter(|w| hqc_proto::frame::valid_worktree_origin(w))
+        .collect()
+}
+
+/// `workers.worktrees` as stored; anything unreadable is none.
+fn worktrees(v: Value) -> Vec<hqc_proto::frame::WorktreeOrigin> {
+    serde_json::from_value(v).unwrap_or_default()
+}
+
+/// Records worktree `path` of `origin` on its worker (SPEC §14, since 0.323), replacing an
+/// entry of that path, so the workspaces the hub adds before the next `hello` resolve as the
+/// worker does; `origin: None` forgets it (failed, or removed with its folder).
+pub async fn set_worker_worktree<'e, E: sqlx::PgExecutor<'e>>(
+    db: E,
+    worker_id: Uuid,
+    path: &str,
+    origin: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE workers SET worktrees =
+            (SELECT COALESCE(jsonb_agg(e), '[]') FROM jsonb_array_elements(worktrees) e
+             WHERE e->>'path' <> $2)
+            || CASE WHEN $3::text IS NULL THEN '[]'::jsonb
+                    ELSE jsonb_build_array(jsonb_build_object('path', $2, 'origin', $3)) END
+         WHERE id = $1",
+    )
+    .bind(worker_id)
+    .bind(path)
+    .bind(origin)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Creates the service session of a worker that has none (SPEC §10.2): in the owner's
@@ -1410,12 +1451,12 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     if let Some(w) = existing.iter().find(|w| paths_overlap(&w.path, n.path)) {
         return Ok(WorkspaceInsert::Conflict(w.clone()));
     }
-    let worker: Option<(Value, Value)> =
-        sqlx::query_as("SELECT env_bindings, capabilities FROM workers WHERE id = $1")
+    let worker: Option<(Value, Value, Value)> =
+        sqlx::query_as("SELECT env_bindings, capabilities, worktrees FROM workers WHERE id = $1")
             .bind(n.worker_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let (bindings, capabilities) = worker.unwrap_or_default();
+    let (bindings, capabilities, known_worktrees) = worker.unwrap_or_default();
     let bindings = env_bindings(bindings);
     let (kind, url, branch, origin, new_branch, base) = match n.source {
         Source::Dir => ("dir", None, None, None, false, None),
@@ -1435,6 +1476,27 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
         ),
     };
     let made = !matches!(n.source, Source::Dir);
+    // A worker that runs a worktree in its origin's environment (SPEC §14, since 0.323): every
+    // new workspace resolves by its worktrees as that worker does, a folder left of a worktree
+    // whose record the hub kept included, and a new worktree joins them now (the worker records
+    // it before `git worktree add`). Another worker resolves every folder by its path.
+    let origin_path = origin
+        .and_then(|o| existing.iter().find(|w| w.id == o))
+        .map(|w| w.path.clone());
+    let rule = worktree_origins(&capabilities);
+    let environment = if rule {
+        let mut known = worktrees(known_worktrees);
+        if let Some(o) = &origin_path {
+            known.retain(|w| w.path != n.path);
+            known.push(hqc_proto::frame::WorktreeOrigin {
+                path: n.path.to_string(),
+                origin: o.clone(),
+            });
+        }
+        hqc_proto::frame::resolve_environment(&bindings, &known, n.path).to_string()
+    } else {
+        hqc_proto::frame::environment_for(&bindings, n.path).to_string()
+    };
     let row: WorkspaceRow = sqlx::query_as(&format!(
         "INSERT INTO workspaces (id, project_id, owner_id, worker_id, path, label, mirror_enabled,
             environment, kind, created_by_hqc, state, clone_url, branch, origin_workspace_id,
@@ -1449,18 +1511,7 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     .bind(n.path)
     .bind(n.label)
     .bind(n.mirror_enabled)
-    // A new worktree of a worker that runs it in its origin's environment shows the origin's
-    // (SPEC §14, since 0.323); the worker records it before `git worktree add`.
-    .bind(
-        match origin
-            .and_then(|o| existing.iter().find(|w| w.id == o))
-            .filter(|_| worktree_origins(&capabilities))
-        {
-            Some(o) => hqc_proto::frame::worktree_environment(&bindings, n.path, &o.environment)
-                .to_string(),
-            None => hqc_proto::frame::environment_for(&bindings, n.path).to_string(),
-        },
-    )
+    .bind(&environment)
     .bind(kind)
     .bind(made)
     .bind(
@@ -1487,6 +1538,9 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     .bind(row.id)
     .execute(&mut *tx)
     .await?;
+    if let (true, Some(o)) = (rule, &origin_path) {
+        set_worker_worktree(&mut *tx, n.worker_id, n.path, Some(o)).await?;
+    }
     tx.commit().await?;
     Ok(WorkspaceInsert::Created(row))
 }

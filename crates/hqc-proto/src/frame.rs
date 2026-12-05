@@ -1603,6 +1603,12 @@ pub struct WorktreeOrigin {
     pub origin: String,
 }
 
+/// An entry of `hello.worktrees` the hub goes by: both paths absolute (an empty prefix would
+/// cover every folder, and a relative origin names none).
+pub fn valid_worktree_origin(w: &WorktreeOrigin) -> bool {
+    std::path::Path::new(&w.path).is_absolute() && std::path::Path::new(&w.origin).is_absolute()
+}
+
 /// Worktrees of worktrees followed at most (SPEC §14); a longer chain (or a loop) ends in
 /// `default`.
 pub const MAX_WORKTREE_DEPTH: usize = 16;
@@ -1740,7 +1746,7 @@ pub fn resolve_environment<'a>(
         let b = binding_for(bindings, &at.to_string_lossy());
         let wt = worktrees
             .iter()
-            .filter(|w| at.starts_with(&w.path))
+            .filter(|w| valid_worktree_origin(w) && at.starts_with(&w.path))
             .max_by_key(|w| Path::new(&w.path).components().count());
         match wt {
             Some(w) if !b.is_some_and(|b| Path::new(&b.path).starts_with(&w.path)) => {
@@ -2958,6 +2964,9 @@ mod tests {
         assert_eq!(env("/w/o-x"), "default");
         assert_eq!(env("/w/o-y-2"), "infra", "on to the root origin");
         assert_eq!(env("/w/o-z"), "lab", "not reported: by its path");
+        let junk = [wt("", "/w/o"), wt("/w/o-z", "rel"), wt("/w/o-y", "")];
+        assert_eq!(resolve_environment(&bindings, &junk, "/w/o-z"), "lab");
+        assert_eq!(resolve_environment(&bindings, &junk, "/w/o-y"), "lab");
         let looped = [wt("/a", "/b"), wt("/b", "/a")];
         assert_eq!(
             resolve_environment(&bindings, &looped, "/a"),

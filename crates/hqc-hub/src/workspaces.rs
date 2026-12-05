@@ -325,6 +325,14 @@ pub async fn created(
     };
     match (&c.canonical, &c.error) {
         (Some(canonical), None) if valid_canonical(canonical) => {
+            // The worker recorded the worktree at its canonical path (SPEC §14, 0.323).
+            if let (Some(o), true) = (ws.origin_workspace_id, canonical != &ws.path) {
+                if let Some(origin) = db::workspace(&app.db, o).await? {
+                    db::set_worker_worktree(&app.db, ws.worker_id, &ws.path, None).await?;
+                    db::set_worker_worktree(&app.db, ws.worker_id, canonical, Some(&origin.path))
+                        .await?;
+                }
+            }
             if let Some(ws) = db::workspace_created(&app.db, ws.id, canonical).await? {
                 tracing::info!(workspace_id = %ws.id, path = %ws.path, "workspace ready");
                 if ws.mirror_enabled {
@@ -343,6 +351,10 @@ pub async fn created(
                         .collect::<String>()
                 })
                 .unwrap_or_else(|| "the worker reported no folder".into());
+            // The worker forgot a failed worktree's record (SPEC §14, 0.323).
+            if ws.origin_workspace_id.is_some() {
+                db::set_worker_worktree(&app.db, ws.worker_id, &ws.path, None).await?;
+            }
             if db::workspace_failed(&app.db, ws.id, &error)
                 .await?
                 .is_some()
@@ -431,6 +443,10 @@ pub async fn remove_folder(app: &AppState, ws: &db::WorkspaceRow, force: bool) -
     {
         ResultBody::WorkspaceDelete(r) => {
             tracing::info!(workspace_id = %ws.id, path = %ws.path, removed = r.removed, force, "workspace folder deleted");
+            // The worker forgot the worktree's record with it (SPEC §14, 0.323).
+            if ws.origin_workspace_id.is_some() {
+                db::set_worker_worktree(&app.db, ws.worker_id, &ws.path, None).await?;
+            }
             Ok(())
         }
         other => Err(anyhow::anyhow!("workspace.delete answered with {other:?}").into()),

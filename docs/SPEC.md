@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.323, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
+Version 0.324, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3976,8 +3976,9 @@ of that turn that went `with_reply` (§7.1) follows the text after the separator
 with hqc_send while answering". A question that joined a running turn (`joined`, since 0.302) has
 no "Reply to": its reply is a send, and a final message that names it is drawn as any other. In
 the asking session the agent's own `hqc_send` / `hqc_ask`
-call is "↗ Sent to X · delivered <time>" with the call's `text` and files: the `delivered_at`
-and `artifact_ids` of the `peer.message` in X, which the client reads at `message_seq` of the
+call is "↗ Sent to X · delivered <time>" with the call's `text` and files: the `delivered_at`,
+`text` (since 0.324: `args_preview` is cut at its limit, §4, and a long text with it) and
+`artifact_ids` of the `peer.message` in X, which the client reads at `message_seq` of the
 result (`GET .../events?after_seq=<message_seq - 1>&limit=1`), else the names in `files`, and
 until then "waiting for a reply" (an ask), "queued", "waits for its next turn" (buffered) or
 "goes with the reply"; the ask's result is "↙ Reply from X" with `reply` (the parts after the
@@ -10740,6 +10741,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.323 → 0.324 (a long send's text in "Sent to")
+`args_preview` of an `hqc_send` / `hqc_ask` call is cut at its limit (§4), so a text past it left
+the "Sent to" card empty: the client fished only whole string fields out of the cut JSON. §6:
+the card shows the `text` of the delivered `peer.message` once it has read it (as it already did
+for `delivered_at` and `artifact_ids`), a send that went with a reply likewise; until then, and
+for any cut `args_preview`, the string the cut ran into shows as far as it goes, with "…".
 ### 0.322 → 0.323 (a worktree runs in its origin's environment)
 A worktree hqc made sits beside its origin (`<origin>-<branch>`), where no binding of the origin
 reaches, so its sessions ran in `default`: without the environment's local MCP servers,

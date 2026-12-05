@@ -310,7 +310,7 @@ function JoinedSend({
   return (
     <>
       <Separator />
-      <Markdown class="text" text={args.text} />
+      <Markdown class="text" text={msg?.payload.text || args.text} />
       {msg ? <Files ids={msg.payload.artifact_ids} actions={actions} /> : <FileNames names={args.files} />}
     </>
   );
@@ -333,6 +333,8 @@ export function SentBlock({ block, actions }: { block: Extract<Block, { kind: 's
   const address = (ask ? answer?.from : send?.to) || args.session;
   const target = address ? actions.findSession?.(address) : undefined;
   const msg = usePeerMessage(actions, target?.id, (answer ?? send)?.message_seq);
+  // The delivered message has the whole text; `args_preview` is cut at 4 KB (SPEC §4).
+  const text = msg?.payload.text || args.text;
   let when: string | undefined;
   if (msg?.delivered_at) when = `delivered ${formatTime(msg.delivered_at)}`;
   else if (ask && !result) when = 'waiting for a reply';
@@ -343,11 +345,11 @@ export function SentBlock({ block, actions }: { block: Extract<Block, { kind: 's
       label="Sent to"
       peer={<PeerLink target={address} actions={actions} />}
       when={when}
-      text={args.text}
+      text={text}
     >
       {({ tail }) => (
         <>
-          <Markdown class="text" text={args.text} tail={tail} />
+          <Markdown class="text" text={text} tail={tail} />
           {msg ? <Files ids={msg.payload.artifact_ids} actions={actions} /> : <FileNames names={args.files} />}
           {/* An ask fails also after its question was delivered (a timeout, a lost turn), so
               its error says no reply came, which is as true of one refused before it left. */}

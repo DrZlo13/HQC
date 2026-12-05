@@ -543,6 +543,17 @@ export function callArgs(argsPreview: string): Record<string, unknown> {
         out[m[1]] = m[2];
       }
     }
+    // The string the cut ran into, as far as it goes, with "…": a long `hqc_send` text is the
+    // last field and would otherwise show nothing. An escape the cut split is dropped.
+    const last = /"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)$/.exec(argsPreview);
+    if (last && !(last[1] in out)) {
+      const head = last[2].replace(/\\(u[0-9a-fA-F]{0,3})?$/, '');
+      try {
+        out[last[1]] = `${JSON.parse(`"${head}"`)}…`;
+      } catch {
+        out[last[1]] = `${head}…`;
+      }
+    }
     // An `Agent` or `Task` call's `prompt` comes last (SPEC §8.1): the head before it, whole,
     // adds the fields that are not strings. In a string value a quote is escaped, so an
     // unescaped `,"prompt":` is the key.

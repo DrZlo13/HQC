@@ -197,6 +197,28 @@ describe('the asking session (esp/session-4)', () => {
     expect(s.querySelector('.relay-file')!.textContent).toBe('hqc-xfer-test.txt');
   });
 
+  it('a text longer than the 4 KB preview: its start with "…", then the whole delivered message', async () => {
+    const long = `Start of a long brief. ${'x'.repeat(5000)} end of the brief.`;
+    const cut = (raw: unknown[]) =>
+      raw.map((e) => {
+        const x = e as { seq: number; payload: Record<string, unknown> };
+        return x.seq === 6 ? { ...x, payload: { ...x.payload, args_preview: JSON.stringify({ session: 'esp/session-5', text: long }).slice(0, 4096) } } : e;
+      });
+    const before = await feed(cut(exchange.asker.slice(0, 6)), { findSession: sessions(exchange, 'esp/session-4', 'esp/session-5') });
+    const shown = blocks(before.el)[0].querySelector('.text')!.textContent!;
+    expect(shown.startsWith('Start of a long brief.')).toBe(true);
+    expect(shown.endsWith('…')).toBe(true);
+    render(null, root!);
+
+    const delivered = ev(exchange.helper, 2) as { payload: { text: string } };
+    delivered.payload.text = long;
+    const { el } = await feed(cut(exchange.asker), {
+      findSession: sessions(exchange, 'esp/session-4', 'esp/session-5'),
+      peerMessage: vi.fn(async (sid: string, seq: number) => (sid === exchange.helper_id && seq === 2 ? (delivered as never) : undefined)),
+    });
+    expect(blocks(el)[0].querySelector('.text')!.textContent).toContain('end of the brief.');
+  });
+
   it('an ask that failed says no reply came: its question may well have been delivered', async () => {
     const raw = JSON.parse(JSON.stringify(exchange.asker.slice(0, 7))) as { seq: number; payload: Record<string, unknown> }[];
     const result = raw.find((e) => e.seq === 7)!;

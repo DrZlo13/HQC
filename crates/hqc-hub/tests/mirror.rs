@@ -1535,9 +1535,9 @@ async fn a_follow_into_a_worktree_goes_by_the_workers_rule() {
         .await
         .unwrap();
         w.close().await;
+        // The `mirror.set`s the hub sends again after this `hello` are set aside.
         let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
         w.hello_with(ROOT, hub.boot_id, hello).await;
-        w.see_mirror_set = true;
         let env = |v: Value| v["environment"].as_str().unwrap().to_string();
         assert_eq!(env(workspace(&hub, &wa).await), "infra");
         assert_eq!(

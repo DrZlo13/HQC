@@ -540,6 +540,72 @@ fn valid_worktrees(
         .collect()
 }
 
+/// The `boot_id` of the worker's last `hello`.
+pub async fn worker_boot_id(db: &PgPool, worker_id: Uuid) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT boot_id FROM workers WHERE id = $1")
+        .bind(worker_id)
+        .fetch_optional(db)
+        .await
+        .map(Option::flatten)
+}
+
+/// The worker's worktrees still `creating`, each with its origin's path.
+pub async fn creating_worktrees(
+    db: &PgPool,
+    worker_id: Uuid,
+) -> sqlx::Result<Vec<hqc_proto::frame::WorktreeOrigin>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT w.path, o.path FROM workspaces w
+         JOIN workspaces o ON o.id = w.origin_workspace_id
+         WHERE w.worker_id = $1 AND w.state = 'creating'",
+    )
+    .bind(worker_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(path, origin)| hqc_proto::frame::WorktreeOrigin { path, origin })
+        .collect())
+}
+
+/// Records worktree `canonical` of `origin` (SPEC §14, 0.323) when the worker made it at
+/// `path` (`canonical` may differ), then resolves the environments of the worker's workspaces
+/// again, as its next `hello` would. Only for a worker with `worktree_origins`.
+pub async fn worktree_made(
+    db: &PgPool,
+    worker_id: Uuid,
+    path: &str,
+    canonical: &str,
+    origin: &str,
+) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    let worker: Option<(Value, Value)> =
+        sqlx::query_as("SELECT env_bindings, capabilities FROM workers WHERE id = $1 FOR UPDATE")
+            .bind(worker_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((bindings, _)) = worker.filter(|(_, c)| worktree_origins(c)) else {
+        return Ok(());
+    };
+    if path != canonical {
+        set_worker_worktree(&mut *tx, worker_id, path, None).await?;
+    }
+    set_worker_worktree(&mut *tx, worker_id, canonical, Some(origin)).await?;
+    let known: Value = sqlx::query_scalar("SELECT worktrees FROM workers WHERE id = $1")
+        .bind(worker_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    set_workspace_environments(
+        db,
+        worker_id,
+        &env_bindings(bindings),
+        Some(&worktrees(known)),
+    )
+    .await?;
+    Ok(())
+}
+
 /// `workers.worktrees` as stored; anything unreadable is none.
 fn worktrees(v: Value) -> Vec<hqc_proto::frame::WorktreeOrigin> {
     serde_json::from_value(v).unwrap_or_default()

@@ -1821,7 +1821,10 @@ MCP calls (worker → hub → worker):
   record the worker no longer has (a fresh `$HQC_HOME`) shows the environment of its path, as
   the worker runs it; an older worker's are all by their paths. The hub keeps the list on the
   worker (hub migration `0074`) and keeps it in step until the next `hello`: a worktree it asks
-  for joins it, one that failed or that it removed with its folder leaves it. Every workspace it
+  for joins it, `workspace.created` records it at its canonical path again and resolves the
+  worker's workspaces anew, and one that failed or that it removed with its folder leaves it. A
+  `hello` of the same `boot_id` counts the worktrees still `creating` as listed: the worker
+  reconnected before it took `workspace.create`, which the hub sends again. Every workspace it
   adds on such a worker meanwhile resolves by the list, also a folder of a worktree whose hub
   record was removed without the folder (the worker was not told and still has its record).
   `environments` (since 0.56, T43) — the environments of the local config (§14) as `{name,

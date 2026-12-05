@@ -706,6 +706,18 @@ async fn on_hello(
     if let Some(old) = db::worker(&app.db, conn.worker_id).await? {
         keep_acp_config(&old.capabilities, &mut h.capabilities);
     }
+    // A worktree the hub asked for that the worker has not recorded yet (it reconnected before
+    // `workspace.create` came; the hub sends it again after this `hello`) counts as recorded, as
+    // it will be (SPEC §5.4, 0.323). After a restart the hub fails such worktrees instead.
+    if db::worktree_origins(&h.capabilities)
+        && db::worker_boot_id(&app.db, conn.worker_id).await? == Some(h.boot_id)
+    {
+        for w in db::creating_worktrees(&app.db, conn.worker_id).await? {
+            if !h.worktrees.iter().any(|k| k.path == w.path) {
+                h.worktrees.push(w);
+            }
+        }
+    }
     let Some(previous_boot) = db::worker_hello(&app.db, conn.worker_id, &h).await? else {
         // Revoked between the token check and `hello` (SPEC §5.1).
         tracing::info!(worker_id = %conn.worker_id, "hello from a revoked worker refused");

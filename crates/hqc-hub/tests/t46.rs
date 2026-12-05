@@ -409,3 +409,49 @@ async fn worktree_shows_its_origins_environment() {
         hub.finish().await;
     }
 }
+
+/// SPEC 0.323: the worker reconnects (same `boot_id`) after the hub asked for a worktree and
+/// before it recorded it, so its `hello` does not list it. The hub counts it as recorded, as it
+/// will be once the request it sends again is done: the workspace keeps its origin's
+/// environment, and still has it when the worktree is made.
+#[tokio::test]
+async fn a_reconnect_before_the_worktree_is_made_keeps_its_environment() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let hello = json!({
+        "capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": [],
+                         "worktree_origins": true},
+        "environments": [{"name": "infra"}, {"name": "lab"}],
+        "env_bindings": [
+            {"path": "/w", "environment": "lab"},
+            {"path": "/w/c6-missing", "environment": "infra"},
+        ],
+    });
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    w.hello_with(ROOT, hub.boot_id, hello.clone()).await;
+    let pid = hub.personal_project().await;
+    let c6 = ready_clone(&hub, &mut w, &pid, "/w/c6-missing").await;
+    let (s, v) = worktree(&hub, &mut w, &pid, &c6, "hqc/fix", json!({})).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["environment"], "infra", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    // Gone before it took `workspace.create`.
+    w.close().await;
+
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    w.hello_with(ROOT, hub.boot_id, hello.clone()).await;
+    assert_eq!(workspace(&hub, &id).await["environment"], "infra");
+    create_frame(&mut w, &id).await;
+    created(
+        &mut w,
+        json!({"request_id": id, "canonical": "/w/c6-missing-hqc-fix"}),
+    )
+    .await;
+    let ws = workspace(&hub, &id).await;
+    assert_eq!(
+        (&ws["state"], &ws["environment"]),
+        (&json!("ready"), &json!("infra"))
+    );
+    w.close().await;
+    hub.finish().await;
+}

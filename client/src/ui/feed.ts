@@ -285,6 +285,9 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
         const reply = rel.replies.get(e.seq!);
         // A reply the runtime wrote itself is a service line, not the agent's message.
         if (e.payload.runtime && !reply) break;
+        // A final answer of nothing visible (blank, or a lone zero-width space an agent sent to
+        // get past "no visible output" after answering with a reaction): no empty message.
+        if (!reply && e.payload.final && invisible(e.payload.text)) continue;
         close();
         out.push(reply ?? { kind: 'agent', key: it.key, event: e });
         continue;
@@ -903,4 +906,10 @@ export function outsidePath(paths: string[], root: string | undefined): string |
     if (!n.startsWith('/')) return false;
     return n !== r && !n.startsWith(`${r}/`);
   });
+}
+
+/** Text with nothing to see: whitespace, format characters (zero-width space and joiners, the
+ *  byte order mark, the soft hyphen) and the blank-looking fillers (Hangul, Braille). */
+export function invisible(text: string): boolean {
+  return /^[\s\p{Cf}\u115F\u1160\u2800\u3164\uFFA0]*$/u.test(text);
 }

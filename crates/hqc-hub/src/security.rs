@@ -5,7 +5,8 @@
 //!   an `Origin` must match it too (cross-site WebSocket hijacking, CSRF with the Access
 //!   cookie). The origin's scheme is `https`, or `http` for a loopback host (development).
 //!   Every response gets the security headers ([`SECURITY_HEADERS`]); with a separate artifact
-//!   domain its origin is added to `img-src`, `frame-src` and `connect-src` ([`client_csp`]).
+//!   domain its origin is added to `img-src`, `media-src`, `frame-src` and `connect-src`
+//!   ([`client_csp`]).
 //!   Artifact content (`/artifacts/*`) sets its own sandbox CSP and framing (SPEC §12), and
 //!   the artifact domain serves nothing else.
 //! - [`RateLimiter`]: sliding one-minute windows per key, for `/worker/*` by client address
@@ -47,7 +48,7 @@ pub const SECURITY_HEADERS: &[(&str, &str)] = &[
 pub const MAX_WS_MESSAGE: usize = 1 << 20;
 
 /// The hub's CSP; `artifact_origin` (`HQC_ARTIFACT_PUBLIC_BASE`) may be shown in `<img>`,
-/// `<iframe>` and read with `fetch` (SPEC §12).
+/// played in `<audio>`, shown in `<iframe>` and read with `fetch` (SPEC §12).
 pub fn client_csp(artifact_origin: Option<&str>) -> String {
     let base = SECURITY_HEADERS[0].1;
     match artifact_origin {
@@ -56,7 +57,7 @@ pub fn client_csp(artifact_origin: Option<&str>) -> String {
             .replace("connect-src 'self'", &format!("connect-src 'self' {o}"))
             .replace(
                 "img-src 'self' data:",
-                &format!("img-src 'self' data: {o}; frame-src {o}"),
+                &format!("img-src 'self' data: {o}; media-src 'self' {o}; frame-src {o}"),
             ),
     }
 }
@@ -500,6 +501,10 @@ mod tests {
         let c = client_csp(Some("https://artifacts.example.com"));
         assert!(
             c.contains("img-src 'self' data: https://artifacts.example.com;"),
+            "{c}"
+        );
+        assert!(
+            c.contains("media-src 'self' https://artifacts.example.com;"),
             "{c}"
         );
         assert!(

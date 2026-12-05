@@ -8432,6 +8432,30 @@ button.ps-look {
   border: 1px solid var(--border);
 }
 
+/* An audio file (SPEC 0.322): the native player and "Download" in one row under the name, so a
+   run of them reads as a list. */
+.attachment-audio-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.attachment-audio {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 36px;
+}
+
+.attachment-audio-error {
+  flex: 1 1 auto;
+}
+
+.card-audio {
+  padding: 10px 12px;
+}
+
 .attachment-html {
   width: 100%;
   height: 360px;

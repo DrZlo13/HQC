@@ -302,9 +302,41 @@ pub fn mime_of(declared: Option<&str>, name: &str) -> String {
         | "sh" | "sql" | "c" | "h" | "cpp" | "java" | "kt" | "swift" => "text/plain",
         "json" => "application/json",
         "pdf" => "application/pdf",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
         _ => "application/octet-stream",
     };
     m.into()
+}
+
+/// The audio types the hub serves as themselves (SPEC §12, since 0.322), so that `<audio>`
+/// plays them; any other type of a file is `application/octet-stream`.
+const AUDIO_TYPES: &[&str] = &[
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/ogg",
+    "audio/opus",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/aac",
+    "audio/flac",
+    "audio/x-flac",
+    "audio/webm",
+];
+
+/// The audio type a file is served with: its `mime` when that is a known audio type, else the
+/// one its extension names (a file stored as `application/octet-stream` before 0.322).
+pub fn audio_type(a: &ArtifactRow) -> Option<&'static str> {
+    let known = |m: &str| AUDIO_TYPES.iter().copied().find(|t| *t == m);
+    known(&a.mime).or_else(|| known(&mime_of(None, &a.name)))
 }
 
 /// The last path component, without control characters, at most [`MAX_NAME`] bytes; `file`
@@ -611,16 +643,23 @@ pub fn content_headers(
 ) -> Vec<(HeaderName, String)> {
     let kind = a.kind();
     let html_inline = kind == ArtifactKind::Html && served == Served::ArtifactDomain && !download;
-    let ctype = match kind {
-        ArtifactKind::Image if a.mime.starts_with("image/") => a.mime.clone(),
-        ArtifactKind::Text | ArtifactKind::Diff => "text/plain; charset=utf-8".into(),
-        ArtifactKind::Html => "text/html; charset=utf-8".into(),
+    let audio = if kind == ArtifactKind::File {
+        audio_type(a)
+    } else {
+        None
+    };
+    let ctype = match (kind, audio) {
+        (_, Some(t)) => t.into(),
+        (ArtifactKind::Image, _) if a.mime.starts_with("image/") => a.mime.clone(),
+        (ArtifactKind::Text | ArtifactKind::Diff, _) => "text/plain; charset=utf-8".into(),
+        (ArtifactKind::Html, _) => "text/html; charset=utf-8".into(),
         _ => "application/octet-stream".into(),
     };
     let inline = !download
         && match kind {
             ArtifactKind::Image | ArtifactKind::Text | ArtifactKind::Diff => true,
             ArtifactKind::Html => html_inline,
+            ArtifactKind::File => audio.is_some(),
             _ => false,
         };
     let disposition = format!(
@@ -638,6 +677,7 @@ pub fn content_headers(
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
         (header::REFERRER_POLICY, "no-referrer".into()),
+        (header::ACCEPT_RANGES, "bytes".into()),
     ];
     match served {
         Served::Worker => h.push((header::CACHE_CONTROL, "private, no-store".into())),
@@ -682,31 +722,98 @@ pub fn pct(s: &str) -> String {
     out
 }
 
+/// The one byte range a `Range` header asks of a body of `size` bytes (RFC 9110 §14), as
+/// `(first, last)` inclusive. `None`: no header, or one the hub does not serve partly (another
+/// unit, several ranges, malformed), so the whole body goes. `Some(Err(()))`: unsatisfiable.
+pub fn byte_range(range: Option<&str>, size: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = range?.trim().strip_prefix("bytes=")?.trim();
+    if spec.contains(',') {
+        return None;
+    }
+    let (first, last) = spec.split_once('-')?;
+    let (first, last) = (first.trim(), last.trim());
+    let parse = |v: &str| v.parse::<u64>().ok();
+    let r = if first.is_empty() {
+        // `bytes=-N`: the last N bytes.
+        let n = parse(last)?;
+        if n == 0 || size == 0 {
+            return Some(Err(()));
+        }
+        (size.saturating_sub(n), size - 1)
+    } else {
+        let a = parse(first)?;
+        let b = if last.is_empty() {
+            u64::MAX
+        } else {
+            parse(last)?
+        };
+        if b < a {
+            return None;
+        }
+        if a >= size {
+            return Some(Err(()));
+        }
+        (a, b.min(size - 1))
+    };
+    Some(Ok(r))
+}
+
 async fn content(
     cfg: &ArtifactConfig,
     a: &ArtifactRow,
     served: Served,
     download: bool,
+    range: Option<&str>,
 ) -> ApiResult<Response> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let path = blob_path(cfg, &a.storage_key);
-    let file = tokio::fs::File::open(&path).await.map_err(|e| {
+    let mut file = tokio::fs::File::open(&path).await.map_err(|e| {
         ApiError::Internal(anyhow::anyhow!(
             "artifact {} content {}: {e}",
             a.id,
             path.display()
         ))
     })?;
-    let mut resp = Body::from_stream(tokio_util::io::ReaderStream::new(file)).into_response();
+    let size = a.size.max(0) as u64;
+    let part = byte_range(range, size);
+    let (status, len) = match part {
+        None => (StatusCode::OK, size),
+        Some(Err(())) => (StatusCode::RANGE_NOT_SATISFIABLE, 0),
+        Some(Ok((first, last))) => {
+            file.seek(std::io::SeekFrom::Start(first))
+                .await
+                .map_err(|e| ApiError::Internal(anyhow::anyhow!("artifact {}: {e}", a.id)))?;
+            (StatusCode::PARTIAL_CONTENT, last - first + 1)
+        }
+    };
+    let mut resp = if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        Body::empty().into_response()
+    } else {
+        Body::from_stream(tokio_util::io::ReaderStream::new(file.take(len))).into_response()
+    };
+    *resp.status_mut() = status;
     let h = resp.headers_mut();
     for (k, v) in content_headers(a, served, download) {
         if let Ok(v) = HeaderValue::from_str(&v) {
             h.insert(k, v);
         }
     }
-    h.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from(a.size.max(0) as u64),
-    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    match part {
+        Some(Ok((first, last))) => {
+            h.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes {first}-{last}/{size}")).unwrap(),
+            );
+        }
+        Some(Err(())) => {
+            h.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{size}")).unwrap(),
+            );
+        }
+        None => {}
+    }
     if served == Served::Worker {
         h.insert(
             HeaderName::from_static("x-hqc-artifact-name"),
@@ -988,7 +1095,8 @@ pub async fn signed(
         Served::HubDomain
     };
     let download = q.dl.as_deref() == Some("1");
-    content(cfg, &a, served, download)
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    content(cfg, &a, served, download, range)
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }
@@ -1076,7 +1184,7 @@ pub async fn for_worker(
         return Err(ApiError::NotFound);
     }
     let a = artifact(&app.db, id).await?.ok_or(ApiError::NotFound)?;
-    content(&app.config.artifacts, &a, Served::Worker, true).await
+    content(&app.config.artifacts, &a, Served::Worker, true, None).await
 }
 
 /// `PUT /worker/artifacts` with the worker token (SPEC §5.4, §12): the body is the file of
@@ -1272,6 +1380,16 @@ mod tests {
         ] {
             assert_eq!(kind_of(mime, name), kind, "{mime} {name}");
         }
+        for (name, mime) in [
+            ("01_groove.wav", "audio/wav"),
+            ("a.MP3", "audio/mpeg"),
+            ("a.opus", "audio/ogg"),
+            ("a.m4a", "audio/mp4"),
+            ("a.flac", "audio/flac"),
+        ] {
+            assert_eq!(mime_of(Some("application/octet-stream"), name), mime);
+            assert_eq!(kind_of(mime, name), ArtifactKind::File, "{name}");
+        }
         assert_eq!(mime_of(None, "main.RS"), "text/plain");
         assert_eq!(
             mime_of(Some("application/octet-stream"), "a.png"),
@@ -1283,6 +1401,30 @@ mod tests {
             kind_of(&mime_of(None, "page.htm"), "page.htm"),
             ArtifactKind::Html
         );
+    }
+
+    #[test]
+    fn byte_ranges() {
+        let r = |h: &str| byte_range(Some(h), 100);
+        assert_eq!(byte_range(None, 100), None);
+        assert_eq!(r("bytes=0-1"), Some(Ok((0, 1))));
+        assert_eq!(r("bytes=0-"), Some(Ok((0, 99))));
+        assert_eq!(r("bytes=90-200"), Some(Ok((90, 99))));
+        assert_eq!(r("bytes=-10"), Some(Ok((90, 99))));
+        assert_eq!(r("bytes=-500"), Some(Ok((0, 99))));
+        assert_eq!(r("bytes=100-"), Some(Err(())));
+        assert_eq!(r("bytes=-0"), Some(Err(())));
+        assert_eq!(byte_range(Some("bytes=0-"), 0), Some(Err(())));
+        // Served whole: several ranges, another unit, malformed.
+        for h in [
+            "bytes=0-1,5-6",
+            "items=0-1",
+            "bytes=x-1",
+            "bytes=5-1",
+            "bytes=",
+        ] {
+            assert_eq!(r(h), None, "{h}");
+        }
     }
 
     #[test]
@@ -1377,6 +1519,38 @@ mod tests {
             false,
         );
         assert_eq!(get(&i, header::CONTENT_TYPE), "application/octet-stream");
+    }
+
+    /// An audio file plays in `<audio>`: its own type, inline, ranges; a download stays one.
+    #[test]
+    fn audio_is_served_as_itself() {
+        for (mime, name, want) in [
+            ("audio/mpeg", "a.mp3", "audio/mpeg"),
+            ("application/octet-stream", "01_groove.wav", "audio/wav"),
+            ("audio/x-m4a", "a.bin", "audio/x-m4a"),
+        ] {
+            let a = row("file", mime, name);
+            let h = content_headers(&a, Served::ArtifactDomain, false);
+            assert_eq!(get(&h, header::CONTENT_TYPE), want, "{name}");
+            assert!(get(&h, header::CONTENT_DISPOSITION).starts_with("inline;"));
+            assert_eq!(get(&h, header::ACCEPT_RANGES), "bytes");
+            assert_eq!(get(&h, header::CONTENT_SECURITY_POLICY), CSP);
+            let h = content_headers(&a, Served::HubDomain, true);
+            assert!(get(&h, header::CONTENT_DISPOSITION).starts_with("attachment;"));
+        }
+        // Not an audio type it knows, or not a file: as before.
+        let h = content_headers(
+            &row("file", "audio/x-evil", "a.bin"),
+            Served::HubDomain,
+            false,
+        );
+        assert_eq!(get(&h, header::CONTENT_TYPE), "application/octet-stream");
+        let h = content_headers(
+            &row("text", "text/plain", "a.wav"),
+            Served::HubDomain,
+            false,
+        );
+        assert_eq!(get(&h, header::CONTENT_TYPE), "text/plain; charset=utf-8");
     }
 
     #[test]

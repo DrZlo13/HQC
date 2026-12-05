@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.321, 2026-12-04. Status: the architecture agreed after six reviews and a survey of
+Version 0.322, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -8871,8 +8871,18 @@ default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'n
 `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin` (the client
 reads diffs and text via `fetch`). `Content-Type` by `kind`: image — `mime` if it is
 `image/*`; text and diff — `text/plain; charset=utf-8`; html — `text/html`; file —
-`application/octet-stream`. `Content-Disposition` (`filename` and `filename*=UTF-8''…`):
-image, text, diff — `inline`, file — `attachment`, `&dl=1` — always `attachment`. HTML is
+`application/octet-stream`, except (since 0.322) an audio file: its `mime` when that is one of
+`audio/wav`, `audio/x-wav`, `audio/wave`, `audio/mpeg`, `audio/mp3`, `audio/ogg`, `audio/opus`,
+`audio/mp4`, `audio/x-m4a`, `audio/aac`, `audio/flac`, `audio/x-flac`, `audio/webm`, else the one
+its extension names (`.wav` `audio/wav`, `.mp3` `audio/mpeg`, `.ogg`/`.oga`/`.opus` `audio/ogg`,
+`.m4a` `audio/mp4`, `.aac` `audio/aac`, `.flac` `audio/flac`, `.weba` `audio/webm`; the same
+guess the upload makes of an empty or `application/octet-stream` type, so a file stored before
+0.322 plays too). `Content-Disposition` (`filename` and `filename*=UTF-8''…`):
+image, text, diff and audio — `inline`, file — `attachment`, `&dl=1` — always `attachment`.
+Since 0.322 the content answers `Accept-Ranges: bytes` and serves one byte range of a `Range:
+bytes=…` header (`first-last`, `first-`, `-suffix`) as `206` with `Content-Range`; a range past
+the end is `416` with `Content-Range: bytes */<size>`; several ranges, another unit or a
+malformed header get the whole body (`200`). Safari's `<audio>` needs ranges to play and seek. HTML is
 `inline` only if the request came to the `HQC_ARTIFACT_PUBLIC_BASE` host: then the CSP is
 `sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src
 'unsafe-inline'; img-src data:; font-src data:` without `X-Frame-Options`, and the client
@@ -8881,7 +8891,8 @@ no network requests and sees neither cookies nor the hub's API. On the hub's dom
 always `attachment` with a script-less `sandbox` CSP, and the client shows an "Open" link. On
 the `HQC_ARTIFACT_PUBLIC_BASE` host the hub serves only `/artifacts/*` (and `/health`), anything
 else is `404`; the hub's own CSP (§20) adds this origin to `img-src`, `frame-src` and
-`connect-src`.
+`connect-src`, and since 0.322 `media-src 'self' <origin>` (on the hub's own domain `default-src
+'self'` covers the player).
 
 The worker downloads artifacts via `GET /worker/artifacts/{id}` with its token (§5.3), no TTL:
 only artifacts that came in the input of a session of this worker (others get `404`); the name
@@ -8908,7 +8919,16 @@ what is already uploaded. The worker puts them into `.hqc/inbox/` and substitute
 of `user.message` and `attachment` events render the same way: image — inline, diff — a code
 block with added and removed lines highlighted (up to 512 KB, larger as a card), html — an
 iframe from the artifacts domain or an "Open" link, text and file — a card with the name,
-size and "Open" (except file) and "Download" buttons. Since 0.220 an image is shown as a `data:`
+size and "Open" (except file) and "Download" buttons. Since 0.322 an audio file (kind file,
+named `.wav`, `.mp3`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.flac` or `.weba`, or typed
+`audio/*`) is a card "<name> audio · <size>" with the browser's own player (`<audio controls
+preload="metadata">`) beside "Download": the player plays from the signed link, not from bytes
+kept on the device, asks for the link when the card comes within about a screen of the feed's
+window, asks for a new one before a play when the cached one is within 30 s of its expiry and
+once when the player fails to load (at the same position, playing on if it was playing), and
+says "The audio failed to load" after a second failure. Starting a player pauses every other;
+one that ends starts the next player of its run (in the same message, or in the very next block
+of the feed). Since 0.220 an image is shown as a `data:`
 URL of its bytes (the client's CSP has no `blob:`, §20), loaded when it comes within about a
 screen of the feed's window (in the viewer at once), and the client keeps on the device (IndexedDB
 `hqc-artifacts-<user id>`) the records of artifacts (not a `site`'s: its link goes when it is
@@ -10684,6 +10704,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.321 → 0.322 (audio files play in the chat)
+An audio file an agent attached showed as a file card, to be downloaded before it could be heard.
+§12: an audio file (by name or `audio/*` type) has the browser's player in its card beside
+"Download", from its signed link, renewed before a play when it is about to expire and once on a
+load error; one player plays at a time, and one that ends starts the next of its run. The hub
+serves an audio file with its own audio type (from a list, else from its extension, which the
+upload now also guesses for `.wav`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.flac`, `.weba`)
+and `inline`, answers `Accept-Ranges: bytes` and serves a single byte range as `206`/`416`
+(Safari's player needs it); its CSP adds the artifact domain to `media-src`. A download is
+still `attachment`; other files are served as before.
+
 ### 0.320 → 0.321 (MCP calls from scripts)
 An agent could not use an MCP server from a script it ran, a background watcher or a live card's:
 the daemon's socket opened only to the hqc MCP process of the agent, by the session token and the

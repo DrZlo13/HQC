@@ -862,6 +862,7 @@ async fn command_line_new_then_resume() {
     let settings = crate::permissions::Permissions::default()
         .settings()
         .to_string();
+    let allowed = hqc_allowed();
     let expect = |mode: &str| -> Vec<String> {
         [
             "-p",
@@ -879,7 +880,7 @@ async fn command_line_new_then_resume() {
             "summarized",
             "--strict-mcp-config",
             "--allowedTools",
-            "mcp__hqc",
+            &allowed,
             "--no-chrome",
             "--disallowedTools",
             "ListAgents",
@@ -1001,7 +1002,7 @@ async fn command_line_carries_the_hqc_mcp_server() {
     assert!(cmd
         .args
         .windows(2)
-        .any(|w| w == ["--allowedTools", "mcp__hqc"]));
+        .any(|w| w == ["--allowedTools", hqc_allowed().as_str()]));
     assert!(cmd
         .env
         .contains(&("MCP_TOOL_TIMEOUT".to_string(), "660000".to_string())));
@@ -5015,6 +5016,7 @@ async fn native_messaging_follows_the_worker_config() {
     // Default: the whole command line, as without these options.
     let deny = crate::permissions::DEFAULT_DENY;
     let plain = json!({"voiceEnabled": false, "permissions": {"allow": [], "deny": deny}});
+    let allowed = hqc_allowed();
     let want: Vec<String> = [
         "-p",
         "--output-format",
@@ -5031,7 +5033,7 @@ async fn native_messaging_follows_the_worker_config() {
         "summarized",
         "--strict-mcp-config",
         "--allowedTools",
-        "mcp__hqc",
+        &allowed,
         "--no-chrome",
         "--disallowedTools",
         "ListAgents",
@@ -13717,4 +13719,82 @@ fn the_bin_folder_goes_first_in_the_path() {
     let mut none = vec![];
     super::prepend_path(&mut none, std::path::Path::new("/h/bin")).unwrap();
     assert_eq!(path(&none), "/h/bin");
+}
+
+/// SPEC 0.333: `--allowedTools` as the worker passes it, hqc's tools one by one.
+fn hqc_allowed() -> String {
+    hqc_proto::mcp::pre_allowed()
+        .map(|t| format!("mcp__hqc__{t}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// SPEC 0.333: hqc's tools are pre-allowed one by one, without those Claude Code's own check is
+/// to see, so `auto`'s classifier judges `hqc_card`, `hqc_api`, `hqc_spawn` and `hqc_room`.
+#[test]
+fn runtime_checked_hqc_tools_are_not_pre_allowed() {
+    let allowed = hqc_allowed();
+    let tools: Vec<&str> = allowed.split(',').collect();
+    for t in [
+        "hqc_read",
+        "hqc_send",
+        "hqc_attach",
+        "hqc_rename",
+        "hqc_publish",
+        "hqc_decide",
+    ] {
+        assert!(tools.contains(&format!("mcp__hqc__{t}").as_str()), "{t}");
+    }
+    for t in ["hqc_card", "hqc_api", "hqc_spawn", "hqc_room"] {
+        assert!(!tools.contains(&format!("mcp__hqc__{t}").as_str()), "{t}");
+    }
+    assert!(!tools.contains(&"mcp__hqc"));
+}
+
+/// SPEC 0.333: in the ask mode the engine allows the CLI's prompt for `hqc_card` itself (the
+/// hub asks the owner), so the owner gets one card; in `auto` a prompt for it (the classifier
+/// gave it up to a person) is a card as any other; another server's tool is never covered.
+#[test]
+fn runtime_checked_hqc_tool_asks_once() {
+    let fx = fixture!("permission-allow");
+    let line = |mode: &str| {
+        format!(r#"{{"type":"system","subtype":"status","status":null,"permissionMode":"{mode}"}}"#)
+    };
+    let prompt = |id: &str, tool: &str| {
+        let mut v: Value = serde_json::from_str(&can_use_tool_line(&fx, id, None)).unwrap();
+        v["request"]["tool_name"] = json!(tool);
+        v["request"]["input"] = json!({"title": "t", "command": "sleep 1", "page_file": "p.html"});
+        v.to_string()
+    };
+    let mut core = Core::new(Uuid::now_v7(), false);
+    core.on_line(&line("default"));
+    let a = core.on_line(&prompt("r1", "mcp__hqc__hqc_card"));
+    assert_eq!(approvals(&a), 0);
+    let w = writes(&a);
+    assert_eq!(w[0]["response"]["response"]["behavior"], "allow", "{w:?}");
+    // `hqc_room` as `hqc_spawn` (the hub asks for neither; the agents they start run in Ask).
+    for (id, tool) in [("r5", "mcp__hqc__hqc_room"), ("r6", "mcp__hqc__hqc_spawn")] {
+        let a = core.on_line(&prompt(id, tool));
+        assert_eq!(approvals(&a), 0, "{tool}");
+        assert_eq!(
+            writes(&a)[0]["response"]["response"]["behavior"],
+            "allow",
+            "{tool}"
+        );
+    }
+    for (id, tool) in [
+        ("r2", "mcp__hqc___x__hqc_card"),
+        ("r3", "mcp__other__hqc_card"),
+    ] {
+        assert_eq!(approvals(&core.on_line(&prompt(id, tool))), 1, "{tool}");
+    }
+    core.on_line(&line("auto"));
+    assert_eq!(
+        approvals(&core.on_line(&prompt("r4", "mcp__hqc__hqc_card"))),
+        1
+    );
+    assert_eq!(
+        approvals(&core.on_line(&prompt("r7", "mcp__hqc__hqc_room"))),
+        1
+    );
 }

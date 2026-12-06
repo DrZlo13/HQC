@@ -55,6 +55,20 @@ pub const SSH_KEYGEN: &str = "hqc_ssh_keygen";
 /// The tools the hqc MCP server lists only with `HQC_SECRET_TOOLS=1` in its environment
 /// (SPEC §7, since 0.147).
 pub const SECRET_TOOLS: &[&str] = &[SECRET, SSH_KEYGEN];
+/// Since SPEC 0.333: the tools a runtime's own check sees instead of running them unasked
+/// (Claude Code's classifier in `auto`, SPEC §8.1): `hqc_card` starts a script that outlives the
+/// turn, `hqc_api` changes what the owner's buttons change, `hqc_spawn` and `hqc_room` start
+/// agents in another folder or on another machine (a room's with a system prompt of the
+/// caller's and on any runtime). Every other tool is pre-allowed ([`pre_allowed`]).
+pub const RUNTIME_CHECKED: &[&str] = &[CARD, API, SPAWN, ROOM];
+
+/// The tools a runtime runs without its own check: all but [`RUNTIME_CHECKED`] (SPEC §8.1).
+pub fn pre_allowed() -> impl Iterator<Item = &'static str> {
+    TOOLS
+        .iter()
+        .map(|t| t.name)
+        .filter(|n| !RUNTIME_CHECKED.contains(n))
+}
 /// `instructions` of `initialize` (SPEC §7.2): the runtime keeps them in the system prompt while
 /// the tools themselves wait behind its tool search, so each tool is named here by its use.
 pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's owner; the user \
@@ -1288,6 +1302,11 @@ mod tests {
         assert!(tool(PUBLISH).is_some());
         assert!(tool(CARD).is_some());
         assert!(tool(API).is_some());
+        for n in RUNTIME_CHECKED {
+            assert!(tool(n).is_some(), "{n}");
+            assert!(!pre_allowed().any(|p| p == *n), "{n}");
+        }
+        assert_eq!(pre_allowed().count() + RUNTIME_CHECKED.len(), TOOLS.len());
         assert!(tool(RENAME).is_some());
         assert!(tool(DECIDE).is_some());
     }

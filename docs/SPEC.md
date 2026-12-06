@@ -65,7 +65,8 @@ from the blast radius (the OS user or sandbox the worker runs as, no credentials
 not need: environments, `ssh_keys`, `session_secrets`, §14), from recoverability (git, worktrees,
 only folders hqc created are deleted, §13) and from the hub perimeter. **[decision]** A card is
 worth it only for rare actions that are irreversible to the outside (publishing, a delete the
-owner cannot undo); the approver session (§10.1) answers those while the owner is away.
+owner cannot undo) or that widen an agent's rights (its mode, a new MCP server); the approver
+session (§10.1) answers those while the owner is away.
 
 The hub is the root of trust for conversations and permissions: the user's identity and the
 answers to permission requests come from it **[decision]**. Whoever controls the hub runs code
@@ -87,8 +88,10 @@ its owner's machine for anyone who can write to its sessions.
   to whoever has its link, a random id not derived from the content, until it is unpublished or
   its session or project deleted; the hub opens its archive with limits (§20).
 - Cards the hub checks: only the session owner's `once` on the card publishes (`hqc_publish`,
-  in every mode and whatever `auto_approve`), and a delete the owner cannot undo asks in every
-  mode (`hqc_api`, §7); the hub stores a live card only as the request it allowed (id, page, title,
+  in every mode and whatever `auto_approve`). An `hqc_api` change (§7) asks in every mode when
+  the owner cannot undo it (a delete) or when it would let an agent raise its own rights: a
+  session's mode, `auto_approve` or approver, a workspace or its allow rules, MCP servers,
+  skills, providers, a worker's enrollment or Claude sign-in. The hub stores a live card only as the request it allowed (id, page, title,
   command), so a worker cannot make one the owner did not allow. A colleague in a shared project
   is limited by grants (§11) and the worker owner's confirmations (§10).
 - What a worker's token cannot write (§5.2, §20): a worker writes its own sessions' agent events
@@ -103,7 +106,7 @@ compromised hub already runs code through it, so neither stops a determined atta
 - The worker's `deny` rules (§14) hold in every mode, under hqc's allow rules of a folder (since
   0.52) and over every mode switch; a live card's command is checked whole and part by part,
   not a script file it runs. In `auto` Claude Code's classifier judges Bash and, since 0.333,
-  `hqc_card`, `hqc_api` and `hqc_spawn` (§8.1). An ACP agent is checked only where it asks: what
+  `hqc_card`, `hqc_api`, `hqc_spawn` and `hqc_room` (§8.1). An ACP agent is checked only where it asks: what
   it runs by its own rules never reaches `deny`, and its own sandbox is the limit (§8.2).
 - Paths: the worker resolves every path itself inside `allowed_roots` (`hqc_attach`, the `files`
   of `hqc_send`/`hqc_ask`, publications); files from the hub land only in its `.hqc/inbox`; a
@@ -4674,8 +4677,8 @@ file holding the token). Limitation: another process of the same OS user (the ag
 sessions on the worker included) can read the CLI's command line and the MCP process's
 environment; this is the same soft boundary as in §14. Since 0.39 (T36) such a process cannot
 use the token: the daemon accepts it only from a process inside the session's agent (§7.2). The bare model on the hub gets the same
-tools directly. Claude Code runs hqc's tools without its own check, all but `hqc_card`, `hqc_api`
-and `hqc_spawn`, which its classifier judges in `auto` (since 0.333, §8.1).
+tools directly. Claude Code runs hqc's tools without its own check, all but `hqc_card`, `hqc_api`,
+`hqc_spawn` and `hqc_room`, which its classifier judges in `auto` (since 0.333, §8.1).
 
 Tools act with the session owner's rights; the agent has no rights of its own.
 
@@ -6230,7 +6233,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     calls run with no card (since 0.328 the folder's files give no allow rule, the user's still
     does).
 - The server name in the runtime config is `hqc`, the tools are `hqc_*`; in Claude Code all but
-  `hqc_card`, `hqc_api` and `hqc_spawn` are allowed up front via `--allowedTools` (since 0.333,
+  `hqc_card`, `hqc_api`, `hqc_spawn` and `hqc_room` are allowed up front via `--allowedTools` (since 0.333,
   §8.1).
 - While a call waits for a reply (`hqc_ask`), sends `notifications/progress` with the
   `progressToken` from the call's `params._meta` at least once a minute. Without it Claude Code
@@ -6297,23 +6300,26 @@ nothing and rejects outright everything that needs confirmation
 (`system/permission_denied`, `permission_decision.source: config`), and `AskUserQuestion`
 is not in the tool list (checked on 2.1.307). `--allowedTools` names hqc's tools one by one,
 comma-separated, so their calls go through no check of the CLI: every tool of `TOOLS` but the
-three of `RUNTIME_CHECKED` (since 0.333; before, `mcp__hqc`, all of them). Pre-allowed because
+four of `RUNTIME_CHECKED` (since 0.333; before, `mcp__hqc`, all of them). Pre-allowed because
 they read, act on the owner's own hqc data within the caps of §7 and §20, or ask someone
 themselves: `hqc_list_sessions`, `hqc_search_history`, `hqc_read` (reads); `hqc_rename`,
-`hqc_react`, `hqc_attach` (the session's own chat); `hqc_send`, `hqc_ask`, `hqc_room`,
-`hqc_schedule` (the turn they start runs at most in this one's mode, §7.1, so its own calls meet
+`hqc_react`, `hqc_attach` (the session's own chat); `hqc_send`, `hqc_ask`, `hqc_schedule`
+(the turn they start runs at most in this one's mode, §7.1, so its own calls meet
 the same check); `hqc_move` (only the owner's folders the worker accepts, undone by moving
-back); `hqc_publish`, `hqc_secret`, `hqc_ssh_keygen` (the owner answers a card of the hub's or
-types the secret: a check of the CLI first would be a second ask); `hqc_decide` (the approver's
+back); `hqc_publish`, `hqc_secret` (the owner answers a card of the hub's or types the secret:
+a check of the CLI first would be a second ask); `hqc_ssh_keygen` (no card: it makes nothing
+`ssh-keygen` could not, and the key stays the workspace's); `hqc_decide` (the approver's
 answer is the decision itself). Left to the CLI's check: `hqc_card` (a script that outlives the
 turn: the classifier judges its command as it would a Bash call's), `hqc_api` (it changes what
-the owner's buttons change) and `hqc_spawn` (an agent in another folder or on another machine).
+the owner's buttons change), `hqc_spawn` and `hqc_room` (agents in another folder or on another
+machine, a room's also with a system prompt of the caller's and on an ACP or Codex runtime; one
+pre-allowed would be the other's way past the classifier).
 In `auto` the classifier judges these; in the ask mode the engine answers the CLI's
 `can_use_tool` for them with allow (only for hqc's server, by the exact name, and not where
 only a person may answer), since the hub asks the owner or the approver for `hqc_card` and an
-`hqc_api` change itself and a session `hqc_spawn` starts runs in the ask mode (§7.1): one ask
-per call; in `allow_all` the CLI runs them. An allow rule `mcp__hqc` of the worker's
-`[permissions]` or a settings file pre-allows all three again. Checked live on 2.1.336 with
+`hqc_api` change itself and the agents `hqc_spawn` and `hqc_room` start run in the ask mode
+(§7.1; the hub asks for neither): one ask per call, none lost; in `allow_all` the CLI runs them. An allow rule `mcp__hqc` of the worker's
+`[permissions]` or a settings file pre-allows all four again. Checked live on 2.1.336 with
 claude-haiku-5-5 and a stub MCP server, `--max-turns 2`: in `auto` a call not in
 `--allowedTools` took the classifier (about 1 s of `permissionDecisionMs` against 3 ms when
 pre-allowed); a harmless one ran with no `can_use_tool` and no pause, and an unrequested
@@ -7859,8 +7865,8 @@ is logged at info with its kind, title and the keys of `rawInput` and `_meta`, f
 an agent's shape. Then a `deny` rule naming it (`mcp__srv`, `mcp__srv__tool`) rejects
 it without a card (`system policy_denied`); hqc's own server `hqc` and what the allow rules or
 hqc's folder rules name are answered with `allow_once` without a card, as its thread config
-lets `hqc` for Codex (§8.6): an ACP agent has no classifier to give `hqc_card`, `hqc_api` and
-`hqc_spawn` to as Claude Code's `auto` does (since 0.333, §8.1), and a card for each would be
+lets `hqc` for Codex (§8.6): an ACP agent has no classifier to give `hqc_card`, `hqc_api`,
+`hqc_spawn` and `hqc_room` to as Claude Code's `auto` does (since 0.333, §8.1), and a card for each would be
 the per-call card the owner turns off; else a card whose tool is the normalized name. A name of a server the worker did not
 give is the agent's own: a card as before. A `tool_call` of such a tool (since 0.299), by the
 same rules (kind, precise place, one unambiguous name), is a `tool.call` whose `tool` is the
@@ -10891,13 +10897,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
-### 0.332 → 0.333 (the classifier sees `hqc_card`, `hqc_api`, `hqc_spawn`; §2.1 as boundaries and rails)
+### 0.332 → 0.333 (the classifier sees `hqc_card`, `hqc_api`, `hqc_spawn`, `hqc_room`; §2.1 as boundaries and rails)
 Everyone runs sessions in `auto` and leaves them, so a check that matters there has to be
 automatic. The worker started Claude Code with `--allowedTools mcp__hqc`, which let every hqc
 tool skip `auto`'s classifier: `hqc_card` started a script that outlives the turn unjudged, while
 the same command as a Bash call would have been judged. `--allowedTools` now names hqc's tools
-one by one, all but `hqc_card`, `hqc_api` and `hqc_spawn` (`RUNTIME_CHECKED`), each choice
-justified in §8.1. In `auto` the classifier judges those three; in the ask mode the engine
+one by one, all but `hqc_card`, `hqc_api`, `hqc_spawn` and `hqc_room` (`RUNTIME_CHECKED`), each
+choice justified in §8.1. In `auto` the classifier judges those four; in the ask mode the engine
 answers the CLI's prompt for them with allow, since the hub asks the owner or the approver
 itself, so one call gets one card; `allow_all` is unchanged. Codex and ACP agents keep hqc's
 server allowed: they have no classifier, and a card per call is what the owner turns off.

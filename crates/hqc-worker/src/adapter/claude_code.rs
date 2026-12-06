@@ -915,7 +915,7 @@ impl ClaudeCodeAdapter {
             ]);
         }
         // SPEC 0.333: hqc's tools one by one, all but those the CLI's own check is to see
-        // (`hqc_card`, `hqc_api`, `hqc_spawn`): in `auto` its classifier judges them as it does
+        // (`hqc_card`, `hqc_api`, `hqc_spawn`, `hqc_room`): in `auto` its classifier judges them as it does
         // Bash; in the ask mode the engine answers its prompt for them, since the hub asks.
         args.extend([
             "--allowedTools".into(),

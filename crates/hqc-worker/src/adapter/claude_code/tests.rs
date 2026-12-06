@@ -13730,7 +13730,7 @@ fn hqc_allowed() -> String {
 }
 
 /// SPEC 0.333: hqc's tools are pre-allowed one by one, without those Claude Code's own check is
-/// to see, so `auto`'s classifier judges `hqc_card`, `hqc_api` and `hqc_spawn`.
+/// to see, so `auto`'s classifier judges `hqc_card`, `hqc_api`, `hqc_spawn` and `hqc_room`.
 #[test]
 fn runtime_checked_hqc_tools_are_not_pre_allowed() {
     let allowed = hqc_allowed();
@@ -13745,7 +13745,7 @@ fn runtime_checked_hqc_tools_are_not_pre_allowed() {
     ] {
         assert!(tools.contains(&format!("mcp__hqc__{t}").as_str()), "{t}");
     }
-    for t in ["hqc_card", "hqc_api", "hqc_spawn"] {
+    for t in ["hqc_card", "hqc_api", "hqc_spawn", "hqc_room"] {
         assert!(!tools.contains(&format!("mcp__hqc__{t}").as_str()), "{t}");
     }
     assert!(!tools.contains(&"mcp__hqc"));
@@ -13772,6 +13772,16 @@ fn runtime_checked_hqc_tool_asks_once() {
     assert_eq!(approvals(&a), 0);
     let w = writes(&a);
     assert_eq!(w[0]["response"]["response"]["behavior"], "allow", "{w:?}");
+    // `hqc_room` as `hqc_spawn` (the hub asks for neither; the agents they start run in Ask).
+    for (id, tool) in [("r5", "mcp__hqc__hqc_room"), ("r6", "mcp__hqc__hqc_spawn")] {
+        let a = core.on_line(&prompt(id, tool));
+        assert_eq!(approvals(&a), 0, "{tool}");
+        assert_eq!(
+            writes(&a)[0]["response"]["response"]["behavior"],
+            "allow",
+            "{tool}"
+        );
+    }
     for (id, tool) in [
         ("r2", "mcp__hqc___x__hqc_card"),
         ("r3", "mcp__other__hqc_card"),
@@ -13781,6 +13791,10 @@ fn runtime_checked_hqc_tool_asks_once() {
     core.on_line(&line("auto"));
     assert_eq!(
         approvals(&core.on_line(&prompt("r4", "mcp__hqc__hqc_card"))),
+        1
+    );
+    assert_eq!(
+        approvals(&core.on_line(&prompt("r7", "mcp__hqc__hqc_room"))),
         1
     );
 }

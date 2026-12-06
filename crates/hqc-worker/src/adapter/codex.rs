@@ -112,7 +112,7 @@ fn policy_of(mode: PermissionMode) -> ModePolicy {
 const APPROVAL_KIND: &str = "codex_approval_kind";
 
 /// hqc's own MCP server, which every mode allows: Codex has no classifier to give `hqc_card`,
-/// `hqc_api` and `hqc_spawn` to as Claude Code's `auto` does, and a card for each would be the
+/// `hqc_api`, `hqc_spawn` and `hqc_room` to as Claude Code's `auto` does, and a card for each would be the
 /// per-call card the owner turns off (SPEC 0.333, §8.6).
 const HQC_SERVER: &str = "hqc";
 

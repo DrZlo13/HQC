@@ -57,9 +57,10 @@ pub const SSH_KEYGEN: &str = "hqc_ssh_keygen";
 pub const SECRET_TOOLS: &[&str] = &[SECRET, SSH_KEYGEN];
 /// Since SPEC 0.333: the tools a runtime's own check sees instead of running them unasked
 /// (Claude Code's classifier in `auto`, SPEC §8.1): `hqc_card` starts a script that outlives the
-/// turn, `hqc_api` changes what the owner's buttons change, `hqc_spawn` starts an agent in
-/// another folder or on another machine. Every other tool is pre-allowed ([`pre_allowed`]).
-pub const RUNTIME_CHECKED: &[&str] = &[CARD, API, SPAWN];
+/// turn, `hqc_api` changes what the owner's buttons change, `hqc_spawn` and `hqc_room` start
+/// agents in another folder or on another machine (a room's with a system prompt of the
+/// caller's and on any runtime). Every other tool is pre-allowed ([`pre_allowed`]).
+pub const RUNTIME_CHECKED: &[&str] = &[CARD, API, SPAWN, ROOM];
 
 /// The tools a runtime runs without its own check: all but [`RUNTIME_CHECKED`] (SPEC §8.1).
 pub fn pre_allowed() -> impl Iterator<Item = &'static str> {

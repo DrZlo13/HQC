@@ -3514,9 +3514,10 @@ impl Core {
             || !req["matched_ask_rule"].is_null()
             || req["suppress_always_allow_rule"] == true;
         // SPEC 0.333: the hqc tools left to the CLI's own check (`hqc_card`, `hqc_api`,
-        // `hqc_spawn`) are its classifier's in `auto`; in the ask mode the hub asks the owner
-        // (or the approver) itself for what needs it, and a session spawned from here runs in
-        // the ask mode, so a card of the CLI would be a second ask for one call.
+        // `hqc_spawn`, `hqc_room`) are its classifier's in `auto`; in the ask mode the hub asks
+        // the owner (or the approver) itself for what needs it, and the agents a spawn or a
+        // room starts from here run in the ask mode, so a card of the CLI would be a second ask
+        // for one call.
         if !human_only
             && self.permission_mode == Some(PermissionMode::Ask)
             && tool

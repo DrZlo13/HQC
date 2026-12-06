@@ -301,6 +301,37 @@ async fn the_last_events_and_the_pages_around_them() {
     rig.hub.finish().await;
 }
 
+#[tokio::test]
+async fn limit_sets_the_size_of_a_page() {
+    let mut rig = Rig::start().await;
+    let db = rig.hub.app.db.clone();
+    let s = session(&db, rig.owner, rig.project, "notes", "Notes").await;
+    fill(&db, s, 250).await;
+
+    let r = rig
+        .read(json!({"session": "personal/notes", "after_seq": 100, "limit": 12}))
+        .await;
+    assert_eq!(seqs(&r), (101..=112).collect::<Vec<_>>(), "{r}");
+    assert_eq!(r["result"]["earlier"], 101, "{r}");
+    assert_eq!(r["result"]["later"], 112, "{r}");
+    let r = rig
+        .read(json!({"session": "personal/notes", "limit": 3}))
+        .await;
+    assert_eq!(seqs(&r), [248, 249, 250], "{r}");
+    let r = rig
+        .read(json!({"session": "personal/notes", "limit": 100}))
+        .await;
+    assert_eq!(seqs(&r).len(), 100, "{r}");
+    for limit in [0, 101, -1] {
+        let r = rig
+            .read(json!({"session": "personal/notes", "limit": limit}))
+            .await;
+        assert_eq!(r["error"]["code"], "invalid_args", "{limit}: {r}");
+        assert_eq!(r["error"]["message"], "limit is from 1 to 100", "{r}");
+    }
+    rig.hub.finish().await;
+}
+
 /// SPEC 0.232: `hqc_read` leaves out the side questions and their answers, also in the
 /// caller's own session: the agent never sees them.
 #[tokio::test]
@@ -400,7 +431,6 @@ async fn what_is_not_the_owners_is_not_found_and_bad_arguments_are_refused() {
     }
     for args in [
         json!({"session": "personal/notes", "before_seq": 2, "after_seq": 1}),
-        json!({"session": "personal/notes", "limit": 5}),
         json!({"before_seq": 2}),
     ] {
         let r = rig.read(args.clone()).await;
@@ -590,6 +620,26 @@ async fn a_subagent_is_paged_back_from_its_newest_events_and_forward_from_a_curs
     assert_eq!(texts(&r), want, "{r}");
     assert_eq!(r["result"]["earlier"], id(0), "{r}");
     assert_eq!(r["result"]["later"], id(99), "{r}");
+
+    // `limit` shortens the page, from the newest end and from the cursor on.
+    let (_, r) = rig
+        .read_subagent(
+            json!({"subagent": TASK, "limit": 5}),
+            json!({"events": evs, "truncated": false}),
+        )
+        .await;
+    let want: Vec<_> = (146..=150).map(|i| format!("s{i}")).collect();
+    assert_eq!(texts(&r), want, "{r}");
+    assert_eq!(r["result"]["earlier"], id(145), "{r}");
+    let (_, r) = rig
+        .read_subagent(
+            json!({"subagent": TASK, "after_event": id(9), "limit": 5}),
+            json!({"events": evs[10..], "truncated": false, "continues": true}),
+        )
+        .await;
+    let want: Vec<_> = (11..=15).map(|i| format!("s{i}")).collect();
+    assert_eq!(texts(&r), want, "{r}");
+    assert_eq!(r["result"]["later"], id(14), "{r}");
     rig.hub.finish().await;
 }
 

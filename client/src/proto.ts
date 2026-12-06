@@ -2767,6 +2767,10 @@ export interface SearchHit {
   snippet: string;
   /** The hits of the query (with the same filters) in this hit's session. */
   session_hits: number;
+  /** The worker the session runs on, as `GET /api/workers` names it. */
+  worker_name?: string;
+  /** The id of the session's transcript in its runtime. */
+  runtime_session_id?: string;
 }
 
 /** What a hit is, by the type of its event (`kind=` of the search). */
@@ -2805,6 +2809,8 @@ export function parseSearchPage(v: unknown): SearchPage {
       ts: str(h, 'ts'),
       snippet: str(h, 'snippet'),
       session_hits: num(h, 'session_hits'),
+      worker_name: optStr(h, 'worker_name'),
+      runtime_session_id: optStr(h, 'runtime_session_id'),
     };
   });
   let counts: SearchCounts | undefined;

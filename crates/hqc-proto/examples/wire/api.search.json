@@ -9,7 +9,9 @@
       "type": "agent.message",
       "ts": "2026-10-22T09:14:03Z",
       "snippet": "…all 212 tests pass; the migration backfills the search index in about a second…",
-      "session_hits": 3
+      "session_hits": 3,
+      "worker_name": "laptop",
+      "runtime_session_id": "d56fc112-5391-4dbe-a92c-de9f395adff3"
     },
     {
       "session_id": "0199f3a2-7c10-7000-8000-000000000002",

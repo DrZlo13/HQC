@@ -2304,6 +2304,8 @@ pub struct SearchQuery {
     pub session: Option<String>,
     /// `message`, `command`, `output` or `answer`: only hits of that kind.
     pub kind: Option<String>,
+    /// Event types, comma-separated (`user.message,clarify.response`): only hits of those.
+    pub types: Option<String>,
     /// An RFC 3339 time: only hits at or after it.
     pub since: Option<String>,
     /// `best` (the default) or `newest`.
@@ -2316,9 +2318,9 @@ pub struct SearchQuery {
     pub limit: Option<usize>,
 }
 
-/// `GET /api/search?q=&project=&session=&kind=&since=&order=&per_session=&fuzzy=&cursor=&limit=`
-/// (SPEC §15): the user's sessions only; another user's project is `404`, as a missing one,
-/// and another user's session has no hits.
+/// `GET /api/search?q=&project=&session=&kind=&types=&since=&order=&per_session=&fuzzy=&cursor=`
+/// `&limit=` (SPEC §15): the user's sessions only; another user's project is `404`, as a
+/// missing one, and another user's session has no hits.
 pub async fn search(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -2347,6 +2349,11 @@ pub async fn search(
         ),
         None => None,
     };
+    let types = q
+        .types
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .map(|t| t.split(',').map(str::to_owned).collect());
     let since = match q.since.as_deref().filter(|s| !s.is_empty()) {
         Some(s) => Some(
             chrono::DateTime::parse_from_rfc3339(s)
@@ -2366,6 +2373,7 @@ pub async fn search(
         project_id,
         session_id,
         kind,
+        types,
         since,
         newest,
         per_session: q.per_session.map(|n| n.clamp(1, crate::search::MAX_PAGE)),

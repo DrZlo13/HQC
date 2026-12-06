@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.330, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.331, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2933,29 +2933,37 @@ the rest is marked "later"):
   (`api.candidates.json`): a `workspace.list_candidates` frame to the worker (§5.3, §9.1); offline:
   `409 worker_offline`; no reply within 10 s: `504 worker_timeout`; a worker without a mirror
   refused: `400 invalid_path`
-- `GET /api/search?q=&project=&session=&kind=&since=&order=&per_session=&fuzzy=&cursor=&limit=`
-  → `{results[{session_id, address, title, archived, seq?, type?, ts, snippet, session_hits}],
-  next_cursor?, also?, counts?}` (`api.search.json`, since 0.36, T33; §15): `q` 1–200
-  characters after trimming; `project` an id or slug of the user's project (another user's or
-  an unknown one: `404`); `fuzzy=1` (or `true`) needs at least 3 characters; `limit` 1–50, 20
-  by default; `next_cursor` is opaque, passed back as `cursor` for the next page, absent on the
-  last one. A hit without `seq` is a title hit. Since 0.111: `session` — a session id: only its
-  hits (another user's or an unknown session has none); `kind` — `message` (`user.message`,
-  `agent.message`, `peer.message`, `system`), `command` (`tool.call`), `output`
-  (`tool.result`) or `answer` (`clarify.response`): only hits of that kind, so no title hit;
-  `since` — an RFC 3339 time: only hits at or after it, a title hit counted at its session's
-  creation; `order` — `best` (the default) or `newest`: newest first instead of best match
-  first; `per_session` — at most that many hits of each session (held to 1–50), its first ones
-  in the order. `session_hits` is the number of hits of the query with the same filters in
-  the hit's session, before `per_session`; `also` — at most 8 words of this page's hits that the query
-  found besides the words typed (their other forms, the similar words of a fuzzy query),
-  lowercased, the word in the most hits first, absent when none; `counts` — on the first page
-  only (no `cursor`) of a query without `session`: `{all, message, command, output, answer}`,
-  each `{hits, sessions}`, the hits of the whole query in its project and since its `since`,
-  whatever its `kind` and `per_session`, and how many sessions they are in; `all` counts title
-  hits too. Refused queries (empty, too long, too short for fuzzy, a foreign cursor, a
-  `session`, `kind`, `since` or `order` that cannot be read, over the time limit): `400
-  bad_request` with the reason in `message`. The client opens a hit at
+- `GET /api/search?q=&project=&session=&kind=&types=&since=&order=&per_session=&fuzzy=`
+  `&cursor=&limit=` → `{results[{session_id, address, title, archived, seq?, type?, ts,
+  snippet, session_hits, worker_name?, runtime_session_id?}], next_cursor?, also?, counts?}`
+  (`api.search.json`, since 0.36, T33; §15): `q` 1–200 characters after trimming; `project` an
+  id or slug of the user's project (another user's or an unknown one: `404`); `fuzzy=1` (or
+  `true`) needs at least 3 characters; `limit` 1–50, 20 by default; `next_cursor` is opaque,
+  passed back as `cursor` for the next page, absent on the last one. A hit without `seq` is a
+  title hit. Since 0.111: `session` — a session id: only its hits (another user's or an unknown
+  session has none); `kind` — `message` (`user.message`, `agent.message`, `peer.message`,
+  `system`), `command` (`tool.call`), `output` (`tool.result`) or `answer`
+  (`clarify.response`): only hits of that kind, so no title hit; since 0.331 `types` — event
+  types separated by commas, among the seven above: only hits of those types, so no title hit,
+  and with `kind` only those of both (`types=user.message,clarify.response` keeps to the
+  owner's messages and answers, where a `user.message` is also a note hqc writes in the owner's
+  name, such as the resume and background-work notes, and a scheduled run); `since` — an RFC
+  3339 time: only hits at or after it, a title hit counted at its session's creation; `order` —
+  `best` (the default) or `newest`: newest first instead of best match first; `per_session` —
+  at most that many hits of each session (held to 1–50), its first ones in the order.
+  `session_hits` is the number of hits of the query with the same filters in the hit's
+  session, before `per_session`; since 0.331 `worker_name` — the name of the session's worker
+  (its machine, as `GET /api/workers` names it), absent for a session without one (a room);
+  `runtime_session_id` — the agent's `runtime_session_id` (§3; for Claude Code the id of its
+  transcript), absent until the runtime has given one; `also` — at most 8 words of this page's
+  hits that the query found besides the words typed (their other forms, the similar words of a
+  fuzzy query), lowercased, the word in the most hits first, absent when none; `counts` — on
+  the first page only (no `cursor`) of a query without `session`: `{all, message, command,
+  output, answer}`, each `{hits, sessions}`, the hits of the whole query in its project and
+  since its `since`, whatever its `kind`, `types` and `per_session`, and how many sessions they
+  are in; `all` counts title hits too. Refused queries (empty, too long, too short for fuzzy, a
+  foreign cursor, a `session`, `kind`, `types`, `since` or `order` that cannot be read, over
+  the time limit): `400 bad_request` with the reason in `message`. The client opens a hit at
   `#/s/<session>?seq=<seq>` (a title hit at `#/s/<session>`)
 - `GET/POST/DELETE /api/grants`
 - `POST /api/push/subscribe` (body is `PushSubscription.toJSON()`: `{endpoint,
@@ -4902,7 +4910,11 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   so a repeated call simply runs again. Since 0.175, for an agent of a room the search leaves
   out the room and every other agent's session of it (as `hqc_read` refuses them, §7.1.1), so a
   council's answers stay independent; its own session is searched, and so is every session
-  outside the room. `GET /api/search`, the owner's own, is unchanged.
+  outside the room. `GET /api/search`, the owner's own, is unchanged. Since 0.331
+  `hqc_search_history(query, project?, types?, fuzzy?, cursor?)`: `types`, a list of event types,
+  keeps to the hits of those types as `types` of `GET /api/search` does (an unknown type or an
+  empty list is `invalid_args`), and each hit also has `worker_name?` and `runtime_session_id?`,
+  as there: the machine the session runs on and the id of its runtime's transcript.
 - `hqc_read(session, before_seq?, after_seq?)` — one session read from the hub in full, page by
   page, where `hqc_search_history` only finds. `session` is an address or an id of a session of the
   calling session's owner: an archived one, the calling one itself and a room are read too; another
@@ -4953,7 +4965,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   64 bytes of `[A-Za-z0-9_-]` are `invalid_args`; a session without a worker or with its
   `process_state` `stopped` (without the agent's process its worker finds no transcript), its
   worker offline, busy or silent for 10 s, and a session its worker has not started
-  (`unknown_session`) are `unavailable`.
+  (`unknown_session`) are `unavailable`. Since 0.331 both reads take `limit`, the most events of
+  a page, 1 to 100 (100 when absent; outside: `invalid_args`), within the same 64 KiB, so that a
+  few events around a `seq` of a search hit are read in one call (`after_seq: seq - 6, limit:
+  12`); `earlier` and `later` are as before.
 - `hqc_schedule(session, at|cron, message)` — the hub's cron (§16). Since 0.38 (T35):
   `hqc_schedule(session, message, at?, cron?, timezone?, catch_up?)`; `session` — an address or
   an id of the owner's session (the calling one too), by the target rules of §7.1 except that a
@@ -9808,7 +9823,7 @@ only `env` and `permissions`, no `ssh_keys`.
 
 Postgres full-text search over what a session said and did, and session titles. Results are
 filtered by grants. One index, two consumers: the search page in the client and
-`hqc_search_history` (which has no filters but the project).
+`hqc_search_history` (whose only filters are the project and, since 0.331, the event types).
 
 Since 0.36 (T33; `crates/hqc-hub/src/search.rs`, its measurements in
 `docs/notes/t33-questions.md`), reworked in 0.97 (migration `0037`) so that
@@ -9865,8 +9880,14 @@ it finds commands, their output and word forms and puts the best match first:
 - **Filters and counts** (since 0.111, for the client's search page; `GET /api/search`, §6). A
   query may keep to one session, one kind of hit (`message`, `command`, `output`, `answer`, by
   the event's type; a title hit is of none) and the hits since a time, and hold at most so many
-  hits of each session, its first ones in the order. Each hit carries the number of hits its
-  session has under the same filters; the first page of a query over all sessions carries the
+  hits of each session, its first ones in the order. Since 0.331 it may also keep to event types
+  (`types`, also of `hqc_search_history`): `user.message` and `clarify.response` are the
+  owner's messages and answers, a `user.message` also being a note hqc writes in the owner's
+  name (such as the resume, restart and background-work notes or a live card's failure, §4) and
+  a scheduled run. Each hit carries the number
+  of hits its session has under the same filters, and since 0.331 the name of its session's
+  worker and its agent's `runtime_session_id`, so a hit is matched with a transcript on a
+  machine without reading the session; the first page of a query over all sessions carries the
   hits and sessions of the whole query, all and by kind, whatever kind it asked for; a page
   carries the words of its hits that the query found besides the words typed (other forms of a
   word, the similar words of a fuzzy query), those of the most hits first.
@@ -9883,7 +9904,9 @@ it finds commands, their output and word forms and puts the best match first:
   `events` locked. Since 0.39 (T36, §20): per owner 30 searches a minute, 10 of them fuzzy
   (`GET /api/search` and `hqc_search_history` together; `429 search_limit` /
   `limit_exceeded`), and at most 4 searches run at once on the hub (`503 busy` /
-  `unavailable`), so one owner's agent cannot keep the database busy with fuzzy queries.
+  `unavailable`), so one owner's agent cannot keep the database busy with fuzzy queries. Since
+  0.331 the 30 and the 4 are defaults the hub's `HQC_SEARCHES_PER_OWNER_MIN` and
+  `HQC_SEARCH_CONCURRENCY` change (§20).
 - **Client** (since 0.114). The search is a page, `#/search`, in the place of the session column
   and the chat on a desktop (the project bar stays) and the whole screen on a phone, opened by
   the magnifier in the head of the session column (on a phone, of the first screen and of a
@@ -10625,10 +10648,11 @@ is not asked, does not see the question or the answer, and does not work on it.
   server, a skill or (since 0.315) an agent, a model provider) always by the owner's card, nothing
   else; a path is checked by segments before it is routed; the answer is at most 64 KiB, an MCP
   server's `url` its scheme and host only; one open `api` card per session.
-  Limitation: the agent's reads share the owner's rate limits (search 30 a minute, enroll code
-  lookup 30 a minute, §6), so an agent can use them up for the owner's browser; and a read of
-  `/api/*` returns whatever the owner may read, including other sessions' history, so give the
-  tool to sessions whose agents may read it.
+  Limitation: the agent's reads share the owner's rate limits (search 30 a minute by default,
+  since 0.331 `HQC_SEARCHES_PER_OWNER_MIN`; enroll code lookup 30 a minute, §6), so an agent
+  can use them up for the owner's browser; and a read of `/api/*` returns whatever the owner
+  may read, including other sessions' history, so give the tool to sessions whose agents may
+  read it.
 - The hub's dev mode (`HQC_DEV=1`, no Access) is allowed only on a loopback
   `HQC_HUB_LISTEN` address and without `HQC_ACCESS_*` or `HQC_OIDC_*`; otherwise the hub does
   not start (§6).
@@ -10792,8 +10816,8 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `cron` of a schedule (§16) | runs at least 5 minutes apart, checked over its next 100 runs; a pattern that never runs is refused | `error invalid_args` / `400` |
   | `at` of a schedule | in the future | `error invalid_args` / `400` |
   | `message` of a schedule | non-blank, up to 16 KiB | `error invalid_args` / `400` |
-  | `mcp.call` per worker (§5.2, since 0.39) | 300 a minute, counted before the token is looked up | `mcp.result` `error limit_exceeded` |
-  | `mcp.call` per calling session | 60 a minute | same |
+  | `mcp.call` per worker (§5.2, since 0.39) | 300 a minute (since 0.331 `HQC_MCP_CALLS_PER_WORKER_MIN`, from 1), counted before the token is looked up | `mcp.result` `error limit_exceeded` |
+  | `mcp.call` per calling session | 60 a minute (since 0.331 `HQC_MCP_CALLS_PER_SESSION_MIN`, from 1) | same |
   | `mcp.call.request_id` | 1–128 characters of `A-Z a-z 0-9 . _ : -` | `error invalid_args` |
   | `mcp.call` of an archived session | refused | `error unavailable` |
   | open `hqc_ask`s per session (§7.1) | 5 | `error limit_exceeded`, nothing is stored |
@@ -10801,7 +10825,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | peer messages in one chain (§7.1) | 50 in all (since 0.190 `HQC_PEER_MESSAGES_PER_CHAIN`) | same |
   | `hqc_schedule` from an agent (§7.1, §16) | moves the chain on like a send; refused at the chain's limits | `error limit_exceeded` |
   | runs of scheduled messages (§16) | 60 per owner and hour | the run is skipped, warn in the hub's log |
-  | searches (§15) | 30 per owner and minute, 10 of them fuzzy; 4 at once on the hub | `429 search_limit` / `503 busy`; `error limit_exceeded` / `unavailable` |
+  | searches (§15) | 30 per owner and minute (since 0.331 `HQC_SEARCHES_PER_OWNER_MIN`, from 1), 10 of them fuzzy; 4 at once on the hub (since 0.331 `HQC_SEARCH_CONCURRENCY`, from 1) | `429 search_limit` / `503 busy`; `error limit_exceeded` / `unavailable` |
   | `PUT /worker/artifacts` per worker | 2 GB per hour (sliding; `Content-Length` checked against what is left, the body counted once read); an archived session takes none | `429 upload_limit` (the worker's tool: `limit_exceeded`) / `404` |
   | `chain`, `delivery`, `delivered_at` of a worker's `event` (§5.2) | dropped: only the hub writes inputs | stored without them |
   | `delivery` of a `mirror.event` (§9.2) | `delivered` on a `user.message`, none otherwise, whatever the worker sent | — |
@@ -10893,6 +10917,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.330 → 0.331 (a search hit's machine and transcript, a search by event type, `hqc_read` `limit`, four limits from the environment)
+An agent that went through the history for what people had said (its own retrospective of
+dialogs) had to work around the tools. A hit named its session but not the machine nor the
+transcript, so each was looked up with `GET /api/sessions/{id}`, tens of KiB of `command_info`
+per session, and `GET /api/workers`: a hit now has `worker_name` and `runtime_session_id` (§6
+`GET /api/search`, §7 `hqc_search_history`, §15). The search could not leave out the agents'
+messages, messages between sessions and hqc's lines: `kind=message` takes them all, and
+`hqc_search_history` had no filter but the project; both now take `types`, event types among
+the indexed ones (§6, §7, §15). `hqc_read` read only whole pages of up to 100 events, where a few
+around a hit were wanted; it takes `limit`, 1 to 100, for a session and for a subagent (§7). And
+the limits that such reading hits, the calls of a session and of a worker a minute and the
+searches of an owner a minute and of the hub at once, were fixed in the code; they are now
+`HQC_MCP_CALLS_PER_SESSION_MIN`, `HQC_MCP_CALLS_PER_WORKER_MIN`, `HQC_SEARCHES_PER_OWNER_MIN` and
+`HQC_SEARCH_CONCURRENCY`, with the same defaults, a whole number from 1, else the hub does not start
+(§15, §20, RUNBOOK §1.2). No migration; a client of 0.329 ignores the two fields.
 ### 0.329 → 0.330 (reactions on a thinking and on a subagent's report)
 §4, §6: the owner's reaction (0.303) reaches beyond the agent's messages. Its `seq` may name a
 stored `agent.thinking`, a `system task_notification` (a background task's end: a subagent's

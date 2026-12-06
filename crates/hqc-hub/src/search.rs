@@ -19,10 +19,10 @@
 //!   typos.
 //! - Order: best match first (`ts_rank` by the query without its negated words), then newest;
 //!   or newest first; paged by an offset.
-//! - For the client's search page: filters by session, kind ([`Kind`]) and time, at most so
-//!   many hits of each session, each hit's count of hits in its session, the counts of the
-//!   whole query by kind ([`counts`]), and the other forms of the query's words its hits have
-//!   ([`forms`]).
+//! - For the client's search page: filters by session, kind ([`Kind`]), event type and time,
+//!   at most so many hits of each session, each hit's count of hits in its session, the counts
+//!   of the whole query by kind ([`counts`]), and the other forms of the query's words its hits
+//!   have ([`forms`]).
 //! - Cost (SPEC §20): a 5 s `statement_timeout` on each statement of a search (reading the
 //!   query, then the hits, the counts, the forms); per owner `Limits::searches_per_owner_min`
 //!   searches a minute, `Limits::fuzzy_searches_per_owner_min` of them fuzzy;
@@ -64,6 +64,9 @@ pub struct Query {
     pub session_id: Option<Uuid>,
     /// Only hits of this kind; a title hit is of none.
     pub kind: Option<Kind>,
+    /// Only hits whose event is of one of these types ([`Kind::indexed_types`]); a title hit
+    /// is of none. Together with `kind`, the types both allow.
+    pub types: Option<Vec<String>>,
     /// Only hits at or after this time; a title hit is at its session's creation.
     pub since: Option<DateTime<Utc>>,
     /// Newest first instead of best match first.
@@ -111,6 +114,11 @@ impl Kind {
             Kind::Output => "output",
             Kind::Answer => "answer",
         }
+    }
+
+    /// The types of all the events the index holds.
+    pub fn indexed_types() -> Vec<&'static str> {
+        Kind::ALL.iter().flat_map(|k| k.types()).copied().collect()
     }
 
     /// The types of the events of this kind, among those the index holds (migration `0037`).
@@ -187,6 +195,8 @@ struct Row {
     ts: DateTime<Utc>,
     session_hits: i64,
     text: String,
+    worker_name: Option<String>,
+    runtime_session_id: Option<String>,
 }
 
 /// The owner's hits for `q`, best first.
@@ -209,6 +219,15 @@ pub async fn search(db: &PgPool, owner: Uuid, q: &Query) -> Result<SearchPage, S
         return Err(SearchError::Invalid(format!(
             "a fuzzy query needs at least {MIN_FUZZY} characters"
         )));
+    }
+    if let Some(types) = &q.types {
+        let allowed = Kind::indexed_types();
+        if types.is_empty() || types.iter().any(|t| !allowed.contains(&t.as_str())) {
+            return Err(SearchError::Invalid(format!(
+                "types is a list of {}",
+                allowed.join(", ")
+            )));
+        }
     }
     let offset = q
         .cursor
@@ -259,6 +278,8 @@ pub async fn search(db: &PgPool, owner: Uuid, q: &Query) -> Result<SearchPage, S
             ts: r.ts,
             snippet: snippet(&r.text, text, &found),
             session_hits: r.session_hits.max(0) as u64,
+            worker_name: r.worker_name,
+            runtime_session_id: r.runtime_session_id,
         })
         .collect();
     Ok(SearchPage {
@@ -377,8 +398,10 @@ async fn hits(
     // is the order: the rank, or nothing for newest first; `nth` a hit's place in its
     // session in that order, `$11` the most of each session.
     const SQL: &str = r#"WITH s AS (
-             SELECT s.id, s.title, s.slug, s.archived, s.created_at, p.slug AS project_slug
+             SELECT s.id, s.title, s.slug, s.archived, s.created_at, p.slug AS project_slug,
+                    w.name AS worker_name, s.runtime_session_id
              FROM sessions s JOIN projects p ON p.id = s.project_id
+                  LEFT JOIN workers w ON w.id = s.worker_id
              WHERE s.owner_id = $1 AND NOT s.system AND ($2::uuid IS NULL OR s.project_id = $2)
                  AND ($7::uuid IS NULL OR s.id = $7)
                  AND ($12::uuid IS NULL OR (s.id <> $12 AND (s.room_id IS DISTINCT FROM $12
@@ -411,7 +434,7 @@ async fn hits(
              OFFSET $3 LIMIT $4
          )
          SELECT hit.session_id, s.title, s.project_slug, s.slug, s.archived, hit.seq, hit.kind,
-                hit.ts, hit.session_hits,
+                hit.ts, hit.session_hits, s.worker_name, s.runtime_session_id,
                 CASE
                     WHEN hit.seq IS NULL THEN s.title
                     WHEN hit.kind = 'tool.call' THEN (e.payload ->> 'tool') || ' '
@@ -425,6 +448,19 @@ async fn hits(
                 END AS text
          FROM hit JOIN s ON s.id = hit.session_id LEFT JOIN events e ON e.event_id = hit.id
          ORDER BY hit.ord DESC, hit.ts DESC, hit.id DESC"#;
+    // `$8`: the types of `kind` and `types` both allow, or the one given, or NULL.
+    let types: Option<Vec<&str>> = match (q.kind, &q.types) {
+        (Some(k), Some(t)) => Some(
+            k.types()
+                .iter()
+                .copied()
+                .filter(|ty| t.iter().any(|x| x == ty))
+                .collect(),
+        ),
+        (Some(k), None) => Some(k.types().to_vec()),
+        (None, Some(t)) => Some(t.iter().map(String::as_str).collect()),
+        (None, None) => None,
+    };
     // Not a prepared statement: planned for its values every time. A cached generic plan
     // does not know the owner's sessions and searches each one on its own (1.5 s instead of
     // 50 ms for "modbus" over 916k events).
@@ -437,7 +473,7 @@ async fn hits(
         .bind(tsq)
         .bind(rank)
         .bind(q.session_id)
-        .bind(q.kind.map(|k| k.types().to_vec()))
+        .bind(types)
         .bind(q.since)
         .bind(q.newest)
         .bind(q.per_session.map(|n| n as i64))
@@ -1113,8 +1149,7 @@ mod tests {
         }
         assert_eq!(Kind::parse("Message"), None);
         assert_eq!(Kind::parse(""), None);
-        let types: Vec<&str> = Kind::ALL.iter().flat_map(|k| k.types()).copied().collect();
-        assert_eq!(types.len(), 7);
+        assert_eq!(Kind::indexed_types().len(), 7);
     }
 
     #[test]

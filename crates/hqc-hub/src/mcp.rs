@@ -402,12 +402,13 @@ struct SearchArgs {
     #[serde(default)]
     fuzzy: bool,
     cursor: Option<String>,
+    types: Option<Vec<String>>,
 }
 
-/// `hqc_search_history(query, project?, fuzzy?, cursor?)` (SPEC §7, §15): the query of
+/// `hqc_search_history(query, project?, fuzzy?, cursor?, types?)` (SPEC §7, §15): the query of
 /// `GET /api/search` for the calling session's owner, as `{results: [{address, title,
-/// archived, seq?, type?, ts, snippet}], next_cursor?}`; for an agent of a room without the room
-/// and its other agents. No side effects.
+/// archived, seq?, type?, ts, snippet, worker_name?, runtime_session_id?}], next_cursor?}`; for
+/// an agent of a room without the room and its other agents. No side effects.
 async fn search_history(app: &AppState, caller: &SessionRow, v: Value) -> ToolResult {
     let a: SearchArgs = args(v)?;
     let project_id = match a.project {
@@ -419,6 +420,7 @@ async fn search_history(app: &AppState, caller: &SessionRow, v: Value) -> ToolRe
         project_id,
         fuzzy: a.fuzzy,
         cursor: a.cursor,
+        types: a.types,
         limit: crate::search::PAGE,
         room_agent: caller.room_id.map(|room| crate::search::RoomAgent {
             room,
@@ -449,6 +451,12 @@ async fn search_history(app: &AppState, caller: &SessionRow, v: Value) -> ToolRe
                 v["seq"] = json!(seq);
                 v["type"] = json!(kind);
             }
+            if let Some(worker) = h.worker_name {
+                v["worker_name"] = json!(worker);
+            }
+            if let Some(runtime) = h.runtime_session_id {
+                v["runtime_session_id"] = json!(runtime);
+            }
             v
         })
         .collect();
@@ -470,12 +478,24 @@ struct ReadArgs {
     after_event: Option<Uuid>,
     #[serde(default)]
     thinking: bool,
+    limit: Option<i64>,
 }
 
 impl ReadArgs {
+    /// Most events of the page: `limit`, or [`READ_EVENTS`].
+    fn page_events(&self) -> usize {
+        self.limit.map_or(READ_EVENTS, |n| n as usize)
+    }
+
     /// The combinations of arguments a read takes: a session by `seq`, a subagent by event.
     fn check(&self) -> Result<(), McpError> {
         let bad = |m: &str| Err(err(error_code::INVALID_ARGS, m));
+        if self
+            .limit
+            .is_some_and(|n| !(1..=READ_EVENTS as i64).contains(&n))
+        {
+            return bad(&format!("limit is from 1 to {READ_EVENTS}"));
+        }
         if self.before_seq.is_some() && self.after_seq.is_some() {
             return bad("before_seq and after_seq cannot be given together");
         }
@@ -504,7 +524,7 @@ impl ReadArgs {
     }
 }
 
-/// Most events of one `hqc_read` answer.
+/// Most events of one `hqc_read` answer, and the largest `limit`.
 const READ_EVENTS: usize = 100;
 
 /// How many of the events whose serialized sizes `sizes` lists, nearest first, fit
@@ -523,7 +543,8 @@ fn events_within_budget(sizes: impl Iterator<Item = usize>, spent: usize) -> usi
 }
 
 /// `hqc_read(session?, subagent?, before_seq?, after_seq?, before_event?, after_event?,
-/// thinking?)` (SPEC §7): a session of the calling session's owner, or one of its subagents.
+/// thinking?, limit?)` (SPEC §7): a session of the calling session's owner, or one of its
+/// subagents.
 async fn read(app: &AppState, caller: &SessionRow, v: Value) -> Result<Answer, McpError> {
     let a: ReadArgs = args(v)?;
     a.check()?;
@@ -589,7 +610,13 @@ async fn read(app: &AppState, caller: &SessionRow, v: Value) -> Result<Answer, M
             }
             Err(e) => return Err(internal(e)),
         };
-        let page = subagent_page(&w, a.before_event.is_some(), a.after_event, a.thinking);
+        let page = subagent_page(
+            &w,
+            a.before_event.is_some(),
+            a.after_event,
+            a.thinking,
+            a.page_events(),
+        );
         let mut out = json!({ "address": address, "subagent": subagent });
         out.as_object_mut().expect("an object").extend(page);
         Ok(Some(out))
@@ -600,7 +627,7 @@ async fn read(app: &AppState, caller: &SessionRow, v: Value) -> Result<Answer, M
 /// agent: `{events, earlier?, later?, gap?}`. `agent.thinking` is left out unless `thinking`, at
 /// no cost to the page. The page walks a run of `w` from its newest end back (a read with no
 /// cursor, `before_event`, or `after_event` the worker did not find) or from its oldest end on
-/// (`after_event` found: `w.continues`), up to [`READ_EVENTS`] events and
+/// (`after_event` found: `w.continues`), up to `limit` events and
 /// [`hqc_proto::mcp::MAX_ARGS`] bytes, one event always staying. `earlier` and `later` are the
 /// events to pass as `before_event` and `after_event` for the page before and after it; `gap`:
 /// `after_event` was not found, the page is the newest events instead. `later`, on every page
@@ -612,6 +639,7 @@ fn subagent_page(
     before_given: bool,
     after_given: Option<Uuid>,
     thinking: bool,
+    limit: usize,
 ) -> serde_json::Map<String, Value> {
     let shown = |e: &Event| thinking || !matches!(e.kind, EventKind::AgentThinking { .. });
     let sizes: Vec<usize> = w
@@ -633,7 +661,7 @@ fn subagent_page(
             return true;
         }
         if count > 0
-            && (count == READ_EVENTS || bytes.saturating_add(sizes[i]) > hqc_proto::mcp::MAX_ARGS)
+            && (count == limit || bytes.saturating_add(sizes[i]) > hqc_proto::mcp::MAX_ARGS)
         {
             return false;
         }
@@ -671,16 +699,16 @@ fn subagent_page(
     out
 }
 
-/// `hqc_read(session, before_seq?, after_seq?)` (SPEC §7): the events of one session of the
-/// calling session's owner, as `GET /api/sessions/{id}/events` returns them, in pages of at
-/// most [`READ_EVENTS`] events and [`hqc_proto::mcp::MAX_ARGS`] bytes: `{address, title,
-/// events (oldest first, side questions and their answers left out), last_seq, earlier?,
-/// later?}`. No side effects.
+/// `hqc_read(session, before_seq?, after_seq?, limit?)` (SPEC §7): the events of one session of
+/// the calling session's owner, as `GET /api/sessions/{id}/events` returns them, in pages of at
+/// most `limit` ([`READ_EVENTS`] by default) events and [`hqc_proto::mcp::MAX_ARGS`] bytes:
+/// `{address, title, events (oldest first, side questions and their answers left out),
+/// last_seq, earlier?, later?}`. No side effects.
 async fn read_session(app: &AppState, caller: &SessionRow, a: ReadArgs) -> ToolResult {
     let session = a.session.as_deref().expect("checked");
     let (s, address) = crate::peers::readable(app, caller, session).await?;
     let forward = a.after_seq.is_some();
-    let limit = READ_EVENTS as i64;
+    let limit = a.page_events() as i64;
     let rows = match a.after_seq {
         Some(n) => db::events_after(&app.db, s.id, n, limit, db::Withdrawn::Excluded).await,
         None => {

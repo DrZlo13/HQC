@@ -309,9 +309,11 @@ pub struct Limits {
     pub mirror_sessions_per_workspace: i64,
     /// `fs.*` requests in flight per worker; more get `429 worker_busy` (SPEC §20).
     pub worker_fs_concurrency: usize,
-    /// `mcp.call` per calling session and minute; more get `limit_exceeded` (SPEC §20).
+    /// `mcp.call` per calling session and minute; more get `limit_exceeded` (SPEC §20);
+    /// `HQC_MCP_CALLS_PER_SESSION_MIN`.
     pub mcp_calls_per_session_min: usize,
-    /// `mcp.call` per worker and minute, counted before the token is looked up.
+    /// `mcp.call` per worker and minute, counted before the token is looked up;
+    /// `HQC_MCP_CALLS_PER_WORKER_MIN`.
     pub mcp_calls_per_worker_min: usize,
     /// Open `hqc_ask`s of one session.
     pub open_asks_per_session: i64,
@@ -328,11 +330,12 @@ pub struct Limits {
     pub spawns_per_chain: i64,
     /// ... and per owner in the last hour.
     pub spawns_per_hour: i64,
-    /// Searches (`GET /api/search`, `hqc_search_history`) per owner and minute ...
+    /// Searches (`GET /api/search`, `hqc_search_history`) per owner and minute;
+    /// `HQC_SEARCHES_PER_OWNER_MIN` ...
     pub searches_per_owner_min: usize,
     /// ... of which fuzzy ones.
     pub fuzzy_searches_per_owner_min: usize,
-    /// Searches running at once on the hub; more are refused.
+    /// Searches running at once on the hub; more are refused; `HQC_SEARCH_CONCURRENCY`.
     pub search_concurrency: usize,
     /// Runs of scheduled messages sent per owner and hour (SPEC §16); more are skipped.
     pub schedule_runs_per_owner_hour: usize,
@@ -357,17 +360,17 @@ impl Default for Limits {
             mirror_sessions_per_day: DEFAULT_MIRROR_SESSIONS_PER_DAY,
             mirror_sessions_per_workspace: 2000,
             worker_fs_concurrency: 4,
-            mcp_calls_per_session_min: 60,
-            mcp_calls_per_worker_min: 300,
+            mcp_calls_per_session_min: DEFAULT_MCP_CALLS_PER_SESSION_MIN,
+            mcp_calls_per_worker_min: DEFAULT_MCP_CALLS_PER_WORKER_MIN,
             open_asks_per_session: 5,
             peer_messages_per_session_min: 20,
             peer_messages_per_chain: DEFAULT_PEER_MESSAGES_PER_CHAIN,
             peer_hops_per_chain: DEFAULT_PEER_HOPS_PER_CHAIN,
             spawns_per_chain: 5,
             spawns_per_hour: 20,
-            searches_per_owner_min: 30,
+            searches_per_owner_min: DEFAULT_SEARCHES_PER_OWNER_MIN,
             fuzzy_searches_per_owner_min: 10,
-            search_concurrency: 4,
+            search_concurrency: DEFAULT_SEARCH_CONCURRENCY,
             schedule_runs_per_owner_hour: 60,
             worker_upload_bytes_per_hour: 2_000_000_000,
             limit_notice_percent: DEFAULT_LIMIT_NOTICE_PERCENT,
@@ -519,6 +522,24 @@ pub fn mirror_sessions_per_day_from(v: Option<&str>) -> anyhow::Result<i64> {
     }
 }
 
+pub const DEFAULT_MCP_CALLS_PER_SESSION_MIN: usize = 60;
+pub const DEFAULT_MCP_CALLS_PER_WORKER_MIN: usize = 300;
+pub const DEFAULT_SEARCHES_PER_OWNER_MIN: usize = 30;
+pub const DEFAULT_SEARCH_CONCURRENCY: usize = 4;
+
+/// A rate or concurrency limit from the variable `name`: a whole number from 1, unset or blank
+/// = `default`.
+pub fn limit_from(name: &str, default: usize, v: Option<&str>) -> anyhow::Result<usize> {
+    match v.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .with_context(|| format!("{name}={v}: expected a whole number from 1")),
+    }
+}
+
 pub const DEFAULT_PEER_MESSAGES_PER_CHAIN: i64 = 50;
 
 /// `HQC_PEER_MESSAGES_PER_CHAIN`: a whole number of messages from 1, unset =
@@ -578,8 +599,9 @@ impl Config {
     /// `HQC_ARTIFACT_DIR`, `HQC_ARTIFACT_PUBLIC_BASE`, `HQC_ARTIFACT_KEY`,
     /// `HQC_ARTIFACT_RETENTION_DAYS`, `HQC_PUBLISH_BASE`, `HQC_PUBLIC_ORIGINS`,
     /// `HQC_CLIENT_IP_HEADER`, `HQC_MIRROR_SESSIONS_PER_DAY`, `HQC_PEER_MESSAGES_PER_CHAIN`,
-    /// `HQC_PEER_HOPS_PER_CHAIN`, `HQC_LIMIT_NOTICE_PERCENT`, `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`,
-    /// `HQC_ASR_MODEL`, `HQC_ASR_KEY`.
+    /// `HQC_PEER_HOPS_PER_CHAIN`, `HQC_LIMIT_NOTICE_PERCENT`, `HQC_MCP_CALLS_PER_SESSION_MIN`,
+    /// `HQC_MCP_CALLS_PER_WORKER_MIN`, `HQC_SEARCHES_PER_OWNER_MIN`, `HQC_SEARCH_CONCURRENCY`,
+    /// `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`, `HQC_ASR_MODEL`, `HQC_ASR_KEY`.
     pub fn from_env() -> anyhow::Result<Self> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let database_url = var("HQC_DATABASE_URL").context("HQC_DATABASE_URL is not set")?;
@@ -715,6 +737,26 @@ impl Config {
                 )?,
                 peer_hops_per_chain: peer_hops_per_chain_from(
                     var("HQC_PEER_HOPS_PER_CHAIN").as_deref(),
+                )?,
+                mcp_calls_per_session_min: limit_from(
+                    "HQC_MCP_CALLS_PER_SESSION_MIN",
+                    DEFAULT_MCP_CALLS_PER_SESSION_MIN,
+                    var("HQC_MCP_CALLS_PER_SESSION_MIN").as_deref(),
+                )?,
+                mcp_calls_per_worker_min: limit_from(
+                    "HQC_MCP_CALLS_PER_WORKER_MIN",
+                    DEFAULT_MCP_CALLS_PER_WORKER_MIN,
+                    var("HQC_MCP_CALLS_PER_WORKER_MIN").as_deref(),
+                )?,
+                searches_per_owner_min: limit_from(
+                    "HQC_SEARCHES_PER_OWNER_MIN",
+                    DEFAULT_SEARCHES_PER_OWNER_MIN,
+                    var("HQC_SEARCHES_PER_OWNER_MIN").as_deref(),
+                )?,
+                search_concurrency: limit_from(
+                    "HQC_SEARCH_CONCURRENCY",
+                    DEFAULT_SEARCH_CONCURRENCY,
+                    var("HQC_SEARCH_CONCURRENCY").as_deref(),
                 )?,
                 limit_notice_percent: limit_notice_percent_from(
                     var("HQC_LIMIT_NOTICE_PERCENT").as_deref(),
@@ -931,6 +973,18 @@ mod tests {
         assert_eq!(peer_hops_per_chain_from(Some("254")).unwrap(), 254);
         for bad in ["0", "255", "300", "-1", "1k"] {
             assert!(peer_hops_per_chain_from(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rate_limit_variables() {
+        let from = |v| limit_from("HQC_SEARCH_CONCURRENCY", 4, v);
+        assert_eq!(from(None).unwrap(), 4);
+        assert_eq!(from(Some(" ")).unwrap(), 4);
+        assert_eq!(from(Some(" 12 ")).unwrap(), 12);
+        for bad in ["0", "-1", "1k", "2.5"] {
+            let e = from(Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_SEARCH_CONCURRENCY"), "{bad}: {e}");
         }
     }
 

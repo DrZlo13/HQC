@@ -1820,6 +1820,8 @@ export type SearchHit = {
   ts: string,
   snippet: string,
   session_hits: number,
+  worker_name?: string | null,
+  runtime_session_id?: string | null,
 };
 
 export type SearchPage = {

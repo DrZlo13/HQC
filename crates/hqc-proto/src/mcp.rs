@@ -426,7 +426,9 @@ pub const TOOLS: &[Tool] = &[
             `word*` for a prefix; `fuzzy: true` also finds typos. A command pasted with its \
             flags finds its call: `-rf`, `-lah`, `--force` are words. Best match first, \
             20 per call; pass `next_cursor` as `cursor` for more. Each hit has the session's \
-            address, the event's `seq` and a snippet.",
+            address, the event's `seq`, a snippet, `worker_name` (the machine the session runs \
+            on) and `runtime_session_id` (the id of its runtime's transcript; for Claude Code \
+            its session uuid).",
         input_schema: || {
             json!({
                 "type": "object",
@@ -443,6 +445,14 @@ pub const TOOLS: &[Tool] = &[
                     "cursor": {
                         "type": "string",
                         "description": "`next_cursor` of the previous call."
+                    },
+                    "types": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Only hits of events of these types: `user.message`, \
+                            `agent.message`, `peer.message`, `system`, `tool.call`, \
+                            `tool.result`, `clarify.response` (a user's answer to a \
+                            question). Titles are left out."
                     }
                 },
                 "required": ["query"],
@@ -457,19 +467,19 @@ pub const TOOLS: &[Tool] = &[
             the events as the hqc chat shows them: the messages of users and agents, messages \
             between sessions, a room's posts, tool calls with their output, and hqc's own \
             lines. Without `before_seq` and `after_seq` you get the last events, oldest first. \
-            A page is at most 100 events and 64 KiB (one event is returned even when it alone \
-            is larger); when the page leaves out older events the \
+            A page is at most `limit` events (100 by default) and 64 KiB (one event is \
+            returned even when it alone is larger); when the page leaves out older events the \
             answer has `earlier`, pass it as `before_seq` for the page before; when it leaves \
             out newer ones it has `later`, pass it as `after_seq` for the page after. Each \
             event has its `seq`. To find where to read, use hqc_search_history, whose hits \
             give the session's address and the event's `seq`. With `subagent` (the `agentId` in \
             the result of your Agent call; without `session`, one of this session's own) you read \
             what that subagent has done so far, while it works and after: its text, tool calls and \
-            their results, oldest first, without a cursor its last steps, in pages of at most 100 \
-            events and 64 KiB. Page with `earlier` and `later` of the answer, passed as \
-            `before_event` and `after_event` (not `before_seq` and `after_seq`): `earlier` reads \
-            the steps before the page; `later` reads what the subagent did after it, also later on \
-            while it works (a page read with `before_event` has no `later`). An id that is not a \
+            their results, oldest first, without a cursor its last steps, in pages of at most \
+            `limit` events (100 by default) and 64 KiB. Page with `earlier` and `later` of the \
+            answer, passed as `before_event` and `after_event` (not `before_seq` and \
+            `after_seq`): `earlier` reads the steps before the page; `later` reads what the \
+            subagent did after it, also later on while it works (a page read with `before_event` has no `later`). An id that is not a \
             subagent's `agentId` has no transcript and gives no events. Its thinking is left out \
             unless you pass `thinking: true`. Only the last 4 MiB of the subagent's transcript are \
             read: the oldest steps of a long subagent are not available, and paging back ends \
@@ -517,6 +527,12 @@ pub const TOOLS: &[Tool] = &[
                     "thinking": {
                         "type": "boolean",
                         "description": "With `subagent`: include its thinking."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "At most this many events a page; 100 by default."
                     }
                 },
                 "additionalProperties": false

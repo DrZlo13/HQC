@@ -965,6 +965,179 @@ async fn the_tool_searches_for_the_calling_sessions_owner() {
     hub.finish().await;
 }
 
+#[tokio::test]
+async fn a_hit_names_its_worker_and_its_runtime_transcript() {
+    let hub = TestHub::start().await;
+    let db = hub.app.db.clone();
+    let (owner, personal) = me(&hub).await;
+    let (worker_id, token) = hub.enroll("laptop").await;
+    // A session with a worker and a runtime transcript, one with neither.
+    let with = session(&db, owner, personal, "with", "Kiwi session").await;
+    let bare = session(&db, owner, personal, "bare", "Kiwi bare").await;
+    sqlx::query("UPDATE sessions SET worker_id = $2, runtime_session_id = $3 WHERE id = $1")
+        .bind(with)
+        .bind(worker_id.parse::<Uuid>().unwrap())
+        .bind("d56fc112-5391-4dbe-a92c-de9f395adff3")
+        .execute(&db)
+        .await
+        .unwrap();
+    let text = json!({"text": "kiwi in the text", "final": true});
+    let seq = event(&db, with, "agent.message", text.clone(), t(1)).await;
+    event(&db, bare, "agent.message", text, t(2)).await;
+
+    let v = search(&hub, "q=kiwi&order=newest").await;
+    let by_address = |a: &str| {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["address"] == a)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    // The event hit and the title hit carry them alike.
+    let (hit, title) = {
+        let hs = by_address("personal/with");
+        let (title, hit): (Vec<_>, Vec<_>) = hs.into_iter().partition(|h| h.get("seq").is_none());
+        (hit[0].clone(), title[0].clone())
+    };
+    assert_eq!(hit["seq"], seq, "{v}");
+    for h in [&hit, &title] {
+        assert_eq!(h["worker_name"], "laptop", "{h}");
+        assert_eq!(
+            h["runtime_session_id"],
+            "d56fc112-5391-4dbe-a92c-de9f395adff3"
+        );
+    }
+    // The event hit and the title hit of the session with neither.
+    let bare_hits = by_address("personal/bare");
+    assert_eq!(bare_hits.len(), 2, "{v}");
+    for h in bare_hits {
+        assert!(h.get("worker_name").is_none() && h.get("runtime_session_id").is_none());
+    }
+
+    // The tool gives them too.
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Caller").await;
+    let f = ack_start(&mut w, &sid).await;
+    let session_token = f["payload"]["session_token"].as_str().unwrap().to_string();
+    let r = tool(&mut w, &session_token, json!({"query": "kiwi"})).await;
+    let found: Vec<&Value> = r["result"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["address"] == "personal/with" && h.get("seq").is_some())
+        .collect();
+    assert_eq!(found.len(), 1, "{r}");
+    assert_eq!(found[0]["worker_name"], "laptop");
+    assert_eq!(
+        found[0]["runtime_session_id"],
+        "d56fc112-5391-4dbe-a92c-de9f395adff3"
+    );
+    hub.finish().await;
+}
+
+#[tokio::test]
+async fn a_search_keeps_to_the_event_types_asked() {
+    let hub = TestHub::start().await;
+    let db = hub.app.db.clone();
+    let (owner, personal) = me(&hub).await;
+    let s = session(&db, owner, personal, "mix", "Mango title").await;
+    let user = event(
+        &db,
+        s,
+        "user.message",
+        json!({"text": "mango from the user", "artifact_ids": []}),
+        t(1),
+    )
+    .await;
+    event(
+        &db,
+        s,
+        "agent.message",
+        json!({"text": "mango from the agent", "final": true}),
+        t(2),
+    )
+    .await;
+    let answer = event(
+        &db,
+        s,
+        "clarify.response",
+        json!({"request_id": "r", "answers": {"q1": "mango please"}}),
+        t(3),
+    )
+    .await;
+    event(
+        &db,
+        s,
+        "tool.call",
+        json!({"tool": "Bash", "args_preview": "echo mango"}),
+        t(4),
+    )
+    .await;
+
+    let v = search(
+        &hub,
+        "q=mango&types=user.message,clarify.response&order=newest",
+    )
+    .await;
+    assert_eq!(
+        hits(&v),
+        [
+            ("personal/mix".to_string(), Some(answer)),
+            ("personal/mix".to_string(), Some(user)),
+        ],
+        "{v}"
+    );
+    // With a kind too, the types both allow: the answer is of `answer`, the user message not.
+    let v = search(
+        &hub,
+        "q=mango&types=user.message,clarify.response&kind=answer",
+    )
+    .await;
+    assert_eq!(
+        hits(&v),
+        [("personal/mix".to_string(), Some(answer))],
+        "{v}"
+    );
+    // The counts are of the whole query whatever the types.
+    let v = search(&hub, "q=mango&types=user.message").await;
+    assert_eq!(v["counts"]["all"]["hits"], 5, "{v}");
+    for bad in [
+        "types=nope",
+        "types=user.message,nope",
+        "types=tool.call%20",
+    ] {
+        let (status, v) = hub.get(&format!("/api/search?q=mango&{bad}")).await;
+        assert_eq!(status, 400, "{bad}: {v}");
+        assert!(
+            v["message"].as_str().unwrap().contains("user.message"),
+            "{v}"
+        );
+    }
+
+    let (_, token) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Caller").await;
+    let f = ack_start(&mut w, &sid).await;
+    let session_token = f["payload"]["session_token"].as_str().unwrap().to_string();
+    let args = json!({"query": "mango", "types": ["user.message"]});
+    let r = tool(&mut w, &session_token, args).await;
+    let res = r["result"]["results"].as_array().unwrap();
+    assert_eq!(res.len(), 1, "{r}");
+    assert_eq!(res[0]["seq"], user);
+    for types in [json!(["nope"]), json!([]), json!("user.message")] {
+        let r = tool(
+            &mut w,
+            &session_token,
+            json!({"query": "mango", "types": types}),
+        )
+        .await;
+        assert_eq!(r["error"]["code"], "invalid_args", "{types}: {r}");
+    }
+    hub.finish().await;
+}
+
 /// The text of a seeded event (`g.n` is its number, `s.k` its session's): 20 words in all.
 const FEW_WORDS: &str = r#"(SELECT string_agg((ARRAY['deploy','tunnel','hub','worker','migration',
     'index','test','client','session','agent','миграция','база','данных','проверь','тесты',

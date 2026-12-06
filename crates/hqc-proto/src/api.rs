@@ -1258,6 +1258,14 @@ pub struct SearchHit {
     pub snippet: String,
     /// The hits of the query (with the same filters) in this hit's session.
     pub session_hits: u64,
+    /// The name of the worker the session runs on, as `GET /api/workers` shows it; absent for
+    /// a session with no worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_name: Option<String>,
+    /// The id of the session's transcript in its runtime (for Claude Code its session uuid);
+    /// absent until the runtime has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_session_id: Option<String>,
 }
 
 /// `POST /api/sessions/{id}/input`.

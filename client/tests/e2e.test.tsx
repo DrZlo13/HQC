@@ -33,6 +33,7 @@ function installGlobals(w: Window) {
     // preact/hooks runs effects after the next animation frame.
     requestAnimationFrame: w.requestAnimationFrame.bind(w),
     cancelAnimationFrame: w.cancelAnimationFrame.bind(w),
+    getComputedStyle: w.getComputedStyle.bind(w),
   };
   for (const [k, v] of Object.entries(map)) {
     saved[k] = Object.getOwnPropertyDescriptor(g, k);

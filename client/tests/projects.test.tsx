@@ -41,6 +41,7 @@ function installGlobals(w: Window) {
     confirm: () => true,
     requestAnimationFrame: w.requestAnimationFrame.bind(w),
     cancelAnimationFrame: w.cancelAnimationFrame.bind(w),
+    getComputedStyle: w.getComputedStyle.bind(w),
     localStorage: w.localStorage,
   };
   for (const [k, v] of Object.entries(map)) {

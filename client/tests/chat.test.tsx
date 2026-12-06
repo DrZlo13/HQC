@@ -2793,21 +2793,26 @@ describe('composer', () => {
     expect(area.style.height).toBe('');
   });
 
-  it("keeps the form's height while the field is measured at one line, so the feed above does not lose its bottom", async () => {
+  it("holds the form a pixel over its computed height while the field is measured at one line, so the feed above does not lose its bottom", async () => {
     const { app } = setup('idle', { history: HISTORY.slice(0, 3) });
     await mount(app);
     const area = root.querySelector<HTMLTextAreaElement>('.composer textarea')!;
     const form = area.form!;
-    Object.defineProperty(form, 'offsetHeight', { configurable: true, get: () => 120 });
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => (el === form ? ({ height: '120.4px' } as CSSStyleDeclaration) : computed(el, pseudo)));
     // The form's min-height at the moment the field's lines are measured.
     const held: string[] = [];
     Object.defineProperty(area, 'clientHeight', { configurable: true, get: () => 36 });
     Object.defineProperty(area, 'scrollHeight', { configurable: true, get: () => (held.push(form.style.minHeight), 64) });
-    await act(() => {
-      area.value = 'one\ntwo';
-      area.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    expect(held.at(-1)).toBe('120px');
+    try {
+      await act(() => {
+        area.value = 'one\ntwo';
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(held.at(-1)).toBe('121.4px');
     expect(form.style.minHeight).toBe('');
     expect(area.style.height).toBe('64px');
   });

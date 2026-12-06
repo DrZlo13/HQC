@@ -311,7 +311,11 @@ pub(crate) fn private(path: &Path, dir: bool) -> anyhow::Result<()> {
             path.display()
         );
     }
-    // On Windows the folder's ACL is the profile's (see `crate::sys`).
+    // On Windows the mode is a no-op: what closes the folder or the file to other users is
+    // its ACL (`crate::sys::owner_only`; the worker closes `HQC_HOME` at its start as well).
+    #[cfg(windows)]
+    crate::sys::owner_only(path)
+        .with_context(|| format!("closing {} to other users", path.display()))?;
     #[cfg(not(unix))]
     let _ = fix;
     #[cfg(unix)]

@@ -1468,8 +1468,9 @@ The same binary, built on Windows (`cargo build -p hqc-worker --release`, the MS
 `target\release\hqc-worker.exe`. What differs from §2.1–§2.7:
 
 - `HQC_HOME` is `%USERPROFILE%\.hqc` (`$HOME\.hqc` when `HOME` is set, as in Git Bash). The token
-  is always the file `$HQC_HOME\token`; it and the rest of `HQC_HOME` keep the ACL of the user's
-  profile, which already keeps other users out.
+  is always the file `$HQC_HOME\token`. Windows has no file modes, so at its start the worker
+  gives `HQC_HOME` and everything in it a protected ACL that only your user can read (what it
+  makes later inherits it), wherever the folder lies; it does not start when it cannot close it.
 - The MCP channel is a named pipe instead of `mcp.sock` (SPEC §7.2); nothing to configure.
 - Claude Code: the native install (`claude.exe` in `%USERPROFILE%\.local\bin`) is found in
   `PATH`, with `PATHEXT`. Otherwise set `claude_bin` in `worker.toml`. Keep it current

@@ -948,7 +948,7 @@ another address).
 the user confirms the code in the web UI under their own login, and the worker gets a long-lived
 token. Token storage: on macOS — Keychain (generic password, service `hqc-worker`,
 account = the hub URL); on other OSes in the first version — a file `$HQC_HOME/token` with mode
-0600 (directory 0700, written through a temporary file and rename); libsecret and DPAPI — later.
+0600 (directory 0700, written through a temporary file and rename); on Windows, which has no modes, `HQC_HOME` and everything in it carry a protected DACL with one entry, for the worker's user, which the worker applies when it starts and when it enrolls (§2.1); libsecret and DPAPI — later.
 The token is revoked from the UI. In `hello` the worker sends
 `protocol_version`; the hub answers `hello.ack {protocol_version, worker_id, server_time,
 system_session_id?}` (the worker's service session, §10.2)
@@ -5975,7 +5975,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   `\\.\pipe\hqc-mcp-<hash of that path>` (first instance only, so again one per daemon; local
   clients only), where both ends check the other's user, because pipe names are one namespace for
   every user of the machine: the daemon takes a client only from a process of its own user's SID,
-  and the MCP server talks only to a pipe whose server process runs as its own user; the daemon sends it to the hub in an
+  and the MCP server talks only to a pipe whose server process runs as its own user; every end opens the pipe at the identification level (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so a pipe another user created first under the name cannot impersonate the worker's user, and the probe that asks whether a daemon serves the pipe checks the server's user too; the daemon sends it to the hub in an
   `mcp.call` frame (§5.2). Keeps no state of its own except its open calls (since 0.35 not
   the `chain` either: the hub sets it, §7.1).
 - The daemon accepts on the socket only the token a running agent of one of its sessions was
@@ -10490,7 +10490,10 @@ is not asked, does not see the question or the answer, and does not work on it.
   the `env` of its environment, whose values never leave the worker (§14), the outbox is a 0700
   directory, files 0600. The ssh key store `$HQC_HOME/keys/` is 0700 with 0600 files and the
   agent sockets live in `$HQC_HOME/agents/` (0700); wider modes, links or another owner stop the
-  worker at start (since 0.57, T44); a process gets `SSH_AUTH_SOCK` only of its own ssh-agent,
+  worker at start (since 0.57, T44); on Windows, where there are no modes, `HQC_HOME` and
+  everything in it carry a protected DACL with one entry, for the worker's user, applied at start
+  and whenever a store is made, and the worker does not start when it cannot close it; a process
+  gets `SSH_AUTH_SOCK` only of its own ssh-agent,
   and only with `ssh_keys` (§14).
 - Users' `api_keys` are encrypted with a master key from the hub's env.
 - Cloudflare Tunnel: request body limit ~100 MB (matches the artifact limit),
@@ -10560,6 +10563,17 @@ typed with `\` (§13.4) goes as `cwd` with `/`, a leading `\` meaning the worksp
 Checked on 2026-12-04 on Windows 11 with Claude Code 2.1.336 against a hub in Docker: enrollment, a
 session's turn in a folder of `allowed_roots`, and the sign-in of the worker's Claude Code from the
 hub (§5.3). Claude Code 2.1.195 does not start (no `--permission-prompts`).
+Review of the PR: the probe that asks whether a daemon serves the pipe (`served`) opens it at the
+identification level and counts only a pipe whose server process runs as its own user (§7.2); on
+Windows `HQC_HOME` and everything in it get a protected DACL with one entry, for the worker's user,
+which what is made in it later inherits, applied when the worker starts and enrolls and whenever a
+store is made, so the token, the ssh keys and the outbox stay closed to other local users wherever
+`HQC_HOME` lies (§2.1, §5.1). Worker: `src/sys.rs` (`owner_only`, `private_home`), `src/main.rs`,
+`src/ssh.rs` (`private`), `src/mcp/ipc.rs` (`served`).
+Checked on 2026-12-06 on Windows 11: `cargo fmt`, `cargo clippy -p hqc-worker --all-targets` and
+`cargo test -p hqc-worker --lib` (228 of 229; `workspaces::tests::timeout_kills_and_removes` fails
+without these changes too), the DACL of a folder, a subfolder, a file in it and a file made
+afterwards (`sys::acl_tests`), and the pipe probe of a listener of this process (`mcp::ipc`).
 
 ### 0.318 → 0.319 (one "Move session" window: project, folder and machine)
 "Move to project…" was a form of a dropdown, a list of folders, the tree and a path field in a

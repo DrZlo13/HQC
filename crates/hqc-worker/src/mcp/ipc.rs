@@ -7,7 +7,8 @@
 //!   are one namespace for every user of the machine, so both ends check the other: the daemon
 //!   takes a client only from a process of its own user (by the token's SID), and a client talks
 //!   only to a pipe whose server process runs as its own user, so that a pipe another user
-//!   created first under the name never gets a session's token.
+//!   created first under the name never gets a session's token. Every end opens the pipe at
+//!   the identification level, so that such a pipe cannot impersonate the worker's user either.
 
 use std::io;
 use std::path::Path;
@@ -139,13 +140,29 @@ mod imp {
     }
 
     pub fn served(path: &Path) -> bool {
-        // A pipe instance answers, busy or not.
+        // A pipe instance answers, busy or not. The probe opens it at the identification level
+        // (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`, as tokio's client does): a pipe
+        // another user created first under the name must never let that user impersonate the
+        // worker's own. And it is ours only when its server process runs as this user, which
+        // is checked as `connect` checks it.
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        };
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
+            .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
             .open(pipe_name(path))
         {
-            Ok(_) => true,
+            Ok(f) => {
+                let mut pid = 0u32;
+                // SAFETY: `f` is an open pipe handle; `pid` is written by the call.
+                let ok = unsafe {
+                    GetNamedPipeServerProcessId(f.as_raw_handle() as HANDLE, &mut pid) != 0
+                };
+                ok && crate::mcp::procs::runs_as_me(pid)
+            }
             Err(e) => e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32),
         }
     }

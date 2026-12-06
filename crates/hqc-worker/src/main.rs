@@ -150,6 +150,9 @@ async fn run_worker() -> anyhow::Result<()> {
             insecure_http,
             name,
         } => {
+            // The token is written into `HQC_HOME`: closed to other users first.
+            hqc_worker::sys::private_home(&config::hqc_home()?)
+                .context("HQC_HOME must be closed to other users")?;
             let store = TokenStore::from_env(&hub_url)?;
             let name = name.unwrap_or_else(enroll::default_name);
             enroll::enroll(
@@ -265,6 +268,11 @@ async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %e, "could not raise the open files limit"),
     }
+    // The worker's private files (the token, the ssh keys, the outbox): on Windows, where a
+    // mode is a no-op, `HQC_HOME` and everything in it are closed to other users here, wherever
+    // the folder lies; elsewhere this only makes the folder when it is missing.
+    hqc_worker::sys::private_home(&config::hqc_home()?)
+        .context("HQC_HOME must be closed to other users")?;
     let config = Config::load(&config::config_path()?)?;
     let token = TokenStore::from_env(&config.hub_url)?
         .load()?

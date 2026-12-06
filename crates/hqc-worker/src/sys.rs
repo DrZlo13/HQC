@@ -1,9 +1,11 @@
 //! What differs between the systems the worker runs on, where a few lines do it.
 //!
 //! File modes: on Unix the worker's private folders and files are 0700 and 0600. Windows has no
-//! mode bits; there they are created inside `HQC_HOME`, in the user's profile, and inherit its
-//! ACL, which already keeps other users out. [`DirBuilderExt::mode`] and
-//! [`OpenOptionsExt::mode`] are then no-ops, so that the same code builds on both.
+//! mode bits; there [`owner_only`] closes a folder or a file to every user but the worker's own
+//! with a protected DACL, since what it inherits from its parent may let others in: the worker
+//! closes `HQC_HOME` at its start and every key store and secrets folder as it makes them.
+//! [`DirBuilderExt::mode`] and [`OpenOptionsExt::mode`] are no-ops there, so that the same code
+//! builds on both.
 //!
 //! Canonical paths: [`Canonical::canonical`].
 
@@ -131,5 +133,275 @@ pub fn same_var(a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     } else {
         a == b
+    }
+}
+
+/// Windows: `path` gets a protected DACL with one entry, for the user this process runs as
+/// (full access, inherited by the files and folders made in it), and so does everything already
+/// inside it when `path` is a folder: nothing is inherited from the parent any more, so the
+/// token, the ssh keys and the outbox are closed to other local users wherever `HQC_HOME` lies.
+/// Elsewhere the mode bits do it and this does nothing.
+pub fn owner_only(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::owner_only(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// [`owner_only`] for the worker's home folder, which is made when it is missing.
+pub fn private_home(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    owner_only(dir)
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// The text of a NUL-terminated wide string.
+    pub fn wide(p: *const u16) -> String {
+        let mut n = 0;
+        // SAFETY: the caller passes a NUL-terminated string that lives for the call.
+        while unsafe { *p.add(n) } != 0 {
+            n += 1;
+        }
+        // SAFETY: `n` is the length before the NUL, inside that string.
+        unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(p, n)) }
+    }
+
+    /// `path` as a NUL-terminated wide string.
+    fn nul(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// The SID of the user this process runs as, as `S-1-5-…`.
+    pub fn my_sid() -> std::io::Result<String> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: the current process is always there; `token` is written by the call.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut len = 0u32;
+        // SAFETY: a null buffer with no length asks for the size.
+        unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len) };
+        if len == 0 {
+            // SAFETY: `token` is the handle the call above opened.
+            unsafe { CloseHandle(token) };
+            return Err(std::io::Error::last_os_error());
+        }
+        // u64 words: `TOKEN_USER` holds a pointer and must be aligned.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: `buf` has the `len` bytes the first call asked for.
+        let ok = unsafe {
+            GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len)
+        } != 0;
+        // SAFETY: `token` is the handle the call above opened.
+        unsafe { CloseHandle(token) };
+        if !ok {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `buf` holds the `TOKEN_USER` the call wrote; its SID points into `buf`.
+        let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `sid` is the SID of the token's user; `text` is freed below.
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let s = wide(text);
+        // SAFETY: the system allocated `text`; `LocalFree` takes it back.
+        unsafe { LocalFree(text.cast()) };
+        Ok(s)
+    }
+
+    /// The protected DACL of `sid` alone on `path`.
+    fn close(path: &Path, sid: &str) -> std::io::Result<()> {
+        // `D:P` — protected, nothing inherited from the parent; `(A;OICI;FA;;;<sid>)` — full
+        // access for that SID, inherited by the files (OI) and the folders (CI) made in it.
+        let sddl: Vec<u16> = std::ffi::OsStr::new(&format!("D:P(A;OICI;FA;;;{sid})"))
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `sddl` is NUL-terminated; `sd` is freed below.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (mut present, mut defaulted) = (0i32, 0i32);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: `sd` is the descriptor the call above made; `dacl` points into it.
+        let got = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+        let out = if got == 0 {
+            Err(std::io::Error::last_os_error())
+        } else if present == 0 || dacl.is_null() {
+            Err(std::io::Error::other("the security descriptor has no DACL"))
+        } else {
+            let name = nul(path);
+            // SAFETY: `name` is a NUL-terminated path and `dacl` the descriptor's DACL; the
+            // owner and the group are left as they are.
+            let code = unsafe {
+                SetNamedSecurityInfoW(
+                    name.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    dacl,
+                    std::ptr::null_mut(),
+                )
+            };
+            if code == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(code as i32))
+            }
+        };
+        // SAFETY: the system allocated `sd`; `LocalFree` takes it back.
+        unsafe { LocalFree(sd.cast()) };
+        out
+    }
+
+    /// [`super::owner_only`].
+    pub fn owner_only(path: &Path) -> std::io::Result<()> {
+        let sid = my_sid()?;
+        close(path, &sid)?;
+        // What was made before the folder was closed keeps the entries it inherited then.
+        let mut dirs = Vec::new();
+        if std::fs::symlink_metadata(path)?.is_dir() {
+            dirs.push(path.to_path_buf());
+        }
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir)? {
+                let e = e?;
+                let kind = e.file_type()?;
+                if kind.is_symlink() {
+                    continue;
+                }
+                close(&e.path(), &sid)?;
+                if kind.is_dir() {
+                    dirs.push(e.path());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod acl_tests {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION};
+
+    /// The DACL of `path` as SDDL.
+    fn dacl(path: &Path) -> String {
+        let name: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `name` is a NUL-terminated path; the buffers are freed below.
+        let code = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(code, 0, "reading the DACL of {}", path.display());
+        let mut text: *mut u16 = std::ptr::null_mut();
+        let mut len = 0u32;
+        // SAFETY: `sd` is the descriptor the call above made; `text` is freed below.
+        let ok = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                &mut len,
+            )
+        };
+        assert_ne!(ok, 0, "the DACL of {} as SDDL", path.display());
+        let s = win::wide(text);
+        // SAFETY: the system allocated both; `LocalFree` takes them back.
+        unsafe {
+            LocalFree(sd.cast());
+            LocalFree(text.cast());
+        }
+        s
+    }
+
+    /// The SIDs named in a DACL's SDDL.
+    fn sids(sddl: &str) -> Vec<&str> {
+        sddl.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|t| t.starts_with("S-1-"))
+            .collect()
+    }
+
+    /// A folder, a subfolder and a file in it end with one entry, the user's own, and nothing
+    /// inherited; a file made afterwards inherits it; doing it twice changes nothing.
+    #[test]
+    fn owner_only_leaves_the_users_entry_alone_and_nothing_inherited() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonical().unwrap();
+        let keys = root.join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        let key = keys.join("id_ed25519");
+        std::fs::write(&key, b"key").unwrap();
+        owner_only(&root).unwrap();
+        let sid = win::my_sid().unwrap();
+        for p in [&root, &keys, &key] {
+            let sddl = dacl(p);
+            assert!(sddl.starts_with("D:P"), "{sddl}");
+            assert!(sddl.contains("FA"), "{sddl}");
+            assert_eq!(sids(&sddl), vec![sid.as_str()], "{sddl}");
+        }
+        // Made after: the one entry of the folder it is in, marked as inherited.
+        let later = keys.join("later");
+        std::fs::write(&later, b"x").unwrap();
+        let sddl = dacl(&later);
+        assert!(sddl.contains("(A;ID;FA;"), "{sddl}");
+        assert_eq!(sids(&sddl), vec![sid.as_str()], "{sddl}");
+        let before = dacl(&root);
+        owner_only(&root).unwrap();
+        assert_eq!(dacl(&root), before);
     }
 }

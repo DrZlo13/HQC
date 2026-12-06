@@ -597,9 +597,10 @@ pub const TOOLS: &[Tool] = &[
             so do not poll the room; write to it again with hqc_send. The agents run \
             in a workspace of `project` (the project's default workspace when `workspace` is \
             absent) on that workspace's machine, in the ask mode, each with your model, or \
-            your model provider if you run on one, unless its `model` or `provider` is given. \
-            Each agent counts as a session you spawned. An agent's `name` titles its session; \
-            its `prompt` is added to its system prompt.",
+            your model provider if you run on one, unless its `model` or `provider` is given; \
+            an agent with `runtime` acp (an ACP agent of that machine, `acp_agent`) or codex \
+            takes only its own `model`. Each agent counts as a session you spawned. An agent's \
+            `name` titles its session; its `prompt` is its role, added to its system prompt.",
         input_schema: || {
             json!({
                 "type": "object",
@@ -628,7 +629,13 @@ pub const TOOLS: &[Tool] = &[
                                     "type": "string",
                                     "description": "A model provider of your owner by its name (Settings → Models); the workspace's machine must allow it. Not together with `model`."
                                 },
-                                "prompt": {"type": "string", "description": "The agent's system prompt."}
+                                "prompt": {"type": "string", "description": "The agent's system prompt."},
+                                "runtime": {
+                                    "type": "string",
+                                    "enum": ["claude_code", "acp", "codex"],
+                                    "description": "The agent's runtime: claude_code (the default), acp (an ACP agent, with acp_agent) or codex; the workspace's machine must offer it."
+                                },
+                                "acp_agent": {"type": "string", "description": "With runtime acp: the ACP agent's name on the workspace's machine, e.g. agy."}
                             },
                             "additionalProperties": false
                         }

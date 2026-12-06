@@ -659,6 +659,38 @@ async fn a_thread_is_resumed_and_a_lost_one_started_anew() {
     ad.kill().await.unwrap();
 }
 
+/// SPEC §7.1.1, §8.6: the session's system prompt (an agent's role in a room) is Codex's
+/// developer instructions, on a new thread and on a resumed one alike; none without one.
+#[tokio::test]
+async fn the_system_prompt_goes_as_developer_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec(dir.path());
+    let fake = FakeCodex::default();
+    let (mut ad, _rx) = started(&fake, &s).await;
+    assert!(fake.calls("thread/start")[0]["params"]
+        .get("developerInstructions")
+        .is_none());
+    ad.kill().await.unwrap();
+
+    s.system_prompt = Some("You are the critic.".into());
+    let fake = FakeCodex::default();
+    let (mut ad, _rx) = started(&fake, &s).await;
+    assert_eq!(
+        fake.calls("thread/start")[0]["params"]["developerInstructions"],
+        "You are the critic."
+    );
+    ad.kill().await.unwrap();
+
+    s.runtime_session_id = Some("th1".into());
+    let fake = FakeCodex::default();
+    let (mut ad, _rx) = started(&fake, &s).await;
+    assert_eq!(
+        fake.calls("thread/resume")[0]["params"]["developerInstructions"],
+        "You are the critic."
+    );
+    ad.kill().await.unwrap();
+}
+
 /// Security review of the Codex adapter: a command is allowed by a rule only when it runs in the
 /// session's own folder, resolved; a symlink or `..` out of it, an unresolvable `cwd` or none is
 /// a card.

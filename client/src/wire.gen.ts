@@ -1756,6 +1756,8 @@ export type RoomAgent = {
   model?: string | null,
   provider_id?: string | null,
   system_prompt?: string | null,
+  runtime?: Runtime | null,
+  acp_agent?: string | null,
 };
 
 export type RoomMode = "conversation" | "council";

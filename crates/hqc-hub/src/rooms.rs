@@ -860,7 +860,11 @@ async fn runtime_line(
     s: &SessionRow,
     text: &str,
 ) -> anyhow::Result<()> {
-    let text = crate::push::clip(text.trim(), MAX_RUNTIME_TEXT);
+    let text = match text.trim() {
+        // An ACP agent's refusal may come with no text.
+        "" => "the model refused to answer".into(),
+        t => crate::push::clip(t, MAX_RUNTIME_TEXT),
+    };
     let line = format!("{}: {text}", s.title);
     events::system(app, room, ROOM_STOPPED, &line).await?;
     // A council's round ends with the last turn ([`council_ended`]).

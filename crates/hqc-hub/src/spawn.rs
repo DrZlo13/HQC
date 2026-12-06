@@ -46,7 +46,7 @@ use hqc_proto::{
         WorkspaceState,
     },
     event::Chain,
-    frame::{McpCall, McpError, PermissionMode},
+    frame::{McpCall, McpError, PermissionMode, Runtime},
     mcp::error_code,
 };
 use serde::Deserialize;
@@ -340,6 +340,9 @@ struct AgentArgs {
     provider: Option<String>,
     /// The agent's system prompt.
     prompt: Option<String>,
+    /// `claude_code` (the default), `acp` with `acp_agent`, or `codex` (SPEC 0.327).
+    runtime: Option<String>,
+    acp_agent: Option<String>,
 }
 
 /// `hqc_room(project, workspace?, title?, mode?, agents, message)`: `{address}` of the room.
@@ -396,14 +399,37 @@ async fn create_room(
     let mut agents = Vec::new();
     let mut inherited = false;
     for x in &a.agents {
-        let (model, provider_id, inherits) =
-            model_of(app, caller, x.model.as_deref(), x.provider.as_deref()).await?;
+        let runtime = match x.runtime.as_deref() {
+            None | Some("claude_code") => None,
+            Some("acp") => Some(Runtime::Acp),
+            Some("codex") => Some(Runtime::Codex),
+            Some(r) => {
+                return Err(err(
+                    error_code::INVALID_ARGS,
+                    format!("runtime {r} is not known; claude_code, acp or codex"),
+                ))
+            }
+        };
+        // The caller's model and provider are Claude Code's: an agent on another runtime
+        // takes only what the call names for it.
+        let (model, provider_id, inherits) = match runtime {
+            None => model_of(app, caller, x.model.as_deref(), x.provider.as_deref()).await?,
+            Some(_) if x.provider.is_some() => {
+                return Err(err(
+                    error_code::INVALID_ARGS,
+                    "a model provider is for claude_code agents only",
+                ))
+            }
+            Some(_) => (x.model.clone(), None, false),
+        };
         inherited |= inherits;
         agents.push(RoomAgent {
             name: x.name.clone(),
             model,
             provider_id,
             system_prompt: x.prompt.clone(),
+            runtime,
+            acp_agent: x.acp_agent.clone(),
         });
     }
     let req = CreateRoomRequest {

@@ -637,6 +637,7 @@ pub(crate) async fn after_store(
             in_reply_to,
             runtime,
             interrupted,
+            refusal,
             ..
         } => {
             db::set_turn(&app.db, s.id, false, false).await?;
@@ -668,7 +669,9 @@ pub(crate) async fn after_store(
                     room,
                     *input,
                     text,
-                    *runtime,
+                    // An ACP agent's refusal (`stopReason: refusal`) is the model's text, not
+                    // the runtime's, yet it stops the room as Claude Code's reply to one does.
+                    *runtime || *refusal,
                     *interrupted,
                     row,
                 ))

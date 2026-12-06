@@ -650,8 +650,9 @@ pub struct CreateRoomRequest {
 
 /// An agent of [`CreateRoomRequest`]: its name, the title of its session (absent or empty — its
 /// model's or provider's label), its model (absent or empty — the runtime's default) or
-/// provider, as for [`CreateSessionRequest`], and the system prompt its runtime gets
-/// (`--append-system-prompt` for Claude Code).
+/// provider, its runtime and ACP agent (since SPEC 0.327), as for [`CreateSessionRequest`], and
+/// the system prompt its runtime gets (SPEC §7.1.1: `--append-system-prompt` for Claude Code,
+/// developer instructions for Codex, the first prompt's head for an ACP agent).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoomAgent {
@@ -663,6 +664,11 @@ pub struct RoomAgent {
     pub provider_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    /// Absent: Claude Code; `acp` with `acp_agent`, or `codex` (since SPEC 0.327).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<crate::frame::Runtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_agent: Option<String>,
 }
 
 /// A project (SPEC §3 Project, §6): `GET /api/projects/{id}`, an element of the list, the
@@ -2035,10 +2041,16 @@ mod tests {
         let r: CreateRoomRequest =
             roundtrip(include_str!("../examples/wire/api.room.request.json"));
         assert_eq!(r.mode, RoomMode::Council);
-        assert_eq!(r.agents.len(), 3);
+        assert_eq!(r.agents.len(), 5);
         assert_eq!(r.agents[0].name.as_deref(), Some("Minimalist"));
+        // SPEC 0.327: an ACP agent and Codex.
         assert_eq!(
-            r.agents[2],
+            (r.agents[2].runtime, r.agents[2].acp_agent.as_deref()),
+            (Some(Runtime::Acp), Some("agy"))
+        );
+        assert_eq!(r.agents[3].runtime, Some(Runtime::Codex));
+        assert_eq!(
+            r.agents[4],
             RoomAgent::default(),
             "the runtime's default model"
         );

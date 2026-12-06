@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.326, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
+Version 0.327, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -541,7 +541,8 @@ empty — the agent's defaults; switched with `PATCH`, §6),
 `runtime_session_id` (a string: the jsonl uuid for
 Claude Code, an arbitrary id for ACP agents), `process_state`
 (stopped/starting/running/stopping), `system_prompt` (since 0.172 set on creation for a room's
-agent, §7.1.1; it goes in `session.start`, §5.3), `disallowed_tools[]`,
+agent, §7.1.1; it goes in `session.start`, §5.3; since 0.327 to every runtime, each its own
+way, §7.1.1), `disallowed_tools[]`,
 `restricted` (§8.4), `start_failures` (a counter, §5.2). Changing the runtime between turns
 means **a new runtime session with an empty context**: `runtime_session_id`
 is reset, the hqc history stays, and the user is offered a recap of the
@@ -2488,22 +2489,27 @@ the rest is marked "later"):
   in `PATCH` of a room answers `409 room`: a room has no agent, its agents' sessions have them
   (§7.1.1)
 - `POST /api/projects/{id}/rooms` (since 0.172, §7.1.1) {title?, mode, workspace_id?, cwd?,
-  permission_mode?, agents: [{name?, model?, provider_id?, system_prompt?}]} → `201` and the room's
+  permission_mode?, agents: [{name?, model?, provider_id?, system_prompt?, runtime?, acp_agent?}]} → `201` and the room's
   session object (`api.room.request.json`, `api.session.room.json`). `mode` is `conversation` |
   `council` (anything else: `422`); `agents` has at least one (`400` otherwise), and an agent's
   `system_prompt` is at most 32 KiB (`400` otherwise: the worker passes it to the CLI as one
   argument, and Linux refuses an argument over 128 KiB), a NUL in it replaced as in a title.
   Checked as `POST .../sessions` checks a session before anything is stored: the owner's
   project, each model, each provider (the owner's, else `400`; one the workspace's worker
-  allows, else `422 provider_not_allowed`), the title and each agent's `name` (as a title), the workspace (`workspace_id`, else the project's default;
+  allows, else `422 provider_not_allowed`), since 0.327 each agent's `runtime` and `acp_agent`
+  (absent: Claude Code; `acp` with an ACP agent or `codex` the workspace's worker named and its
+  environment allows, else `422 acp_agent_unavailable` — whose message lists the agents it has —,
+  `acp_agent_not_allowed_here`, `codex_unavailable` or `codex_not_allowed_here`; a provider
+  with either, or `acp_agent` without `acp`, `400`), the title and each agent's `name` (as a title), the workspace (`workspace_id`, else the project's default;
   ready, on a worker of the owner) and `cwd`. The room is a session with no workspace and no
   worker, `agent.runtime: none`, `room_mode`, titled `title` or "Room N" (N and the slug `room-N`
   as for "Session N", §3 Session), with `system session_created`. Then each agent gets a session
   of its own as `POST .../sessions` makes one, in that workspace and `cwd`, in
-  `permission_mode`, with its `model` (absent or empty: the runtime's default), `provider_id`
-  and `system_prompt`, `spawned_by` and `room_id` the room (`api.session.room.member.json`),
+  `permission_mode`, with its `model` (absent or empty: the runtime's default), `provider_id`,
+  `runtime`, `acp_agent` and `system_prompt`, `spawned_by` and `room_id` the room (`api.session.room.member.json`),
   titled by its `name` (trimmed, a NUL replaced as in a title; empty is none), else by its model
-  as given, by the provider's `label` on a provider, "default" without either, a repeated one
+  as given, by the provider's `label` on a provider, by its ACP agent's name or `codex` (since
+  0.327), "default" without any, a repeated one
   numbered among the agents without a name ("opus", "opus 2"), `title_source: user`. Its agent
   does not start with it: the first input from the room starts it
 - `GET/PUT /api/projects/{id}/session_order` (since 0.53, T50): the order of the project's
@@ -4792,10 +4798,13 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   of the owner (§7.1.1) as `POST /api/projects/{id}/rooms` does, checked the same way, and
   return its address at once, not waiting for the agents. `project` and `workspace` as for
   `hqc_spawn`; `mode` `conversation` (absent) or `council`; `agents` (at least one) each
-  `{name?, model?, provider?, prompt?}`, `prompt` its system prompt (as `system_prompt` of the
+  `{name?, model?, provider?, prompt?, runtime?, acp_agent?}`, `prompt` its system prompt (as `system_prompt` of the
   API), `model` and `provider` as for `hqc_spawn` (both: `invalid_args`; neither: the caller's
   model and provider, a workspace whose machine does not allow that provider runs them on the
-  runtime's own endpoint); the agents' sessions run in `ask`, as a spawned session does. The
+  runtime's own endpoint); since 0.327 `runtime` `claude_code` (absent), `acp` with `acp_agent`
+  or `codex`, checked as the API checks it (another value, or `provider` with `acp` or `codex`:
+  `invalid_args`), and an agent on `acp` or `codex` takes only its own `model`, never the
+  caller's model or provider, which are Claude Code's; the agents' sessions run in `ask`, as a spawned session does. The
   room records the caller as `spawned_by`; each of its agents counts as a spawned session in
   the caller's chain in the limits (§20), the room itself does not, and a call over a limit
   creates nothing. `message` (not blank) is the room's first message: a `peer.message` from the
@@ -5672,8 +5681,19 @@ your room: your final message is posted to the room, and the other agents read i
 there, not in a message to them" (an agent told to discuss with the others asked one of them
 with `hqc_ask`, and the answer went past the room). `POST /api/projects/{id}/rooms` (§6) makes it with its
 agents' sessions, whose `room_id` and `spawned_by` are the room, each with its `name`, `model`
-or `provider_id` (§3 Provider) and `system_prompt`, in the order of the request: the room's
-order of its agents (`created_at`, then `id`). An agent's session title is its name in the
+or `provider_id` (§3 Provider), since 0.327 its `runtime` and `acp_agent`, and `system_prompt`, in the order of the request: the room's
+order of its agents (`created_at`, then `id`). An agent runs on Claude Code, Codex or an ACP agent
+of the workspace's worker, as a session may (§8.2, §8.6), and the room treats them alike: its
+input, header and buffered posts are the same text for each, a turn's final message is its post,
+`NO_REPLY` its pass and its `hqc_rename` is refused, whatever the runtime. Its `system_prompt`,
+the agent's role, reaches each runtime its own way: Claude Code gets it as
+`--append-system-prompt` at every start (§8.1); Codex as `developerInstructions` of
+`thread/start` and of `thread/resume` (§8.6); an ACP agent, for which ACP has no field, in front
+of the first `session/prompt` of an agent session `session/new` made, under the line `[hqc system
+prompt | your instructions for this whole conversation]` and above `---`, so a session the agent
+resumes or loads has it in its history and does not get it again, and a session it could not
+continue (`acp_conversation_lost`) gets it with its first prompt anew (§8.2). The feed keeps the
+input as sent, without the role. An agent's session title is its name in the
 room: `hqc_rename` without `session` from an agent's session is `invalid_args` ("this session's
 title is its name in its room: it is not renamed"), since the requirement of §7.2 has every agent
 rename its own session. `POST /archive` archives the room alone, and `POST /unarchive` takes it
@@ -5750,9 +5770,11 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   it is the agent's pass, `system room_passed` in the room, "<agent's title> passed",
   `from_session_id` the agent, in both modes; the client shows it as a quiet line (user
   decision, 2026-11-16). A reply the runtime wrote itself (`runtime: true`, §4: an API error,
-  "Credit balance is too low") posts nothing: in a `council`, and from the speaker in a
+  "Credit balance is too low"), and since 0.327 a final message with `refusal: true` (an ACP
+  agent's `stopReason: refusal` is the model's text, without `runtime`), posts nothing: in a `council`, and from the speaker in a
   `conversation` (below), it is `system room_stopped` "<agent's title>: <the reply>", the reply
-  cut to 200 characters. An answer cut off by an interruption (`interrupted`, §8.1) posts nothing
+  cut to 200 characters ("<agent's title>: the model refused to answer" for one with no text).
+  An answer cut off by an interruption (`interrupted`, §8.1) posts nothing
   and counts as a turn without a post. Any other turn posts nothing: a turn without a final
   message, a turn
   on an input the agent got otherwise (the owner's message in the agent's own session, another
@@ -5760,7 +5782,8 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   last "Stopped" that no later one joined; its final message, the part of a turn the stop cut
   included, stays in the agent's session. A turn the CLI starts by itself after a background
   task carries the `in_reply_to` of the turn before it (§8.1, §17.2), so its final message is a
-  post too; its input already had a final message before it, and such a post is an aside,
+  post too (an ACP agent's turn of its own, §8.2, carries no `in_reply_to` unless an input joined
+  it, so it posts nothing); its input already had a final message before it, and such a post is an aside,
   `aside: true` in its payload: the circle of a `conversation` goes on as if it were not there
   (below). Such a turn's `NO_REPLY` or reply the runtime wrote itself writes nothing: a pass
   would count on the room's last message, and the runtime's reply would stop the room. A post
@@ -5839,7 +5862,11 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   §17.1); on the project bar the rate and the
   count of agents at work of a room are those of its running agents (§6). "New room…" in the
   session column head's "⋯" opens a window like a new session's (`#/p/<id>/new-room`): chips over the input — one per agent, which
-  opens its name (`name`, §6), model and prompt, "+ Agent", then the mode, the workspace, the
+  opens its name (`name`, §6), its agent (since 0.327: Claude Code, Codex and the ACP agents of
+  the workspace's worker, one the folder's environment may not run disabled with why in its
+  title, as the new session's Agent chip offers them; one chosen before the workspace changed
+  gives way to Claude Code, with a note), its model (Claude Code's menu, the models Codex named,
+  or those the ACP agent offered, §8.2) and prompt, "+ Agent", then the mode, the workspace, the
   folder and the permissions — and the first message creates the room (`POST
   /api/projects/{id}/rooms` without a title: "Room N") and goes in as its first message. Search (§15) leaves out an agent's inputs from the room, which the room has: the
   owner's message in a room is found once, in the room, and the rest of an agent's session (its
@@ -7609,6 +7636,10 @@ its own tools) and no elicitation; then, for a session with a `runtime_session_i
 `session/resume` when the agent offers it (no replay: hqc has the history), else `session/load`
 with its replayed updates dropped, else, or when either fails, `session/new` and
 `system acp_conversation_lost`; a new session's id goes to the hub as `runtime_session_id`.
+Since 0.327 a session with a `system_prompt` (a room's agent, §7.1.1) has it in front of the
+first `session/prompt` of a session `session/new` made, and that session's id goes to the hub
+only once the prompt is sent: a start that never prompted leaves no id, so the next start makes a
+new session instead of continuing one without the role.
 `mcpServers` carries hqc's servers as stdio entries with the launchers of §8.1 (`hqc`, the hub's
 relays with `hub_mcp`, the environment's `mcp_servers`), the session token in each one's `env`
 **[verify per agent: that their processes descend from the agent's, §7.2]**. Antigravity CLI
@@ -7853,7 +7884,8 @@ machine, `codex login --device-auth`). Then `thread/resume {threadId, excludeTur
 session's `runtime_session_id`, or, when there is none or Codex answers with another thread,
 `thread/start` (`system acp_conversation_lost` in the second case); a new thread's id becomes
 the `runtime_session_id`. Both carry the mode's `approvalPolicy`, `approvalsReviewer` and
-`sandbox`, the model and hqc's servers as `config.mcp_servers` (the launchers of §8.1)
+`sandbox`, the model, since 0.327 the session's `system_prompt` (a room's agent, §7.1.1) as
+`developerInstructions`, and hqc's servers as `config.mcp_servers` (the launchers of §8.1)
 **[verify]**, with the worker's `[permissions]` rules on their tools (since 0.286): a server its
 deny rules name as a whole (`mcp__srv`) is left out, the tools they name (`mcp__srv__tool`) are
 the server's `disabled_tools`, so a deny holds in every mode; `hqc` (allowed in every mode, as
@@ -10764,6 +10796,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.326 → 0.327 (a room's agents on ACP agents and Codex)
+Rooms (0.172) came before the ACP and Codex runtimes (0.266) and were never extended: every
+agent of a room ran on Claude Code, and only its adapter passed an agent's role. §6, §7, §7.1.1:
+an agent of `POST /api/projects/{id}/rooms` and of `hqc_room` takes `runtime` and `acp_agent`,
+checked as a session's are (the worker offers it, the folder's environment allows it), each
+agent's, not the first one's alone; an unnamed agent is titled by its ACP agent or `codex`, and
+an `hqc_room` agent on another runtime does not take the caller's Claude model. The role reaches
+each runtime: Codex as `developerInstructions` of `thread/start` and `thread/resume`, an ACP
+agent in front of the first prompt of a new agent session, whose id goes to the hub only once
+that prompt is sent (§8.2, §8.6). A final message with `refusal` stops a room as a runtime's own
+reply does: an ACP agent's refusal carries the model's text without `runtime`. The client's room
+dialog offers each agent's runtime as the new session's Agent chip does. Codex 0.172's schema
+has `developerInstructions` on both requests (`docs/notes/codex-app-server.md`).
 ### 0.325 → 0.326 (an ACP agent's MCP servers with a stale token)
 A loaded agy conversation lost the `hqc` tools after the agent's restart: every call failed with
 "the session token is not one of a session this worker runs". The worker told the daemon the

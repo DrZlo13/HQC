@@ -157,7 +157,8 @@ export interface NewRoom {
   workspace_id?: string;
   cwd?: string;
   permission_mode?: PermissionMode;
-  agents: { name?: string; model?: string; provider_id?: string; system_prompt?: string }[];
+  /** An agent's `runtime` and `acp_agent` (SPEC 0.327) as on a new session: absent, Claude Code. */
+  agents: { name?: string; model?: string; provider_id?: string; system_prompt?: string; runtime?: 'acp' | 'codex'; acp_agent?: string }[];
 }
 
 /** The filters, order and page of `GET /api/search` (SPEC §15). */

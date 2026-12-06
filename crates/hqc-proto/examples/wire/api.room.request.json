@@ -7,6 +7,8 @@
   "agents": [
     {"name": "Minimalist", "model": "opus", "system_prompt": "You defend the simplest design that works."},
     {"provider_id": "0199f3a2-7c10-7000-8000-0000000000c4", "system_prompt": "You look for what breaks under load."},
+    {"name": "Reviewer", "runtime": "acp", "acp_agent": "agy", "system_prompt": "You review every proposal for what it leaves out."},
+    {"runtime": "codex"},
     {}
   ]
 }

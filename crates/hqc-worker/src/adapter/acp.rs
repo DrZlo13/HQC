@@ -9,7 +9,9 @@
 //!   `initialize` (no `fs`, no `terminal`: the agent uses its own tools), then `session/resume`
 //!   (no replay: hqc has the history) or `session/load` (its replay is dropped) of the session's
 //!   `runtime_session_id`, else `session/new`; hqc's MCP servers go in `mcpServers`; the mode and
-//!   the model are set through the agent's modes or config options.
+//!   the model are set through the agent's modes or config options. ACP has no system prompt:
+//!   a session's (an agent's role in a room) goes in front of the first prompt of a session
+//!   made by `session/new`, whose id is reported only once that prompt is sent.
 //! - `input`: `session/prompt`; the reply ends the turn ([`AdapterEvent::TurnEnded`]).
 //! - A turn the agent begins by itself (an update with no turn running: Antigravity CLI after a
 //!   daemon command it started ends) is held as a turn of its own ([`Adapter::runs_own_turn`],
@@ -278,6 +280,19 @@ struct Shared {
     /// agent's own is over ([`Shared::quiet_end`]).
     last_update: Instant,
     settled: bool,
+    /// The session's system prompt (an agent's role in a room, SPEC §8.2) and the id of the
+    /// new agent session it has not reached yet: it goes in front of that session's first
+    /// prompt, and the id is reported only once that prompt is sent ([`Run::prompt`]), so a
+    /// session the agent continues has it in its history and never gets it again.
+    role: Option<(String, String)>,
+}
+
+/// The text of the first prompt of a new agent session whose session has the system prompt
+/// `role` (SPEC §8.2): ACP has no field for it.
+fn with_role(role: &str, text: &str) -> String {
+    format!(
+        "[hqc system prompt | your instructions for this whole conversation]\n{role}\n\n---\n\n{text}"
+    )
 }
 
 /// The running turn.
@@ -1364,6 +1379,11 @@ impl Run {
         kill_grace: Duration,
         events: EventSink,
     ) -> anyhow::Result<()> {
+        let role = self.shared.lock().unwrap().role.clone();
+        let text = match &role {
+            Some((role, _)) => with_role(role, text),
+            None => text.to_string(),
+        };
         let sent = self
             .rpc
             .send_noting(
@@ -1386,6 +1406,10 @@ impl Run {
         }
         match sent {
             Ok(rx) => {
+                if let Some((_, id)) = role {
+                    self.shared.lock().unwrap().role = None;
+                    let _ = events.send(AdapterEvent::RuntimeSessionId(id)).await;
+                }
                 self.on_closed(seq, rx, events);
                 Ok(())
             }
@@ -1533,6 +1557,7 @@ impl AcpAdapter {
             daemons: BTreeSet::new(),
             last_update: Instant::now(),
             settled: false,
+            role: None,
         }));
         let reader = tokio::spawn(read_loop(
             spawned.stdout,
@@ -1699,10 +1724,21 @@ impl AcpAdapter {
                     .as_str()
                     .context("session/new answered without sessionId")?
                     .to_string();
-                let _ = self
-                    .events
-                    .send(AdapterEvent::RuntimeSessionId(id.clone()))
-                    .await;
+                match spec
+                    .system_prompt
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty())
+                {
+                    Some(role) => {
+                        shared.lock().unwrap().role = Some((role.to_string(), id.clone()))
+                    }
+                    None => {
+                        let _ = self
+                            .events
+                            .send(AdapterEvent::RuntimeSessionId(id.clone()))
+                            .await;
+                    }
+                }
                 (id, v)
             }
         };

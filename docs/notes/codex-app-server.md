@@ -26,8 +26,10 @@ Messages carry no `"jsonrpc"` field.
 - Client requests: `initialize {clientInfo}` then the `initialized` notification;
   `account/read` (`requiresOpenaiAuth`, `account`); `model/list` (`data[].model`, `displayName`,
   `isDefault`, `hidden`, `supportedReasoningEfforts[].reasoningEffort`); `thread/start {cwd,
-  approvalPolicy, approvalsReviewer, sandbox, model?, config}`; `thread/resume {threadId, cwd,
-  approvalPolicy, approvalsReviewer, sandbox, model?, config, excludeTurns: true}`; `turn/start
+  approvalPolicy, approvalsReviewer, sandbox, model?, config, developerInstructions?}`;
+  `thread/resume {threadId, cwd, approvalPolicy, approvalsReviewer, sandbox, model?, config,
+  developerInstructions?, excludeTurns: true}` (`developerInstructions`: the session's system
+  prompt, an agent's role in a room); `turn/start
   {threadId, input: [{type: "text", text, text_elements: []}], approvalPolicy?,
   approvalsReviewer?, sandboxPolicy?, model?}`; `turn/steer {threadId,
   expectedTurnId, input}`; `turn/interrupt {threadId, turnId}`.

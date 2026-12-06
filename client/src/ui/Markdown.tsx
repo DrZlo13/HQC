@@ -248,7 +248,7 @@ class Walk {
   }
 }
 
-/** Plain text (an owner's message, SPEC 0.311) with the marks whose piece is in it: tinted, the
+/** Plain text (an owner's message, SPEC 0.311; a thinking, SPEC 0.329) with the marks whose piece is in it: tinted, the
  *  chips after each piece. `done` gets the marks placed, so the caller can put the others (a
  *  whole-message reaction, a piece in a quote) at the end. */
 export function markPlain(text: string, marks: readonly TextMark[], done: Set<TextMark>): ComponentChildren {
@@ -286,17 +286,20 @@ function tokensKey(tokens: Token[]): string {
 
 /** `tail` (a message's buttons) ends the text: inside its last block that holds a line of text,
  *  so that it stands at the end of the last line, else on a line of its own after the blocks.
- *  `marks`: the reactions on pieces of the text (SPEC 0.303). */
+ *  `marks`: the reactions on pieces of the text (SPEC 0.303). `rxText`: the `seq` of the event whose
+ *  text this is, when it takes reactions: the text a piece is counted in (`data-rx-text`). */
 export function Markdown({
   text,
   class: cls,
   tail,
   marks,
+  rxText,
 }: {
   text: string;
   class?: string;
   tail?: ComponentChildren;
   marks?: readonly TextMark[];
+  rxText?: number;
 }) {
   const tokens = useMemo(() => {
     try {
@@ -316,12 +319,16 @@ export function Markdown({
   // The lexer never failed on any input tried, but a chat must not break on one message.
   if (!tokens)
     return (
-      <div class={`${name} md-plain`}>
+      <div class={`${name} md-plain`} data-rx-text={rxText}>
         {text}
         {tail}
       </div>
     );
-  return <div class={name}>{blocks(tokens, placed.length ? new Walk(placed) : undefined, tail)}</div>;
+  return (
+    <div class={name} data-rx-text={rxText}>
+      {blocks(tokens, placed.length ? new Walk(placed) : undefined, tail)}
+    </div>
+  );
 }
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);

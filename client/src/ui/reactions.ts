@@ -1,6 +1,7 @@
 // Reactions to pieces of an agent's text (SPEC 0.303): the owner selects a piece and presses one
-// of the emoji of their own list. This file finds what the selection is (a piece of one agent message, where in its
-// text), what the marks on the pieces say, and where the panel of the emoji stands.
+// of the emoji of their own list. This file finds what the selection is (a piece of the text of one
+// event that takes reactions, where in that text), what the marks on the pieces say, and where the
+// panel of the emoji stands.
 
 import type { AgentReactionOn, ReactionOn } from '../timeline';
 import { keyCount, quoteKey } from './keychars';
@@ -8,13 +9,13 @@ import { formatTime } from './labels';
 import type { TextMark } from './Markdown';
 import { LEFT_OUT, selectedText } from './selection';
 
-/** What the count of letters and digits in a message's text leaves out, as the count `Markdown`
- *  makes (`markdownKey`) does: what is not text of the message, the chips of the reactions among it
+/** What the count of letters and digits in the text of an event leaves out, as the count `Markdown`
+ *  makes (`markdownKey`) does: what is not text of the event, the chips of the reactions among it
  *  (`LEFT_OUT`), a formula, and the note a copied path shows for a moment. */
 export const KEY_LEFT_OUT = `${LEFT_OUT}, .md-math, .md-path-note`;
 
-/** How many letters and digits stand in the text of `md` before the point `(node, offset)`: the
- *  `at` of a piece that starts there. */
+/** How many letters and digits stand in the text of `md` (the text root of an event) before the
+ *  point `(node, offset)`: the `at` of a piece that starts there. */
 export function keysBefore(md: Element, node: Node, offset: number): number {
   const doc = md.ownerDocument;
   const point = doc.createRange();
@@ -35,13 +36,13 @@ export function keysBefore(md: Element, node: Node, offset: number): number {
 
 /** A selection a reaction can be put on. */
 export interface ReactionTarget {
-  /** The part of the selection inside the message's text. */
+  /** The part of the selection inside the event's text. */
   range: Range;
-  /** The `seq` of the `agent.message`. */
+  /** The `seq` of the event the text is of. */
   seq: number;
   /** The selected text as Quote takes it. */
   quote: string;
-  /** The letters and digits in the message before the piece. */
+  /** The letters and digits in the text before the piece. */
   at: number;
   /** The letters and digits in the piece, counted the same way. */
   len: number;
@@ -49,7 +50,7 @@ export interface ReactionTarget {
 
 const elementOf = (n: Node) => (n instanceof Element ? n : n.parentElement);
 
-/** Whether `range` holds no text of a message: nothing, or only what `LEFT_OUT` names (the time of
+/** Whether `range` holds no text of an event: nothing, or only what `LEFT_OUT` names (the time of
  *  the next message, between the end of this one's text and the start of that one). */
 function bare(range: Range): boolean {
   const box = range.startContainer.ownerDocument!.createElement('div');
@@ -58,19 +59,22 @@ function bare(range: Range): boolean {
   return !box.textContent?.trim();
 }
 
-/** The selection in `scope` (the chat) as a target: wholly inside the text of one agent message of
- *  the feed that takes reactions (`data-rx-seq`; not the text being written, a room's post, a
- *  thinking, the owner's message), with a letter or digit in it. A selection that runs out of the
- *  text with nothing selected there (a triple click ends at the start of what follows) is cut at the
- *  text's end. Null when it is none. */
+/** The selection in `scope` (the chat) as a target: wholly inside the open text (`data-rx-text`) of
+ *  one element of the feed that takes reactions (`data-rx-seq`: an agent message, a stored
+ *  thinking, a subagent's report; not the text being written, a room's post, the owner's
+ *  message), with a letter or digit in it. A selection that runs out of the text with nothing
+ *  selected there (a triple click ends at the start of what follows) is cut at the text's end.
+ *  Null when it is none. */
 export function reactionTarget(scope: HTMLElement | null): ReactionTarget | null {
   const sel = scope?.ownerDocument.getSelection();
   if (!scope || !sel || sel.isCollapsed || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  const article = elementOf(range.startContainer)?.closest<HTMLElement>('.msg-agent[data-rx-seq]');
-  const md = article?.querySelector<HTMLElement>('.md');
-  if (!article || !md || !scope.contains(article)) return null;
-  const seq = Number(article.dataset.rxSeq);
+  const holder = elementOf(range.startContainer)?.closest<HTMLElement>('[data-rx-seq]');
+  const md = holder?.querySelector<HTMLElement>('[data-rx-text]');
+  if (!holder || !md || !scope.contains(holder)) return null;
+  // A folded block keeps its text in the DOM, off the screen.
+  if (holder instanceof HTMLDetailsElement && !holder.open) return null;
+  const seq = Number(holder.dataset.rxSeq);
   if (!Number.isInteger(seq) || seq < 0) return null;
   const clip = range.cloneRange();
   const doc = md.ownerDocument;

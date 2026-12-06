@@ -1270,7 +1270,7 @@ pub struct InputRequest {
     pub artifact_ids: Vec<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_op_id: Option<String>,
-    /// The text is the owner's reaction to a piece of an agent's message; the hub checks it
+    /// The text is the owner's reaction to a piece of an agent's text; the hub checks it
     /// and stores it in the `user.message` payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<crate::event::Reaction>,

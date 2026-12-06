@@ -253,7 +253,7 @@ export function ReplyToBlock({ block, actions }: { block: Extract<Block, { kind:
     >
       {({ meta }) => (
         <>
-          <Markdown class="text" text={event.payload.text} />
+          <Markdown class="text" text={event.payload.text} rxText={event.seq} />
           {block.sends.map((s) => (
             <JoinedSend key={s.call.seq} asker={asker} call={s.call} result={s.result} actions={actions} />
           ))}

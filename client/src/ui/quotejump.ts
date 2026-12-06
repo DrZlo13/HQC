@@ -19,7 +19,7 @@ const PLAIN_SYSTEM = new Set(['worker_log', 'goal', 'session_created']);
 export interface QuoteKeys {
   full: string;
   first?: string;
-  /** A reaction's piece: where it stands among the letters and digits of the message's text (the
+  /** A reaction's piece: where it stands among the letters and digits of its event's text (the
    *  walk of `KEY_LEFT_OUT`), by the rule of `placePiece`; the first occurrence of `full` would
    *  be the wrong one when the quote is in the text more than once. */
   piece?: { at: number; len: number };
@@ -167,11 +167,15 @@ export function quoteClick(e: MouseEvent, feed: HTMLElement): QuoteClick | undef
 
 /** The range of the quoted text in the DOM of `block`: its whole key, else its first
  *  paragraph's, over the text that is there (not what `LEFT_OUT` names, nor the owner's quotes: an earlier
- *  message that quoted the same text has it in its own text, not in its quote). */
-function quoteRange(block: HTMLElement, keys: QuoteKeys): Range | undefined {
+ *  message that quoted the same text has it in its own text, not in its quote). A reaction's piece
+ *  (`keys.piece`) of the event `seq` is looked for in that event's text (`data-rx-text`) alone: the
+ *  block may hold more (the head of a card, the text of other events of a folded run). */
+function quoteRange(block: HTMLElement, keys: QuoteKeys, seq?: number): Range | undefined {
   const chars: { node: Text; at: number; len: number }[] = [];
   let all = '';
-  const walk = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+  const root = keys.piece && seq !== undefined ? block.querySelector<HTMLElement>(`[data-rx-text="${seq}"]`) : block;
+  if (!root) return undefined;
+  const walk = block.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode: (n) =>
       n instanceof Element && (keys.piece ? n.matches(KEY_LEFT_OUT) : n.matches(LEFT_OUT) || n.matches('.msg-quote')) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
@@ -212,12 +216,12 @@ let fading: ReturnType<typeof setTimeout> | undefined;
 /** Shows the quoted text in `block`: opens the folds it is in, centres it in `scroller` (top
  *  aligned when it is taller) and highlights exactly it for a moment. False when it cannot: the
  *  text is not in the DOM (a fold that does not render its body), or the browser has no custom
- *  highlights. */
-export function showQuote(block: HTMLElement, scroller: HTMLElement, keys: QuoteKeys): boolean {
+ *  highlights. `seq`: the event a reaction's piece is in. */
+export function showQuote(block: HTMLElement, scroller: HTMLElement, keys: QuoteKeys, seq?: number): boolean {
   const registry = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS?.highlights;
   const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
   if (!registry || !Highlight) return false;
-  const range = quoteRange(block, keys);
+  const range = quoteRange(block, keys, seq);
   if (!range) return false;
   for (const end of [range.startContainer, range.endContainer])
     for (let d = end.parentElement?.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true;
@@ -228,4 +232,12 @@ export function showQuote(block: HTMLElement, scroller: HTMLElement, keys: Quote
   clearTimeout(fading);
   fading = setTimeout(() => registry.delete('quote-jump'), HIGHLIGHT_MS);
   return true;
+}
+
+/** Opens the first fold of `block` that does not keep its body in the DOM while closed (a run of
+ *  calls, a subagent's end card), for a piece of text inside it. False when none is closed. */
+export function openFold(block: HTMLElement): boolean {
+  const head = block.querySelector<HTMLElement>('.tool-group-head[aria-expanded="false"], .subagent-head[aria-expanded="false"]');
+  head?.click();
+  return !!head;
 }

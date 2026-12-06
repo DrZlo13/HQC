@@ -380,7 +380,7 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
 
         <h2>Reactions</h2>
         <p class="muted">
-          The emoji of the panel that opens over text selected in an agent's message. The agent gets the
+          The emoji of the panel that opens over a piece of an agent's text you select. The agent gets the
           quote, the emoji and what it means; with "No turn" a Claude Code agent gets the reaction in its
           history without a turn and reads it with your next message. The same on every device.
         </p>

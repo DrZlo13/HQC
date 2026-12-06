@@ -34,7 +34,7 @@ export interface PendingMessage {
   /** `sending` until the hub echoes it back; `failed` if the POST failed. */
   status: "sending" | "failed";
   error?: string;
-  /** The text is a reaction to a piece of an agent's message (SPEC 0.303). */
+  /** The text is a reaction to a piece of an agent's text (SPEC 0.303). */
   reaction?: Reaction;
 }
 
@@ -45,7 +45,7 @@ export interface AgentReactionOn {
   ts: string;
 }
 
-/** A reaction of the owner to a piece of an agent's message, stored (with its `ts`) or not yet
+/** A reaction of the owner to a piece of an agent's text, stored (with its `ts`) or not yet
  *  (sending), for the mark on the piece. */
 export interface ReactionOn {
   reaction: Reaction;
@@ -809,8 +809,9 @@ export class Timeline {
     return this.agentReactionsCache.get(seq) ?? [];
   }
 
-  /** The owner's reactions to pieces of the agent message at `seq`, stored ones in the order of
-   *  their events, then those not stored yet; the same arrays while `revision` stays. */
+  /** The owner's reactions to pieces of the text of the event at `seq` (an agent message, a
+   *  thinking, a subagent's end), stored ones in the order of their events, then those not stored
+   *  yet; the same arrays while `revision` stays. */
   reactionsOn(seq: number): readonly ReactionOn[] {
     if (this.reactionsAt !== this.revision) {
       const by = new Map<number, ReactionOn[]>();

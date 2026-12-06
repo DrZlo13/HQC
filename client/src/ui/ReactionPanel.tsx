@@ -1,4 +1,4 @@
-// The panel of the owner's reaction emoji at the text the owner selected in an agent's message (SPEC 0.303):
+// The panel of the owner's reaction emoji at the piece of an agent's text the owner selected (SPEC 0.303):
 // one press sends the reaction, and the composer's text, files and focus stay as they were.
 
 import type { RefObject } from 'preact';

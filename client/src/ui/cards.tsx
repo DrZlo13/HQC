@@ -206,8 +206,8 @@ export interface ChatActions {
   /** Sends that message into the running turn at once (SPEC 0.219; Claude Code moves the call
    *  the agent is in to the background); says a refusal itself. Absent unless a turn runs. */
   sendNow?(event: EventOf<'user.message'>): Promise<void>;
-  /** Sends the owner's reaction to a piece of an agent's message (SPEC 0.303); absent where there
-   *  is no input (an agent message then takes no selection for one). */
+  /** Sends the owner's reaction to a piece of an agent's text (SPEC 0.303); absent where there
+   *  is no input (an agent's text then takes no selection for one). */
   react?(reaction: Reaction): void;
   /** Takes the chat to the text a reaction is on, loading older history when it must. */
   reactionJump?(reaction: Reaction): void;
@@ -434,9 +434,9 @@ function BlockView({ block, actions }: { block: Block; actions: ChatActions }) {
     case 'subagent':
       return <SubagentCard block={block} actions={actions} />;
     case 'subagent-end':
-      return <SubagentEndCard block={block} />;
+      return <SubagentEndCard block={block} actions={actions} />;
     case 'task':
-      return <TaskNotification note={block.event.payload} files={block.files} actions={actions} />;
+      return <TaskNotification note={block.event.payload} seq={block.event.seq} files={block.files} actions={actions} />;
     case 'script-calls':
       return <ScriptCalls events={block.events} actions={actions} />;
     case 'sent':
@@ -608,7 +608,7 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
         <UserMessage event={event} actions={actions} queued={queued} />
       );
     case 'agent.delta':
-      if (event.payload.thinking) return <Thinking event={event} />;
+      if (event.payload.thinking) return <Thinking event={event} actions={actions} />;
       return <StreamingMessage text={event.payload.text} />;
     case 'subagents.live':
     case 'schedules.live':
@@ -621,7 +621,7 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       if (event.payload.runtime) return <Line kind="system line-runtime">{event.payload.text}</Line>;
       return <AgentMessage event={event} actions={actions} />;
     case 'agent.thinking':
-      return <Thinking event={event} />;
+      return <Thinking event={event} actions={actions} />;
     case 'tool.call':
     case 'tool.result':
       // Drawn in tool groups (feed.ts).
@@ -850,10 +850,13 @@ const TASK_END_LABELS = new Map([
  *  uploaded for the task (SPEC §8.1), a card as any attachment. */
 function TaskNotification({
   note,
+  seq,
   files,
   actions,
 }: {
   note: EventOf<'system'>['payload'];
+  /** The `seq` of the notification's event: its open text takes reactions (SPEC 0.329). */
+  seq: number | undefined;
   /** The output file the worker uploaded after the task ended (SPEC §8.1), drawn inside the
    *  open line; empty when none came after it. */
   files: EventOf<'attachment'>[];
@@ -864,14 +867,14 @@ function TaskNotification({
   // tens of KB, and its first 2000 characters are wider than any window.
   const peek = useMemo(() => markdownLine(text.slice(0, 2000)), [text]);
   return (
-    <details class="line-fold line-system-task_notification">
+    <details class="line-fold line-system-task_notification" data-rx-seq={reactable(actions, seq)}>
       <summary>
         <IconChevron size={12} />
         <span class="fold-label">{TASK_END_LABELS.get(note.status ?? '') ?? 'Background task ·'}</span>
         <span class="fold-peek">{peek}</span>
         {usage && <Stats cls="fold-stats" a={usage} ms={usage.duration_ms} lead="· " />}
       </summary>
-      <Markdown class="fold-text" text={text} />
+      <Markdown class="fold-text" text={text} marks={ownMarks(actions, seq)} rxText={seq} />
       {files.map((f) => (
         <AttachmentView
           key={f.seq}
@@ -1407,7 +1410,7 @@ function SendingClock() {
   );
 }
 
-/** The owner's reaction to a piece of an agent's message (SPEC 0.303), stored or being sent: one
+/** The owner's reaction to a piece of an agent's text (SPEC 0.303), stored or being sent: one
  *  line, not a bubble: the emoji, the start of the piece (a press takes the chat to the text, which
  *  carries a mark of the reaction), "no turn" when the agent was told it without a turn, the time
  *  and what the message waits for as a bubble says it. It has no message buttons: nothing to copy,
@@ -1514,9 +1517,17 @@ function costShare(p: Usage): string | undefined {
   return `${Math.round((most / total) * 100)}% - ${name}`;
 }
 
+/** The `data-rx-seq` of an element whose open text takes reactions (reactions.ts): where the chat
+ *  has an input, for an event that is stored. */
+const reactable = (actions: ChatActions, seq: number | undefined) => (actions.react && seq !== undefined ? seq : undefined);
+
+/** The marks the owner's reactions on the text of the event at `seq` draw in it (SPEC 0.303). */
+function ownMarks(actions: ChatActions, seq: number | undefined): TextMark[] | undefined {
+  const on = seq === undefined ? [] : actions.timeline.reactionsOn(seq);
+  return on.length ? textMarks(on) : undefined;
+}
+
 function AgentMessage({ event, usage, actions }: { event: EventOf<'agent.message'>; usage?: EventOf<'usage'>; actions: ChatActions }) {
-  // The reactions on pieces of its text, as marks in it (SPEC 0.303).
-  const on = event.seq === undefined ? [] : actions.timeline.reactionsOn(event.seq);
   // An interrupt cut it off: muted, marked after its time.
   const interrupted = event.payload.interrupted;
   // At the bottom right: the end of the usage line when there is one, else of the text.
@@ -1529,10 +1540,10 @@ function AgentMessage({ event, usage, actions }: { event: EventOf<'agent.message
     <article
       class={`msg-agent ${event.payload.final ? 'msg-final' : 'msg-interim'}${interrupted ? ' msg-interrupted' : ''}`}
       // A piece of its text takes a reaction where the chat has an input (reactions.ts).
-      data-rx-seq={actions.react && event.seq !== undefined ? event.seq : undefined}
+      data-rx-seq={reactable(actions, event.seq)}
     >
       <MessageTime ts={event.ts}>{interrupted && <span class="interrupted"> · interrupted</span>}</MessageTime>
-      <Markdown class="text" text={event.payload.text} tail={usage ? undefined : buttons} marks={on.length ? textMarks(on) : undefined} />
+      <Markdown class="text" text={event.payload.text} tail={usage ? undefined : buttons} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
       {usage && (
         <div class="meta">
           <span class="usage">
@@ -1560,11 +1571,15 @@ function thinkingLine(event: EventOf<'agent.thinking' | 'agent.delta'>): string 
   return oneLine(event.payload.text.slice(0, 2000), 2000);
 }
 
-/** The thinking, stored or being written: drawn the same, so nothing moves when it is stored. */
-function Thinking({ event }: { event: EventOf<'agent.thinking' | 'agent.delta'> }) {
+/** The thinking, stored or being written: drawn the same, so nothing moves when it is stored. A
+ *  stored one takes reactions on pieces of its open text (SPEC 0.329), as plain text. */
+function Thinking({ event, actions }: { event: EventOf<'agent.thinking' | 'agent.delta'>; actions: ChatActions }) {
   const copy = <CopyButton text={event.payload.text} icon />;
+  const seq = event.type === 'agent.thinking' ? event.seq : undefined;
+  const marks = ownMarks(actions, seq);
+  const done = new Set<TextMark>();
   return (
-    <details class="thinking">
+    <details class="thinking" data-rx-seq={reactable(actions, seq)}>
       <summary>
         <IconChevron size={12} />
         <span class="thinking-peek">
@@ -1575,9 +1590,10 @@ function Thinking({ event }: { event: EventOf<'agent.thinking' | 'agent.delta'> 
         <MessageButtons>{copy}</MessageButtons>
       </summary>
       {/* The feed's own font, no box: prose, as in the VS Code tab. */}
-      <div class="thinking-text">
+      <div class="thinking-text" data-rx-text={seq}>
         {/* The runtime ends a thinking with blank lines: shown, they put the buttons below them. */}
-        {event.payload.text.trimEnd()}
+        {marks ? markPlain(event.payload.text.trimEnd(), marks, done) : event.payload.text.trimEnd()}
+        {marks && markChips(marks.filter((m) => !done.has(m)))}
         <MessageButtons tail>{copy}</MessageButtons>
       </div>
     </details>
@@ -1837,7 +1853,7 @@ function StateMark({ state }: { state: 'running' | 'unfinished' | 'error' | 'ok'
  *  session's folder relative to it, then its result; open, the change of an Edit, a MultiEdit or
  *  a Write (its result only if it failed), else the arguments and the result. */
 function ToolRowView({ row, actions }: { row: ToolRow; actions: ChatActions }) {
-  if (row.kind === 'thinking') return <Thinking event={row.event} />;
+  if (row.kind === 'thinking') return <Thinking event={row.event} actions={actions} />;
   const { call } = row;
   const result = call ? actions.timeline.resultFor(call.payload.call_id) ?? row.result : row.result;
   const r = result?.payload;
@@ -2116,8 +2132,10 @@ export function SubagentPrompt({ text, cut }: { text: string; cut?: boolean }) {
  *  phone the token count alone) and, on the call's first end, the run time from the call; under
  *  it the end's text on one line, without Markdown marks; the head opens the whole text as
  *  Markdown. */
-function SubagentEndCard({ block }: { block: Extract<Block, { kind: 'subagent-end' }> }) {
+function SubagentEndCard({ block, actions }: { block: Extract<Block, { kind: 'subagent-end' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
+  // Its open text takes reactions (SPEC 0.329).
+  const seq = block.end.seq;
   const e = subagentEnd(block.call, block.end);
   const usage = (block.end.type === 'system' && block.end.payload.usage) || {};
   const ms = block.first ? e.ms : undefined;
@@ -2126,7 +2144,7 @@ function SubagentEndCard({ block }: { block: Extract<Block, { kind: 'subagent-en
   // A report runs to tens of KB; its first 2000 characters are wider than any window.
   const peek = useMemo(() => markdownLine(e.text.slice(0, 2000)), [e.text]);
   return (
-    <section class={`subagent subagent-end subagent-${e.state} ${open ? 'is-open' : ''}`} aria-label="Subagent ended">
+    <section class={`subagent subagent-end subagent-${e.state} ${open ? 'is-open' : ''}`} aria-label="Subagent ended" data-rx-seq={reactable(actions, seq)}>
       <button type="button" class="subagent-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span class="subagent-icon">
           {e.state === 'stopped' ? (
@@ -2147,7 +2165,7 @@ function SubagentEndCard({ block }: { block: Extract<Block, { kind: 'subagent-en
           <IconChevron />
         </span>
       </button>
-      {open ? <Markdown class="subagent-end-text" text={e.text} /> : <div class="subagent-end-peek">{peek}</div>}
+      {open ? <Markdown class="subagent-end-text" text={e.text} marks={ownMarks(actions, seq)} rxText={seq} /> : <div class="subagent-end-peek">{peek}</div>}
     </section>
   );
 }

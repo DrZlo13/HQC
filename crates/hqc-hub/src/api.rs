@@ -2489,9 +2489,10 @@ pub async fn input(
     Ok(reply(StatusCode::CREATED, &row))
 }
 
-/// `400` unless the reaction is an emoji of the user's list on an `agent.message` of this
-/// session and quotes some text (SPEC 0.303). Returns it with the meaning and `quiet` of the
-/// list's entry, whatever the client sent (SPEC 0.306).
+/// `400` unless the reaction is an emoji of the user's list on an `agent.message` (SPEC 0.303),
+/// an `agent.thinking` or a background task's or a subagent's end (SPEC 0.329) of this session,
+/// and quotes some text. Returns it with the meaning and `quiet` of the list's entry, whatever
+/// the client sent (SPEC 0.306).
 async fn check_reaction(
     app: &AppState,
     session_id: Uuid,
@@ -2508,13 +2509,14 @@ async fn check_reaction(
             "reaction.quote has no letter or digit".into(),
         ));
     }
-    let kind = match i64::try_from(r.seq) {
-        Ok(seq) => db::event_kind_by_seq(&app.db, session_id, seq).await?,
-        Err(_) => None,
+    let takes = match i64::try_from(r.seq) {
+        Ok(seq) => db::event_takes_reaction(&app.db, session_id, seq).await?,
+        Err(_) => false,
     };
-    if kind.as_deref() != Some("agent.message") {
+    if !takes {
         return Err(ApiError::BadRequest(
-            "reaction.seq is not an agent.message of this session".into(),
+            "reaction.seq is not an agent message, a thinking or a subagent's end of this session"
+                .into(),
         ));
     }
     Ok(Reaction {

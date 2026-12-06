@@ -3369,17 +3369,28 @@ pub(crate) async fn existing_seq(db: &PgPool, event_id: Uuid) -> sqlx::Result<Op
         .await
 }
 
-/// The type of the event of session `session_id` with this `seq`, if there is one.
-pub async fn event_kind_by_seq(
-    db: &PgPool,
-    session_id: Uuid,
-    seq: i64,
-) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT type FROM events WHERE session_id = $1 AND seq = $2")
-        .bind(session_id)
-        .bind(seq)
-        .fetch_optional(db)
-        .await
+/// Whether the event of session `session_id` with this `seq` has a text an owner's reaction can
+/// point into (SPEC 0.303, 0.329): an `agent.message`, an `agent.thinking`, a background task's
+/// end (`system task_notification`, a subagent's or a command's), or the `tool.result` of an
+/// `Agent` or `Task` call of the session.
+pub async fn event_takes_reaction(db: &PgPool, session_id: Uuid, seq: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM events e
+             WHERE e.session_id = $1 AND e.seq = $2
+               AND (e.type IN ('agent.message', 'agent.thinking')
+                    OR (e.type = 'system' AND e.payload->>'code' = 'task_notification')
+                    OR (e.type = 'tool.result' AND EXISTS (
+                        SELECT 1 FROM events c
+                        WHERE c.session_id = e.session_id AND c.type = 'tool.call'
+                          AND c.payload->>'call_id' = e.payload->>'call_id'
+                          AND c.payload->>'tool' IN ('Agent', 'Task'))))
+         )",
+    )
+    .bind(session_id)
+    .bind(seq)
+    .fetch_one(db)
+    .await
 }
 
 pub async fn event_by_client_op(

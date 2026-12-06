@@ -51,7 +51,7 @@ import { LiveCardsBlock, cardActions } from './LiveCard';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
-import { findQuoteAfter, findQuoteSource, quoteClick, quoteKey as quoteKeyOf, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
+import { findQuoteAfter, findQuoteSource, openFold, quoteClick, quoteKey as quoteKeyOf, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
 import { ReactionPanel } from './ReactionPanel';
 import { listenForSwipeQuote } from './swipequote';
 import { feedSelectionText, firstSentences, selectedText, useQuoteSelection, withoutQuoteLines, type QuoteSelection } from './selection';
@@ -846,7 +846,13 @@ export function Chat({
     if (!target) return;
     stick.current = false;
     // The quoted text itself when it is in the DOM; else the block, as a search hit.
-    if (jump.quote && showQuote(target, el, jump.quote)) return;
+    if (jump.quote && showQuote(target, el, jump.quote, jump.seq)) return;
+    // A piece in a closed run of calls or end card: opened, the effect runs again for the jump.
+    if (jump.quote?.piece && openFold(target)) {
+      jumped.current.delete(jump);
+      grow((n) => n + 1);
+      return;
+    }
     el.querySelector('.feed-block.is-found')?.classList.remove('is-found');
     target.classList.add('is-found');
     target.scrollIntoView?.({ block: 'center' });

@@ -36,6 +36,7 @@ pub async fn pause(
     not_system(&s)?;
     not_room(&s)?;
     driven_from_hqc(&s)?;
+    crate::transfers::refuse_if_moving(&app, id)?;
     // The turn as it is when the pause is set: one still running is stopped now, and its end
     // stops the agent itself. `pause_cut_turn` keeps that for the note of the resume.
     let turn_open: Option<bool> = sqlx::query_scalar(
@@ -69,6 +70,7 @@ pub async fn resume(
     not_system(&s)?;
     not_room(&s)?;
     driven_from_hqc(&s)?;
+    crate::transfers::refuse_if_moving(&app, id)?;
     // Read under the row's lock: the end of a turn may have set the pause's time again just now.
     let resumed: Option<(DateTime<Utc>, bool, bool, DateTime<Utc>)> = sqlx::query_as(
         "WITH p AS (SELECT paused_at, pause_cut_turn FROM sessions

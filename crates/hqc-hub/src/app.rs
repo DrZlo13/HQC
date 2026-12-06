@@ -67,6 +67,9 @@ pub struct Inner {
     /// Worker -> the moves the owner allowed whose result the previous hub process did not
     /// store, found on start and carried out once that worker says `hello` ([`crate::moves`]).
     pub left_moves: Mutex<HashMap<Uuid, Vec<crate::db::PendingRow>>>,
+    /// The moves of sessions to another worker under way or failed, by session
+    /// ([`crate::transfers`]); in memory only.
+    pub moving: Mutex<HashMap<Uuid, crate::transfers::Slot>>,
     /// Worker -> the usage limits of its account as it last reported them (`worker.limits`,
     /// SPEC §5.4), and when; in memory: the next turn on the worker reports them again.
     pub limits: Mutex<HashMap<Uuid, (hqc_proto::frame::Limits, chrono::DateTime<chrono::Utc>)>>,
@@ -231,6 +234,7 @@ impl AppState {
             searches: Arc::new(Semaphore::new(config.limits.search_concurrency)),
             publish_streams: Arc::new(Semaphore::new(crate::publish::MAX_STREAMS)),
             left_moves: Mutex::new(HashMap::new()),
+            moving: Mutex::new(HashMap::new()),
             limits: Mutex::new(HashMap::new()),
             owner_locks: Mutex::new(HashMap::new()),
             live: Mutex::default(),

@@ -191,7 +191,10 @@ pub async fn put_project_order(db: &PgPool, owner: Uuid, ids: &[Uuid]) -> sqlx::
     Ok(())
 }
 
-pub async fn project(db: &PgPool, id: Uuid) -> sqlx::Result<Option<ProjectRow>> {
+pub async fn project<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<ProjectRow>> {
     sqlx::query_as("SELECT * FROM projects WHERE id = $1")
         .bind(id)
         .fetch_optional(db)
@@ -255,6 +258,20 @@ pub async fn create_project_as(
     name: &str,
     description: &str,
 ) -> sqlx::Result<ProjectRow> {
+    let mut tx = db.begin().await?;
+    let row = create_project_in(&mut tx, id, owner, name, description).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// [`create_project_as`] inside the caller's transaction.
+pub async fn create_project_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    owner: Uuid,
+    name: &str,
+    description: &str,
+) -> sqlx::Result<ProjectRow> {
     let base = slugify_or(name, "project");
     for i in 1.. {
         let slug = if i == 1 {
@@ -271,7 +288,7 @@ pub async fn create_project_as(
         .bind(name)
         .bind(&slug)
         .bind(description)
-        .fetch_optional(db)
+        .fetch_optional(&mut **tx)
         .await?;
         if let Some(row) = row {
             return Ok(row);
@@ -1436,8 +1453,8 @@ pub fn paths_overlap(a: &str, b: &str) -> bool {
 
 /// The worker's workspace (any state) at `path`, else the first one that `path` lies inside
 /// or contains.
-pub async fn overlapping_workspace(
-    db: &PgPool,
+pub async fn overlapping_workspace<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     worker_id: Uuid,
     path: &str,
 ) -> sqlx::Result<Option<WorkspaceRow>> {
@@ -1501,15 +1518,28 @@ pub enum WorkspaceInsert {
 /// its `default_workspace_id`.
 pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<WorkspaceInsert> {
     let mut tx = db.begin().await?;
+    let inserted = create_workspace_in(&mut tx, n).await?;
+    if matches!(inserted, WorkspaceInsert::Created(_)) {
+        tx.commit().await?;
+    }
+    Ok(inserted)
+}
+
+/// [`create_workspace`] inside the caller's transaction: a conflict writes nothing, a new
+/// workspace is the caller's to commit.
+pub async fn create_workspace_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    n: NewWorkspace<'_>,
+) -> sqlx::Result<WorkspaceInsert> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 14))")
         .bind(n.worker_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     let existing: Vec<WorkspaceRow> = sqlx::query_as(&format!(
         "SELECT {WORKSPACE_COLS} FROM workspaces WHERE worker_id = $1 ORDER BY created_at, id"
     ))
     .bind(n.worker_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     if let Some(w) = existing.iter().find(|w| paths_overlap(&w.path, n.path)) {
         return Ok(WorkspaceInsert::Conflict(w.clone()));
@@ -1517,7 +1547,7 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     let worker: Option<(Value, Value, Value)> =
         sqlx::query_as("SELECT env_bindings, capabilities, worktrees FROM workers WHERE id = $1")
             .bind(n.worker_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
     let (bindings, capabilities, known_worktrees) = worker.unwrap_or_default();
     let bindings = env_bindings(bindings);
@@ -1591,7 +1621,7 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     .bind(new_branch)
     .bind(n.ephemeral.is_some())
     .bind(base)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     sqlx::query(
         "UPDATE projects SET default_workspace_id = $2, updated_at = now()
@@ -1599,12 +1629,11 @@ pub async fn create_workspace(db: &PgPool, n: NewWorkspace<'_>) -> sqlx::Result<
     )
     .bind(n.project_id)
     .bind(row.id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if let (true, Some(o)) = (rule, &origin_path) {
-        set_worker_worktree(&mut *tx, n.worker_id, n.path, Some(o)).await?;
+        set_worker_worktree(&mut **tx, n.worker_id, n.path, Some(o)).await?;
     }
-    tx.commit().await?;
     Ok(WorkspaceInsert::Created(row))
 }
 
@@ -2141,6 +2170,18 @@ pub async fn move_session(
     cwd: &str,
 ) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
+    move_session_in(&mut tx, s, project, workspace, cwd).await?;
+    tx.commit().await
+}
+
+/// [`move_session`] inside the caller's transaction; returns the slug the session has now.
+pub async fn move_session_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    s: &SessionRow,
+    project: Uuid,
+    workspace: Uuid,
+    cwd: &str,
+) -> sqlx::Result<String> {
     let mut slug = s.slug.clone();
     for i in 2.. {
         let taken: bool = sqlx::query_scalar(
@@ -2149,7 +2190,7 @@ pub async fn move_session(
         .bind(project)
         .bind(&slug)
         .bind(s.id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         if !taken {
             break;
@@ -2166,7 +2207,7 @@ pub async fn move_session(
     .bind(workspace)
     .bind(&slug)
     .bind(cwd)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if project != s.project_id {
         sqlx::query(
@@ -2185,10 +2226,50 @@ pub async fn move_session(
         )
         .bind(s.id)
         .bind(s.project_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
-    tx.commit().await
+    Ok(slug)
+}
+
+/// Session `id` locked for the caller's transaction; `None` when it is gone.
+pub async fn lock_session_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+) -> sqlx::Result<Option<SessionRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {SESSION_COLS} FROM sessions s WHERE s.id = $1 FOR UPDATE OF s"
+    ))
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// The session moves to worker `worker` (a move across machines, [`crate::transfers`]): what its
+/// old worker's process reported is gone with it, its tokens too. `clear_pause`: the pause was
+/// the move's own, and the session goes on.
+pub async fn switch_worker_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    worker: Uuid,
+    clear_pause: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions SET worker_id = $2, process_state = 'stopped', held_by = NULL,
+            vscode_held_at = NULL, session_token_hash = NULL, prev_session_token_hash = NULL,
+            subagents = 0, background_tasks = 0, commands = NULL,
+            effective_permission_mode = NULL, turn_open = false,
+            paused_at = CASE WHEN $3 THEN NULL ELSE paused_at END,
+            pause_cut_turn = CASE WHEN $3 THEN false ELSE pause_cut_turn END,
+            updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(worker)
+    .bind(clear_pause)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// A title from the user (`PATCH`) or an agent's `hqc_rename`: the runtime's never replaces it.
@@ -2834,6 +2915,25 @@ pub async fn session_by_runtime(
     ))
     .bind(worker_id)
     .bind(runtime_session_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A session other than `except` of transcript `runtime_session_id` on this worker.
+pub async fn other_session_by_runtime(
+    db: &PgPool,
+    worker_id: Uuid,
+    runtime_session_id: &str,
+    except: Uuid,
+) -> sqlx::Result<Option<SessionRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {SESSION_COLS} FROM sessions s
+         WHERE s.worker_id = $1 AND s.runtime_session_id = $2 AND s.id <> $3
+         ORDER BY s.created_at LIMIT 1"
+    ))
+    .bind(worker_id)
+    .bind(runtime_session_id)
+    .bind(except)
     .fetch_optional(db)
     .await
 }
@@ -4101,6 +4201,22 @@ pub async fn drop_undelivered_results(db: &PgPool, worker_id: Uuid) -> sqlx::Res
     ))
     .bind(worker_id)
     .execute(db)
+    .await?;
+    Ok(r.rows_affected())
+}
+
+/// The answers of session `session_id` that its worker has not acknowledged are given up, as
+/// [`drop_undelivered_results`] gives up a restarted worker's: the session no longer runs there.
+pub async fn drop_session_undelivered_results_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session_id: Uuid,
+) -> sqlx::Result<u64> {
+    let r = sqlx::query(&format!(
+        "UPDATE pending_requests SET result_delivered_at = now(), {FORGET_SERVER_ANSWERS}
+         WHERE result IS NOT NULL AND result_delivered_at IS NULL AND session_id = $1"
+    ))
+    .bind(session_id)
+    .execute(&mut **tx)
     .await?;
     Ok(r.rows_affected())
 }

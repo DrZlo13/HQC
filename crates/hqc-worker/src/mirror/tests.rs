@@ -1421,3 +1421,99 @@ fn a_transcript_begun_after_clear_is_not_imported() {
     let out = s.mirror.poll(t0, SystemTime::now());
     assert_eq!(labels(&out), ["user:Hello"]);
 }
+
+/// A conversation file about to go to another worker is read to its end and its row put
+/// there: a poll that follows reads nothing of it.
+#[test]
+fn a_handoff_reads_the_file_and_puts_the_row_at_its_end() {
+    let mut s = setup("adapter-then-outside", OUTSIDE);
+    append(&s.file, OUTSIDE);
+    let size = std::fs::metadata(&s.file).unwrap().len();
+    let mut out = Vec::new();
+    let row = s
+        .mirror
+        .handoff(
+            &s.file,
+            s.runtime,
+            "/tmp/hqc-fixture/adapter-then-outside",
+            Instant::now(),
+            SystemTime::now(),
+            &mut out,
+        )
+        .unwrap();
+    assert!(!out.is_empty(), "what was not read yet goes out");
+    assert_eq!(row.offset, size);
+    assert_eq!(s.mirror.store.get(&s.file).unwrap().unwrap().offset, size);
+    let out = s.mirror.poll(Instant::now(), SystemTime::now());
+    assert!(out.is_empty(), "{:?}", labels(&out));
+    // A line written after is read as any is.
+    assert_eq!(s.mirror.store.get(&s.file).unwrap().unwrap().offset, size);
+}
+
+/// A folder that is not mirrored gets the row too: enabling the mirror on it later does not
+/// bring the history in, as it brings no session that is not the hub's.
+#[test]
+fn a_handoff_of_an_unmirrored_file_still_sets_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Uuid::new_v4();
+    let folder = dir
+        .path()
+        .join("projects/-tmp-hqc-fixture-adapter-then-outside");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{runtime}.jsonl"));
+    std::fs::write(
+        &file,
+        OUTSIDE.replace("0ac7a6fd-7974-49ec-8a6c-8c8d141d6630", &runtime.to_string()),
+    )
+    .unwrap();
+    let size = std::fs::metadata(&file).unwrap().len();
+    let mut mirror = Mirror::new(
+        dir.path().join("projects"),
+        Arc::new(Store::memory()),
+        Arc::new(OwnRecords::default()),
+    );
+    let mut out = Vec::new();
+    let row = mirror
+        .handoff(
+            &file,
+            runtime,
+            "/tmp/hqc-fixture/adapter-then-outside",
+            Instant::now(),
+            SystemTime::now(),
+            &mut out,
+        )
+        .unwrap();
+    assert!(out.is_empty());
+    assert_eq!(
+        (row.offset, row.cwd.as_deref()),
+        (size, Some("/tmp/hqc-fixture/adapter-then-outside"))
+    );
+    mirror.set(PathBuf::from("/tmp/hqc-fixture"), true, vec![]);
+    let out = mirror.poll(Instant::now(), SystemTime::now());
+    assert!(out.is_empty(), "{:?}", labels(&out));
+}
+
+/// The row written for a file about to be put down replaces the one the mirror kept in memory
+/// for that path (an earlier copy's); forgetting drops it, here and on disk.
+#[test]
+fn adopt_replaces_a_kept_row_and_forget_drops_it() {
+    let mut s = setup("adapter-then-outside", OUTSIDE);
+    let old = FileRow {
+        cwd: Some("/tmp/hqc-fixture/adapter-then-outside".into()),
+        offset: 5,
+        ..FileRow::default()
+    };
+    s.mirror.save(&s.file, old.clone()).unwrap();
+    assert_eq!(s.mirror.row(&s.file).unwrap(), old);
+    let new = FileRow {
+        offset: 1234,
+        title: Some("T".into()),
+        ..old
+    };
+    s.mirror.adopt(&s.file, new.clone()).unwrap();
+    assert_eq!(s.mirror.row(&s.file).unwrap(), new);
+    assert_eq!(s.mirror.store.get(&s.file).unwrap(), Some(new));
+    s.mirror.forget(&s.file).unwrap();
+    assert_eq!(s.mirror.store.get(&s.file).unwrap(), None);
+    assert_eq!(s.mirror.row(&s.file).unwrap(), FileRow::default());
+}

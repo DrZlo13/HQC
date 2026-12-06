@@ -158,3 +158,32 @@ it('keeps the session time when a summary names none', () => {
   expect(app.sessions.get('s1')?.title).toBe('renamed');
   expect(app.sessions.get('s1')?.updated_at).toBe('2026-02-02T00:00:00Z');
 });
+
+const moving = { to_worker_id: 'wk2', to_worker: 'Beta', path: '/w/b', step: 'copying' as const, bytes_done: 1, bytes_total: 4 };
+
+it('keeps the move of a session from its summaries, and reads the session again when the move is gone', async () => {
+  const { app, api } = setup(async (id) => info(id, { worker_id: 'wk2', title: 'on the new machine' }));
+  app.sessions.set('s1', info('s1', { worker_id: 'wk1' }));
+  app.mergeSummary([summary('s1', { move: moving })]);
+  expect(app.sessions.get('s1')?.move).toEqual(moving);
+  expect(api.session).not.toHaveBeenCalled();
+  // A summary that still names it changes the progress only.
+  app.mergeSummary([summary('s1', { move: { ...moving, step: 'starting' } })]);
+  expect(app.sessions.get('s1')?.move?.step).toBe('starting');
+  expect(api.session).not.toHaveBeenCalled();
+  // The summary has no `worker_id`: its move over, the session says where it is now.
+  app.mergeSummary([summary('s1')]);
+  expect(app.sessions.get('s1')?.move).toBeUndefined();
+  await vi.waitFor(() => expect(app.sessions.get('s1')?.worker_id).toBe('wk2'));
+  expect(api.session).toHaveBeenCalledTimes(1);
+});
+
+it('reads the session again after the hub forgot its failed move', async () => {
+  const { app, api } = setup(async (id) => info(id, { worker_id: 'wk2' }));
+  (api as Record<string, unknown>).clearMove = vi.fn(async () => {});
+  app.sessions.set('s1', info('s1', { worker_id: 'wk1', move: { ...moving, step: 'failed', failed_at: 'starting', error: 'no agent' } }));
+  await app.clearMove('s1');
+  expect((api as unknown as { clearMove: ReturnType<typeof vi.fn> }).clearMove).toHaveBeenCalledWith('s1');
+  expect(app.sessions.get('s1')?.worker_id).toBe('wk2');
+  expect(app.sessions.get('s1')?.move).toBeUndefined();
+});

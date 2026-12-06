@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { MoveSizeNote, MovingView, formatBytes, type SessionMove } from '../src/ui/MoveParts';
+import { MoveSizeNote, MovingView, formatBytes, type ShownMove } from '../src/ui/MoveParts';
 
 let root: HTMLElement;
 beforeEach(() => {
@@ -23,7 +23,7 @@ const $$ = (sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
 const show = (el: preact.VNode) => act(() => render(el, root));
 const steps = () => $$('.move-step').map((s) => [s.className.replace('move-step is-', ''), s.querySelector('.move-sbody > span')?.textContent]);
 
-const move = (patch: Partial<SessionMove>): SessionMove => ({
+const move = (patch: Partial<ShownMove>): ShownMove => ({
   to_worker_id: 'wk2',
   to_worker: 'Beta',
   path: '/w/kiln-b',
@@ -54,8 +54,8 @@ describe('the size note', () => {
   it('reads "counting…" for both sizes until they are known', async () => {
     await show(<MoveSizeNote to="Beta" from="Alpha" sizes={null} />);
     expect($$('.move-size > div').slice(0, 2).map((d) => d.textContent)).toEqual([
-      'Moves to Beta: the conversation, counting….',
-      'Not moved, deleted on Alpha: subagent histories and saved outputs, counting….',
+      'Moves to Beta: the conversation, counting…',
+      'Not moved, deleted on Alpha: subagent histories and saved outputs, counting…',
     ]);
   });
 });
@@ -74,15 +74,15 @@ describe('the move under way', () => {
     expect($('.move-spin')).toBeNull();
   });
 
-  it('waits for the turn: done steps, the current one with a spinner, the rest empty', async () => {
+  it('stops the agent: done steps, the current one with a spinner, the rest empty', async () => {
     await show(<MovingView move={move({ step: 'waiting', bytes_done: undefined, bytes_total: undefined })} />);
     expect(steps()).toEqual([
-      ['now', 'Waiting for the agent’s turn to end'],
+      ['now', 'Stopping the agent'],
       ['todo', 'Copying the conversation'],
       ['todo', 'Starting the agent on Beta'],
       ['todo', 'Moved: the chat opens on Beta'],
     ]);
-    expect($('.move-sub')!.textContent).toBe('The turn runs to its end, then the agent stops.');
+    expect($('.move-sub')).toBeNull();
     expect($$('.move-spin')).toHaveLength(1);
     expect($('.move-steps')!.getAttribute('aria-live')).toBe('polite');
   });
@@ -133,7 +133,7 @@ describe('the move under way', () => {
   });
 
   it('a failure marks the step the hub names: the wait, the copy, the start', async () => {
-    const at = (failed_at: SessionMove['failed_at'], extra: Partial<SessionMove> = {}) =>
+    const at = (failed_at: ShownMove['failed_at'], extra: Partial<ShownMove> = {}) =>
       show(<MovingView move={move({ step: 'failed', failed_at, error: 'the hub says no', ...extra })} />);
     await at('waiting', { bytes_done: undefined, bytes_total: undefined });
     expect(steps().map((s) => s[0])).toEqual(['fail', 'todo', 'todo', 'todo']);

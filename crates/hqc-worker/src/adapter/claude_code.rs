@@ -792,12 +792,13 @@ impl Drop for RemoveOnDrop {
 /// The task list of resuming transcript `text`. A copy made by a fork has the source's records up
 /// to the cut, keeping their uuids, and the CLI's list of the copy only the tasks made after the
 /// fork: with `fork` set, only the records after the cut are replayed (the whole transcript when
-/// the cut is not in it).
-fn resumed_tasks(text: &str, fork: Option<&ForkFrom>) -> Vec<engine::TaskEntry> {
+/// the cut is not in it). `task_files`: the CLI has task files of the session
+/// ([`paths::has_task_files`]), which the `TaskCreate` replay stands in for.
+fn resumed_tasks(text: &str, fork: Option<&ForkFrom>, task_files: bool) -> Vec<engine::TaskEntry> {
     let after_cut = fork
         .and_then(|f| fork_point(text, &f.at_event_ids))
         .and_then(|(at, _)| line_end(text, &at));
-    resurrected_tasks(&text[after_cut.unwrap_or(0)..])
+    resurrected_tasks(&text[after_cut.unwrap_or(0)..], task_files)
 }
 
 /// Where a fork cuts transcript `text`: the record of the first of `at` (event ids, SPEC §3)
@@ -1408,14 +1409,20 @@ impl ClaudeCodeAdapter {
         // is told, whatever the state: a goal set or ended while hqc did not run the session
         // shows right, and the hub drops it when it has the record (SPEC 0.218). Its task list
         // lives in its own files, which a resume keeps, so the replay of the transcript stands
-        // in for them (SPEC §8.1). The transcript is dropped after this.
+        // in for them (SPEC §8.1); a transcript moved here from another machine has none of
+        // those files. The transcript is dropped after this.
         let mut goal = None;
         let cost_baseline = match transcript.as_ref().filter(|_| resume) {
             Some(p) => match tokio::fs::read_to_string(p).await {
                 Ok(t) => {
                     cron_jobs = resurrected_cron_jobs(&t, chrono::Utc::now().timestamp_millis());
                     goal = hqc_claude_jsonl::last_goal_status(&t);
-                    tasks = resumed_tasks(&t, spec.fork.as_ref());
+                    let task_files = self
+                        .opts
+                        .config_dir
+                        .as_deref()
+                        .is_some_and(|d| paths::has_task_files(d, &uuid));
+                    tasks = resumed_tasks(&t, spec.fork.as_ref(), task_files);
                     hqc_claude_jsonl::last_cost_state(&t)
                 }
                 Err(_) => None,

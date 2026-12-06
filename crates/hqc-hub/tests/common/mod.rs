@@ -122,6 +122,10 @@ pub fn test_timing() -> Timing {
         voice_connect: Duration::from_millis(300),
         voice_idle: Duration::from_millis(400),
         voice_finish: Duration::from_millis(400),
+        move_stall: Duration::from_secs(4),
+        move_part_stall: Duration::from_secs(1),
+        move_start_wait: Duration::from_secs(8),
+        move_answer_wait: Duration::from_secs(4),
     }
 }
 

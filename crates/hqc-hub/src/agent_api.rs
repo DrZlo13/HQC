@@ -300,6 +300,18 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
             "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room or schedule have their own tools; answering a request, a secret and a live card's button are the user's)"
         )));
     };
+    // A move to another machine goes with `hqc_move` and `worker`: only that call carries the
+    // turn's chain into the note that wakes the agent there.
+    if *pattern == "/api/sessions/{id}/move"
+        && a.body
+            .as_ref()
+            .and_then(|b| b.get("worker_id"))
+            .is_some_and(|w| !w.is_null())
+    {
+        return Err(unavailable(format!(
+            "{what} with worker_id: a move to another machine goes with hqc_move and `worker`"
+        )));
+    }
     let class = if raised(method, pattern, a.body.as_ref()) {
         &Class::AlwaysAsk
     } else {
@@ -859,6 +871,21 @@ mod tests {
         assert_eq!(project(json!({"name": "n"})), Ok(Class::Change));
         assert_eq!(
             project(json!({"name": "n", "quick_messages": ["merge it"]})),
+            Ok(Class::AlwaysAsk)
+        );
+    }
+
+    #[test]
+    fn a_move_to_another_machine_is_hqc_move_s() {
+        let c = |b: Value| check(&call("POST", "/api/sessions/x/move", Some(b)));
+        let refused = c(json!({"path": "/w", "worker_id": "0199"})).unwrap_err();
+        assert!(refused.message.contains("hqc_move"), "{}", refused.message);
+        assert_eq!(
+            c(json!({"path": "/w"})).map(|c| c.class),
+            Ok(Class::AlwaysAsk)
+        );
+        assert_eq!(
+            c(json!({"path": "/w", "worker_id": null})).map(|c| c.class),
             Ok(Class::AlwaysAsk)
         );
     }

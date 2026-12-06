@@ -88,8 +88,20 @@ pub async fn codex(codex: Option<&crate::config::CodexConfig>, cwd: &Path) -> Op
 /// finds a moved session's transcript under `<config>/projects` (SPEC §8.1). Without it the hub
 /// does not move the worker's sessions, which would start a new conversation instead.
 pub fn with_moves(caps: &mut Value, config: &Path) {
+    claude_code_flag(caps, config, "moves");
+}
+
+/// `claude_code.transfers: true` when Claude Code's config folder (`config`) exists: the worker
+/// hands a session's conversation file to the hub and takes one from it, for a move to another
+/// worker. Without it the hub does not offer the worker as a side of such a move.
+pub fn with_transfers(caps: &mut Value, config: &Path) {
+    claude_code_flag(caps, config, "transfers");
+}
+
+/// `claude_code.<key>: true` when Claude Code is there and its config folder exists.
+fn claude_code_flag(caps: &mut Value, config: &Path, key: &str) {
     if caps.get("claude_code").is_some() && config.is_dir() {
-        caps["claude_code"]["moves"] = json!(true);
+        caps["claude_code"][key] = json!(true);
     }
 }
 
@@ -216,6 +228,15 @@ mod tests {
         assert!(caps["claude_code"].get("moves").is_none());
         with_moves(&mut caps, dir.path());
         assert_eq!(caps["claude_code"]["moves"], true);
+        assert!(caps["claude_code"].get("transfers").is_none());
+        let mut none = build(None);
+        with_transfers(&mut none, dir.path());
+        assert!(none.get("claude_code").is_none());
+        let mut caps = build(Some("2.1.308"));
+        with_transfers(&mut caps, &dir.path().join("claude"));
+        assert!(caps["claude_code"].get("transfers").is_none());
+        with_transfers(&mut caps, dir.path());
+        assert_eq!(caps["claude_code"]["transfers"], true);
         let mut none = build(None);
         with_sessions_registry(&mut none, dir.path());
         assert!(none.get("claude_code").is_none());

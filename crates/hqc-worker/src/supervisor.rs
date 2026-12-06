@@ -128,7 +128,7 @@ use hqc_proto::frame::{
 
 /// Why `secret.put` and the workspace keys are refused on a worker without them (SPEC 0.147).
 const SECRETS_OFF: &str = "this worker takes no secrets: session_secrets is off in its worker.toml";
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -276,6 +276,8 @@ pub struct Supervisor {
     logins: crate::claude_auth::Logins,
     /// `SIGUSR1` (#220, SPEC 0.256): stop once no agent works, see [`Supervisor::run`].
     drain: Option<CancellationToken>,
+    /// The conversation files handed out and taken in for a move to another worker.
+    transfers: Arc<crate::transfer::Transfers>,
 }
 
 /// The longest a drain waits for the agents' work to end before it stops them anyway.
@@ -333,6 +335,11 @@ enum Cmd {
         task_id: String,
         after: Option<Uuid>,
         before: Option<Uuid>,
+    },
+    /// Whether the session's agent runs, has input queued or waits for a slot: asked by a
+    /// transfer of the session's conversation file, which may only go when it does none of it.
+    Running {
+        reply: oneshot::Sender<bool>,
     },
     /// `session.withdraw`: the owner takes input `event_id` back (SPEC 0.219).
     Withdraw {
@@ -411,7 +418,12 @@ impl Supervisor {
         known: Arc<KnownPaths>,
         created: crate::workspaces::Created,
     ) -> Self {
+        let transfers = {
+            let (url, token) = artifacts.hub();
+            Arc::new(crate::transfer::Transfers::new(url, token.clone()))
+        };
         Self {
+            transfers,
             workspaces: crate::workspaces::Workspaces::new(cfg.clone(), created, link.clone()),
             skills: Arc::new(crate::hub_skills::HubSkills::new(
                 cfg.skills_root.clone(),
@@ -1031,6 +1043,39 @@ impl Supervisor {
                 });
                 return;
             }
+            // A conversation file goes to another worker (design: move a session to another
+            // worker): off the loop, a file is read or written for minutes.
+            HubFrame::SessionTranscriptSize(r) => {
+                let (t, env) = (self.transfers.clone(), self.transfer_env());
+                tokio::spawn(async move { t.size(env, id, r).await });
+                return;
+            }
+            HubFrame::SessionExport(r) => {
+                let (t, env) = (self.transfers.clone(), self.transfer_env());
+                let session = self.sessions.get(&r.session_id).map(|h| h.tx.clone());
+                tokio::spawn(async move {
+                    let running = async move {
+                        let Some(tx) = session else {
+                            return false;
+                        };
+                        let (reply, rx) = oneshot::channel();
+                        // A session task that is gone runs nothing.
+                        tx.send(Cmd::Running { reply }).is_ok() && rx.await.unwrap_or(false)
+                    };
+                    t.export(env, id, r, running).await
+                });
+                return;
+            }
+            HubFrame::SessionImport(r) => {
+                let (t, env) = (self.transfers.clone(), self.transfer_env());
+                tokio::spawn(async move { t.import(env, id, r).await });
+                return;
+            }
+            HubFrame::SessionDropTranscript(r) => {
+                let (t, env) = (self.transfers.clone(), self.transfer_env());
+                tokio::spawn(async move { t.drop_copy(env, id, r).await });
+                return;
+            }
             HubFrame::ClaudeLogin(r) => {
                 let (link, bin, logins) =
                     (self.link.clone(), self.claude_bin(), self.logins.clone());
@@ -1137,6 +1182,15 @@ impl Supervisor {
         }
         if let Err(e) = self.known.insert(folder) {
             tracing::error!(folder = %folder.display(), "known folders not saved: {e:#}");
+        }
+    }
+
+    /// What a transfer frame needs of this worker.
+    fn transfer_env(&self) -> crate::transfer::Env {
+        crate::transfer::Env {
+            link: self.link.clone(),
+            mirror: self.mirror.clone(),
+            roots: self.cfg.allowed_roots.clone(),
         }
     }
 
@@ -1312,7 +1366,11 @@ fn id_of(c: &Cmd) -> String {
         | Cmd::Approval { id, .. }
         | Cmd::Clarify { id, .. }
         | Cmd::Secret { id, .. } => id.clone(),
-        Cmd::Resync | Cmd::Release { .. } | Cmd::Held { .. } | Cmd::Shutdown => String::new(),
+        Cmd::Resync
+        | Cmd::Release { .. }
+        | Cmd::Held { .. }
+        | Cmd::Running { .. }
+        | Cmd::Shutdown => String::new(),
     }
 }
 
@@ -1598,7 +1656,10 @@ impl Session {
                     // A reconnect and a holder of some transcript (any Claude Code on the
                     // machine) are the worker's news, not this agent's work: a `Held` of its
                     // own transcript releases it anyway.
-                    if !matches!(c, Some(Cmd::Resync | Cmd::Held { .. })) {
+                    if !matches!(
+                        c,
+                        Some(Cmd::Resync | Cmd::Held { .. } | Cmd::Running { .. })
+                    ) {
                         self.last_activity = Instant::now();
                     }
                     match c {
@@ -1998,6 +2059,13 @@ impl Session {
                     tracing::info!(session_id = %self.id, %runtime_session_id, "the session was opened outside hqc; releasing it now");
                     self.release().await;
                 }
+            }
+            Cmd::Running { reply } => {
+                let _ = reply.send(
+                    self.state != ProcessState::Stopped
+                        || !self.queue.is_empty()
+                        || self.waiting_slot,
+                );
             }
             Cmd::Shutdown => unreachable!("handled in run"),
         }

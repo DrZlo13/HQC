@@ -703,6 +703,12 @@ export class AppState {
         if (this.project(s.project_id)) void this.refreshSession(s.session_id);
         else unknown = true;
       }
+      // A move to another machine ended or was cleared: the summary has no `worker_id`, and the
+      // folder is another machine's now.
+      if (known.move && !s.move) {
+        this.workspaces.delete(s.project_id);
+        void this.refreshSession(s.session_id);
+      }
       this.sessions.set(s.session_id, {
         ...known,
         project_id: s.project_id,
@@ -731,6 +737,7 @@ export class AppState {
         agent_options: s.agent_options,
         favorite_at: s.favorite_at,
         paused_at: s.paused_at,
+        move: s.move,
       });
     }
     // A session of a project this client does not know, or moved into one: the lists again.
@@ -1594,9 +1601,10 @@ export class AppState {
     return s;
   }
 
-  /** Moves the session to folder `path` of its worker, in `project` or a new one (a new
-   *  project joins the rail); its list follows it there. */
-  async moveSession(sessionId: string, body: { path: string; project?: string; create?: boolean }): Promise<SessionInfo> {
+  /** Moves the session to folder `path` of its worker, or of the worker `worker_id`, in `project`
+   *  or a new one (a new project joins the rail); its list follows it there. A move to another
+   *  worker goes on after this returns, in the session's `move`. */
+  async moveSession(sessionId: string, body: { path: string; project?: string; create?: boolean; worker_id?: string }): Promise<SessionInfo> {
     const s = await this.api.moveSession(sessionId, body);
     if (!this.project(s.project_id)) {
       for (const p of await this.api.projects()) this.placeProject(p);
@@ -1605,6 +1613,15 @@ export class AppState {
     this.workspaces.delete(s.project_id);
     this.edited();
     return s;
+  }
+
+  /** Ends the hub's record of a failed move to another machine. A move that failed after the
+   *  session passed to the new machine leaves it there, so the session is read again. */
+  async clearMove(sessionId: string): Promise<void> {
+    await this.api.clearMove(sessionId);
+    const s = this.sessions.get(sessionId);
+    if (s) this.workspaces.delete(s.project_id);
+    await this.refreshSession(sessionId);
   }
 
   /** The user's messages a fork is being made before, by event id: the hub copies the

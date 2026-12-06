@@ -5129,13 +5129,19 @@ fn apply_task_result(
 /// a copy's resume passes only what follows its cut, SPEC §8.1): the main
 /// agent's (not a sidechain's) `TodoWrite`, `TaskCreate`, `TaskUpdate` and `TaskList` calls
 /// whose results did not fail, applied in order by [`apply_task_result`]. Only the lines that can
-/// matter are parsed, as for [`resurrected_cron_jobs`].
-pub fn resurrected_tasks(transcript: &str) -> Vec<TaskEntry> {
-    const TOOLS: [&str; 4] = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"];
+/// matter are parsed, as for [`resurrected_cron_jobs`]. The CLI takes the `TodoWrite` list from
+/// the transcript, but keeps the `TaskCreate` one in its own files; without them
+/// (`task_files: false`) only the `TodoWrite` calls count.
+pub fn resurrected_tasks(transcript: &str, task_files: bool) -> Vec<TaskEntry> {
+    let tools: &[&str] = if task_files {
+        &["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"]
+    } else {
+        &["TodoWrite"]
+    };
     let mut calls: HashMap<String, (String, Value)> = HashMap::new();
     let mut list = Vec::new();
     for line in transcript.lines() {
-        let is_call = TOOLS.iter().any(|t| line.contains(&format!("\"{t}\"")));
+        let is_call = tools.iter().any(|t| line.contains(&format!("\"{t}\"")));
         let is_result =
             line.contains("\"tool_result\"") && calls.keys().any(|id| line.contains(id.as_str()));
         if !is_call && !is_result {
@@ -5151,7 +5157,7 @@ pub fn resurrected_tasks(transcript: &str) -> Vec<TaskEntry> {
             Some("assistant") => {
                 for b in blocks(&v).iter().filter(|b| b["type"] == "tool_use") {
                     if let (Some(tool), Some(id)) = (
-                        b["name"].as_str().filter(|n| TOOLS.contains(n)),
+                        b["name"].as_str().filter(|n| tools.contains(n)),
                         b["id"].as_str(),
                     ) {
                         calls.insert(id.to_owned(), (tool.to_owned(), b["input"].clone()));

@@ -5,14 +5,16 @@ import { goUp, onBack } from '../nav';
 import {
   parseWorkspaceConflict,
   type Candidate,
+  type MoveSize,
   type Project,
   type SessionInfo,
+  type SessionMove,
   type Workspace,
   type WorkspaceInspection,
 } from '../proto';
 import { colorHex, colorLabel, themeVars } from '../theme';
 import { FolderPicker, LISTING_CAP, makeDirCache, type DirCache, type PickedFolder, type TakenFolder } from './FolderPicker';
-import { MovingView, MoveSizeNote } from './MoveParts';
+import { MovingView, MoveSizeNote, type ShownMove } from './MoveParts';
 import { AppearanceDialog, ProjectGlyph, projectName } from './Appearance';
 import { useIsPhone, useSubscription } from './hooks';
 import { QuickMessagesEditor } from './QuickMessagesEditor';
@@ -726,12 +728,19 @@ function AddWorkspace({
 /** The `project` value of a new project (a project id is a UUID). */
 const NEW_PROJECT = '@new';
 
-/** A machine the session can move to: the same fields the hub's worker list has. */
-export type MoveMachine = Pick<WorkerInfo, 'id' | 'name' | 'status'>;
+/** A machine of the window's menu: the hub's worker, and why it cannot be chosen when it cannot
+ *  (a machine other than the session's must be online and carry out a move, which only a
+ *  worker that says `claude_code.transfers` does). */
+type MoveMachine = Pick<WorkerInfo, 'id' | 'name' | 'status'> & { reason?: string };
 
 /** The last component of a path. */
 function lastPart(p: string): string {
   return p.replace(/\/+$/, '').split('/').pop() || p;
+}
+
+/** The project, folder and machine a session stands in. */
+function whereIs(s: SessionInfo) {
+  return { project_id: s.project_id, workspace_id: s.workspace_id, worker_id: s.worker_id ?? '' };
 }
 
 /** "Move session" (SPEC §6): one window for the project (one of the user's or a new one
@@ -741,27 +750,46 @@ function lastPart(p: string): string {
  *  (`FolderPicker`); a folder another project holds is shown taken, and a folder the machine
  *  lacks is made by the move. The session then continues there, with its next input. A phone
  *  shows two steps: the projects, then the folder. While the request runs the window shows
- *  "Moving…", and a failure in its place with Close and Back. */
+ *  "Moving…", and a failure in its place with Close and Back.
+ *
+ *  A move to another machine goes on after the hub took it: the window follows the session's
+ *  `move` (so it shows the same in every window and after a reload), ends with "Moved" once the
+ *  field is gone and the session is on the new machine, and keeps a failure, with Close and Back,
+ *  until Back ends the hub's record of it. The folder must exist there already. */
 export function MoveSession({
   app,
   session,
   project: initial,
-  machines,
   onDone,
 }: {
   app: AppState;
   session: SessionInfo;
   /** The project chosen when the window opens. */
   project?: string;
-  /** The machines the window offers, the session's own by default. */
-  machines?: MoveMachine[];
   onDone: () => void;
 }) {
   const phone = useIsPhone();
-  const own = session.worker_id ?? '';
-  // By default the session's own machine, online unless its service session says otherwise.
+  // Where the session is, as far as the window goes by it: the head keeps saying where the
+  // session was while it moves and after it, and the machine it stands on is the one a move
+  // to another machine is told apart from. Read from the session again once no move is shown.
+  const [origin, setOrigin] = useState(() => whereIs(session));
+  const own = origin.worker_id;
+  // The owner's machines; until they are read (or when they cannot be), only the session's own,
+  // online unless its service session says otherwise.
+  const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
+  useEffect(() => {
+    app.api.workers().then(setWorkers, () => {});
+  }, [app]);
   const ownOnline = app.workerSessions().find((x) => x.worker_id === own)?.state !== 'worker_offline';
-  const offered = machines ?? [{ id: own, name: app.workerName(own) ?? own, status: ownOnline ? 'online' : 'offline' }];
+  const listed = workers ?? [];
+  const offered: MoveMachine[] = (listed.some((w) => w.id === own) ? listed : [{ id: own, name: app.workerName(own) ?? own, status: ownOnline ? 'online' : 'offline' }, ...listed]).map(
+    (w) => ({
+      id: w.id,
+      name: w.name,
+      status: w.status,
+      reason: w.status !== 'online' ? 'offline' : w.id !== own && !w.capabilities?.claude_code?.transfers ? 'update the worker' : undefined,
+    }),
+  );
   const machineName = (id: string) => offered.find((m) => m.id === id)?.name ?? app.workerName(id) ?? id;
 
   // `null`: nothing chosen yet; `NEW_PROJECT`: a new project named after the folder.
@@ -781,8 +809,20 @@ export function MoveSession({
   const [busy, setBusy] = useState(false);
   // Why the request failed: the window then shows it, with Close and Back.
   const [failure, setFailure] = useState<ReturnType<typeof addError> | null>(null);
-  // The hub said the folder is missing, though the listing had it: the move makes it.
+  // The hub said the folder is missing, though the listing had it: the move makes it (inside one
+  // machine; on another it must be there already).
   const [missing, setMissing] = useState(false);
+  // What a move to another machine carries, for the note of the pane; `null` while the hub counts,
+  // `sizeError` when it could not.
+  const [size, setSize] = useState<MoveSize | null>(null);
+  const [sizeError, setSizeError] = useState<string | null>(null);
+  // The move the hub's answer carried, kept until the session object of this window has it too.
+  const [answered, setAnswered] = useState<SessionMove | undefined>();
+  // The last move this window saw, for the head and the "Moved" step once the session's `move`
+  // is gone.
+  const lastMove = useRef<SessionMove | undefined>(undefined);
+  // Why the hub did not end its record of a failed move.
+  const [backError, setBackError] = useState<string | null>(null);
   // The folder named after the project, offered when it has none on the machine: `fresh`
   // when the machine has no such folder yet (the move makes it). `looking`: not known yet.
   const [named, setNamed] = useState<{ path: string; fresh: boolean } | null>(null);
@@ -880,6 +920,25 @@ export function MoveSession({
     );
   };
   useEffect(load, [app]);
+  // The hub's answer is only for the gap before the session object has the move.
+  useEffect(() => {
+    if (session.move) setAnswered(undefined);
+  }, [session.move]);
+  // A move to another machine counts what it carries when it is chosen.
+  const across = worker !== own;
+  useEffect(() => {
+    if (!across) return;
+    let current = true;
+    setSize(null);
+    setSizeError(null);
+    app.api.moveSize(session.id).then(
+      (v) => current && setSize(v),
+      (e) => current && setSizeError((e as Error).message),
+    );
+    return () => {
+      current = false;
+    };
+  }, [across]);
   // A press outside the machine menu closes it.
   useEffect(() => {
     if (!menu) return;
@@ -888,8 +947,22 @@ export function MoveSession({
     return () => removeEventListener('pointerdown', away);
   }, [menu]);
 
+  // The move this window shows: the session's own; between the hub's answer and the session
+  // object reaching the window, the answer's; once the field is gone and the session is on the
+  // machine it moved to, "Moved".
+  const following = session.move ?? (answered && session.worker_id !== answered.to_worker_id ? answered : undefined);
+  if (following) lastMove.current = following;
+  const moved = !following && lastMove.current !== undefined && session.worker_id === lastMove.current.to_worker_id;
+  const shown: ShownMove | undefined = following ?? (moved ? { ...lastMove.current!, step: 'moved' } : undefined);
+  // A move that failed after its switch (the agent did not start) leaves the session on the new
+  // machine: once the failure is dismissed, that is where the session is.
+  useEffect(() => {
+    if (shown || busy) return;
+    const now = whereIs(session);
+    setOrigin((o) => (o.project_id === now.project_id && o.workspace_id === now.workspace_id && o.worker_id === now.worker_id ? o : now));
+  }, [session.project_id, session.workspace_id, session.worker_id, !!shown, busy]);
   const workspaces = all ?? [];
-  const ownWorkspace = workspaces.find((x) => x.id === session.workspace_id);
+  const ownWorkspace = workspaces.find((x) => x.id === origin.workspace_id);
   const projectLabel = (id: string) => {
     const p = app.project(id);
     return p ? projectName(p) : 'another project';
@@ -928,10 +1001,9 @@ export function MoveSession({
         ? { ok: false, text: `Pick a folder inside ${pick.roots.map(homePath).join(', ')}` }
         : blocked?.off
           ? { ok: false, text: 'Pick another folder' }
-          : worker !== own
-            ? // The hub moves a session only within its worker: a path sent for another
-              // machine would be made on the session's own.
-              { ok: false, text: 'Moving to another machine is not available yet' }
+          : across && (missing || pick?.exists === false)
+            ? // A move to another machine makes no folder there.
+              { ok: false, text: `The folder is not on ${machineName(worker)}: pick one that is` }
             : { ok: true, text: '' };
   // The folder is made by the move when the machine lacks it.
   const createFolder = state.ok && (missing || pick?.exists === false);
@@ -941,12 +1013,15 @@ export function MoveSession({
     setFailure(null);
     setMissing(false);
     try {
-      await app.moveSession(session.id, {
+      const moving = await app.moveSession(session.id, {
         path: picked,
         project: project === NEW_PROJECT ? undefined : (project ?? undefined),
         create: createFolder || undefined,
+        worker_id: across ? worker : undefined,
       });
-      onDone();
+      // The move to another machine goes on: the window follows it.
+      if (across && moving.move) setAnswered(moving.move);
+      else onDone();
     } catch (err) {
       if (err instanceof ApiError && err.code === 'path_not_found') setMissing(true);
       else setFailure(addError(err, app));
@@ -1030,12 +1105,11 @@ export function MoveSession({
   const machineMenu = () => (
     <div class="move-mmenu" role="menu">
       {offered.map((m) => {
-        const online = m.status === 'online';
         const n = project && project !== NEW_PROJECT ? ready(workspaces, project, m.id).length : null;
-        const sub = !online ? 'offline' : n === null ? '' : n ? `${n} folder${n > 1 ? 's' : ''}` : 'no folder';
+        const sub = m.reason ?? (n === null ? '' : n ? `${n} folder${n > 1 ? 's' : ''}` : 'no folder');
         return (
-          <button key={m.id} type="button" role="menuitem" class="move-mrow" disabled={!online} onClick={() => choose(project!, m.id, workspaces)}>
-            <span class={`move-mdot ${online ? '' : 'is-off'}`} />
+          <button key={m.id} type="button" role="menuitem" class="move-mrow" disabled={!!m.reason} onClick={() => choose(project!, m.id, workspaces)}>
+            <span class={`move-mdot ${m.reason ? 'is-off' : ''}`} />
             <span class="move-mtext">
               <span class="move-mname">
                 <span>{m.name}</span>
@@ -1121,8 +1195,13 @@ export function MoveSession({
     }
     const proj = project === NEW_PROJECT ? undefined : app.project(project);
     const listed = project === NEW_PROJECT ? [] : ready(workspaces, project, worker);
-    const elsewhere =
-      worker !== own ? <MoveSizeNote to={machineName(worker)} from={machineName(own)} sizes={null} /> : null;
+    const elsewhere = !across ? null : sizeError ? (
+      <div class="move-note is-error" role="alert">
+        Could not count what moves: {sizeError}
+      </div>
+    ) : (
+      <MoveSizeNote to={machineName(worker)} from={machineName(own)} sizes={size} />
+    );
     const head = (
       <div class="move-pane-headrow">
         <div class="move-pane-head">
@@ -1200,8 +1279,22 @@ export function MoveSession({
     );
   };
 
+  /** Back from a failure: in the window, the choice again; of a move to another machine, the
+   *  hub's record of it ends first. */
+  const back = async () => {
+    setBackError(null);
+    if (!shown) return setFailure(null);
+    lastMove.current = undefined;
+    try {
+      await app.clearMove(session.id);
+      setAnswered(undefined);
+    } catch (err) {
+      setBackError((err as Error).message);
+    }
+  };
+
   const onProjectStep = phone && (step === 'project' || !project);
-  const p = app.project(session.project_id);
+  const p = app.project(origin.project_id);
   const fromFolder = ownWorkspace ? lastPart(ownWorkspace.path) : '';
   return (
     <div
@@ -1211,14 +1304,14 @@ export function MoveSession({
     >
       <section
         ref={box}
-        class={`move-dialog ${!phone && (busy || failure) ? 'is-moving' : ''}`}
+        class={`move-dialog ${!phone && (busy || failure || shown) ? 'is-moving' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label="Move session"
         style={p ? themeVars(colorHex(p.color), app.theme()) : undefined}
       >
         <header class="move-head">
-          {phone && !onProjectStep && !busy && !failure && (
+          {phone && !onProjectStep && !busy && !failure && !shown && (
             <button type="button" class="icon-btn move-back" aria-label="Back to projects" onClick={() => setStep('project')}>
               <IconBack size={20} />
             </button>
@@ -1228,14 +1321,18 @@ export function MoveSession({
             <div class="move-route">
               <span class="move-k">from</span>
               <span class="move-rv">
-                <b>{projectLabel(session.project_id)}</b>
+                <b>{projectLabel(origin.project_id)}</b>
                 {fromFolder && ` › ${fromFolder}`} · <b>{machineName(own)}</b>
               </span>
             </div>
             <div class="move-route">
               <span class="move-k">to</span>
               <span class="move-rv">
-                {state.ok ? (
+                {shown ? (
+                  <>
+                    {lastPart(shown.path)} · <b>{shown.to_worker}</b>
+                  </>
+                ) : state.ok ? (
                   <>
                     <b>{chosenName}</b> › {lastPart(picked)}
                     {createFolder && (
@@ -1262,6 +1359,15 @@ export function MoveSession({
         <div class="move-body">
           {busy ? (
             <MovingView />
+          ) : shown ? (
+            <>
+              <MovingView move={shown} />
+              {backError && (
+                <div class="move-note is-error" role="alert">
+                  {backError}
+                </div>
+              )}
+            </>
           ) : failure ? (
             <MovingView
               error={
@@ -1285,12 +1391,17 @@ export function MoveSession({
         </div>
         {!busy && (
           <footer class="move-foot">
-            {failure ? (
+            {shown && shown.step !== 'failed' ? (
+              // The move goes on whether the window stays or not.
+              <button type="button" class={`btn ${moved ? 'btn-primary' : 'btn-ghost'} btn-cancel-move`} onClick={onDone}>
+                Close
+              </button>
+            ) : shown || failure ? (
               <>
                 <button type="button" class="btn btn-ghost btn-cancel-move" onClick={onDone}>
                   Close
                 </button>
-                <button type="button" class="btn btn-primary btn-move-back" onClick={() => setFailure(null)}>
+                <button type="button" class="btn btn-primary btn-move-back" onClick={() => void back()}>
                   Back
                 </button>
               </>

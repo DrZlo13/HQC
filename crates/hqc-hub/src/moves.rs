@@ -81,12 +81,14 @@ const MAX_STORE_PAUSE: Duration = Duration::from_secs(60);
 struct MoveArgs {
     path: String,
     project: Option<String>,
+    /// The name or id of another worker of the owner: the session moves to that machine.
+    worker: Option<String>,
 }
 
-/// `hqc_move(path, project?)` (SPEC §7): `{address, project, path}`. The calling session,
-/// run by hqc (`locked_by: hqc`), in a turn whose chain is not capped to `ask` (SPEC §7.1;
-/// a person's turn has no cap of its own, but one that carries buffered messages of a session
-/// in `ask` has theirs), whatever the session's own mode, looks at the folder with
+/// `hqc_move(path, project?, worker?)` (SPEC §7): `{address, project, path}`; with `worker`, a
+/// move to another machine always through the owner's card, `{project, path, worker,
+/// after_turn: true}` once allowed ([`crate::transfers`]). The calling session, run by hqc
+/// (`locked_by: hqc`), whatever its mode, looks at the folder with
 /// `fs.stat` on the connection the call came by ([`Answer::Wait`]), creating nothing
 /// ([`target`]). Into a ready workspace of the owner in the environment of its folder now it
 /// moves at once by [`move_session`]; anything else that would not be refused anyway
@@ -142,6 +144,27 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     // Off the connection's loop: the worker answers `fs.stat` on the connection the call came by.
     let (app, caller, request_id) = (app.clone(), caller.clone(), c.request_id.clone());
     Ok(Answer::Wait(Box::pin(async move {
+        // Another machine: always the owner's card, never a move at once ([`across`]).
+        if let Some(to) = across_worker(&app, &caller, a.worker.as_deref()).await? {
+            crate::transfers::refuse_if_moving(&app, caller.id).map_err(tool_error)?;
+            let plan = crate::transfers::check(&app, &caller, to, &a.path, a.project.as_deref())
+                .await
+                .map_err(tool_error)?;
+            let turn = serde_json::to_value(turn).map_err(internal)?;
+            let description = across_description(&caller, &plan);
+            ask_owner(
+                &app,
+                &caller,
+                &request_id,
+                &plan.path,
+                a.project.as_deref(),
+                to,
+                &description,
+                turn,
+            )
+            .await?;
+            return Ok(None);
+        }
         match target(&app, &caller, &a.path).await? {
             Target::Workspace(path) => {
                 let project = a.project.as_deref();
@@ -170,6 +193,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
                     &request_id,
                     &path,
                     project,
+                    caller.worker_id.unwrap_or_default(),
                     &description,
                     turn,
                 )
@@ -178,6 +202,80 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             }
         }
     })))
+}
+
+/// The worker `hqc_move` names (`worker`, an id or a name of one of the owner's workers) when it
+/// is not the session's own: the session moves to that machine. A name that two workers carry is
+/// refused with their ids; no worker of that name is `not_found`.
+async fn across_worker(
+    app: &AppState,
+    caller: &SessionRow,
+    named: Option<&str>,
+) -> Result<Option<Uuid>, McpError> {
+    let Some(named) = named.map(str::trim) else {
+        return Ok(None);
+    };
+    let workers = db::workers_of(&app.db, caller.owner_id)
+        .await
+        .map_err(internal)?;
+    let by_id = named.parse::<Uuid>().ok();
+    let found: Vec<&db::WorkerRow> = workers
+        .iter()
+        .filter(|w| Some(w.id) == by_id || w.name == named)
+        .collect();
+    match found.as_slice() {
+        [] => Err(McpError::new(
+            error_code::NOT_FOUND,
+            format!("no worker {named:?} of yours"),
+        )),
+        [w] if Some(w.id) == caller.worker_id => Ok(None),
+        [w] => Ok(Some(w.id)),
+        many => Err(McpError::new(
+            error_code::INVALID_ARGS,
+            format!(
+                "{} workers are called {named:?}; name one by its id: {}",
+                many.len(),
+                many.iter()
+                    .map(|w| w.id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
+/// What the owner's card says of a move to another machine.
+fn across_description(s: &SessionRow, plan: &crate::transfers::Plan) -> String {
+    let mut text = format!(
+        "The agent asks to move this session to the machine {} ({}), {}:\n{}\nOnly the \
+         conversation moves; its files and task list stay on {}, and the folder on {} must be \
+         in the state the agent expects. The conversation file on {}, with the subagents' \
+         histories and saved outputs next to it, is deleted once the move is done.",
+        plan.to.name,
+        plan.to.os,
+        plan.lands,
+        plan.path,
+        plan.from.name,
+        plan.to.name,
+        plan.from.name,
+    );
+    if s.subagents > 0 || s.background_tasks > 0 {
+        text.push_str(
+            "\nIts background commands and subagents are stopped by the move and do not come \
+             along.",
+        );
+    }
+    if plan.mirrored {
+        text.push_str(
+            "\nThe folder becomes a mirrored workspace: Claude Code sessions in it are imported \
+             into hqc.",
+        );
+    }
+    text.push_str(&format!(
+        "\nThe agent will have the keys and rules of {}.",
+        plan.to.name
+    ));
+    text
 }
 
 /// After a move of the calling session: the owner's input "you moved to …" in its queue, once
@@ -351,15 +449,17 @@ async fn target(app: &AppState, s: &SessionRow, path: &str) -> Result<Target, Mc
 /// The owner is asked about the move of `s` into `path` (SPEC §7, §10.1): an `approval.request`
 /// of the hub in the session's feed with `description` and the options `once` / `deny`, and an
 /// open request of kind [`KIND`] keyed by the call's `request_id`, which keeps what the move
-/// needs (`move`: the path, the project, the chain of the call's turn). No expiry; a repeat of
+/// needs (`move`: the path, the project, the worker it lands on, the chain of the call's turn). No expiry; a repeat of
 /// the call opens none and stores no second event. One card per session: while a request of
 /// another call waits, the call is `unavailable`.
+#[allow(clippy::too_many_arguments)]
 async fn ask_owner(
     app: &AppState,
     s: &SessionRow,
     request_id: &str,
     path: &str,
     project: Option<&str>,
+    worker: Uuid,
     description: &str,
     turn: Value,
 ) -> Result<(), McpError> {
@@ -373,7 +473,7 @@ async fn ask_owner(
         ],
     });
     let mut stored = payload.clone();
-    stored["move"] = json!({"path": path, "project": project, "turn": turn});
+    stored["move"] = json!({"path": path, "project": project, "turn": turn, "worker_id": worker});
     hqc_proto::replace_nul_json(&mut stored);
     {
         // Held until the request is stored: parallel calls of one session open one card.
@@ -425,9 +525,15 @@ async fn ask_owner(
 /// [`MAX_STORE_PAUSE`]; the move is not carried out again from here (only a hub started anew
 /// does that, [`after_hello`]), and the result is delivered once stored.
 pub fn allowed(app: &AppState, p: PendingRow) {
+    carry_out_later(app, p, false);
+}
+
+/// [`allowed`], for a request the previous hub process left (`restarted`): a move to another
+/// machine is not carried out then ([`carry_out`]).
+fn carry_out_later(app: &AppState, p: PendingRow, restarted: bool) {
     let app = app.clone();
     tokio::spawn(async move {
-        let r = match carry_out(&app, &p).await {
+        let r = match carry_out(&app, &p, restarted).await {
             Ok(v) => McpResult::ok(&p.request_id, v),
             Err(e) => McpResult::err(&p.request_id, &e.code, e.message),
         };
@@ -484,11 +590,15 @@ pub fn after_hello(app: &AppState, worker_id: Uuid) {
         .unwrap_or_default();
     for p in rows {
         tracing::info!(session_id = %p.session_id, request_id = %p.request_id, "an allowed hqc_move carried out after the hub restarted");
-        allowed(app, p);
+        carry_out_later(app, p, true);
     }
 }
 
-async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
+/// The move the owner allowed. To another machine ([`crate::transfers::begin`]) it only starts: the
+/// call is answered at once, `after_turn`, and the session's agent stops when its turn ends. The
+/// call of a request the previous hub process left would start it again with no one to tell the
+/// agent how it went, so it is told to ask again.
+async fn carry_out(app: &AppState, p: &PendingRow, restarted: bool) -> Result<Value, McpError> {
     let m = &p.payload["move"];
     let path = m["path"]
         .as_str()
@@ -497,6 +607,41 @@ async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
         .await
         .map_err(internal)?
         .ok_or_else(|| McpError::new(error_code::UNAVAILABLE, "the session is gone"))?;
+    let to = m["worker_id"]
+        .as_str()
+        .and_then(|w| w.parse::<Uuid>().ok())
+        .filter(|w| Some(*w) != p.worker_id);
+    if let Some(to) = to {
+        if restarted {
+            return Err(McpError::new(
+                error_code::UNAVAILABLE,
+                "the hub restarted; ask again",
+            ));
+        }
+        let turn: Option<Chain> = serde_json::from_value(m["turn"].clone()).map_err(internal)?;
+        let job = crate::transfers::begin(
+            app,
+            &s,
+            crate::transfers::Request {
+                to_worker: to,
+                path: path.to_string(),
+                project: m["project"].as_str().map(str::to_string),
+                from_agent: true,
+                turn,
+                decided: Some(path.to_string()),
+            },
+        )
+        .await
+        .map_err(tool_error)?;
+        // No address: the session's slug in the new project is chosen when it switches, and the
+        // note to the agent after the move names it.
+        return Ok(json!({
+            "project": job.project_label,
+            "path": job.path,
+            "worker": job.to_name,
+            "after_turn": true,
+        }));
+    }
     let moved = move_session(app, &s, path, m["project"].as_str(), true, Some(path))
         .await
         .map_err(tool_error)?;
@@ -530,8 +675,9 @@ pub fn cancelled(request_id: &str, reason: CancelReason) -> Value {
 /// An error of [`move_session`] as the tool's (SPEC §7), after `spawn`'s: a folder the worker
 /// refuses or cannot make and a project that does not fit the folder are `invalid_args` with
 /// the reason, an overlap `invalid_args` naming `workspace_conflict`, an unknown project
-/// `not_found`, a session or worker that cannot move now `unavailable`.
-fn tool_error(e: ApiError) -> McpError {
+/// `not_found`, a session or worker that cannot move now, a provider the new worker does not
+/// allow and a worker that is busy or does not answer `unavailable` with the reason.
+pub(crate) fn tool_error(e: ApiError) -> McpError {
     match e {
         ApiError::NotFound => McpError::new(error_code::NOT_FOUND, "no such project"),
         ApiError::ConflictWith(code @ "workspace_conflict", m, _) => {
@@ -543,6 +689,12 @@ fn tool_error(e: ApiError) -> McpError {
         ApiError::Conflict(_, m) | ApiError::ConflictWith(_, m, _) => {
             McpError::new(error_code::UNAVAILABLE, m)
         }
+        // A provider the new worker does not allow, a worker's busy queue and a worker that does
+        // not answer are the state of the machines, with a message the agent can tell the user.
+        ApiError::Unprocessable(_, m) | ApiError::Limited(_, m) => {
+            McpError::new(error_code::UNAVAILABLE, m)
+        }
+        e @ ApiError::WorkerTimeout => McpError::new(error_code::UNAVAILABLE, e.to_string()),
         other => internal(other),
     }
 }
@@ -554,7 +706,7 @@ pub struct Moved {
     pub workspace: db::WorkspaceRow,
 }
 
-fn unavailable(message: &str) -> ApiError {
+pub(crate) fn unavailable(message: &str) -> ApiError {
     ApiError::Conflict("unavailable", message.into())
 }
 
@@ -570,6 +722,7 @@ pub async fn move_session(
     create: bool,
     decided: Option<&str>,
 ) -> ApiResult<Moved> {
+    crate::transfers::refuse_if_moving(app, s.id)?;
     let worker = movable(app, s).await?;
     if create {
         // Before the worker makes the folder: a refused move leaves none.
@@ -590,52 +743,9 @@ pub async fn move_session(
         .ok_or(ApiError::NotFound)?;
     // The row may have changed during the worker's round-trip.
     movable(app, &s).await?;
-    let wanted = match project {
-        Some(p) => Some(owner_project(app, s.owner_id, p).await?),
-        None => None,
-    };
-    let ws = match db::overlapping_workspace(&app.db, worker.id, &path).await? {
-        Some(w) if w.path == path && w.owner_id == s.owner_id => {
-            if let Some(p) = wanted.as_ref().filter(|p| p.id != w.project_id) {
-                return Err(ApiError::BadRequest(format!(
-                    "{path} is a workspace of another project, not of {}",
-                    p.slug
-                )));
-            }
-            ready(&w)?;
-            // The worker has just found the folder there (SPEC 0.282).
-            if w.missing {
-                crate::rules::answered(app, w.id, false).await?;
-            }
-            w
-        }
-        Some(x) => return Err(api::workspace_conflict(app, &path, &x).await?),
-        None => {
-            let project = match wanted {
-                Some(p) => p,
-                None => new_project(app, &s, &path).await?,
-            };
-            let ws = api::workspace_insert(
-                app,
-                db::NewWorkspace {
-                    project_id: project.id,
-                    owner_id: s.owner_id,
-                    worker_id: worker.id,
-                    path: &path,
-                    label: "",
-                    mirror_enabled: true,
-                    source: db::Source::Dir,
-                    ephemeral: None,
-                },
-            )
-            .await?;
-            tracing::info!(workspace_id = %ws.id, project_id = %ws.project_id, path = %ws.path, "workspace added for a move");
-            ws
-        }
-    };
-    let project = db::project(&app.db, ws.project_id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    let mut tx = app.db.begin().await?;
+    let (ws, project) = folder_on(app, &mut tx, worker.id, &s, &path, project).await?;
+    tx.commit().await?;
     // A session there already is a repeat: it is not moved again. What follows goes out
     // again, as the first call may have ended before it (the client went away, a database
     // error); none of it changes anything twice.
@@ -685,6 +795,68 @@ pub async fn move_session(
     })
 }
 
+/// The workspace of the owner's on `worker` at exactly `path` and its project, or a new `dir`
+/// workspace there, mirrored, in `project` or a new project named after the folder: where a move
+/// of `s` there lands. `project`, when given, must be the project of a workspace that is there.
+/// What it makes is written in `tx`, which the caller commits.
+pub(crate) async fn folder_on(
+    app: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    worker: Uuid,
+    s: &SessionRow,
+    path: &str,
+    project: Option<&str>,
+) -> ApiResult<(db::WorkspaceRow, db::ProjectRow)> {
+    let wanted = match project {
+        Some(p) => Some(owner_project(app, s.owner_id, p).await?),
+        None => None,
+    };
+    let ws = match db::overlapping_workspace(&mut **tx, worker, path).await? {
+        Some(w) if w.path == path && w.owner_id == s.owner_id => {
+            if let Some(p) = wanted.as_ref().filter(|p| p.id != w.project_id) {
+                return Err(ApiError::BadRequest(format!(
+                    "{path} is a workspace of another project, not of {}",
+                    p.slug
+                )));
+            }
+            ready(&w)?;
+            // The worker has just found the folder there (SPEC 0.282).
+            if w.missing {
+                crate::rules::answered(app, w.id, false).await?;
+            }
+            w
+        }
+        Some(x) => return Err(api::workspace_conflict(app, path, &x).await?),
+        None => {
+            let project = match wanted {
+                Some(p) => p,
+                None => new_project(tx, s, path).await?,
+            };
+            let ws = api::workspace_insert_in(
+                app,
+                tx,
+                db::NewWorkspace {
+                    project_id: project.id,
+                    owner_id: s.owner_id,
+                    worker_id: worker,
+                    path,
+                    label: "",
+                    mirror_enabled: true,
+                    source: db::Source::Dir,
+                    ephemeral: None,
+                },
+            )
+            .await?;
+            tracing::info!(workspace_id = %ws.id, project_id = %ws.project_id, path = %ws.path, "workspace added for a move");
+            ws
+        }
+    };
+    let project = db::project(&mut **tx, ws.project_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((ws, project))
+}
+
 /// Workspace `w` takes the session, as for a new session (T45): a clone that runs or failed
 /// has no folder to run in, `409 workspace_not_ready`.
 fn ready(w: &db::WorkspaceRow) -> ApiResult<()> {
@@ -705,6 +877,19 @@ fn ready(w: &db::WorkspaceRow) -> ApiResult<()> {
 /// alike (SPEC §7, §9.2): archived, not a Claude Code session, a subagent running; `409`
 /// (`archived`, `unavailable`).
 pub fn may_move(s: &SessionRow) -> ApiResult<()> {
+    may_move_across(s)?;
+    // A background subagent outlives the turn: the agent, and its input with it, would wait in
+    // its old folder for it. The hub sees only the count, so a foreground one refuses too.
+    if s.subagents > 0 {
+        return Err(unavailable(
+            "a subagent of the session is still running: move once it has ended",
+        ));
+    }
+    Ok(())
+}
+
+/// [`may_move`] without the subagents: a move to another worker stops them, as a pause does.
+pub(crate) fn may_move_across(s: &SessionRow) -> ApiResult<()> {
     if s.archived {
         return Err(ApiError::Conflict(
             "archived",
@@ -713,13 +898,6 @@ pub fn may_move(s: &SessionRow) -> ApiResult<()> {
     }
     if s.system || s.runtime != "claude_code" {
         return Err(unavailable("only a Claude Code session can move"));
-    }
-    // A background subagent outlives the turn: the agent, and its input with it, would wait in
-    // its old folder for it. The hub sees only the count, so a foreground one refuses too.
-    if s.subagents > 0 {
-        return Err(unavailable(
-            "a subagent of the session is still running: move once it has ended",
-        ));
     }
     Ok(())
 }
@@ -770,12 +948,23 @@ async fn refused(
     project: Option<&str>,
 ) -> ApiResult<(String, bool)> {
     let worker = movable(app, s).await?;
+    refused_on(app, worker.id, s, path, project).await
+}
+
+/// [`refused`] for the folders of `worker`, which may be another than the session's.
+pub(crate) async fn refused_on(
+    app: &AppState,
+    worker: Uuid,
+    s: &SessionRow,
+    path: &str,
+    project: Option<&str>,
+) -> ApiResult<(String, bool)> {
     let wanted = match project {
         Some(p) => Some(owner_project(app, s.owner_id, p).await?),
         None => None,
     };
-    overlap(app, worker.id, s, path).await?;
-    let Some(w) = db::overlapping_workspace(&app.db, worker.id, path)
+    overlap(app, worker, s, path).await?;
+    let Some(w) = db::overlapping_workspace(&app.db, worker, path)
         .await?
         .filter(|w| w.owner_id == s.owner_id && Path::new(&w.path) == Path::new(path))
     else {
@@ -822,27 +1011,59 @@ async fn owner_project(app: &AppState, owner: Uuid, p: &str) -> ApiResult<db::Pr
 
 /// The project a move of `s` to `path` makes, named after the folder; found again by its
 /// derived id on a repeat.
-async fn new_project(app: &AppState, s: &SessionRow, path: &str) -> ApiResult<db::ProjectRow> {
+async fn new_project(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    s: &SessionRow,
+    path: &str,
+) -> ApiResult<db::ProjectRow> {
     let id = crate::mcp::once_id(PROJECT, s.id, path);
-    if let Some(p) = db::project(&app.db, id).await? {
+    if let Some(p) = db::project(&mut **tx, id).await? {
         if p.owner_id != s.owner_id {
             return Err(anyhow::anyhow!("project {id} is not the session owner's").into());
         }
         return Ok(p);
     }
     let name = folder_name(path);
-    let p = db::create_project_as(&app.db, id, s.owner_id, &api::project_name(&name)?, "").await?;
+    let p = db::create_project_in(tx, id, s.owner_id, &api::project_name(&name)?, "").await?;
     tracing::info!(project_id = %p.id, session_id = %s.id, "project created for a move");
     Ok(p)
 }
 
 /// The name of the project a move to `path` makes: the folder's last component, cut to
 /// [`api::MAX_PROJECT_NAME`].
-fn folder_name(path: &str) -> String {
+pub(crate) fn folder_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
         .chars()
         .take(api::MAX_PROJECT_NAME)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a move to another worker refuses with, besides a plain conflict, reaches the agent
+    /// with its message and as `unavailable`, not as an internal error.
+    #[test]
+    fn the_refusals_of_a_move_across_machines_keep_their_messages() {
+        let cases = [
+            (
+                ApiError::Unprocessable("provider_not_allowed", "no provider there".into()),
+                "no provider there",
+            ),
+            (
+                ApiError::Limited("worker_busy", "too many requests".into()),
+                "too many requests",
+            ),
+            (ApiError::WorkerTimeout, "the worker did not answer in time"),
+        ];
+        for (e, message) in cases {
+            let m = tool_error(e);
+            assert_eq!(m.code, error_code::UNAVAILABLE);
+            assert_eq!(m.message, message);
+        }
+        assert_eq!(tool_error(ApiError::NotFound).code, error_code::NOT_FOUND);
+    }
 }

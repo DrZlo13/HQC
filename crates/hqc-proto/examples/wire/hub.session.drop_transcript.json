@@ -1,0 +1,9 @@
+{
+  "id": "h-64",
+  "type": "session.drop_transcript",
+  "payload": {
+    "request_id": "h-64",
+    "transfer_id": "0199f3a2-7c10-7000-8000-0000000000b1",
+    "runtime_session_id": "0199f3a2-7c10-7000-8000-0000000000aa"
+  }
+}

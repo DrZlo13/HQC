@@ -308,6 +308,27 @@ impl HubLink {
         });
     }
 
+    /// Waits until the outbox holds no entry of session `session_id` and none of its transcript
+    /// `runtime_session_id`, at most `max`; whether it came to that. Entries written meanwhile
+    /// count too.
+    pub async fn outbox_clear_of(
+        &self,
+        session_id: Uuid,
+        runtime_session_id: &str,
+        max: std::time::Duration,
+    ) -> bool {
+        let end = tokio::time::Instant::now() + max;
+        loop {
+            if self.after_of(Some((session_id, Some(runtime_session_id)))) == Some(0) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= end {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     /// Sends `frame` directly. A `session.state` keeps its place like a reply to an input: a
     /// session's `stopped` right after a turn must not overtake its final answer, nor a
     /// `locked_by: vscode` the holder report of its transcript (§9.3).

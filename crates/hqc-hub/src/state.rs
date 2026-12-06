@@ -282,6 +282,7 @@ async fn build(
                     title: a.approver_title.clone(),
                 }),
                 approver_for: count(a.approver_for) as u32,
+                r#move: crate::transfers::view(app, s.id),
             })
         })
         .collect())

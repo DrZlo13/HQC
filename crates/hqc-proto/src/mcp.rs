@@ -599,7 +599,8 @@ pub const TOOLS: &[Tool] = &[
             absent) on that workspace's machine, in the ask mode, each with your model, or \
             your model provider if you run on one, unless its `model` or `provider` is given; \
             an agent with `runtime` acp (an ACP agent of that machine, `acp_agent`) or codex \
-            takes only its own `model`. Each agent counts as a session you spawned. An agent's \
+            takes only its own `model`, and only what the machine allows in the workspace's \
+            folder runs (the only way to start ACP agents or Codex). Each agent counts as a session you spawned. An agent's \
             `name` titles its session; its `prompt` is its role, added to its system prompt.",
         input_schema: || {
             json!({

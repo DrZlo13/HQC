@@ -1781,8 +1781,10 @@ pub async fn new_room(
         agents.push((req, system_prompt));
     }
     // The room's agents work in one workspace and folder: checked before the room exists, and
-    // every agent's session is created in the workspace found here. So are each agent's runtime
-    // and provider on that workspace's worker, the first one's in `session_place`.
+    // every agent's session is created in the workspace found here. Each agent's runtime and
+    // provider are checked on that workspace's worker before the room exists too (the first
+    // one's in `session_place`), so nothing is stored for a room an agent fails; `insert_session`
+    // then checks every agent again as it creates its session.
     let (ws, worker, _, _) = session_place(app, owner, project, &agents[0].0).await?;
     for (req, _) in &agents[1..] {
         check_runtime(&worker, Some(ws.environment.as_str()), req)?;

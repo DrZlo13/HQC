@@ -4803,7 +4803,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   model and provider, a workspace whose machine does not allow that provider runs them on the
   runtime's own endpoint); since 0.327 `runtime` `claude_code` (absent), `acp` with `acp_agent`
   or `codex`, checked as the API checks it (another value, or `provider` with `acp` or `codex`:
-  `invalid_args`), and an agent on `acp` or `codex` takes only its own `model`, never the
+  `invalid_args`; the only way an agent starts either, §7.1.1), and an agent on `acp` or `codex` takes only its own `model`, never the
   caller's model or provider, which are Claude Code's; the agents' sessions run in `ask`, as a spawned session does. The
   room records the caller as `spawned_by`; each of its agents counts as a spawned session in
   the caller's chain in the limits (§20), the room itself does not, and a call over a limit
@@ -5693,7 +5693,12 @@ of the first `session/prompt` of an agent session `session/new` made, under the 
 prompt | your instructions for this whole conversation]` and above `---`, so a session the agent
 resumes or loads has it in its history and does not get it again, and a session it could not
 continue (`acp_conversation_lost`) gets it with its first prompt anew (§8.2). The feed keeps the
-input as sent, without the role. An agent's session title is its name in the
+input as sent, without the role. `hqc_room` is the only way an agent starts an ACP agent or Codex
+(`hqc_spawn` takes `claude_code` only, §7), and the worker's `environments` allow-lists of
+`[acp_agents.<name>]` and `[codex]` (§14) govern it as they govern the owner's sessions: an agent
+can start only what the workspace's environment allows. An ACP agent whose table has no `modes`
+is never switched (§8.2): a room's agent on it runs in the agent's own default mode while hqc
+shows Ask. An agent's session title is its name in the
 room: `hqc_rename` without `session` from an agent's session is `invalid_args` ("this session's
 title is its name in its room: it is not renamed"), since the requirement of §7.2 has every agent
 rename its own session. `POST /archive` archives the room alone, and `POST /unarchive` takes it
@@ -5773,7 +5778,9 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   "Credit balance is too low"), and since 0.327 a final message with `refusal: true` (an ACP
   agent's `stopReason: refusal` is the model's text, without `runtime`), posts nothing: in a `council`, and from the speaker in a
   `conversation` (below), it is `system room_stopped` "<agent's title>: <the reply>", the reply
-  cut to 200 characters ("<agent's title>: the model refused to answer" for one with no text).
+  cut to 200 characters; for a refusal without `runtime` (the model's own text, not the hub's or
+  the runtime's) "<agent's title> (model refusal): <the reply>", "<agent's title> (model
+  refusal)" with no text.
   An answer cut off by an interruption (`interrupted`, §8.1) posts nothing
   and counts as a turn without a post. Any other turn posts nothing: a turn without a final
   message, a turn
@@ -10806,7 +10813,10 @@ an `hqc_room` agent on another runtime does not take the caller's Claude model. 
 each runtime: Codex as `developerInstructions` of `thread/start` and `thread/resume`, an ACP
 agent in front of the first prompt of a new agent session, whose id goes to the hub only once
 that prompt is sent (§8.2, §8.6). A final message with `refusal` stops a room as a runtime's own
-reply does: an ACP agent's refusal carries the model's text without `runtime`. The client's room
+reply does: an ACP agent's refusal carries the model's text without `runtime`, and its line says
+"(model refusal)", so the model's text does not read as the hub's. §7.1.1 also says that
+`hqc_room` is the only way an agent starts an ACP agent or Codex, under the worker's
+`environments`, and that an ACP agent without `modes` runs its own default while hqc shows Ask. The client's room
 dialog offers each agent's runtime as the new session's Agent chip does. Codex 0.172's schema
 has `developerInstructions` on both requests (`docs/notes/codex-app-server.md`).
 ### 0.325 → 0.326 (an ACP agent's MCP servers with a stale token)

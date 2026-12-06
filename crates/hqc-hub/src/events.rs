@@ -669,9 +669,8 @@ pub(crate) async fn after_store(
                     room,
                     *input,
                     text,
-                    // An ACP agent's refusal (`stopReason: refusal`) is the model's text, not
-                    // the runtime's, yet it stops the room as Claude Code's reply to one does.
-                    *runtime || *refusal,
+                    *runtime,
+                    *refusal,
                     *interrupted,
                     row,
                 ))

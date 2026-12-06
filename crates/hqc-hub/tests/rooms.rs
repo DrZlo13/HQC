@@ -5690,7 +5690,8 @@ async fn a_rooms_agents_may_be_acp_agents_and_codex() {
         )
     );
 
-    // The ACP agent refuses: a council stops, naming it, as on a runtime's reply.
+    // The ACP agent refuses: a council stops, naming it, as on a runtime's reply, the line
+    // marking the text as the model's refusal.
     ack_input(&mut w, input).await;
     w.event(agent_event(
         id(agy),
@@ -5707,7 +5708,7 @@ async fn a_rooms_agents_may_be_acp_agents_and_codex() {
     assert_eq!(stopped.len(), 1, "{events:?}");
     assert_eq!(
         stopped[0]["payload"]["text"],
-        "agy: I can't help with that."
+        "agy (model refusal): I can't help with that."
     );
     assert_eq!(lines(&events, "room_passed").len(), 1, "{events:?}");
     let p = posts(&events);

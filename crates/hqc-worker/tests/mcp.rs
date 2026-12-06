@@ -2879,3 +2879,45 @@ async fn a_call_decided_after_the_process_went_does_not_run() {
         .is_none());
     w.stop().await;
 }
+
+/// SPEC §7.2, §8.2: an ACP agent (agy) may start the hqc server with the env it stored with the
+/// conversation, so with the token of an earlier start. From inside the session's agent the
+/// daemon takes such a token for that session, and the call goes to the hub with the current
+/// one. A Claude Code session, whose servers always get the current token, still refuses it
+/// (`a_wrong_or_missing_token_is_refused`).
+#[tokio::test]
+async fn a_stale_token_from_inside_an_acp_agent_is_its_sessions() {
+    let env = Env::new();
+    let mut hub = FakeHub::start().await;
+    let adapters = FakeAdapters::new();
+    adapters.support(hqc_proto::frame::Runtime::Acp);
+    let config = hqc_worker::config::Config::parse(&format!(
+        "{}[acp_agents.agy]\ncommand = \"/nonexistent/agy\"\nenvironments = [\"default\"]\n",
+        env.config_toml(&hub.url())
+    ))
+    .unwrap();
+    let w = start_worker_with(&env, config, &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let sid = Uuid::now_v7();
+    let mut p = start(&env, sid, TOKEN_A);
+    p["runtime"] = json!("acp");
+    p["acp_agent"] = json!("agy");
+    let id = c.frame("session.start", p).await;
+    let ack = c.expect("ack").await;
+    assert_eq!(ack["id"], id.as_str(), "{ack}");
+
+    // TOKEN_B: what agy stored when the conversation began, no running session's now.
+    let mut rt = Runtime::spawn(&env, Some(TOKEN_B));
+    rt.initialize().await;
+    rt.call(2, json!({})).await;
+    let f = c.expect("mcp.call").await;
+    assert_eq!(f["payload"]["session_token"], TOKEN_A, "{f}");
+    let rid = f["payload"]["request_id"].as_str().unwrap().to_string();
+    c.send(json!({"id": f["id"], "type": "mcp.result",
+                  "payload": {"request_id": rid, "result": {"ok": true}}}))
+        .await;
+    let (is_err, _) = result_text(&rt.recv().await);
+    assert!(!is_err);
+    w.stop().await;
+}

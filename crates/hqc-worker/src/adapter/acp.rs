@@ -52,7 +52,9 @@ use super::claude_code::engine::{preview, PREVIEW_LIMIT};
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
 use super::jsonrpc::{answer_of, read_loop, Handler, NoHandler, Rpc, RpcError, METHOD_NOT_FOUND};
-use super::{new_event, Adapter, AdapterEvent, AdapterFactory, AgentGone, EventSink, ResultFiles};
+use super::{
+    new_event, Adapter, AdapterEvent, AdapterFactory, AgentGone, EventSink, ResultFiles, SpawnHook,
+};
 use crate::config::{AcpAgent, AcpSteer, Config, StartSpec};
 use crate::permissions::Policy;
 
@@ -135,6 +137,7 @@ impl AcpAdapters {
             spawner: self.spawner.clone(),
             events,
             run: None,
+            on_spawn: None,
         })
     }
 }
@@ -1439,6 +1442,8 @@ pub struct AcpAdapter {
     spawner: Arc<dyn Spawner>,
     events: EventSink,
     run: Option<Run>,
+    /// Told the agent's process as soon as it runs ([`Adapter::on_spawn`]).
+    on_spawn: Option<SpawnHook>,
 }
 
 impl AcpAdapter {
@@ -1498,6 +1503,11 @@ impl AcpAdapter {
             .spawner
             .spawn(&cmd)
             .with_context(|| format!("spawning {}", cmd.program.display()))?;
+        // The agent may start its MCP servers in `session/load` and wait for them (agy preloads
+        // them, with a deadline): the daemon must know the process before the setup ends.
+        if let (Some(hook), Some(pid)) = (&self.on_spawn, spawned.pid) {
+            hook(pid);
+        }
         tracing::info!(session_id = %self.session_id, agent = %agent.name, cwd = %spec.workdir.display(), environment = %spec.environment.name, ?mode, "ACP agent started");
         let rpc = Rpc::new(spawned.stdin, true);
         let shared = Arc::new(Mutex::new(Shared {
@@ -2193,6 +2203,10 @@ impl Adapter for AcpAdapter {
 
     fn pid(&self) -> Option<u32> {
         self.run.as_ref().and_then(|r| r.pid)
+    }
+
+    fn on_spawn(&mut self, hook: SpawnHook) {
+        self.on_spawn = Some(hook);
     }
 
     async fn set_permission_mode(&mut self, mode: PermissionMode) -> anyhow::Result<()> {

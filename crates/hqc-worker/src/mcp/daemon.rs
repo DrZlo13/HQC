@@ -10,6 +10,11 @@
 //!   process of the OS user can read, the agents of the worker's other sessions included
 //!   (SPEC §2.1). The peer's pid is the kernel's (`LOCAL_PEEREPID` / `SO_PEERCRED`), taken
 //!   when the connection is accepted.
+//! - A token of no running session is taken for the session whose agent is the peer's nearest
+//!   ancestor when that session's agent may start its servers with a stale env (an ACP agent,
+//!   [`super::Ancestry`], SPEC §7.2): the connection then goes on with the token that agent
+//!   was started with. The peer gains nothing it does not have: it runs inside that agent,
+//!   which holds the current token.
 //! - Every [`ToDaemon::Call`] is checked again (the agent may have been replaced since) and
 //!   goes to the hub as `mcp.call` ([`HubLink::mcp_call`]); its `mcp.result` comes back as
 //!   [`FromDaemon::Result`].
@@ -135,8 +140,13 @@ impl McpSocket {
                     }
                 },
             };
-            let peer_pid = match stream.peer_cred() {
-                Ok(c) if c.uid() == uid => c.pid().and_then(|p| u32::try_from(p).ok()),
+            let peer = match stream.peer_cred() {
+                // With its start stamp, read now: its number alone may be another process's
+                // by the time the daemon trusts it.
+                Ok(c) if c.uid() == uid => c
+                    .pid()
+                    .and_then(|p| u32::try_from(p).ok())
+                    .and_then(super::procs::Proc::of),
                 Ok(c) => {
                     tracing::warn!(
                         peer_uid = c.uid(),
@@ -151,7 +161,7 @@ impl McpSocket {
             };
             tokio::spawn(serve(
                 stream,
-                peer_pid,
+                peer,
                 link.clone(),
                 attacher.clone(),
                 self.launcher.clone(),
@@ -176,7 +186,7 @@ fn refused(code: &str, message: impl Into<String>) -> FromDaemon {
 
 /// The session's agent process, once the worker knows it; `None` if the agent stopped or
 /// the pid did not come in time.
-async fn agent_pid(link: &HubLink, sid: Uuid) -> Option<u32> {
+async fn agent_pid(link: &HubLink, sid: Uuid) -> Option<super::procs::Proc> {
     let deadline = tokio::time::Instant::now() + PID_TIMEOUT;
     loop {
         match link.mcp().pid(sid) {
@@ -190,7 +200,7 @@ async fn agent_pid(link: &HubLink, sid: Uuid) -> Option<u32> {
 }
 
 /// Whether `peer` (the connecting process) runs inside the agent of session `sid`.
-async fn from_the_agent(link: &HubLink, sid: Uuid, peer: Option<u32>) -> bool {
+async fn from_the_agent(link: &HubLink, sid: Uuid, peer: Option<super::procs::Proc>) -> bool {
     let Some(peer) = peer else {
         tracing::warn!(session_id = %sid, "mcp socket: the peer's pid is unknown");
         return false;
@@ -201,15 +211,35 @@ async fn from_the_agent(link: &HubLink, sid: Uuid, peer: Option<u32>) -> bool {
     };
     let ok = super::procs::descends_from(peer, agent);
     if !ok {
-        tracing::warn!(session_id = %sid, peer, agent, "mcp socket: a peer outside the session's agent refused");
+        tracing::warn!(session_id = %sid, peer = peer.pid, agent = agent.pid, "mcp socket: a peer outside the session's agent refused");
     }
     ok
+}
+
+/// For a hello whose token is no running session's: the session whose agent is the peer's
+/// nearest ancestor, if it takes a stale token ([`super::Ancestry`]), and the token its agent was
+/// started with. Waits, as [`agent_pid`] does, while such an agent is being started.
+async fn by_ancestry(
+    link: &HubLink,
+    peer: Option<super::procs::Proc>,
+) -> Option<(Uuid, crate::token::Secret)> {
+    let peer = peer?;
+    let deadline = tokio::time::Instant::now() + PID_TIMEOUT;
+    loop {
+        match link.mcp().by_ancestry(&super::procs::ancestors(peer)) {
+            super::Ancestry::Found(sid, token) => return Some((sid, token)),
+            super::Ancestry::Starting if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// One MCP process.
 async fn serve(
     stream: UnixStream,
-    peer_pid: Option<u32>,
+    peer: Option<super::procs::Proc>,
     link: HubLink,
     attacher: Attacher,
     launcher: Option<PathBuf>,
@@ -235,7 +265,7 @@ async fn serve(
         .unwrap_or(None);
     if let Some(Ok(ToDaemon::ScriptHello)) = hello {
         serve_script(
-            lines, buf, out_tx, writer, peer_pid, link, attacher, script_mcp, stop,
+            lines, buf, out_tx, writer, peer, link, attacher, script_mcp, stop,
         )
         .await;
         return;
@@ -246,7 +276,7 @@ async fn serve(
             protocol_version,
             client,
         })) => match link.mcp().session_for(&token) {
-            Some(sid) if !from_the_agent(&link, sid, peer_pid).await => {
+            Some(sid) if !from_the_agent(&link, sid, peer).await => {
                 let _ = out_tx.send(refused(
                     error_code::UNAUTHORIZED,
                     "this process is not part of the session's agent",
@@ -258,14 +288,23 @@ async fn serve(
                 let _ = out_tx.send(FromDaemon::Ready);
                 Some(token)
             }
-            None => {
-                tracing::warn!("mcp socket: a token of no running session refused");
-                let _ = out_tx.send(refused(
-                    error_code::UNAUTHORIZED,
-                    "the session token is not one of a session this worker runs",
-                ));
-                None
-            }
+            None => match by_ancestry(&link, peer).await {
+                // An ACP agent started its server with the env of an earlier start (SPEC §8.2):
+                // its token is stale, the agent it runs in is not.
+                Some((sid, current)) => {
+                    tracing::info!(session_id = %sid, ?protocol_version, client = %client.unwrap_or_default(), "mcp server connected with a stale token: the session is its agent's");
+                    let _ = out_tx.send(FromDaemon::Ready);
+                    Some(current.expose().to_string())
+                }
+                None => {
+                    tracing::warn!("mcp socket: a token of no running session refused");
+                    let _ = out_tx.send(refused(
+                        error_code::UNAUTHORIZED,
+                        "the session token is not one of a session this worker runs",
+                    ));
+                    None
+                }
+            },
         },
         Some(Ok(_)) => {
             let _ = out_tx.send(refused(error_code::INVALID_ARGS, "hello expected"));
@@ -393,9 +432,7 @@ async fn serve(
                 let (link, launcher, token) = (link.clone(), launcher.clone(), token.clone());
                 tokio::spawn(async move {
                     let (result, error) =
-                        match local_spec(&link, &token, peer_pid, launcher.as_deref(), &server)
-                            .await
-                        {
+                        match local_spec(&link, &token, peer, launcher.as_deref(), &server).await {
                             Ok(r) => (Some(r), None),
                             Err(e) => (None, Some(e)),
                         };
@@ -562,7 +599,7 @@ async fn answer_upstream(
 /// script, or its agent runs in a runtime scripts are not served in.
 fn script_session(
     link: &HubLink,
-    peer: Option<u32>,
+    peer: Option<super::procs::Proc>,
     enabled: bool,
 ) -> Result<(Uuid, super::ScriptSource), McpError> {
     use super::ScriptSource;
@@ -577,19 +614,20 @@ fn script_session(
         return Err(refuse("the peer's pid is unknown"));
     };
     // The nearest ancestor that is a session's agent or a card's script decides.
-    let found = super::procs::ancestors(peer).into_iter().find_map(|pid| {
+    // A card's script shell is the worker's own child, its number kept until it is reaped.
+    let found = super::procs::ancestors(peer).into_iter().find_map(|p| {
         link.mcp()
-            .session_of_agent_pid(pid)
+            .session_of_agent(p)
             .map(|sid| (sid, ScriptSource::Agent))
             .or_else(|| {
                 link.cards()
-                    .script_session(pid)
+                    .script_session(p.pid)
                     .map(|(sid, cap)| (sid, ScriptSource::Card { cap }))
             })
     });
     let Some((sid, source)) = found else {
         tracing::warn!(
-            peer,
+            peer = peer.pid,
             "mcp socket: a script outside every session's agent and card refused"
         );
         return Err(refuse(
@@ -616,13 +654,13 @@ async fn serve_script(
     mut buf: Vec<u8>,
     out_tx: mpsc::UnboundedSender<FromDaemon>,
     writer: tokio::task::JoinHandle<()>,
-    peer_pid: Option<u32>,
+    peer: Option<super::procs::Proc>,
     link: HubLink,
     attacher: Attacher,
     enabled: bool,
     stop: CancellationToken,
 ) {
-    let (sid, source) = match script_session(&link, peer_pid, enabled) {
+    let (sid, source) = match script_session(&link, peer, enabled) {
         Ok(found) => found,
         Err(error) => {
             let _ = out_tx.send(FromDaemon::Refused { error });
@@ -655,7 +693,7 @@ async fn serve_script(
             })) => {
                 // The proof is the process's place now: an agent or a card that is gone, or
                 // replaced, no longer vouches for it.
-                if script_session(&link, peer_pid, enabled).ok() != Some((sid, source)) {
+                if script_session(&link, peer, enabled).ok() != Some((sid, source)) {
                     let _ = out_tx.send(FromDaemon::Result {
                         id,
                         result: None,
@@ -673,7 +711,7 @@ async fn serve_script(
                     out_tx.clone(),
                     open.clone(),
                     (sid, source),
-                    (peer_pid, enabled),
+                    (peer, enabled),
                     (id, server, method, params),
                 ));
             }
@@ -705,7 +743,7 @@ async fn script_request(
     out: mpsc::UnboundedSender<FromDaemon>,
     open: Arc<std::sync::Mutex<HashMap<u64, Uuid>>>,
     (sid, source): (Uuid, super::ScriptSource),
-    (peer_pid, enabled): (Option<u32>, bool),
+    (peer, enabled): (Option<super::procs::Proc>, bool),
     (id, server, method, params): (u64, String, String, serde_json::Value),
 ) {
     let fail = |e: McpError| {
@@ -793,7 +831,7 @@ async fn script_request(
     }
     // The call may have waited behind a card: the process that made it is still to be the
     // session's agent or the card's script when the owner answers.
-    if script_session(&link, peer_pid, enabled).ok() != Some((sid, source)) {
+    if script_session(&link, peer, enabled).ok() != Some((sid, source)) {
         return fail(McpError::new(
             error_code::UNAUTHORIZED,
             "this process is no longer part of the session's agent or of the live card's script \
@@ -817,7 +855,7 @@ async fn script_request(
 async fn local_spec(
     link: &HubLink,
     token: &str,
-    peer: Option<u32>,
+    peer: Option<super::procs::Proc>,
     launcher: Option<&Path>,
     server: &str,
 ) -> Result<serde_json::Value, McpError> {
@@ -838,7 +876,7 @@ async fn local_spec(
     // program of the agent that read the token off the CLI's command line. Not a boundary: an
     // agent of the same OS user can still read the running server's environment.
     let ours = match (peer, launcher) {
-        (Some(pid), Some(program)) => super::procs::runs(pid, program),
+        (Some(p), Some(program)) => p.alive() && super::procs::runs(p.pid, program),
         _ => false,
     };
     if !ours {

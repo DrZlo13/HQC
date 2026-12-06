@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.325, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
+Version 0.326, 2026-12-05. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -6041,8 +6041,23 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   agent process: the peer's pid comes from the kernel (`LOCAL_PEEREPID` on macOS,
   `SO_PEERCRED` on Linux) when the connection is accepted, and its parents are walked
   (`proc_pidinfo` / `/proc/<pid>/stat`, at most 32 levels) up to the pid the adapter started
-  (`Adapter::pid`; a hello waits up to 10 s for it while the agent starts; an adapter that
-  reports no process gets no MCP server). The token is on the agent's command line, which every
+  (since 0.326 a process is its pid with its start stamp: on macOS the kernel's unique id of
+  the process, `p_uniqueid` of `PROC_PIDUNIQIDENTIFIERINFO`, a counter never reused until
+  reboot and unmoved by the wall clock, on Linux `starttime`; read when the connection is
+  accepted and when the agent is recorded, and compared each time the daemon trusts the pid:
+  at the hello, on every call, for a script's connection; a peer that is gone or whose pid now
+  has another stamp is refused, an agent pid reused after its exit is no ancestor, and the walk
+  stops at a parent with a later stamp than its child, a pid taken over during the walk;
+  `Adapter::pid`; a hello waits up to 10 s for it while the agent starts; an adapter that
+  reports no process gets no MCP server). Since 0.326 the ACP adapter reports the process as
+  soon as it is spawned, before `session/new` or `session/load` is answered: an agent may start
+  its MCP servers there and wait for them (§8.2). Also since 0.326, in an ACP session only, a
+  hello whose token is no running session's is taken for the session whose agent is the peer's
+  nearest ancestor (the nearest agent of any session decides: inside a Claude Code agent it is
+  refused), and the connection goes on with the token that agent was started with: an ACP agent
+  may start a server with the env it stored with the conversation, the token of an earlier
+  start (§8.2). The peer gains nothing by it: it runs inside that agent, which holds the current
+  token, and the ancestry check is what keeps other sessions' agents out either way. The token is on the agent's command line, which every
   process of the OS user can read; another session's agent that uses it is refused (T30
   question 2). Claude Code starts its stdio MCP servers inside its own process tree
   (checked on 2.1.308 on 2026-10-25: `live_mcp` and `live_peers` pass with the check on). It checks the token again on every call (the agent may have stopped since), and sends
@@ -7596,7 +7611,14 @@ with its replayed updates dropped, else, or when either fails, `session/new` and
 `system acp_conversation_lost`; a new session's id goes to the hub as `runtime_session_id`.
 `mcpServers` carries hqc's servers as stdio entries with the launchers of §8.1 (`hqc`, the hub's
 relays with `hub_mcp`, the environment's `mcp_servers`), the session token in each one's `env`
-**[verify per agent: that their processes descend from the agent's, §7.2]**. ACP's
+**[verify per agent: that their processes descend from the agent's, §7.2]**. Antigravity CLI
+1.5.24 (checked on 2026-12-05) starts them as children of `agy acp`; it stores the entries with
+the conversation, and `session/load` preloads the servers with the entries it is given, under a
+10 s deadline. When that preload fails, the servers it starts later for a prompt get the stored
+`env` for every name the conversation had when it was created (so a token of an earlier start)
+and the given one only for names added since. The daemon therefore knows the agent's process
+from its spawn (a hello no longer waits for the end of `session/load`, which made the preload
+miss its deadline), and takes a stale token from inside the agent for its session (§7.2). ACP's
 auth-required error (`-32000`) on `session/new` or `session/prompt` is
 `system agent_signed_out`: the agent is signed in on the machine, never from hqc.
 
@@ -10742,6 +10764,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.325 → 0.326 (an ACP agent's MCP servers with a stale token)
+A loaded agy conversation lost the `hqc` tools after the agent's restart: every call failed with
+"the session token is not one of a session this worker runs". The worker told the daemon the
+agent's process only when the start returned, after `session/load`, so the hellos of the
+servers agy preloads in `session/load` waited for it past agy's 10 s deadline; agy then started
+the servers again for the prompt with the `env` it stored with the conversation, and `hqc`,
+which the conversation had from its start, got the token of that first start. §7.2: the ACP
+adapter reports its process when spawned (`Adapter::on_spawn`), and in an ACP session a hello
+with a token of no running session is taken for the session whose agent is the peer's nearest
+ancestor, with that agent's token; Claude Code and Codex sessions are unchanged. A garbage
+token is no longer refused outright there, so a reused pid would bind it: the daemon now knows
+every peer and agent by its pid and start stamp (the unique id of the process on macOS, which
+the wall clock does not move; the start time on Linux), and a pid with another stamp, or a gone
+peer, proves nothing (in every runtime). §8.2: what Antigravity CLI does with stored
+`mcpServers`.
 ### 0.324 → 0.325 (a local MCP server knows its session)
 A local `stdio` MCP server could not tell which session it served, so a server that keeps state
 per session (an editor of its own for each one) had nothing to key it on. §14: its environment

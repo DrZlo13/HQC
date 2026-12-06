@@ -230,6 +230,9 @@ pub fn new_event(session_id: Uuid, author: Author, kind: EventKind) -> Event {
 
 /// Errors are reported to the hub: `start`/`resume` as `agent_start_failed` (retryable),
 /// the rest as `internal`.
+/// See [`Adapter::on_spawn`].
+pub type SpawnHook = std::sync::Arc<dyn Fn(u32) + Send + Sync>;
+
 #[async_trait]
 pub trait Adapter: Send {
     /// Spawn the runtime for a new session (`session.start` with `mode: new`, SPEC §5.3).
@@ -340,6 +343,14 @@ pub trait Adapter: Send {
     /// `None`: no process is known, and the session's MCP server is refused.
     fn pid(&self) -> Option<u32> {
         None
+    }
+    /// `hook` gets the runtime's process as soon as it runs, before [`Adapter::start`] or
+    /// [`Adapter::resume`] return: an agent that waits for its MCP servers while it sets the
+    /// session up (an ACP agent preloads them in `session/load`) needs the daemon to know its
+    /// process by then (SPEC §7.2). By default the hook is not called: the daemon learns the
+    /// process from [`Adapter::pid`] when the start returns.
+    fn on_spawn(&mut self, hook: SpawnHook) {
+        let _ = hook;
     }
     /// The secrets folder and ssh-agent of the process while it runs (SPEC 0.147); `None`:
     /// no process runs, or the session may not have secrets.

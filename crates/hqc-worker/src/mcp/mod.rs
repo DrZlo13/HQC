@@ -172,6 +172,22 @@ struct Tokens {
     upstreams: Vec<String>,
     /// The machine's MCP servers the agent was started with (iteration 9).
     local: Option<crate::config::LocalMcp>,
+    /// The agent may start its MCP servers with the env of an earlier start (an ACP agent that
+    /// stored its `mcpServers` with the conversation, SPEC §8.2): a hello with a token of no
+    /// running session is taken for this session when the peer descends from its agent.
+    by_ancestry: bool,
+}
+
+/// The session a peer's process ancestry leads to, for a hello whose token is no running
+/// session's ([`McpCalls::by_ancestry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ancestry {
+    /// The nearest ancestor that is a session's agent is that of this session, which takes a
+    /// stale token; the token its agent was started with.
+    Found(Uuid, Secret),
+    /// None found yet, but such a session's agent is being started.
+    Starting,
+    None,
 }
 
 /// What the hub gave the session in its latest `session.start`: the token the session's calls go
@@ -230,9 +246,11 @@ struct HubSession {
 pub enum AgentPid {
     /// The agent is being started; its MCP server may connect before the start returns.
     Starting,
-    /// Started, but its runtime reports no process: its MCP server is refused.
+    /// Started, but its runtime reports no process (or it was gone before it could be read):
+    /// its MCP server is refused.
     Unknown,
-    Known(u32),
+    /// The process with its start stamp: its number after it exits proves nothing.
+    Known(procs::Proc),
 }
 
 struct Open {
@@ -270,8 +288,46 @@ impl McpCalls {
                 turn: None,
                 upstreams: vec![],
                 local: None,
+                by_ancestry: false,
             },
         );
+    }
+
+    /// The session's agent may start its MCP servers with a stale token (see
+    /// [`Ancestry`]): the daemon then takes the session from the peer's ancestry.
+    pub fn set_by_ancestry(&self, session_id: Uuid) {
+        if let Some(t) = self.lock().sessions.get_mut(&session_id) {
+            t.by_ancestry = true;
+        }
+    }
+
+    /// For a hello whose token is no running session's: the session whose agent is the nearest
+    /// of `ancestors` ([`procs::ancestors`]: the peer and its parents), if that session takes a stale
+    /// token. The nearest agent decides: a peer inside an agent that does not is refused, even
+    /// when a farther one would.
+    pub fn by_ancestry(&self, ancestors: &[procs::Proc]) -> Ancestry {
+        let g = self.lock();
+        for p in ancestors {
+            if let Some((id, t)) = g
+                .sessions
+                .iter()
+                .find(|(_, t)| t.pid == AgentPid::Known(*p))
+            {
+                return if t.by_ancestry {
+                    Ancestry::Found(*id, t.process.clone())
+                } else {
+                    Ancestry::None
+                };
+            }
+        }
+        if g.sessions
+            .values()
+            .any(|t| t.by_ancestry && t.pid == AgentPid::Starting)
+        {
+            Ancestry::Starting
+        } else {
+            Ancestry::None
+        }
     }
 
     /// The hub's agent reactions of the session (SPEC 0.311), `None`: it may not react. The MCP
@@ -409,12 +465,12 @@ impl McpCalls {
             .map(|s| s.start.clone())
     }
 
-    /// The session whose running agent is process `pid`.
-    pub fn session_of_agent_pid(&self, pid: u32) -> Option<Uuid> {
+    /// The session whose running agent is process `p` (its number and start stamp).
+    pub fn session_of_agent(&self, p: procs::Proc) -> Option<Uuid> {
         self.lock()
             .sessions
             .iter()
-            .find(|(_, t)| t.pid == AgentPid::Known(pid))
+            .find(|(_, t)| t.pid == AgentPid::Known(p))
             .map(|(id, _)| *id)
     }
 
@@ -455,8 +511,9 @@ impl McpCalls {
             .map(|t| t.card.clone())
     }
 
-    /// The session's agent started as `pid` (`None`: its runtime knows no process).
-    pub fn set_pid(&self, session_id: Uuid, pid: Option<u32>) {
+    /// The session's agent started as process `pid` (`None`: its runtime knows no process, or
+    /// it was gone before its start stamp could be read, [`procs::Proc::of`]).
+    pub fn set_pid(&self, session_id: Uuid, pid: Option<procs::Proc>) {
         if let Some(t) = self.lock().sessions.get_mut(&session_id) {
             t.pid = pid.map_or(AgentPid::Unknown, AgentPid::Known);
         }
@@ -596,8 +653,9 @@ mod tests {
         assert_eq!(m.card_home(sid), Some(home));
         assert_eq!(m.folders(sid), Some(folders));
         assert_eq!(m.pid(sid), Some(AgentPid::Starting));
-        m.set_pid(sid, Some(42));
-        assert_eq!(m.pid(sid), Some(AgentPid::Known(42)));
+        let p42 = procs::Proc { pid: 42, start: 7 };
+        m.set_pid(sid, Some(p42));
+        assert_eq!(m.pid(sid), Some(AgentPid::Known(p42)));
         m.set_pid(sid, None);
         assert_eq!(m.pid(sid), Some(AgentPid::Unknown));
         assert_eq!(m.turn(sid), None);
@@ -628,6 +686,71 @@ mod tests {
         assert_eq!(m.session_for("hqcs_first"), None);
         assert_eq!(m.pid(sid), None);
         assert_eq!(m.turn(sid), None);
+    }
+
+    /// SPEC §7.2, §8.2: a token of no running session is taken by the peer's ancestry only for
+    /// a session that allows it, and the nearest agent decides.
+    #[test]
+    fn a_stale_token_goes_by_the_nearest_agent() {
+        let m = McpCalls::default();
+        let home = card::CardHome {
+            environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
+            restricted: false,
+            provider: false,
+        };
+        let folders = attach::Folders {
+            workspace: "/w".into(),
+            workdir: "/w".into(),
+        };
+        let p = |pid: u32| procs::Proc { pid, start: 1 };
+        let (acp, cc) = (Uuid::now_v7(), Uuid::now_v7());
+        let token = Secret::new("hqcs_acp");
+        m.bind(acp, &token, folders.clone(), home.clone());
+        m.bind(cc, &Secret::new("hqcs_cc"), folders, home);
+        assert_eq!(
+            m.by_ancestry(&[p(7), p(6)]),
+            Ancestry::None,
+            "no ACP session yet"
+        );
+        m.set_by_ancestry(acp);
+        assert_eq!(
+            m.by_ancestry(&[p(7), p(6)]),
+            Ancestry::Starting,
+            "its agent starts"
+        );
+        m.set_pid(acp, Some(p(100)));
+        m.set_pid(cc, Some(p(200)));
+        assert_eq!(
+            m.by_ancestry(&[p(7), p(6)]),
+            Ancestry::None,
+            "outside every agent"
+        );
+        assert_eq!(
+            m.by_ancestry(&[p(7), p(100), p(1)]),
+            Ancestry::Found(acp, token.clone())
+        );
+        assert_eq!(
+            m.by_ancestry(&[p(7), p(200)]),
+            Ancestry::None,
+            "Claude Code: no"
+        );
+        // A Claude Code agent inside the ACP agent's tree: the nearest agent decides.
+        assert_eq!(m.by_ancestry(&[p(7), p(200), p(100)]), Ancestry::None);
+        assert_eq!(
+            m.by_ancestry(&[p(7), p(100), p(200)]),
+            Ancestry::Found(acp, token)
+        );
+        // Its number with another start stamp: a process that took it after the agent exited.
+        assert_eq!(
+            m.by_ancestry(&[p(7), procs::Proc { pid: 100, start: 2 }]),
+            Ancestry::None
+        );
+        m.unbind(acp);
+        assert_eq!(
+            m.by_ancestry(&[p(7), p(100)]),
+            Ancestry::None,
+            "the agent stopped"
+        );
     }
 
     fn start(token: &Secret, upstreams: &[&str], claude_code: bool) -> HubStart {
@@ -662,9 +785,18 @@ mod tests {
             provider: false,
         };
         m.bind(sid, &token, folders, home);
-        m.set_pid(sid, Some(4242));
-        assert_eq!(m.session_of_agent_pid(4242), Some(sid));
-        assert_eq!(m.session_of_agent_pid(4243), None);
+        let agent = procs::Proc {
+            pid: 4242,
+            start: 7,
+        };
+        m.set_pid(sid, Some(agent));
+        assert_eq!(m.session_of_agent(agent), Some(sid));
+        assert_eq!(m.session_of_agent(procs::Proc { pid: 4243, ..agent }), None);
+        assert_eq!(
+            m.session_of_agent(procs::Proc { start: 8, ..agent }),
+            None,
+            "its number with another start stamp is another process"
+        );
 
         let (agent_call, mut agent_rx) = m.open_upstream(sid, false).unwrap();
         let (script_call, mut script_rx) = m.open_upstream(sid, true).unwrap();
@@ -676,7 +808,7 @@ mod tests {
         assert!(!m.is_open(agent_call));
         assert!(m.is_open(script_call), "the script's call stays open");
         assert!(script_rx.try_recv().is_err(), "and unanswered");
-        assert_eq!(m.session_of_agent_pid(4242), None, "no agent, no proof");
+        assert_eq!(m.session_of_agent(agent), None, "no agent, no proof");
         // The token of the session's latest start, after the agent is gone.
         assert_eq!(m.token_for(script_call).unwrap().expose(), "hqcs_first");
         m.update_hub_start(sid, start(&Secret::new("hqcs_next"), &["other"], true));

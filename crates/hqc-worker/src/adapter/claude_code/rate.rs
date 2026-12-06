@@ -138,10 +138,10 @@ impl GoalTail {
             .split(|b| *b == b'\n')
             .filter_map(|l| hqc_claude_jsonl::goal_record(std::str::from_utf8(l).ok()?))
             .filter(|g| {
-                !g.timestamp
+                g.timestamp
                     .as_deref()
                     .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                    .is_some_and(|t| t < since)
+                    .is_none_or(|t| t >= since)
             })
             .collect()
     }

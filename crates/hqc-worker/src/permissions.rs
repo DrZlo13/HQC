@@ -761,7 +761,7 @@ fn ssh_destination(words: &[String]) -> Option<&str> {
             i += 1;
         } else if SSH_VALUE_FLAGS.contains(&w) {
             let v = words.get(i + 1)?;
-            if w == "-p" && !(!v.is_empty() && v.chars().all(|c| c.is_ascii_digit())) {
+            if w == "-p" && (v.is_empty() || !v.chars().all(|c| c.is_ascii_digit())) {
                 return None;
             }
             i += 2;

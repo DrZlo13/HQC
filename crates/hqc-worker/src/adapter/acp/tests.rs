@@ -50,6 +50,12 @@ impl FakeAgent {
 /// The fake agent's config options with `model` and `thought` current: a model, a thinking
 /// level whose values come in groups, and one of a category hqc does not offer.
 fn config_options(model: &str, thought: &str) -> Value {
+    config_options_with_mode(model, thought, "bypassPermissions")
+}
+
+/// [`config_options`] with the permission mode of category `_permission` at `mode`, as MiniMax
+/// Code offers it.
+fn config_options_with_mode(model: &str, thought: &str, mode: &str) -> Value {
     json!([
         {"id": "model", "name": "Model", "category": "model", "type": "select",
             "currentValue": model,
@@ -61,6 +67,10 @@ fn config_options(model: &str, thought: &str) -> Value {
                 "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]}]},
         {"id": "verbose", "name": "Verbose", "category": "_other", "type": "boolean",
             "currentValue": true},
+        {"id": "permissionMode", "name": "Permission mode", "category": "_permission",
+            "type": "select", "currentValue": mode,
+            "options": [{"value": "default", "name": "Ask"}, {"value": "auto", "name": "Auto"},
+                {"value": "bypassPermissions", "name": "Full access"}]},
     ])
 }
 
@@ -88,7 +98,11 @@ impl Spawner for FakeAgent {
             // The prompt waiting for its answer, and what it waits for.
             let mut prompt: Option<(Value, &str)> = None;
             // The model and thinking level set now.
-            let mut current = ("m1".to_string(), "medium".to_string());
+            let mut current = (
+                "m1".to_string(),
+                "medium".to_string(),
+                "bypassPermissions".to_string(),
+            );
             let play = async {
                 while let Ok(Some(line)) = lines.next_line().await {
                     let v: Value = serde_json::from_str(&line).unwrap();
@@ -127,7 +141,8 @@ impl Spawner for FakeAgent {
                                     {"id": "default", "name": "Default"},
                                     {"id": "accept-edits", "name": "Accept edits"},
                                     {"id": "broken", "name": "Broken"}]},
-                                "configOptions": config_options(&current.0, &current.1)})),
+                                "configOptions": config_options_with_mode(
+                                    &current.0, &current.1, &current.2)})),
                                 )
                                 .await
                             }
@@ -145,12 +160,23 @@ impl Spawner for FakeAgent {
                             match v["params"]["configId"].as_str() {
                                 Some("model") => current.0 = value,
                                 Some("effort") => current.1 = value,
+                                Some("permissionMode") => {
+                                    current.2 = value;
+                                    // MiniMax Code tells every session of its process.
+                                    send(
+                                        &mut out,
+                                        update(json!({"sessionUpdate": "config_option_update",
+                                            "configOptions": config_options_with_mode(
+                                                &current.0, &current.1, &current.2)})),
+                                    )
+                                    .await;
+                                }
                                 _ => {}
                             }
                             send(
                                 &mut out,
-                                reply(json!({"configOptions":
-                                    config_options(&current.0, &current.1)})),
+                                reply(json!({"configOptions": config_options_with_mode(
+                                    &current.0, &current.1, &current.2)})),
                             )
                             .await
                         }
@@ -302,6 +328,24 @@ impl Spawner for FakeAgent {
                                     "toolCallId": "t1", "status": "completed",
                                     "content": [{"type": "content", "content":
                                         {"type": "text", "text": "{\"reply\":\"done\"}"}}]})),
+                                )
+                                .await;
+                                send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
+                            } else if let Some(text) = text.strip_prefix("rawtool ") {
+                                // A tool call whose result comes in `rawOutput` alone.
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call",
+                                    "toolCallId": "t1", "title": "bash", "kind": "execute",
+                                    "status": "in_progress", "rawInput": {"command": "echo hi"}})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call_update",
+                                    "toolCallId": "t1", "status": "completed",
+                                    "rawOutput": {"content": [{"type": "text", "text": text}],
+                                        "details": {"exitCode": 0}}})),
                                 )
                                 .await;
                                 send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
@@ -491,6 +535,7 @@ fn agent(modes: AcpModes) -> Arc<AcpAgent> {
         env: EnvVars::default(),
         environments: vec!["default".into()],
         modes,
+        mode_option: None,
         allow_all_args: vec![],
         warning: None,
         steer: AcpSteer::Off,
@@ -840,6 +885,103 @@ async fn modes_and_the_model_are_set_by_the_agents_ids() {
     })
     .await;
     ad.kill().await.unwrap();
+}
+
+/// An agent whose permission mode is a config option of its own (MiniMax Code's
+/// `permissionMode`, category `_permission`, set for the whole process): the mode goes there,
+/// never into the agent's session modes, and those are not read as hqc's modes.
+#[tokio::test]
+async fn a_mode_option_carries_the_mode_and_session_modes_are_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let mut a = (*agent(AcpModes {
+        ask: Some("default".into()),
+        auto: Some("auto".into()),
+        allow_all: Some("bypassPermissions".into()),
+        ask_also: vec![],
+    }))
+    .clone();
+    a.mode_option = Some("permissionMode".into());
+    let s = spec(dir.path(), Arc::new(a));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        *e == AdapterEvent::PermissionMode(PermissionMode::Ask)
+    })
+    .await;
+    assert!(seen
+        .iter()
+        .all(|e| !matches!(e, AdapterEvent::PermissionMode(PermissionMode::AllowAll))));
+    // The session's own mode id is `default` too: it must not go to `session/set_mode`.
+    assert!(!fake.methods().contains(&"session/set_mode".to_string()));
+    let set = fake
+        .got()
+        .into_iter()
+        .find(|v| v["method"] == "session/set_config_option")
+        .unwrap();
+    assert_eq!(set["params"]["configId"], "permissionMode");
+    assert_eq!(set["params"]["value"], "default");
+    // The agent moves its session to its own plan mode: not a permission mode of hqc's.
+    ad.input(&input("selfmode plan")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    // Ask again (the setup's own reports) at most: never a mode the table does not name.
+    assert!(seen
+        .iter()
+        .all(|e| !matches!(e, AdapterEvent::PermissionMode(m) if *m != PermissionMode::Ask)));
+    ad.set_permission_mode(PermissionMode::AllowAll)
+        .await
+        .unwrap();
+    until(&mut rx, |e| {
+        *e == AdapterEvent::PermissionMode(PermissionMode::AllowAll)
+    })
+    .await;
+    let set = fake
+        .got()
+        .into_iter()
+        .rfind(|v| v["method"] == "session/set_config_option")
+        .unwrap();
+    assert_eq!(set["params"]["configId"], "permissionMode");
+    assert_eq!(set["params"]["value"], "bypassPermissions");
+    ad.kill().await.unwrap();
+}
+
+/// A result an agent reports in `rawOutput` alone (MiniMax Code) is its text, not its JSON.
+#[tokio::test]
+async fn a_result_in_raw_output_alone_is_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let s = spec(dir.path(), agent(AcpModes::default()));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    ad.input(&input("rawtool probe-ask")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen).iter().any(|k| matches!(k,
+        EventKind::ToolResult { error: false, result_preview, .. }
+            if result_preview.trim() == "probe-ask")));
+    ad.kill().await.unwrap();
+}
+
+#[test]
+fn raw_output_text_reads_its_content_blocks() {
+    assert_eq!(
+        raw_output_text(
+            &json!({"content": [{"type": "text", "text": "hi"}], "details": {"exitCode": 0}})
+        ),
+        "hi\n"
+    );
+    assert_eq!(
+        raw_output_text(&json!({"content": [{"type": "content",
+            "content": {"type": "text", "text": "hi"}}]})),
+        "hi\n"
+    );
+    assert_eq!(raw_output_text(&json!("plain")), "plain");
+    assert_eq!(
+        raw_output_text(&json!({"details": {"exitCode": 0}})),
+        "{\"details\":{\"exitCode\":0}}"
+    );
 }
 
 #[tokio::test]

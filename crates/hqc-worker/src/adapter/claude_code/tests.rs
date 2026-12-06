@@ -5472,7 +5472,7 @@ async fn entrypoint_for_the_vscode_history() {
     }
 }
 
-/// `task_tools` (worker config) or the start's (the owner's setting, SPEC 0.328): the child gets
+/// `task_tools` (worker config) or the start's (the owner's setting, SPEC 0.329): the child gets
 /// `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` over the environment's own value; with neither the variable
 /// is removed, that value too.
 #[tokio::test]

@@ -248,7 +248,7 @@ class Walk {
   }
 }
 
-/** Plain text (an owner's message, SPEC 0.311; a thinking, SPEC 0.329) with the marks whose piece is in it: tinted, the
+/** Plain text (an owner's message, SPEC 0.311; a thinking, SPEC 0.330) with the marks whose piece is in it: tinted, the
  *  chips after each piece. `done` gets the marks placed, so the caller can put the others (a
  *  whole-message reaction, a piece in a quote) at the end. */
 export function markPlain(text: string, marks: readonly TextMark[], done: Set<TextMark>): ComponentChildren {

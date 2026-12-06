@@ -134,7 +134,7 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     hub.finish().await;
 }
 
-/// SPEC 0.329: a reaction takes an `agent.thinking`, the `system task_notification` of a
+/// SPEC 0.330: a reaction takes an `agent.thinking`, the `system task_notification` of a
 /// background subagent and the `tool.result` of an `Agent` or `Task` call; the `tool.result` of
 /// another tool, another `system` code and the `tool.call` itself are refused.
 #[tokio::test]

@@ -1168,7 +1168,7 @@ upload files. Watch the tab group: a page can carry instructions, and a click th
 Every other session runs with `--no-chrome`.
 
 **The task list** (SPEC §14, since 0.223). With `task_tools = true` at the top of `worker.toml`
-(then restart the worker) the agents of that worker get Claude Code's task tools; since 0.328 an
+(then restart the worker) the agents of that worker get Claude Code's task tools; since 0.329 an
 owner's "Settings" → "Task list" gives them to that owner's agents on any worker, from the next
 start or restart of an agent. The chat shows the list they keep as a "Tasks" row above the input,
 a bar of one piece for each task and "3/7", which opens to the whole list, and the task calls,

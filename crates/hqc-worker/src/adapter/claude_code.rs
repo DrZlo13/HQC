@@ -862,7 +862,7 @@ impl ClaudeCodeAdapter {
     ///   `SSH_AUTH_SOCK` only as `ssh_agent`, the socket of the process's own ssh-agent (T44);
     ///   `HQC_SECRETS` only as `secrets`, the folder of the process's secrets (SPEC 0.147);
     ///   `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` only with `task_tools` ([`ClaudeOptions::task_tools`],
-    ///   SPEC 0.223) or the start's ([`StartSpec::task_tools`], SPEC 0.328);
+    ///   SPEC 0.223) or the start's ([`StartSpec::task_tools`], SPEC 0.329);
     ///   `CLAUDE_CODE_DISABLE_ARTIFACT=1` always, over any value of the environment's own
     ///   ([`ARTIFACT_OFF_ENV`], SPEC 0.268);
     /// - the hub's skills and agents ([`StartSpec::skill_dir`], SPEC 0.245, 0.315) →

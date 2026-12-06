@@ -1987,7 +1987,7 @@ pub struct SessionStart {
     /// hqc MCP server lists `hqc_api`. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_api: bool,
-    /// Since SPEC 0.328: the owner gives Claude Code agents the task tools (`users.task_tools`):
+    /// Since SPEC 0.329: the owner gives Claude Code agents the task tools (`users.task_tools`):
     /// the adapter sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the agent it starts, as the worker's
     /// `task_tools` does. Codex and ACP ignore it. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

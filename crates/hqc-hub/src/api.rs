@@ -2490,7 +2490,7 @@ pub async fn input(
 }
 
 /// `400` unless the reaction is an emoji of the user's list on an `agent.message` (SPEC 0.303),
-/// an `agent.thinking` or a background task's or a subagent's end (SPEC 0.329) of this session,
+/// an `agent.thinking` or a background task's or a subagent's end (SPEC 0.330) of this session,
 /// and quotes some text. Returns it with the meaning and `quiet` of the list's entry, whatever
 /// the client sent (SPEC 0.306).
 async fn check_reaction(

@@ -90,7 +90,7 @@ describe('the wire', () => {
     const me = parseMe(JSON.parse(readFileSync(join(WIRE, 'api.me.json'), 'utf8')));
     expect(me.agent_reactions.map((o) => o.emoji)).toEqual(['✅', '👀', '❓', '⚠️', '👌']);
     expect(me.agent_reactions_enabled).toBe(true);
-    // A hub before 0.311 / 0.328 sends neither field.
+    // A hub before 0.311 / 0.329 sends neither field.
     const old = parseMe({ id: 'u', email: 'a', personal_project_id: 'p' });
     expect([old.agent_reactions, old.agent_reactions_enabled, old.task_tools]).toEqual([[], true, false]);
   });

@@ -995,7 +995,7 @@ pub struct Config {
     /// Claude Code's task list tools (`CLAUDE_CODE_ENABLE_TODO_TOOLS=1`) for every agent of
     /// this worker: without it CLI 2.1.312 gives the 5.x models none, and the chat has no task
     /// list to show (SPEC §14, §8.1, since 0.223). Off by default; an owner's setting gives them
-    /// to that owner's agents with this off too ([`StartSpec::task_tools`], since 0.328).
+    /// to that owner's agents with this off too ([`StartSpec::task_tools`], since 0.329).
     pub task_tools: bool,
     /// How often the agent is told that a background command or subagent of its own still runs,
     /// from the task's start (SPEC §14, §8.1, since 0.244); `None` (`long_run_note = 0`): never.
@@ -1174,7 +1174,7 @@ pub struct StartSpec {
     /// `session.start.agent_api` (SPEC 0.314) for an unrestricted session of the worker's owner:
     /// the hqc MCP server lists `hqc_api`. The hub decides each call itself; this only lists.
     pub agent_api: bool,
-    /// `session.start.task_tools` (SPEC 0.328): the owner gives Claude Code agents the task tools;
+    /// `session.start.task_tools` (SPEC 0.329): the owner gives Claude Code agents the task tools;
     /// the worker's own `task_tools` is [`Config::task_tools`].
     pub task_tools: bool,
     /// `session.start.agents` (SPEC 0.315), on exactly the terms of [`Self::skills`].
@@ -1992,7 +1992,7 @@ environment = "lab"
         assert_eq!(env("p/o-wt2"), "lab", "its origin is no worktree any more");
     }
 
-    /// SPEC 0.328: `session.start.task_tools` reaches the adapter as it is, whoever owns the
+    /// SPEC 0.329: `session.start.task_tools` reaches the adapter as it is, whoever owns the
     /// session: it is the owner's own setting for their agents.
     #[test]
     fn the_task_tools_flag_of_a_start_reaches_the_adapter() {

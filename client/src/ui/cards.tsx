@@ -855,7 +855,7 @@ function TaskNotification({
   actions,
 }: {
   note: EventOf<'system'>['payload'];
-  /** The `seq` of the notification's event: its open text takes reactions (SPEC 0.329). */
+  /** The `seq` of the notification's event: its open text takes reactions (SPEC 0.330). */
   seq: number | undefined;
   /** The output file the worker uploaded after the task ended (SPEC §8.1), drawn inside the
    *  open line; empty when none came after it. */
@@ -1572,7 +1572,7 @@ function thinkingLine(event: EventOf<'agent.thinking' | 'agent.delta'>): string 
 }
 
 /** The thinking, stored or being written: drawn the same, so nothing moves when it is stored. A
- *  stored one takes reactions on pieces of its open text (SPEC 0.329), as plain text. */
+ *  stored one takes reactions on pieces of its open text (SPEC 0.330), as plain text. */
 function Thinking({ event, actions }: { event: EventOf<'agent.thinking' | 'agent.delta'>; actions: ChatActions }) {
   const copy = <CopyButton text={event.payload.text} icon />;
   const seq = event.type === 'agent.thinking' ? event.seq : undefined;
@@ -2134,7 +2134,7 @@ export function SubagentPrompt({ text, cut }: { text: string; cut?: boolean }) {
  *  Markdown. */
 function SubagentEndCard({ block, actions }: { block: Extract<Block, { kind: 'subagent-end' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
-  // Its open text takes reactions (SPEC 0.329).
+  // Its open text takes reactions (SPEC 0.330).
   const seq = block.end.seq;
   const e = subagentEnd(block.call, block.end);
   const usage = (block.end.type === 'system' && block.end.payload.usage) || {};

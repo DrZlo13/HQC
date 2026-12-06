@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// The agent's task list calls as a block of the feed (SPEC §6, since 0.328): the calls of
+// The agent's task list calls as a block of the feed (SPEC §6, since 0.329): the calls of
 // TodoWrite, TaskCreate, TaskUpdate, TaskList and TaskGet leave the runs of tool calls, the list
 // around each call comes from the `tasks` events the timeline keeps by `seq`, and the block's
 // head and rows say what the calls changed.

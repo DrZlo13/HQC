@@ -2310,7 +2310,7 @@ async fn a_card_script_calls_after_the_agent_stopped() {
     w.stop().await;
 }
 
-/// SPEC 0.327: an allow rule of the folder's Claude Code settings ("Always allow" of the CLI) does
+/// SPEC 0.328: an allow rule of the folder's Claude Code settings ("Always allow" of the CLI) does
 /// not let a script's call run, since the agent can write that file: in Ask the call raises a
 /// card. A rule of `[permissions]` still runs it at once.
 #[tokio::test]
@@ -2679,7 +2679,7 @@ fn card_calls_ping(env: &Env) -> (std::path::PathBuf, String) {
 /// SPEC 0.321: a live card's script is held to the cap of the turn that made the card, which the
 /// hub's answer to `hqc_card` carries: in an Allow-all session the script of a card made by a turn
 /// capped at Ask raises a card, with the cap on it (a card with `cap: null` runs, as the test of a
-/// card after the agent stopped has it). SPEC 0.327: an answer without the key, an older hub's,
+/// card after the agent stopped has it). SPEC 0.328: an answer without the key, an older hub's,
 /// which sent it only for a capped turn, is held as capped at Ask too.
 #[tokio::test]
 async fn a_card_scripts_call_is_held_to_the_cap_of_the_turn_that_made_it() {

@@ -97,7 +97,7 @@ it('Settings has one Look switch next to the theme; a pick goes to the hub as `P
   const heads = [...root.querySelectorAll('.page-body h2')].map((h) => h.textContent);
   expect(heads.slice(0, 2)).toEqual(['Theme', 'Look']);
   expect(heads).not.toContain('Feed');
-  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.328).
+  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.329).
   expect(root.querySelector('input[type=checkbox]:not([name=agent-reactions-enabled]):not([name=task-tools])')).toBeNull();
   const group = root.querySelector('[role=group][aria-label=Look]')!;
   const pick = (label: string) => [...group.querySelectorAll('button')].find((b) => b.textContent === label)!;

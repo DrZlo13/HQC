@@ -155,7 +155,7 @@ async fn the_list_and_the_switch_reach_the_agents() {
     hub.finish().await;
 }
 
-/// SPEC 0.328: the task tools of Claude Code agents are the owner's setting, off until it is
+/// SPEC 0.329: the task tools of Claude Code agents are the owner's setting, off until it is
 /// turned on in `PATCH /api/me`; the next `session.start` carries it, one already sent is not
 /// changed, and turning it off takes it from the next start.
 #[tokio::test]

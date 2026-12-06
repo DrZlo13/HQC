@@ -3370,7 +3370,7 @@ pub(crate) async fn existing_seq(db: &PgPool, event_id: Uuid) -> sqlx::Result<Op
 }
 
 /// Whether the event of session `session_id` with this `seq` has a text an owner's reaction can
-/// point into (SPEC 0.303, 0.329): an `agent.message`, an `agent.thinking`, a background task's
+/// point into (SPEC 0.303, 0.330): an `agent.message`, an `agent.thinking`, a background task's
 /// end (`system task_notification`, a subagent's or a command's), or the `tool.result` of an
 /// `Agent` or `Task` call of the session.
 pub async fn event_takes_reaction(db: &PgPool, session_id: Uuid, seq: i64) -> sqlx::Result<bool> {

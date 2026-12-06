@@ -657,7 +657,7 @@ it('sets the look from "Settings" on the document root and on the hub', async ()
   await until('spacious', () => on().length === 0);
   expect((await app.api.me()).look).toBe('spacious');
   expect($('.rail-name')).toBeNull();
-  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.328).
+  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.329).
   expect($$('input[type=checkbox]:not([name=agent-reactions-enabled]):not([name=task-tools])')).toEqual([]);
 });
 

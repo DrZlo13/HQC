@@ -923,7 +923,7 @@ pub struct ToolRules {
 /// `<claude_dir>/settings.json`, `<root>/.claude/settings.json` when the environment has
 /// `project_settings` and `<root>/.claude/settings.local.json`; and `hqc`, hqc's rules of the
 /// folder, which the adapter applies itself. `root` is the canonical workspace. The workspace's
-/// two files give only their deny and ask rules (SPEC 0.327): the agent writes them as it works
+/// two files give only their deny and ask rules (SPEC 0.328): the agent writes them as it works
 /// there, so a script it wrote could allow its own calls there. The user's file is trusted
 /// although a script, running as the worker's user, can write it too (SPEC §7.2, limits).
 pub fn tool_rules(
@@ -1308,7 +1308,7 @@ mod tests {
     use super::*;
 
     /// SPEC 0.321: the rules a script's call is held to are those of every source the CLI reads;
-    /// SPEC 0.327: an allow rule only of the worker, the user's file and hqc, since the agent can
+    /// SPEC 0.328: an allow rule only of the worker, the user's file and hqc, since the agent can
     /// write the workspace's files.
     #[test]
     fn a_scripts_mcp_call_takes_deny_and_ask_from_every_source_and_allow_from_trusted_ones() {

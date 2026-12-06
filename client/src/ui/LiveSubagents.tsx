@@ -27,6 +27,7 @@ import { useNow } from './hooks';
 import { IconChevronDown, IconChevronUp, IconStop, IconTarget, IconTrash } from './icons';
 import { count, retryLabel } from './labels';
 import { Loading } from './Loading';
+import { toEnd } from './scrollend';
 
 /** How often an open history is fetched again. */
 const REFRESH_MS = 2000;
@@ -470,6 +471,8 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
     return { timeline: tl, blocks: buildFeed(items, tl, history.actions.thinking) };
   }, [page, history.actions.thinking]);
   const box = useRef<HTMLDivElement>(null);
+  // The block at the top of the box that keeps its end at the box's end (`toEnd`).
+  const trim = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const lastTop = useRef(0);
   useLayoutEffect(() => {
@@ -482,7 +485,7 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
       if (el.scrollHeight - el.scrollTop - el.clientHeight >= 24) stick.current = false;
       return;
     }
-    if (stick.current) el.scrollTop = el.scrollHeight;
+    if (stick.current) toEnd(el, trim.current);
   });
   return (
     <div
@@ -498,6 +501,7 @@ function HistoryPanel({ taskId, history }: { taskId: string; history: SubagentHi
         lastTop.current = el.scrollTop;
       }}
     >
+      <div ref={trim} aria-hidden="true" />
       {page && !page.events.length && !page.task && <div class="live-agents-note">Nothing yet.</div>}
       {!page && !error && (
         <div class="live-agents-note">

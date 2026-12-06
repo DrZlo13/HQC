@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.331, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.332, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7728,7 +7728,7 @@ no setting brings the tool back. Checked with 2.1.329: `init.tools` of `claude -
 Since 0.266 (iteration 10). The adapter starts **a separate ACP process for each hqc session**
 (ACP v1, JSON-RPC over stdio, one message per line) with the workspace environment (§14). It
 knows no agent by name: everything particular to one is its `[acp_agents.<name>]` table of
-`worker.toml` (§14), and RUNBOOK §2.6.1 ships ready blocks (Antigravity CLI now). The messages are
+`worker.toml` (§14), and RUNBOOK §2.6.1 ships ready blocks (Antigravity CLI and MiniMax Code now). The messages are
 read as plain JSON: the Rust crate `agent-client-protocol` (5.6.1) turns on `serde_json`'s
 `preserve_order` for the whole build, which would change the hashes the MCP pins (iteration 9)
 keep. A session is `runtime: acp` with `acp_agent`; the worker runs it only where the agent's
@@ -7760,17 +7760,23 @@ auth-required error (`-32000`) on `session/new` or `session/prompt` is
 `system agent_signed_out`: the agent is signed in on the machine, never from hqc.
 
 Modes: hqc's mode (capped by `[permissions]` as for Claude Code) goes to the agent as the id its
-table's `modes` names for it, by `session/set_mode` when the agent lists that mode, else by
-`session/set_config_option` on a config option of category `mode` offering it. A table that
-names `auto`, `allow_all` or `allow_all_args` names `ask` too (a config error otherwise); a
+table's `modes` names for it, by `session/set_config_option` on the config option the table's
+`mode_option` names (since 0.332; an id that option does not offer is an error), else by
+`session/set_mode` when the agent lists that mode, else by `session/set_config_option` on a
+config option of category `mode` offering it. With `mode_option` the agent's own session modes
+are not hqc's: they are never set, and `current_mode_update` is not read as a mode (an agent that
+has a plan mode of its own beside its permission mode, MiniMax Code). A table that names `auto`,
+`allow_all` or `allow_all_args` names `ask` too, and so does one with `mode_option` (a config
+error otherwise); a
 mode the table has no id for is not offered (the next lower one is asked for); an agent without
 `modes` is never switched and its own default is taken as Ask. Allow all may come from
 `allow_all_args` at start instead, and is then left only by a restart. The worker reports only
 a mode the agent took (`session.state.permission_mode`): at the start a refused mode falls to
 Ask, set by its id, and a refused Ask fails the start; a switch the agent refuses or cannot make
 while it runs is an error, and the supervisor starts it again in the mode asked for (T39). It
-follows the agent's own reports (`current_mode_update`, the value of a mode config option, the
-mode a resumed session answers with): an id the table does not name counts as Allow all
+follows the agent's own reports (`current_mode_update` unless the table names `mode_option`, the
+value of the mode config option, the mode a resumed session answers with): an id the table does
+not name counts as Allow all
 (`modes.ask_also` lists more of the agent's ids that count as Ask, such as a read-only plan
 mode), and a switch to the mode hqc last set is skipped only while the agent has not moved
 since. A mode reported above the cap of a capped turn stops the turn and starts the process
@@ -7799,7 +7805,9 @@ the reply with its `stopReason` ends the turn: the held text becomes the final `
 `agent_thought_chunk` → thinking deltas and `agent.thinking`, `tool_call` → the held text as a
 non-final `agent.message`, then `tool.call` (the agent's title, `rawInput` as `args_preview`),
 `tool_call_update` with `completed`/`failed` → `tool.result` (text content, a diff as `---/+++`
-lines; longer than its preview, uploaded whole), `plan` → `tasks`, `available_commands_update`
+lines; longer than its preview, uploaded whole; since 0.332, an agent that reports the result in
+`rawOutput` alone, with no `content`, gives the text of that `rawOutput`'s `content` blocks, else
+the whole value as JSON), `plan` → `tasks`, `available_commands_update`
 → the slash commands, `session_info_update` → the runtime title, `usage_update` → the context of
 the next `usage`. `session/cancel` is Stop; an agent that has not ended its turn 10 s later is
 ended (that turn only: one begun since is not). An answer to `session/prompt` is handled where it
@@ -10917,6 +10925,23 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.331 → 0.332 (MiniMax Code as an ACP agent; the end of an agent on Windows)
+§8.2: `[acp_agents.<name>]` may name the config option that carries the agent's permission mode
+(`mode_option`, with `ask` named): the mode is then set and read there, and the agent's own
+session modes are neither set nor read as hqc's. MiniMax Code (`mcode acp`, 0.8.2) offers its
+permission mode as the config option `permissionMode` (category `_permission`, values `default`,
+`auto`, `bypassPermissions`, kept for the whole process) beside the session modes `default` and
+`plan`. In Ask it lets safe commands, reads and writes in the working folder through by its own
+rules and asks for the rest with `allow-once`, `allow-always` and `deny`. A tool result it reports
+in `rawOutput` alone (no `content`) is read from that `rawOutput`'s `content` blocks. Worker:
+`src/config.rs` (`mode_option`), `src/adapter/acp.rs` (`mode_option_value`, `option_offers`,
+`raw_output_text`), `src/adapter/claude_code/process.rs`: on Windows a signal to an agent is
+`taskkill /T /F`, which ends the process and everything it started (the MCP servers of
+`mcpServers` included); it was an error there before, so an agent that had to be ended stayed.
+RUNBOOK §2.6.1: a block for MiniMax Code. Checked on 2026-12-05 on Windows 11 with MiniMax Code
+0.8.2 through the worker's ACP adapter (`tests/mcode_live.rs`, with `HQC_LIVE_MCODE=1`):
+`initialize`, a turn in Ask whose network call was asked about and answered `allow-once`, the
+result read from `rawOutput`, the process gone after `kill`.
 ### 0.330 → 0.331 (a search hit's machine and transcript, a search by event type, `hqc_read` `limit`, four limits from the environment)
 An agent that went through the history for what people had said (its own retrospective of
 dialogs) had to work around the tools. A hit named its session but not the machine nor the

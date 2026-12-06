@@ -1371,7 +1371,9 @@ What hqc controls and what it does not:
 - give `modes` whenever the agent has modes: hqc reads the agent's mode reports by that table,
   and takes a mode it does not name as Allow all (`ask_also` lists the agent's read-only modes
   that count as Ask); a turn under a cap stops when the agent moves above it. An agent without `modes` is assumed to run Ask
-  and hqc sees none of its own mode switches.
+  and hqc sees none of its own mode switches. When the agent's permission mode is a config option of its own (not a session
+  mode), name that option in `mode_option`: the mode is set and read there, and the agent's session modes are left alone;
+  on Windows a signal to the agent is `taskkill /T /F`, which ends it and the MCP servers it started.
 
 Antigravity CLI (Google's agent; Gemini CLI no longer serves Google accounts since 2026-06-18).
 Install `agy` (1.5.1 or newer) from Google's installer, then sign in on the machine: `agy` once in
@@ -1414,6 +1416,26 @@ safer. The `warning` line keeps this in front of whoever reads `hqc-worker env` 
 Not checked yet on a real agy (T78): whether it asks over ACP at all and for which calls, the
 options and `rawInput` of its requests (a subagent's requests reportedly never reach the client),
 how it names the MCP tools hqc gives it and whether their processes descend from `agy acp`.
+
+MiniMax Code (MCode). Install the CLI with its official installer and sign in on the machine (`mcode login`, or the
+account of its desktop app), then:
+
+```toml
+[acp_agents.mcode]
+command = "/usr/local/bin/node"            # absolute: `command -v node`
+args = ["/opt/minimax-code/releases/0.8.2/node_modules/@minimax-ai/code/cli.js", "acp"]
+environments = ["default"]
+mode_option = "permissionMode"             # the config option that carries the mode (the whole process)
+modes = { ask = "default", auto = "auto", allow_all = "bypassPermissions" }
+```
+
+`mcode acp` is the ACP server: start it as `node <cli.js> acp`, not through the `mcode` launcher (a `.cmd` on Windows), which a
+worker cannot start and end reliably. `permissionMode` is a config option of category `_permission` for the whole process,
+beside the session modes `default` and `plan`, which are not permission modes: with `mode_option` hqc leaves them alone. In Ask
+(`default`) MiniMax Code lets safe commands, reads and writes in the working folder through by its own rules and asks for the
+rest; what it runs without asking never reaches hqc. The account's own settings (`~/.minimax/config.yaml`, its
+`permissionMode` included) are what the process starts with; hqc sets the mode of its session on top. `steer` is left off:
+input waits for the end of the turn.
 
 When a session says "The agent … is not signed in on this machine", sign the agent in on the
 machine as above; the next message starts it again.

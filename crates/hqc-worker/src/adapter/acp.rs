@@ -3,7 +3,8 @@
 //!
 //! Nothing here knows an agent by name: what is particular to one is its `[acp_agents.<name>]`
 //! table of `worker.toml` ([`AcpAgent`]): the command, the environments that may run it, its own
-//! ids of hqc's modes, a start flag for Allow all, a warning.
+//! ids of hqc's modes and the config option that may carry them, a start flag for Allow all,
+//! a warning.
 //!
 //! - `start`/`resume`: the process in the session's working folder with its environment (§14),
 //!   `initialize` (no `fs`, no `terminal`: the agent uses its own tools), then `session/resume`
@@ -585,8 +586,12 @@ impl Shared {
                 ));
             }
             "current_mode_update" => {
-                if let Some(id) = u["currentModeId"].as_str() {
-                    self.agent_moved(id, &mut out);
+                // An agent whose table names the config option that carries the mode has
+                // session modes of its own (a plan mode): they are not hqc's.
+                if self.agent.mode_option.is_none() {
+                    if let Some(id) = u["currentModeId"].as_str() {
+                        self.agent_moved(id, &mut out);
+                    }
                 }
             }
             "config_option_update" => {
@@ -596,7 +601,9 @@ impl Shared {
                         &self.config_options,
                     )));
                 }
-                if let Some(id) = mode_option_value(&self.config_options) {
+                if let Some(id) =
+                    mode_option_value(&self.config_options, self.agent.mode_option.as_deref())
+                {
                     if self.hqc_mode(&id) != Some(self.mode) {
                         self.agent_moved(&id, &mut out);
                     }
@@ -646,10 +653,7 @@ impl Shared {
         }
         if text.is_empty() {
             if let Some(v) = raw_output {
-                text = match v {
-                    Value::String(s) => s.clone(),
-                    v => v.to_string(),
-                };
+                text = raw_output_text(v);
             }
         }
         let full = (text.len() > PREVIEW_LIMIT).then(|| preview(&text, super::FULL_RESULT_LIMIT));
@@ -914,13 +918,13 @@ impl Shared {
             // whose command cannot be read, or whose `rawInput` says more than the command
             // (where or how it runs: `cwd`, `env`, a shell), is never allowed so.
             let plain = raw.as_ref().is_some_and(only_harmless_keys);
-            let allowed = plain && self.policy.allowed_by("Bash", &input).is_some()
-                || plain
-                    && self.folder_rules.as_ref().is_some_and(|f| {
+            let allowed = plain
+                && (self.policy.allowed_by("Bash", &input).is_some()
+                    || self.folder_rules.as_ref().is_some_and(|f| {
                         self.policy
                             .folder_allows(f, &self.workspace, "Bash", &input)
                             .is_some()
-                    });
+                    }));
             if allowed {
                 if let Some(id) = pick(&["allow_once"]) {
                     return (
@@ -1129,6 +1133,39 @@ fn mcp_names(word: &str, servers: &[String]) -> Vec<(String, String)> {
             plain.then(|| (s.clone(), format!("mcp__{s}__{tool}")))
         })
         .collect()
+}
+
+/// The text of a tool result an agent reports in `rawOutput` alone, with no `content` (MiniMax
+/// Code): its `content` blocks as a tool call's are, else the whole value as JSON.
+fn raw_output_text(v: &Value) -> String {
+    let mut text = String::new();
+    if let Some(items) = v.get("content").and_then(Value::as_array) {
+        for c in items {
+            match c["type"].as_str() {
+                Some("content") => {
+                    if let Some(t) = chunk_text(&c["content"]) {
+                        text.push_str(&t);
+                        text.push('\n');
+                    }
+                }
+                Some("diff") => text.push_str(&diff_text(c)),
+                Some("text") => {
+                    if let Some(t) = c["text"].as_str() {
+                        text.push_str(t);
+                        text.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if text.trim().is_empty() {
+        text = match v {
+            Value::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+    }
+    text
 }
 
 /// The text of a content block; other blocks are not shown.
@@ -1756,10 +1793,15 @@ impl AcpAdapter {
             s.config_options = v["configOptions"].as_array().cloned().unwrap_or_default();
             // The mode the agent is in now (a resumed session may restore its own), until hqc
             // sets one below.
-            let current = v["modes"]["currentModeId"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| mode_option_value(&s.config_options));
+            let current = match agent.mode_option.as_deref() {
+                // The table names the option that carries the mode: the session's own mode
+                // (a plan mode) is not hqc's.
+                Some(o) => mode_option_value(&s.config_options, Some(o)),
+                None => v["modes"]["currentModeId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| mode_option_value(&s.config_options, None)),
+            };
             if let Some(m) = current.and_then(|id| s.hqc_mode(&id)) {
                 s.mode = m;
             }
@@ -1789,9 +1831,10 @@ impl AcpAdapter {
         }
     }
 
-    /// Sets the agent's own id of `mode` (its mode, else a config option of category `mode`
-    /// offering that value). `Ok(true)`: the agent took it; `Ok(false)`: the table names no id
-    /// for `mode`, nothing was sent; `Err`: the agent refused it or offers no such mode.
+    /// Sets the agent's own id of `mode`: in the config option the table names (`mode_option`),
+    /// else in its mode, else in a config option of category `mode` offering that value.
+    /// `Ok(true)`: the agent took it; `Ok(false)`: the table names no id for `mode`, nothing was
+    /// sent; `Err`: the agent refused it or offers no such mode.
     async fn send_mode(&self, mode: PermissionMode) -> Result<bool, RpcError> {
         let Some(run) = &self.run else {
             return Ok(false);
@@ -1808,6 +1851,26 @@ impl AcpAdapter {
         let Some(id) = agent.modes.id(mode) else {
             return Ok(false);
         };
+        if let Some(option) = agent.mode_option.as_deref() {
+            // The table names the config option that carries the mode: the agent's own
+            // session modes are then not hqc's, whatever they are called, and are left alone.
+            if !options
+                .iter()
+                .any(|o| o["id"].as_str() == Some(option) && option_offers(o, id))
+            {
+                return Err(RpcError {
+                    code: 0,
+                    message: format!("the agent offers no {id} in its config option {option}"),
+                });
+            }
+            run.rpc
+                .request(
+                    "session/set_config_option",
+                    json!({"sessionId": session, "configId": option, "value": id}),
+                )
+                .await?;
+            return Ok(true);
+        }
         if mode_ids.iter().any(|m| m == id) {
             run.rpc
                 .request(
@@ -1967,31 +2030,35 @@ fn mark_current(options: &mut [Value], id: &str, value: &str) {
     }
 }
 
-/// The current value of the agent's config option of category `mode`, if it has one.
-fn mode_option_value(options: &[Value]) -> Option<String> {
+/// The current value of the config option that carries the mode: the one `id` names, else the
+/// agent's option of category `mode`, if it has one.
+fn mode_option_value(options: &[Value], id: Option<&str>) -> Option<String> {
     options
         .iter()
-        .find(|o| o["category"] == "mode")
+        .find(|o| match id {
+            Some(id) => o["id"].as_str() == Some(id),
+            None => o["category"] == "mode",
+        })
         .and_then(|o| o["currentValue"].as_str().map(str::to_owned))
+}
+
+/// Whether config option `o` offers `value`, flat or in groups.
+fn option_offers(o: &Value, value: &str) -> bool {
+    o["options"].as_array().is_some_and(|l| {
+        l.iter().any(|x| {
+            x["value"].as_str() == Some(value)
+                || x["options"]
+                    .as_array()
+                    .is_some_and(|g| g.iter().any(|y| y["value"].as_str() == Some(value)))
+        })
+    })
 }
 
 /// The id of the config option of `category` that offers `value`, flat or in groups.
 fn config_option_with(options: &[Value], category: &str, value: &str) -> Option<String> {
     options.iter().find_map(|o| {
-        if o["category"].as_str() != Some(category) {
-            return None;
-        }
-        let offers = |list: &Value| {
-            list.as_array().is_some_and(|l| {
-                l.iter().any(|x| {
-                    x["value"].as_str() == Some(value)
-                        || x["options"]
-                            .as_array()
-                            .is_some_and(|g| g.iter().any(|y| y["value"].as_str() == Some(value)))
-                })
-            })
-        };
-        offers(&o["options"]).then(|| o["id"].as_str().map(str::to_owned))?
+        (o["category"].as_str() == Some(category) && option_offers(o, value))
+            .then(|| o["id"].as_str().map(str::to_owned))?
     })
 }
 

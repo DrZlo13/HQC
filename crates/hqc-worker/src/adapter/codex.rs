@@ -8,7 +8,8 @@
 //! - `start`/`resume`: the process in the session's working folder with its environment (§14),
 //!   `initialize` and `initialized`, `account/read` (signed in on the machine?), then
 //!   `thread/resume` of the session's `runtime_session_id` or `thread/start`, with the mode's
-//!   approval policy and sandbox, the model and hqc's MCP servers in `config.mcp_servers`.
+//!   approval policy and sandbox, the model and hqc's MCP servers in `config.mcp_servers`; the
+//!   session's system prompt (an agent's role in a room) as `developerInstructions` of both.
 //! - `input`: `turn/start` (with the approval policy and sandbox policy only when they changed,
 //!   which keeps the user's `network_access`); `turn/completed` ends it. An input written during
 //!   a turn goes in by `turn/steer`.
@@ -1412,6 +1413,12 @@ impl CodexAdapter {
             "shell_environment_policy": {"exclude": ["HQC_*"]},
         });
         let cwd = spec.workdir.display().to_string();
+        // The session's system prompt (an agent's role in a room): Codex's developer
+        // instructions, given on every start as Claude Code's `--append-system-prompt` is.
+        let role = spec
+            .system_prompt
+            .as_deref()
+            .filter(|p| !p.trim().is_empty());
         let mut thread = None;
         if let Some(id) = &spec.runtime_session_id {
             let mut params = json!({"threadId": id, "cwd": cwd, "approvalPolicy": approval,
@@ -1419,6 +1426,9 @@ impl CodexAdapter {
                 "excludeTurns": true});
             if let Some(m) = &spec.model {
                 params["model"] = json!(m);
+            }
+            if let Some(r) = role {
+                params["developerInstructions"] = json!(r);
             }
             match rpc.request("thread/resume", params).await {
                 Ok(v) => thread = v["thread"]["id"].as_str().map(str::to_owned),
@@ -1442,6 +1452,9 @@ impl CodexAdapter {
                     "approvalsReviewer": reviewer, "sandbox": sandbox, "config": config});
                 if let Some(m) = &spec.model {
                     params["model"] = json!(m);
+                }
+                if let Some(r) = role {
+                    params["developerInstructions"] = json!(r);
                 }
                 let v = rpc.request("thread/start", params).await.map_err(e)?;
                 let id = v["thread"]["id"]

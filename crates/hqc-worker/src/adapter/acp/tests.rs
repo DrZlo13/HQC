@@ -24,6 +24,8 @@ struct FakeAgent {
     new_error: Option<i64>,
     /// `initialize` offers `session/resume`.
     resume: bool,
+    /// `session/resume` fails: the agent lost the session.
+    lost: bool,
     /// The process's pid, as the spawner reports it.
     pid: Option<u32>,
     /// What the adapter's spawn hook was told ([`Adapter::on_spawn`]), and what of it there
@@ -156,6 +158,14 @@ impl Spawner for FakeAgent {
                             let told = me.told.lock().unwrap().clone();
                             me.told_at_load.lock().unwrap().push(told);
                             send(&mut out, reply(json!({}))).await
+                        }
+                        Some("session/resume") if me.lost => {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": id,
+                                "error": {"code": -32002, "message": "Resource not found"}}),
+                            )
+                            .await
                         }
                         Some("session/resume" | "session/set_mode" | "session/close") => {
                             send(&mut out, reply(json!({}))).await
@@ -316,6 +326,42 @@ impl Spawner for FakeAgent {
                                         "cachedReadTokens": 800, "cachedWriteTokens": 50}})),
                                 )
                                 .await;
+                            } else if text == "pass" {
+                                // Text, a tool call, then the pass alone: the final message.
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "Let me look."}})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call",
+                                    "toolCallId": "t2", "title": "Read notes", "kind": "read",
+                                    "status": "in_progress"})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "tool_call_update",
+                                    "toolCallId": "t2", "status": "completed"})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "NO_REPLY"}})),
+                                )
+                                .await;
+                                send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
+                            } else if text == "refuse" {
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "I can't help with that."}})),
+                                )
+                                .await;
+                                send(&mut out, reply(json!({"stopReason": "refusal"}))).await;
                             } else if text == "wait" {
                                 prompt = Some((id.clone(), "cancel"));
                             } else if text == "bye" {
@@ -1337,6 +1383,7 @@ async fn options_the_agent_tells_later_are_reported() {
         daemons: Default::default(),
         last_update: Instant::now(),
         settled: false,
+        role: None,
     };
     let out = sh.update(&json!({"sessionUpdate": "config_option_update",
         "configOptions": config_options("m2", "low")}));
@@ -1883,4 +1930,97 @@ async fn the_agents_process_is_told_before_the_session_is_set_up() {
     ad.resume(&s).await.unwrap();
     assert_eq!(*fake.told_at_load.lock().unwrap(), [vec![4242]]);
     assert_eq!(ad.pid(), Some(4242));
+}
+
+/// The texts of the `session/prompt`s the fake agent got, in order.
+fn prompts(fake: &FakeAgent) -> Vec<String> {
+    fake.got()
+        .iter()
+        .filter(|v| v["method"] == "session/prompt")
+        .map(|v| {
+            v["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+/// SPEC §7.1.1, §8.2: ACP has no system prompt, so a session's (an agent's role in a room) goes
+/// in front of the first prompt of a session `session/new` made, and that session's id is
+/// reported only once the prompt is sent: a start before any prompt leaves no session to
+/// continue without the role. The next prompt goes as it is.
+#[tokio::test]
+async fn the_system_prompt_heads_the_first_prompt_of_a_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let mut s = spec(dir.path(), agent(AcpModes::default()));
+    s.system_prompt = Some("You are the critic.".into());
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    assert!(!seen
+        .iter()
+        .any(|e| matches!(e, AdapterEvent::RuntimeSessionId(_))));
+    ad.input(&input("hello")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(seen.contains(&AdapterEvent::RuntimeSessionId("s1".into())));
+    ad.input(&input("again")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(!seen
+        .iter()
+        .any(|e| matches!(e, AdapterEvent::RuntimeSessionId(_))));
+    let p = prompts(&fake);
+    assert_eq!(p.len(), 2);
+    assert!(p[0].starts_with("[hqc system prompt |"), "{}", p[0]);
+    assert!(p[0].contains("You are the critic."));
+    assert!(p[0].ends_with("\n---\n\nhello"), "{}", p[0]);
+    assert_eq!(p[1], "again");
+    ad.kill().await.unwrap();
+}
+
+/// A session the agent continues has the role in its history already: it is not sent again.
+/// One it lost starts anew, and the new session gets it in front of its first prompt.
+#[tokio::test]
+async fn a_continued_session_gets_no_role_and_a_lost_one_gets_it_again() {
+    for lost in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeAgent {
+            resume: true,
+            lost,
+            ..FakeAgent::default()
+        };
+        let mut s = spec(dir.path(), agent(AcpModes::default()));
+        s.system_prompt = Some("You are the critic.".into());
+        s.runtime_session_id = Some("s1".into());
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut ad = adapters(&fake).create(&s, tx);
+        ad.resume(&s).await.unwrap();
+        until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+        ad.input(&input("hello")).await.unwrap();
+        until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        let p = prompts(&fake);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].starts_with("[hqc system prompt |"), lost, "{}", p[0]);
+        assert_eq!(fake.methods().contains(&"session/new".to_string()), lost);
+        ad.kill().await.unwrap();
+    }
+}
+
+/// SPEC §7.1.1: the final message of a turn is its text since the last tool call, so a room's
+/// agent that looks around before it passes ends with `NO_REPLY` alone; a refusal is a final
+/// message with `refusal`, which the hub takes as the runtime's reply in a room.
+#[tokio::test]
+async fn the_final_message_is_the_text_after_the_last_tool_call() {
+    let fake = FakeAgent::default();
+    let (_dir, mut ad, mut rx) = started(&fake, agent(AcpModes::default())).await;
+    ad.input(&input("pass")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert_eq!(finals(&seen), vec!["NO_REPLY".to_string()]);
+    ad.input(&input("refuse")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen).iter().any(|k| matches!(k,
+        EventKind::AgentMessage { r#final: true, refusal: true, text, .. } if text == "I can't help with that.")));
+    ad.kill().await.unwrap();
 }

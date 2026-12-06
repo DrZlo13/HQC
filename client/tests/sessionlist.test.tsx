@@ -4378,7 +4378,7 @@ describe('a room', () => {
       expect(win()!.querySelector('.chat-title')!.textContent).toBe('New room');
       expect(win()!.querySelector('.chat-meta')!.textContent).toBe('Drafthome-mac/~/work/games/phys-mp');
       expect(win()!.querySelector('.new-empty')!.textContent).toBe(
-        "Write the first message — the room starts with itMode, agents, workspace, folder and permissions are above the box; an agent's name, model and prompt open from its chip.",
+        "Write the first message — the room starts with itMode, agents, workspace, folder and permissions are above the box; an agent's name, runtime, model and prompt open from its chip.",
       );
       // Two agents, the mode, the workspace, the folder and the permissions; nothing on the hub yet.
       expect(chips()).toEqual(['default', 'default 2', 'Agent', 'Mode: Conversation', 'phys-mp · home-mac', 'Folder .', "Permissions: worker's default"]);
@@ -4524,6 +4524,70 @@ describe('a room', () => {
       await sendMessage();
       await settle();
       expect(api.createRoom.mock.calls).toEqual([['p1', { mode: 'conversation', workspace_id: 'w2', agents: [{}, {}] }]]);
+    });
+
+    it("an agent's runtime is Claude Code, Codex or an ACP agent of the workspace's worker, one its environment may not run disabled with why (SPEC 0.327)", async () => {
+      const { app, api } = roomApp();
+      app.codexes.set('wk1', { version: '0.172.0', models: [{ id: 'gpt-5.6', name: 'GPT-5.6' }], environments: ['default'] });
+      app.acpAgents.set('wk1', [
+        { name: 'agy', version: '1.5.22', environments: ['default'], config: [{ id: 'model', category: 'model', values: [{ value: 'flash', name: 'Gemini Flash' }] }] },
+        { name: 'infra-only', environments: ['infra'] },
+      ]);
+      location.hash = '#/p/p1/new-room';
+      await mount(<App app={app} />);
+      await settle();
+      await openAgent(0);
+      const runtime = () => menuField<HTMLSelectElement>('select[name=agent_runtime]');
+      const options = [...runtime().options].map((o) => [o.textContent, o.disabled, o.title]);
+      expect(options).toEqual([
+        ['Claude Code', false, ''],
+        ['Codex', false, "OpenAI's Codex on this machine, signed in there"],
+        ['agy (ACP 1.5.22)', false, "An agent of this machine's worker.toml, signed in on the machine"],
+        ['infra-only (ACP)', true, 'infra-only is not allowed in the environment default on home-mac'],
+      ]);
+      // agy: its own models; the unnamed agent is titled by it.
+      await set(runtime(), 'acp:agy', ['change']);
+      expect([...menuField<HTMLSelectElement>('select[name=model]').options].map((o) => o.textContent)).toEqual(['Default', 'Gemini Flash']);
+      await set(menuField('select[name=model]'), 'flash', ['change']);
+      await set(menuField('textarea[name=system_prompt]'), 'Find the flaw.');
+      expect(chips()[0]).toBe('flash');
+      await pressKey('Escape');
+      await openAgent(1);
+      await set(runtime(), 'codex', ['change']);
+      expect([...menuField<HTMLSelectElement>('select[name=model]').options].map((o) => o.textContent)).toEqual(['Default', 'GPT-5.6']);
+      expect(chips()[1]).toBe('codex');
+      await pressKey('Escape');
+      await typeMessage('Hi');
+      await sendMessage();
+      await settle();
+      expect(api.createRoom.mock.calls[0][1]).toEqual({
+        mode: 'conversation',
+        workspace_id: 'w1',
+        agents: [{ model: 'flash', system_prompt: 'Find the flaw.', runtime: 'acp', acp_agent: 'agy' }, { runtime: 'codex' }],
+      });
+    });
+
+    it('an agent whose runtime the next workspace lacks starts with Claude Code, with a note', async () => {
+      const { app, api } = roomApp();
+      app.codexes.set('wk1', { version: '0.172.0', environments: ['default'] });
+      location.hash = '#/p/p1/new-room';
+      await mount(<App app={app} />);
+      await settle();
+      await openAgent(0);
+      await set(menuField('select[name=agent_runtime]'), 'codex', ['change']);
+      await pressKey('Escape');
+      expect(chips()[0]).toBe('codex');
+      // drzlo-mac's workspace has no Codex.
+      await click(root.querySelector('.btn-chip-workspace'));
+      await click(root.querySelectorAll('.ctx-menu .btn-pick-workspace')[1]);
+      expect(chips()[0]).toBe('default');
+      await openAgent(0);
+      expect(root.querySelector('.ctx-menu .new-chip-note')!.textContent).toBe('Codex is not on this machine: the agent starts with Claude Code.');
+      await pressKey('Escape');
+      await typeMessage('Hi');
+      await sendMessage();
+      await settle();
+      expect(api.createRoom.mock.calls[0][1]).toEqual({ mode: 'conversation', workspace_id: 'w2', agents: [{}, {}] });
     });
   });
 });

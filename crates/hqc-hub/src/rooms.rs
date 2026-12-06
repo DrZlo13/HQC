@@ -620,7 +620,7 @@ async fn room_block(
 /// and `row` ([`took_room_input`]). In a turn on an input that already had a final message
 /// ([`answered_before`]) only a post counts, as an aside. Otherwise a text that is exactly
 /// `NO_REPLY` once trimmed is a pass, `system room_passed` ([`passed`]); a reply the runtime wrote
-/// itself (`runtime`) is no post, and in a council, or from the speaker of a conversation, a
+/// itself (`runtime`), or a model's refusal (`refusal`), is no post, and in a council, or from the speaker of a conversation, a
 /// `room_stopped` line ([`runtime_line`]); any other is the agent's post there ([`post`]). An
 /// answer an interruption cut off (`interrupted`: Stop in the agent's own chat, "No" to a
 /// permission request) posts nothing: its turn is one without a post. It wakes nobody: in a
@@ -633,12 +633,18 @@ pub async fn on_final(
     input: Uuid,
     text: &str,
     runtime: bool,
+    refusal: bool,
     interrupted: bool,
     row: &EventRow,
 ) -> anyhow::Result<()> {
     if interrupted {
         return Ok(());
     }
+    // An ACP agent's refusal (`stopReason: refusal`) is the model's text, without `runtime`; it
+    // stops the room as a runtime's reply does, its line marked as the model's refusal. Claude
+    // Code's reply to a refusal is the runtime's own (`runtime` too), and stays its line.
+    let refused = refusal && !runtime;
+    let runtime = runtime || refusal;
     let _room = lock(app, room_id).await;
     let Some(room) = db::session(&app.db, room_id).await? else {
         return Ok(());
@@ -667,7 +673,7 @@ pub async fn on_final(
     if runtime {
         // Another agent's in a conversation would stop the speaker's turn.
         if !is_conversation(&room) || speaker(app, room.id, i64::MAX).await? == Some(s.id) {
-            runtime_line(app, &room, s, text).await?;
+            runtime_line(app, &room, s, text, refused).await?;
         }
         return Ok(());
     }
@@ -853,15 +859,22 @@ async fn passed(app: &AppState, room: &SessionRow, s: &SessionRow) -> anyhow::Re
 
 /// A reply the runtime of agent `s` wrote itself instead of the model (an API error, "Credit
 /// balance is too low"), `text`: no post, `system room_stopped` "<title>: <text>" in room `room`,
-/// the text cut to [`MAX_RUNTIME_TEXT`] characters.
+/// the text cut to [`MAX_RUNTIME_TEXT`] characters. A model's refusal (`refused`, an ACP agent's)
+/// is the model's text, not the hub's or the runtime's: "<title> (model refusal): <text>", or
+/// "<title> (model refusal)" without text.
 async fn runtime_line(
     app: &AppState,
     room: &SessionRow,
     s: &SessionRow,
     text: &str,
+    refused: bool,
 ) -> anyhow::Result<()> {
     let text = crate::push::clip(text.trim(), MAX_RUNTIME_TEXT);
-    let line = format!("{}: {text}", s.title);
+    let line = match (refused, text.is_empty()) {
+        (true, true) => format!("{} (model refusal)", s.title),
+        (true, false) => format!("{} (model refusal): {text}", s.title),
+        (false, _) => format!("{}: {text}", s.title),
+    };
     events::system(app, room, ROOM_STOPPED, &line).await?;
     // A council's round ends with the last turn ([`council_ended`]).
     if is_conversation(room) {

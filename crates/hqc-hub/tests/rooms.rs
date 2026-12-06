@@ -5568,3 +5568,194 @@ async fn hqc_read_reads_a_room_and_the_entries_its_notice_left_out() {
     assert!(!got.iter().any(|(_, t)| t == "Three."), "{got:?}");
     hub.finish().await;
 }
+
+/// SPEC 0.327: a room's agents may be ACP agents and Codex, as a session may: each runtime the
+/// workspace's worker named and its environment allows, its session started on it with its
+/// role as `system_prompt`, titled by the agent's name without a model; one the worker lacks or
+/// the environment refuses fails the room before anything is stored. An ACP agent's refusal
+/// stops a council as a runtime's reply does.
+#[tokio::test]
+async fn a_rooms_agents_may_be_acp_agents_and_codex() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("one").await;
+    let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
+    let capabilities = json!({"claude_code": {"version": "2.1.307"},
+        "codex": {"version": "0.172.0", "signed_in": true, "models": [], "environments": ["default"]},
+        "acp_agents": [
+            {"name": "agy", "version": "1.5.22", "environments": ["default"]},
+            {"name": "infra-only", "version": "1.0", "environments": ["infra"]}]});
+    w.hello_with(
+        WS_PATH,
+        hub.boot_id,
+        json!({"capabilities": capabilities, "environments": ["default", "infra"]}),
+    )
+    .await;
+    let pid = hub.personal_project().await;
+    let (s, ws) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
+    assert_eq!(s, 201, "{ws}");
+
+    let rooms = |hub: &TestHub| {
+        let db = hub.app.db.clone();
+        async move {
+            let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM sessions")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            n
+        }
+    };
+    let before = rooms(&hub).await;
+    for (agent, code, message) in [
+        (
+            json!({"runtime": "acp", "acp_agent": "nope"}),
+            "acp_agent_unavailable",
+            "the worker one has no ACP agent nope (it has: agy)",
+        ),
+        (
+            json!({"runtime": "acp", "acp_agent": "infra-only"}),
+            "acp_agent_not_allowed_here",
+            "infra-only is not allowed in the environment default on one",
+        ),
+    ] {
+        // The refused agent second: every agent is checked, not the first alone.
+        let (s, v) = hub
+            .post(
+                &format!("/api/projects/{pid}/rooms"),
+                json!({"mode": "council", "agents": [{}, agent]}),
+            )
+            .await;
+        assert_eq!((s, v["error"].as_str()), (422, Some(code)), "{v}");
+        assert_eq!(v["message"], message, "{v}");
+    }
+    for agent in [
+        json!({"runtime": "acp"}),
+        json!({"runtime": "codex", "acp_agent": "agy"}),
+        json!({"runtime": "acp", "acp_agent": "agy", "provider_id": Uuid::now_v7()}),
+    ] {
+        let (s, v) = hub
+            .post(
+                &format!("/api/projects/{pid}/rooms"),
+                json!({"mode": "council", "agents": [agent]}),
+            )
+            .await;
+        assert_eq!(s, 400, "{v}");
+    }
+    assert_eq!(rooms(&hub).await, before);
+
+    let (room, members) = room(
+        &hub,
+        json!({"mode": "council", "agents": [
+            {"model": "haiku", "system_prompt": "You argue for it."},
+            {"runtime": "acp", "acp_agent": "agy", "system_prompt": "You argue against it."},
+            {"runtime": "codex", "model": "gpt-5.6"},
+            {"runtime": "codex"}
+        ]}),
+    )
+    .await;
+    let (claude, agy, codex, plain) = (
+        titled(&members, "haiku"),
+        titled(&members, "agy"),
+        titled(&members, "gpt-5.6"),
+        titled(&members, "codex"),
+    );
+    assert_eq!(claude["agent"]["runtime"], "claude_code");
+    assert_eq!(
+        (&agy["agent"]["runtime"], &agy["agent"]["acp_agent"]),
+        (&json!("acp"), &json!("agy"))
+    );
+    assert_eq!(agy["agent"]["system_prompt"], "You argue against it.");
+    assert_eq!(
+        (&codex["agent"]["runtime"], &codex["agent"]["model"]),
+        (&json!("codex"), &json!("gpt-5.6"))
+    );
+    assert_eq!(plain["agent"]["runtime"], "codex");
+
+    say(&hub, &room, "Should we cache it?").await;
+    let (starts, inputs) = starts_and_inputs(&mut w, 4).await;
+    let start = of(&starts, agy);
+    assert_eq!(
+        (&start["payload"]["runtime"], &start["payload"]["acp_agent"]),
+        (&json!("acp"), &json!("agy"))
+    );
+    assert_eq!(start["payload"]["system_prompt"], "You argue against it.");
+    assert_eq!(of(&starts, codex)["payload"]["runtime"], "codex");
+    // The room's input goes as to a Claude Code agent: the hub's line, no peer header.
+    let input = of(&inputs, agy);
+    assert!(input["payload"].get("peer").is_none(), "{input}");
+    assert_eq!(
+        input["payload"]["text"],
+        format!(
+            "{}\n\nShould we cache it?",
+            room_line(&addr(&room), "your owner", "agy")
+        )
+    );
+
+    // The ACP agent refuses: a council stops, naming it, as on a runtime's reply, the line
+    // marking the text as the model's refusal.
+    ack_input(&mut w, input).await;
+    w.event(agent_event(
+        id(agy),
+        "agent.message",
+        json!({"text": "I can't help with that.", "final": true,
+               "in_reply_to": input["payload"]["event_id"], "refusal": true}),
+    ))
+    .await;
+    status(&mut w, agy, input, "idle").await;
+    answer(&mut w, codex, of(&inputs, codex), "NO_REPLY").await;
+    answer(&mut w, plain, of(&inputs, plain), "Yes, for reads.").await;
+    let events = hub.events(id(&room)).await;
+    let stopped = lines(&events, "room_stopped");
+    assert_eq!(stopped.len(), 1, "{events:?}");
+    assert_eq!(
+        stopped[0]["payload"]["text"],
+        "agy (model refusal): I can't help with that."
+    );
+    assert_eq!(lines(&events, "room_passed").len(), 1, "{events:?}");
+    let p = posts(&events);
+    assert!(p
+        .iter()
+        .all(|e| e["payload"]["text"] != "I can't help with that."));
+    assert!(p.iter().any(|e| e["payload"]["text"] == "Yes, for reads."
+        && e["payload"]["from_session_id"] == plain["id"]));
+
+    // `hqc_room` takes an agent's runtime too; the caller's Claude model goes only to a Claude
+    // Code agent, and neither an unknown runtime nor a provider with another one is taken.
+    let (_, token) = caller(&hub, &mut w).await;
+    for (i, agent) in [
+        json!({"runtime": "gemini"}),
+        json!({"runtime": "acp", "acp_agent": "agy", "provider": "local"}),
+        json!({"runtime": "acp", "acp_agent": "nope"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (r, _) = room_call(
+            &mut w,
+            &token,
+            json!({"project": "personal", "agents": [agent], "message": "Hi"}),
+            &format!("bad-{i}"),
+            0,
+        )
+        .await;
+        assert_eq!(r["error"]["code"], "invalid_args", "{r}");
+    }
+    let (r, inputs) = room_call(
+        &mut w,
+        &token,
+        json!({"project": "personal", "message": "Hi", "agents": [
+            {"name": "Critic", "runtime": "acp", "acp_agent": "agy", "prompt": "Find the flaw."},
+            {"name": "Fan"}
+        ]}),
+        "good",
+        1,
+    )
+    .await;
+    let (_, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
+    let (critic, fan) = (titled(&members, "Critic"), titled(&members, "Fan"));
+    assert_eq!(inputs[0]["payload"]["session_id"], critic["id"]);
+    assert_eq!(critic["agent"]["runtime"], "acp");
+    assert!(critic["agent"].get("model").is_none(), "{critic}");
+    assert_eq!(critic["agent"]["system_prompt"], "Find the flaw.");
+    assert_eq!(fan["agent"]["model"], "claude-haiku-5-5");
+    hub.finish().await;
+}

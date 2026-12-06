@@ -1559,10 +1559,27 @@ fn check_runtime(
             match offered {
                 Some(a) if allowed(a) => Ok(()),
                 Some(_) => Err(refuse("acp_agent_not_allowed_here", name)),
-                None => Err(ApiError::Unprocessable(
-                    "acp_agent_unavailable",
-                    format!("the worker {} has no ACP agent {name}", worker.name),
-                )),
+                None => {
+                    // Named, so that an agent calling `hqc_room` can pick one.
+                    let names: Vec<&str> = worker.capabilities["acp_agents"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|a| allowed(a))
+                        .filter_map(|a| a["name"].as_str())
+                        .collect();
+                    let has = match names.as_slice() {
+                        [] => "none".to_string(),
+                        l => l.join(", "),
+                    };
+                    Err(ApiError::Unprocessable(
+                        "acp_agent_unavailable",
+                        format!(
+                            "the worker {} has no ACP agent {name} (it has: {has})",
+                            worker.name
+                        ),
+                    ))
+                }
             }
         }
         (Some(Runtime::Acp), None) => {
@@ -1712,7 +1729,12 @@ pub async fn new_room(
                 Some(p) if p.owner_id == owner => p.label,
                 _ => return Err(ApiError::BadRequest("unknown provider".into())),
             },
-            None => model.unwrap_or("default").to_string(),
+            // Else its model, or its runtime's name (an ACP agent's, Codex) without one.
+            None => model
+                .or(a.acp_agent.as_deref())
+                .or((a.runtime == Some(hqc_proto::frame::Runtime::Codex)).then_some("codex"))
+                .unwrap_or("default")
+                .to_string(),
         };
         // Its name, when given, titles its session; otherwise its label, numbered among the
         // agents titled by theirs.
@@ -1740,6 +1762,8 @@ pub async fn new_room(
             model: model.map(str::to_string),
             permission_mode: b.permission_mode,
             provider_id: a.provider_id,
+            runtime: a.runtime,
+            acp_agent: a.acp_agent.clone(),
             ..CreateSessionRequest::default()
         };
         // It goes to the worker as one argument of the CLI, which Linux refuses over 128 KiB; a
@@ -1757,10 +1781,13 @@ pub async fn new_room(
         agents.push((req, system_prompt));
     }
     // The room's agents work in one workspace and folder: checked before the room exists, and
-    // every agent's session is created in the workspace found here. So is each agent's provider
-    // on that workspace's worker, the first one's in `session_place`.
+    // every agent's session is created in the workspace found here. Each agent's runtime and
+    // provider are checked on that workspace's worker before the room exists too (the first
+    // one's in `session_place`), so nothing is stored for a room an agent fails; `insert_session`
+    // then checks every agent again as it creates its session.
     let (ws, worker, _, _) = session_place(app, owner, project, &agents[0].0).await?;
     for (req, _) in &agents[1..] {
+        check_runtime(&worker, Some(ws.environment.as_str()), req)?;
         if let Some(p) = req.provider_id {
             crate::providers::check(app, owner, &worker, p).await?;
         }

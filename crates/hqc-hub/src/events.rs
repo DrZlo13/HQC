@@ -637,6 +637,7 @@ pub(crate) async fn after_store(
             in_reply_to,
             runtime,
             interrupted,
+            refusal,
             ..
         } => {
             db::set_turn(&app.db, s.id, false, false).await?;
@@ -669,6 +670,7 @@ pub(crate) async fn after_store(
                     *input,
                     text,
                     *runtime,
+                    *refusal,
                     *interrupted,
                     row,
                 ))

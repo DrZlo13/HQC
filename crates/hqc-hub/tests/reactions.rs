@@ -1,4 +1,4 @@
-//! SPEC 0.303, 0.306: the owner's reaction to a piece of an agent's message. `POST /input` takes
+//! SPEC 0.303, 0.306: the owner's reaction to a piece of an agent's text. `POST /input` takes
 //! `reaction` next to the text and stores it in the `user.message` payload, with the meaning and
 //! `quiet` of the entry of the owner's list of reactions (`PATCH /api/me`); a reaction marked
 //! `quiet` goes to a Claude Code worker as such (written into the history without a turn) and
@@ -131,6 +131,105 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
         .await;
     assert_eq!(s, 201, "{plain}");
     assert!(plain["event"]["payload"].get("reaction").is_none());
+    hub.finish().await;
+}
+
+/// SPEC 0.330: a reaction takes an `agent.thinking`, the `system task_notification` of a
+/// background subagent and the `tool.result` of an `Agent` or `Task` call; the `tool.result` of
+/// another tool, another `system` code and the `tool.call` itself are refused.
+#[tokio::test]
+async fn a_reaction_takes_a_thinking_and_a_subagents_end_and_nothing_else() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let (sid, _) = started(&hub, &mut w, "Reports").await;
+    let thinking = w
+        .event(agent_event(
+            &sid,
+            "agent.thinking",
+            json!({"text": "The second half of the glaze needs a longer soak."}),
+        ))
+        .await;
+    let note = w
+        .event(agent_event(
+            &sid,
+            "system",
+            json!({"code": "task_notification", "text": "The second half is done.", "level": "info"}),
+        ))
+        .await;
+    let other_system = w
+        .event(agent_event(
+            &sid,
+            "system",
+            json!({"code": "context_compacted", "text": "The second half is compacted.", "level": "info"}),
+        ))
+        .await;
+    let mut results = Vec::new();
+    for (call_id, tool) in [
+        ("toolu_a", "Agent"),
+        ("toolu_t", "Task"),
+        ("toolu_b", "Bash"),
+    ] {
+        let call = w
+            .event(agent_event(
+                &sid,
+                "tool.call",
+                json!({"call_id": call_id, "tool": tool, "args_preview": "{}"}),
+            ))
+            .await;
+        let result = w
+            .event(agent_event(
+                &sid,
+                "tool.result",
+                json!({"call_id": call_id, "result_preview": "The second half.", "error": false}),
+            ))
+            .await;
+        results.push((call, result));
+    }
+    // A result whose call is another session's.
+    let (other, _) = started(&hub, &mut w, "Other").await;
+    w.event(agent_event(
+        &other,
+        "tool.call",
+        json!({"call_id": "toolu_x", "tool": "Agent", "args_preview": "{}"}),
+    ))
+    .await;
+    let foreign = w
+        .event(agent_event(
+            &sid,
+            "tool.result",
+            json!({"call_id": "toolu_x", "result_preview": "The second half.", "error": false}),
+        ))
+        .await;
+
+    for (what, seq) in [
+        ("a Bash result", &results[2].1["seq"]),
+        ("an Agent call itself", &results[0].0["seq"]),
+        ("another system code", &other_system["seq"]),
+        ("a result of another session's Agent call", &foreign["seq"]),
+    ] {
+        let (s, r) = react(&hub, &sid, "👍", seq).await;
+        assert_eq!(s, 400, "{what}: {r}");
+    }
+    w.expect_silence(std::time::Duration::from_millis(200))
+        .await;
+    for (what, seq) in [
+        ("a thinking", &thinking["seq"]),
+        ("a task notification", &note["seq"]),
+        ("an Agent result", &results[0].1["seq"]),
+        ("a Task result", &results[1].1["seq"]),
+    ] {
+        let (s, r) = react(&hub, &sid, "👍", seq).await;
+        assert_eq!(s, 201, "{what}: {r}");
+        assert_eq!(r["event"]["payload"]["reaction"]["seq"], *seq);
+        let si = w.expect("session.input").await;
+        w.reply(
+            &si["id"],
+            "ack",
+            json!({"event_id": r["event"]["event_id"]}),
+        )
+        .await;
+    }
     hub.finish().await;
 }
 

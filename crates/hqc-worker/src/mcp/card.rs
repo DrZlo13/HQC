@@ -154,11 +154,17 @@ pub async fn run(
             "the hub's answer to hqc_card names no card and page",
         ));
     };
-    // The cap of the turn that made the card, as the hub stored it; one this worker cannot read
-    // is held as the lowest mode.
-    let cap = answer.get("cap").map(|c| {
-        serde_json::from_value::<hqc_proto::frame::PermissionMode>(c.clone()).unwrap_or_default()
-    });
+    // The cap of the turn that made the card, as the hub stored it: `null` for none. An answer
+    // without the key (an older hub's, which sent it only for a capped turn) and a cap this
+    // worker cannot read are held as the lowest mode.
+    let cap = match answer.get("cap") {
+        Some(Value::Null) => None,
+        Some(c) => Some(
+            serde_json::from_value::<hqc_proto::frame::PermissionMode>(c.clone())
+                .unwrap_or_default(),
+        ),
+        None => Some(hqc_proto::frame::PermissionMode::Ask),
+    };
     link.cards()
         .start(
             link,

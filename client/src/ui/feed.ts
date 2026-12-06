@@ -13,10 +13,12 @@
 // of its turn. A subagent the agent starts (its `Agent` call) is a block of its own too, with
 // its result and its state, and so is its end: its notification, or its result when it ran in
 // the foreground. Any other task's notification is a "Background task" line, and the output
-// file the worker uploads after it folds into that line, not a card of its own. Pure logic,
-// no DOM.
+// file the worker uploads after it folds into that line, not a card of its own. The calls of the
+// agent's task list tools (`TodoWrite`, `TaskCreate`, …) are not tool calls of a group: the ones
+// that follow each other are a block of their own, which says what they did to the list. Pure
+// logic, no DOM.
 
-import type { EventOf, FeedThinking, HqcEvent, LiveSubagent, ToolResult } from '../proto';
+import type { AgentTask, EventOf, FeedThinking, HqcEvent, LiveSubagent, ToolResult } from '../proto';
 import { handoverRequest, type Item, type Timeline } from '../timeline';
 import { oneLine } from './labels';
 
@@ -31,10 +33,17 @@ export interface PeerCall {
   result?: EventOf<'tool.result'>;
 }
 
+export type CallRow = Extract<ToolRow, { kind: 'call' }>;
+/** A call of a task tool, with its call event always known. */
+export type TaskCallRow = CallRow & { call: EventOf<'tool.call'> };
+
 export type Block =
   | { kind: 'item'; key: string; item: Item }
   | { kind: 'agent'; key: string; event: EventOf<'agent.message'>; usage?: EventOf<'usage'> }
   | { kind: 'tools'; key: string; rows: ToolRow[] }
+  /** Calls of the task list tools that follow each other, with only results and hidden events
+   *  between them. */
+  | { kind: 'tasks'; key: string; rows: TaskCallRow[] }
   | { kind: 'approval'; key: string; event: EventOf<'approval.request'>; call?: EventOf<'tool.call'> }
   /** A subagent: a call of `Agent` (`Task` in older Claude Code) and its result. */
   | { kind: 'subagent'; key: string; call: EventOf<'tool.call'>; result?: EventOf<'tool.result'> }
@@ -138,7 +147,7 @@ function relays(items: Item[], timeline: Timeline): Relays {
 /** `thinking`: how the agent's thinking is drawn (SPEC 0.295), the user's setting. */
 export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThinking): Block[] {
   const out: Block[] = [];
-  let group: Extract<Block, { kind: 'tools' }> | null = null;
+  let group: Extract<Block, { kind: 'tools' | 'tasks' }> | null = null;
   // The `script_call` lines that came while a group of calls was open: an event taken into a line
   // must not split a group, so they stand right after it, where it closes.
   let held: { key: string; event: EventOf<'system'> }[] = [];
@@ -170,12 +179,12 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
   const turnEnd = timeline.lastTurnEnd();
   // A request's card; it takes the call it is for out of the run of calls before it.
   const card = (key: string, e: EventOf<'approval.request'>) => {
-    let g = group as Extract<Block, { kind: 'tools' }> | null;
+    let g = group as Extract<Block, { kind: 'tools' | 'tasks' }> | null;
     // The calls of one batch run together: a subagent's card or the card of a subagent's end
     // may stand between a call and its request; the group before them.
     for (let i = out.length - 1; !g && i >= 0; i--) {
       const b = out[i];
-      if (b.kind === 'tools') g = b;
+      if (b.kind === 'tools' || b.kind === 'tasks') g = b;
       else if (b.kind !== 'subagent' && b.kind !== 'subagent-end') break;
     }
     const last = g?.rows.at(-1);
@@ -234,7 +243,18 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
           // A result is drawn in its call's row.
           if (call) continue;
         }
-        if (!group) {
+        if (e.type === 'tool.call' && taskTool(e.payload.tool)) {
+          if (group?.kind !== 'tasks') {
+            close();
+            group = { kind: 'tasks', key: it.key, rows: [] };
+            out.push(group);
+          }
+          const result = timeline.resultFor(e.payload.call_id);
+          group.rows.push({ kind: 'call', key: it.key, call: e, result, unfinished: !result && e.seq! < turnEnd });
+          continue;
+        }
+        if (group?.kind !== 'tools') {
+          close();
           group = { kind: 'tools', key: it.key, rows: [] };
           out.push(group);
         }
@@ -254,7 +274,8 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
           // thinking does not join the run above the text but starts its own, under the text,
           // where it stays once the text is stored.
           if (e.type === 'agent.delta' && timeline.streaming) close();
-          if (!group) {
+          if (group?.kind !== 'tools') {
+            close();
             group = { kind: 'tools', key: it.key, rows: [] };
             out.push(group);
           }
@@ -360,8 +381,8 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
 }
 
 /** The tool call rows of a group. */
-export function callRows(rows: ToolRow[]): Extract<ToolRow, { kind: 'call' }>[] {
-  return rows.filter((r): r is Extract<ToolRow, { kind: 'call' }> => r.kind === 'call');
+export function callRows(rows: ToolRow[]): CallRow[] {
+  return rows.filter((r): r is CallRow => r.kind === 'call');
 }
 
 /** `running` while a call has no result and its turn goes on, or while the thinking being written
@@ -748,6 +769,190 @@ export function cutJson(s: string): { value: unknown; cut: boolean } | undefined
     return { value: JSON.parse(s.slice(0, safe) + tail + safeClosers.reverse().join('')), cut: true };
   } catch {
     return undefined;
+  }
+}
+
+/** The tools of the agent's task list: `TodoWrite` writes the whole list, the others create,
+ *  change, list or read one task. */
+const TASK_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
+
+export function taskTool(tool: string): boolean {
+  return TASK_TOOLS.has(tool);
+}
+
+const TASK_MARKS: Record<string, string> = { completed: '✓', in_progress: '◐', deleted: '✕' };
+
+/** A task's mark by its status (or the status a `TaskUpdate` sets: `deleted`). */
+export function taskMark(status: string): string {
+  return TASK_MARKS[status] ?? '○';
+}
+
+const TASK_WORDS: Record<string, string> = { completed: 'completed', in_progress: 'in progress', deleted: 'deleted' };
+
+/** The word a task's mark stands for, for a reader that does not see the mark; a status this
+ *  client does not know is `pending`, as its mark says. */
+export function taskStatusWord(status: string): string {
+  return TASK_WORDS[status] ?? 'pending';
+}
+
+const TASK_TAGS: Record<string, string> = { completed: 'done', in_progress: 'started', pending: 'reopened' };
+
+/** What a call changed in a task: the tag beside it in the list the call leaves. */
+export function taskTag(status: string): string {
+  return TASK_TAGS[status] ?? 'changed';
+}
+
+/** Where `after` differs from `before`, by index in `after`: tasks whose subject `before` lacks
+ *  (`added`) and tasks of the same subject with another status (`moved`). The same subject twice
+ *  is matched in order. `[]` before: every task is new; before not known (undefined): nothing
+ *  can be said of what changed. */
+export function diffTasks(
+  before: readonly AgentTask[] | undefined,
+  after: readonly AgentTask[],
+): { added: number[]; moved: number[] } {
+  if (!before) return { added: [], moved: [] };
+  const pool = new Map<string, AgentTask[]>();
+  for (const t of before) pool.set(t.subject, [...(pool.get(t.subject) ?? []), t]);
+  const added: number[] = [];
+  const moved: number[] = [];
+  after.forEach((t, i) => {
+    const was = pool.get(t.subject)?.shift();
+    if (!was) added.push(i);
+    else if (was.status !== t.status) moved.push(i);
+  });
+  return { added, moved };
+}
+
+/** The list a call leaves: `snapshot`, what `Timeline.tasksAround` says. A `TodoWrite` whose own
+ *  `tasks` event is empty (`own`; the worker empties the list when every todo is completed), or
+ *  that has no snapshot at all, leaves the todos of its arguments, read as far as the preview
+ *  goes. */
+export function taskListAfter(
+  tool: string,
+  argsPreview: string,
+  own: boolean,
+  snapshot: readonly AgentTask[] | undefined,
+): readonly AgentTask[] | undefined {
+  if (tool !== 'TodoWrite' || (snapshot && !(own && snapshot.length === 0))) return snapshot;
+  const read = cutJson(argsPreview);
+  const todos = isRecord(read?.value) ? read.value.todos : undefined;
+  if (!Array.isArray(todos)) return snapshot;
+  return todos.flatMap((t): AgentTask[] =>
+    isRecord(t) && typeof t.content === 'string' && typeof t.status === 'string'
+      ? [
+          {
+            subject: t.content,
+            status: t.status as AgentTask['status'],
+            ...(typeof t.activeForm === 'string' ? { active_form: t.activeForm } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
+/** What a task call did to the list: tasks planned, and tasks whose status it set. */
+export interface TaskEffect {
+  planned: number;
+  moves: { status: string; subject: string }[];
+}
+
+/** The subject of a `TaskCreate`'s task: its result says it (`Task #3 created successfully:
+ *  <subject>`), else the call's argument. */
+function createdSubject(args: Record<string, unknown>, r: ToolResult | undefined): string | undefined {
+  const named = /created successfully: (.+)/.exec(r?.result_preview ?? '')?.[1]?.trim();
+  return named || (typeof args.subject === 'string' && args.subject ? args.subject : undefined);
+}
+
+/** The subject of the task a `TaskUpdate` changed: the first place where the list before and the
+ *  list after differ (in `before` when a task was deleted, so shorter), else the call's `subject`,
+ *  else `#<id>`. */
+function updatedSubject(
+  args: Record<string, unknown>,
+  before: readonly AgentTask[] | undefined,
+  after: readonly AgentTask[] | undefined,
+): string {
+  if (before && after) {
+    const n = Math.min(before.length, after.length);
+    let i = 0;
+    while (i < n && JSON.stringify(before[i]) === JSON.stringify(after[i])) i++;
+    const changed = (before.length > after.length ? before : after)[i];
+    if (changed) return changed.subject;
+  }
+  if (typeof args.subject === 'string' && args.subject) return args.subject;
+  return args.taskId === undefined ? '' : `#${String(args.taskId)}`;
+}
+
+/** What one call of a task tool did to the list, `before` and `after` being the list around it
+ *  when known; a failed call did nothing. */
+export function taskEffect(
+  tool: string,
+  argsPreview: string,
+  r: ToolResult | undefined,
+  before: readonly AgentTask[] | undefined,
+  after: readonly AgentTask[] | undefined,
+): TaskEffect {
+  const effect: TaskEffect = { planned: 0, moves: [] };
+  if (r?.error) return effect;
+  const args = callArgs(argsPreview);
+  if (tool === 'TaskCreate') effect.planned = 1;
+  else if (tool === 'TaskUpdate' && typeof args.status === 'string') {
+    effect.moves.push({ status: args.status, subject: updatedSubject(args, before, after) });
+  } else if (tool === 'TodoWrite' && after) {
+    const diff = diffTasks(before, after);
+    effect.planned = diff.added.length;
+    effect.moves = diff.moved.map((i) => ({ status: after[i].status, subject: after[i].subject }));
+  }
+  return effect;
+}
+
+/** The effects of several calls as one. */
+export function mergeTaskEffects(effects: readonly TaskEffect[]): TaskEffect {
+  return { planned: effects.reduce((n, e) => n + e.planned, 0), moves: effects.flatMap((e) => e.moves) };
+}
+
+/** A piece of what a call changed: a task's words, led by the mark of its new `status`. */
+export interface TaskPart {
+  text: string;
+  status?: string;
+}
+
+/** An effect as pieces: how many tasks were planned ("5 planned" when `short`, else "5 tasks
+ *  planned"), then each task whose status was set. */
+export function taskParts(effect: TaskEffect, short: boolean): TaskPart[] {
+  const parts: TaskPart[] = [];
+  if (effect.planned) parts.push({ text: short ? `${effect.planned} planned` : `${effect.planned} task${effect.planned === 1 ? '' : 's'} planned` });
+  for (const m of effect.moves) parts.push({ text: m.subject, status: m.status });
+  return parts;
+}
+
+/** What a call's row says in place of the usual line of arguments: a created task's subject; an
+ *  updated task's subject led by the mark of its new status; a `TodoWrite`'s changes; the id of a
+ *  `TaskGet`; nothing for a `TaskList`. Undefined for a failed call: its row shows the line and
+ *  the error as any call's does. */
+export function taskRowParts(
+  tool: string,
+  argsPreview: string,
+  r: ToolResult | undefined,
+  before: readonly AgentTask[] | undefined,
+  after: readonly AgentTask[] | undefined,
+): TaskPart[] | undefined {
+  if (r?.error) return undefined;
+  const args = callArgs(argsPreview);
+  switch (tool) {
+    case 'TaskCreate': {
+      const subject = createdSubject(args, r);
+      return subject ? [{ text: subject }] : [];
+    }
+    case 'TaskUpdate': {
+      const subject = updatedSubject(args, before, after);
+      return [typeof args.status === 'string' ? { text: subject, status: args.status } : { text: subject }];
+    }
+    case 'TaskGet':
+      return args.taskId === undefined ? [] : [{ text: `#${String(args.taskId)}` }];
+    case 'TaskList':
+      return [];
+    default:
+      return taskParts(taskEffect(tool, argsPreview, r, before, after), false);
   }
 }
 

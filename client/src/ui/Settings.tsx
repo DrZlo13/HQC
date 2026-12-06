@@ -135,6 +135,7 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
   const [newSessionError, setNewSessionError] = useState<string | null>(null);
   const [lookError, setLookError] = useState<string | null>(null);
   const [thinkingError, setThinkingError] = useState<string | null>(null);
+  const [taskToolsError, setTaskToolsError] = useState<string | null>(null);
   const [agentReactError, setAgentReactError] = useState<string | null>(null);
   const sameEmoji = clashingEmoji(app.me?.reactions ?? [], app.me?.agent_reactions ?? []);
   const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
@@ -325,6 +326,25 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
         </p>
         {thinkingError && <div class="error-text">{thinkingError}</div>}
 
+        <h2>Task list</h2>
+        <label class="settings-check settings-task-tools">
+          <input
+            type="checkbox"
+            name="task-tools"
+            checked={app.me?.task_tools ?? false}
+            onChange={(e) => {
+              setTaskToolsError(null);
+              app.setTaskTools((e.target as HTMLInputElement).checked).catch((err: Error) => setTaskToolsError(err.message));
+            }}
+          />
+          Give agents a task list
+        </label>
+        <p class="muted">
+          Claude Code agents keep a task list (shown above the input and in the feed). Takes effect when
+          an agent starts or restarts.
+        </p>
+        {taskToolsError && <div class="error-text">{taskToolsError}</div>}
+
         <h2>New session</h2>
         <select
           class="input settings-new-session"
@@ -360,7 +380,7 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
 
         <h2>Reactions</h2>
         <p class="muted">
-          The emoji of the panel that opens over text selected in an agent's message. The agent gets the
+          The emoji of the panel that opens over a piece of an agent's text you select. The agent gets the
           quote, the emoji and what it means; with "No turn" a Claude Code agent gets the reaction in its
           history without a turn and reads it with your next message. The same on every device.
         </p>

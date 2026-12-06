@@ -125,6 +125,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       { emoji: '👌', meaning: 'Accepted' },
     ],
     agent_reactions_enabled: true,
+    task_tools: false,
   };
   const workerId = ex['hub.hello.ack'].payload.worker_id;
   const now = () => new Date().toISOString();
@@ -1091,6 +1092,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       me.agent_reactions = agentList.map((o) => ({ emoji: o.emoji.trim(), meaning: o.meaning.trim() }));
     }
     if (typeof body?.agent_reactions_enabled === 'boolean') me.agent_reactions_enabled = body.agent_reactions_enabled;
+    if (typeof body?.task_tools === 'boolean') me.task_tools = body.task_tools;
     if (body?.timezone !== undefined) me.timezone = body.timezone;
     return me;
   });

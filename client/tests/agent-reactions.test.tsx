@@ -90,8 +90,9 @@ describe('the wire', () => {
     const me = parseMe(JSON.parse(readFileSync(join(WIRE, 'api.me.json'), 'utf8')));
     expect(me.agent_reactions.map((o) => o.emoji)).toEqual(['✅', '👀', '❓', '⚠️', '👌']);
     expect(me.agent_reactions_enabled).toBe(true);
+    // A hub before 0.311 / 0.329 sends neither field.
     const old = parseMe({ id: 'u', email: 'a', personal_project_id: 'p' });
-    expect([old.agent_reactions, old.agent_reactions_enabled]).toEqual([[], true]);
+    expect([old.agent_reactions, old.agent_reactions_enabled, old.task_tools]).toEqual([[], true, false]);
   });
 });
 
@@ -190,6 +191,7 @@ describe('Settings', () => {
       { emoji: '👌', meaning: 'Accepted' },
     ],
     agent_reactions_enabled: true,
+    task_tools: false,
   };
   const socket = { onState: () => {}, onRequests: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 
@@ -295,6 +297,18 @@ describe('Settings', () => {
     await act(() => box.click());
     await until('sent', () => sent.some((s) => s.body?.agent_reactions_enabled === false));
     await until('stored', () => app.me?.agent_reactions_enabled === false);
+  });
+
+  it('"Task list" goes to the hub, off until it is turned on, with its line under it', async () => {
+    const { app, sent, draw } = open(ME);
+    await draw();
+    const box = $<HTMLInputElement>('input[name=task-tools]')!;
+    expect(box.checked).toBe(false);
+    expect($('.settings-task-tools')!.textContent).toContain('Give agents a task list');
+    expect($('.settings-task-tools + .muted')!.textContent).toContain('Takes effect when an agent starts or restarts.');
+    await act(() => box.click());
+    await until('sent', () => sent.some((s) => s.body?.task_tools === true));
+    await until('stored', () => app.me?.task_tools === true);
   });
 
   it('warns, without refusing, of an emoji both lists give other meanings', async () => {

@@ -32,7 +32,7 @@ interface Outgoing {
   files: OutgoingFile[];
   /** Artifact ids of the files uploaded so far, by position: a resend does not upload again. */
   ids: (string | undefined)[];
-  /** The text is a reaction to a piece of an agent's message: the retry carries it too. */
+  /** The text is a reaction to a piece of an agent's text: the retry carries it too. */
   reaction?: Reaction;
 }
 

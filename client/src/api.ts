@@ -508,6 +508,11 @@ export class Api {
     return parseMe(await this.req('PATCH', '/api/me', { agent_reactions_enabled }));
   }
 
+  /** Give the user's Claude Code agents the task tools; an agent takes it when it next starts. */
+  async setTaskTools(task_tools: boolean): Promise<Me> {
+    return parseMe(await this.req('PATCH', '/api/me', { task_tools }));
+  }
+
   async schedules(sessionId: string): Promise<Schedule[]> {
     return parseScheduleList(await this.req('GET', `/api/schedules?session_id=${enc(sessionId)}`));
   }
@@ -781,7 +786,7 @@ export class Api {
 
   /** Returns the stored `user.message`; a repeated `client_op_id` returns the same event.
    *  `artifactIds` come from {@link Api.uploadArtifact} (SPEC §12); `reaction`: the text is a
-   *  reaction to a piece of an agent's message (SPEC 0.303). */
+   *  reaction to a piece of an agent's text (SPEC 0.303). */
   async input(id: string, text: string, clientOpId: string, artifactIds: string[] = [], reaction?: Reaction): Promise<HqcEvent> {
     const data = await this.req('POST', `/api/sessions/${enc(id)}/input`, {
       text,

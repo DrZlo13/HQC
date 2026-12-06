@@ -10,19 +10,19 @@
 // message opens the list of the session's schedules (`schedulesList`) under the last of them.
 // The session's live cards (SPEC 0.313, `cards`) stand first, above the rows. The session's goal
 // (`/goal`, SPEC 0.218) is the first row: the condition, the checks so far, and what it expands
-// to. The task list is the next row,
-// "Tasks: 3 of 7 completed" with what the agent does on its task in progress, while a task is not
-// done; it opens the list with a mark for each task. The main agent's row ("Main agent:", `lead`)
-// stands after them, while a turn is on or input waits. A `stoppable` line ends with a stop
-// button. A subagent's line opens what it has done under it, drawn as the feed draws the agent's
-// own steps.
+// to. The task list is the next row, "Tasks", a bar of a piece for each task and "3/7" with what
+// the agent does on its task in progress (its accessible name "Tasks: 3 of 7 completed"), while a
+// task is not done; it opens the list with a mark for each task. The main agent's row ("Main
+// agent:", `lead`) stands after them, while a turn is on or input waits. A `stoppable` line ends
+// with a stop button. A subagent's line opens what it has done under it, drawn as the feed draws
+// the agent's own steps.
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SubagentHistory } from '../proto';
 import { Timeline, type Item } from '../timeline';
 import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
-import { buildFeed } from './feed';
+import { buildFeed, taskMark } from './feed';
 import { useNow } from './hooks';
 import { IconChevronDown, IconChevronUp, IconStop, IconTarget, IconTrash } from './icons';
 import { count, retryLabel } from './labels';
@@ -84,22 +84,32 @@ export function hasOpenTasks(tasks: readonly AgentTask[]): boolean {
   return tasks.some((t) => t.status !== 'completed');
 }
 
-const TASK_MARK: Record<string, string> = { completed: '✓', in_progress: '◐' };
-
-/** The row of the task list, `Tasks: 3 of 7 completed · Fixing the parser`, and the list it
- *  opens: a mark and the words of each task, the active form for the one in progress; `open` is
- *  kept by the block, which then does not cut the list. */
+/** The row of the task list, `Tasks`, a bar of a piece for each task (done ones filled, the one
+ *  in progress pulsing), `3/7 · Fixing the parser`, and the list it opens: a mark and the words of
+ *  each task, the active form for the one in progress; `open` is kept by the block, which then
+ *  does not cut the list. */
 function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open: boolean; onToggle: () => void }) {
   const doing = tasks.find((t) => t.status === 'in_progress');
   const done = tasks.filter((t) => t.status === 'completed').length;
   return (
     <li>
       <div class="live-agents-row">
-        <button type="button" class="live-agents-opens" aria-expanded={open} onClick={onToggle}>
+        <button
+          type="button"
+          class="live-agents-opens"
+          aria-expanded={open}
+          aria-label={`Tasks: ${done} of ${tasks.length} completed${doing ? ` · ${doing.active_form ?? doing.subject}` : ''}`}
+          onClick={onToggle}
+        >
           <span class="pulse-dot live-agents-dot live-agents-dot-still" aria-hidden="true" />
+          <span class="live-agents-kind">Tasks</span>
+          <span class="live-agents-bar" aria-hidden="true">
+            {tasks.map((t, i) => (
+              <i key={i} class={t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'pulse doing' : ''} />
+            ))}
+          </span>
           <span class="live-agents-what">
-            <span class="live-agents-kind">Tasks: </span>
-            <span class="live-agents-task">{`${done} of ${tasks.length} completed`}</span>
+            <span class="live-agents-task">{`${done}/${tasks.length}`}</span>
             {doing && ` · ${doing.active_form ?? doing.subject}`}
           </span>
           <span class="live-agents-stats" aria-hidden="true">
@@ -112,7 +122,7 @@ function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open
           {tasks.map((t, i) => (
             <li key={i} class={`live-agents-task-${t.status}`} title={t.status.replace('_', ' ')}>
               <span class="live-agents-mark" aria-hidden="true">
-                {TASK_MARK[t.status] ?? '○'}
+                {taskMark(t.status)}
               </span>
               <span>{t.status === 'in_progress' ? (t.active_form ?? t.subject) : t.subject}</span>
             </li>

@@ -17,5 +17,6 @@
     {"emoji": "✅", "meaning": "Done"},
     {"emoji": "🚧", "meaning": "Blocked, see my message"}
   ],
-  "agent_reactions_enabled": false
+  "agent_reactions_enabled": false,
+  "task_tools": true
 }

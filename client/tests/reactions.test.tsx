@@ -356,15 +356,12 @@ describe('in the chat', () => {
     expect(panel()).toBeNull();
   });
 
-  it('is not shown for a user\'s message, a thinking, a text across two messages, a text being written, a selection without a letter or digit, nor where the chat has no input', async () => {
+  it('is not shown for a user\'s message, a text across two messages, a text being written, a selection without a letter or digit, nor where the chat has no input', async () => {
     geometry();
     const { app } = setup();
     await mount(app);
     await select(textNode('Run the tests', '.msg-user'), 0, 3);
     expect(panel(), 'user bubble').toBeNull();
-    await act(async () => void $('.thinking summary')?.click());
-    await select(textNode('Thinking about the next step.'));
-    expect(panel(), 'thinking').toBeNull();
     await selectRange([textNode('All tests pass.'), 4], [textNode('Another message entirely.'), 5]);
     await act(async () => void (await sleep(300)));
     expect(panel(), 'two messages').toBeNull();
@@ -437,6 +434,189 @@ describe('in the chat', () => {
     expect(root.querySelector('.msg-agent .rx-tint')!.textContent).toBe('tests');
   });
 
+  describe('on a thinking and on a subagent\'s report', () => {
+    const THINK = 'Weighing the glaze against the second firing.';
+    const REPORT = 'The report says the kiln held its temperature.';
+    const call = (seq: number, callId: string, tool: string, args: object) =>
+      ev('event.tool.call', seq, (e) => (e.payload = { call_id: callId, tool, args_preview: JSON.stringify(args) }));
+    const result = (seq: number, callId: string, text: string) =>
+      ev('event.tool.result', seq, (e) => (e.payload = { call_id: callId, result_preview: text, error: false }));
+    const note = (seq: number, text: string, callId?: string) =>
+      ev('event.system.task_notification', seq, (e) => (e.payload = { text, code: 'task_notification', status: 'completed', ...(callId ? { call_id: callId } : {}) }));
+    const thought = ev('event.agent.thinking', 3, (e) => (e.payload.text = THINK));
+    const asked = [said(1, 'Go'), thought, agent(4, 'Done.')];
+
+    it('shows the panel over a piece of the open text of a stored thinking, and sends the reaction with its seq and place in the text', async () => {
+      geometry();
+      const { app, api } = setup({ history: asked });
+      await mount(app);
+      // Folded, its line is no text of the thinking.
+      await select(textNode(THINK, '.thinking-peek'), 0, 7);
+      expect(panel(), 'the folded line').toBeNull();
+      await act(async () => void $('.thinking summary')!.click());
+      await select(textNode(THINK, '.thinking-text'), 13, 18);
+      expect(panel()).not.toBeNull();
+      await act(async () => void press('❓').click());
+      const at = quoteKey(THINK.slice(0, 13)).length;
+      expect(api.input).toHaveBeenCalledWith('s1', '> glaze\n\n❓ — Explain, I did not understand', expect.any(String), [], {
+        emoji: '❓',
+        meaning: 'Explain, I did not understand',
+        quiet: false,
+        seq: 3,
+        quote: 'glaze',
+        at,
+        len: 5,
+      });
+      // The piece is tinted in the thinking, its chip after it, the text is unchanged.
+      expect($('.thinking-text .rx-tint')!.textContent).toBe('glaze');
+      expect($('.thinking-text .rx-tint + .rx-chips')!.textContent).toBe('❓');
+      expect(domKey($('.thinking-text')!)).toBe(quoteKey(THINK));
+    });
+
+    it('is not shown on a thinking being written, nor where the chat has no input', async () => {
+      geometry();
+      const { app } = setup({ history: asked });
+      await mount(app);
+      await act(async () => subscriber!.onEvent(ev('event.agent.delta', 0, (e) => ((e.payload.text = 'Writing a thought now'), (e.payload.thinking = true), delete e.seq))));
+      await act(async () => void [...root.querySelectorAll<HTMLElement>('.thinking summary')].at(-1)!.click());
+      await select(textNode('Writing a thought now'), 0, 7);
+      expect(panel(), 'being written').toBeNull();
+      render(null, root);
+      const locked = setup({ state: 'locked_vscode', history: asked });
+      await mount(locked.app);
+      await act(async () => void $('.thinking summary')!.click());
+      await select(textNode(THINK, '.thinking-text'), 13, 18);
+      expect(panel(), 'no input').toBeNull();
+    });
+
+    it('takes a piece of a thinking inside a folded run of calls', async () => {
+      geometry();
+      const history = [said(1, 'Go'), call(2, 'c1', 'Bash', { command: 'ls' }), result(3, 'c1', 'ok'), ev('event.agent.thinking', 4, (e) => (e.payload.text = THINK)), call(5, 'c2', 'Bash', { command: 'pwd' }), result(6, 'c2', '/'), agent(7, 'Done.')];
+      const { app, api } = setup({ history });
+      Object.assign(app, { thinkingName: () => 'folded' });
+      await mount(app);
+      await act(async () => void $('.tool-group-head')!.click());
+      await act(async () => void $('.tool-group-body .thinking summary')!.click());
+      await select(textNode(THINK, '.tool-group-body .thinking-text'), 13, 18);
+      expect(panel()).not.toBeNull();
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ seq: 4, quote: 'glaze' });
+      expect($('.tool-group-body .thinking-text .rx-tint')!.textContent).toBe('glaze');
+    });
+
+    it('takes a piece of the open text of the end card of a background subagent, and of a foreground one by its result', async () => {
+      geometry();
+      for (const [history, seq] of [
+        [[said(1, 'Go'), call(2, 'a1', 'Agent', { description: 'Check the kiln' }), note(3, REPORT, 'a1')], 3],
+        [[said(1, 'Go'), call(2, 'a1', 'Agent', { description: 'Check the kiln' }), result(3, 'a1', REPORT)], 3],
+      ] as const) {
+        const { app, api } = setup({ history: [...history] });
+        await mount(app);
+        // Folded, only its one-line peek stands there.
+        expect($('.subagent-end-text')).toBeNull();
+        await act(async () => void $('.subagent-end .subagent-head')!.click());
+        await select(textNode(REPORT, '.subagent-end-text'), 4, 10);
+        expect(panel(), String(history[2].type)).not.toBeNull();
+        await act(async () => void press('👍').click());
+        expect(api.input.mock.calls[0][4]).toMatchObject({ seq, quote: 'report', at: quoteKey('The ').length });
+        expect($('.subagent-end-text .rx-tint')!.textContent).toBe('report');
+        render(null, root);
+      }
+    });
+
+    it('takes a piece of the open text of a background task\'s line whose subagent call is not loaded', async () => {
+      geometry();
+      const { app, api } = setup({ history: [said(1, 'Go'), note(2, REPORT)] });
+      await mount(app);
+      expect($('details.line-system-task_notification[data-rx-seq]')).not.toBeNull();
+      // Closed: the text is in the DOM, off the screen, and takes no reaction.
+      await select(textNode(REPORT, '.fold-text'), 4, 10);
+      expect(panel(), 'closed').toBeNull();
+      await act(async () => void ($('details.line-system-task_notification') as HTMLDetailsElement).setAttribute('open', ''));
+      await select(textNode(REPORT, '.fold-text'), 4, 10);
+      expect(panel()).not.toBeNull();
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ seq: 2, quote: 'report' });
+      expect($('.fold-text .rx-tint')!.textContent).toBe('report');
+    });
+
+    it('is not shown on the head of the end card, nor on a result of another tool', async () => {
+      geometry();
+      const { app } = setup({ history: [said(1, 'Go'), call(2, 'a1', 'Agent', { description: 'Check the kiln' }), note(3, REPORT, 'a1'), call(4, 'b1', 'Bash', { command: 'ls' }), result(5, 'b1', 'listing of files')] });
+      await mount(app);
+      await act(async () => void $('.subagent-end .subagent-head')!.click());
+      await select(textNode('Check the kiln'), 0, 5);
+      expect(panel(), 'the head').toBeNull();
+      // Open, so the run's rows and their results are in the DOM.
+      await act(async () => void $('.tool-group-head')!.click());
+      expect($('.tool-group .tool-row'), 'the run is open').not.toBeNull();
+      expect($('.tool-group [data-rx-seq]'), 'a Bash call').toBeNull();
+    });
+    describe('its line, from a reaction on a thinking or a subagent\'s report', () => {
+      const highlights = () => {
+        const set: Record<string, Range[]> = {};
+        vi.stubGlobal('CSS', { highlights: { set: (n: string, h: { ranges: Range[] }) => (set[n] = h.ranges), delete: () => {} } });
+        vi.stubGlobal('Highlight', class { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } });
+        Element.prototype.scrollIntoView = () => {};
+        return set;
+      };
+      const react = (seq: number, quote: string, at: number, own = 9) => reacted(own, { ...REACTION, seq, quote, at, len: quoteKey(quote).length });
+
+      it('opens the end card and shows the piece in its text, not the same word in its head', async () => {
+        const set = highlights();
+        const history = [said(1, 'Go'), call(2, 'a1', 'Agent', { description: 'report' }), note(3, REPORT, 'a1'), react(3, 'report', quoteKey('The ').length)];
+        const { app } = setup({ history });
+        await mount(app);
+        expect($('.subagent-end-text')).toBeNull();
+        await act(async () => void $('.rx-frag')!.click());
+        expect($('.subagent-end-text'), 'opened').not.toBeNull();
+        const range = set['quote-jump'][0];
+        expect(range.toString()).toBe('report');
+        expect(range.startContainer.parentElement!.closest('.subagent-end-text'), 'in the report').not.toBeNull();
+      });
+
+      it('opens the folded run and the thinking in it', async () => {
+        const set = highlights();
+        const history = [
+          said(1, 'Go'),
+          call(2, 'c1', 'Bash', { command: 'ls' }),
+          result(3, 'c1', 'ok'),
+          ev('event.agent.thinking', 4, (e) => (e.payload.text = THINK)),
+          call(5, 'c2', 'Bash', { command: 'pwd' }),
+          result(6, 'c2', '/'),
+          agent(7, 'Done.'),
+          react(4, 'glaze', quoteKey('Weighing the ').length),
+        ];
+        const { app } = setup({ history });
+        Object.assign(app, { thinkingName: () => 'folded' });
+        await mount(app);
+        expect($('.tool-group-body')).toBeNull();
+        await act(async () => void $('.rx-frag')!.click());
+        expect($('.tool-group-body .thinking[open]'), 'run and thinking opened').not.toBeNull();
+        const range = set['quote-jump'][0];
+        expect(range.toString()).toBe('glaze');
+        expect(range.startContainer.parentElement!.closest('.thinking-text'), 'in the thinking').not.toBeNull();
+      });
+
+      it('opens a task line and a thinking of its own', async () => {
+        const set = highlights();
+        const { app } = setup({ history: [said(1, 'Go'), note(2, REPORT), ev('event.agent.thinking', 3, (e) => (e.payload.text = THINK)), react(2, 'report', quoteKey('The ').length), react(3, 'glaze', quoteKey('Weighing the ').length, 10)] });
+        await mount(app);
+        const frags = [...root.querySelectorAll<HTMLElement>('.rx-frag')];
+        await act(async () => void frags[0].click());
+        expect(set['quote-jump'][0].toString()).toBe('report');
+        // The open text, not the same word in the line's one-line peek.
+        expect(set['quote-jump'][0].startContainer.parentElement!.closest('.fold-text'), 'in the open text').not.toBeNull();
+        expect(($('details.line-system-task_notification') as HTMLDetailsElement).open).toBe(true);
+        await act(async () => void frags[1].click());
+        expect(set['quote-jump'][0].toString()).toBe('glaze');
+        expect(set['quote-jump'][0].startContainer.parentElement!.closest('.thinking-text'), 'in the thinking').not.toBeNull();
+        expect(($('.thinking') as HTMLDetailsElement).open).toBe(true);
+      });
+    });
+
+  });
+
   it('every emoji sends its own text, the second on the same piece joining the first one\'s chips', async () => {
     geometry();
     const { app, api } = setup();
@@ -444,7 +624,12 @@ describe('in the chat', () => {
     for (const [i, emoji] of ['👎', '✋', '❓', '👌'].entries()) {
       // The piece again, now in the tint a reaction made of it, a chip after it.
       await select(i ? textNode('paragraph') : textNode('Second paragraph here.'), i ? 0 : 7, i ? 9 : 16);
-      await act(async () => void press(emoji).click());
+      // The press takes the selection away on a timer, after the chat has drawn the tint: the next
+      // piece is selected once it has.
+      await act(async () => {
+        press(emoji).click();
+        await sleep(0);
+      });
     }
     expect(api.input.mock.calls.map((c) => [c[1], c[4].emoji])).toEqual([
       ['> paragraph\n\n👎 — Done badly: I disagree with the decision', '👎'],

@@ -101,6 +101,7 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         reactions: user.reactions,
         agent_reactions: user.agent_reactions,
         agent_reactions_enabled: user.agent_reactions_enabled,
+        task_tools: user.task_tools,
         limit_notice_percent: app.config.limits.limit_notice_percent,
         voice_input: app.config.voice.as_ref().map(|v| api::VoiceInput {
             sample_rate: v.sample_rate,
@@ -116,7 +117,8 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
 /// messages, the whole list replacing the stored one, refused as a project's list is (`400`)
 /// (SPEC §3 User); the user's reactions, the whole list replacing the stored one, refused as
 /// [`reactions`] says (`400`) (SPEC 0.306); the agent reactions and whether agents may react,
-/// sent to the running agents when they change (SPEC 0.311).
+/// sent to the running agents when they change (SPEC 0.311); whether Claude Code agents get the
+/// task tools, which an agent takes when it next starts.
 pub async fn patch_me(
     State(app): State<AppState>,
     mut user: CurrentUser,
@@ -230,6 +232,15 @@ pub async fn patch_me(
     }
     if agents_changed {
         crate::agent_reactions::changed(&app, user.id).await?;
+    }
+    // Read by the next start of an agent; one that runs is not changed (SPEC §3 User).
+    if let Some(on) = b.task_tools {
+        sqlx::query("UPDATE users SET task_tools = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(on)
+            .execute(&app.db)
+            .await?;
+        user.task_tools = on;
     }
     Ok(me(State(app), user).await)
 }
@@ -2505,9 +2516,10 @@ pub async fn input(
     Ok(reply(StatusCode::CREATED, &row))
 }
 
-/// `400` unless the reaction is an emoji of the user's list on an `agent.message` of this
-/// session and quotes some text (SPEC 0.303). Returns it with the meaning and `quiet` of the
-/// list's entry, whatever the client sent (SPEC 0.306).
+/// `400` unless the reaction is an emoji of the user's list on an `agent.message` (SPEC 0.303),
+/// an `agent.thinking` or a background task's or a subagent's end (SPEC 0.330) of this session,
+/// and quotes some text. Returns it with the meaning and `quiet` of the list's entry, whatever
+/// the client sent (SPEC 0.306).
 async fn check_reaction(
     app: &AppState,
     session_id: Uuid,
@@ -2524,13 +2536,14 @@ async fn check_reaction(
             "reaction.quote has no letter or digit".into(),
         ));
     }
-    let kind = match i64::try_from(r.seq) {
-        Ok(seq) => db::event_kind_by_seq(&app.db, session_id, seq).await?,
-        Err(_) => None,
+    let takes = match i64::try_from(r.seq) {
+        Ok(seq) => db::event_takes_reaction(&app.db, session_id, seq).await?,
+        Err(_) => false,
     };
-    if kind.as_deref() != Some("agent.message") {
+    if !takes {
         return Err(ApiError::BadRequest(
-            "reaction.seq is not an agent.message of this session".into(),
+            "reaction.seq is not an agent message, a thinking or a subagent's end of this session"
+                .into(),
         ));
     }
     Ok(Reaction {

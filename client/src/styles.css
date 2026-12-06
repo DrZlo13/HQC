@@ -3441,7 +3441,7 @@ button.btn-mode-pill.perm-allow-all:hover,
   padding: 0 8px 0 6px;
 }
 :root.feed-column .feed-block > .tool-group > .tool-group-head > :is(.mark, .pulse-dot),
-:root.feed-column .feed-block > .tool-group.tool-thoughts > .tool-group-head > .chevron,
+:root.feed-column .feed-block > .tool-group:is(.tool-thoughts, .tasks-block) > .tool-group-head > .chevron,
 :root.feed-column .feed-block > :is(.thinking, .line-fold) > summary > .icon,
 :root.feed-column .feed-block > .relay > .relay-head > .relay-arrow {
   display: none;
@@ -4322,6 +4322,119 @@ button.btn-mode-pill.perm-allow-all:hover,
 
 .tool-row-body {
   padding: 6px 0 4px;
+}
+
+/* Text only a screen reader gets. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A block of task list calls (TasksBlock): its head in the text colour, the icon and the count
+   muted, what the calls changed cut to the room left. */
+.tasks-block > .tool-group-head {
+  color: var(--text2);
+}
+.tasks-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+.tasks-kind {
+  flex: none;
+  color: var(--muted);
+}
+.tasks-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.tasks-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* A task call's row says what it did in the feed's own font, not the code font of other calls. */
+.tool-line.task-line {
+  font-family: var(--sans);
+  font-size: 13px;
+  color: var(--text);
+}
+.task-sep {
+  color: var(--muted);
+}
+.task-glyph-completed {
+  color: var(--online);
+}
+.task-glyph-in_progress {
+  color: var(--accent-text);
+}
+.task-glyph-pending {
+  color: var(--muted);
+}
+.task-glyph-deleted {
+  color: var(--danger);
+}
+.task-desc {
+  font-size: 13px;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+/* The list a call leaves: a mark and the words of each task, done ones dimmed, the one in progress
+   in the accent colour; a task the call changed is bold with a tag. */
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: 12.5px var(--sans);
+  color: var(--text2);
+  min-width: 0;
+}
+.task-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-mark {
+  flex: none;
+  width: 12px;
+  text-align: center;
+}
+.task-completed {
+  color: var(--muted);
+}
+.task-in_progress {
+  color: var(--accent-text);
+}
+.task-changed .task-text {
+  font-weight: 600;
+}
+.task-tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 5px;
+  line-height: 16px;
+}
+.chat-phone .task-list {
+  font-size: 13.5px;
 }
 
 /* A result's images: thumbnails in a row, each opens in the viewer (SPEC §6). */
@@ -5662,6 +5775,28 @@ a.relay-peer {
 }
 .live-agents-task-in_progress {
   color: var(--accent-text);
+}
+/* The task list's bar: a piece for each task, done ones filled, the one in progress pulsing (the
+   `pulse` class stops under prefers-reduced-motion), the others muted. */
+.live-agents-bar {
+  flex: none;
+  overflow: hidden;
+  align-self: center;
+  display: inline-flex;
+  gap: 2px;
+  width: min(140px, 30%);
+}
+.live-agents-bar i {
+  flex: 1;
+  height: 6px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+}
+.live-agents-bar i.done {
+  background: color-mix(in srgb, var(--online) 80%, transparent);
+}
+.live-agents-bar i.doing {
+  background: var(--accent);
 }
 /* The session's scheduled messages opened under their rows (LiveSubagents, Schedules.tsx): each
    with its time and buttons on one line and its whole text under it; a paused one dimmed. */

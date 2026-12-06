@@ -1276,7 +1276,7 @@ pub struct InputRequest {
     pub artifact_ids: Vec<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_op_id: Option<String>,
-    /// The text is the owner's reaction to a piece of an agent's message; the hub checks it
+    /// The text is the owner's reaction to a piece of an agent's text; the hub checks it
     /// and stores it in the `user.message` payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<crate::event::Reaction>,
@@ -1540,6 +1540,9 @@ pub struct Me {
     /// The user lets agents react (SPEC 0.311); true from hubs before it, which list none.
     #[serde(default = "yes")]
     pub agent_reactions_enabled: bool,
+    /// The user's Claude Code agents get the task tools (SPEC §3 User); false from hubs before it.
+    #[serde(default)]
+    pub task_tools: bool,
     /// The share of a usage window, in percent, from which the chat shows the limit bar above
     /// the input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, `0` no bar; 70 from hubs before it.
     #[serde(default = "default_limit_notice_percent")]
@@ -1603,6 +1606,9 @@ pub struct PatchMe {
     /// Let agents react (SPEC 0.311).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_reactions_enabled: Option<bool>,
+    /// Give the user's Claude Code agents the task tools; an agent takes it when it next starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_tools: Option<bool>,
 }
 
 /// `POST /api/workers/enroll/confirm`; case and the dash of `code` do not matter.
@@ -2181,6 +2187,11 @@ mod tests {
         assert!(me.agent_reactions_enabled);
         assert_eq!(m.agent_reactions.as_ref().unwrap()[1].emoji, "🚧");
         assert_eq!(m.agent_reactions_enabled, Some(false));
+        assert!(
+            me.task_tools && !old.task_tools,
+            "absent from older hubs: off"
+        );
+        assert_eq!(m.task_tools, Some(true));
         assert_eq!(me.limit_notice_percent, 90);
         assert_eq!(
             me.voice_input,

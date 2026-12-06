@@ -194,6 +194,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         local_mcp: None,
         skills: vec![],
         agent_api: false,
+        task_tools: false,
         agents: vec![],
         skill_dir: None,
         acp_agent: None,
@@ -5471,8 +5472,9 @@ async fn entrypoint_for_the_vscode_history() {
     }
 }
 
-/// `task_tools` (worker config): the child gets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` over the
-/// environment's own value; without it the variable is removed, that value too.
+/// `task_tools` (worker config) or the start's (the owner's setting, SPEC 0.329): the child gets
+/// `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` over the environment's own value; with neither the variable
+/// is removed, that value too.
 #[tokio::test]
 async fn the_task_tools_variable_follows_the_worker_config() {
     let root = tempfile::tempdir().unwrap();
@@ -5491,13 +5493,19 @@ environment = "e"
     ))
     .unwrap();
     let config = tempfile::tempdir().unwrap();
-    for (task_tools, want) in [(true, Some("1")), (false, None)] {
+    for (task_tools, started, want) in [
+        (true, false, Some("1")),
+        (false, true, Some("1")),
+        (true, true, Some("1")),
+        (false, false, None),
+    ] {
         let claude = ScriptedClaude::new("");
         let mut opts = options(config.path());
         opts.task_tools = task_tools;
         let factory = ClaudeCodeAdapters::new(opts, Arc::new(claude.clone()));
         let mut s = spec(Uuid::now_v7(), &root.join("ws"), Uuid::new_v4());
         s.environment = cfg.environment(&s.workspace);
+        s.task_tools = started;
         let (tx, _rx) = mpsc::channel(16);
         let mut a = factory.create(&s, tx);
         a.start(&s).await.unwrap();
@@ -5507,7 +5515,11 @@ environment = "e"
             .filter(|(k, _)| k == "CLAUDE_CODE_ENABLE_TODO_TOOLS")
             .map(|(_, v)| v.clone())
             .collect();
-        assert_eq!(vars, want.into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            vars,
+            want.into_iter().collect::<Vec<_>>(),
+            "{task_tools} {started}"
+        );
         a.kill().await.unwrap();
     }
     // The config's key reaches the options.

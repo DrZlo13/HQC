@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.327, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.330, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -202,7 +202,7 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
 `look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`,
-`agent_reactions`, `agent_reactions_enabled`.
+`agent_reactions`, `agent_reactions_enabled`, `task_tools`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -272,6 +272,12 @@ fixed when it was sent, and the receiver never reads it through its own (Setting
 `agent_reactions_enabled` (since 0.311, same migration, `true` by default) — "Let agents react":
 when false the user's agents get no `hqc_react` (not in `tools/list`, not in the instructions,
 §7.2) and the hub refuses a call of it.
+
+`task_tools` (since 0.329, hub migration `0075_user_task_tools`, `false` by default) — "Task
+list": the user's Claude Code agents get the task tools (§14 the task list tools): the hub puts it
+in `session.start` (§5.3) when it starts an agent, so it applies to an agent when that agent next
+starts, resumes or restarts, and one that runs is not changed. `PATCH /api/me`, the same on every
+device (§6).
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -764,7 +770,7 @@ the client renders only them. The "source" column is the component that produces
 
 | type | payload | source |
 |---|---|---|
-| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's message, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's `agent.message` the piece is in, `quote` the selected text, `at` the letters and digits of that message before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); mirror — prompts from the Claude Code transcript (§9.1) |
+| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's text, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (an `agent.message`; since 0.330 also an `agent.thinking`, a `system task_notification` (a background task's end: a subagent's or a command's), or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); mirror — prompts from the Claude Code transcript (§9.1) |
 | `agent.delta` | `text`, `reset?` (since 0.161: `true` when the runtime abandoned the attempt that wrote the text so far, which the hub and the client drop, and (since 0.208) the thinking being written with it, §6, §8.1; `text` is then empty; absent when false), `thinking?` (since 0.208: `true` for a piece of the agent's thinking being written, not of its answer; absent when false; §6, §8.1) | adapter; transport only, not written to the database |
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind` and `stoppable`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
@@ -1298,6 +1304,10 @@ MCP calls (worker → hub → worker):
   `HQC_AGENT_API=1` is on and the session is an unrestricted one of a worker its owner owns, no
   room's agent; the worker lists the tool only then (the `hqc` server gets `HQC_AGENT_API=1` in
   its own `env`) and only for an unrestricted session of its owner; absent — false;
+  `task_tools` (since 0.329) — `true` when the session's owner gives their Claude Code agents the
+  task tools (§3 User `task_tools`); the Claude Code adapter then sets
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the agent it starts, as the worker's own `task_tools`
+  does (§14); Codex and ACP ignore it; absent — false;
   `skills` (since 0.245) — `[{name, sha256}]`, the owner's skills the session's project gets
   (§6 `/api/skills`), on the same terms as `mcp_servers` (not for a restricted session, another
   runtime than Claude Code or a worker that is not the owner's); the worker takes them only in
@@ -2088,15 +2098,16 @@ the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
   thinking, project_sort, new_session_project_id, quick_messages, reactions, agent_reactions,
-  agent_reactions_enabled, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
+  agent_reactions_enabled, task_tools, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
   since 0.318, `{sample_rate}`, present only when the hub has `HQC_ASR_URL`, voice input below;
   `limit_notice_percent` since 0.190: the hub's
   `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
   since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
   one is saved, the defaults, §3 User; `agent_reactions` and `agent_reactions_enabled` since 0.311,
-  the same way, `[]` and `true` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
+  the same way, `[]` and `true` from a hub before it; `task_tools` since 0.329, `false` from a hub
+  before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
   project_sort?, new_session_project_id?, quick_messages?, reactions?, agent_reactions?,
-  agent_reactions_enabled?} (since 0.38, `api.me.patch.request.json`; an unknown
+  agent_reactions_enabled?, task_tools?} (since 0.38, `api.me.patch.request.json`; an unknown
   zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
   0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
@@ -2104,7 +2115,8 @@ the rest is marked "later"):
   not even another field of the request; `reactions` since 0.306: the whole list, replacing the
   stored one, refused by the rules of §3 User `reactions` with `400`, nothing stored;
   `agent_reactions` since 0.311 the same by the rules of §3 User `agent_reactions`; a change of it
-  or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3) →
+  or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3;
+  `task_tools` since 0.329 is stored for the next start of an agent and sent to none) →
   the same object;
   later keys; `PUT /api/me/project_order` {project_ids} (since 0.64,
   `api.project_order.request.json`) → `{projects[]}` in that order: the user's own order of the
@@ -2549,8 +2561,10 @@ the rest is marked "later"):
   stored the first time. Since 0.172 a room's `user.message` has no `delivery`: its agents get
   the message in their input queues, each of a `council`, one of a `conversation` (§7.1.1).
   Since 0.303 `reaction` {emoji, seq, quote, at, len} makes the input the owner's reaction to a piece
-  of an agent's message, stored as `payload.reaction` (§4): `400` unless `emoji` is (since 0.306)
-  one of the posting user's `reactions` (§3 User), `seq` names an `agent.message` of this session
+  of an agent's text, stored as `payload.reaction` (§4): `400` unless `emoji` is (since 0.306)
+  one of the posting user's `reactions` (§3 User), `seq` names an event of this session that is
+  an `agent.message` or (since 0.330) an `agent.thinking`, a `system task_notification` or the
+  `tool.result` of an `Agent` or `Task` call
   and `quote` holds a letter or a digit; `at` and `len` are kept as given, and since 0.306 the hub
   writes `meaning` and `quiet` from the emoji's entry, whatever the request says. A reaction with
   `quiet` to a Claude Code session goes to the worker `quiet` (§5.3): into the
@@ -2716,8 +2730,8 @@ the rest is marked "later"):
   source's). Since 0.239 a `joined_after` that is not a non-negative JSON integer of at most 18
   digits (every `seq` is one; a worker's event is stored as sent) counts as none: the fork does
   not fail on it, and the copy has none. Since 0.303 a copy of a reaction (§4) keeps
-  `reaction.seq` in the copy's own `seq`, that of the same `agent.message`; when that message is
-  not copied the copy has no `reaction` and shows as the message its text is.
+  `reaction.seq` in the copy's own `seq`, that of the same event; when that event is not copied
+  the copy has no `reaction` and shows as the message its text is.
   Since 0.161 a fork before a message the client shows after the
   turns it waited through (the same paragraph; one with `during_text` too) cuts after them: the
   newest cut is the last `agent.message` before the place the client shows the message at, and
@@ -3016,7 +3030,9 @@ file, a chevron for what folds; the user's messages as plates from the feed's le
 service lines across the feed), the platform's UI font (SF on a Mac) instead of Inter, a row
 with each project's full name on the bar, a line per session. Apart from the look, "Settings" →
 "Thinking" (§3 User `thinking`, applied once the hub has stored it) picks how the feed draws the
-agent's thinking (below). Since 0.73 the tab's icon keeps
+agent's thinking (below), and "Task list" (§3 User `task_tools`, since 0.329) is a switch, "Give agents a task list", with a line
+under it, "Claude Code agents keep a task list (shown above the input and in the feed). Takes
+effect when an agent starts or restarts.", saved with `PATCH /api/me`. Since 0.73 the tab's icon keeps
 two of the project bar's marks across all projects: an amber dot while a session waits, else a
 light one while one has unread events. Since 0.64 a project opened on a desktop opens the
 session last open in it on this device (kept in the browser's storage; none, archived or
@@ -3617,6 +3633,42 @@ with the thinking before it, and no run when it had none. A run whose last row i
 being written is running (its mark pulses), with calls or without; in the one-column look a stored
 run of thinking only is marked with the chevron of a thinking, not a call's state. In both looks
 nothing already drawn moves between a run and a block of its own as the feed grows.
+Since 0.329 the calls of the agent's task tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
+`TaskList`, `TaskGet`) are not rows of a run: they end the run, and the ones that follow each other
+(only results and hidden events between) are one block of their own, in the subagent's history too.
+Its head is a chevron, a list icon, "Tasks", what the calls changed and "3 of 7", the tasks done
+in the list after the last call (none when no list is known or it is empty): what they changed is
+"5 planned" for the tasks a call created or a `TodoWrite` brought, then each task whose status a
+call set, led by the mark of the new status, `✓ Fix the parser · ◐ Run the suite`, and the tools
+they called, as a run names them, when they changed nothing. Open, it has a row per call, in a
+call's row form: the tool, a line of what the call did, its time and state. The line is the
+subject of the created task (from the result's `Task #3 created successfully: <subject>`, else the
+call's `subject`); the subject of the updated task with the mark of its new status (found where the
+list before the call and the list after it differ, in the one before for a deleted task, else the
+call's `subject`, else `#<id>`; with no `status` in the call, the subject alone; ✕ for
+`deleted`); for a `TodoWrite` its changes as in the head ("2 tasks planned · ✓ Fix the parser", the
+list after it being the call's own `tasks` event when it brought a non-empty one, else the call's
+`todos` (read as far as the preview goes; a `TodoWrite` that completed every task stored an empty
+list), against the list before it, tasks matched by subject; with no list before it known, a
+`TodoWrite` has no "planned" and no tags); `#<id>` for a `TaskGet`; none for a `TaskList`; a failed call shows the line
+and the error of any call's row. A call's row opens to the created task's `description` and "The
+list after this call", the list with a mark and the words of each task, the ones the call added
+or whose status it changed in bold with a tag (added, started, done, reopened); with no list
+after the call known, or with the call failed, it opens to the call's arguments and result as any
+call's does. The list around a call is found by its result: the call's own `tasks` event is the last one
+stored before its result with no result of any call between them (the worker stores the event of
+the call that changed the list just before that call's result, and the results of several calls
+of one response come after all the calls), the list after the call is that event, the list before
+it the event ahead of it; a call with no such event changed nothing, and its lists, before and
+after, are the last event before its result; a call with no result yet has no list. With no event
+ahead of the call's own in the loaded history, the list before is empty when the history is
+loaded from its start, else unknown (the tasks the call added are not told from the ones that
+were there). The client keeps every `tasks` event it knows, not only the latest: a `tasks` event
+it did not have changes what the feed draws. Only the adapters that run the agent write `tasks`
+events (§8.1; the Claude Code, Codex and ACP ones), so the mirror of a session VS Code holds
+writes none: for the calls made there the block shows the last list written while hqc ran the
+agent, which may not be the list of that time. The one-column look marks the block
+with a chevron, as a run of thinking only.
 A run of tool calls is
 "N tool calls · time" and the call's line when it is one, else the tools it called, each once, in
 the order first called ("(Bash, Read, chrome-devtools/take_screenshot)", an MCP tool as
@@ -3772,10 +3824,15 @@ it, else the one that holds it: a call shown on its permission card is that card
 hit, lets go of the bottom, opens a folded reasoning the text is in, scrolls the text to the middle
 and highlights exactly it for 2.4 s (the CSS Custom Highlight API). Where the text is not in the
 page (a reasoning in a folded run of calls) or the browser has no custom highlights, the block is
-marked as a search hit is. Found nowhere: "The quoted text is not in this chat"; an older page that
-did not load: "Older history did not load".
-Reactions (since 0.303): a selection that lies wholly in the text of one agent message (not one
-being written, a room's post, a reasoning, nor across messages) and holds a letter or a digit
+marked as a search hit is; the piece of a reaction (since 0.330) is looked for in the text of its
+own event alone, and a closed run of calls or end card that holds it is opened first. Found
+nowhere: "The quoted text is not in this chat"; an older page that did not load: "Older history
+did not load".
+Reactions (since 0.303): a selection that lies wholly in the text of one agent message or (since
+0.330) the open text of one stored thinking, of one subagent's end card, or of one "Background
+task ·" line (any background task's notice: a command's, and a subagent's report whose call is
+not loaded), not in a message or thinking being written, a room's post, nor across them, and
+holds a letter or a digit
 shows, where there is an input, a panel of the user's reaction emoji at it (since 0.306 the
 list of §3 User `reactions`, by default 👍 done, 👎 done badly (the owner disagrees with the
 decision), ✋ stop doing this, ❓ explain, 👌 noted; each one's meaning in its tooltip), in the
@@ -3790,9 +3847,11 @@ owner's input (`POST /input` above): the selection's `> ` lines as Quote puts th
 and (since 0.306) ` — ` and its meaning;
 the draft, its files and the focus stay as they are, and the selection is cleared. The Quote
 button, the right-click menu and the swipe stay as they were. In the feed the piece of the agent's
-message is tinted and the emoji stands right after its last character, those of several reactions
-ending there side by side. `at` and `len` count the letters and digits of the message's text
-before and in the piece (lowercased, NFKC), a formula's text not counted; the piece is the `len`
+text is tinted and the emoji stands right after its last character, those of several reactions
+ending there side by side; a thinking is plain text, tinted as the owner's own message is. `at`
+and `len` count the letters and digits of the text of the event (the message, the thinking or the
+report; not the head of the card nor the buttons) before and in the piece (lowercased, NFKC), a
+formula's text not counted; the piece is the `len`
 of them from `at` when those are the quote's, else the quote's letters and digits where they stand
 nearest to `at`, else (a piece with a formula, whose quote holds the formula's text) the `len` from
 `at` as long as the message is that long; a piece that ends in a code block has its emoji after the
@@ -3924,8 +3983,10 @@ it, else the one that holds it: a call shown on its permission card is that card
 hit, lets go of the bottom, opens a folded reasoning the text is in, scrolls the text to the middle
 and highlights exactly it for 2.4 s (the CSS Custom Highlight API). Where the text is not in the
 page (a reasoning in a folded run of calls) or the browser has no custom highlights, the block is
-marked as a search hit is. Found nowhere: "The quoted text is not in this chat"; an older page that
-did not load: "Older history did not load".
+marked as a search hit is; the piece of a reaction (since 0.330) is looked for in the text of its
+own event alone, and a closed run of calls or end card that holds it is opened first. Found
+nowhere: "The quoted text is not in this chat"; an older page that did not load: "Older history
+did not load".
 The input is one row: the paperclip, the field growing with its lines up to 200 px, send; on a
 computer its placeholder says "Enter to send, Shift+Enter for a new line". Since 0.263, on a
 computer ArrowUp in the empty input (no text, no files, no list of commands or quick messages
@@ -4052,7 +4113,12 @@ schedule waits, the block keeps a line "Scheduled: none waiting", which holds it
 Since 0.223 the agent's task list (`tasks`, §4, §8.1) is a row of the block, after the goal's
 (below) and ahead of the main agent's, while it has a task that is not completed: "Tasks: 3 of 7
 completed", the completed tasks of all of them, and, when a task is in progress, ` · ` and its
-`active_form` (else its subject), with a ▸ at the right end that turns to ▾ when it is open; a
+`active_form` (else its subject), with a ▸ at the right end that turns to ▾ when it is open; since
+0.329 the row is "Tasks", a bar of one piece for each task (a completed one filled in the online
+colour, the one in progress in the accent colour and pulsing, the others muted; no animation under
+`prefers-reduced-motion`), "3/7" in place of "3 of 7 completed", the rest as before, and the
+button's accessible name is "Tasks: 3 of 7 completed", and ` · ` with the `active_form` (else the
+subject) of the task in progress when there is one; a
 press opens the list under the row, a mark and the words of each task in the list's order, ✓
 completed (dimmed), ◐ in progress (its `active_form`, else its subject, in the accent colour), ○
 pending (a status this client does not know is shown as pending), and a second press closes it.
@@ -5198,10 +5264,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   run: true, page}`: `card` is `once_id("hqc_card", …)` of the session and the call, so a repeat
   gets the same id, `page` the document; since 0.321 also `cap`, the `permission_cap` of the chain
   the hub keeps for a card made in a capped turn, which holds the MCP calls of the card's script
-  (§7.2 "Calls from scripts"). The daemon runs the script (§17.3) only for a call still
-  open in it, the call taken out of its open ones first (a call whose agent's process left meanwhile
-  runs nothing), and writes the `card` event (§4); the agent gets `{card}`. A script that does not
-  start (no `/bin/sh`, no folder) is `unavailable` with the reason, and no `card` is written.
+  (§7.2 "Calls from scripts"); since 0.328 always, `null` for a card of an uncapped turn (a worker
+  holds an answer without the key as capped at Ask). The daemon runs the script (§17.3) only for
+  a call still open in it, the call taken out of its open ones first (a call whose agent's
+  process left meanwhile runs nothing), and writes the `card` event (§4); the agent gets
+  `{card}`. A script that does not start (no `/bin/sh`, no folder) is `unavailable` with the
+  reason, and no `card` is written.
   `replaces` is a card of this session to stop once the new one runs: when the new `card` is
   stored the hub stops the named card, if it is a live card of this session, as ■ does, without
   asking anew. The script's contract is in the tool's description: `/bin/sh -c <command>` in the
@@ -5288,9 +5356,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   in another environment or in a folder that is no workspace yet, which `hqc_move` asks for in
   every mode); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
-  `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled` or
-  `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
-  goes to agents in the user's name, or into every agent's `hqc_react` description); `POST
+  `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`
+  or `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
+  goes to agents in the user's name, or into every agent's `hqc_react` description; `task_tools`
+  gives every agent of the user the task tools); `POST
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
   `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
   `DELETE /api/mcp/servers/{id}` (a `PATCH` may change `url`), `POST` and `DELETE
@@ -6141,15 +6210,24 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     in the workspace, which the CLI reads from the root of the repository of its folder). In
     order: (1) a deny rule from any source refuses the call; (2) an ask rule from any source asks
     the owner with a card in every mode, Allow all too, and neither an allowance for the session
-    nor an allow rule outranks it; (3) an allow rule from any source, hqc's folder rules, or what
-    the owner allowed for the rest of the session (the runtime's session rules and the answers
-    "session" and "all tools of the server" of an earlier card of a script) run it; (4) otherwise
+    nor an allow rule outranks it; (3) an allow rule of `[permissions]` or of
+    `<claude dir>/settings.json`, hqc's folder rules, or what the owner allowed for the rest of
+    the session (the runtime's session rules and the answers "session" and "all tools of the
+    server" of an earlier card of a script) run it; the folder's two settings files give no allow
+    rule (since 0.328): the agent writes them as it works in the folder, so a script it wrote, or
+    a card's script that runs at once in Auto, could add itself an allow rule there and then call
+    with no card. Claude Code has the same weakness for the agent's own calls; "Always allow" on
+    the agent's own card writes `.claude/settings.local.json`, so it does not cover a script's
+    call. The user's file stays a source of allow rules, though a script, which runs as the
+    worker's user, can write it too (Limits below); (4) otherwise
     the mode, the session's lowered by a cap: for a script of the agent the cap of its running
     turn (§7.1), for a card's script the cap of the turn that made the card. With an approver
     (§10.1), in Ask and in Auto the owner is asked with a card; only Allow all runs it. Auto asks
     because its only gate, Claude Code's classifier, never sees a script's call: it saw the command
     that started the script. A card's cap comes in the hub's answer to `hqc_card` (`cap`, §7) and is
-    kept with the card while its script runs; a card made in an uncapped turn has none. The card's
+    kept with the card while its script runs; a card made in an uncapped turn has none (`cap`
+    `null`). An answer without the key, an older hub's (before 0.328 it sent `cap` only for a
+    capped turn), is held as capped at Ask, and so is a cap the worker cannot read. The card's
     `turn_cap` is the cap that lowered the mode. The card is an
     `approval.request` the worker writes (§10.1): `tool` `mcp__<server>__<tool>`, the arguments,
     `approver_mode` false and `human_only` set (the owner answers: an approver never does, and
@@ -6178,16 +6256,21 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     never got (unreachable, its sign-in refused). The line says who called (a script of the agent
     or a live card's script), the tool (cut to 128 bytes), why it ran (the rule, an allowance of
     the owner, Allow all, the owner's answer on its card) and its arguments cut to 300 bytes, each
-    a Markdown code span; the hub cuts the text to 2 KiB. It is not unread, pushes nothing, is not
-    seen by the turn watchdog and does not move the session's `updated_at` (the order of the
-    session lists); the client folds a run of
+    a Markdown code span; the hub cuts the text to 2 KiB. Those 300 bytes are shown as they are,
+    a token or a password among the arguments included, to everyone who can read the session, as
+    the arguments of the agent's own MCP calls are in its call lines. It is not unread, pushes
+    nothing, is not seen by the turn watchdog and does not move the session's `updated_at` (the
+    order of the session lists); the client folds a run of
     such lines into one line "N script calls", held after a group of the agent's calls it falls
     into rather than splitting it. Before the call goes to the hub, after a card's answer too, the
     process is checked again as at a request.
   - Limits: a process whose parent shell exited, a Codex or ACP agent's script and a machine server are refused;
     a background script of a lowered turn that calls after the turn ended is held by the
     session's mode, as the turn's background work is (§7.1), so in Allow all it runs without a
-    card; the hub's limits are shared with the agent.
+    card; the hub's limits are shared with the agent; an allow rule a script writes into
+    `<claude dir>/settings.json`, which it can since it runs as the worker's user, lets its next
+    calls run with no card (since 0.328 the folder's files give no allow rule, the user's still
+    does).
 - The server name in the runtime config is `hqc`, the tools are `hqc_*`; in Claude Code they
   are allowed up front via `--allowedTools mcp__hqc` (§8.1).
 - While a call waits for a reply (`hqc_ask`), sends `notifications/progress` with the
@@ -6377,7 +6460,8 @@ The process environment is scrubbed: from the worker's environment only `PATH`, 
 those, e.g. `PATH`), then the worker's own `SSH_AUTH_SOCK` (only in an environment with
 `ssh_keys`: the socket of this process's own ssh-agent, §14; since 0.57 the user's
 `SSH_AUTH_SOCK` no longer passes), `CLAUDE_CODE_ENTRYPOINT`, `MCP_TOOL_TIMEOUT`,
-`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` with `task_tools` (since 0.223) and
+`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` with `task_tools` (since 0.223; since 0.329 also with the
+start's `task_tools`) and
 `CLAUDE_CODE_DISABLE_ARTIFACT=1` always (since 0.268);
 `HQC_*` never, except `HQC_SECRETS`: a session that may have secrets (since 0.147, §14
 `session_secrets`) gets an ssh-agent of its own in any environment, empty when nothing is to be
@@ -9641,14 +9725,16 @@ raises the same one).
 `hello.capabilities.vault` tells the hub (§5.4);
 `hqc-worker env` shows `vault`.
 
-The task list tools (since 0.223). `task_tools = true` at the top of `worker.toml` (off by default;
-the hub cannot turn it on) starts every agent process of the worker with
+The task list tools (since 0.223). `task_tools = true` at the top of `worker.toml` (off by default)
+starts every agent process of the worker, and, since 0.329, the owner's setting (§3 User
+`task_tools`, `session.start.task_tools`, §5.3) starts the agents of that owner, with
 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, which gives the 5.x models of Claude Code 2.1.312 and later the
 task tools (`TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet`, §8.1, and then no `TodoWrite`) that
 fill the task list row above the input (§6); the older models of the CLI's list (Opus 4.7 and 4.6,
 Sonnet 4.6, Haiku 4.5) have them without it. The worker's own value wins over one of the
-environment's `env`; without `task_tools` the variable is removed from the child's environment.
-`hqc-worker env` shows `task_tools`.
+environment's `env`; with neither the worker's nor the start's `task_tools` the variable is removed
+from the child's environment. An agent that runs is not changed: the start's flag applies when the
+agent starts, resumes or restarts. `hqc-worker env` shows the worker's `task_tools`.
 
 The MCP calls of scripts (since 0.321). `script_mcp = true` at the top of `worker.toml` (off by
 default; the hub cannot turn it on) lets a script the agent started, and the script of a live
@@ -9656,9 +9742,13 @@ card, call the hub's MCP servers of their session with `hqc-mcp` (§7.2). Off, e
 refused and the reason names the setting. The link `hqc-mcp` is made in `$HQC_HOME/bin` at start
 whatever the flag says; with it `$HQC_HOME/bin` is first in the agent's `PATH`, and the agent's
 instructions tell it about the command (§7.2). The permission is the session's, as §7.2 says:
-deny, then ask, then allow over the sources §7.2 names (`[permissions]`, the Claude Code
-settings files the agent is started with, hqc's folder rules), then the mode (a card to the owner
-in Ask or with an approver).
+deny over `[permissions]` and the Claude Code settings files the agent is started with, ask over
+those files, then allow over `[permissions]`, the user's Claude Code settings and hqc's folder
+rules only (not the folder's settings files, which the agent writes; the user's file a script can
+write too, §7.2 limits), then the mode (a card to the owner in Ask and Auto, or with an
+approver). Every call that runs is a line
+in the session's feed with the first 300 bytes of its arguments, tokens among them included,
+which everyone who can read the session sees (§7.2).
 `hqc-worker env` shows `script_mcp`.
 
 The note of background work that runs long (since 0.244). `long_run_note` at the top of
@@ -10803,6 +10893,45 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.329 → 0.330 (reactions on a thinking and on a subagent's report)
+§4, §6: the owner's reaction (0.303) reaches beyond the agent's messages. Its `seq` may name a
+stored `agent.thinking`, a `system task_notification` (a background task's end: a subagent's
+report or a command's notice) or the `tool.result` of an `Agent` or `Task` call of the session;
+`POST /input` answers `400` for any other event. The client takes the selection in the open text
+of a thinking, of a subagent's end card and of a "Background task ·" line (which also shows a
+subagent's report whose call is not loaded), with the same panel, text to the agent and mark
+(tint and emoji; a thinking, being plain text, is tinted as the owner's own message is); the
+thinking being written, as a message being written, takes none. `at` and `len` count the text of
+that event alone, and a click on the reaction's line looks for the piece in it alone and opens a
+closed run of calls or end card that holds it. A fork's copy carries a reaction's `seq` to the
+copy's `seq` of the same event, whatever its type.
+### 0.328 → 0.329 (the agent's task calls as a block of the feed, a bar in the task row, the task tools as a user setting)
+§6: the calls of `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList` and `TaskGet` leave the runs
+of tool calls and, following each other, form a "Tasks" block that says what they did to the list
+(tasks planned, each status set, "3 of 7"), its rows reading as a line of what each call did and
+opening to the list after it; the block needs the list around each call, so the client keeps every
+`tasks` event by `seq` (a new one redraws the feed) instead of the latest only. The task row above
+the input shows a bar of a piece for each task and "3/7". The agents have the tools only where
+the worker's `task_tools` gave them, which the owner could not turn on from the client: §3 User
+`task_tools` (hub migration `0075_user_task_tools`), `PATCH /api/me` and the Settings switch "Give agents a task list"
+now give them to the owner's Claude Code agents, through `session.start.task_tools` (§5.3), when
+an agent next starts; §14 says the adapter sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for either.
+### 0.327 → 0.328 (scripts' MCP calls: `cap` always, no allow rules of the folder's files)
+Three notes of the review of 0.321. The hub sent `cap` in its answer to `hqc_card` only for a card
+made in a capped turn, so a worker could not tell an older hub's answer from a card of an
+uncapped turn: in Allow all a card from a capped chain ran its script's calls with no card. Now
+the hub always sends `cap`, `null` for none, and the worker holds an answer without the key as
+capped at Ask (§7 `hqc_card`, §7.2). The folder's `.claude/settings.json` and
+`.claude/settings.local.json`, which the agent can write, gave a script's call allow rules: a
+card's script that runs at once in Auto could add itself a rule and then call with no card. Now
+for a script's call allow rules come only from `[permissions]`, the user's Claude Code settings
+and hqc's folder rules; deny and ask still come from every source (§7.2, §14). The user's file is
+not out of a script's reach either, since a script runs as the worker's user: §7.2 lists that
+among the limits. §7.2 and §14 also
+say that the first 300 bytes of a call's arguments, tokens included, are in its line in the feed
+for everyone who can read the session, and §14 that Auto asks too. A hub of 0.328 with a worker
+older than it: that worker reads `cap: null` as a cap it cannot read, the lowest mode, so a card
+of an uncapped turn asks in Allow all until the worker is upgraded.
 ### 0.326 → 0.327 (a room's agents on ACP agents and Codex)
 Rooms (0.172) came before the ACP and Codex runtimes (0.266) and were never extended: every
 agent of a room ran on Claude Code, and only its adapter passed an agent's role. §6, §7, §7.1.1:

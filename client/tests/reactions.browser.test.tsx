@@ -42,6 +42,19 @@ const LONG: HqcEvent[] = [
   event(2, 'agent.message', { text: Array.from({ length: 40 }, (_, i) => `Shelf ${i + 1} holds some ${['celadon', 'shino', 'tenmoku', 'ash'][i % 4]} test tile.`).join('\n\n'), final: true }),
 ];
 
+const REPORT = 'The report says the kiln held its temperature all night, with no drift at the top shelf.';
+const THOUGHT = 'Weighing the temperature drift against the second firing before I answer.';
+const WITH_REPORT: HqcEvent[] = [
+  event(1, 'user.message', { text: OWNER, artifact_ids: [] }, 'user'),
+  event(2, 'tool.call', { call_id: 'a1', tool: 'Agent', args_preview: JSON.stringify({ description: 'Check the kiln' }) }),
+  event(3, 'system', { code: 'task_notification', text: REPORT, status: 'completed', call_id: 'a1' }),
+];
+const WITH_THOUGHT: HqcEvent[] = [
+  event(1, 'user.message', { text: OWNER, artifact_ids: [] }, 'user'),
+  event(2, 'agent.thinking', { text: THOUGHT }),
+  event(3, 'agent.message', { text: 'The drift was small.', final: true }),
+];
+
 let layout: HTMLElement | undefined;
 let main: HTMLElement | undefined;
 let api: ReturnType<typeof setupChat>['api'] & { input: ReturnType<typeof vi.fn> };
@@ -159,6 +172,81 @@ for (const look of LOOKS)
       expect(line.getBoundingClientRect().top).toBeGreaterThanOrEqual(message.bottom);
       expect(line.getBoundingClientRect().height).toBeLessThan(40);
       expect(line.querySelector('.rx-frag')!.textContent).toBe(`«${WORD}»`);
+    });
+
+    for (const [name, history, toggle, root, text, seq] of [
+      ['an open subagent report', WITH_REPORT, '.subagent-end .subagent-head', '.subagent-end-text', REPORT, 3],
+      ['an open thinking', WITH_THOUGHT, '.thinking summary', '.thinking-text', THOUGHT, 2],
+    ] as const)
+      it(`${name}: a word dragged with the mouse gets the panel, a press sends the reaction with the event's seq, tints the word and stands a chip after it`, async () => {
+        const feed = await open(history, 1280, 900, look);
+        await act(async () => void main!.querySelector<HTMLElement>(toggle)!.click());
+        await frames();
+        const scope = main!.querySelector<HTMLElement>(root)!;
+        const node = textNode(scope, 'temperature');
+        const word = rectOf(node, 'temperature');
+        const y = word.top + word.height / 2;
+        await commands.drag([
+          { x: word.left + 1, y },
+          { x: word.left + word.width / 2, y },
+          { x: word.right - 1, y },
+        ]);
+        expect(getSelection()!.toString()).toBe('temperature');
+        await vi.waitFor(() => expect(panel(), 'the panel').not.toBeNull());
+        await frames();
+        const bar = panel()!;
+        const box = bar.getBoundingClientRect();
+        expect(box.bottom).toBeLessThanOrEqual(word.top);
+        expect(box.left + box.width / 2).toBeCloseTo(word.left + word.width / 2, 0);
+        expect(feed.getBoundingClientRect().top).toBeLessThan(box.top);
+        await act(async () => void bar.querySelector<HTMLElement>('.rx-em')!.click());
+        await frames();
+        expect(api.input).toHaveBeenCalledWith('s1', '> temperature\n\n👍 — Done', expect.any(String), [], {
+          emoji: '👍',
+          meaning: 'Done',
+          quiet: false,
+          seq,
+          quote: 'temperature',
+          at: quoteLetters(text.slice(0, text.indexOf('temperature'))),
+          len: quoteLetters('temperature'),
+        });
+        const tint = main!.querySelector<HTMLElement>(`${root} .rx-tint`)!;
+        expect(tint.textContent).toBe('temperature');
+        expect(getComputedStyle(tint).backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+        const chip = main!.querySelector<HTMLElement>(`${root} .rx-chips`)!;
+        expect(tint.nextElementSibling).toBe(chip);
+        const [t, c] = [tint.getBoundingClientRect(), chip.getBoundingClientRect()];
+        expect(c.left - t.right).toBeGreaterThanOrEqual(0);
+        expect(c.left - t.right).toBeLessThan(10);
+        expect(Math.abs(c.top + c.height / 2 - (t.top + t.height / 2))).toBeLessThan(10);
+        expect(main!.querySelector('.rx-line .rx-frag')!.textContent).toBe('«temperature»');
+      });
+
+    // WebKit on a Mac, its selection cleared and then, before its next paint, the selected text
+    // replaced, keeps painting the selection on what of that text stays; the Linux WebKit here paints
+    // it right, so the order is what is checked: when the tinted piece comes the selection is not
+    // cleared yet (replacing the text has collapsed it to a caret, which the panel takes away after).
+    it('takes the selection away only after the piece is rendered tinted', async () => {
+      const feed = await open(SESSION, 1280, 900, look);
+      const word = rectOf(textNode(feed, WORD), WORD);
+      const y = word.top + word.height / 2;
+      await commands.drag([
+        { x: word.left + 1, y },
+        { x: word.right - 1, y },
+      ]);
+      await vi.waitFor(() => expect(panel(), 'the panel').not.toBeNull());
+      let atTint: number | undefined;
+      const watch = new MutationObserver(() => {
+        if (atTint === undefined && feed.querySelector('.msg-agent .rx-tint')) atTint = getSelection()!.rangeCount;
+      });
+      watch.observe(feed, { childList: true, subtree: true });
+      // Not in `act`: the chat renders when it would on a press, in a microtask.
+      panel()!.querySelector<HTMLElement>('.rx-em')!.click();
+      await frames();
+      watch.disconnect();
+      expect(atTint, 'ranges of the selection when the tinted piece came').toBe(1);
+      expect(getSelection()!.rangeCount).toBe(0);
+      expect(panel()).toBeNull();
     });
 
     for (const theme of ['warm', 'graphite_light'] as Theme[])

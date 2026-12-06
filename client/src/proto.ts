@@ -133,7 +133,7 @@ export interface ReactionOption {
   quiet: boolean;
 }
 
-/** The owner's reaction to a piece of an agent's message (SPEC 0.303), sent with the input and
+/** The owner's reaction to a piece of an agent's text (SPEC 0.303), sent with the input and
  *  stored in the `user.message` payload; the message's text is the quote of `quote`, the `emoji`
  *  and its `meaning`. The hub sets `meaning` and `quiet` from the owner's list when it stores the
  *  reaction; a reaction stored before SPEC 0.306 has none (`''`, `false`). */
@@ -141,11 +141,12 @@ export interface Reaction {
   emoji: string;
   meaning: string;
   quiet: boolean;
-  /** The `seq` of the `agent.message` the piece is in. */
+  /** The `seq` of the event the piece is in: an `agent.message`, an `agent.thinking`, or the end of
+   *  a subagent (a `system task_notification`, or the `tool.result` of an `Agent` or `Task` call). */
   seq: number;
   /** The selected text, as Quote takes it. */
   quote: string;
-  /** The letters and digits (`quoteKey`'s alphabet) in the message before the piece. */
+  /** The letters and digits (`quoteKey`'s alphabet) in the event's text before the piece. */
   at: number;
   /** The letters and digits of the piece, counted as `at` is (so a formula in it is not). */
   len: number;
@@ -207,7 +208,7 @@ export interface UserMessage {
    *  the hub took the runtime's ack: where the agent took the message (SPEC §6). Absent on a message
    *  joined before. */
   joined_after?: number;
-  /** The text is a reaction to a piece of an agent's message (SPEC 0.303); absent on any other
+  /** The text is a reaction to a piece of an agent's text (SPEC 0.303); absent on any other
    *  message, and when the field is not one this build knows. */
   reaction?: Reaction;
 }
@@ -1903,6 +1904,8 @@ export interface Me {
   agent_reactions: AgentReactionOption[];
   /** The user lets agents react (SPEC 0.311); true from hubs before it. */
   agent_reactions_enabled: boolean;
+  /** The user's Claude Code agents get the task tools (SPEC §3 User); off from hubs before it. */
+  task_tools: boolean;
   /** The share of a usage window, in percent, from which the chat shows the limit bar above the
    *  input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, 0 no bar; absent from hubs before it (70). */
   limit_notice_percent?: number;
@@ -2203,6 +2206,7 @@ export function parseMe(v: unknown): Me {
     reactions: (present(o, 'reactions') ? arr(o, 'reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning, quiet: r.quiet === true }] : [])),
     agent_reactions: (present(o, 'agent_reactions') ? arr(o, 'agent_reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning }] : [])),
     agent_reactions_enabled: optBool(o, 'agent_reactions_enabled') ?? true,
+    task_tools: optBool(o, 'task_tools') ?? false,
     limit_notice_percent: optNum(o, 'limit_notice_percent'),
     voice_input: present(o, 'voice_input') ? { sample_rate: num(obj(o.voice_input, 'voice_input'), 'sample_rate') } : undefined,
   };

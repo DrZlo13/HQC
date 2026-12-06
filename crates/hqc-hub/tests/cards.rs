@@ -388,8 +388,9 @@ async fn in_auto_the_card_runs_at_once() {
     assert_eq!(f["type"], "mcp.result", "{f}");
     let v = f["payload"]["result"].clone();
     assert_eq!(v["run"], true);
-    // A turn of the owner's own has no cap to send.
-    assert!(v.get("cap").is_none(), "{v}");
+    // A turn of the owner's own has no cap: the key is there, `null`, since a worker holds an
+    // answer without it as capped at Ask.
+    assert_eq!(v.get("cap"), Some(&Value::Null), "{v}");
     assert!(of_type(&hub.events(&a.sid).await, "approval.request").is_empty());
     let (closed, mark, result): (bool, Option<String>, Option<Value>) = sqlx::query_as(
         "SELECT closed_at IS NOT NULL, payload ->> 'allowed_by', result FROM pending_requests
@@ -2056,6 +2057,7 @@ async fn another_users_cards_are_not_theirs() {
         reactions: hqc_proto::event::default_reactions(),
         agent_reactions: hqc_proto::event::default_agent_reactions(),
         agent_reactions_enabled: true,
+        task_tools: false,
     };
     let id: Uuid = card.parse().unwrap();
     let pressed = hqc_hub::cards::press(

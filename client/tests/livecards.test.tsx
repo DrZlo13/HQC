@@ -558,7 +558,7 @@ describe('the home screen', () => {
       pressCard: vi.fn(async () => {}),
     };
     const app = new AppState(api as unknown as Api, { onState: () => () => {} } as unknown as HubSocket);
-    app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p1', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true };
+    app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p1', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false };
     const project = (id: string, name: string, color: Project['color']) => ({ id, name, slug: name, description: '', is_personal: false, color, quick_messages: [], created_at: '2026-01-01T00:00:00Z' });
     app.projects.set('p1', { ...project('p1', 'Alpha', 'blue'), favorite_at: '2026-12-01T10:00:00Z' });
     app.projects.set('p2', project('p2', 'Bravo', 'moss'));

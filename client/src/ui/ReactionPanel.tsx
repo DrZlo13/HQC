@@ -1,4 +1,4 @@
-// The panel of the owner's reaction emoji at the text the owner selected in an agent's message (SPEC 0.303):
+// The panel of the owner's reaction emoji at the piece of an agent's text the owner selected (SPEC 0.303):
 // one press sends the reaction, and the composer's text, files and focus stay as they were.
 
 import type { RefObject } from 'preact';
@@ -171,8 +171,14 @@ export function ReactionPanel({
           aria-label={meaning}
           onClick={() => {
             react({ emoji, meaning, quiet, seq: target.seq, quote: target.quote, at: target.at, len: target.len });
-            scope.current?.ownerDocument.getSelection()?.removeAllRanges();
             setTarget(null);
+            // The selection goes only after the chat has rendered the piece tinted (Preact renders in a
+            // microtask, a timer runs after it): WebKit on a Mac, its selection cleared and then, before
+            // its next paint, the selected text replaced, keeps painting the selection on what of that
+            // text stays until it is redrawn (a click on it); the text replaced while the selection is
+            // still there, it paints none.
+            const doc = scope.current?.ownerDocument;
+            setTimeout(() => doc?.getSelection()?.removeAllRanges());
           }}
         >
           {emoji}

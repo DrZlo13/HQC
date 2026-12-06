@@ -53,7 +53,7 @@ pub fn default_reactions() -> Vec<ReactionOption> {
     .collect()
 }
 
-/// The owner's reaction to a piece of an agent's message, sent with the owner's input and
+/// The owner's reaction to a piece of an agent's text, sent with the owner's input and
 /// stored in the `user.message` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -67,7 +67,9 @@ pub struct Reaction {
     /// Whether it goes without a turn, set by the hub as `meaning` is.
     #[serde(default)]
     pub quiet: bool,
-    /// The `seq` of the `agent.message` the piece is in.
+    /// The `seq` of the event the piece is in: an `agent.message`, an `agent.thinking`, or the end
+    /// of a subagent (a `system task_notification`, or the `tool.result` of an `Agent` or `Task`
+    /// call).
     pub seq: u64,
     /// The selected text, as Quote takes it.
     pub quote: String,
@@ -650,7 +652,7 @@ pub enum EventKind {
         /// that can be taken back or sent now. Set by the hub; absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         human: bool,
-        /// The text is the owner's reaction to a piece of an agent's message: the hub checks
+        /// The text is the owner's reaction to a piece of an agent's text: the hub checks
         /// and stores it with the owner's input (SPEC §6). Absent on any other message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reaction: Option<Reaction>,

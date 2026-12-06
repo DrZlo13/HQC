@@ -554,7 +554,7 @@ it('waits for a reload once a quick message is typed, and lets it go when the fo
 it('picks the app theme on the Settings page: a light tile applies at once and goes to the hub', async () => {
   location.hash = '#/settings';
   await until('theme tiles', () => $$('.theme-group .base-pick').length === 6);
-  expect($$('.page-body h2').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking', 'New session', 'Quick messages', 'Reactions', 'Agent reactions', 'Web search', 'Keys', 'Models', 'MCP servers', 'Skills', 'Agents', 'Notifications', 'This device', 'Workers']);
+  expect($$('.page-body h2').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking', 'Task list', 'New session', 'Quick messages', 'Reactions', 'Agent reactions', 'Web search', 'Keys', 'Models', 'MCP servers', 'Skills', 'Agents', 'Notifications', 'This device', 'Workers']);
   expect($$('.theme-group-label').map((l) => l.textContent)).toEqual(['Dark', 'Light']);
   expect($('.base-pick[aria-pressed=true]')!.textContent).toBe('Warm');
   button('Graphite', '[aria-label="Light themes"]')!.click();
@@ -657,8 +657,8 @@ it('sets the look from "Settings" on the document root and on the hub', async ()
   await until('spacious', () => on().length === 0);
   expect((await app.api.me()).look).toBe('spacious');
   expect($('.rail-name')).toBeNull();
-  // The one checkbox of Settings is "Let agents react" (SPEC 0.311).
-  expect($$('input[type=checkbox]:not([name=agent-reactions-enabled])')).toEqual([]);
+  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.329).
+  expect($$('input[type=checkbox]:not([name=agent-reactions-enabled]):not([name=task-tools])')).toEqual([]);
 });
 
 it('sets the thinking look from "Settings" on the hub', async () => {

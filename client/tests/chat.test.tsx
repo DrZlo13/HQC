@@ -1726,30 +1726,47 @@ describe("the agent's task list", () => {
         }),
       ),
     );
-    expect($('.live-agents-list')!.textContent).not.toContain('Tasks:');
+    expect($('.live-agents-list')!.textContent).not.toContain('Tasks');
     await act(async () => subscriber!.onEvent(tasks(8, [
       item('Read the test', 'completed', 'Reading the test'),
       item('Fix the parser', 'in_progress', 'Fixing the parser'),
       item('Run the suite', 'pending'),
     ])));
-    expect(text()).toBe('Tasks: 1 of 3 completed · Fixing the parser▸');
+    expect(text()).toBe('Tasks1/3 · Fixing the parser▸');
     expect($('.live-agents-list')!.children.length).toBeGreaterThan(1);
     // Never a feed item.
     expect(root.textContent).not.toContain('Run the suite');
     expect(marks()).toEqual([]);
     await act(async () => $('.live-agents-opens')!.click());
-    expect(text()).toBe('Tasks: 1 of 3 completed · Fixing the parser▾');
+    expect(text()).toBe('Tasks1/3 · Fixing the parser▾');
     expect(marks()).toEqual(['✓Read the test', '◐Fixing the parser', '○Run the suite']);
     expect($('.live-agents-tasks > li')!.classList.contains('live-agents-task-completed')).toBe(true);
     await act(async () => $('.live-agents-opens')!.click());
     expect(marks()).toEqual([]);
   });
 
+  it('draws a bar of a piece per task: done ones filled, the one in progress pulsing, the others plain, and names the row by its count', async () => {
+    const { app } = setup('idle', {});
+    await open(app);
+    await act(async () =>
+      subscriber!.onEvent(tasks(8, [item('Read', 'completed'), item('Fix', 'in_progress', 'Fixing'), item('Run', 'pending'), item('Ship', 'pending')])),
+    );
+    const bar = [...$('.live-agents-bar')!.children].map((i) => i.className);
+    expect(bar).toEqual(['done', 'pulse doing', '', '']);
+    expect($('.live-agents-bar')!.getAttribute('aria-hidden')).toBe('true');
+    expect($('.live-agents-opens')!.getAttribute('aria-label')).toBe('Tasks: 1 of 4 completed · Fixing');
+    const CSS = readFileSync(join(import.meta.dirname, '../src/styles.css'), 'utf8');
+    expect(CSS).toMatch(/\.live-agents-bar i\.done \{[^}]*var\(--online\)/);
+    expect(CSS).toMatch(/\.live-agents-bar i\.doing \{[^}]*var\(--accent\)/);
+    // The pulsing piece never spills out of the bar.
+    expect(CSS).toMatch(/\.live-agents-bar \{[^}]*overflow: hidden/);
+  });
+
   it('is on a phone too, and without a task in progress says only the count', async () => {
     const { app } = setup('idle', {});
     await open(app, true);
     await act(async () => subscriber!.onEvent(tasks(8, [item('Read', 'completed'), item('Fix', 'pending')])));
-    expect(text()).toBe('Tasks: 1 of 2 completed▸');
+    expect(text()).toBe('Tasks1/2▸');
   });
 
   it('is gone when the list is empty or every task is done', async () => {
@@ -1773,10 +1790,10 @@ describe("the agent's task list", () => {
     expect($('.live-agents-tasks')).not.toBeNull();
     await act(async () => subscriber!.onEvent(tasks(9, [item('Read', 'completed')])));
     // The component stays mounted (a subagent works), so it keeps its state.
-    expect(root.textContent).not.toContain('Tasks:');
+    expect(root.textContent).not.toContain('Tasks');
     await act(async () => subscriber!.onEvent(tasks(10, [item('Again', 'pending')])));
     expect($('.live-agents-tasks')).toBeNull();
-    expect(text()).toBe('Tasks: 0 of 1 completed▸');
+    expect(text()).toBe('Tasks0/1▸');
   });
 
   it('is the list of the latest event, also when the hub sends it after newer history, and an older one never replaces a newer', async () => {
@@ -1784,11 +1801,11 @@ describe("the agent's task list", () => {
     await open(app);
     // The newest page ends at seq 7; the hub sends the list stored before it.
     await act(async () => subscriber!.onEvent(tasks(3, [item('Old list', 'pending')])));
-    expect(text()).toBe('Tasks: 0 of 1 completed▸');
+    expect(text()).toBe('Tasks0/1▸');
     await act(async () => subscriber!.onEvent(tasks(9, [item('New list', 'pending'), item('More', 'pending')])));
-    expect(text()).toBe('Tasks: 0 of 2 completed▸');
+    expect(text()).toBe('Tasks0/2▸');
     await act(async () => subscriber!.onEvent(tasks(4, [item('Older still', 'pending')])));
-    expect(text()).toBe('Tasks: 0 of 2 completed▸');
+    expect(text()).toBe('Tasks0/2▸');
     // No gap, no feed item: the history is as it was.
     expect(root.textContent).not.toContain('Old list');
     expect(root.querySelectorAll('.feed-block[data-seq="3"]')).toHaveLength(0);
@@ -2983,7 +3000,7 @@ describe('quick messages', () => {
       area().dispatchEvent(new Event('input', { bubbles: true }));
     });
   /** The user, with `own` as their own quick messages. */
-  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own, reactions: [], agent_reactions: [], agent_reactions_enabled: true });
+  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own, reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false });
   /** A chat whose project has `messages` and whose user has `own`; sending reaches the hub as
    *  `api.input`. */
   async function chat(messages: string[], own: string[] = [], phone = false) {
@@ -6084,7 +6101,7 @@ describe('goal banner', () => {
     );
     const rows = [...root.querySelectorAll('.live-agents-list > li')];
     expect(rows[0].classList.contains('live-goal')).toBe(true);
-    expect(rows[1].textContent).toContain('Tasks: 0 of 1 completed');
+    expect(rows[1].textContent).toContain('Tasks0/1');
     expect(rows[2].textContent).toContain('Main agent:');
   });
 

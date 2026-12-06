@@ -111,8 +111,9 @@ fn policy_of(mode: PermissionMode) -> ModePolicy {
 /// question, not the server's; `mcp_tool_call` asks to approve a tool call.
 const APPROVAL_KIND: &str = "codex_approval_kind";
 
-/// hqc's own MCP server, which every mode allows (as `--allowedTools mcp__hqc` does for
-/// Claude Code).
+/// hqc's own MCP server, which every mode allows: Codex has no classifier to give `hqc_card`,
+/// `hqc_api` and `hqc_spawn` to as Claude Code's `auto` does, and a card for each would be the
+/// per-call card the owner turns off (SPEC 0.333, §8.6).
 const HQC_SERVER: &str = "hqc";
 
 #[derive(Clone)]

@@ -935,9 +935,9 @@ impl Shared {
             }
         }
         // A tool of one of the MCP servers the worker gave the agent, by its name as
-        // `mcp__<server>__<tool>` (SPEC §8.2): hqc's own server runs without a card, as
-        // `--allowedTools mcp__hqc` lets it for Claude Code; any server's tool goes through the
-        // worker's deny and allow rules and hqc's of the folder.
+        // `mcp__<server>__<tool>` (SPEC §8.2): hqc's own server runs without a card, since an
+        // ACP agent has no classifier to give `hqc_card` and the like to (SPEC 0.333); any
+        // server's tool goes through the worker's deny and allow rules and hqc's of the folder.
         let mcp = command
             .is_none()
             .then(|| mcp_tool(tc, &self.mcp_names))

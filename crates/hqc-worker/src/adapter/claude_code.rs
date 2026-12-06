@@ -914,7 +914,16 @@ impl ClaudeCodeAdapter {
                 ),
             ]);
         }
-        args.extend(["--allowedTools".into(), "mcp__hqc".into()]);
+        // SPEC 0.333: hqc's tools one by one, all but those the CLI's own check is to see
+        // (`hqc_card`, `hqc_api`, `hqc_spawn`): in `auto` its classifier judges them as it does
+        // Bash; in the ask mode the engine answers its prompt for them, since the hub asks.
+        args.extend([
+            "--allowedTools".into(),
+            hqc_proto::mcp::pre_allowed()
+                .map(|t| format!("mcp__hqc__{t}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ]);
         // SPEC 0.148: Chrome only for a session its owner gave it; never by the CLI's own
         // default (`/chrome`'s "enabled by default").
         args.push(

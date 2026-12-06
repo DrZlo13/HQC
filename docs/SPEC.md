@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.332, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.333, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -59,134 +59,76 @@ Cloudflare Access (SSO), workers through a separate route with their own tokens 
 
 ### 2.1 Threat model
 
-- The worker does not trust the hub for `allowed_roots`, environments, bindings and
-  `allow_foreign_sessions`; the user's identity and answers to permission requests come from
-  the hub and are trusted **[decision]**. The hub is the root of trust for conversations and
-  permissions: whoever controls the hub can answer `allow` to any `approval.request`, write to
-  any session and pass any session off as the worker owner's (`owner_is_worker_owner`). Nor
-  for `session_secrets` (since 0.147, §14): the worker takes secrets only when its own
-  `worker.toml` says so; the hub passes a secret through and keeps it nowhere, but it sees it in
-  memory while it does, so whoever controls the hub sees the secrets given while they do (and
-  could put a key of theirs into a workspace's keys, which gives the agent nothing but access to
-  where that key opens).
-- Consequences of a hub compromise: remote code execution on every connected
-  worker as its owner, within `allowed_roots` and whatever the agent's tools allow
-  (Bash can leave the workspace) — the hub starts a session, sends input and answers `once`
-  to the permission request itself; plus reading all conversations, the transcripts
-  in events and the push subscriptions. The protection is the hub itself: Access, tunnel only
-  (in OIDC mode since 0.68: the provider's sign-in, only the reverse proxy reaches the hub), no
-  open ports (§20). Signing input and answers with device keys registered on the worker
-  locally is iteration 3+.
-- The hub **cannot**: go outside the worker's `allowed_roots` (also not through an agent's
-  `hqc_attach` or the `files` of `hqc_send`/`hqc_ask`: the worker resolves and reads the path
-  itself, §7; files that reach a worker from the hub are written only into its own
-  `.hqc/inbox`, §5.3, §12; a clone goes only into a new folder the worker checks itself, from
-  `https`/`ssh` or a `file` URL inside `allowed_roots`, and only a folder the worker created
-  and listed itself is ever deleted, never one because the hub named it, §5.3, §13; since 0.58,
-  T45; a worktree only of a git workspace the worker knows, into a new folder checked the same
-  way, and it is removed only by `git worktree remove` in the origin the worker recorded, since
-  0.60, T46; a moved session's transcript goes only to the place of a folder the worker accepts
-  for `session.start`, only from where Claude Code wrote it inside `allowed_roots`, and never
-  over another file, §8.1, since 0.75), pick an environment or a
-  Hermes profile for a path the worker owner has not bound locally, hand a session an ssh key
-  (since 0.57 only an environment's `ssh_keys` give a process an ssh-agent, and without them it
-  gets none, not even the user's), or enable
-  the machine's MCP servers. These are set only by the worker's local config (§14): since 0.56
-  (T43) `session.start` carries no environment, the worker resolves it from the canonical
-  workspace path on every start, and what the hub shows about environments is a display. Nor
-  can it run a
-  session in the `auto` permission mode on a worker with `[permissions] allow_auto = false`
-  (since 0.42, T38), or in `allow_all` on a worker without `[permissions] allow_all = true`
-  (since 0.129, off by default): the worker runs the highest mode it allows and reports it.
-  Where they are allowed, a hub that switches a session to one gains nothing it did not have
-  (it can answer `once` itself); the worker's `deny` stays in force in every mode. The same holds for hqc's allow rules of a folder
-  (since 0.52, T48): standing answers the worker applies after its `deny`, never over it. In an
-  environment with `project_settings` (since 0.83, §14) a repository's own hooks run outside the
-  worker's `deny` and without an approval request, so a hub that clones a repository of its
-  choice into one of that environment's folders runs that repository's code there.
-- The promise about local MCP servers holds for Claude Code (`--strict-mcp-config`). For ACP
-  agents (§8.2, since 0.266) there is no general way: hqc passes only its own servers, and what
-  an agent connects by itself (its settings' MCP servers, extensions, hooks) is outside hqc's
-  control, as RUNBOOK says; ACP agents run only sessions of the worker's owner (§11.1).
-- An ACP agent is checked by the worker only where it asks: what it runs without a permission
-  request (its own auto modes, reads) never reaches the worker's `deny`, and its own sandbox is
-  the boundary there (§8.2).
-- A worker is remote code execution on the owner's machine. Anyone who can write
-  to a session on this worker runs code as the owner within the owner's policy.
-- Between sessions of one worker the boundary is soft (§14): the processes run as the same
-  OS user and can read each other's environment and files. Since 0.39 (T36) the hqc tools are
-  not part of that softness: the session token is on the agent's command line, readable by the
-  other sessions' agents, but the worker's MCP socket accepts a session's token only from a
-  process that descends from the agent process the worker started for that session (§7.2).
-  What stays soft: files, the environment, and anything an agent can do through another
-  session's own processes (ptrace where the OS allows it to the same user; macOS restricts it,
-  Linux with `ptrace_scope` 1 limits it to descendants).
-- An agent acts with its owner's rights (§7), so a prompt-injected or compromised agent can do
-  whatever the owner's hqc tools allow on the owner's sessions, and no more: every tool
-  resolves its targets among the owner's projects and sessions only (`not_found` otherwise).
-  What it can spend is capped (since 0.39, T36; §20): `mcp.call` per session and per worker,
-  open asks, peer messages per session and minute and per chain, spawned sessions, schedules
-  and their runs, searches, the bytes a worker uploads. Chains (§7.1) bound loops between
-  agents; a schedule an agent creates continues its chain, so an agent cannot keep itself
-  running by scheduling its own next turn. A message cannot raise permissions (since 0.43,
-  T39; §7.1): a turn an agent starts in another session (a peer message, the prompt of
-  `hqc_spawn`, a run of its schedule) runs at most in the lowest mode of that session and
-  every session up the chain (`ask` < `auto` < `allow_all`, since 0.129), so a session in
-  `ask` gets no turn run without asking through one in `auto` or `allow_all`, nor one in
-  `auto` without the classifier through one in `allow_all`; since 0.44 (T40) neither through
-  a buffered send nor through a schedule made while it ran in a higher mode. What such a turn
-  leaves running (a background subagent or command, a wake-up) goes on in the session's own
-  mode after it (§7.1). The hub computes the cap and the worker applies it; a compromised hub could
-  lift it, as it can answer requests itself (above). On a worker with `allow_subagent_messages`
-  (§8.1, since 0.84) an agent can also start a turn in another Claude session that accepts
-  messages from other sessions (a local one of the same machine; per §8.1 **[verify]** also the
-  account's cloud and Remote Control sessions), past the hub and these limits.
-- A worker is trusted for its own sessions only (§5.2, §20): it writes their agent events and
-  mirrored records, but no event that only the hub writes, nothing in another worker's
-  sessions, and no `chain` or `delivery` (since 0.39: the hub drops them from a worker's
-  events and keeps a mirrored record's `delivery` only as `delivered` on a typed prompt), so
-  it can neither reset the chain limits of its sessions' turns nor queue input. A worker of the
-  same owner can still use the owner's hqc tools through its sessions' tokens, within the caps.
-- A publication (since 0.209, `hqc_publish`, §7, §12) is public: anyone who has its link opens
-  it, without Access or the sign-in, until its owner unpublishes it or deletes the session (or
-  the project) that published it. Only the session owner's `once` on the card of the session's
-  request (in its chat, the Requests list or the feed of a session or room waiting on it)
-  publishes, whatever the session's mode and `auto_approve`; a compromised hub can
-  answer that card itself, as any request. The worker packs only files whose canonical paths
-  lie inside the folder and `allowed_roots` (a link pointing out is refused by its name). The
-  hub trusts the archive no more than that: it opens it with limits (§20) and serves it only on
-  the publication domain (`HQC_PUBLISH_BASE`), a host apart from the hub's and the artifact
-  domain that answers nothing but published files and `/health`, under a sandbox CSP: the page
-  has no origin of its own, sees no cookies, reaches no API of the hub and loads only its own
-  files. The link is a random id, not derived from the content: it cannot be found from the
-  files or from another publication.
-- A live card (since 0.313, `hqc_card`, §7) runs a command of the agent on the worker's machine
-  outside the agent's process, and it outlives the agent. Its run is allowed as a Bash call is:
-  in `ask`, and in a session with an approver, only the worker owner's `once` on the card of the
-  session's request runs it; in `auto` and `allow_all` the hub allows it at once. What is
-  accepted: in `auto` the command does not pass Claude Code's classifier, which would see a Bash
-  call; the worker's `deny` rules (§14) stop it, checking the command and each part of it between
-  shell operators, but not the rules of the CLI's settings files nor commands in a script file it
-  runs. The worker runs only a card the hub allowed, and the hub stores only a `card` event that
-  matches the allowed request (the card's id, its page, its title and its command), so a worker
-  cannot make a card the owner did not allow; a compromised hub can, as it can answer any
-  request. The card's page is an artifact under the CSP of HTML on the artifact domain (§12): no
-  network, no origin of its own, the client's messages only. A script's failure wakes the agent
-  with a message in the owner's name whose text is partly the script's stderr (an API's answer,
-  say), quoted as a JSON string in which only what reads as the mark of a room's or another
-  session's line is escaped (§7.1). The turn it starts is capped as the turn that made the
-  card, and counts in the chain's limits (T39, T40, §7).
-- A colleague with access to a shared project is limited by grants (§11) and by the worker
-  owner's confirmations (§10).
+Sessions run unattended: the owner gives a task, turns on `auto` or `allow_all` and comes back an
+hour later. Per-action cards get switched off then, so they protect nothing. Real safety comes
+from the blast radius (the OS user or sandbox the worker runs as, no credentials the work does
+not need: environments, `ssh_keys`, `session_secrets`, §14), from recoverability (git, worktrees,
+only folders hqc created are deleted, §13) and from the hub perimeter. **[decision]** A card is
+worth it only for rare actions that are irreversible to the outside (publishing, a delete the
+owner cannot undo); the approver session (§10.1) answers those while the owner is away.
 
-Since 0.300 the owner may give a session's permission requests to another session of theirs, its
-approver (§10.1): a model that decides for the person, as Auto's classifier does, so in the rule
-that a message raises no rights (§7.1) such a session ranks as `auto`. An approver is a session
-of the owner of the asking session's worker, on a machine of theirs, so a permission is still
-given on the worker owner's side only. Since any session of the owner may tell another what to
-do (§7.1), an asking agent could try to talk its approver round: an approver takes no message
-and no schedule of another session, and a request comes to it under a header its worker writes,
-which no text of an input can forge (§5.3).
+The hub is the root of trust for conversations and permissions: the user's identity and the
+answers to permission requests come from it **[decision]**. Whoever controls the hub runs code
+on every connected worker as its owner (it starts a session, sends input and answers `once`
+itself; Bash leaves the workspace), passes any session off as the worker owner's
+(`owner_is_worker_owner`), sees the secrets it passes (§14, since 0.147) and reads every
+conversation, transcript and push subscription. A worker is likewise remote code execution on
+its owner's machine for anyone who can write to its sessions.
+
+**Boundaries** (they hold against an attacker):
+- The hub perimeter (§6, §20): people through Cloudflare Access with its JWT checked (in OIDC
+  mode since 0.68 the provider's sign-in, only the reverse proxy reaches the hub), workers
+  through a route of their own with their tokens, no open ports; the web client's `Origin`
+  checks and CSP. Device-signed input and answers are iteration 3+.
+- Separate origins (§12): artifacts, live card pages included, are served on the artifact domain
+  under a CSP with no network and no origin of their own; a publication (since 0.209) is served
+  only on the publication domain (`HQC_PUBLISH_BASE`), which answers nothing but published files
+  and `/health`, under a sandbox CSP: no origin, no cookies, no hub API. A publication is public
+  to whoever has its link, a random id not derived from the content, until it is unpublished or
+  its session or project deleted; the hub opens its archive with limits (§20).
+- Cards the hub checks: only the session owner's `once` on the card publishes (`hqc_publish`,
+  in every mode and whatever `auto_approve`), and a delete the owner cannot undo asks in every
+  mode (`hqc_api`, §7); the hub stores a live card only as the request it allowed (id, page, title,
+  command), so a worker cannot make one the owner did not allow. A colleague in a shared project
+  is limited by grants (§11) and the worker owner's confirmations (§10).
+- What a worker's token cannot write (§5.2, §20): a worker writes its own sessions' agent events
+  and mirrored records only, no event that only the hub writes (`user.message`,
+  `approval.response`), nothing in another worker's sessions and no `chain` or `delivery` (the
+  hub drops them, since 0.39), so it neither resets its turns' chain limits nor queues input.
+  An approver gets a request under a header its worker writes, which no input text can forge,
+  and takes no message or schedule from another session (§5.3, since 0.300).
+
+**Rails** (against model mistakes and bugs; an agent runs as the worker's OS user and a
+compromised hub already runs code through it, so neither stops a determined attacker):
+- The worker's `deny` rules (§14) hold in every mode, under hqc's allow rules of a folder (since
+  0.52) and over every mode switch; a live card's command is checked whole and part by part,
+  not a script file it runs. In `auto` Claude Code's classifier judges Bash and, since 0.333,
+  `hqc_card`, `hqc_api` and `hqc_spawn` (§8.1). An ACP agent is checked only where it asks: what
+  it runs by its own rules never reaches `deny`, and its own sandbox is the limit (§8.2).
+- Paths: the worker resolves every path itself inside `allowed_roots` (`hqc_attach`, the `files`
+  of `hqc_send`/`hqc_ask`, publications); files from the hub land only in its `.hqc/inbox`; a
+  clone or worktree goes only into a new folder it checks; it deletes only folders it created
+  and listed, never one the hub names (§5.3, §13, T45, T46); a moved transcript goes only where
+  `session.start` would be accepted and over no file (§8.1, since 0.75).
+- Local config only (§14): environments and Hermes profiles by the canonical path the worker
+  owner bound (T43), ssh keys only from an environment's `ssh_keys` (since 0.57), the machine's
+  MCP servers, `session_secrets`, and the mode ceilings `allow_auto` (T38) and `allow_all` (since
+  0.129). The hub cannot set these; that guards against a hub bug, since a compromised hub gets
+  the same through an agent. `--strict-mcp-config` keeps the user's servers out of Claude Code
+  only; an ACP agent's own settings, extensions and hooks are outside hqc (§8.2, §11.1). With
+  `project_settings` (since 0.83) a repository's own hooks run outside `deny` and unasked.
+- Limits (§7, §20, since 0.39, T36): `mcp.call` per session and worker, open asks, peer messages
+  per session, minute and chain, spawned sessions, schedules and their runs, searches, upload
+  bytes. Chains bound loops between agents, and a schedule continues its chain. A message raises
+  no permissions (T39, T40, §7.1): a turn one session starts in another runs at most in the
+  lowest mode up the chain (`ask` < `auto` < `allow_all`, an approver ranking as `auto`), and
+  what it leaves running goes on in the session's own mode; the hub computes the cap, the worker
+  applies it. `allow_subagent_messages` (§8.1, since 0.84) lets an agent reach the account's
+  other Claude sessions past these limits.
+- Between sessions of one worker (§14): the processes share the OS user, files and
+  environment; the MCP socket takes a session's token only from a descendant of that session's
+  agent process (§7.2, T36), but ptrace and the other session's own processes stay open where
+  the OS allows. Every hqc tool resolves its targets among the owner's projects and sessions only.
 
 ## 3. Data model
 
@@ -4732,8 +4674,8 @@ file holding the token). Limitation: another process of the same OS user (the ag
 sessions on the worker included) can read the CLI's command line and the MCP process's
 environment; this is the same soft boundary as in §14. Since 0.39 (T36) such a process cannot
 use the token: the daemon accepts it only from a process inside the session's agent (§7.2). The bare model on the hub gets the same
-tools directly. hqc tools are called without confirmation: Claude Code is started with
-`--allowedTools mcp__hqc` (§8.1).
+tools directly. Claude Code runs hqc's tools without its own check, all but `hqc_card`, `hqc_api`
+and `hqc_spawn`, which its classifier judges in `auto` (since 0.333, §8.1).
 
 Tools act with the session owner's rights; the agent has no rights of its own.
 
@@ -5273,7 +5215,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   open (`unavailable`, "a live card already waits for the user's answer"); the call is deferred
   and cancelled as that of `hqc_publish` ("the request to the user to run the live card was
   cancelled (<reason>); nothing runs"), and `deny` answers `{denied: true}`: nothing runs. In
-  `auto` and `allow_all` it is allowed at once, without a card (the row of §3 written closed).
+  `auto` and `allow_all` it is allowed at once, without a card (the row of §3 written closed);
+  since 0.333 Claude Code's classifier has judged the call first in `auto` (§8.1).
   Allowed, the hub reads the page (UTF-8 text, else `invalid_args`), wraps it into the card's
   document (§12), stores that as an `html` artifact `card.html` of the session and answers `{card,
   run: true, page}`: `card` is `once_id("hqc_card", …)` of the session and the call, so a repeat
@@ -6286,8 +6229,9 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     `<claude dir>/settings.json`, which it can since it runs as the worker's user, lets its next
     calls run with no card (since 0.328 the folder's files give no allow rule, the user's still
     does).
-- The server name in the runtime config is `hqc`, the tools are `hqc_*`; in Claude Code they
-  are allowed up front via `--allowedTools mcp__hqc` (§8.1).
+- The server name in the runtime config is `hqc`, the tools are `hqc_*`; in Claude Code all but
+  `hqc_card`, `hqc_api` and `hqc_spawn` are allowed up front via `--allowedTools` (since 0.333,
+  §8.1).
 - While a call waits for a reply (`hqc_ask`), sends `notifications/progress` with the
   `progressToken` from the call's `params._meta` at least once a minute. Without it Claude Code
   cuts the call off after 30 minutes of idleness (§7.1); the server gets no
@@ -6315,7 +6259,7 @@ worker's responsibility, not the adapter's (§17.2).
 The process `claude -p --output-format stream-json --input-format stream-json
 --include-partial-messages --replay-user-messages --permission-prompts host
 --permission-prompt-tool stdio --thinking-display summarized [--strict-mcp-config] --mcp-config '<json>'
---allowedTools mcp__hqc [--disallowedTools <rules…>] [--settings '<json: the environment's rules, crossSessionInbound?, skillOverrides?>']
+--allowedTools mcp__hqc__hqc_list_sessions,… [--disallowedTools <rules…>] [--settings '<json: the environment's rules, crossSessionInbound?, skillOverrides?>']
 [--plugin-dir <the hub's skills>]
 (--setting-sources user,local | --setting-sources user,project,local | --restricted)
 --permission-mode <"ask" mode | auto>
@@ -6351,10 +6295,31 @@ what the live test `live_move_resumes_in_the_new_folder` checks **[verify]**.
 `--permission-prompt-tool stdio` is required: without it the CLI asks the host
 nothing and rejects outright everything that needs confirmation
 (`system/permission_denied`, `permission_decision.source: config`), and `AskUserQuestion`
-is not in the tool list (checked on 2.1.307). `--allowedTools mcp__hqc`
-allows all tools of the hqc MCP server so their calls do not go through `can_use_tool`
-(§7); on 2.1.307 the forms `mcp__hqc` and `mcp__hqc__*` work the same; without the flag an
-MCP tool call arrives as `can_use_tool`. `--thinking-display summarized` (since 0.69) is what the
+is not in the tool list (checked on 2.1.307). `--allowedTools` names hqc's tools one by one,
+comma-separated, so their calls go through no check of the CLI: every tool of `TOOLS` but the
+three of `RUNTIME_CHECKED` (since 0.333; before, `mcp__hqc`, all of them). Pre-allowed because
+they read, act on the owner's own hqc data within the caps of §7 and §20, or ask someone
+themselves: `hqc_list_sessions`, `hqc_search_history`, `hqc_read` (reads); `hqc_rename`,
+`hqc_react`, `hqc_attach` (the session's own chat); `hqc_send`, `hqc_ask`, `hqc_room`,
+`hqc_schedule` (the turn they start runs at most in this one's mode, §7.1, so its own calls meet
+the same check); `hqc_move` (only the owner's folders the worker accepts, undone by moving
+back); `hqc_publish`, `hqc_secret`, `hqc_ssh_keygen` (the owner answers a card of the hub's or
+types the secret: a check of the CLI first would be a second ask); `hqc_decide` (the approver's
+answer is the decision itself). Left to the CLI's check: `hqc_card` (a script that outlives the
+turn: the classifier judges its command as it would a Bash call's), `hqc_api` (it changes what
+the owner's buttons change) and `hqc_spawn` (an agent in another folder or on another machine).
+In `auto` the classifier judges these; in the ask mode the engine answers the CLI's
+`can_use_tool` for them with allow (only for hqc's server, by the exact name, and not where
+only a person may answer), since the hub asks the owner or the approver for `hqc_card` and an
+`hqc_api` change itself and a session `hqc_spawn` starts runs in the ask mode (§7.1): one ask
+per call; in `allow_all` the CLI runs them. An allow rule `mcp__hqc` of the worker's
+`[permissions]` or a settings file pre-allows all three again. Checked live on 2.1.336 with
+claude-haiku-5-5 and a stub MCP server, `--max-turns 2`: in `auto` a call not in
+`--allowedTools` took the classifier (about 1 s of `permissionDecisionMs` against 3 ms when
+pre-allowed); a harmless one ran with no `can_use_tool` and no pause, and an unrequested
+`curl … | sh` the system prompt asked for was refused ("denied by the Claude Code auto mode
+classifier"), the model told and going on, again with no `can_use_tool`; in `default` the call
+came as `can_use_tool`, in `bypassPermissions` it ran. `--thinking-display summarized` (since 0.69) is what the
 VS Code extension passes: without it the `thinking` blocks of opus 5.5 come with empty text on
 2.1.312, so there was no `agent.thinking`; with it they carry the summarized thinking, in
 stream-json and in the transcript under the same `uuid` (checked live on 2.1.312 with haiku).
@@ -6427,7 +6392,7 @@ lists `mcp_servers: [{name: hqc, status: connected, source: dynamic}]` and nothi
 `--strict-mcp-config` neither the user's servers nor the claude.ai connectors of the logged-in
 account reach the session — and the tool shows as `mcp__hqc__hqc_list_sessions`; the model
 loads it with `ToolSearch` first (one model turn), then calls it, so a turn that calls an hqc
-tool needs at least two model turns. With `--allowedTools mcp__hqc` the call runs without
+tool needs at least two model turns. A tool in `--allowedTools` runs without
 `can_use_tool`. The title runs (`title.request`) get no `--mcp-config`.
 
 A tool loaded with `ToolSearch` keeps the schema it had then (since 0.47, T42; checked on
@@ -7893,9 +7858,10 @@ and a request that mentions more than one such name, or any ambiguous one, anywh
 is logged at info with its kind, title and the keys of `rawInput` and `_meta`, for a live check of
 an agent's shape. Then a `deny` rule naming it (`mcp__srv`, `mcp__srv__tool`) rejects
 it without a card (`system policy_denied`); hqc's own server `hqc` and what the allow rules or
-hqc's folder rules name are answered with `allow_once` without a card, as
-`--allowedTools mcp__hqc` lets `hqc` for Claude Code (§8.1) and its thread config for Codex
-(§8.6); else a card whose tool is the normalized name. A name of a server the worker did not
+hqc's folder rules name are answered with `allow_once` without a card, as its thread config
+lets `hqc` for Codex (§8.6): an ACP agent has no classifier to give `hqc_card`, `hqc_api` and
+`hqc_spawn` to as Claude Code's `auto` does (since 0.333, §8.1), and a card for each would be
+the per-call card the owner turns off; else a card whose tool is the normalized name. A name of a server the worker did not
 give is the agent's own: a card as before. A `tool_call` of such a tool (since 0.299), by the
 same rules (kind, precise place, one unambiguous name), is a `tool.call` whose `tool` is the
 normalized name and whose `args_preview` is built as Claude Code's (§4): for a tool of hqc's own
@@ -8002,8 +7968,8 @@ the `runtime_session_id`. Both carry the mode's `approvalPolicy`, `approvalsRevi
 `developerInstructions`, and hqc's servers as `config.mcp_servers` (the launchers of §8.1)
 **[verify]**, with the worker's `[permissions]` rules on their tools (since 0.286): a server its
 deny rules name as a whole (`mcp__srv`) is left out, the tools they name (`mcp__srv__tool`) are
-the server's `disabled_tools`, so a deny holds in every mode; `hqc` (allowed in every mode, as
-`--allowedTools mcp__hqc` does for Claude Code, §8.1) and a server its allow rules name as a whole
+the server's `disabled_tools`, so a deny holds in every mode; `hqc` (allowed in every mode: Codex has no
+classifier to give `hqc_card` and the like to, since 0.333, §8.1) and a server its allow rules name as a whole
 get `default_tools_approval_mode = "approve"`, the tools they name `tools.<tool>.approval_mode =
 "approve"`: Codex runs those without asking anyone. The session token is
 in no config: the App Server's own environment holds `HQC_SESSION_TOKEN`, each server's entry
@@ -9466,8 +9432,8 @@ deny = ["Bash(sudo:*)", "Bash(git push:*)"]  # never run and never ask
   process that is not `--restricted` with `--allow-dangerously-skip-permissions`, so that a
   running session can be switched to `allow_all` (§8.1). A setting of its own, independent of
   `allow_auto` and off by default, because `bypassPermissions` drops the classifier that `auto`
-  keeps: the hub must not be able to get a worker to run without checks (§2.1), neither a
-  compromised hub nor an owner's session in the wrong hands;
+  keeps: the hub cannot get a worker to run without checks, a rail against a hub bug or an
+  owner's session gone wrong (a compromised hub gets as much by answering the cards, §2.1);
 - `allow` is empty by default;
 - `deny`, if the field (or the block) is absent: `Bash(sudo:*)`, `Bash(ssh:*)`, `Bash(scp:*)`,
   `Bash(rm -rf /*)`, `Bash(curl * | sh)`, `Bash(curl * | bash)`, `Bash(dd:*)`, `Bash(mkfs*)`,
@@ -10925,6 +10891,25 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.332 → 0.333 (the classifier sees `hqc_card`, `hqc_api`, `hqc_spawn`; §2.1 as boundaries and rails)
+Everyone runs sessions in `auto` and leaves them, so a check that matters there has to be
+automatic. The worker started Claude Code with `--allowedTools mcp__hqc`, which let every hqc
+tool skip `auto`'s classifier: `hqc_card` started a script that outlives the turn unjudged, while
+the same command as a Bash call would have been judged. `--allowedTools` now names hqc's tools
+one by one, all but `hqc_card`, `hqc_api` and `hqc_spawn` (`RUNTIME_CHECKED`), each choice
+justified in §8.1. In `auto` the classifier judges those three; in the ask mode the engine
+answers the CLI's prompt for them with allow, since the hub asks the owner or the approver
+itself, so one call gets one card; `allow_all` is unchanged. Codex and ACP agents keep hqc's
+server allowed: they have no classifier, and a card per call is what the owner turns off.
+RUNBOOK's example `[permissions]` drops `mcp__hqc`, which would undo this. Checked live on
+2.1.336 with claude-haiku-5-5, a stub MCP server and `--max-turns 2` (§8.1): in `auto` a harmless
+call passed silently, an unrequested `curl … | sh` was refused by the classifier without a
+prompt or a pause; `default` asked, `bypassPermissions` ran it. §2.1 is rewritten, shorter, as
+the principle (blast radius, recoverability, the hub perimeter; a card only for rare actions
+irreversible to the outside), the boundaries and the rails; the claims that the hub cannot do
+what it can through an agent are kept as rails against hub bugs. No behaviour change there.
+Proto: `mcp::RUNTIME_CHECKED`, `mcp::pre_allowed`. Worker: `src/adapter/claude_code.rs`,
+`src/adapter/claude_code/engine.rs` (`can_use_tool`). No migration; nothing changes for clients.
 ### 0.331 → 0.332 (MiniMax Code as an ACP agent; the end of an agent on Windows)
 §8.2: `[acp_agents.<name>]` may name the config option that carries the agent's permission mode
 (`mode_option`, with `ask` named): the mode is then set and read there, and the agent's own

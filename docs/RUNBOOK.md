@@ -879,7 +879,6 @@ allow = [
   "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
   "Bash(git add:*)", "Bash(git commit:*)",
   "Bash(ls:*)", "Bash(mkdir:*)", "Bash(touch:*)",
-  "mcp__hqc",
 ]
 deny = [
   "Bash(sudo:*)", "Bash(ssh:*)", "Bash(scp:*)", "Bash(rm -rf /*)",
@@ -937,8 +936,8 @@ command, a wake-up the agent set) goes on in the session's own mode after it.
   `allow_auto = false`): the worker logs `the hub asked for permission mode allow_all;
   [permissions] allow_all = false, running auto` and reports that mode. `mode = "allow_all"`
   without `allow_all = true` is a startup error. The setting is the machine's own, like
-  `allow_auto`: the hub cannot turn it on, so neither a hub nor an owner's session in the wrong
-  hands can make the worker run without checks. With `allow_all = true` the worker starts every
+  `allow_auto`: the hub cannot turn it on, a rail against a hub bug or an owner's session gone
+  wrong (a compromised hub gets as much by answering the cards itself, SPEC §2.1). With `allow_all = true` the worker starts every
   Claude Code process that is not restricted with `--allow-dangerously-skip-permissions`, so
   that a running session can be switched to Allow all; a process started before that switches
   only at its next start. Run as root, Claude Code exits at start with that flag unless
@@ -954,7 +953,8 @@ Rule syntax: `Bash(cargo test:*)` is the `cargo test` command with any arguments
 to a word boundary: `Bash(mkfs*)` does not catch `mkfs.ext4`), `Bash(curl * | sh)`: `*` is any
 characters, `Bash(git status)` is exactly this command; compound commands (`a && b`, `a | b`)
 the CLI checks part by part. `Read`, `Edit`, `WebFetch` are the whole tool,
-`mcp__hqc` is all tools of the MCP server. An invalid rule is a worker startup error: the CLI
+`mcp__hqc` is all tools of the MCP server (hqc already lets most of them run; allowing all of
+them takes `hqc_card`, `hqc_api` and `hqc_spawn` away from `auto`'s classifier, SPEC §8.1). An invalid rule is a worker startup error: the CLI
 would silently drop the whole settings file, `deny` included. `Bash(rm -rf /*)` catches any
 absolute path, including inside the workspace; relative ones (`rm -rf target`) pass.
 

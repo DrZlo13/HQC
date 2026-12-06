@@ -2765,9 +2765,15 @@ export function Composer({
     if (!el) return;
     // The form keeps its height while the field is measured at one line: a composer shorter
     // for that moment let the feed above clamp its scroll, and the feed's bottom went under the
-    // composer on every key.
+    // composer on every key. It is held a pixel above its height, from the computed height and
+    // not `offsetHeight`, which is rounded (by more than a pixel at a page zoom of 0.7 in
+    // WebKit): held at `offsetHeight`, a form of 153.21 px (a page zoom of 0.9) is 0.21 px
+    // shorter for that moment, and WebKit clamps the feed's scroll by a pixel on the keys where
+    // that crosses a pixel of the feed's height. The computed height set back as a min-height can
+    // come out a fraction of a pixel short at a page zoom (0.7), hence the pixel over it. A
+    // taller form only shortens the feed, which clamps nothing.
     const form = el.form;
-    if (form) form.style.minHeight = `${form.offsetHeight}px`;
+    if (form) form.style.minHeight = `${parseFloat(getComputedStyle(form).height) + 1}px`;
     // One line keeps the stylesheet's height, which follows the look (applied after this first
     // runs); more lines set it.
     el.style.height = '';

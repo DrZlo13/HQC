@@ -195,6 +195,10 @@ struct RawAcpAgent {
     environments: Vec<String>,
     #[serde(default)]
     modes: AcpModes,
+    /// The config option that carries the mode, when it is neither the agent's session mode
+    /// nor an option of category `mode` (SPEC §8.2).
+    #[serde(default)]
+    mode_option: Option<String>,
     #[serde(default)]
     allow_all_args: Vec<String>,
     #[serde(default)]
@@ -257,6 +261,10 @@ pub struct AcpAgent {
     /// The environments whose folders may run it; none: nowhere.
     pub environments: Vec<String>,
     pub modes: AcpModes,
+    /// The id of the config option that carries the mode, when the table names one: the
+    /// values of `modes` are that option's values, and the agent's own session modes
+    /// (`session/set_mode`, `current_mode_update`) are not hqc's and are left alone.
+    pub mode_option: Option<String>,
     /// Arguments added at start for a session in Allow all, for an agent that needs a flag.
     pub allow_all_args: Vec<String>,
     /// A line `hqc-worker env` prints next to the agent and the worker logs once at start.
@@ -341,6 +349,15 @@ fn parse_acp_agent(
     {
         bail!("modes: a table with auto, allow_all or allow_all_args names ask too");
     }
+    // The option that carries the mode is only read with the table that names its values.
+    if let Some(o) = &raw.mode_option {
+        if o.is_empty() || o.len() > 128 || o.chars().any(char::is_control) {
+            bail!("mode_option: {o:?} is not a config option id");
+        }
+        if raw.modes.ask.is_none() {
+            bail!("mode_option: the table names no ask mode for it");
+        }
+    }
     let warning = match raw.warning.map(|w| w.trim().to_string()) {
         Some(w) if w.is_empty() => None,
         Some(w) if w.len() > 300 || w.chars().any(char::is_control) => {
@@ -355,6 +372,7 @@ fn parse_acp_agent(
         env: EnvVars(raw.env),
         environments: raw.environments,
         modes: raw.modes,
+        mode_option: raw.mode_option,
         allow_all_args: raw.allow_all_args,
         warning,
         steer: raw.steer,
@@ -2045,7 +2063,9 @@ environment = "lab"
              allow_all_args = [\"--dangerously-skip-permissions\"]\n\
              warning = \"at your own risk\"\n\
              steer = \"prompt\"\n\
-             [acp_agents.nowhere]\ncommand = \"/bin/x\"\n",
+             [acp_agents.nowhere]\ncommand = \"/bin/x\"\n\
+             [acp_agents.opt]\ncommand = \"/bin/x\"\nenvironments = [\"default\"]\n\
+             modes = { ask = \"default\", allow_all = \"full\" }\nmode_option = \"permissionMode\"\n",
         ))
         .unwrap();
         let agy = &c.acp_agents[0];
@@ -2054,6 +2074,11 @@ environment = "lab"
         assert_eq!(agy.warning.as_deref(), Some("at your own risk"));
         assert_eq!(agy.steer, AcpSteer::Prompt);
         assert_eq!(c.acp_agents[1].steer, AcpSteer::Off);
+        assert_eq!(c.acp_agents[0].mode_option, None);
+        assert_eq!(
+            c.acp_agents[2].mode_option.as_deref(),
+            Some("permissionMode")
+        );
         let ws = dir.path().join("ws");
         let mut s = start(&ws);
         s.owner_is_worker_owner = true;
@@ -2088,6 +2113,8 @@ environment = "lab"
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nmodes = { auto = \"a\" }\n",
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nallow_all_args = [\"--yolo\"]\n",
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nsteer = \"always\"\n",
+            "[acp_agents.agy]\ncommand = \"/bin/agy\"\nmode_option = \"permissionMode\"\n",
+            "[acp_agents.agy]\ncommand = \"/bin/agy\"\nmodes = { ask = \"default\" }\nmode_option = \"\"\n",
         ] {
             assert!(Config::parse(&toml(bad)).is_err(), "{bad}");
         }

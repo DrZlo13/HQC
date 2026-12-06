@@ -72,7 +72,8 @@ pub trait Spawner: Send + Sync + 'static {
 }
 
 /// The real thing: a child process in its own process group, so signals reach the shells
-/// it started and a Ctrl-C at the worker's terminal does not reach it.
+/// it started and a Ctrl-C at the worker's terminal does not reach it. On Windows, which has
+/// neither, a signal ends the process and everything it started ([`signal_group`]).
 pub struct OsSpawner;
 
 impl Spawner for OsSpawner {
@@ -149,7 +150,40 @@ fn signal_group(pid: u32, s: Sig) -> io::Result<()> {
     Err(e)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn signal_group(pid: u32, _s: Sig) -> io::Result<()> {
+    // Windows has no signals and no process group to send one to: `taskkill` ends the process
+    // and every process it started (`/T`), as `kill(2)` with a negative pid reaches the group
+    // on unix. Nothing gentler reaches a console process (a `WM_CLOSE` goes to windows it has
+    // none of), so every signal ends it at once.
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut c = std::process::Command::new(taskkill());
+    c.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(CREATE_NO_WINDOW);
+    let out = c.output()?;
+    // 128: no such process, as `ESRCH` on unix: nothing to end.
+    if out.status.success() || out.status.code() == Some(128) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "taskkill /PID {pid} /T /F failed with {}",
+        out.status
+    )))
+}
+
+/// `taskkill.exe` of the system folder, else the one in `PATH`.
+#[cfg(windows)]
+fn taskkill() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("System32").join("taskkill.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("taskkill.exe"))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn signal_group(_pid: u32, _s: Sig) -> io::Result<()> {
-    Err(io::Error::other("signals are only supported on unix"))
+    Err(io::Error::other(
+        "signals are only supported on unix and windows",
+    ))
 }

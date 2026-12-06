@@ -750,6 +750,10 @@ fn frame_type(f: &HubFrame) -> &'static str {
         HubFrame::ClaudeLoginCode(_) => "claude.login_code",
         HubFrame::ClaudeLoginCancel(_) => "claude.login_cancel",
         HubFrame::ProviderProbe(_) => "provider.probe",
+        HubFrame::SessionTranscriptSize(_) => "session.transcript_size",
+        HubFrame::SessionExport(_) => "session.export",
+        HubFrame::SessionImport(_) => "session.import",
+        HubFrame::SessionDropTranscript(_) => "session.drop_transcript",
         HubFrame::Ack(_) => "ack",
         HubFrame::Error(_) => "error",
     }

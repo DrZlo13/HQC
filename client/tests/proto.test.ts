@@ -25,6 +25,7 @@ import {
   parseSearchPage,
   parseServerFrame,
   parseSessionInfo,
+  parseMoveSize,
   parseSessionOrder,
   parseSubagentHistory,
   parseVapidKey,
@@ -46,6 +47,26 @@ describe('examples/wire', () => {
   it('parses the context and cache fields of a usage', () => {
     const ev = parseEvent(load('event.usage.json'));
     expect(ev.type === 'usage' && [ev.payload.context_tokens, ev.payload.context_limit, ev.payload.cache_ttl_s]).toEqual([329000, 967000, 3600]);
+  });
+
+  it('reads the move of a session to another machine, the field of a summary too', () => {
+    const going = parseSessionInfo(load('api.session.move.json'));
+    expect(going.move).toMatchObject({ to_worker: expect.any(String), step: expect.stringMatching(/^(waiting|copying|starting)$/) });
+    const failed = parseSessionInfo(load('api.session.move.failed.json'));
+    expect(failed.move).toMatchObject({ step: 'failed', failed_at: 'copying', error: expect.stringContaining('already at') });
+    expect(parseSessionInfo(load('api.session.json')).move).toBeUndefined();
+    // A step this build does not know is no move; a null field is none.
+    const base = load('api.session.json') as object;
+    expect(parseSessionInfo({ ...base, move: { ...failed.move, step: 'unpacking' } }).move).toBeUndefined();
+    expect(parseSessionInfo({ ...base, move: null }).move).toBeUndefined();
+    expect(() => parseSessionInfo({ ...base, move: { ...failed.move, path: 5 } })).toThrow();
+    const sum = load('client.session.summary.json') as { session: object };
+    expect(parseServerFrame({ ...sum, session: { ...sum.session, move: failed.move } })).toMatchObject({ session: { move: { step: 'failed', failed_at: 'copying' } } });
+  });
+
+  it('reads the size of a move', () => {
+    expect(parseMoveSize({ transcript_bytes: 690, folder_bytes: 67 })).toEqual({ transcript_bytes: 690, folder_bytes: 67 });
+    expect(() => parseMoveSize({ transcript_bytes: 690 })).toThrow();
   });
 
   it('has the files the client depends on', () => {
@@ -598,6 +619,8 @@ const API_EXAMPLES: Record<string, ApiUse> = {
   'api.secret.request.key.json': 'sent',
   'api.session.archived.json': parseSessionInfo,
   'api.session.json': parseSessionInfo,
+  'api.session.move.failed.json': parseSessionInfo,
+  'api.session.move.json': parseSessionInfo,
   'api.session.request.json': 'sent',
   'api.session.room.json': parseSessionInfo,
   'api.session.room.member.json': parseSessionInfo,

@@ -475,6 +475,17 @@ pub struct Timing {
     pub voice_idle: Duration,
     /// Voice input: how long after `stop` the hub waits for the last words.
     pub voice_finish: Duration,
+    /// A move to another worker ends when nothing came for this long from the worker that has
+    /// a request of the move open (`session.export`, `session.import`).
+    pub move_stall: Duration,
+    /// A part of a moving conversation file that stops for this long between two pieces of
+    /// its body is dropped; the worker puts it again.
+    pub move_part_stall: Duration,
+    /// How long a move waits for the new worker to answer `session.start`.
+    pub move_start_wait: Duration,
+    /// How long a move waits for a worker to answer `session.drop_transcript`, and a size
+    /// query to answer `session.transcript_size`.
+    pub move_answer_wait: Duration,
 }
 
 impl Default for Timing {
@@ -492,6 +503,10 @@ impl Default for Timing {
             voice_connect: Duration::from_secs(5),
             voice_idle: Duration::from_secs(10),
             voice_finish: Duration::from_secs(10),
+            move_stall: Duration::from_secs(300),
+            move_part_stall: Duration::from_secs(60),
+            move_start_wait: Duration::from_secs(60),
+            move_answer_wait: Duration::from_secs(30),
         }
     }
 }

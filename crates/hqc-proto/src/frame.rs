@@ -164,6 +164,26 @@ pub mod error_code {
     /// no longer a directory (SPEC 0.282): the hub marks the workspace `missing` and sends it
     /// no rules until the worker acknowledges them again.
     pub const WORKSPACE_MISSING: &str = "workspace_missing";
+    /// `session.export` of a session whose agent runs, has input queued or waits for a slot.
+    pub const STILL_RUNNING: &str = "still_running";
+    /// `session.export` while the worker's queue to the hub still holds entries of the session
+    /// or of its transcript after the wait.
+    pub const OUTBOX_BUSY: &str = "outbox_busy";
+    /// The worker has no conversation file of that session, or no record of that transfer.
+    pub const NOT_FOUND: &str = "not_found";
+    /// The folder of the conversation, or the one it goes to, is outside `allowed_roots`.
+    pub const OUTSIDE_ROOTS: &str = "outside_roots";
+    /// A live process outside the worker has the conversation file open.
+    pub const HELD: &str = "held";
+    /// The conversation file is over [`MAX_TRANSFER_BYTES`](crate::frame::MAX_TRANSFER_BYTES).
+    pub const TOO_LARGE: &str = "too_large";
+    /// A copy of the conversation lies on this worker already; `details.path` is where.
+    pub const COPY_EXISTS: &str = "copy_exists";
+    /// Less free space for the conversation file than its size.
+    pub const NO_SPACE: &str = "no_space";
+    /// The file is not what the frame says (size or sha256 of what came down), or it changed
+    /// since this worker handed it out.
+    pub const TRANSFER_MISMATCH: &str = "transfer_mismatch";
 }
 
 /// Frames sent by the worker (SPEC §5.4).
@@ -887,6 +907,22 @@ pub enum HubFrame {
     /// reaches the owner's network (since SPEC 0.236): Settings fills a provider from its URL.
     #[serde(rename = "provider.probe")]
     ProviderProbe(ProviderProbeRequest),
+    /// Where a session's conversation file lies on this worker and how much it weighs, before
+    /// a move to another worker: answered with `result` [`TranscriptSizeResult`].
+    #[serde(rename = "session.transcript_size")]
+    SessionTranscriptSize(TranscriptSizeRequest),
+    /// Hand the session's conversation file to the hub, part by part, for a move to another
+    /// worker: answered with `result` [`ExportedResult`] once every part is up.
+    #[serde(rename = "session.export")]
+    SessionExport(TranscriptExport),
+    /// Fetch the conversation file from the hub and put it where Claude Code looks for the
+    /// session in the new folder: answered with `result` [`ImportedResult`].
+    #[serde(rename = "session.import")]
+    SessionImport(TranscriptImport),
+    /// Delete what this worker handed out or put down for transfer `transfer_id`: answered
+    /// with `result` [`DroppedResult`].
+    #[serde(rename = "session.drop_transcript")]
+    SessionDropTranscript(TranscriptDrop),
     #[serde(rename = "ack")]
     Ack(Ack),
     #[serde(rename = "error")]
@@ -1198,6 +1234,10 @@ pub enum ResultBody {
     ClaudeLogin(ClaudeLoginResult),
     ClaudeLoginDone(ClaudeLoginDoneResult),
     ProviderProbe(ProviderProbeResult),
+    TranscriptSize(TranscriptSizeResult),
+    Exported(ExportedResult),
+    Imported(ImportedResult),
+    Dropped(DroppedResult),
 }
 
 /// `provider.probe {request_id, base_url}` -> `result {provider_probe}` (since SPEC 0.236).
@@ -1230,6 +1270,164 @@ pub struct ProbedModel {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderProbeResult {
     pub provider_probe: ProviderProbe,
+}
+
+/// Most bytes of a conversation file that moves to another worker.
+pub const MAX_TRANSFER_BYTES: u64 = 10_000_000_000;
+
+/// Bytes of one part of a conversation file on its way through the hub; parts are numbered from
+/// 0, every one is this long but the last, which holds what is left (never empty, see
+/// [`transfer_parts`]).
+pub const TRANSFER_PART_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Header of `PUT /worker/transfers/{transfer_id}/parts/{n}` that tells the size of the whole
+/// file, so that the hub knows the total from the first part.
+pub const TRANSFER_BYTES_HEADER: &str = "x-hqc-bytes";
+
+/// How many parts a file of `bytes` is cut into by parts of `part_bytes`; an empty file is one
+/// empty part.
+pub fn transfer_parts(bytes: u64, part_bytes: u64) -> u64 {
+    bytes.div_ceil(part_bytes.max(1)).max(1)
+}
+
+/// `session.transcript_size {request_id, runtime_session_id}` -> `result` [`TranscriptSizeResult`].
+/// `runtime_session_id` is the session's conversation id; the worker reads it as a UUID, since
+/// a path is made of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TranscriptSizeRequest {
+    pub request_id: String,
+    pub runtime_session_id: String,
+}
+
+/// What a worker knows of a conversation file: [`TranscriptSizeResult::transcript_size`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TranscriptSize {
+    /// Where the conversation file lies, in whichever project folder of Claude Code; absent when
+    /// the worker has no copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Bytes of the conversation file: what a move carries. 0 without a copy.
+    pub transcript_bytes: u64,
+    /// Bytes of the files in the `<uuid>/` folder next to it (subagents, saved tool outputs):
+    /// they do not move, and the old machine deletes them.
+    pub folder_bytes: u64,
+    /// A live process outside the worker has the conversation file open.
+    pub held: bool,
+    /// Free bytes on the disk of Claude Code's folder.
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TranscriptSizeResult {
+    pub transcript_size: TranscriptSize,
+}
+
+/// `session.export {session_id, request_id, transfer_id, runtime_session_id, part_bytes}` ->
+/// `result` [`ExportedResult`]. Errors: `still_running`, `outbox_busy`, `not_found`,
+/// `outside_roots`, `held`, `too_large`, `transfer_mismatch`, `invalid_frame` for a
+/// `runtime_session_id` that is no UUID or a `part_bytes` that is 0 or over
+/// [`TRANSFER_PART_BYTES`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TranscriptExport {
+    pub session_id: Uuid,
+    pub request_id: String,
+    /// Names the transfer in the hub's route of the parts and in both workers' records.
+    pub transfer_id: Uuid,
+    pub runtime_session_id: String,
+    pub part_bytes: u64,
+}
+
+/// The file `session.export` put up, and what the worker knows of its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Exported {
+    pub bytes: u64,
+    /// Lowercase hex sha256 of the whole file.
+    pub sha256: String,
+    /// The mirror's record of the conversation (as `FileRow` keeps it), for the new worker to
+    /// start with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<Uuid>,
+    /// The agent's task list is kept in files that stay on this worker (`<config>/tasks/<uuid>/`
+    /// holds a file).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_list: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ExportedResult {
+    pub exported: Exported,
+}
+
+/// `session.import {session_id, request_id, transfer_id, runtime_session_id, workspace_path,
+/// bytes, sha256, part_bytes, title?, custom_title?, last_prompt?}` -> `result`
+/// [`ImportedResult`]; `workspace_path` is the folder of the session on this worker, which must
+/// exist inside `allowed_roots`, the rest comes from [`Exported`]. Errors: `outside_roots`,
+/// `not_found` for a folder that is not there, `too_large`, `no_space`, `copy_exists` (with
+/// `details.path`), `transfer_mismatch`, `invalid_frame`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TranscriptImport {
+    pub session_id: Uuid,
+    pub request_id: String,
+    pub transfer_id: Uuid,
+    pub runtime_session_id: String,
+    pub workspace_path: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub part_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<Uuid>,
+}
+
+/// Where `session.import` put the conversation file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Imported {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImportedResult {
+    pub imported: Imported,
+}
+
+/// `session.drop_transcript {request_id, transfer_id, runtime_session_id}` -> `result`
+/// [`DroppedResult`]: the worker that handed the file out deletes it with its `<uuid>/` folder
+/// and mirror row, only if it is still the file it handed out; the worker that took it in
+/// deletes what it put down (a part still coming down is stopped). Errors: `not_found` without
+/// a record of the transfer, `held`, `transfer_mismatch` for a file that changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TranscriptDrop {
+    pub request_id: String,
+    pub transfer_id: Uuid,
+    pub runtime_session_id: String,
+}
+
+/// Nothing to tell: the answer is that it was done.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Dropped {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DroppedResult {
+    pub dropped: Dropped,
 }
 
 /// `session.input_now {request_id, session_id, event_id}` and `session.withdraw {…}` (since SPEC
@@ -2391,6 +2589,10 @@ mod tests {
         "claude.login_code",
         "claude.login_cancel",
         "provider.probe",
+        "session.transcript_size",
+        "session.export",
+        "session.import",
+        "session.drop_transcript",
         "ack",
         "error",
     ];
@@ -2655,6 +2857,22 @@ mod tests {
             "provider.probe",
             include_str!("../examples/wire/hub.provider.probe.json"),
         ),
+        (
+            "session.transcript_size",
+            include_str!("../examples/wire/hub.session.transcript_size.json"),
+        ),
+        (
+            "session.export",
+            include_str!("../examples/wire/hub.session.export.json"),
+        ),
+        (
+            "session.import",
+            include_str!("../examples/wire/hub.session.import.json"),
+        ),
+        (
+            "session.drop_transcript",
+            include_str!("../examples/wire/hub.session.drop_transcript.json"),
+        ),
         ("ack", include_str!("../examples/wire/hub.ack.json")),
         (
             "ack",
@@ -2743,6 +2961,22 @@ mod tests {
         ),
         (
             "result",
+            include_str!("../examples/wire/worker.result.transcript_size.json"),
+        ),
+        (
+            "result",
+            include_str!("../examples/wire/worker.result.exported.json"),
+        ),
+        (
+            "result",
+            include_str!("../examples/wire/worker.result.imported.json"),
+        ),
+        (
+            "result",
+            include_str!("../examples/wire/worker.result.dropped.json"),
+        ),
+        (
+            "result",
             include_str!("../examples/wire/worker.result.claude.login.json"),
         ),
         (
@@ -2815,6 +3049,10 @@ mod tests {
             include_str!("../examples/wire/worker.ack.quiet.json"),
         ),
         ("error", include_str!("../examples/wire/worker.error.json")),
+        (
+            "error",
+            include_str!("../examples/wire/worker.error.copy_exists.json"),
+        ),
     ];
 
     /// Exhaustive on purpose: a new variant does not compile until it gets a spec name here.
@@ -2860,6 +3098,10 @@ mod tests {
             HubFrame::ClaudeLoginCode(_) => "claude.login_code",
             HubFrame::ClaudeLoginCancel(_) => "claude.login_cancel",
             HubFrame::ProviderProbe(_) => "provider.probe",
+            HubFrame::SessionTranscriptSize(_) => "session.transcript_size",
+            HubFrame::SessionExport(_) => "session.export",
+            HubFrame::SessionImport(_) => "session.import",
+            HubFrame::SessionDropTranscript(_) => "session.drop_transcript",
             HubFrame::Ack(_) => "ack",
             HubFrame::Error(_) => "error",
         }
@@ -3338,6 +3580,22 @@ mod tests {
                 include_str!("../examples/wire/worker.result.provider.probe.json"),
             ),
             (
+                include_str!("../examples/wire/hub.session.transcript_size.json"),
+                include_str!("../examples/wire/worker.result.transcript_size.json"),
+            ),
+            (
+                include_str!("../examples/wire/hub.session.export.json"),
+                include_str!("../examples/wire/worker.result.exported.json"),
+            ),
+            (
+                include_str!("../examples/wire/hub.session.import.json"),
+                include_str!("../examples/wire/worker.result.imported.json"),
+            ),
+            (
+                include_str!("../examples/wire/hub.session.drop_transcript.json"),
+                include_str!("../examples/wire/worker.result.dropped.json"),
+            ),
+            (
                 include_str!("../examples/wire/hub.claude.login.json"),
                 include_str!("../examples/wire/worker.result.claude.login.json"),
             ),
@@ -3423,6 +3681,10 @@ mod tests {
                 HubFrame::SessionInputNow(r) => (&r.request_id, 14),
                 HubFrame::SessionWithdraw(r) => (&r.request_id, 15),
                 HubFrame::ProviderProbe(r) => (&r.request_id, 16),
+                HubFrame::SessionTranscriptSize(r) => (&r.request_id, 17),
+                HubFrame::SessionExport(r) => (&r.request_id, 18),
+                HubFrame::SessionImport(r) => (&r.request_id, 19),
+                HubFrame::SessionDropTranscript(r) => (&r.request_id, 20),
                 other => panic!("not a request: {other:?}"),
             };
             assert_eq!(&req.id, request_id, "request_id is the frame id");
@@ -3448,6 +3710,10 @@ mod tests {
                 ResultBody::InputNow(_) => 14,
                 ResultBody::InputWithdrawn(_) => 15,
                 ResultBody::ProviderProbe(_) => 16,
+                ResultBody::TranscriptSize(_) => 17,
+                ResultBody::Exported(_) => 18,
+                ResultBody::Imported(_) => 19,
+                ResultBody::Dropped(_) => 20,
             };
             assert_eq!(got, kind);
         }

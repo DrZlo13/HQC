@@ -699,30 +699,39 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: MOVE,
-        description: "Move this session to another folder on the same machine. Call it only \
-            when the user asks you to (\"move this into project foo\"). `path` becomes this \
-            session's working folder, in `project` when given, otherwise in a new project named \
-            after the folder; a folder that is a workspace already comes with its project. Into \
-            one of the user's workspaces in the environment of your folder now the session moves \
-            at once; any other folder (a new one, one that is no workspace yet, one in another \
-            environment) waits until the user allows it in the chat, and the call fails if the \
-            user denies it or does not answer before the tool call times out. A missing folder is created once allowed; it must lie inside the \
-            machine's allowed roots and neither inside nor around another workspace. Returns \
-            `{address, project, path}`: \
-            your new address, the project's slug and the folder's canonical path. After the \
-            call, end your turn: from the next turn you work in `path`, the conversation goes \
-            on, and your address is now `address`.",
+        description: "Move this session to another folder on this machine or, with `worker`, to a \
+            folder on another machine of the user's. Call it only when the user asks you to \
+            (\"move this into project foo\"). `path` becomes this session's working folder, in \
+            `project` when given, otherwise in a new project named after the folder; a folder \
+            that is a workspace already comes with its project. Into one of the user's \
+            workspaces in the environment of your folder now the session moves at once; any \
+            other folder (a new one, one that is no workspace yet, one in another environment) \
+            waits until the user allows it in the chat, and the call fails if the user denies it \
+            or does not answer before the tool call times out. On this machine a missing folder \
+            is created once allowed; it must lie inside the machine's allowed roots and neither \
+            inside nor around another workspace. Returns `{address, project, path}`: your new \
+            address, the project's slug and the folder's canonical path. After the call, end \
+            your turn: from the next turn you work in `path`, the conversation goes on, and \
+            your address is now `address`. With `worker` only the conversation file goes along, \
+            never the files: `path` is a folder on that machine, which must exist there (it is \
+            not created), the user always allows it in the chat, the result is `{project, path, \
+            worker, after_turn}` without an address (the note you get after the move names your \
+            new address), and the move starts once your turn ends.",
         input_schema: || {
             json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "The folder's absolute path on this machine; created when missing, once the user allows it."
+                        "description": "The folder's absolute path on this machine, or on `worker` when given (it must exist there); a missing folder on this machine is created once the user allows it."
                     },
                     "project": {
                         "type": "string",
                         "description": "A project slug or id; a new project named after the folder when absent."
+                    },
+                    "worker": {
+                        "type": "string",
+                        "description": "Another machine of the user's, by name or id: the session moves there, into the existing folder `path` on it."
                     }
                 },
                 "required": ["path"],
@@ -916,7 +925,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: CARD,
-        description: "Show the user a live card in the hqc chat: a page of yours that a script keeps \
+        description:
+            "Show the user a live card in the hqc chat: a page of yours that a script keeps \
             up to date without you, for a state the user wants to watch change (a ride, a \
             device on the bench, a build). The worker runs `command` with `sh -c` in your \
             working directory and keeps it running after your turn, after you are unloaded \

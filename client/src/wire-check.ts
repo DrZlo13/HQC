@@ -68,6 +68,7 @@ type AgentIgnored = 'disallowed_tools' | 'process_state' | 'restricted' | 'runti
 
 export type WireChecks = [
   Ok<Values<P.EventType, WireEventType>>,
+  Ok<Values<P.MoveStep, W.MoveStep>>,
   Ok<PayloadFields extends [never, never] ? [never, never] : PayloadFields>,
   Ok<Fields<P.EventBase, Omit<W.Event, 'type' | 'payload'>>>,
   Ok<Fields<P.Author, W.Author>>,
@@ -113,6 +114,7 @@ export type WireChecks = [
   Ok<Fields<P.SkillFile, W.SkillFile>>,
   Ok<Fields<P.SlashCommand, W.SlashCommand>>,
   Ok<Fields<P.SpawnedBy, W.SpawnedBy>>,
+  Ok<Fields<P.SessionMove, W.SessionMove>>,
   Ok<Fields<P.Schedule, W.Schedule, 'created_at' | 'owner_id' | 'updated_at'>>,
   Ok<Fields<P.AgentOption, W.AgentOption>>,
   Ok<Fields<P.SessionOrder, W.SessionOrder>>,

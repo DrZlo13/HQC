@@ -115,6 +115,12 @@ impl ArtifactClient {
         self
     }
 
+    /// The hub's address and the worker's token, for requests of another kind than artifacts
+    /// ([`crate::transfer`]).
+    pub(crate) fn hub(&self) -> (&str, &Secret) {
+        (&self.hub_url, &self.token)
+    }
+
     /// Largest artifact downloaded or uploaded.
     pub fn max_artifact(&self) -> u64 {
         self.max_artifact

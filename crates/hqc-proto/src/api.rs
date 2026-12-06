@@ -145,6 +145,46 @@ pub struct Session {
     /// SPEC 0.300). Absent — 0.
     #[serde(default, skip_serializing_if = "crate::frame::is_zero")]
     pub approver_for: u32,
+    /// The move of the session to another worker that is under way or has failed, as the hub
+    /// keeps it in memory. Absent — none.
+    #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<SessionMove>,
+}
+
+/// `move` of a session: where a move to another worker has got to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SessionMove {
+    pub to_worker_id: Uuid,
+    pub to_worker: String,
+    /// The folder on the new worker.
+    pub path: String,
+    pub step: MoveStep,
+    /// With `copying`: the bytes that went up to the hub and down to the new worker together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    /// With `copying`: twice the size of the conversation file, once up and once down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
+    /// With `failed`: why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// With `failed`: the step that failed, never `failed` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<MoveStep>,
+}
+
+/// A step of a move to another worker, in order: the agent stops on the old worker (`waiting`),
+/// the file goes up and down (`copying`), the session has switched and the agent starts on the
+/// new worker (`starting`); `failed` is the end of a move that did not get through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MoveStep {
+    Waiting,
+    Copying,
+    Starting,
+    Failed,
 }
 
 /// `approver` of a session (SPEC 0.300): its id, and its address and title unless it was deleted.
@@ -221,6 +261,7 @@ impl Session {
             // Named always, `null` for none: a client that has an approver learns it is gone.
             approver: Some(self.approver.clone()),
             approver_for: Some(self.approver_for),
+            r#move: self.r#move.clone(),
         }
     }
 }
@@ -1795,6 +1836,27 @@ mod tests {
             summary,
             "summary is the session's compact form"
         );
+        let moving: Session = roundtrip(include_str!("../examples/wire/api.session.move.json"));
+        let m = moving.r#move.as_ref().unwrap();
+        assert_eq!(
+            (m.step, m.bytes_done, m.bytes_total),
+            (MoveStep::Copying, Some(251_658_240), Some(1_514_996_948))
+        );
+        assert_eq!(moving.summary().r#move.as_ref(), Some(m));
+        let failed: Session = roundtrip(include_str!(
+            "../examples/wire/api.session.move.failed.json"
+        ));
+        let m = failed.r#move.as_ref().unwrap();
+        assert_eq!(
+            (m.step, m.failed_at),
+            (MoveStep::Failed, Some(MoveStep::Copying))
+        );
+        assert!(m
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("copy of this conversation"));
+        assert!(s.r#move.is_none(), "absent unless a move is under way");
         let held: Session = roundtrip(include_str!("../examples/wire/api.session.vscode.json"));
         assert_eq!(held.summary().held_by, held.held_by);
         assert_eq!(held.held_by.unwrap().entrypoint, "claude-vscode");

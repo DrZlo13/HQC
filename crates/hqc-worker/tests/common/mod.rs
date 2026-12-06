@@ -47,6 +47,8 @@ pub struct FakeArtifact {
 
 /// Path and `Authorization` of an artifact request.
 pub type ArtifactRequest = (String, Option<String>);
+/// Transfer parts the fake hub holds, by transfer and part number.
+pub type PartStore = Arc<std::sync::Mutex<std::collections::HashMap<(Uuid, u64), Vec<u8>>>>;
 
 /// A `PUT /worker/artifacts` the fake hub took (SPEC §5.4): the headers, lowercased, and
 /// the body; it answered with `id`.
@@ -67,6 +69,23 @@ pub struct Artifacts {
     pub stall_uploads: Arc<std::sync::atomic::AtomicBool>,
     /// Refuse uploads with `413`.
     pub fail_uploads: Arc<std::sync::atomic::AtomicBool>,
+    /// The parts of conversation files on their way through the hub: `PUT` and `GET`
+    /// `/worker/transfers/{id}/parts/{n}`, by transfer and part number.
+    pub parts: PartStore,
+    /// Method, path and `Authorization` of every part request, and the headers of a `PUT`
+    /// (lowercased).
+    pub part_requests: Arc<std::sync::Mutex<Vec<PartRequest>>>,
+    /// Answer this many of the next part requests with `503`.
+    pub part_failures: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A request for a part of a transferred file.
+#[derive(Clone, Debug)]
+pub struct PartRequest {
+    pub method: String,
+    pub path: String,
+    pub auth: Option<String>,
+    pub headers: std::collections::HashMap<String, String>,
 }
 
 impl Artifacts {
@@ -85,6 +104,12 @@ impl Artifacts {
         let n = stream.peek(&mut peek).await.ok()?;
         if peek[..n].starts_with(b"PUT /worker/artifacts ") {
             self.take_upload(stream).await;
+            return None;
+        }
+        if peek[..n].starts_with(b"PUT /worker/transfers/")
+            || peek[..n].starts_with(b"GET /worker/transfers/")
+        {
+            self.take_part(stream).await;
             return None;
         }
         if !peek[..n].starts_with(b"GET /worker/artifacts/") {
@@ -134,6 +159,97 @@ impl Artifacts {
 }
 
 impl Artifacts {
+    /// One request for a part: stored on `PUT`, served on `GET`.
+    async fn take_part(&self, mut stream: TcpStream) -> Option<()> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 65536];
+        let end = loop {
+            if let Some(i) = find(&buf, b"\r\n\r\n") {
+                break i + 4;
+            }
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..end]).to_string();
+        let mut first = head.lines().next()?.split_whitespace();
+        let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+        let headers: std::collections::HashMap<String, String> = head
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
+            })
+            .collect();
+        let len: usize = headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let mut body = buf[end..].to_vec();
+        while body.len() < len {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        self.part_requests.lock().unwrap().push(PartRequest {
+            method: method.clone(),
+            path: path.clone(),
+            auth: headers.get("authorization").cloned(),
+            headers,
+        });
+        let failing = loop {
+            let n = self.part_failures.load(std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                break false;
+            }
+            let swap = self.part_failures.compare_exchange(
+                n,
+                n - 1,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            if swap.is_ok() {
+                break true;
+            }
+        };
+        let key = {
+            let mut p = path.rsplit('/');
+            let n: u64 = p.next()?.parse().ok()?;
+            p.next();
+            let id: Uuid = p.next()?.parse().ok()?;
+            (id, n)
+        };
+        let out = if failing {
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec()
+        } else if method == "PUT" {
+            self.parts.lock().unwrap().insert(key, body);
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        } else {
+            match self.parts.lock().unwrap().get(&key).cloned() {
+                Some(b) => {
+                    let mut h = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        b.len()
+                    )
+                    .into_bytes();
+                    h.extend_from_slice(&b);
+                    h
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            }
+        };
+        let _ = stream.write_all(&out).await;
+        let _ = stream.shutdown().await;
+        Some(())
+    }
+
     async fn take_upload(&self, mut stream: TcpStream) -> Option<()> {
         let mut buf = Vec::new();
         let mut tmp = [0u8; 65536];

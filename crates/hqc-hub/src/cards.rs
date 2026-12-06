@@ -1009,6 +1009,19 @@ pub async fn session_archived(app: &AppState, s: &SessionRow) -> anyhow::Result<
     Ok(())
 }
 
+/// Session `s` moved to another worker, `from` the one it left: its live cards end `stopped`, and
+/// `from`, when it is on line, is told to stop their scripts; when it is not, it is answered with a
+/// stop to the first `card.state` of each after it returns.
+pub async fn session_moved(app: &AppState, s: &SessionRow, from: Uuid) -> anyhow::Result<()> {
+    for r in live_of_session(&app.db, s.id).await? {
+        if let Some(conn) = app.workers.get(from) {
+            conn.send(HubFrame::CardStop { card_id: r.id });
+        }
+        end_by_hub(app, r.id, CardState::Stopped).await?;
+    }
+    Ok(())
+}
+
 /// Session `s` is about to be deleted: its live cards go with it (the rows by cascade); the
 /// worker, when it is on line, stops their scripts, and when it is not, the stop is answered to
 /// the first `card.state` of each after it returns. Whether it had live cards: the caller tells

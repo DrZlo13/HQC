@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useRef } from 'preact/hooks';
 import { IconCheck, IconCross } from './icons';
+import type { MoveStep, SessionMove } from '../proto';
 
 /** A size in the units a person reads: MB, or GB from a billion bytes. */
 export function formatBytes(b: number): string {
@@ -23,14 +24,15 @@ export function MoveSizeNote({
   from: string;
   sizes: { transcript_bytes: number; folder_bytes: number } | null;
 }) {
-  const n = (b: number | undefined) => (sizes ? formatBytes(b ?? 0) : 'counting…');
+  // The sentence's own period follows a size; "counting…" ends it already.
+  const n = (b: number | undefined) => (sizes ? `${formatBytes(b ?? 0)}.` : 'counting…');
   return (
     <div class="move-note move-size">
       <div>
-        Moves to <b>{to}</b>: the conversation, {n(sizes?.transcript_bytes)}.
+        Moves to <b>{to}</b>: the conversation, {n(sizes?.transcript_bytes)}
       </div>
       <div>
-        Not moved, deleted on <b>{from}</b>: subagent histories and saved outputs, {n(sizes?.folder_bytes)}.
+        Not moved, deleted on <b>{from}</b>: subagent histories and saved outputs, {n(sizes?.folder_bytes)}
       </div>
       <div>
         Files of the folder on {from} are not copied. The agent is told it was moved.
@@ -39,29 +41,12 @@ export function MoveSizeNote({
   );
 }
 
-/** The steps of a move to another machine, in the order they happen. The hub never sends `moved`:
- *  after a move the session has no `move` field, and the window sets `moved` itself when the field
- *  is gone and the session's `worker_id` is the move's `to_worker_id`. */
-export type MoveStep = 'waiting' | 'copying' | 'starting' | 'moved' | 'failed';
+/** A move of the session to another machine as the window shows it: the session's `move`, or,
+ *  once the field is gone and the session's `worker_id` is the move's `to_worker_id`, the same
+ *  move at the step `moved`, which the hub never sends. */
+export type ShownMove = Omit<SessionMove, 'step'> & { step: MoveStep | 'moved' };
 
-/** A move of the session to another machine, as the session object says it (`move`). */
-export interface SessionMove {
-  to_worker_id: string;
-  /** The machine's name. */
-  to_worker: string;
-  path: string;
-  step: MoveStep;
-  bytes_done?: number;
-  /** Twice the size of the conversation: it is read once to copy and once to check. */
-  bytes_total?: number;
-  /** Why it failed (`step: 'failed'`). */
-  error?: string;
-  /** The step that failed, set by the hub with `step: 'failed'`. A failure at `starting` leaves
-   *  the session on the new machine, with its agent not started. */
-  failed_at?: 'waiting' | 'copying' | 'starting';
-}
-
-const ORDER: Exclude<MoveStep, 'failed'>[] = ['waiting', 'copying', 'starting', 'moved'];
+const ORDER: Exclude<ShownMove['step'], 'failed'>[] = ['waiting', 'copying', 'starting', 'moved'];
 
 function lasts(s: number): string {
   return s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`;
@@ -73,7 +58,7 @@ const Spin = () => <span class="move-spin" />;
  *  spinner, the rest an empty circle; a failed one in the danger colour with the reason. A move
  *  inside one machine has a single step, "Moving…" (no `move`): it ends with `error` when the
  *  request failed. */
-export function MovingView({ move, error }: { move?: SessionMove; error?: ComponentChildren }) {
+export function MovingView({ move, error }: { move?: ShownMove; error?: ComponentChildren }) {
   // The copy's pace is read off the readings the component has seen: the first one and the clock.
   const first = useRef<{ at: number; done: number } | undefined>(undefined);
   if (!move) {
@@ -106,10 +91,10 @@ export function MovingView({ move, error }: { move?: SessionMove; error?: Compon
   }
   const failed = move.step === 'failed';
   // A failure without its step marks no step: the error stands under the list.
-  const at = failed ? (move.failed_at ? ORDER.indexOf(move.failed_at) : -1) : ORDER.indexOf(move.step as Exclude<MoveStep, 'failed'>);
+  const at = failed ? (move.failed_at ? (ORDER as readonly string[]).indexOf(move.failed_at) : -1) : ORDER.indexOf(move.step as (typeof ORDER)[number]);
   const size = move.bytes_total ? formatBytes(move.bytes_total / 2) : '';
   const label: Record<(typeof ORDER)[number], string> = {
-    waiting: 'Waiting for the agent’s turn to end',
+    waiting: 'Stopping the agent',
     copying: `Copying the conversation${size ? `, ${size}` : ''}`,
     starting: `Starting the agent on ${move.to_worker}`,
     moved: `Moved: the chat opens on ${move.to_worker}`,
@@ -135,7 +120,6 @@ export function MovingView({ move, error }: { move?: SessionMove; error?: Compon
               <span class="move-sicon">{st === 'done' ? <IconCheck size={14} /> : st === 'fail' ? <IconCross size={13} /> : st === 'now' ? <Spin /> : null}</span>
               <div class="move-sbody">
                 <span>{label[k]}</span>
-                {k === 'waiting' && st === 'now' && <div class="move-sub">The turn runs to its end, then the agent stops.</div>}
                 {k === 'copying' && (st === 'now' || st === 'fail') && total > 0 && (
                   <>
                     <div class="move-bar" role="progressbar" aria-label="Copying the conversation" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>

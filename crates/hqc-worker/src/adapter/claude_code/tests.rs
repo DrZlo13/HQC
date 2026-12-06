@@ -13583,7 +13583,6 @@ async fn local_mcp_servers_are_launchers_and_strict_stays() {
         environment: "firmware".into(),
         servers: vec![Arc::new(LocalMcpServer {
             name: "figma".into(),
-            pin: true,
             transport: LocalMcpTransport::Stdio {
                 command: "npx".into(),
                 args: vec!["figma-developer-mcp".into()],
@@ -13595,7 +13594,6 @@ async fn local_mcp_servers_are_launchers_and_strict_stays() {
             },
         })],
         rbw: "rbw".into(),
-        pins: "/home/u/.hqc/mcp-pins.json".into(),
     });
     let (tx, _rx) = mpsc::channel(16);
     let mut a = factory.create(&s, tx);

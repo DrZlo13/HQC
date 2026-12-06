@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.333, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.334, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -98,8 +98,8 @@ its owner's machine for anyone who can write to its sessions.
   and mirrored records only, no event that only the hub writes (`user.message`,
   `approval.response`), nothing in another worker's sessions and no `chain` or `delivery` (the
   hub drops them, since 0.39), so it neither resets its turns' chain limits nor queues input.
-  An approver gets a request under a header its worker writes, which no input text can forge,
-  and takes no message or schedule from another session (§5.3, since 0.300).
+  An approver gets a request under a header its worker writes, and takes no message or schedule
+  from another session (§5.3, since 0.300); it decides only a request the hub holds for it.
 
 **Rails** (against model mistakes and bugs; an agent runs as the worker's OS user and a
 compromised hub already runs code through it, so neither stops a determined attacker):
@@ -132,6 +132,20 @@ compromised hub already runs code through it, so neither stops a determined atta
   environment; the MCP socket takes a session's token only from a descendant of that session's
   agent process (§7.2, T36), but ptrace and the other session's own processes stay open where
   the OS allows. Every hqc tool resolves its targets among the owner's projects and sessions only.
+- Header marks (§7.1, §7.1.1): in a text that is not the hub's or the worker's own, what reads as
+  `[hqc peer`, `[hqc room` or `[hqc approval` (any ASCII case, any whitespace between the words)
+  is escaped, so a text that quotes a header does not pass for one; a lookalike in other
+  characters is not folded (since 0.334), as a model can be talked round in other ways too.
+- Skills and agents from the hub (§20): the hub refuses `hooks` in a skill and `hooks`,
+  `mcpServers` and `permissionMode` in an agent at upload, against an accident; the worker checks
+  only the paths and limits of what it writes.
+
+Cut in 0.334, as holding nothing in any mode: pinning the tools of a machine's MCP servers (a
+stdio server runs as the owner before any check, results were never pinned, and an agent could
+rewrite the pins or approve them itself), the worker's strict check of a skill's or an agent's
+frontmatter (an agent edits the files on disk), Unicode folding of header marks (NFKC, invisible
+characters, Hangul fillers), and the hub's refusal of a private or loopback address for a remote
+MCP server (only the owner sets the URL; `HQC_MCP_ALLOW_PRIVATE` is gone).
 
 ## 3. Data model
 
@@ -766,8 +780,7 @@ the client renders only them. The "source" column is the component that produces
 | `model_refusal` | worker (adapter) | since 0.179: the model refused and no other model answered; `text` is the runtime's, or "<model> refused to answer" and the API's explanation (§8.1) |
 | `model_not_switched` | worker (adapter) | since 0.179: the runtime refused a switch to the model the user chose (since 0.195 also the model it was started with, Claude Code's `model_restriction`, §8.1); `text` gives its reason and the model it kept, `model` that model, which the hub makes the session's model (`agent.model`) when it is a name hqc takes from the user (§6, §8.1) |
 | `mcp_not_connected` | worker (adapter) | since 0.179: MCP servers of the agent that are not connected and not turned off; `text` "MCP servers not connected: <name> (<status>), …", given when that list changes (§8.1) |
-| `mcp_server_failed` | worker | since 0.262: a local MCP server of the session's environment (§14 `mcp_servers`) could not start: a missing program or folder, a value Vaultwarden did not give, its pins unreadable; `text` "The MCP server <name> of this machine could not start: <why>", never a value; the agent goes on without its tools |
-| `mcp_tools_changed` | worker | since 0.262: a pinned local MCP server's tools differ from the pin (§14), so the agent gets none of them; `text` "The MCP server <name> is off: its tools changed since they were approved (added …; removed …; changed …). Check the change on the worker's machine and approve it there with `hqc-worker mcp approve <env>/<name>`"; given at every start until approved |
+| `mcp_server_failed` | worker | since 0.262: a local MCP server of the session's environment (§14 `mcp_servers`) could not start: a missing program or folder, a value Vaultwarden did not give; `text` "The MCP server <name> of this machine could not start: <why>", never a value; the agent goes on without its tools |
 | `plugin_errors` | worker (adapter) | since 0.179: plugins of the runtime that did not load in full; `text` "Plugin errors: <plugin>: <message>; …", given when that list changes (§8.1) |
 | `agent_start_failed` | hub | the agent failed to start 3 times in a row (or non-retryably); `pending` inputs became `failed` (§5.2) |
 | `input_rejected` | hub | the worker rejected an input other than as a failed start; the input became `failed` (§5.2) |
@@ -2311,8 +2324,7 @@ the rest is marked "later"):
   hqc session and server, opened on the first request, opened again once when the server answers
   `404` for it, and closed (`DELETE`) when the agent's process stops or after an hour unused (a script's call of
   the session after that, §7.2 since 0.321, opens a new one);
-  redirects are not followed, and the address connected to is the one checked against private
-  ranges (§20).
+  redirects are not followed and no proxy of the environment is used (§20).
   `POST /api/mcp/probe {url}` (since 0.236) → `{name?, server_name?, auth, error?}`: the hub sends
   the server an `initialize` without credentials; `auth` is `none` (it answered; `server_name` is
   its `serverInfo.name`, and the session it opened is closed), `oauth` (`401` and it names an
@@ -2357,18 +2369,17 @@ the rest is marked "later"):
   a name the owner has already replaces that skill's content and keeps its projects (`200`), a
   new one is `201` for all projects. Limits: an upload of 8 MiB, 4 MiB and 500 files unpacked, a
   path of 200 bytes, 100 skills (`409 too_many_skills`); over the size `413`. A `SKILL.md` with
-  `hooks` is `422 skill_hooks`; a path out of the skill, a link, a bad name or a frontmatter the
-  hub cannot read for sure (§20) `400`. The hub keeps an archive it writes itself (paths sorted,
+  a `hooks` key in its frontmatter is `422 skill_hooks`; a path out of the skill, a link, a bad
+  name or a frontmatter not closed with `---` `400`. The hub keeps an archive it writes itself (paths sorted,
   fixed times, mode `0755` for an executable entry of a `.zip`, else `0644`), whose sha256 is the
   skill's hash: the same files give the same hash. `PATCH` takes {all_projects?, project_ids?}.
   Agents (since 0.315): `POST` with a `kind` part of `agent` (absent or `skill` — a skill; any
   other value `400`) takes exactly one `file` part, a Claude Code agent definition (one Markdown
   file with a frontmatter, like `~/.claude/agents/architect.md`) under any file name, and no
   `zip` (`400`). The frontmatter must have a `name` (a name as a skill's) and a
-  non-empty `description`, which name the agent and fill its `description`; a `hooks` key
-  (found as §20 describes) or a plain `key:` line of the frontmatter whose key is not among
-  those §20 lists is `422 agent_key`; a key line that is not a plain `key:` (quoted, `?`, `{`,
-  `<<`) and any other problem `400`, a file over 1 MiB `413`. The hub keeps an archive of the
+  non-empty `description`, which name the agent and fill its `description`; a `hooks`,
+  `mcpServers` or `permissionMode` key in the frontmatter (any case, since 0.334) is
+  `422 agent_key`; any other problem `400`, a file over 1 MiB `413`. The hub keeps an archive of the
   one entry `AGENT.md` (mode `0644`) written like a skill's, `files` 1, `size` the file's bytes,
   `allowed_tools` empty. A name and kind the owner has already replaces that agent (`200`,
   projects kept), a new one is `201` for all projects; a skill and an agent may have the same
@@ -5393,15 +5404,10 @@ Delivery:
   starts a turn of its own keeps the header above: one sent as a turn while the runtime ran a turn
   of its own, and one the runtime did not take, which goes back to the queue and is written again.
 - Spoofing protection: when building `session.input`, the worker escapes every place that reads as
-  `[hqc peer` (anywhere in the text) to `[hqc-peer-text`: since 0.175 "reads as" is what a model
-  reads, not the bytes: invisible characters (category Cf, and the other
-  Default_Ignorable_Code_Points: soft hyphen, zero-width and bidi characters, the combining
-  grapheme joiner, variation selectors) are dropped, every other character is folded by NFKC
-  one at a time (fullwidth `［ｈｑｃ　ｐｅｅｒ` is `[hqc peer`) and lowercased, and any run of
-  whitespace (no-break space, ideographic space, the Hangul fillers, several spaces) is one
-  space; letters of other scripts that look alike (Cyrillic `с`, `о`) and lookalike brackets
-  (`【`) are not folded; the replaced span runs from the first character of the match to its last,
-  invisible characters inside included, the rest of the text is kept byte for byte. It is done in
+  `[hqc peer` (anywhere in the text) to `[hqc-peer-text`: in any ASCII case and with any run of
+  whitespace between the words; the rest of the text is kept byte for byte. Since 0.334 nothing
+  else is folded (0.175 to 0.333 also dropped invisible characters and folded NFKC forms such as
+  fullwidth `［ｈｑｃ`): a rail against a text that quotes a header (§2.1), not a boundary. It is done in
   **all** the text it passes to the runtime: the user's text, the text of a peer message
   from an agent and the `peer_prefix` block; the real header is added after escaping. The
   history on the hub is not rewritten.
@@ -5416,9 +5422,8 @@ Delivery:
   empty line, closed by `---` and an empty line. The sender's address and `request_id` are
   escaped as well. Since 0.39 (T36) the fields inside a header (the
   sender's address, `request_id`) are reduced to one line of at most 200 characters with `[`,
-  `]`, `|` and control characters replaced by `_` (since 0.175 also every character that folds
-  to `[`, `]` or `|` by NFKC, fullwidth `［］｜` among them, and with invisible characters dropped), so a
-  field can neither end the header nor add one; the hub also refuses a `request_id` outside
+  `]`, `|` and control characters replaced by `_`, so a field can neither end the header nor add
+  one; the hub also refuses a `request_id` outside
   `A-Z a-z 0-9 . _ : -` (§5.2).
 - Rights: `hqc_send`/`hqc_ask` to someone else's session require the owner of the sending
   session to have a `write` grant on the target.
@@ -5771,18 +5776,16 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   text. The agents see each other by their names in the room (user decision, 2026-11-17), each
   next to the address the hub stored with the post or the input (`from`). A name is the
   session's title when the hub sends the input, which any session of the owner may change
-  (`hqc_rename` with `session`, `PATCH`), so in a hub's line it loses every invisible character
-  (zero-width, bidi, variation selectors; since 0.175), and every
-  `|`, `[`, `]`, `"`, every character that folds to one of them by NFKC (fullwidth `［］｜＂`,
-  since 0.175), every Hangul filler (shown as a blank, since 0.175) and every control character
-  becomes a space (runs of spaces one, trimmed), and
+  (`hqc_rename` with `session`, `PATCH`), so in a hub's line every `|`, `[`, `]`, `"` and every
+  control character of it becomes a space (runs of whitespace one space, trimmed; 0.175 to 0.333
+  also dropped invisible characters and folded NFKC forms and Hangul fillers), and
   it stands in double
   quotes, which the hub's own words (`your owner`) never take: a title cannot close the line or
   pass for another sender or the owner, and the address next to it names the sender. A title
   that comes out empty leaves the address alone, unquoted.
   In every text the hub puts there, the posts', the owner's messages' and the input's own, what
-  reads as `[hqc room` (any case; since 0.175 fullwidth and other compatibility forms, any run of
-  Unicode whitespace between the words, invisible characters inside) becomes `[hqc-room-text`, as the
+  reads as `[hqc room` (any ASCII case, any run of whitespace between the words; since 0.334 no
+  other folding) becomes `[hqc-room-text`, as the
   worker escapes `[hqc peer` (§7.1, one function for both): every line of the
   hub's own that opens the block, a post or the input starts with `[hqc room`, so no text makes
   one, and a line in a post written as
@@ -7700,9 +7703,7 @@ Since 0.266 (iteration 10). The adapter starts **a separate ACP process for each
 (ACP v1, JSON-RPC over stdio, one message per line) with the workspace environment (§14). It
 knows no agent by name: everything particular to one is its `[acp_agents.<name>]` table of
 `worker.toml` (§14), and RUNBOOK §2.6.1 ships ready blocks (Antigravity CLI and MiniMax Code now). The messages are
-read as plain JSON: the Rust crate `agent-client-protocol` (5.6.1) turns on `serde_json`'s
-`preserve_order` for the whole build, which would change the hashes the MCP pins (iteration 9)
-keep. A session is `runtime: acp` with `acp_agent`; the worker runs it only where the agent's
+read as plain JSON, without the Rust crate `agent-client-protocol`. A session is `runtime: acp` with `acp_agent`; the worker runs it only where the agent's
 `environments` hold the folder's environment, for an unrestricted session of the worker's owner
 (`invalid_frame` otherwise). At its own start the worker asks every agent `initialize` in its
 home folder and names the ones that answered in `hello.capabilities.acp_agents` (§3 Worker); a
@@ -9475,7 +9476,6 @@ hub_skills = false                    # true: the owner's skills from the hub (0
 command = "npx"
 args = ["-y", "figma-developer-mcp@0.6.4", "--stdio"]
 env = { FIGMA_API_KEY = { vault = "figma token" } }   # or a plain value
-# pin = false                         # its tools are pinned unless this says otherwise
 [environments.infra.mcp_servers.figma-dev]
 type = "http"
 url = "http://127.0.0.1:3845/mcp"
@@ -9550,7 +9550,8 @@ base_url = "http://192.168.1.229:8082" # must equal the hub's description
   (the default: `command` absolute or a name looked up in the worker's `PATH`, `args`, `env`,
   `cwd` absolute) or `http` (Streamable HTTP: `url` http(s) without credentials, `headers`); a
   value of `env` or `headers` is a string or `{ vault = "<entry>", field? }`, read with `rbw` at
-  every start of the server as a provider's `api_key` is; `pin` (default true) below. A name is
+  every start of the server as a provider's `api_key` is; a `pin` key left from before 0.334 is
+  read and ignored. A name is
   that of a hub server (§7.3: 1 to 32 of `a-z 0-9 - _`, not `hqc`); an unknown field, a stdio
   field on an http server or the other way round, a relative command path or `cwd`, an `HQC_*`
   variable and a header value with a line break are config errors at load; a missing program
@@ -9572,26 +9573,8 @@ base_url = "http://192.168.1.229:8082" # must equal the hub's description
   (not the session token, no other `HQC_*` variable, not the environment's `env`); an `http` server gets every message as a `POST` with its headers,
   `Mcp-Session-Id` and `MCP-Protocol-Version` once named, no redirect followed, and the optional
   `GET` stream of server requests is not opened. The values are in no `hello`, log, file or
-  error. **Pinning** (from MCPProxy): the launcher holds the server's answer to `initialize`,
-  tells the server `notifications/initialized` itself (the CLI's own is then dropped), reads the
-  whole `tools/list` (every page), and checks the SHA-256 of the server's name and
-  `instructions` (which reach the agent's system prompt) and the tools' names, descriptions and
-  input schemas (sorted by name, compact JSON with sorted keys) against `$HQC_HOME/mcp-pins.json`
-  (0600) under `<environment>/<server>`, all before the CLI gets any of it: none, it is
-  recorded; the same, the CLI gets the `initialize` answer, its `tools/list` is answered with
-  exactly those fields of the checked list and a `tools/call` of another name is refused;
-  another, it is kept as pending beside the pin, the CLI gets errors (its `initialize` too), the
-  launcher exits and the chat gets `system mcp_tools_changed` naming the tools added, removed and
-  changed (and a changed name or instructions) and the command
-  `hqc-worker mcp approve <env>/<server>`, which shows the change on the machine (the
-  instructions, every new or changed description and schema) and, once the owner agrees, makes
-  it the pin; until then every start fails the same way. A pinned server's answer reaches the
-  CLI only for a request of the CLI the launcher forwarded and is still open: an answer to an id
-  the launcher answers itself (`tools/list`), one it never forwarded or a second one is dropped,
-  so the server cannot answer the CLI's `tools/list` in the launcher's place. `hqc-worker mcp pins` lists the pins and those waiting. A
-  `notifications/tools/list_changed` is checked the same way before the CLI hears of it.
-  `pin = false` passes everything through unchecked (a server whose package moves on its own,
-  `uvx` or `npx` without a version). A server that cannot start (a missing program, a value
+  error. The launcher passes the messages between the CLI and the server as they are (since
+  0.334: pinning the tools, 0.262 to 0.333, held nothing, as §2.1 says). A server that cannot start (a missing program, a value
   Vaultwarden did not give, a missing `cwd`) gets `system mcp_server_failed` saying why.
   `hello` names the servers (§5.3), never their commands or values;
 - `project_settings` (since 0.83): Claude Code reads the project setting source too,
@@ -9613,9 +9596,8 @@ base_url = "http://192.168.1.229:8082" # must equal the hub's description
   the hub keeps for their project (§5.3 `session.start.skills`, `session.start.agents`), as the
   plugin `hqc` (`--plugin-dir`, §8.1), the hub's copy of a skill hiding a same-named skill of
   the machine. Turning it on trusts the hub with instructions and scripts the agent runs and
-  with agent definitions it follows, within the worker's `deny` and the session's mode; a skill
-  with `hooks` and an agent with `hooks` or a frontmatter key not among those §20 lists are
-  never taken (§20). Worker-local like `hub_mcp`, not in `hello`; **Claude Code
+  with agent definitions it follows, within the worker's `deny` and the session's mode; the hub
+  refuses `hooks` in a skill or an agent at upload (§20). Worker-local like `hub_mcp`, not in `hello`; **Claude Code
   only**; default false;
 - `launch`: `process` (the only value in the first version; `os-user` and `container`
   are reserved).
@@ -10578,15 +10560,14 @@ is not asked, does not see the question or the answer, and does not work on it.
    once, for all projects or chosen ones; the worker fetches it by its hash, puts it into a
    plugin folder of its own and starts the agent with `--plugin-dir`, so the agent has it as
    `hqc:<name>` (and `/<name>`) on every worker; the hub's copy wins over a same-named skill of
-   the machine; a skill with `hooks` is refused by the hub and the worker; only an environment
+   the machine; a skill with `hooks` is refused by the hub; only an environment
    with `hub_skills = true` takes them (§14). Tasks: `docs/ITERATION-8.md`.
 9. MCP servers on the machine (planned, the rest of #59): `[environments.<name>.mcp_servers]`
    of `worker.toml` declares the `stdio` and local `http` servers an environment's agents get,
    each by name next to `hqc` and the hub's relays, with `--strict-mcp-config` kept, so no
    server of `~/.claude.json` and no `claude.ai` connector comes with them; secrets are read
    from Vaultwarden at every start through a launcher of the worker, never on a command line;
-   the launcher pins a hash of each server's tools (unless the server says `pin = false`), and a
-   changed list fails the server until the owner approves it on the machine; `hello` names them for Settings. The hub cannot add or start one (§2.1). Tasks:
+   `hello` names them for Settings. The hub cannot add or start one (§2.1). Tasks:
    `docs/ITERATION-9.md`.
 10. Google's and OpenAI's agents on the owner's subscriptions (planned since 0.266), by two
    adapters. First the generic ACP adapter (§8.2), which knows no agent by name: each agent is a
@@ -10661,10 +10642,11 @@ is not asked, does not see the question or the answer, and does not work on it.
   session on a worker that is not its owner's: a foreign worker holds the session's token.
 - Remote MCP servers (since 0.235): their header values are sealed under `HQC_MCP_KEY` and never
   leave the hub but to the server itself; no worker, agent, transcript or log line sees them. A
-  server's URL is https, and the hub refuses to connect to a private, loopback, link-local or
-  CGNAT address (also behind a name) unless `HQC_MCP_ALLOW_PRIVATE=1`, so an owner's server entry
-  cannot reach the hub's own network by surprise; the name is resolved once per request and the
-  connection goes to that address, and redirects are not followed. A relay request needs the
+  server's URL is https (http only to a loopback host), no proxy of the environment is used and
+  redirects are not followed, so the headers go to that URL only. Any address is taken, a private
+  or loopback one too (since 0.334; 0.235 to 0.333 refused one unless `HQC_MCP_ALLOW_PRIVATE=1`):
+  only the owner sets the URL, and an agent adds a server only through the owner's card
+  (§2.1). A relay request needs the
   session token of a session the sending worker runs; a server answers only sessions of the
   projects its owner gave it to.
 - Skills from the hub (since 0.245): a skill is instructions and scripts the agent follows and
@@ -10672,42 +10654,24 @@ is not asked, does not see the question or the answer, and does not work on it.
   project's agents on every worker with `hub_skills`, within the worker's `deny`, its
   `--disallowedTools` and the session's mode, as input can. Its `allowed-tools` lift the card
   for those tools while it is active, which a hub could do anyway by answering the card (§2.1).
-  Its `hooks` would run shell commands outside all of that, so the hub refuses a skill with a
-  `hooks` key in any of its `SKILL.md` files, and the worker, which does not trust the hub for
-  it, refuses it again. The check finds the frontmatter as the CLI does (2.1.328: one BOM
-  stripped, `^---\s*\n` with JavaScript's `\s`, up to the first `---` anywhere), refuses a first
-  line with anything but spaces after `---`, and takes the frontmatter only when no character in
-  it breaks a line or spaces but `\n`, `\r\n`, a space and a tab (a lone CR, U+0085, U+2028,
-  U+FEFF and the like are refused: YAML and JavaScript take some of them for line breaks or
-  spaces, and a security review made a hook run past a looser check with a lone CR and with
-  `---` followed by U+FEFF), no line of it starts with a tab, each of its top-level lines is a plain `key:` (no quotes, `{`, `?`,
-  `!` tag, `%` directive, `...` or `<<` merge) and none is `hooks`; and no line of the file at its
-  first column is a `hooks:` key. The worker writes the plugin's manifest itself and the skill's
-  files only under `skills/<name>/` and (since 0.315) `agents/<name>.md` of its own folder, so
-  what the hub gives cannot add a plugin's hooks, MCP servers or commands; it unpacks only relative paths without `..`, no links, with
-  the limits of §6, and checks the archive's sha256, also of an archive it kept, on every start.
+  Its `hooks` would run shell commands outside all of that, so the hub refuses, at upload, a
+  skill with a `hooks` key in the frontmatter of any of its `SKILL.md` files (any case, quoted
+  or not), as a check against an accident: the owner uploads the skill, and a compromised hub
+  needs no hook to run code through an agent (§2.1). The worker writes the plugin's manifest
+  itself and the skill's files only under `skills/<name>/` and (since 0.315) `agents/<name>.md`
+  of its own folder, so what the hub gives cannot add a plugin's hooks, MCP servers or commands;
+  it unpacks only relative paths without `..`, no links, with the limits of §6, and checks the
+  archive's sha256, also of an archive it kept, on every start. Since 0.334 it does not read the
+  frontmatter (0.245 to 0.333 checked it again, strictly: line breaks, BOMs, a key allowlist for
+  agents): an agent of the same OS user can edit the files on disk anyway.
   An agent (since 0.315) is one file the agent follows as its instructions, so, like a skill,
-  it steers within the worker's `deny` and the session's mode; its frontmatter keys can take it
-  outside them, so the hub takes only the keys `name`, `description`, `tools`, `disallowedTools`,
-  `model`, `color`, `effort`, `maxTurns`, `skills`, `background` and `autoCompactWindow`, spelled
-  so (Claude Code reads a plugin agent's keys case by case), refuses an agent file with any
-  other key of the frontmatter (`422 agent_key`), and the worker refuses it again. Refused so,
-  among others: `hooks` (commands on events), `mcpServers` (servers the agent starts) and
-  `permissionMode` (a mode of its own), which Claude Code drops from a plugin agent (§8.1), but
-  that is its choice, not a guarantee the worker relies on; `memory` (a folder kept between
-  sessions, with `user` the machine's `~/.claude/agent-memory/`, outside the session's
-  workspace, and Read, Write and Edit added to the agent's tools), `isolation` (a git worktree
-  the agent works in), `omitClaudeMd` (the machine's CLAUDE.md files withheld from the agent)
-  and `experimental` (a map whose `cacheTtl` Claude Code reads in any case and spelling, which
-  the check does not see), which it applies; and any key a later Claude Code may read. The
-  frontmatter is parsed as a skill's (plain `key:` lines only, a line at the first column that
-  starts with `-` and no space being a key), `hooks` included (found at the first column of any
-  line of the file); the other keys are checked in the frontmatter only, not in the prompt below
-  it, which may show them as text. Besides, the
-  worker takes an agent's archive only with the one entry `AGENT.md`, not a link, at most 1 MiB,
-  whose frontmatter has a valid `name` equal to the one `session.start.agents` gave and a
-  non-empty `description`; it writes the file itself to `agents/<name>.md` of the set, and the
-  set's folder name holds a line per agent apart from the skills' lines, so a set of agents is
+  it steers within the worker's `deny` and the session's mode. The hub refuses, at upload, an
+  agent file whose frontmatter has `hooks` (commands on events), `mcpServers` (servers the agent
+  starts) or `permissionMode` (a mode of its own), in any case (`422 agent_key`); Claude Code
+  drops these from a plugin agent (§8.1) anyway. The worker takes an agent's archive only with
+  the one entry `AGENT.md`, not a link, at most 1 MiB, and writes the file itself to
+  `agents/<name>.md` of the set (`<name>` from `session.start.agents`, a name as a skill's), and
+  the set's folder name holds a line per agent apart from the skills' lines, so a set of agents is
   never taken for a set of skills. A set's folder name holds the version of the checks, so a
   stricter check never reuses a folder an older one built. What is accepted: the folders are the worker user's, so an agent of
   another session on the same worker can change a set its owner's sessions use (add a plugin's
@@ -10897,6 +10861,30 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.333 → 0.334 (cut: MCP tool pins, the worker's frontmatter checks, Unicode folding of header marks, the MCP private-address guard)
+Everyone runs sessions in `auto`, an agent runs as the worker's OS user, and a compromised hub
+already runs code through an agent (§2.1), so four mechanisms that cost code or UX and held
+nothing in any mode are cut. §14 `mcp_servers`: the launcher no longer pins a server's tools;
+it passes the messages through. A stdio server ran as the owner before any check, results were
+never pinned, and an agent could rewrite `mcp-pins.json` or run `hqc-worker mcp approve --yes`,
+while every update turned a server off until someone approved it on the machine. `hqc-worker
+mcp approve` and `mcp pins` are gone, and so is §4 `system mcp_tools_changed`; a `pin` key in
+`worker.toml` is read and ignored, and an existing `$HQC_HOME/mcp-pins.json` means nothing
+(RUNBOOK). §20, §6: the worker no longer reads a skill's or an agent's frontmatter (BOM, U+FEFF,
+lone CR, plain `key:` lines, the agent key allowlist); it checks paths, links and limits of what
+it writes. The hub reads the frontmatter simply at upload and refuses `hooks` in a skill
+(`422 skill_hooks`) and `hooks`, `mcpServers` or `permissionMode` in an agent (`422 agent_key`),
+any case, quoted or not; every skill and agent the hub took before still passes. §7.1, §7.1.1:
+`[hqc peer`, `[hqc room` and `[hqc approval` are escaped in any ASCII case and with any
+whitespace between the words, no longer through NFKC, dropped invisible characters or Hangul
+fillers; a header field and a room name lose `[`, `]`, `|` (and `"`) and control characters
+only. hqc-proto drops `unicode-normalization` and `unicode-properties`. §20, §6, RUNBOOK: the hub
+no longer refuses a private, loopback or link-local address for a remote MCP server (nor
+resolves the name itself to check it), and `HQC_MCP_ALLOW_PRIVATE` is gone: only the owner sets
+the URL. No other part of the hub used that check; https (http only to loopback), no redirects
+and no proxy stay. §2.1 lists the header marks and the hub's skill check as rails and names the
+four cuts.
+
 ### 0.332 → 0.333 (the classifier sees `hqc_card`, `hqc_api`, `hqc_spawn`, `hqc_room`; §2.1 as boundaries and rails)
 Everyone runs sessions in `auto` and leaves them, so a check that matters there has to be
 automatic. The worker started Claude Code with `--allowedTools mcp__hqc`, which let every hqc

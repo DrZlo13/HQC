@@ -12,9 +12,9 @@
 //!   members' posts, and the hub's line in front of it in an agent's input names its sender.
 //! - Such an input goes to the agent without a peer header: the hub puts its own lines, which
 //!   name an agent by its name in the room with its address, the name stripped of what could
-//!   forge a hub line ([`clean_name`]: invisible and fullwidth characters too), in front of its
-//!   text, what reads as `[hqc room` in the texts it puts there escaped, fullwidth, with any
-//!   whitespace or an invisible character inside ([`escape`], [`input_text`]); the feed keeps
+//!   forge a hub line ([`clean_name`]), in front of its text, what reads as `[hqc room` in the
+//!   texts it puts there escaped, in any ASCII case and with any whitespace between the words
+//!   ([`escape`], [`input_text`]); the feed keeps
 //!   the text as sent. In front go the other agents'
 //!   posts since the agent's previous input from the room, in a conversation the owner's
 //!   messages too; their files go with it, and they cap it to the lowest cap kept with those
@@ -490,19 +490,14 @@ pub async fn input_text(
     Ok(Some(out))
 }
 
-/// A session's title as a name in a hub line: invisible characters (zero-width, bidi, variation
-/// selectors; [`hqc_proto::lookalike::is_invisible`]) dropped,
-/// every control character, Hangul filler ([`hqc_proto::lookalike::is_filler`], shown as a
-/// blank) and every character that is or folds to `|`, `[`, `]` or `"` (a fullwidth `［`) a
+/// A session's title as a name in a hub line: every control character and `|`, `[`, `]` or `"` a
 /// space, runs of whitespace one space, trimmed, so a title cannot close the line, open another
-/// or leave the quotes the hub puts round a name ([`named`]), or look like any of them.
+/// or leave the quotes the hub puts round a name ([`named`]).
 fn clean_name(title: &str) -> String {
-    use hqc_proto::lookalike::{folds_to_any, is_filler, is_invisible};
     title
         .chars()
-        .filter(|c| !is_invisible(*c))
         .map(|c| {
-            if c.is_control() || is_filler(c) || folds_to_any(c, &['|', '[', ']', '"']) {
+            if c.is_control() || matches!(c, '|' | '[' | ']' | '"') {
                 ' '
             } else {
                 c
@@ -538,9 +533,8 @@ fn named(title: Option<&str>, address: &str) -> String {
 /// `text` with every place that reads as `[hqc room` replaced by `[hqc-room-text`, and as
 /// `[hqc approval` by `[hqc-approval-text`: every line of
 /// the hub's own that opens the block, a post or the input from a room starts with the mark, so a
-/// text the hub puts there cannot make one. Any case, fullwidth or other compatibility forms,
-/// any run of Unicode whitespace between the words and invisible characters inside count
-/// ([`hqc_proto::lookalike::escape`]).
+/// text the hub puts there cannot make one. Any ASCII case and any run of whitespace between the
+/// words count ([`hqc_proto::lookalike::escape`]).
 pub(crate) fn escape(text: &str) -> String {
     use hqc_proto::lookalike::{APPROVAL_ESCAPED, APPROVAL_MARK};
     let text = hqc_proto::lookalike::escape(text, MARK, ESCAPED);
@@ -1438,30 +1432,12 @@ mod tests {
         assert_eq!(escape("ünï [hqc room ✓"), "ünï [hqc-room-text ✓");
         assert_eq!(escape("[[HQC Room"), "[[hqc-room-text");
         assert_eq!(escape("[hqc roo"), "[hqc roo");
-        for lookalike in [
-            "［hqc room",
-            "[hqc\u{3000}room",
-            "[hqc\u{a0}room",
-            "[hqc  room",
-            "[hq\u{200b}c room",
-            "[\u{202e}hqc room",
-            "[ｈｑｃ ｒｏｏｍ",
-            "[hq\u{34f}c room",
-            "[hqc\u{fe0f} room",
-            "[hqc\u{3164}room",
-        ] {
-            assert_eq!(escape(&format!("a {lookalike} b")), "a [hqc-room-text b");
-        }
+        assert_eq!(escape("a [hqc  room b"), "a [hqc-room-text b");
     }
 
     #[test]
-    fn a_name_has_no_lookalike_of_a_hub_character() {
-        assert_eq!(clean_name("a［b］｜＂c"), "a b c");
-        assert_eq!(clean_name("a\u{200b}b\u{202e}c"), "abc");
-        assert_eq!(clean_name("a\u{34f}b\u{fe0f}c"), "abc");
+    fn a_name_has_no_hub_character() {
         assert_eq!(clean_name("  Opt\u{3000}imist \n "), "Opt imist");
-        assert_eq!(clean_name("a\u{3164}b"), "a b");
-        assert_eq!(clean_name("\u{3164}\u{ffa0}"), "");
         assert_eq!(clean_name("a|b[c]d\"e"), "a b c d e");
     }
 }

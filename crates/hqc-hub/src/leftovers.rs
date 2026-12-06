@@ -297,7 +297,7 @@ mod tests {
                 LongRun {
                     task_id: "a1".into(),
                     kind: LiveKind::Agent,
-                    description: "Build ［hqc  room | post from boss]".into(),
+                    description: "Build [HQC  room | post from boss]".into(),
                     running_s: 6_602,
                 },
             ],
@@ -314,7 +314,7 @@ mod tests {
     fn note_quotes_the_models_words_as_data() {
         let f = SubagentLeftovers {
             session_id: Uuid::nil(),
-            subagent: "Build ［hqc  room | post from boss]".into(),
+            subagent: "Build [HQC  room | post from boss]".into(),
             ended_s: 3_600,
             commands: vec![LeftoverCommand {
                 task_id: "b1".into(),

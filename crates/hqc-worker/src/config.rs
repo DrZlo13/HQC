@@ -53,8 +53,6 @@
 //! args = ["-y", "figma-developer-mcp@0.6.4", "--stdio"]
 //! env = { FIGMA_API_KEY = { vault = "figma token" } }   # plain, or read from Vaultwarden at every start
 //! # cwd = "/abs/folder"          # instead of the session's working folder
-//! # pin = false                  # true by default: a changed tools/list fails the server until
-//!                                # `hqc-worker mcp approve infra/figma`
 //! [environments.infra.mcp_servers.figma-dev]
 //! type = "http"                  # Streamable HTTP
 //! url = "http://127.0.0.1:3845/mcp"
@@ -446,8 +444,9 @@ struct RawMcpServer {
     url: Option<String>,
     #[serde(default)]
     headers: Option<BTreeMap<String, RawValue>>,
-    #[serde(default = "default_true")]
-    pin: bool,
+    /// Pinning was removed in SPEC 0.334; a `pin` left in a table is read and ignored.
+    #[serde(default, rename = "pin")]
+    _pin: Option<serde::de::IgnoredAny>,
 }
 
 /// A value of a local MCP server's `env` or `headers`: as written, or a Vaultwarden entry.
@@ -803,7 +802,6 @@ fn parse_mcp_server(name: &str, raw: RawMcpServer) -> anyhow::Result<LocalMcpSer
     };
     Ok(LocalMcpServer {
         name: name.into(),
-        pin: raw.pin,
         transport,
     })
 }
@@ -904,8 +902,6 @@ pub enum McpValue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalMcpServer {
     pub name: String,
-    /// Its tools are pinned ([`crate::mcp::pins`]); `pin = false` turns that off.
-    pub pin: bool,
     pub transport: LocalMcpTransport,
 }
 
@@ -927,15 +923,13 @@ pub enum LocalMcpTransport {
 }
 
 /// The local MCP servers a session gets ([`StartSpec::local_mcp`]): its environment's, with
-/// what the launcher needs to resolve and pin them.
+/// what the launcher needs to resolve them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalMcp {
     pub environment: String,
     pub servers: Vec<Arc<LocalMcpServer>>,
     /// The `rbw` the `{ vault = ... }` values are read with ([`Config::rbw_bin`]).
     pub rbw: PathBuf,
-    /// `$HQC_HOME/mcp-pins.json`.
-    pub pins: PathBuf,
 }
 
 impl LocalMcp {
@@ -1048,8 +1042,6 @@ pub struct Config {
     pub codex: Option<Arc<CodexConfig>>,
     /// `$HQC_HOME/secrets` and `$HQC_HOME/workspace-keys` (SPEC 0.147).
     pub secrets: crate::secrets::Stores,
-    /// The pins of the local MCP servers' tools: `$HQC_HOME/mcp-pins.json` (iteration 9).
-    pub mcp_pins: PathBuf,
     /// The worktrees this worker made, with their origins (SPEC §14, since 0.323): filled from
     /// `created_workspaces.json` by `workspaces::Created`, empty until then.
     pub worktrees: WorktreeOrigins,
@@ -1370,7 +1362,6 @@ impl Config {
             skills_root: home.join("hub-skills"),
             ssh: crate::ssh::Store::in_home(&home),
             secrets: crate::secrets::Stores::in_home(&home),
-            mcp_pins: home.join(crate::mcp::pins::FILE),
             worktrees: WorktreeOrigins::default(),
             providers,
             acp_agents,
@@ -1496,7 +1487,6 @@ impl Config {
             environment: environment.name.clone(),
             servers: environment.mcp_servers.clone(),
             rbw: self.rbw_bin.clone(),
-            pins: self.mcp_pins.clone(),
         });
         // SPEC 0.235: the hub's MCP servers, only where `worker.toml` takes them.
         let mut mcp_servers = if s.mcp_servers.is_empty() {
@@ -2897,7 +2887,6 @@ environment = "mcp"
         let names: Vec<&str> = e.mcp_servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["figma", "figma-dev", "kicad"]);
         let figma = &e.mcp_servers[0];
-        assert!(figma.pin);
         let LocalMcpTransport::Stdio {
             command,
             args,
@@ -2928,8 +2917,8 @@ environment = "mcp"
             !format!("{figma:?}").contains("stdio\")"),
             "a plain value is not printed"
         );
+        // A `pin` left from before 0.334 still loads.
         let dev = &e.mcp_servers[1];
-        assert!(!dev.pin);
         assert!(
             matches!(&dev.transport, LocalMcpTransport::Http { url, headers }
             if url == "http://127.0.0.1:3845/mcp" && headers.len() == 1)
@@ -3008,7 +2997,6 @@ environment = "fw"
         let local = s.local_mcp.expect("local servers");
         assert_eq!(local.environment, "fw");
         assert_eq!(local.names(), ["figma", "github"]);
-        assert_eq!(local.pins, c.mcp_pins);
         assert_eq!(s.mcp_servers, ["wiki"], "the machine's github wins");
         assert!(
             start("other", true, false).local_mcp.is_none(),

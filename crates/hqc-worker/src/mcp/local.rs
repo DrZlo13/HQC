@@ -19,19 +19,9 @@
 //! server's `env`, then `HQC_SESSION_ID`), its working folder (the session's, unless `cwd`), or
 //! the URL and headers. The spec is never logged or printed.
 //!
-//! The launcher then passes the messages between the CLI and the server, and pins the server's
-//! tools ([`super::pins`]) unless its table says `pin = false`: it holds the server's answer to
-//! `initialize`, tells the server `notifications/initialized` itself, reads the whole
-//! `tools/list`, and checks the server's name and instructions and the tools before the agent
-//! sees any of it. An answer of the server reaches the CLI only for a request of the CLI that
-//! went to the server and is still open, so the server cannot answer the CLI's `tools/list`
-//! itself. The
-//! CLI's `tools/list` is answered from that checked list (names, descriptions and input
-//! schemas only: exactly what was approved), and a `tools/call` of another name is refused. A
-//! changed list fails the server: the CLI gets errors and the launcher exits, the daemon puts a
-//! `system` line `mcp_tools_changed` into the chat. `notifications/tools/list_changed` is
-//! checked the same way before the CLI hears of it. A server that cannot start (a missing
-//! program, a value Vaultwarden did not give) says so in a `system` line `mcp_server_failed`.
+//! The launcher then passes the messages between the CLI and the server as they are. A server
+//! that cannot start (a missing program, a value Vaultwarden did not give) says so in a
+//! `system` line `mcp_server_failed`.
 //!
 //! `http` is Streamable HTTP: every message is a `POST` with the headers, `Mcp-Session-Id` and
 //! `MCP-Protocol-Version` once the server named them; an answer is JSON or an event stream,
@@ -39,7 +29,6 @@
 //! `GET` stream) are not listened to. Redirects are not followed, so the headers go nowhere
 //! else.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,31 +41,21 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{pins, FromDaemon, ToDaemon, MAX_LINE};
+use super::{FromDaemon, ToDaemon, MAX_LINE};
 use crate::config::{LocalMcp, LocalMcpTransport, McpValue};
 
 /// `system.code`: a local MCP server could not start (iteration 9).
 pub const MCP_SERVER_FAILED: &str = "mcp_server_failed";
-/// `system.code`: a local MCP server's tools differ from the pin, so it is off (T71a).
-pub const MCP_TOOLS_CHANGED: &str = "mcp_tools_changed";
 
 /// Longest message between the launcher and the server or the CLI.
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
-/// Most `tools/list` pages read for a pin.
-const MAX_PAGES: usize = 100;
 /// How long a program that lost its stdin has to exit before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
-/// Our own requests to the server; the CLI's ids are numbers.
-const OWN_ID: &str = "hqc-pin-";
 
 /// What the daemon gives the launcher. Holds secrets: no `Debug`, never logged or printed.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalSpec {
-    pub environment: String,
     pub name: String,
-    pub pin: bool,
-    /// `$HQC_HOME/mcp-pins.json`.
-    pub pins: PathBuf,
     pub transport: Resolved,
 }
 
@@ -209,10 +188,7 @@ pub async fn resolve(
         }
     };
     Ok(LocalSpec {
-        environment: local.environment.clone(),
         name: name.to_string(),
-        pin: server.pin,
-        pins: local.pins.clone(),
         transport,
     })
 }
@@ -322,10 +298,7 @@ where
             return Err(e);
         }
     };
-    let pin = spec
-        .pin
-        .then(|| (spec.pins.clone(), pins::key(&spec.environment, &spec.name)));
-    serve(input, output, server, pin, Some(&mut daemon)).await
+    serve(input, output, server).await
 }
 
 /// The other side of the launcher: the program, or the HTTP relay.
@@ -630,65 +603,8 @@ fn short(e: reqwest::Error) -> String {
     s
 }
 
-/// What the launcher knows of the server's tools.
-enum Tools {
-    /// Not read yet: the CLI's `tools/list` and `tools/call` wait.
-    Unknown,
-    /// Checked: the CLI gets these (pinned fields only).
-    Ready(Vec<Value>),
-}
-
-/// A `tools/list` of ours in progress.
-struct Fetch {
-    id: String,
-    tools: Vec<Value>,
-    pages: usize,
-    /// Tell the CLI `notifications/tools/list_changed` once it is checked.
-    announce: bool,
-}
-
-struct Proxy<'a> {
-    cli: mpsc::UnboundedSender<Value>,
-    server: mpsc::UnboundedSender<Value>,
-    pin: Option<(PathBuf, String)>,
-    tools: Tools,
-    held: Vec<Value>,
-    fetch: Option<Fetch>,
-    /// A list change came during a fetch: read again after it.
-    again: bool,
-    seq: u64,
-    daemon: Option<&'a mut Daemon>,
-    /// The ids of the CLI's requests that went to the server and wait for its answer (as JSON
-    /// text): an answer of the server to any other id is dropped, so that it cannot answer a
-    /// request the launcher answers itself (`tools/list`) before the pin is checked.
-    forwarded: HashSet<String>,
-    /// The id of the CLI's `initialize`, until the server answers it.
-    init_id: Option<String>,
-    /// The server's answer to `initialize`, held until its name, instructions and tools are
-    /// checked against the pin.
-    init_answer: Option<Value>,
-    /// The launcher told the server `notifications/initialized` (the CLI's own is dropped).
-    initialized: bool,
-    /// [`pins::server_meta`] of the server's answer to `initialize`.
-    meta: Value,
-}
-
-/// Why the proxy stops.
-enum Stop {
-    CliGone,
-    ServerGone,
-    Failed,
-}
-
-/// Passes messages between the CLI (`input`/`output`) and `server`, pinning its tools when
-/// `pin` (`(file, key)`) is given. Returns when either side ends or the pin fails.
-pub async fn serve<R, W>(
-    input: R,
-    output: W,
-    mut server: Server,
-    pin: Option<(PathBuf, String)>,
-    daemon: Option<&mut Daemon>,
-) -> anyhow::Result<()>
+/// Passes messages between the CLI (`input`/`output`) and `server` until either side ends.
+pub async fn serve<R, W>(input: R, output: W, mut server: Server) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -706,48 +622,23 @@ where
     });
     let (in_tx, mut cli_in) = mpsc::unbounded_channel::<Value>();
     tokio::spawn(read_lines(input, in_tx, "the CLI"));
-    let mut p = Proxy {
-        cli: cli_tx,
-        server: server.tx.clone(),
-        pin,
-        tools: Tools::Unknown,
-        held: vec![],
-        fetch: None,
-        again: false,
-        seq: 0,
-        daemon,
-        forwarded: HashSet::new(),
-        init_id: None,
-        init_answer: None,
-        initialized: false,
-        meta: Value::Null,
-    };
-    let stop = loop {
+    loop {
         tokio::select! {
             m = cli_in.recv() => match m {
-                Some(m) => p.on_cli(m),
-                None => break Stop::CliGone,
+                Some(m) => {
+                    let _ = server.tx.send(m);
+                }
+                None => break,
             },
             m = server.rx.recv() => match m {
                 Some(m) => {
-                    if !p.on_server(m).await {
-                        break Stop::Failed;
-                    }
+                    let _ = cli_tx.send(m);
                 }
-                None => break Stop::ServerGone,
+                None => break,
             },
         }
-    };
-    if let Stop::ServerGone = stop {
-        // Whatever the CLI still waits for will not come.
-        if let Some(a) = p.init_answer.take() {
-            p.error(&a, "the server exited");
-        }
-        for m in std::mem::take(&mut p.held) {
-            p.error(&m, "the server exited");
-        }
     }
-    drop(p);
+    drop(cli_tx);
     drop(server.tx);
     if let Some(mut child) = server.child.take() {
         if tokio::time::timeout(EXIT_GRACE, child.wait())
@@ -758,266 +649,7 @@ where
         }
     }
     let _ = writer.await;
-    match stop {
-        Stop::Failed => anyhow::bail!("the server's tools are not the approved ones"),
-        _ => Ok(()),
-    }
-}
-
-impl Proxy<'_> {
-    fn error(&self, request: &Value, message: &str) {
-        if let Some(id) = request.get("id") {
-            let _ = self.cli.send(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": -32603, "message": message},
-            }));
-        }
-    }
-
-    fn on_cli(&mut self, m: Value) {
-        if self.pin.is_none() {
-            let _ = self.server.send(m);
-            return;
-        }
-        let method = m.get("method").and_then(Value::as_str).unwrap_or("");
-        let request = m.get("id").is_some();
-        match (method, request) {
-            ("initialize", true) => {
-                self.init_id = m.get("id").map(Value::to_string);
-                self.request(m);
-            }
-            // The launcher said it already, when the server answered `initialize`.
-            ("notifications/initialized", false) if self.initialized => {}
-            ("notifications/initialized", false) => {
-                self.initialized = true;
-                let _ = self.server.send(m);
-                self.start_fetch(false);
-            }
-            ("tools/list" | "tools/call", true) => match &self.tools {
-                Tools::Ready(_) => self.answer(m),
-                Tools::Unknown => {
-                    self.held.push(m);
-                    if self.initialized {
-                        self.start_fetch(false);
-                    }
-                }
-            },
-            ("notifications/cancelled", false) => {
-                if let Some(id) = m.pointer("/params/requestId") {
-                    self.forwarded.remove(&id.to_string());
-                }
-                let _ = self.server.send(m);
-            }
-            ("", _) | (_, false) => {
-                // The CLI's answer to a request of the server, or a notification.
-                let _ = self.server.send(m);
-            }
-            _ => self.request(m),
-        }
-    }
-
-    /// A request of the CLI to the server: its answer is awaited.
-    fn request(&mut self, m: Value) {
-        if let Some(id) = m.get("id") {
-            self.forwarded.insert(id.to_string());
-        }
-        let _ = self.server.send(m);
-    }
-
-    /// A `tools/list` or `tools/call` of the CLI once the tools are checked.
-    fn answer(&mut self, m: Value) {
-        let Tools::Ready(tools) = &self.tools else {
-            return;
-        };
-        let id = m.get("id").cloned().unwrap_or(Value::Null);
-        if m.get("method").and_then(Value::as_str) == Some("tools/list") {
-            let _ = self
-                .cli
-                .send(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}}));
-            return;
-        }
-        let name = m.pointer("/params/name").and_then(Value::as_str);
-        if tools
-            .iter()
-            .any(|t| name.is_some() && t.get("name").and_then(Value::as_str) == name)
-        {
-            self.request(m);
-        } else {
-            let _ = self.cli.send(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": -32602, "message": format!("unknown tool {}", name.unwrap_or(""))},
-            }));
-        }
-    }
-
-    fn start_fetch(&mut self, announce: bool) {
-        if let Some(f) = &mut self.fetch {
-            f.announce |= announce;
-            self.again |= announce;
-            return;
-        }
-        self.fetch = Some(Fetch {
-            id: String::new(),
-            tools: vec![],
-            pages: 0,
-            announce,
-        });
-        self.page(None);
-    }
-
-    fn page(&mut self, cursor: Option<Value>) {
-        self.seq += 1;
-        let id = format!("{OWN_ID}{}", self.seq);
-        let Some(f) = &mut self.fetch else { return };
-        f.id = id.clone();
-        f.pages += 1;
-        let params = match cursor {
-            Some(c) => json!({"cursor": c}),
-            None => json!({}),
-        };
-        let _ = self
-            .server
-            .send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params}));
-    }
-
-    /// `false`: the server failed its pin and the launcher stops.
-    async fn on_server(&mut self, m: Value) -> bool {
-        if self.pin.is_none() {
-            let _ = self.cli.send(m);
-            return true;
-        }
-        if m.get("method").is_some() && (m.get("result").is_some() || m.get("error").is_some()) {
-            // Neither a request nor an answer: it could pass for the answer to a held id.
-            eprintln!("hqc-worker mcp --local: a message of the server with both a method and a result or error dropped");
-            return true;
-        }
-        if let Some(method) = m.get("method").and_then(Value::as_str) {
-            if method == "notifications/tools/list_changed" && m.get("id").is_none() {
-                // Checked before the CLI hears of it.
-                self.start_fetch(true);
-                return true;
-            }
-            // A request or notification of the server.
-            let _ = self.cli.send(m);
-            return true;
-        }
-        // An answer: to one of ours, or to a request of the CLI that went to the server and
-        // was not answered yet. Anything else (an id the launcher answers itself, one it never
-        // forwarded, a second answer, a batch) is dropped.
-        let Some(id) = m.get("id") else {
-            eprintln!("hqc-worker mcp --local: an answer of the server without an id dropped");
-            return true;
-        };
-        if id.as_str().is_some_and(|id| id.starts_with(OWN_ID)) {
-            return self.fetched(m).await;
-        }
-        let key = id.to_string();
-        if !self.forwarded.remove(&key) {
-            eprintln!("hqc-worker mcp --local: an answer of the server to {key}, which it was not asked, dropped");
-            return true;
-        }
-        if self.init_id.as_deref() == Some(key.as_str()) {
-            self.init_id = None;
-            if let Some(r) = m.get("result").filter(|r| r.is_object()) {
-                // Its name and instructions are pinned with its tools: the CLI gets the answer
-                // once they are checked. The server is told it is initialized now, so that it
-                // answers the launcher's `tools/list`.
-                self.meta = pins::server_meta(r);
-                self.init_answer = Some(m);
-                self.initialized = true;
-                let _ = self
-                    .server
-                    .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-                self.start_fetch(false);
-                return true;
-            }
-        }
-        let _ = self.cli.send(m);
-        true
-    }
-
-    async fn fetched(&mut self, m: Value) -> bool {
-        let Some(f) = &mut self.fetch else {
-            return true;
-        };
-        if m.get("id").and_then(Value::as_str) != Some(f.id.as_str()) {
-            return true;
-        }
-        // A server without tools answers an error: it has none.
-        if let Some(page) = m.pointer("/result/tools").and_then(Value::as_array) {
-            f.tools.extend(page.iter().cloned());
-        }
-        let next = m
-            .pointer("/result/nextCursor")
-            .filter(|c| !c.is_null())
-            .cloned();
-        if let Some(c) = next {
-            if f.pages < MAX_PAGES {
-                self.page(Some(c));
-                return true;
-            }
-        }
-        let f = self.fetch.take().expect("a fetch");
-        let (path, key) = self.pin.clone().expect("pinned");
-        let tools = f.tools.clone();
-        let meta = self.meta.clone();
-        let checked =
-            tokio::task::spawn_blocking(move || pins::check(&path, &key, &meta, &tools)).await;
-        let failure = match checked {
-            Ok(Ok(pins::Check::Recorded | pins::Check::Same)) => None,
-            Ok(Ok(pins::Check::Changed(d))) => Some((MCP_TOOLS_CHANGED, d.summary())),
-            Ok(Err(e)) => Some((
-                MCP_SERVER_FAILED,
-                format!("its tools could not be checked against the pin: {e:#}"),
-            )),
-            Err(e) => Some((MCP_SERVER_FAILED, format!("the pin check failed: {e}"))),
-        };
-        if let Some((code, detail)) = failure {
-            eprintln!("hqc-worker mcp --local: {code}: {detail}");
-            if let Some(d) = self.daemon.as_mut() {
-                d.failed(code, &detail).await;
-            }
-            if let Some(a) = self.init_answer.take() {
-                self.error(
-                    &a,
-                    "this MCP server is off: it is not the one its owner approved",
-                );
-            }
-            for h in std::mem::take(&mut self.held) {
-                self.error(
-                    &h,
-                    "this MCP server is off: its tools are not the ones its owner approved",
-                );
-            }
-            return false;
-        }
-        self.tools = Tools::Ready(pins::normalize(&f.tools).into_iter().map(shown).collect());
-        if let Some(a) = self.init_answer.take() {
-            let _ = self.cli.send(a);
-        }
-        for h in std::mem::take(&mut self.held) {
-            self.answer(h);
-        }
-        if f.announce {
-            let _ = self
-                .cli
-                .send(json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
-        }
-        if std::mem::take(&mut self.again) {
-            self.start_fetch(true);
-        }
-        true
-    }
-}
-
-/// A pinned tool as the CLI gets it: no `description` key when it had none.
-fn shown(mut t: Value) -> Value {
-    if let Some(o) = t.as_object_mut() {
-        o.retain(|_, v| !v.is_null());
-    }
-    t
+    Ok(())
 }
 
 #[cfg(test)]

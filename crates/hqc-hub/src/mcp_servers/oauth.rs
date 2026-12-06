@@ -4,7 +4,7 @@
 //! - Discovery: the server's `401` names its protected-resource metadata (RFC 9728), else the
 //!   well-known paths are tried; that names the authorization server, whose metadata (RFC 8414,
 //!   or OpenID's) gives the endpoints. Every URL is https (http only to loopback) and goes
-//!   through the same address checks as the server's.
+//!   through the same client as the server's (no redirects, no proxy).
 //! - Dynamic client registration (RFC 7591) when the owner gave no client id and the server
 //!   offers it.
 //! - `POST /api/mcp/servers/{id}/sign_in` answers the page to open; the state (bound to the owner,
@@ -176,7 +176,7 @@ pub(super) async fn bearer(app: &AppState, id: Uuid, force: bool) -> Result<Stri
         ("refresh_token", refresh),
         ("resource", r.url.clone()),
     ];
-    let t = match token_request(app, &meta, &client_id, s.client_secret.as_deref(), form).await {
+    let t = match token_request(&meta, &client_id, s.client_secret.as_deref(), form).await {
         Ok(t) => t,
         Err(e) => {
             let _ = sqlx::query(
@@ -232,13 +232,12 @@ fn form_body(pairs: &[(&str, String)]) -> String {
 
 /// A token request; the client authenticates in the body or with basic auth, as the server takes.
 async fn token_request(
-    app: &AppState,
     meta: &Meta,
     client_id: &str,
     secret: Option<&str>,
     mut form: Vec<(&str, String)>,
 ) -> Result<Tokens, UpErr> {
-    let http = client_for(app, &meta.token_endpoint, Duration::from_secs(30)).await?;
+    let http = client_for(&meta.token_endpoint, Duration::from_secs(30))?;
     let basic = secret.is_some()
         && meta
             .token_auth_methods
@@ -279,9 +278,9 @@ async fn token_request(
         .map_err(|_| UpErr::Unavailable("the token endpoint gave no access token".into()))
 }
 
-async fn get_json(app: &AppState, url: &str) -> Option<Value> {
+async fn get_json(url: &str) -> Option<Value> {
     check_url(url).ok()?;
-    let http = client_for(app, url, Duration::from_secs(20)).await.ok()?;
+    let http = client_for(url, Duration::from_secs(20)).ok()?;
     let r = http
         .get(url)
         .header("accept", "application/json")
@@ -357,12 +356,12 @@ fn split(url: &str) -> Option<(String, String)> {
 }
 
 /// The server's authorization server and its endpoints.
-async fn discover(app: &AppState, r: &Row) -> Result<Meta, UpErr> {
+async fn discover(r: &Row) -> Result<Meta, UpErr> {
     let no = |m: &str| UpErr::Unavailable(format!("OAuth discovery: {m}"));
     let (origin, path) = split(&r.url).ok_or_else(|| no("a bad url"))?;
     // The `401` of an unauthenticated request names the resource metadata.
     let mut candidates = vec![];
-    if let Ok(http) = client_for(app, &r.url, Duration::from_secs(20)).await {
+    if let Ok(http) = client_for(&r.url, Duration::from_secs(20)) {
         let probe = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
             "protocolVersion": super::PROTOCOL, "capabilities": {},
             "clientInfo": {"name": "hqc", "version": env!("CARGO_PKG_VERSION")}}});
@@ -389,7 +388,7 @@ async fn discover(app: &AppState, r: &Row) -> Result<Meta, UpErr> {
     candidates.push(format!("{origin}/.well-known/oauth-protected-resource"));
     let mut prm = None;
     for c in candidates {
-        if let Some(v) = get_json(app, &c).await {
+        if let Some(v) = get_json(&c).await {
             prm = Some(v);
             break;
         }
@@ -409,7 +408,7 @@ async fn discover(app: &AppState, r: &Row) -> Result<Meta, UpErr> {
         format!("{is_origin}/.well-known/openid-configuration{is_path}"),
         format!("{is_origin}{is_path}/.well-known/openid-configuration"),
     ] {
-        if let Some(v) = get_json(app, &c).await {
+        if let Some(v) = get_json(&c).await {
             as_meta = Some(v);
             break;
         }
@@ -468,11 +467,7 @@ async fn discover(app: &AppState, r: &Row) -> Result<Meta, UpErr> {
 
 /// A server that answered `401`: it signs in with OAuth when it names protected-resource
 /// metadata (in `WWW-Authenticate` or at the well-known path) that names an authorization server.
-pub(super) async fn offers_oauth(
-    app: &AppState,
-    url: &str,
-    www_authenticate: Option<&str>,
-) -> bool {
+pub(super) async fn offers_oauth(url: &str, www_authenticate: Option<&str>) -> bool {
     let Some((origin, path)) = split(url) else {
         return false;
     };
@@ -485,7 +480,7 @@ pub(super) async fn offers_oauth(
     ));
     candidates.push(format!("{origin}/.well-known/oauth-protected-resource"));
     for c in candidates {
-        if let Some(v) = get_json(app, &c).await {
+        if let Some(v) = get_json(&c).await {
             return v
                 .get("authorization_servers")
                 .and_then(Value::as_array)
@@ -493,12 +488,9 @@ pub(super) async fn offers_oauth(
         }
     }
     // An older server: its own authorization-server metadata at its origin.
-    get_json(
-        app,
-        &format!("{origin}/.well-known/oauth-authorization-server"),
-    )
-    .await
-    .is_some()
+    get_json(&format!("{origin}/.well-known/oauth-authorization-server"))
+        .await
+        .is_some()
 }
 
 /// `name="value"` or `name=value` of a `WWW-Authenticate` header.
@@ -559,7 +551,7 @@ pub async fn sign_in(
             "this server signs in with headers".into(),
         ));
     }
-    let meta = discover(&app, &r).await.map_err(|e| bad(e, &r.name))?;
+    let meta = discover(&r).await.map_err(|e| bad(e, &r.name))?;
     // The server now names another authorization server than it was signed in with: its client
     // and tokens are not for that one. The owner looks and sets the server again (which forgets
     // them) before anything goes there.
@@ -590,9 +582,7 @@ pub async fn sign_in(
                     "the server offers no client registration: give a client id".into(),
                 )
             })?;
-            let http = client_for(&app, &reg, Duration::from_secs(20))
-                .await
-                .map_err(|e| bad(e, &r.name))?;
+            let http = client_for(&reg, Duration::from_secs(20)).map_err(|e| bad(e, &r.name))?;
             let resp = http
                 .post(&reg)
                 .json(&json!({
@@ -783,7 +773,7 @@ pub async fn callback(
         ("code_verifier", p.verifier),
         ("resource", r.url.clone()),
     ];
-    let t = match token_request(&app, &meta, &client_id, s.client_secret.as_deref(), form).await {
+    let t = match token_request(&meta, &client_id, s.client_secret.as_deref(), form).await {
         Ok(t) => t,
         Err(e) => return page("Not signed in", &e.to_mcp(&r.name).message),
     };

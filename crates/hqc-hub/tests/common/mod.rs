@@ -309,7 +309,6 @@ impl TestHub {
             client_ip_header: None,
             mcp: hqc_hub::config::McpConfig {
                 key: Some([7u8; 32]),
-                allow_private: true,
             },
         };
         configure(&mut config);

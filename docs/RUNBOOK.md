@@ -117,7 +117,6 @@ The hub is configured by environment variables only; it takes a single command-l
 | `HQC_ASR_MODEL` | no | the transcription model the hub names to the recognizer: `session.audio.input.transcription.model` in the OpenAI dialect, the top-level `model` of `session.update` in the vLLM dialect (which refuses audio without it). For OpenAI, `gpt-live-transcribe`: by OpenAI's guide it returns words as the speech arrives; with another OpenAI model the words may come only after the dictation is stopped (not checked) |
 | `HQC_ASR_KEY` | no | the key of the recognizer, sent as `Authorization: Bearer` on the handshake, for every user of the hub; never logged or shown by the hub, but the WebSocket library prints the handshake with it at `TRACE`, so do not run with `RUST_LOG=trace`; keep it in the stack's secrets, not in the URL |
 | `HQC_MCP_KEY` | no | 32 random bytes, base64 or 64 hex digits (`openssl rand -base64 32`): the key the headers (tokens) of the owners' remote MCP servers are sealed with in the database (SPEC 0.235). Without it the hub keeps no MCP server that needs a header (`422 mcp_key_missing`); with another key the stored headers cannot be read and must be set again. Keep it out of the database backups |
-| `HQC_MCP_ALLOW_PRIVATE` | no | `1`: a remote MCP server's URL may lead to a private or loopback address (a wiki or Portainer in the home network). Off by default, so that an entry cannot make the hub reach its own network |
 | `RUST_LOG` | no, `info` | log level (`tracing`), e.g. `hqc_hub=debug` |
 
 There is no master key for `api_keys` (§3, §20) in iteration 1: user keys are not stored.
@@ -1018,7 +1017,6 @@ command = "npx"                                   # absolute, or found in the wo
 args = ["-y", "figma-developer-mcp@0.6.4", "--stdio"]
 env = { FIGMA_API_KEY = { vault = "figma token" } }   # or a plain value; `field = "..."` optional
 # cwd = "/abs/folder"                             # default: the session's working folder
-# pin = false                                     # see below
 
 [environments.firmware.mcp_servers.figma-dev]
 type = "http"
@@ -1040,13 +1038,9 @@ url = "http://127.0.0.1:3845/mcp"
   can still read what a server it can talk to was given (the running server's environment, or
   `rbw get` itself), as it can an environment's `env` or a provider's key. A real boundary needs
   another OS user.
-- **Pinning.** The first start records the server's name and instructions and its tools (names,
-  descriptions, input schemas) in `~/.hqc/mcp-pins.json`. When an update changes them, the server is off in every session
-  and the chat says `The MCP server figma is off: its tools changed ... hqc-worker mcp approve
-  firmware/figma`. On this machine run that command: it prints every new or changed
-  description and schema (read them: that is where a prompt injection would be) and asks
-  before pinning. `hqc-worker mcp pins` lists the pins and the servers waiting. For a server
-  that updates itself on purpose (`uvx`/`npx` without a version) put `pin = false` in its table.
+- The tools are not pinned (since SPEC 0.334): an update of a server reaches the agents at its
+  next start. A `pin = …` line left in a table is ignored, and `~/.hqc/mcp-pins.json` from an
+  older worker means nothing: delete it. `hqc-worker mcp approve` and `mcp pins` are gone.
 - A server that cannot start (program missing, `rbw` locked or the entry missing) puts
   `The MCP server <name> of this machine could not start: <why>` into the chat; the session
   goes on without it.

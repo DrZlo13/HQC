@@ -37,8 +37,7 @@ enum Cmd {
     /// Run the daemon (SPEC §2).
     Run,
     /// Serve the hqc MCP server over stdio for one session (SPEC §7.2); spawned by runtimes,
-    /// with the session token in `HQC_SESSION_TOKEN`. `approve` and `pins` manage the pins of
-    /// the local MCP servers' tools.
+    /// with the session token in `HQC_SESSION_TOKEN`.
     #[command(args_conflicts_with_subcommands = true)]
     Mcp {
         #[command(subcommand)]
@@ -68,17 +67,6 @@ enum McpCmd {
     /// `hqc-mcp` in `$HQC_HOME/bin`.
     #[command(flatten)]
     Script(hqc_worker::mcp::script::Cmd),
-    /// Show how the tools of a local MCP server changed since they were pinned, and pin the
-    /// new ones, so that its sessions get the server again.
-    Approve {
-        /// `<environment>/<server>`, as the chat's line and `hqc-worker mcp pins` name it.
-        server: String,
-        /// Pin without asking.
-        #[arg(long)]
-        yes: bool,
-    },
-    /// The pinned local MCP servers and those whose tools changed.
-    Pins,
 }
 
 #[derive(Subcommand)]
@@ -187,17 +175,10 @@ async fn run_worker() -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Run => run(logs).await,
-        Cmd::Mcp { cmd: Some(cmd), .. } => {
-            let pins = || -> anyhow::Result<_> {
-                Ok(config::hqc_home()?.join(hqc_worker::mcp::pins::FILE))
-            };
-            match cmd {
-                McpCmd::Script(cmd) => std::process::exit(hqc_worker::mcp::script::run(cmd, None)),
-                McpCmd::Pins => print!("{}", hqc_worker::mcp::pins::list(&pins()?)?),
-                McpCmd::Approve { server, yes } => approve(&pins()?, &server, yes)?,
-            }
-            Ok(())
-        }
+        Cmd::Mcp {
+            cmd: Some(McpCmd::Script(cmd)),
+            ..
+        } => std::process::exit(hqc_worker::mcp::script::run(cmd, None)),
         Cmd::Mcp {
             cmd: None,
             socket,
@@ -219,7 +200,7 @@ async fn run_worker() -> anyhow::Result<()> {
                 )
                 .await;
                 // The read of stdin blocks a thread the runtime would wait for at its end: a
-                // launcher that stops before the CLI closes its stdin (a failed pin) exits now.
+                // launcher that stops before the CLI closes its stdin (a failed start) exits now.
                 if let Err(e) = &r {
                     eprintln!("hqc-worker mcp --local {name}: {e:#}");
                 }
@@ -255,32 +236,6 @@ async fn run_worker() -> anyhow::Result<()> {
             Ok(())
         }
     }
-}
-
-/// `hqc-worker mcp approve <env>/<server>`: shows the change and pins it once the owner agrees.
-fn approve(path: &std::path::Path, key: &str, yes: bool) -> anyhow::Result<()> {
-    use std::io::{BufRead, IsTerminal, Write};
-    let Some((change, sha256)) = hqc_worker::mcp::pins::pending(path, key)? else {
-        println!("{key}: its tools have not changed since they were pinned; nothing to approve");
-        return Ok(());
-    };
-    println!("The tools of {key} changed since they were pinned: {change}");
-    if !yes {
-        if !std::io::stdin().is_terminal() {
-            anyhow::bail!("not pinned: run it in a terminal to answer, or pass --yes");
-        }
-        print!("Pin these tools, so that agents get them? [y/N] ");
-        std::io::stdout().flush()?;
-        let mut answer = String::new();
-        std::io::stdin().lock().read_line(&mut answer)?;
-        if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            println!("not pinned: the server stays off");
-            return Ok(());
-        }
-    }
-    hqc_worker::mcp::pins::approve(path, key, &sha256)?;
-    println!("pinned: the next start of {key} in a session gets these tools");
-    Ok(())
 }
 
 async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {

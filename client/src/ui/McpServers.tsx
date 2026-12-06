@@ -94,8 +94,7 @@ function LocalServers({ local }: { local: LocalMcpServer[] }) {
       <h3>On machines</h3>
       <p class="muted">
         MCP servers that run on a worker, given to the sessions of one of its environments. They are declared on that machine,
-        in worker.toml under <span class="mono">{LOCAL_HOWTO}</span>, and cannot be changed here; their tools are pinned, and a
-        change waits for <span class="mono">hqc-worker mcp approve</span> there.
+        in worker.toml under <span class="mono">{LOCAL_HOWTO}</span>, and cannot be changed here.
       </p>
       {local.length === 0 ? (
         <p class="empty-inline">None.</p>

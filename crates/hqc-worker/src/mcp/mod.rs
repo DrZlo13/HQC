@@ -30,7 +30,6 @@ pub mod attach;
 pub mod card;
 pub mod daemon;
 pub mod local;
-pub mod pins;
 pub mod procs;
 pub mod publish;
 pub mod script;
@@ -103,8 +102,8 @@ pub enum ToDaemon {
     /// The launcher of the session's local MCP server `server` (iteration 9) asks for its
     /// resolved spec ([`local::LocalSpec`]), answered with [`FromDaemon::Result`].
     Local { id: u64, server: String },
-    /// The launcher's server failed (`code` [`local::MCP_SERVER_FAILED`] or
-    /// [`local::MCP_TOOLS_CHANGED`]); the daemon puts a `system` line into the chat.
+    /// The launcher's server failed (`code` [`local::MCP_SERVER_FAILED`]); the daemon puts a
+    /// `system` line into the chat.
     LocalFailed {
         server: String,
         code: String,

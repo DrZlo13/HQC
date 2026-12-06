@@ -624,7 +624,12 @@ describe('in the chat', () => {
     for (const [i, emoji] of ['👎', '✋', '❓', '👌'].entries()) {
       // The piece again, now in the tint a reaction made of it, a chip after it.
       await select(i ? textNode('paragraph') : textNode('Second paragraph here.'), i ? 0 : 7, i ? 9 : 16);
-      await act(async () => void press(emoji).click());
+      // The press takes the selection away on a timer, after the chat has drawn the tint: the next
+      // piece is selected once it has.
+      await act(async () => {
+        press(emoji).click();
+        await sleep(0);
+      });
     }
     expect(api.input.mock.calls.map((c) => [c[1], c[4].emoji])).toEqual([
       ['> paragraph\n\n👎 — Done badly: I disagree with the decision', '👎'],

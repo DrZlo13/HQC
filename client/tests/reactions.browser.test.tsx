@@ -222,6 +222,33 @@ for (const look of LOOKS)
         expect(main!.querySelector('.rx-line .rx-frag')!.textContent).toBe('«temperature»');
       });
 
+    // WebKit on a Mac, its selection cleared and then, before its next paint, the selected text
+    // replaced, keeps painting the selection on what of that text stays; the Linux WebKit here paints
+    // it right, so the order is what is checked: when the tinted piece comes the selection is not
+    // cleared yet (replacing the text has collapsed it to a caret, which the panel takes away after).
+    it('takes the selection away only after the piece is rendered tinted', async () => {
+      const feed = await open(SESSION, 1280, 900, look);
+      const word = rectOf(textNode(feed, WORD), WORD);
+      const y = word.top + word.height / 2;
+      await commands.drag([
+        { x: word.left + 1, y },
+        { x: word.right - 1, y },
+      ]);
+      await vi.waitFor(() => expect(panel(), 'the panel').not.toBeNull());
+      let atTint: number | undefined;
+      const watch = new MutationObserver(() => {
+        if (atTint === undefined && feed.querySelector('.msg-agent .rx-tint')) atTint = getSelection()!.rangeCount;
+      });
+      watch.observe(feed, { childList: true, subtree: true });
+      // Not in `act`: the chat renders when it would on a press, in a microtask.
+      panel()!.querySelector<HTMLElement>('.rx-em')!.click();
+      await frames();
+      watch.disconnect();
+      expect(atTint, 'ranges of the selection when the tinted piece came').toBe(1);
+      expect(getSelection()!.rangeCount).toBe(0);
+      expect(panel()).toBeNull();
+    });
+
     for (const theme of ['warm', 'graphite_light'] as Theme[])
       it(`has the panel's box and the tint in the colours of the ${theme} theme`, async () => {
         const feed = await open(SESSION, 1280, 900, look, theme);

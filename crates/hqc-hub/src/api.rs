@@ -860,6 +860,19 @@ pub(crate) async fn workspace_insert(
     }
 }
 
+/// [`workspace_insert`] inside the caller's transaction, which commits the new workspace.
+pub(crate) async fn workspace_insert_in(
+    app: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    n: db::NewWorkspace<'_>,
+) -> ApiResult<db::WorkspaceRow> {
+    let path = n.path.to_string();
+    match db::create_workspace_in(tx, n).await? {
+        db::WorkspaceInsert::Created(ws) => Ok(ws),
+        db::WorkspaceInsert::Conflict(x) => Err(workspace_conflict(app, &path, &x).await?),
+    }
+}
+
 /// `409 workspace_conflict` for `path` that equals, lies inside or contains workspace `x`.
 pub(crate) async fn workspace_conflict(
     app: &AppState,
@@ -1081,21 +1094,54 @@ pub struct MoveSession {
     /// The worker makes a missing folder, as for `POST /api/workspaces`.
     #[serde(default)]
     pub create: bool,
+    /// Another worker of the user's: the session moves to that machine ([`crate::transfers`]).
+    /// Absent, or the session's own: a move to a folder of its worker.
+    pub worker_id: Option<Uuid>,
 }
 
-/// `POST /api/sessions/{id}/move` {path, project?, create?} (SPEC §6): the session continues
-/// in another folder of its worker, in another project ([`crate::moves`]); the response is
-/// the session object. No input is queued: the session goes on with the next one.
+/// `POST /api/sessions/{id}/move` {path, project?, create?, worker_id?} (SPEC §6): the session
+/// continues in another folder of its worker, in another project ([`crate::moves`]); the response
+/// is the session object. No input is queued: the session goes on with the next one. With
+/// `worker_id` of another worker the move is [`crate::transfers`]: `202`, the session object with
+/// its `move`, and the move goes on by itself; the folder must exist there (`create` is refused).
 pub async fn move_session(
     State(app): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(b): Json<MoveSession>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<impl IntoResponse> {
     let s = session_for(&app, &user, id, Action::Manage).await?;
+    if let Some(to) = b.worker_id.filter(|w| Some(*w) != s.worker_id) {
+        if b.create {
+            return Err(ApiError::BadRequest(
+                "a folder is not made on another machine: it must exist there".into(),
+            ));
+        }
+        crate::transfers::begin(
+            &app,
+            &s,
+            crate::transfers::Request {
+                to_worker: to,
+                path: b.path,
+                project: b.project,
+                from_agent: false,
+                turn: None,
+                decided: None,
+            },
+        )
+        .await?;
+        let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!(state::view(&app, user.id, s).await?)),
+        ));
+    }
     let project = b.project.as_deref();
     let m = crate::moves::move_session(&app, &s, &b.path, project, b.create, None).await?;
-    Ok(Json(json!(state::view(&app, user.id, m.session).await?)))
+    Ok((
+        StatusCode::OK,
+        Json(json!(state::view(&app, user.id, m.session).await?)),
+    ))
 }
 
 // ---------------------------------------------------------------- sessions
@@ -1808,6 +1854,7 @@ pub async fn fork_session(
 ) -> ApiResult<impl IntoResponse> {
     let s = session_for(&app, &user, id, Action::Manage).await?;
     not_system(&s)?;
+    crate::transfers::refuse_if_moving(&app, id)?;
     let new = crate::fork::fork(&app, &s, b.event_id).await?;
     let v = state::view(&app, user.id, new).await?;
     Ok((StatusCode::CREATED, Json(json!(v))))
@@ -2938,6 +2985,7 @@ pub async fn restart(
     let s = session_for(&app, &user, id, Action::Write).await?;
     not_system(&s)?;
     driven_from_hqc(&s)?;
+    crate::transfers::refuse_if_moving(&app, id)?;
     let sent = restart_agent(&app, &s).await;
     Ok(Json(json!({ "sent": sent })))
 }

@@ -55,6 +55,7 @@ pub mod skills;
 pub mod spawn;
 pub mod state;
 pub mod titles;
+pub mod transfers;
 pub mod voice;
 pub mod watchdog;
 pub mod worker_ws;
@@ -224,7 +225,11 @@ pub fn router(app: AppState) -> Router {
         .route("/api/workers/{id}/dirs", get(api::worker_dirs))
         .route("/api/workers/{id}/candidates", get(api::worker_candidates))
         .route("/api/sessions/{id}/takeover", post(api::takeover))
-        .route("/api/sessions/{id}/move", post(api::move_session))
+        .route(
+            "/api/sessions/{id}/move",
+            post(api::move_session).delete(transfers::clear),
+        )
+        .route("/api/sessions/{id}/move/size", get(transfers::size))
         .route("/api/sessions/{id}/fork", post(api::fork_session))
         .route("/api/push/vapid", get(api::vapid))
         .route(
@@ -257,6 +262,12 @@ pub fn router(app: AppState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/worker/artifacts/{id}", get(artifacts::for_worker))
+        .route(
+            "/worker/transfers/{transfer_id}/parts/{n}",
+            axum::routing::put(transfers::put_part)
+                .get(transfers::get_part)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/worker/skills/{sha256}", get(skills::for_worker))
         .route(
             "/api/schedules",
@@ -297,7 +308,8 @@ pub fn service(
 
 /// Build the hub state over a migrated pool and start its background tasks. Before it returns,
 /// so before the hub serves anything, it finds the moves and the publications the previous
-/// process left ([`moves::left_on_start`], [`publish::left_on_start`]).
+/// process left ([`moves::left_on_start`], [`publish::left_on_start`]) and removes the parts of
+/// the moves it did not finish ([`transfers::clean_on_start`]).
 pub async fn start(db: PgPool, config: Config, push: Arc<dyn push::PushSender>) -> AppState {
     run(AppState::new(db, config, push)).await
 }
@@ -313,6 +325,7 @@ pub async fn start_with_apns(
 }
 
 async fn run(app: AppState) -> AppState {
+    transfers::clean_on_start(&app).await;
     moves::left_on_start(&app).await;
     publish::left_on_start(&app).await;
     cards::left_on_start(&app).await;

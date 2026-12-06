@@ -1,0 +1,17 @@
+{
+  "id": "h-63",
+  "type": "session.import",
+  "payload": {
+    "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+    "request_id": "h-63",
+    "transfer_id": "0199f3a2-7c10-7000-8000-0000000000b1",
+    "runtime_session_id": "0199f3a2-7c10-7000-8000-0000000000aa",
+    "workspace_path": "/srv/work/hqc",
+    "bytes": 757498474,
+    "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "part_bytes": 16777216,
+    "title": "Fix the migration",
+    "custom_title": "Migration",
+    "last_prompt": "0199f3a2-7c10-7000-8000-000000000120"
+  }
+}

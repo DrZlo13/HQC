@@ -72,6 +72,11 @@ pub enum Reply {
     Rules {
         workspace_id: Uuid,
     },
+    /// The `session.kill` of a move to another worker ([`crate::transfers`]): its `ack` (or
+    /// `error`) wakes the move, which waits for the agent to be gone.
+    Kill {
+        done: Arc<Notify>,
+    },
     Other,
 }
 
@@ -1110,6 +1115,10 @@ async fn on_ack(app: &AppState, conn: &Arc<WorkerConn>, id: &str, a: Ack) -> any
         Some(Reply::Rules { workspace_id }) => {
             crate::rules::answered(app, workspace_id, false).await
         }
+        Some(Reply::Kill { done }) => {
+            done.notify_one();
+            Ok(())
+        }
         // The outcome comes as `workspace.created`.
         Some(Reply::WorkspaceCreate { .. })
         | Some(Reply::SideQuestion { .. })
@@ -1156,6 +1165,11 @@ async fn on_error(
         }) => {
             conn.side_closed(session_id, event_id);
             crate::side::answer_error(app, session_id, event_id, &e.message).await
+        }
+        Some(Reply::Kill { done }) => {
+            tracing::warn!(worker_id = %conn.worker_id, code = %e.code, message = %e.message, "worker refused session.kill");
+            done.notify_one();
+            Ok(())
         }
         Some(Reply::Rules { workspace_id }) if e.code == error_code::WORKSPACE_MISSING => {
             tracing::info!(worker_id = %conn.worker_id, %workspace_id, "workspace folder missing on the worker");

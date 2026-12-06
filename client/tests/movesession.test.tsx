@@ -8,11 +8,11 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Api, ApiError } from '../src/api';
+import { Api, ApiError, type WorkerInfo } from '../src/api';
 import { AppState } from '../src/app';
-import type { DirEntry, SessionInfo, Workspace } from '../src/proto';
+import type { DirEntry, MoveSize, SessionInfo, SessionMove, Workspace } from '../src/proto';
 import type { HubSocket } from '../src/ws';
-import { MoveSession, type MoveMachine } from '../src/ui/ProjectSettings';
+import { MoveSession } from '../src/ui/ProjectSettings';
 
 const at = (m: number) => new Date(Date.UTC(2026, 11, 3, 12, 0, 0) - m * 60_000).toISOString();
 
@@ -65,11 +65,18 @@ const WORKSPACES = [
   ws('b1', 'p4', 'wk1', '/w/bare', 'creating'),
 ];
 
-const MACHINES: MoveMachine[] = [
-  { id: 'wk1', name: 'Alpha', status: 'online' },
-  { id: 'wk2', name: 'Beta', status: 'online' },
-  { id: 'wk3', name: 'Gamma', status: 'offline' },
+type Machine = Pick<WorkerInfo, 'id' | 'name' | 'status' | 'capabilities'>;
+/** The worker's `hello.capabilities` when it takes part in a move to another machine. */
+const TRANSFERS = { claude_code: { transfers: true } };
+const MACHINES: Machine[] = [
+  { id: 'wk1', name: 'Alpha', status: 'online', capabilities: TRANSFERS },
+  { id: 'wk2', name: 'Beta', status: 'online', capabilities: TRANSFERS },
+  { id: 'wk3', name: 'Gamma', status: 'offline', capabilities: TRANSFERS },
 ];
+
+const SIZE: MoveSize = { transcript_bytes: 690e6, folder_bytes: 67e6 };
+/** The move of the session to Beta, as the hub's session object says it. */
+const MOVING: SessionMove = { to_worker_id: 'wk2', to_worker: 'Beta', path: '/w/kiln-b', step: 'copying', bytes_done: 345e6, bytes_total: 1380e6 };
 
 /** The tree of the machine wk1: one allowed root, `/w`. */
 const TREE: Record<string, string[]> = {
@@ -112,26 +119,38 @@ function makeApp(api: Record<string, unknown>) {
   return app;
 }
 
-/** Opens the window; `moveSession` answers with the session, rejects with `refuse` or waits for
- *  `gate` (a promise the test settles). */
-async function open(opts: { machines?: MoveMachine[]; project?: string; refuse?: Error; gate?: Promise<void>; workspaces?: () => Promise<Workspace[]>; dirs?: (w: string, p?: string) => DirEntry[] | Promise<DirEntry[]>; offline?: boolean } = {}) {
+/** Opens the window; the hub's worker list is `machines` (the session's own by default),
+ *  `moveSession` answers with `answer` (the session by default), rejects with `refuse` or waits
+ *  for `gate` (a promise the test settles), `moveSize` answers with `size`. */
+async function open(opts: { machines?: Machine[]; project?: string; refuse?: Error; gate?: Promise<void>; answer?: SessionInfo; size?: () => Promise<MoveSize>; session?: SessionInfo; workspaces?: () => Promise<Workspace[]>; dirs?: (w: string, p?: string) => DirEntry[] | Promise<DirEntry[]>; offline?: boolean } = {}) {
   const api = {
     workspaces: vi.fn(opts.workspaces ?? (async () => WORKSPACES)),
     workerDirs: vi.fn(async (w: string, p?: string) => (opts.dirs ?? dirs)(w, p)),
+    workers: vi.fn(async () => {
+      if (opts.offline) throw new Error('hub unavailable');
+      return opts.machines ?? MACHINES.slice(0, 1);
+    }),
+    moveSize: vi.fn(opts.size ?? (async () => SIZE)),
+    clearMove: vi.fn(async () => {}),
+    // `refreshSession` after the hub's record of a failed move is gone.
+    session: vi.fn(async () => SESSION),
   };
   const app = makeApp(api);
   if (opts.offline) app.sessions.set('svc', { ...SESSION, id: 'svc', system: true, worker_id: 'wk1', state: 'worker_offline' });
   app.moveSession = vi.fn(async () => {
     await opts.gate;
     if (opts.refuse) throw opts.refuse;
-    return SESSION;
+    return opts.answer ?? SESSION;
   });
   const onDone = vi.fn();
-  await act(async () => {
-    render(<MoveSession app={app} session={SESSION} project={opts.project} machines={opts.offline ? undefined : (opts.machines ?? MACHINES.slice(0, 1))} onDone={onDone} />, root);
-    await flush();
-  });
-  return { api, app, onDone };
+  const show = (session: SessionInfo) =>
+    act(async () => {
+      render(<MoveSession app={app} session={session} project={opts.project} onDone={onDone} />, root);
+      await flush();
+    });
+  await show(opts.session ?? SESSION);
+  // The window gets the session anew, as its parent passes the app's.
+  return { api, app, onDone, show };
 }
 
 const $ = <E extends Element = HTMLElement>(sel: string) => root.querySelector<E>(sel);
@@ -190,6 +209,8 @@ const clickScrim = (downOn: Element | null = $('.modal-scrim')) =>
     $('.modal-scrim')!.click();
     await flush();
   });
+/** The body of the move request, as it goes over the wire (a field left `undefined` is not sent). */
+const sent = (app: AppState) => JSON.parse(JSON.stringify((app.moveSession as ReturnType<typeof vi.fn>).mock.calls[0][1]));
 const moveButton = () => $<HTMLButtonElement>('.move-foot .btn-primary')!;
 const key = (k: string) =>
   act(async () => {
@@ -628,6 +649,105 @@ describe('the Move session window', () => {
     });
   });
 
+  describe('the move to another machine under way', () => {
+    /** The session as the hub's object says it while the move goes on. */
+    const going = (move: Partial<SessionMove> = {}): SessionInfo => ({ ...SESSION, move: { ...MOVING, ...move } });
+    const stepsOf = () => $$('.move-step').map((s) => [s.className.replace('move-step is-', ''), s.querySelector('.move-sbody > span')?.textContent]);
+
+    it('the hub\'s answer starts it: the window stays and follows the session\'s `move`', async () => {
+      const a = await open({ machines: MACHINES, answer: going({ step: 'waiting', bytes_done: undefined, bytes_total: undefined }) });
+      await pick('kiln');
+      await click($('.move-mpill'));
+      await click($$('.move-mrow')[1]);
+      await click(moveButton());
+      // Not closed; the answer's move is shown before the session object has it.
+      expect(a.onDone).not.toHaveBeenCalled();
+      expect(stepsOf()[0]).toEqual(['now', 'Stopping the agent']);
+      expect($('.move-left')).toBeNull();
+      expect(route()).toEqual(['physics › phys · Alpha', 'kiln-b · Beta']);
+      // The session object brings the progress, then the next step.
+      await a.show(going({ step: 'copying' }));
+      expect(stepsOf().slice(0, 2)).toEqual([['done', 'Stopping the agent'], ['now', 'Copying the conversation, 690 MB']]);
+      expect($('.move-bar')!.getAttribute('aria-valuenow')).toBe('25');
+      await a.show(going({ step: 'starting' }));
+      expect(stepsOf().slice(0, 3).map((x) => x[0])).toEqual(['done', 'done', 'now']);
+      // Closing leaves the move to the hub.
+      expect($$('.move-foot button').map((b) => b.textContent)).toEqual(['Close']);
+      await click($('.move-foot button'));
+      expect(a.onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('a window opened on a move another client started shows it at once', async () => {
+      const a = await open({ session: going({ step: 'copying' }) });
+      expect($('.move-left')).toBeNull();
+      expect($('.move-step.is-now')!.textContent).toContain('Copying the conversation, 690 MB');
+      expect(a.app.moveSession).not.toHaveBeenCalled();
+    });
+
+    it('ends with Moved when the field is gone and the session is on the new machine', async () => {
+      const a = await open({ session: going({ step: 'starting' }) });
+      await a.show({ ...SESSION, worker_id: 'wk2', workspace_id: 'k2', project_id: 'p2' });
+      expect(stepsOf().map((x) => x[0])).toEqual(['done', 'done', 'done', 'done']);
+      expect(stepsOf()[3][1]).toBe('Moved: the chat opens on Beta');
+      // The head still says where it was; the foot has Close alone.
+      expect(route()).toEqual(['physics › phys · Alpha', 'kiln-b · Beta']);
+      expect($$('.move-foot button').map((b) => b.textContent)).toEqual(['Close']);
+    });
+
+    it('a field gone while the session stays on its machine shows the choice again', async () => {
+      const a = await open({ session: going({ step: 'copying' }) });
+      await a.show(SESSION);
+      expect($('.move-step')).toBeNull();
+      expect($('.move-left')).not.toBeNull();
+    });
+
+    it('a failure stays with its reason and the step marked; Back ends the hub\'s record and returns to the choice', async () => {
+      const a = await open({ session: going({ step: 'failed', failed_at: 'copying', error: 'a copy of this conversation is already on Beta' }) });
+      expect(stepsOf().map((x) => x[0])).toEqual(['done', 'fail', 'todo', 'todo']);
+      expect($('.move-step.is-fail')!.textContent).toContain('a copy of this conversation is already on Beta');
+      expect($$('.move-foot button').map((b) => b.textContent)).toEqual(['Close', 'Back']);
+      expect(a.api.clearMove).not.toHaveBeenCalled();
+      await click($('.btn-move-back'));
+      expect(a.api.clearMove).toHaveBeenCalledWith('s1');
+      // The session read again has no `move`: the choice is back, no "Moved".
+      await a.show(SESSION);
+      expect($('.move-step')).toBeNull();
+      expect($('.move-left')).not.toBeNull();
+    });
+
+    it('a failure at the start leaves the session on the new machine: after Back the choice is shown, not "Moved"', async () => {
+      const onNew = { ...SESSION, worker_id: 'wk2' };
+      const a = await open({ session: { ...onNew, move: { ...MOVING, step: 'failed', failed_at: 'starting', error: 'the agent did not start' } } });
+      await click($('.btn-move-back'));
+      await a.show(onNew);
+      expect($('.move-step')).toBeNull();
+      expect($('.move-left')).not.toBeNull();
+    });
+
+    it('after a failure at the start the session is on the new machine: the old one is another machine to move to, and the head says where the session is', async () => {
+      const a = await open({ machines: MACHINES });
+      const onNew = { ...SESSION, worker_id: 'wk2', workspace_id: 'k2', project_id: 'p2' };
+      await a.show({ ...onNew, move: { ...MOVING, step: 'failed', failed_at: 'starting', error: 'the agent did not start' } });
+      // While the failure is shown the head still says where the session was.
+      expect(route()[0]).toBe('physics › phys · Alpha');
+      await click($('.btn-move-back'));
+      await a.show(onNew);
+      expect(route()[0]).toBe('kiln › kiln-b · Beta');
+      // Alpha is the machine the choice stands on, and the session is not on it: a move across.
+      await pick('kiln');
+      await click(moveButton());
+      expect(a.app.moveSession).toHaveBeenLastCalledWith('s1', { path: '/w/kiln', project: 'p2', create: undefined, worker_id: 'wk1' });
+    });
+
+    it('a Back the hub refused is told under the steps, the failure kept', async () => {
+      const a = await open({ session: going({ step: 'failed', failed_at: 'waiting', error: 'the agent did not stop' }) });
+      a.api.clearMove.mockRejectedValueOnce(new ApiError(404, 'no such move'));
+      await click($('.btn-move-back'));
+      expect($('.move-step.is-fail')).not.toBeNull();
+      expect($('.move-moving + .move-note.is-error')!.textContent).toBe('no such move');
+    });
+  });
+
   describe('keys and the way out', () => {
     it('Esc is taken in the capture phase and prevented, so the request card of the chat behind and the column stay out of it', async () => {
       const a = await open();
@@ -851,11 +971,40 @@ describe('the Move session window', () => {
       expect(folders().map((r) => r.textContent)).toEqual(['kiln-b/w/kiln-b']);
       expect(folders()[0].getAttribute('aria-checked')).toBe('true');
       expect($('.move-pane-head')!.textContent).toContain('Beta');
-      // The hub moves a session only within its worker: Move to another machine is closed, and
-      // the head says why instead of the route.
-      expect(route()).toEqual(['physics › phys · Alpha', 'moving to another machine is not available yet']);
+      // Move on another machine asks the hub for it there, naming the machine; no folder is made.
+      expect(route()).toEqual(['physics › phys · Alpha', 'kiln › kiln-b · Beta']);
+      expect(moveButton().disabled).toBe(false);
+      await click(moveButton());
+      expect(a.app.moveSession).toHaveBeenCalledTimes(1);
+      expect(sent(a.app)).toEqual({ path: '/w/kiln-b', project: 'p2', worker_id: 'wk2' });
+    });
+
+    it('a move inside the session\'s own machine names no machine', async () => {
+      const a = await open({ machines: MACHINES });
+      await pick('kiln');
+      await click(moveButton());
+      expect(sent(a.app)).toEqual({ path: '/w/kiln', project: 'p2' });
+    });
+
+    it('a machine that is online but does not carry out moves is grey, with the reason', async () => {
+      await open({ machines: [MACHINES[0], MACHINES[1], { id: 'wk4', name: 'Delta', status: 'online', capabilities: { claude_code: { version: '2.1.329' } } }] });
+      await pick('kiln');
+      await click($('.move-mpill'));
+      const rowsOf = $$('.move-mrow');
+      expect(rowsOf.map((r) => r.querySelector('.move-msub')?.textContent)).toEqual(['1 folder', '1 folder', 'update the worker']);
+      expect(rowsOf.map((r) => (r as HTMLButtonElement).disabled)).toEqual([false, false, true]);
+      expect(rowsOf[2].querySelector('.move-mdot')!.classList.contains('is-off')).toBe(true);
+    });
+
+    it('a folder the other machine lacks is not made by the move', async () => {
+      // "glaze" has no folder on Beta: the named one is offered as new, and Move stays shut.
+      const a = await open({ machines: MACHINES, project: 'p3' });
+      await click($('.move-mpill'));
+      await click($$('.move-mrow')[1]);
+      expect(folders().map((r) => r.textContent)).toEqual(['glazenew folder/w/glaze']);
       expect(moveButton().disabled).toBe(true);
-      expect(summary()).toBe('Moving to another machine is not available yet');
+      expect(moveButton().textContent).toBe('Move');
+      expect(summary()).toBe('The folder is not on Beta: pick one that is');
       await click(moveButton());
       expect(a.app.moveSession).not.toHaveBeenCalled();
     });
@@ -872,14 +1021,38 @@ describe('the Move session window', () => {
     });
 
     it('another machine shows what the move carries, counting until the hub says', async () => {
-      await open({ machines: MACHINES });
+      let go!: () => void;
+      const gate = new Promise<void>((r) => (go = r));
+      const a = await open({ machines: MACHINES, size: async () => (await gate, SIZE) });
       await pick('kiln');
       expect($('.move-size')).toBeNull();
+      expect(a.api.moveSize).not.toHaveBeenCalled();
       await click($('.move-mpill'));
       await click($$('.move-mrow')[1]);
-      expect($('.move-size')!.textContent).toContain('Moves to Beta: the conversation, counting….');
+      expect(a.api.moveSize).toHaveBeenCalledWith('s1');
+      expect($('.move-size')!.textContent).toContain('Moves to Beta: the conversation, counting…');
       expect($('.move-size')!.textContent).toContain('deleted on Alpha: subagent histories and saved outputs, counting…');
       expect($('.move-size')!.textContent).toContain('Files of the folder on Alpha are not copied. The agent is told it was moved.');
+      go();
+      await flush();
+      expect($('.move-size')!.textContent).toContain('Moves to Beta: the conversation, 690 MB.');
+      expect($('.move-size')!.textContent).toContain('deleted on Alpha: subagent histories and saved outputs, 67 MB.');
+    });
+
+    it('a size the hub cannot give is told in place of the note', async () => {
+      const a = await open({ machines: MACHINES, size: async () => { throw new ApiError(504, 'the machine did not answer in time', 'worker_timeout'); } });
+      await pick('kiln');
+      await click($('.move-mpill'));
+      await click($$('.move-mrow')[1]);
+      await flush();
+      expect($('.move-size')).toBeNull();
+      expect($('.move-note.is-error')!.textContent).toBe('Could not count what moves: the machine did not answer in time');
+      // Back on the session's own machine, nothing is counted.
+      a.api.moveSize.mockClear();
+      await click($('.move-mpill'));
+      await click($$('.move-mrow')[0]);
+      expect($('.move-note.is-error')).toBeNull();
+      expect(a.api.moveSize).not.toHaveBeenCalled();
     });
 
     it('a machine without a folder of the project offers the named one and the picker names the machine', async () => {

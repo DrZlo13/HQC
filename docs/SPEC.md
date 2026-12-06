@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.330, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.331, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -87,7 +87,12 @@ Cloudflare Access (SSO), workers through a separate route with their own tokens 
   way, and it is removed only by `git worktree remove` in the origin the worker recorded, since
   0.60, T46; a moved session's transcript goes only to the place of a folder the worker accepts
   for `session.start`, only from where Claude Code wrote it inside `allowed_roots`, and never
-  over another file, §8.1, since 0.75), pick an environment or a
+  over another file, §8.1, since 0.75; a worker deletes a transcript only when it handed that
+  very file over for a move to another worker and it is unchanged since, or a copy it took in
+  itself under that move, unchanged since (the hub asks for it when the move fails), and takes
+  one in only
+  as a new file in Claude Code's folder for a folder inside `allowed_roots`, §8.1, since 0.331),
+  pick an environment or a
   Hermes profile for a path the worker owner has not bound locally, hand a session an ssh key
   (since 0.57 only an environment's `ssh_keys` give a process an ssh-agent, and without them it
   gets none, not even the user's), or enable
@@ -535,7 +540,9 @@ with `hqc_move`, §7, since 0.76). Its `project_id`, `workspace_id`, `cwd` (`.`)
 `slug` change, so its address `<project-slug>/<session-slug>` (§7) changes too; the old
 project's saved list order forgets it (a move to another folder of the same project keeps its
 place there). Its `runtime_session_id` stays: the worker moves the transcript to the new folder
-(§8.1). Not to another worker.
+(§8.1). Since 0.331 also to another worker of the owner (another machine): then `worker_id`
+changes too, and only the transcript goes there, through the hub (§8.1 "Move to another
+worker").
 
 ### Agent (embedded in Session)
 `runtime` (claude_code / acp / codex (since 0.266, §8.6) / bare / none; `none` — only for the worker's service session
@@ -769,7 +776,7 @@ the client renders only them. The "source" column is the component that produces
 
 | type | payload | source |
 |---|---|---|
-| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's text, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (an `agent.message`; since 0.329 also an `agent.thinking`, a `system task_notification` (a background task's end: a subagent's or a command's), or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); mirror — prompts from the Claude Code transcript (§9.1) |
+| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of an agent's text, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (an `agent.message`; since 0.329 also an `agent.thinking`, a `system task_notification` (a background task's end: a subagent's or a command's), or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them), `moved?` (since 0.331: `{wake}` on the hub's note of a move to another worker or of its failure, §8.1; it goes first among the waiting inputs, before a Resume note, and with `wake: false` without a turn, as a `quiet` input) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a move to another worker (§8.1, since 0.331: authored by the owner, with the chain of the agent's turn for its own move, none from the window); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); mirror — prompts from the Claude Code transcript (§9.1) |
 | `agent.delta` | `text`, `reset?` (since 0.161: `true` when the runtime abandoned the attempt that wrote the text so far, which the hub and the client drop, and (since 0.208) the thinking being written with it, §6, §8.1; `text` is then empty; absent when false), `thinking?` (since 0.208: `true` for a piece of the agent's thinking being written, not of its answer; absent when false; §6, §8.1) | adapter; transport only, not written to the database |
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind` and `stoppable`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
@@ -831,8 +838,9 @@ the client renders only them. The "source" column is the component that produces
 | `room_passed` | hub | since 0.172, in a room: an agent answered `NO_REPLY`, "<agent> passed", `from_session_id` the agent (§7.1.1); the client shows it as a quiet line |
 | `session_taken_over` | hub | the session was taken over (`POST /takeover`, §9.3) |
 | `forked_from` | hub | since 0.80: the end of a forked session's copied history (§6 `POST /api/sessions/{id}/fork`); `text` "Forked from <address> before the message of <time>"; since 0.134 the hub also puts it in front of the first input after it, for the agent (§6) |
-| `session_moved` | hub | since 0.75: the session moved to another folder and project (`POST /api/sessions/{id}/move`, §6, or `hqc_move`, §7; since 0.95 also after its transcript, §9.2); `text` names the old project, the new one and the folder |
-| `session_not_moved` | hub | since 0.95: the owner allowed a move after the transcript (§9.2), and the session could not move then; `text` names the folder and why |
+| `session_moved` | hub | since 0.75: the session moved to another folder and project (`POST /api/sessions/{id}/move`, §6, or `hqc_move`, §7; since 0.95 also after its transcript, §9.2); `text` names the old project, the new one and the folder; since 0.331 also to another worker, "The session moved from <A>:<old path> to <B>:<path>, project <P>" (§8.1) |
+| `session_not_moved` | hub | since 0.95: the owner allowed a move after the transcript (§9.2), and the session could not move then; `text` names the folder and why; since 0.331 also a move to another worker that failed before the switch, the session left paused on its old worker (§8.1) |
+| `transcript_not_dropped` | hub | since 0.331: after a move to another worker the old worker did not delete its copy of the conversation (changed or held since it was handed over, the worker restarted or did not answer in 30 s), or after a failed move the new worker did not delete the copy it had taken in; `text` names the worker, the path and why. The hub does not try again: the owner deletes the copy (§8.1) |
 | `session_released` | hub | the session was continued or opened outside hqc (VS Code, `claude` in a terminal): the worker stopped the agent at once, interrupting a turn in progress (since 0.30), `pending` inputs became `failed`; field `reason`: `vscode_open` — a live foreign process holds the transcript, `foreign_write` — the file was written from outside (§9.3) |
 | `session_forked` | worker (mirror) | a fork in the transcript: the writer continued from an earlier record, and the other line's turns did not get into its context; fields `at_uuid` (the record with two lines), `branch_from` (`vscode` \| `hqc` — who started the new line), `orphaned_turns` (turns in the other line). The client draws it as a line with a warning (§9.3) |
 | `provider_refused` | worker (adapter) | since 0.144: `session.start.provider` names a provider this worker's `worker.toml` does not allow, or allows with another `base_url`; the agent starts on the runtime's own endpoint, and the text says which (§8.1, §14) |
@@ -1721,6 +1729,48 @@ MCP calls (worker → hub → worker):
   `base_url`. Only http(s), no redirects, 10 s a request, 1 MiB an answer, and only model ids
   (printable, at most 200 characters, at most 200 of them) and windows (1000 to 10 000 000) go
   back, never the endpoint's text.
+- A move to another worker (since 0.331, §8.1), each frame handled beside the session's actor
+  (the session has no agent process then), `runtime_session_id` taken only as a uuid (it builds
+  the path), `transfer_id` a uuid the hub gives each move:
+  - `session.transcript_size` {request_id, runtime_session_id} → `result {request_id,
+    transcript_size {path?, transcript_bytes, folder_bytes, held, free_bytes}}`: where the
+    worker's copy of `<uuid>.jsonl` is, in any folder of Claude Code's `projects/` (no `path` —
+    no copy); its size; the bytes of the files under `<uuid>/` next to it; whether a live Claude
+    Code outside the worker holds it (§9.3); the free space on the disk of Claude Code's config
+    folder.
+  - `session.export` {session_id, request_id, transfer_id, runtime_session_id, part_bytes} →
+    `result {request_id, exported {bytes, sha256, title?, custom_title?, last_prompt?,
+    task_list}}`: hands the transcript over. `error`: `still_running` (the session has a process,
+    input queued or a wait for a slot; the session's actor tells), `outbox_busy` (records of the
+    session or its transcript still in the outbox after 30 s: one sent after the switch the hub
+    would drop as another worker's), `not_found` (no copy; more than one under `projects/` is
+    `internal`, naming how many), `outside_roots`
+    (its folder, from the mirror's row, is outside `allowed_roots`), `held`, `too_large` (over
+    `MAX_TRANSFER_BYTES`). The worker uploads the file as it is, in parts of `part_bytes` (`PUT
+    /worker/transfers/{transfer_id}/parts/{n}`, `n` from 0, header `x-hqc-bytes` the whole size;
+    a part tried again up to 3 times, after 2, 4 and 8 s; a client of its own without a read
+    timeout, which would cut a 16 MiB part below about 2.2 Mbit/s). Before it answers, its
+    mirror reads the file to the end and sets its row's offset there, so nothing it reads later
+    makes a second session. It keeps the path, size, inode and modification time under
+    `transfer_id` in memory. `title`, `custom_title`, `last_prompt` — from the mirror's row;
+    `task_list` — `<config>/tasks/<uuid>/` holds a `*.json`.
+  - `session.import` {session_id, request_id, transfer_id, runtime_session_id, workspace_path,
+    bytes, sha256, part_bytes, title?, custom_title?, last_prompt?} → `result {request_id,
+    imported {path}}`: takes the transcript in at the path where Claude Code looks for it in
+    `workspace_path`. `error`: `outside_roots`, `too_large`, `no_space`, `copy_exists`
+    (`details.path`: a copy of `<uuid>.jsonl` anywhere under `projects/`, or one that appeared
+    there meanwhile; the worker leaves it as it is), `transfer_mismatch` (size or sha256). It
+    downloads the parts (`GET /worker/transfers/{transfer_id}/parts/{n}`, tried again as above)
+    into `.<uuid>.jsonl.hqc-part` beside the target, which neither Claude Code nor the mirror
+    reads; writes the mirror's row for the target with the offset at its end; then puts the file
+    in place by a hard link, never over a file. Any failure removes both. The same frame after a
+    lost answer gets the same answer. Leftover `*.hqc-part` files go at the worker's start.
+  - `session.drop_transcript` {request_id, transfer_id, runtime_session_id} → `result
+    {request_id, dropped {}}`: deletes what the worker handed over or took in under
+    `transfer_id`. On the old worker that is the file, with `<uuid>/` and the mirror's row, only
+    when its size, inode and modification time are those it handed over and nothing holds it.
+    On the new worker it is the copy it took in, and an import under way stops. A worker that
+    does not know `transfer_id` (it restarted) answers `error`.
 - `claude.auth` {request_id} → `result {request_id, claude_auth {logged_in, auth_method?, email?,
   org_name?, subscription_type?, expires_at?, error?}}` (since 0.185) — how the worker's own
   Claude Code is signed in (`claude auth status`); `error` when it could not be read.
@@ -1804,17 +1854,19 @@ MCP calls (worker → hub → worker):
   `worker.toml` has `session_secrets = true` (§14), absent — false; `browser` (since 0.148): `true`
   when its `worker.toml` has `browser = true` (§14), absent — false; `boot_id`: a uuid, new on every start of the worker process, the same in every `hello`
   of that process (§5.2, §17.3); `machine_id` — the machine fingerprint (since 0.23, §5.1). `capabilities` — `{claude_code?: {version,
-  sessions_registry?, moves?}, acp_agents[]}`; `sessions_registry: true` — the worker reads the Claude
+  sessions_registry?, moves?, transfers?}, acp_agents[]}`; `sessions_registry: true` — the worker reads the Claude
   Code live sessions registry and reports holders (§9.3); `moves: true` (since 0.75) — the worker
   moves a moved session's transcript (§8.1), reported only when Claude Code's config folder
   (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) exists at the worker's start, where the transcripts
-  are; the hub moves only sessions of such a worker (§6). `vault: true` (since 0.216) — its
-  `worker.toml` has both `session_secrets` and `vault` (§14): `secret.put` may name a Vaultwarden
-  entry instead of the value (§5.3); the hub keeps it with the rest of `capabilities`.
-  `vault_fields: true` (since 0.243), sent with `vault` — the worker reads a field of the entry
-  (`secret.put.vault_field`): an older worker ignores the field and would give the password, so
-  the hub offers the field, and `reads_vault` on a card, only to a worker that sends it.
-  `approver: true` (since 0.300) — the worker takes `approver` in `session.start` and
+  are; the hub moves only sessions of such a worker (§6). `transfers: true` (since 0.331), on the
+  same condition — the worker hands over and takes in transcripts for a move to another worker
+  (§5.3, §8.1); the hub moves a session across workers only between two such workers.
+  `vault: true` (since 0.216) — its `worker.toml` has both `session_secrets` and `vault` (§14):
+  `secret.put` may name a Vaultwarden entry instead of the value (§5.3); the hub keeps it with the
+  rest of `capabilities`. `vault_fields: true` (since 0.243), sent with `vault` — the worker reads
+  a field of the entry (`secret.put.vault_field`): an older worker ignores the field and would give
+  the password, so the hub offers the field, and `reads_vault` on a card, only to a worker that
+  sends it. `approver: true` (since 0.300) — the worker takes `approver` in `session.start` and
   `session.permission_mode`, marks requests with `turn_cap`, `approver_mode`, `ask_rule` and
   `safety_check`, writes the header of `session.input.approval` and knows `hqc_decide` (§10.1); a
   session on a worker without it can neither give its requests to an approver nor be one (`422
@@ -2739,9 +2791,11 @@ the rest is marked "later"):
   input does not count; in a `peer.message` the note stands after the worker's sender header
   (§7.1). An input sent again before its `ack` carries it again. The feed keeps the text as
   typed. A fork before the first message has no copied history and no note.
-- `POST /api/sessions/{id}/move` {path, project?, create?} → the session object (since 0.75;
-  `manage` level, §3 Grant): the session continues in folder `path` of its worker, in that
-  folder's project (§3 Session). The hub checks the folder with `fs.stat` as `POST
+- `POST /api/sessions/{id}/move` {path, project?, create?, worker_id?} → the session object (since
+  0.75; `manage` level, §3 Grant): the session continues in folder `path` of its worker, in that
+  folder's project (§3 Session). Since 0.331 a `worker_id` of another worker moves it to that
+  machine instead (below); absent, or the session's own, it is the move inside the worker that
+  follows. The hub checks the folder with `fs.stat` as `POST
   /api/workspaces` does, with the same codes (`create`: the worker makes a missing folder; the
   overlap and `ready` checks below run on the requested path before that, so a `409` leaves no folder,
   unless the path reaches a workspace through a symlink, which only the canonical path shows; `400
@@ -2769,7 +2823,31 @@ the rest is marked "later"):
   its old folder), a worker that is not the session owner's (as for `POST /api/workspaces`), or
   a worker that does not report
   `capabilities.claude_code.moves` (§5.4). These refusals are checked before `fs.stat` and again
-  after it, on the session read anew: it may change meanwhile. The client offers it as "Move to
+  after it, on the session read anew: it may change meanwhile. Since 0.331 a session in a move to
+  another worker is `409 moving` here, as for `/pause`, `/resume`, `/restart`, `/fork` and
+  `hqc_move`, until the move has switched it or failed. With `worker_id` of another worker
+  (since 0.331) the session moves to that machine as §8.1 "Move to another worker" says: the hub
+  answers `202` with the session object, its `move` at `waiting`, once the checks have passed and
+  the move has begun, and the move goes on by itself; its steps, its end and a failure reach the
+  clients as the session's `move` (§6, the session object) and the feed's `session_moved` or
+  `session_not_moved`. The folder must exist there: `create: true` is `400`, a missing one `400
+  path_not_found` ("the folder does not exist on <worker>"); the overlap and `ready` checks, the
+  project and a new `dir` workspace are those above, on that worker. Refused, nothing changed: `409
+  archived`; `409 unavailable` for not a Claude Code session, the service session, no workspace,
+  driven from VS Code or held open outside hqc, a worker that is not the owner's or is revoked, and
+  a worker that does not report `capabilities.claude_code.transfers` (§5.4), either one; `409
+  worker_offline` for either worker; `409 no_conversation` (no `runtime_session_id` yet); `409
+  not_found` (the old worker has no copy of the conversation); `409 held` (a Claude Code process
+  outside hqc has the conversation open on the old worker); `409 too_large` (the file is over 10
+  GB, §8.1); `409 copy_exists` with `path` (the new worker has a copy already: hqc neither
+  overwrites nor takes it; more than one there is `409 unavailable` with their number);
+  `409 no_space` (the new worker's free space is less than the file);
+  `409 exists` (another session of the owner runs this conversation on either worker); `409 moving`
+  (a move of the session is under way); `422 provider_not_allowed` (the session's model provider,
+  §3, is not allowed on the new worker); `429 worker_busy`, `504 worker_timeout`. A subagent or a
+  background command does not refuse it: they end with the agent's process, and the agent is told
+  so. The window below and `hqc_move` with `worker` (§7) start it.
+  The client offers it as "Move to
   project…" in the chat's "More" menu and the row's menu, as the "Move session" window (since
   0.319; a dialog over the page, built like "Project appearance"; on a phone a full-screen
   sheet of two steps, the projects and then the folder). Text in it is never cut: a name, a
@@ -2788,11 +2866,13 @@ the rest is marked "later"):
   `<folder>/`. A project with no workspace on the machine in any state is offered the folder
   `<first allowed root>/<its slug>` as a picked row ("new folder" when the root's listing lacks
   it), unless a workspace is in its way. The machine is a pill in the pane's head: a plain label
-  when the window offers one machine (the session's own, the only one so far), a menu when it
-  offers several. The menu hangs under the pane's head row across the pane's width, wherever
-  the pill stands; a row is the machine's name, a "now here" tag on the session's machine, a
-  line of "N folders", "no folder" (of the chosen project) or "offline", and a check on the
-  chosen one; an offline machine cannot be picked. Esc closes the menu first and the window
+  when the window offers one machine (the user has no other worker), a menu when it offers
+  several: every worker of the user's (`GET /api/workers`). The menu hangs under the pane's head
+  row across the pane's width, wherever the pill stands; a row is the machine's name, a "now
+  here" tag on the session's machine, a line of "N folders", "no folder" (of the chosen project),
+  "offline" or (since 0.331) "update the worker" (a machine other than the session's that does not
+  report `capabilities.claude_code.transfers`, §5.4), and a check on the chosen one; a machine
+  with "offline" or "update the worker" cannot be picked. Esc closes the menu first and the window
   second (and, in the picker's field, takes the light off a row first); the window takes Esc on
   `window` in the capture phase and prevents it, and it is a modal dialog the request card of the
   chat behind does not answer (Enter allows and Esc denies it only with no menu or modal dialog
@@ -2800,9 +2880,11 @@ the rest is marked "later"):
   than the session's the pane shows what the move carries: it moves to the machine with the
   conversation (its size), the histories of the subagents and the saved outputs are deleted
   on the session's machine (their size), the files of the folder are not copied, the agent is
-  told it was moved; both sizes read "counting…" until the hub gives them. The hub moves a
-  session only within its worker, so Move to another machine stays closed ("Moving to another
-  machine is not available yet") and the window sends no machine to the hub. The foot says why
+  told it was moved; both sizes read "counting…" until the hub gives them (`GET
+  /api/sessions/{id}/move/size`, below), and "Could not count what moves: <reason>" stands in
+  their place when it refuses. A move to another machine makes no folder there: a folder that
+  machine lacks keeps Move disabled with "The folder is not on <machine>: pick one that is", and
+  Move sends `worker_id` with the path (since 0.331). The foot says why
   Move is impossible, and only then: "Pick a project", "Pick a folder", "Pick another folder"
   (the folder is taken), "Pick a folder inside <the allowed roots>"; with nothing in the way it holds Cancel and Move at the right, and Move reads
   "Create folder and move" when the folder is missing. The folder picker (§13.1) serves this
@@ -2824,7 +2906,17 @@ the rest is marked "later"):
   "Moving…", under the same head, with no foot and no way out: the cross is not shown, Esc and the
   scrim do nothing, so the answer cannot be lost; a failed request is shown in its place (a failed step in
   the danger colour with the reason) with Close and Back, and Back returns to the choice with the
-  selection kept. A click closes the window only if it went down on the scrim too. The projects'
+  selection kept. A move to another machine (since 0.331) goes on after the hub's `202`: the
+  window then follows the session's `move` (§6, the session object), the same in every window that
+  opens it, also after a reload. Its head's `to` names the folder and the new machine, and its body
+  is the move's steps, done ones with a check, the current one with a spinner: "Stopping the agent",
+  "Copying the conversation, <size>" with a bar, its percentage and, after two seconds of
+  progress, "about <time> left", "Starting the agent on <machine>", and "Moved: the chat opens
+  on <machine>" once the session's `move` is gone and its `worker_id` is the new worker's. The
+  foot holds Close, which leaves the move going on (no way to cancel it); a failure (`step:
+  failed`) marks the step `failed_at` names in the danger colour with the hub's reason, with
+  Close and Back: Back ends the failure on the hub (`DELETE /api/sessions/{id}/move`) and returns
+  to the choice. A click closes the window only if it went down on the scrim too. The projects'
   folders (`GET /api/workspaces`) are needed to tell what is where: when they do not load the pane
   (on a phone the first screen) says so with Retry, the projects and Move wait, and a project
   dropped on the window is chosen once they have. After the move the
@@ -2834,6 +2926,16 @@ the rest is marked "later"):
   without the window when that project has exactly one `ready` folder on the session's worker;
   otherwise the window opens over the list with that project chosen (closed when the list gives
   way to the archive).
+- `GET /api/sessions/{id}/move/size` → `{transcript_bytes, folder_bytes}` (since 0.331, `read`
+  level): what a move of the session to another worker carries, from its worker
+  (`session.transcript_size`, §5.3): the conversation file, which moves, and the folder of the
+  same name next to it (the subagents' histories, saved outputs), which does not and is deleted
+  on the old worker. `409 not_found` when the worker has no copy of the conversation, and the
+  refusals above that need no other worker (`archived`, `unavailable`, `no_conversation`,
+  `worker_offline`, `429 worker_busy`, `504 worker_timeout`).
+- `DELETE /api/sessions/{id}/move` → `204` (since 0.331, `manage` level): the client has shown
+  why the move to another worker failed, and the session's `move` goes. A move under way is not
+  cancelled (`409 moving`); with no `move` it changes nothing.
 - `POST /api/sessions/{id}/requests/{request_id}` {option_id, message? | answers?, action?} →
   `{event_id, seq}`
   of the stored answer; closed request: `409 request_closed` (§10.1). The same call answers a
@@ -4204,6 +4306,16 @@ in the hub's memory; absent — none. The chat offers "Run in background" for su
 session is still `running` or `waiting` (the turn the pause stopped has not ended yet), the chat
 header and the session's row say "Pausing" (since 0.191; "Pausing after this turn" before) instead
 of the state.
+`move` (since 0.331): the session's move to another worker, under way or failed, from the hub's
+memory (§8.1 "Move to another worker"); absent — none. `{to_worker_id, to_worker, path, step,
+bytes_done?, bytes_total?, error?, failed_at?}`: the worker it moves to and its name, the folder
+there, `step` `waiting` (the agent stops on the old worker), `copying` (the file goes up to the hub
+and down to the new worker; `bytes_done` of `bytes_total`, which is twice the file's size, once
+up and once down), `starting` (the session is on the new worker, its agent starts there) or
+`failed`, with `error` (why) and `failed_at` (the step that failed). The field goes when the
+agent has started on the new worker, and a failed one when the client ends it (`DELETE
+/api/sessions/{id}/move`, §6) or the hub restarts. `session.summary` carries it too (§6), so
+every client follows the move; a client that does not know a `step` takes it for no move.
 `activity` (since 0.179): what the agent waits on now (`retrying`, `compacting`, `thinking`),
 from `session.state` (§5.4), kept in the hub's memory; absent — none. The chat's main agent
 row (§17.1) shows it in place of "Working" and (since 0.233) of "Input queued"; a client ignores a
@@ -4543,12 +4655,14 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
   permission_mode?, effective_permission_mode?, permission_capped_by?, subagents?,
   background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, agent_options?,
-  paused_at?}` (the same as in
+  paused_at?, move?}` (the same as in
   the session object; the modes since 0.42, so the header follows a switch the worker confirms,
   the cap since 0.43, `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
   since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
   `agent_options` since 0.281,
-  `paused_at` since 0.160);
+  `paused_at` since 0.160, `move` since 0.331; a summary without `move` after one with it ends
+  the move the client follows, and the client fetches the session object, whose worker and folder
+  may have changed);
   a summary of a session the client does not have is a session created elsewhere: since 0.230,
   when a `session.summary` names it and the client knows its project (on the bar or archived), it
   fetches that session alone
@@ -5071,6 +5185,27 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `address`; `INSTRUCTIONS` (§7.2) say to call it only when the user asks (since 0.303 they do
   not repeat the rest). Only this tool queues an input; a move
   from the client does not (§6).
+  `worker` (since 0.331; `hqc_move(path, project?, worker?)`): another worker of the owner, by name
+  or id, moves the session to that machine (§8.1 "Move to another worker"). A worker that is the
+  session's own is no move across; no worker of that name or id is `not_found`, a name two workers
+  carry `invalid_args` naming their ids. `path` is a folder there, which must exist (none is made).
+  Such a move never goes at once: after the refusals of the endpoint with `worker_id` (§6), its
+  `409 moving` among them (`unavailable` with the reason; a provider the new worker does not allow
+  and a busy or silent worker too), the call waits for the owner's card as above, whose description
+  says the machine and its system, where the session lands, the canonical path on a line of its
+  own, that only the conversation moves (its files and task list stay on the old machine, and the
+  folder on the new one must be as the agent expects) and that the old file, with the subagents'
+  histories and saved outputs next to it, is deleted once the move is done, that its background
+  commands and subagents are stopped (when it has any), that the folder becomes a mirrored
+  workspace (when it does) and that the agent will have the keys and rules of the new machine. On
+  `once` the move begins as from the window, in the path on the card only (the rule above: a folder
+  the new worker names otherwise by then is refused with `invalid_args`, and nothing is paused or
+  copied), with the agent's turn left to end by itself (the agent's own move does not cut it), and
+  the call returns at once `{project, path, worker, after_turn: true}`: no address, as the
+  session's slug in the new project is chosen when it switches; the agent's note after the move
+  names its new address (§8.1). No `user.message` "You moved…" is queued: the hub's note of the
+  move does its part. A request the previous hub process left is answered `unavailable` ("the hub
+  restarted; ask again") and starts no move.
 - `hqc_rename(title, session?)` (since 0.103) — renames a session as the client's Rename does
   (`PATCH /api/sessions/{id}` with `title`, §6): the calling session when `session` is absent,
   otherwise the session `session` names, an address or an id of a session of the owner, not
@@ -5360,7 +5495,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   mode: `POST /api/workspaces`; `POST /api/workspaces/{id}/rules` and `DELETE
   /api/workspaces/{id}/rules/{rule}`; `POST /api/sessions/{id}/move` (it may land the session
   in another environment or in a folder that is no workspace yet, which `hqc_move` asks for in
-  every mode); a `PATCH /api/sessions/{id}` with any other field
+  every mode; since 0.331 one with a `worker_id` is refused, `unavailable`: a move to another
+  machine goes with `hqc_move` and `worker`, the only call whose note to the agent carries the
+  turn's chain, §7.1); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
   `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`
   or `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
@@ -6310,10 +6447,139 @@ hub's `held_by`, which may lag; without the registry folder there is no such che
 start fails (`agent_start_failed`, §5.2; for a holder the message names its `entrypoint` and
 pid) and the file stays where it was. A transcript written in the
 working directory itself, under another name of it (a path through a symlink), is not moved. The mirror's row for
-the new path is written first (§9.2) and removed again when the file does not get there. This is
-the one place where hqc moves a Claude Code transcript; elsewhere it never modifies or deletes
+the new path is written first (§9.2) and removed again when the file does not get there. This and
+the move to another worker (below) are the places where hqc moves a Claude Code transcript, and
+the move to another worker the one where it deletes one; elsewhere it never modifies or deletes
 one **[decision]**. That `--resume` in the new folder keeps the conversation is
 what the live test `live_move_resumes_in_the_new_folder` checks **[verify]**.
+
+**Move to another worker** (since 0.331). `POST /api/sessions/{id}/move` with `worker_id` (§6),
+or `hqc_move` with `worker` (§7, always through the owner's card), moves a Claude Code session to
+another worker of its owner, another machine, as the same conversation. Only the transcript
+`<uuid>.jsonl` goes there, as it is, through the hub: the workers do not reach each other (§2).
+The folder on the new worker must already exist, usually a clone of the same repository. What
+stays behind: the files of the old folder; the folder `<uuid>/` next to the transcript (the
+subagents' histories, the saved tool outputs); the agent's `TaskCreate` list, which Claude Code
+keeps only in `<config>/tasks/<uuid>/`. Claude Code continues the conversation from the
+transcript alone (`--resume` in the new folder without `<uuid>/`, checked with Claude Code
+2.1.312). Both workers must send `capabilities.claude_code.transfers` (§5.4). A move
+carries at most 10 GB (`MAX_TRANSFER_BYTES`). The hub keeps the move in memory, and it goes:
+1. Checks, before anything changes:
+   - no other move of the session (`409 moving`);
+   - the refusals of `POST /move` (§6), except running subagents: the move stops them;
+   - the session has a conversation (`runtime_session_id`, else `409 no_conversation`);
+   - both workers are the owner's and online, and send the flag; a worker name given to
+     `hqc_move` must be one worker's;
+   - the hop limit of the agent's chain (§7.1);
+   - `session.transcript_size` (§5.3) to both workers. The old worker has the file (`409
+     not_found`), not held (`409 held`), within 10 GB (`409 too_large`). The new one has no copy
+     anywhere under `projects/` (`409 copy_exists` with its path, left as it is: it is another
+     conversation or the rest of an earlier move; more than one is `409 unavailable` with their
+     number) and room for the file (`409 no_space`);
+   - the session's model provider, if any, is allowed on the new worker (`422
+     provider_not_allowed`, §14);
+   - `fs.stat` of the folder on the new worker, without `create` (`400 path_not_found` "the
+     folder does not exist on <B>");
+   - the hub has no session of this conversation on the new worker, nor another one on the old
+     worker (`409 exists`).
+2. The session is paused (`paused_at`, unless it was; §6 `/pause`), so input waits on the hub.
+   From the window a turn in progress stops at once, as Stop. For the agent's own move the hub
+   waits for its turn to end: the tool tells it to end the turn. Then the hub sends
+   `session.kill` and waits for its `ack`: a worker that waits for a slot holds input itself and
+   would start the agent mid-move. The old worker's connection closing in this step ends the
+   move.
+3. `session.export` (§5.3) to the old worker. It sends the session's records still in its outbox,
+   lets its mirror read the file to the end, and uploads the file in parts of 16 MiB (§5.3, `PUT
+   /worker/transfers/{transfer_id}/parts/{n}`).
+4. `session.import` to the new worker with the size and sha256. It downloads the parts, checks
+   them and puts the file where Claude Code looks for it in that folder, its mirror row first.
+5. The session's open permission requests and questions are cancelled: its agent is gone.
+   Then the switch, in one transaction under the session's lock:
+   - the conversation opened in VS Code on the old worker meanwhile ends the move ("opened in
+     VS Code on <A>");
+   - the new folder's workspace and project are made when missing, as in `POST /move`, on the
+     new worker;
+   - the session gets the new worker, workspace, project, `cwd: .` and slug. It is `stopped`,
+     with no holder, no session token, no subagents and no background tasks, and loses what the
+     old process reported (`commands`, `effective_permission_mode`, `permission_capped_by`);
+   - the pause the move set is lifted;
+   - its answers the old worker had not taken are marked delivered;
+   - the feed gets `system session_moved` "The session moved from <A>:<old path> to <B>:<path>,
+     project <P>", an empty `tasks` event when the old worker had a `TaskCreate` list
+     (`exported.task_list`), and the note to the agent (below).
+
+   After the commit the hub forgets what it kept of the old process, sends the workspace's
+   `mirror.set`, ends the session's live cards (`stopped`, their ■ to the old worker) and
+   delivers.
+6. `session.drop_transcript` to the old worker. It deletes the file it handed over, with
+   `<uuid>/` and its mirror row, only when the file is unchanged since (size, inode,
+   modification time) and nothing holds it. Otherwise, or with no answer in 30 s, the feed gets
+   `system transcript_not_dropped` with the path and why. The hub does not try again: the owner
+   deletes that copy, and a move back to that worker meanwhile gets `copy_exists`.
+7. The move ends with the new worker's `ack` of the `session.start`, at once for a paused or
+   archived session. A failed start (`agent_start_failed`, §5.2) leaves the session on the new
+   worker with the move `failed` and the waiting input `failed`; Retry gives the agent the note
+   and that input. No `ack` in 60 s leaves it there with the move `failed` ("<B> did not answer
+   the start of the agent"); the waiting input stays queued and goes when the agent starts.
+
+The note to the agent is a `user.message` from the owner with `payload.moved {wake}`. It goes
+first among the waiting inputs, before a Resume note, and without the buffered messages of other
+sessions in front of it (§7.1). It reads "[hqc] This session was moved from the machine <A> to
+the machine <B>; you now work in <path> there, project <P>; your address is now <address>. Only
+this conversation came along: files and paths named above that are outside <path> — your old
+folder <old path>, /tmp, saved tool outputs, subagent transcripts — are not on this machine, and
+<path> may not be in the state you last saw: check it (for example `git status`) before you go
+on." When they apply, it adds that the background commands and subagents were stopped by the
+move and that the task list stayed on <A>. It always adds that scheduled tasks of the
+conversation came along and run here: Claude Code restores them on `--resume`, and the hub does
+not know them. It wakes the agent (`wake: true`) only when the agent has something to go on
+with: it asked for the move, the move cut its turn, or the move stopped its background work.
+Then it also says that a step cut short was the move, not the user. Otherwise it goes `quiet`
+(§5.3) into the history without a turn, so the new machine does not pay for a turn on a cold
+cache. For the agent's own move it carries the chain of its turn (§7.1).
+
+Until the switch `POST /pause`, `/resume`, `/restart`, `/fork` and another move answer `409
+moving`; after it everything works as usual. A move that fails before the switch leaves the
+session on the old worker, paused: the owner continues it with Resume, or moves it again. It
+fails on:
+- a refusal of either worker;
+- the hub's own disk without room for the file (`no_space` on the first part);
+- the old worker's connection closing in steps 2 and 3;
+- no answer to `session.kill` in 5 minutes;
+- the new worker's connection closing while it downloads (the next move sends the file again
+  from the first part);
+- a part that fails 3 more tries;
+- nothing taken in 5 minutes.
+
+The new worker drops what it took in, and the feed gets `system session_not_moved` with the
+reason. An agent that asked for the move, or whose turn the move cut, gets "[hqc] The move to <B>
+failed: <reason>; you are still on <A> in <path>." without a turn, before the Resume note. The
+session object carries a move under way, or a failed one, as `move` (§6), so every client and a
+reloaded page see it.
+
+Limits:
+- The move lives in the hub's memory. A hub restart before the switch leaves the session paused
+  on its old worker with no feed line, and the hub removes `transfers/` at start. An agent that
+  asked for the move is not told; its allowed move is not carried out after the restart, and the
+  call fails "the hub restarted; ask again".
+- A copy the new worker took in before such a restart, or before its own restart, stays there.
+  Its mirror row keeps it out of the session list, and it makes the next move there
+  `copy_exists`.
+- A restart between the switch and the drop leaves the old copy with no feed line. A restart
+  between the switch and the end of the live cards leaves a card `live` on the hub; the old
+  worker's script is stopped on its next `card.state`.
+- A session in Allow all or Auto moved to a worker that does not allow that mode runs in the
+  highest mode that worker allows, as any session started there (T38).
+- Claude Code signed in to another organization on the new machine cannot read the thinking of
+  the earlier turns: it says so in a notice of its own, drops that thinking, and its next answers
+  cost more (seen with Claude Code 2.1.312).
+- Input typed during the move becomes `failed` if the conversation is opened and closed in VS
+  Code on the old worker, or if the agent's start on the new one fails (`agent_start_failed`);
+  Retry gives it again.
+- A fork made on the old worker that never started copies its source's transcript at its first
+  start, and fails there once the move removed the transcript. A fork on the new worker that
+  cuts history copied from the old file fails the same way.
+
 `--permission-prompt-tool stdio` is required: without it the CLI asks the host
 nothing and rejects outright everything that needs confirmation
 (`system/permission_denied`, `permission_decision.source: config`), and `AskUserQuestion`
@@ -10597,7 +10863,10 @@ is not asked, does not see the question or the answer, and does not work on it.
   `/worker/native/token` (since 0.301, with `HQC_NATIVE_SIGN_IN=1`, §6) is there too: it gives
   the Access or OIDC proxy credential only for a one-time code with its verifier, and has the
   per-address limit of enroll (10 a minute), counted on its own; so is `/worker/push/relay`
-  (§16), on a hub that relays, limited per address;
+  (§16), on a hub that relays, limited per address; so are the parts of a move to another
+  worker (since 0.331, `/worker/transfers/{transfer_id}/parts/{n}`, §5.3): a part goes up only
+  from the move's old worker while it hands the file over and down only to its new one while it
+  takes it in, `404` for any other worker or time, at most 10 GB a move;
   `artifacts.<hub-domain>` is public, signed links with a TTL only; the publication domain
   (`HQC_PUBLISH_BASE`, since 0.209) is public too, published files only (§12).
 - `hqc_api` (since 0.314, §7): off unless `HQC_AGENT_API=1` on the hub. The agent's call goes
@@ -10878,6 +11147,31 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.330 → 0.331 (a session moves to another machine)
+A session stayed on the worker it started on: to go on on another machine the owner started a new
+conversation there. §8.1 "Move to another worker": the owner moves a Claude Code session to another
+worker of theirs from the "Move session" window, or the agent asks to with `hqc_move` and `worker`
+(§7), always through the owner's card and only into the folder it names (`hqc_api` refuses a
+`POST /move` with `worker_id`: only `hqc_move` carries the turn's chain into the note). Only the
+transcript goes, as it is, through the hub, in parts of 16 MiB, at most 10 GB; the folder must
+exist on the new worker. The folder's files, `<uuid>/` (subagents' histories, saved outputs) and
+the `TaskCreate` list do not move; the old transcript is deleted with `<uuid>/` once the session
+has switched, only when it is unchanged since it was handed over, otherwise
+`system transcript_not_dropped` says where it is. The move pauses the session, so its input waits
+on the hub; from the window a running turn stops at once, as Stop, and the agent's own move waits
+for its turn to end; background commands and subagents end with the process. The switch of worker,
+workspace, project and slug is one transaction; the agent starts there with the hub's note of the
+move first (`user.message` `moved {wake}`), which wakes it only when it has something to go on
+with, else goes without a turn. A move that fails before the switch leaves the session paused on
+the old worker, with `system session_not_moved` and the reason. §5.3: `session.transcript_size`,
+`session.export`, `session.import`, `session.drop_transcript` and the parts' routes
+`/worker/transfers/{transfer_id}/parts/{n}`; §5.4: `capabilities.claude_code.transfers`. §6:
+`POST /api/sessions/{id}/move` with `worker_id` (`202`), `GET /api/sessions/{id}/move/size`,
+`DELETE /api/sessions/{id}/move`, the session's and the summary's `move`, `409 moving` on `/pause`,
+`/resume`, `/restart`, `/fork` and another move while one runs; the window opens Move to another
+machine, shows what goes and what stays with their sizes, and follows the move's steps. §4:
+`session_moved` across workers, `transcript_not_dropped`. §2.1, §8.1: hqc deletes a transcript only
+in this move. §20: the parts' routes.
 ### 0.329 → 0.330 (a search hit's machine and transcript, a search by event type, `hqc_read` `limit`, four limits from the environment)
 An agent that went through the history for what people had said (its own retrospective of
 dialogs) had to work around the tools. A hit named its session but not the machine nor the

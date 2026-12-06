@@ -680,6 +680,7 @@ pub(crate) async fn after_store(
         } => match state {
             SessionState::Idle => {
                 db::set_turn(&app.db, s.id, false, false).await?;
+                crate::transfers::turn_ended(app, s.id);
                 // An ask the turn's input carried and still open got no final message from that
                 // turn (the user's "No" to a permission request, `POST /stop`): it fails now
                 // (SPEC §7.1). Without `in_reply_to` (an older worker, or a turn that names no
@@ -694,6 +695,7 @@ pub(crate) async fn after_store(
             }
             SessionState::Error => {
                 db::set_turn(&app.db, s.id, false, true).await?;
+                crate::transfers::turn_ended(app, s.id);
                 room_turn_ended(app, s, source).await?;
                 crate::pause::stop_if_paused(app, s.id).await?;
             }
@@ -763,6 +765,7 @@ pub async fn turn_timed_out(
         requests::cancel(app, &p, hqc_proto::event::CancelReason::Timeout).await?;
     }
     db::set_turn(&app.db, session_id, false, true).await?;
+    crate::transfers::turn_ended(app, session_id);
     app.drop_activity(session_id);
     let why = format!("no events for {} s", idle.as_secs());
     system(app, &s, "turn_lost", &why).await?;
@@ -781,6 +784,7 @@ pub async fn turn_lost(app: &AppState, session_id: Uuid) -> anyhow::Result<()> {
         return Ok(());
     }
     db::set_turn(&app.db, session_id, false, false).await?;
+    crate::transfers::turn_ended(app, session_id);
     app.drop_activity(session_id);
     system(
         app,

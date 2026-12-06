@@ -20,6 +20,8 @@ import {
   parseScheduleList,
   parseSchedule,
   parseSessionInfo,
+  parseMoveSize,
+  type MoveSize,
   parseSessionList,
   parseSessionOrder,
   parseSubagentHistory,
@@ -275,8 +277,8 @@ export interface WorkerInfo {
    *  the user's Chrome on that machine. */
   browser?: boolean;
   /** Its `hello.capabilities`: `claude_code.login` (SPEC 0.185) — its Claude Code is signed
-   *  in from hqc. */
-  capabilities?: { claude_code?: { version?: string; login?: boolean }; acp_agents?: AcpAgentInfo[]; codex?: CodexInfo; worktree_origins?: boolean };
+   *  in from hqc; `claude_code.transfers`: it takes part in a session's move to another machine. */
+  capabilities?: { claude_code?: { version?: string; login?: boolean; transfers?: boolean }; acp_agents?: AcpAgentInfo[]; codex?: CodexInfo; worktree_origins?: boolean };
   /** Its `hello.env_bindings` (SPEC §14): the environment of each bound folder. */
   env_bindings?: EnvBinding[];
 }
@@ -713,9 +715,23 @@ export class Api {
 
   /** The session continues in folder `path` of its worker, in `project` (an id) or a new
    *  project named after the folder; the errors of `createWorkspace` (`path_not_found`:
-   *  `create` makes the folder). No input is queued. */
-  async moveSession(id: string, body: { path: string; project?: string; create?: boolean }): Promise<SessionInfo> {
+   *  `create` makes the folder). No input is queued. With `worker_id` of another machine the
+   *  folder must be there already and the hub answers at once with the session carrying `move`;
+   *  the move goes on by itself. */
+  async moveSession(id: string, body: { path: string; project?: string; create?: boolean; worker_id?: string }): Promise<SessionInfo> {
     return parseSessionInfo(await this.req('POST', `/api/sessions/${enc(id)}/move`, body));
+  }
+
+  /** The conversation to carry and the files left on the old machine, for a move to another
+   *  machine; `409` when the session cannot move or its machine is away, `504` when the machine
+   *  does not answer. */
+  async moveSize(id: string): Promise<MoveSize> {
+    return parseMoveSize(await this.req('GET', `/api/sessions/${enc(id)}/move/size`));
+  }
+
+  /** Ends the record of a failed move to another machine, which the hub keeps until then. */
+  async clearMove(id: string): Promise<void> {
+    await this.req('DELETE', `/api/sessions/${enc(id)}/move`);
   }
 
   /** A new session in the same project and folder whose conversation is this one's before

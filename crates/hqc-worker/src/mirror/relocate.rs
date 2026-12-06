@@ -41,6 +41,61 @@ pub struct Registry<'a> {
     pub procs: &'a dyn Processes,
 }
 
+impl Registry<'_> {
+    /// The live process outside the worker that has transcript `uuid` open, from a fresh read
+    /// of the registry.
+    pub fn holder(&self, uuid: Uuid) -> Option<holders::Holder> {
+        let mut held = holders::read(
+            self.dir,
+            &self.own.pids(),
+            |s| self.own.is_live(s),
+            self.procs,
+        );
+        held.remove(&uuid)
+    }
+}
+
+/// Where transcript `uuid` lies under `projects`.
+pub enum Found {
+    Nowhere,
+    One(PathBuf),
+    /// Files of that name in different project folders.
+    Many(Vec<PathBuf>),
+}
+
+/// Looks for `<uuid>.jsonl` in every project folder, not by memory of its folder.
+pub fn find(projects: &Path, uuid: Uuid) -> Found {
+    let mut found: Vec<PathBuf> = super::transcripts(projects)
+        .into_iter()
+        .filter(|(_, r)| *r == uuid)
+        .map(|(p, _)| p)
+        .collect();
+    match found.len() {
+        0 => Found::Nowhere,
+        1 => Found::One(found.remove(0)),
+        _ => Found::Many(found),
+    }
+}
+
+/// The folder transcript `from` was written in, as its mirror row and the folder's canonical
+/// path: the row's `cwd` (which a move sets) or else the first one the records give.
+pub fn folder(store: &Store, from: &Path) -> anyhow::Result<(FileRow, PathBuf)> {
+    let old = store.get(from)?.unwrap_or_default();
+    let cwd = old
+        .cwd
+        .clone()
+        .or_else(|| super::read_cwd(from))
+        .with_context(|| format!("transcript {} records no cwd", from.display()))?;
+    let real = resolve(Path::new(&cwd))
+        .with_context(|| format!("the folder {cwd} of transcript {}", from.display()))?;
+    Ok((old, real))
+}
+
+/// `real` lies inside one of `roots`.
+pub fn inside(roots: &[PathBuf], real: &Path) -> bool {
+    roots.iter().any(|r| real.starts_with(r))
+}
+
 /// Moves transcript `uuid` (and its `<uuid>/` folder) under `projects` to the place of the
 /// canonical `workdir`; the new path, or `None` when it is there already or nowhere.
 /// `registry`: `None` when Claude Code's registry is not looked at.
@@ -58,30 +113,18 @@ pub fn relocate(
     if to.exists() {
         return Ok(None);
     }
-    let found: Vec<PathBuf> = super::transcripts(projects)
-        .into_iter()
-        .filter(|(_, r)| *r == uuid)
-        .map(|(p, _)| p)
-        .collect();
-    let from = match found.as_slice() {
-        [] => return Ok(None),
-        [one] => one.clone(),
-        many => bail!(
+    let from = match find(projects, uuid) {
+        Found::Nowhere => return Ok(None),
+        Found::One(one) => one,
+        Found::Many(many) => bail!(
             "{} transcripts of {uuid} under {}; none is moved",
             many.len(),
             projects.display()
         ),
     };
     // The folder a move took it to (the mirror's row), else the one Claude Code wrote it in.
-    let old = store.get(&from)?.unwrap_or_default();
-    let cwd = old
-        .cwd
-        .clone()
-        .or_else(|| super::read_cwd(&from))
-        .with_context(|| format!("transcript {} records no cwd", from.display()))?;
-    let real = resolve(Path::new(&cwd))
-        .with_context(|| format!("the folder {cwd} of transcript {}", from.display()))?;
-    if !roots.iter().any(|r| real.starts_with(r)) {
+    let (old, real) = folder(store, &from)?;
+    if !inside(roots, &real) {
         bail!(
             "transcript {} was written in {}, outside allowed_roots; it is not moved",
             from.display(),
@@ -103,8 +146,7 @@ pub fn relocate(
         );
     }
     if let Some(r) = registry {
-        let held = holders::read(r.dir, &r.own.pids(), |s| r.own.is_live(s), r.procs);
-        if let Some(h) = held.get(&uuid) {
+        if let Some(h) = r.holder(uuid) {
             bail!(
                 "transcript {uuid} is open in a Claude Code process outside hqc ({}, pid {}); it is not moved",
                 h.entrypoint,

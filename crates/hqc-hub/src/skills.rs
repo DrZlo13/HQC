@@ -5,7 +5,7 @@
 //! or a `.zip`; the hub checks it ([`hqc_proto::skills`]: paths inside it, no links, limits, no
 //! `hooks` in a `SKILL.md`) and keeps an archive it writes itself (paths sorted, fixed times),
 //! whose sha256 sessions of the skill's projects get in `session.start.skills`. A worker
-//! fetches the archive with `GET /worker/skills/{sha256}` and checks it again.
+//! fetches the archive with `GET /worker/skills/{sha256}` and checks its paths and limits again.
 //!
 //! An agent is uploaded as one `file` part, a Markdown file with a frontmatter (any file name),
 //! checked by [`check_agent_md`]; its archive has the one entry `AGENT.md`, and sessions get it
@@ -383,8 +383,8 @@ pub async fn list(State(app): State<AppState>, user: CurrentUser) -> ApiResult<J
 ///
 /// With a `kind` part of `agent` it is an agent instead: exactly one `file` part, whatever its
 /// file name, and no `zip`; the agent is named by its frontmatter, and the same name and kind
-/// replaces. A frontmatter key not taken (`hooks`, or any key not in
-/// [`hqc_proto::skills::AGENT_KEYS`]) is `422` `agent_key`.
+/// replaces. A frontmatter key of [`hqc_proto::skills::AGENT_REFUSED_KEYS`] is `422`
+/// `agent_key`.
 pub async fn upload(
     State(app): State<AppState>,
     user: CurrentUser,

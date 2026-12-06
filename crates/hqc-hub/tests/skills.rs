@@ -355,14 +355,7 @@ async fn an_agent_goes_to_its_projects_and_its_owners_workers() {
 #[tokio::test]
 async fn what_the_owner_uploads_as_an_agent_is_checked() {
     let hub = TestHub::start().await;
-    for key in [
-        "hooks",
-        "mcpServers",
-        "permissionMode",
-        "memory",
-        "isolation",
-        "someKeyOfALaterVersion",
-    ] {
+    for key in ["hooks", "mcpServers", "permissionMode"] {
         let text = format!("---\nname: x\ndescription: d\n{key}:\n  a: b\n---\n");
         let (s, v) = upload_agent(&hub, "x.md", &text).await;
         assert_eq!(

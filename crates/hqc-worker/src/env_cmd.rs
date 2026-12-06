@@ -45,11 +45,6 @@ fn servers(out: &mut String, e: &Environment) {
     }
     let _ = writeln!(out, "    mcp_servers:");
     for s in &e.mcp_servers {
-        let pin = if s.pin {
-            "tools pinned"
-        } else {
-            "pin = false: tools not pinned"
-        };
         match &s.transport {
             LocalMcpTransport::Stdio {
                 command,
@@ -62,7 +57,7 @@ fn servers(out: &mut String, e: &Environment) {
                     line.push(' ');
                     line.push_str(a);
                 }
-                let _ = writeln!(out, "{line} ({pin})");
+                let _ = writeln!(out, "{line}");
                 if !env.is_empty() {
                     let vars: Vec<String> = env
                         .iter()
@@ -80,7 +75,7 @@ fn servers(out: &mut String, e: &Environment) {
                 );
             }
             LocalMcpTransport::Http { url, headers } => {
-                let _ = writeln!(out, "      {}: http {url} ({pin})", s.name);
+                let _ = writeln!(out, "      {}: http {url}", s.name);
                 if !headers.is_empty() {
                     let h: Vec<String> = headers
                         .iter()
@@ -528,7 +523,7 @@ environment = "infra"
         .unwrap();
         for out in [summary(&c), which(&c, &root).unwrap()] {
             assert!(
-                out.contains("figma: stdio npx -y figma-developer-mcp --stdio (tools pinned)"),
+                out.contains("figma: stdio npx -y figma-developer-mcp --stdio\n"),
                 "{out}"
             );
             assert!(
@@ -540,9 +535,7 @@ environment = "infra"
                 "{out}"
             );
             assert!(
-                out.contains(
-                    "figma-dev: http http://127.0.0.1:3845/mcp (pin = false: tools not pinned)"
-                ),
+                out.contains("figma-dev: http http://127.0.0.1:3845/mcp\n"),
                 "{out}"
             );
             assert!(out.contains("headers: Authorization: ***"), "{out}");

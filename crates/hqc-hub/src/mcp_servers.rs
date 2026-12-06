@@ -18,13 +18,12 @@
 //!   `serverInfo`, `instructions` and `tools/list` are cached per server for an hour.
 //! - A result over [`UPSTREAM_INLINE`] is stored as a short-lived artifact of the owner, linked
 //!   to the session, which the relay downloads; over [`UPSTREAM_MAX`] the call is a tool error.
-//! - The server's URL must not lead into private or loopback addresses unless
-//!   `HQC_MCP_ALLOW_PRIVATE=1`; the address checked is the address connected to, and redirects
-//!   are not followed.
+//! - The server's URL is https (http only to a loopback host); redirects are not followed and
+//!   no proxy of the environment is used, so the headers go to that URL only.
 //! - Header values and tokens are in no log line, event or error.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -396,46 +395,6 @@ impl UpErr {
     }
 }
 
-/// The address is not one a server URL may lead to without `HQC_MCP_ALLOW_PRIVATE`.
-pub fn is_private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let o = v.octets();
-            v.is_private()
-                || v.is_loopback()
-                || v.is_link_local()
-                || v.is_unspecified()
-                || v.is_broadcast()
-                || v.is_multicast()
-                || o[0] == 0
-                || (o[0] == 100 && (o[1] & 0xc0) == 64)
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 198 && (o[1] & 0xfe) == 18)
-        }
-        IpAddr::V6(v) => {
-            if let Some(m) = v.to_ipv4_mapped() {
-                return is_private(IpAddr::V4(m));
-            }
-            let seg = v.segments();
-            // NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and IPv4-compatible addresses carry an IPv4 one.
-            let compat = seg[..6] == [0, 0, 0, 0, 0, 0] && !v.is_loopback() && !v.is_unspecified();
-            if (seg[0] == 0x64 && seg[1] == 0xff9b) || compat {
-                let o = v.octets();
-                return is_private(IpAddr::V4(std::net::Ipv4Addr::new(
-                    o[12], o[13], o[14], o[15],
-                )));
-            }
-            let s = seg[0];
-            v.is_loopback()
-                || v.is_unspecified()
-                || v.is_multicast()
-                || (s & 0xfe00) == 0xfc00
-                || (s & 0xffc0) == 0xfe80
-                || (s & 0xffc0) == 0xfec0
-        }
-    }
-}
-
 /// An https URL, or http to a loopback host; the reason otherwise.
 fn check_url(raw: &str) -> Result<reqwest::Url, String> {
     let raw = raw.trim();
@@ -461,42 +420,15 @@ fn check_url(raw: &str) -> Result<reqwest::Url, String> {
     }
 }
 
-/// A client that connects to the address checked here only, without redirects.
-async fn client_for(
-    app: &AppState,
-    url: &str,
-    timeout: Duration,
-) -> Result<reqwest::Client, UpErr> {
-    let u = check_url(url).map_err(UpErr::Unavailable)?;
-    let host = u.host_str().unwrap_or_default().to_string();
-    let port = u.port_or_known_default().unwrap_or(443);
-    let bare = host.trim_matches(['[', ']']).to_string();
-    let addrs: Vec<SocketAddr> = match bare.parse::<IpAddr>() {
-        Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => tokio::net::lookup_host((bare.as_str(), port))
-            .await
-            .map_err(|e| UpErr::Unavailable(format!("{host} does not resolve: {e}")))?
-            .collect(),
-    };
-    if addrs.is_empty() {
-        return Err(UpErr::Unavailable(format!("{host} does not resolve")));
-    }
-    if !app.config.mcp.allow_private && addrs.iter().any(|a| is_private(a.ip())) {
-        return Err(UpErr::Unavailable(format!(
-            "{host} is a private or loopback address; the hub reaches one only with \
-             HQC_MCP_ALLOW_PRIVATE=1"
-        )));
-    }
-    // No proxy from the environment: the connection must go to the address checked here.
-    let mut b = reqwest::Client::builder()
+/// A client for `url`, checked ([`check_url`]), without redirects or a proxy.
+fn client_for(url: &str, timeout: Duration) -> Result<reqwest::Client, UpErr> {
+    check_url(url).map_err(UpErr::Unavailable)?;
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
-        .timeout(timeout);
-    if bare.parse::<IpAddr>().is_err() {
-        b = b.resolve_to_addrs(&host, &addrs);
-    }
-    b.build()
+        .timeout(timeout)
+        .build()
         .map_err(|e| UpErr::Unavailable(format!("client: {e}")))
 }
 
@@ -698,9 +630,9 @@ async fn initialize(
 }
 
 /// Closes an MCP session at its server (`DELETE`), whatever the answer.
-async fn close(app: &AppState, live: Live, headers: Vec<(String, String)>) {
+async fn close(live: Live, headers: Vec<(String, String)>) {
     let Some(id) = live.id.clone() else { return };
-    let Ok(http) = client_for(app, &live.url, Duration::from_secs(10)).await else {
+    let Ok(http) = client_for(&live.url, Duration::from_secs(10)) else {
         return;
     };
     let mut req = http.delete(&live.url).header("mcp-session-id", id);
@@ -734,7 +666,7 @@ pub fn process_stopped(app: &AppState, session_id: Uuid) {
                 return;
             };
             let headers = credentials(&app, &row, false).await.unwrap_or_default();
-            close(&app, live, headers).await;
+            close(live, headers).await;
         });
     }
 }
@@ -1017,7 +949,7 @@ async fn session(
             return Ok((l.clone(), None));
         }
     }
-    let http = client_for(app, &row.url, Duration::from_secs(60)).await?;
+    let http = client_for(&row.url, Duration::from_secs(60))?;
     let (live, result) = initialize(app, &http, &row.url, headers).await?;
     app.mcp_upstream
         .sessions
@@ -1047,7 +979,7 @@ async fn request(
     params: Value,
     timeout: Duration,
 ) -> Result<Value, UpErr> {
-    let http = client_for(app, &row.url, timeout).await?;
+    let http = client_for(&row.url, timeout)?;
     for attempt in 0..2 {
         let (live, _) = session(app, row, headers, sid, false).await?;
         let id = app.mcp_upstream.id();
@@ -1651,7 +1583,7 @@ pub async fn probe(
 ) -> ApiResult<Json<Value>> {
     let url = check_url(&b.url).map_err(bad)?;
     let fallback = suggested_name(None, &url);
-    let http = match client_for(&app, url.as_str(), Duration::from_secs(20)).await {
+    let http = match client_for(url.as_str(), Duration::from_secs(20)) {
         Ok(h) => h,
         Err(e) => {
             return Ok(Json(
@@ -1685,7 +1617,7 @@ pub async fn probe(
             .get("www-authenticate")
             .and_then(|v| v.to_str().ok())
             .map(String::from);
-        let auth = if oauth::offers_oauth(&app, url.as_str(), www.as_deref()).await {
+        let auth = if oauth::offers_oauth(url.as_str(), www.as_deref()).await {
             "oauth"
         } else {
             "token"
@@ -1790,32 +1722,6 @@ mod tests {
         assert_eq!(unseal(&key, id, &s), Some(h));
         assert_eq!(unseal(&[8u8; 32], id, &s), None, "another key");
         assert_eq!(unseal(&key, Uuid::new_v4(), &s), None, "another server");
-    }
-
-    #[test]
-    fn private_addresses() {
-        for p in [
-            "10.0.0.1",
-            "192.168.1.229",
-            "127.0.0.1",
-            "169.254.1.1",
-            "100.64.0.1",
-            "0.0.0.0",
-            "192.0.0.8",
-            "198.18.0.1",
-            "::1",
-            "fd00::1",
-            "fe80::1",
-            "fec0::1",
-            "::ffff:192.168.0.1",
-            "64:ff9b::a00:1",
-            "::10.0.0.1",
-        ] {
-            assert!(is_private(p.parse().unwrap()), "{p}");
-        }
-        for p in ["8.8.8.8", "140.82.112.3", "2606:4700::1111"] {
-            assert!(!is_private(p.parse().unwrap()), "{p}");
-        }
     }
 
     #[test]

@@ -1535,8 +1535,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
- "unicode-normalization",
- "unicode-properties",
  "uuid",
 ]
 

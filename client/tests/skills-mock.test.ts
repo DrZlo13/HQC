@@ -87,7 +87,7 @@ it('takes an agent under any file name, and refuses what the hub refuses', async
   const err = (p: Promise<unknown>) => p.then(() => null, (e: ApiError) => [e.status, e.code]);
   expect(await err(api.uploadAgent(new File(['no frontmatter\n'], 'plain.md')))).toEqual([400, 'bad_request']);
   expect(await err(api.uploadAgent(new File(['---\nname: plain\n---\n'], 'plain.md')))).toEqual([400, 'bad_request']);
-  for (const key of ['hooks', 'mcpServers', 'permissionMode', 'memory', 'someKeyOfALaterVersion']) {
+  for (const key of ['hooks', 'mcpServers', 'permissionMode']) {
     expect(await err(api.uploadAgent(new File([`---\nname: bad\n${key}: x\n---\n`], 'bad.md')))).toEqual([422, 'agent_key']);
   }
   expect(await err(api.uploadAgent(new File([new Uint8Array((1 << 20) + 1)], 'big.md')))).toEqual([413, 'too_large']);

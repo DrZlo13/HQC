@@ -116,14 +116,12 @@ pub fn voice_from(
     }))
 }
 
-/// `HQC_MCP_KEY` and `HQC_MCP_ALLOW_PRIVATE` (SPEC 0.235).
+/// `HQC_MCP_KEY` (SPEC 0.235).
 #[derive(Clone, Default)]
 pub struct McpConfig {
     /// 32 bytes, base64 or 64 hex digits: the key the headers of the owners' MCP servers are
     /// sealed with. `None`: the hub keeps no server with headers (`422 mcp_key_missing`).
     pub key: Option<[u8; 32]>,
-    /// The URL of an MCP server may lead to a private or loopback address.
-    pub allow_private: bool,
 }
 
 /// `HQC_MCP_KEY`: 32 bytes as base64 or 64 hex digits.
@@ -773,7 +771,6 @@ impl Config {
                 .transpose()?,
             mcp: McpConfig {
                 key: mcp_key_from(var("HQC_MCP_KEY").as_deref())?,
-                allow_private: var("HQC_MCP_ALLOW_PRIVATE").as_deref() == Some("1"),
             },
         })
     }

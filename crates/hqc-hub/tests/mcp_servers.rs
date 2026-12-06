@@ -381,10 +381,9 @@ async fn what_the_owner_gives_is_checked() {
 }
 
 #[tokio::test]
-async fn without_a_key_no_headers_and_private_addresses_only_when_allowed() {
+async fn without_a_key_no_headers() {
     let hub = TestHub::start_config(|c| {
         c.mcp.key = None;
-        c.mcp.allow_private = false;
     })
     .await;
     let (url, _fake) = fake_server().await;
@@ -403,18 +402,6 @@ async fn without_a_key_no_headers_and_private_addresses_only_when_allowed() {
         .post("/api/mcp/servers", json!({"name": "open", "url": url}))
         .await;
     assert_eq!(s, 201, "{v}");
-    let id = v["id"].as_str().unwrap();
-    let (_, v) = hub
-        .post(&format!("/api/mcp/servers/{id}/test"), json!({}))
-        .await;
-    assert_eq!(v["status"], "failing", "{v}");
-    assert!(
-        v["last_error"]
-            .as_str()
-            .unwrap()
-            .contains("HQC_MCP_ALLOW_PRIVATE"),
-        "{v}"
-    );
     hub.finish().await;
 }
 

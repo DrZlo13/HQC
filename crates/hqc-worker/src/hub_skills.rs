@@ -10,10 +10,9 @@
 //!   and shared by the sessions with that set. Nothing of the hub's lands outside those, so it
 //!   never becomes a plugin's hooks, MCP servers or commands.
 //!
-//! The worker does not trust the hub for what runs outside its `deny` (SPEC §2.1): a skill with
-//! `hooks` is refused here as on the hub ([`hqc_proto::skills::check_skill_md`]), and so is an
-//! agent with `hooks` or a frontmatter key not in [`hqc_proto::skills::AGENT_KEYS`]
-//! ([`hqc_proto::skills::check_agent_md`]).
+//! The worker checks only what writing the files needs (paths inside the set, no links, limits);
+//! the frontmatter is the hub's to check at upload (SPEC §2.1: the files are the owner's, and an
+//! agent of the same OS user can edit them on disk anyway).
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -22,8 +21,8 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, bail, Context};
 use hqc_proto::skills::{
-    check_agent_md, check_path, check_skill_md, SkillKind, SkillRef, AGENT_MD, MAX_AGENT_BYTES,
-    MAX_SKILL_BYTES, MAX_SKILL_FILES, SKILL_MD,
+    check_path, SkillKind, SkillRef, AGENT_MD, MAX_AGENT_BYTES, MAX_SKILL_BYTES, MAX_SKILL_FILES,
+    SKILL_MD,
 };
 use sha2::{Digest, Sha256};
 
@@ -31,9 +30,8 @@ use crate::inbox::ArtifactClient;
 
 /// An archive is fetched up to this size (its content is capped at [`MAX_SKILL_BYTES`]).
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
-/// The version of [`check_archive`], [`check_agent_archive`],
-/// [`hqc_proto::skills::check_skill_md`] and [`hqc_proto::skills::check_agent_md`]; raised with
-/// every change that refuses more, so that no set built before it is used again.
+/// The version of [`check_archive`] and [`check_agent_archive`]; raised with every change that
+/// refuses more, so that no set built before it is used again.
 const CHECKS: u32 = 4;
 /// Archives and sets not used for this long go at the worker's start.
 pub const UNUSED: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -118,14 +116,14 @@ impl HubSkills {
         if path.is_file() {
             let _ = touch(&path);
             // Checked again on every use: its hash, and its content by the check of now.
-            let (name, sha) = (s.name.clone(), s.sha256.clone());
+            let sha = s.sha256.clone();
             return tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let data = std::fs::read(&path)?;
                 if hex(&Sha256::digest(&data)) != sha {
                     let _ = std::fs::remove_file(&path);
                     bail!("the kept archive is not the one whose sha256 is {sha}");
                 }
-                check_for(kind, &data, &name)
+                check_for(kind, &data)
             })
             .await?;
         }
@@ -137,9 +135,8 @@ impl HubSkills {
         if got != s.sha256 {
             bail!("the archive's sha256 is {got}, not {}", s.sha256);
         }
-        let name = s.name.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            check_for(kind, &data, &name)?;
+            check_for(kind, &data)?;
             let dir = path.parent().expect("zips/");
             std::fs::create_dir_all(dir)?;
             let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
@@ -154,10 +151,10 @@ impl HubSkills {
 }
 
 /// An archive checked as the `kind` it is given as.
-fn check_for(kind: SkillKind, data: &[u8], name: &str) -> anyhow::Result<()> {
+fn check_for(kind: SkillKind, data: &[u8]) -> anyhow::Result<()> {
     match kind {
-        SkillKind::Skill => check_archive(data, name).map(drop),
-        SkillKind::Agent => check_agent_archive(data, name).map(drop),
+        SkillKind::Skill => check_archive(data).map(drop),
+        SkillKind::Agent => check_agent_archive(data).map(drop),
     }
 }
 
@@ -177,10 +174,8 @@ fn touch(p: &Path) -> std::io::Result<()> {
 }
 
 /// The files of a skill's archive, checked: relative paths that stay inside it, no links,
-/// at most [`MAX_SKILL_FILES`] files and [`MAX_SKILL_BYTES`] unpacked, `SKILL.md` at the top
-/// whose `name`, if any, is `name`, and no `SKILL.md` with `hooks` or a frontmatter the check
-/// cannot read for sure.
-fn check_archive(data: &[u8], name: &str) -> anyhow::Result<Vec<Entry>> {
+/// at most [`MAX_SKILL_FILES`] files and [`MAX_SKILL_BYTES`] unpacked, `SKILL.md` at the top.
+fn check_archive(data: &[u8]) -> anyhow::Result<Vec<Entry>> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).context("not a zip")?;
     if z.len() > MAX_SKILL_FILES * 2 {
         bail!("more than {MAX_SKILL_FILES} files");
@@ -220,22 +215,7 @@ fn check_archive(data: &[u8], name: &str) -> anyhow::Result<Vec<Entry>> {
             executable,
         });
     }
-    let mut top = false;
-    for e in &out {
-        let file = e.path.rsplit('/').next().unwrap_or(&e.path);
-        if !file.eq_ignore_ascii_case(SKILL_MD) {
-            continue;
-        }
-        let text = std::str::from_utf8(&e.data).map_err(|_| anyhow!("{} is not UTF-8", e.path))?;
-        let fm = check_skill_md(text).map_err(|m| anyhow!("{}: {m}", e.path))?;
-        if e.path == SKILL_MD {
-            top = true;
-            if let Some(n) = fm.name.filter(|n| n != name) {
-                bail!("SKILL.md names it {n:?}, not {name:?}");
-            }
-        }
-    }
-    if !top {
+    if !seen.contains(SKILL_MD) {
         bail!("no SKILL.md at the top");
     }
     // Paths must not clash as a file and a folder ("a" and "a/b").
@@ -252,8 +232,8 @@ fn check_archive(data: &[u8], name: &str) -> anyhow::Result<Vec<Entry>> {
 }
 
 /// The file of an agent's archive, checked: the one entry `AGENT.md`, not a link, at most
-/// [`MAX_AGENT_BYTES`], with a frontmatter [`check_agent_md`] takes whose `name` is `name`.
-fn check_agent_archive(data: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
+/// [`MAX_AGENT_BYTES`].
+fn check_agent_archive(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).context("not a zip")?;
     if z.len() != 1 {
         bail!("an agent's archive has one entry, not {}", z.len());
@@ -272,11 +252,6 @@ fn check_agent_archive(data: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
     (&mut f).take(MAX_AGENT_BYTES + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > MAX_AGENT_BYTES {
         bail!("{AGENT_MD} is over {MAX_AGENT_BYTES} bytes");
-    }
-    let text = std::str::from_utf8(&buf).map_err(|_| anyhow!("{AGENT_MD} is not UTF-8"))?;
-    let agent = check_agent_md(text).map_err(|m| anyhow!("{AGENT_MD}: {m}"))?;
-    if agent.name != name {
-        bail!("{AGENT_MD} names it {:?}, not {name:?}", agent.name);
     }
     Ok(buf)
 }
@@ -324,7 +299,7 @@ fn build_set(root: &Path, skills: &[SkillRef], agents: &[SkillRef]) -> anyhow::R
             let data = std::fs::read(zip_path(root, &s.sha256))?;
             let base = tmp.join("skills").join(&s.name);
             std::fs::create_dir_all(&base)?;
-            for e in check_archive(&data, &s.name)? {
+            for e in check_archive(&data)? {
                 let p = base.join(&e.path);
                 if let Some(parent) = p.parent() {
                     std::fs::create_dir_all(parent)?;
@@ -340,7 +315,7 @@ fn build_set(root: &Path, skills: &[SkillRef], agents: &[SkillRef]) -> anyhow::R
             let data = std::fs::read(zip_path(root, &a.sha256))?;
             write_new(
                 &tmp.join("agents").join(format!("{}.md", a.name)),
-                &check_agent_archive(&data, &a.name)?,
+                &check_agent_archive(&data)?,
                 0o644,
             )
             .with_context(|| format!("agents/{}.md", a.name))?;
@@ -434,10 +409,9 @@ pub(crate) mod tests {
             ("SKILL.md", "---\nname: bench\n---\nRun it.\n", 0o644),
             ("scripts/run.sh", "echo hi\n", 0o755),
         ]);
-        let e = check_archive(&ok, "bench").unwrap();
+        let e = check_archive(&ok).unwrap();
         assert_eq!(e.len(), 2);
         assert!(e[1].executable);
-        assert!(check_archive(&ok, "other").is_err(), "the name must match");
         for (bad, why) in [
             (zip_of(&[("x.md", "", 0o644)]), "no SKILL.md"),
             (
@@ -449,25 +423,6 @@ pub(crate) mod tests {
                 "absolute",
             ),
             (
-                zip_of(&[("SKILL.md", "---\nhooks:\n  Stop: []\n---\n", 0o644)]),
-                "hooks",
-            ),
-            (
-                zip_of(&[
-                    ("SKILL.md", "", 0o644),
-                    ("sub/SKILL.md", "---\n\"hooks\": 1\n---\n", 0o644),
-                ]),
-                "nested hooks",
-            ),
-            (
-                zip_of(&[(
-                    "SKILL.md",
-                    "---\nname: bench\ndescription: d\rhooks: {Stop: []}\n---\n",
-                    0o644,
-                )]),
-                "hooks behind a lone CR",
-            ),
-            (
                 zip_of(&[
                     ("SKILL.md", "", 0o644),
                     ("a", "", 0o644),
@@ -476,20 +431,16 @@ pub(crate) mod tests {
                 "clash",
             ),
         ] {
-            assert!(check_archive(&bad, "bench").is_err(), "{why}");
+            assert!(check_archive(&bad).is_err(), "{why}");
         }
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let o = zip::write::SimpleFileOptions::default();
         z.start_file("SKILL.md", o).unwrap();
         z.add_symlink("link", "/etc/passwd", o).unwrap();
         let link = z.finish().unwrap().into_inner();
-        assert!(check_archive(&link, "bench").is_err(), "a link");
+        assert!(check_archive(&link).is_err(), "a link");
         let big = "x".repeat(MAX_SKILL_BYTES as usize + 1);
-        assert!(check_archive(
-            &zip_of(&[("SKILL.md", "", 0o644), ("big", &big, 0o644)]),
-            "bench"
-        )
-        .is_err());
+        assert!(check_archive(&zip_of(&[("SKILL.md", "", 0o644), ("big", &big, 0o644)])).is_err());
     }
 
     #[tokio::test]
@@ -499,8 +450,8 @@ pub(crate) mod tests {
             ("SKILL.md", "---\nname: bench\ndescription: d\n---\n", 0o644),
             ("scripts/run.sh", "echo hi\n", 0o755),
         ]);
-        let hooked = zip_of(&[("SKILL.md", "---\nhooks: {}\n---\n", 0o644)]);
-        let (url, hits) = serve(vec![good.clone(), hooked.clone()]).await;
+        let broken = zip_of(&[("README.md", "", 0o644)]);
+        let (url, hits) = serve(vec![good.clone(), broken.clone()]).await;
         let client = ArtifactClient::new(&url, crate::token::Secret::new("t"));
         let hs = HubSkills::new(dir.path().to_path_buf(), client);
         let refs = vec![
@@ -509,8 +460,8 @@ pub(crate) mod tests {
                 sha256: sha(&good),
             },
             SkillRef {
-                name: "hooked".into(),
-                sha256: sha(&hooked),
+                name: "broken".into(),
+                sha256: sha(&broken),
             },
             SkillRef {
                 name: "liar".into(),
@@ -533,7 +484,7 @@ pub(crate) mod tests {
             let m = std::fs::metadata(plugin.join("skills/bench/scripts/run.sh")).unwrap();
             assert_eq!(m.permissions().mode() & 0o777, 0o755);
         }
-        assert!(!plugin.join("skills/hooked").exists());
+        assert!(!plugin.join("skills/broken").exists());
         let before = hits.load(std::sync::atomic::Ordering::SeqCst);
         let (again, _, _) = hs.prepare(id, &refs[..1], &[]).await.unwrap();
         assert_eq!(again, plugin, "the same set shares its folder");
@@ -545,7 +496,7 @@ pub(crate) mod tests {
         );
         assert!(hs.prepare(id, &refs[1..], &[]).await.is_none());
         // A kept archive changed since (by an agent of the same user): refused, not used.
-        std::fs::write(zip_path(dir.path(), &sha(&good)), &hooked).unwrap();
+        std::fs::write(zip_path(dir.path(), &sha(&good)), &broken).unwrap();
         assert!(hs.prepare(id, &refs[..1], &[]).await.is_none());
 
         // The sweep keeps what is in use and removes what is old.
@@ -562,15 +513,7 @@ pub(crate) mod tests {
     #[test]
     fn an_agent_archive_is_checked() {
         let ok = zip_of(&[("AGENT.md", AGENT, 0o644)]);
-        assert_eq!(
-            check_agent_archive(&ok, "architect").unwrap(),
-            AGENT.as_bytes()
-        );
-        assert!(
-            check_agent_archive(&ok, "other").is_err(),
-            "the name must match"
-        );
-        let with = |extra: &str| format!("---\nname: architect\ndescription: d\n{extra}\n---\n");
+        assert_eq!(check_agent_archive(&ok).unwrap(), AGENT.as_bytes());
         for (bad, why) in [
             (zip_of(&[("agent.md", AGENT, 0o644)]), "another entry name"),
             (zip_of(&[("sub/AGENT.md", AGENT, 0o644)]), "a folder"),
@@ -579,42 +522,13 @@ pub(crate) mod tests {
                 "two entries",
             ),
             (zip_of(&[]), "no entry"),
-            (zip_of(&[("AGENT.md", "", 0o644)]), "no frontmatter"),
             (
-                zip_of(&[("AGENT.md", "---\nname: architect\n---\n", 0o644)]),
-                "no description",
-            ),
-            (
-                zip_of(&[("AGENT.md", &with("hooks:\n  Stop: []"), 0o644)]),
-                "hooks",
-            ),
-            (
-                zip_of(&[("AGENT.md", &with("mcpServers: {}"), 0o644)]),
-                "mcpServers",
-            ),
-            (
-                zip_of(&[(
-                    "AGENT.md",
-                    &with("permissionMode: bypassPermissions"),
-                    0o644,
-                )]),
-                "permissionMode",
-            ),
-            (
-                zip_of(&[("AGENT.md", &with("memory: user"), 0o644)]),
-                "memory",
-            ),
-            (
-                zip_of(&[(
-                    "AGENT.md",
-                    &with(&"x".repeat(MAX_AGENT_BYTES as usize)),
-                    0o644,
-                )]),
+                zip_of(&[("AGENT.md", &"x".repeat(MAX_AGENT_BYTES as usize + 1), 0o644)]),
                 "over a MiB",
             ),
             (b"not a zip".to_vec(), "not a zip"),
         ] {
-            assert!(check_agent_archive(&bad, "architect").is_err(), "{why}");
+            assert!(check_agent_archive(&bad).is_err(), "{why}");
         }
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         z.add_symlink(
@@ -624,7 +538,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let link = z.finish().unwrap().into_inner();
-        assert!(check_agent_archive(&link, "architect").is_err(), "a link");
+        assert!(check_agent_archive(&link).is_err(), "a link");
     }
 
     #[tokio::test]
@@ -632,12 +546,8 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let skill = zip_of(&[("SKILL.md", "---\nname: bench\ndescription: d\n---\n", 0o644)]);
         let agent = zip_of(&[("AGENT.md", AGENT, 0o644)]);
-        let hooked = zip_of(&[(
-            "AGENT.md",
-            "---\nname: hooked\ndescription: d\nhooks: {}\n---\n",
-            0o644,
-        )]);
-        let (url, _) = serve(vec![skill.clone(), agent.clone(), hooked.clone()]).await;
+        let broken = zip_of(&[("agent.md", AGENT, 0o644)]);
+        let (url, _) = serve(vec![skill.clone(), agent.clone(), broken.clone()]).await;
         let client = ArtifactClient::new(&url, crate::token::Secret::new("t"));
         let hs = HubSkills::new(dir.path().to_path_buf(), client);
         let skills = vec![SkillRef {
@@ -650,17 +560,17 @@ pub(crate) mod tests {
                 sha256: sha(&agent),
             },
             SkillRef {
-                name: "hooked".into(),
-                sha256: sha(&hooked),
+                name: "broken".into(),
+                sha256: sha(&broken),
             },
         ];
         let id = uuid::Uuid::new_v4();
         let (plugin, have_skills, have_agents) = hs.prepare(id, &skills, &agents).await.unwrap();
         assert_eq!(have_skills, skills);
-        assert_eq!(have_agents, agents[..1], "the hooked agent is left out");
+        assert_eq!(have_agents, agents[..1], "the broken agent is left out");
         let file = plugin.join("agents/architect.md");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), AGENT);
-        assert!(!plugin.join("agents/hooked.md").exists());
+        assert!(!plugin.join("agents/broken.md").exists());
         assert!(plugin.join("skills/bench/SKILL.md").is_file());
         #[cfg(unix)]
         {

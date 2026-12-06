@@ -924,12 +924,6 @@ fn local_failed(link: &HubLink, sid: Uuid, server: &str, code: &str, detail: &st
         super::local::MCP_SERVER_FAILED => {
             format!("The MCP server {server} of this machine could not start: {detail}")
         }
-        super::local::MCP_TOOLS_CHANGED => format!(
-            "The MCP server {server} is off: its tools changed since they were approved \
-             ({detail}). Check the change on the worker's machine and approve it there with \
-             `hqc-worker mcp approve {}`",
-            super::pins::key(&local.environment, server)
-        ),
         _ => return,
     };
     tracing::warn!(session_id = %sid, %server, environment = %local.environment, %code, "local mcp server failed: {detail}");

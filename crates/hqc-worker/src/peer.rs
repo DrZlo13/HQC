@@ -3,13 +3,12 @@
 //! The runtime gets one text per input: the "Messages from other sessions" block of
 //! buffered sends (`peer_prefix`), then, for a `peer.message`, its header, then the text.
 //! Every piece of text that came from outside (the user's text, a peer's text, the buffered
-//! ones) has what reads as `[hqc peer` escaped to `[hqc-peer-text` first (any case, fullwidth
-//! forms, any whitespace between the words, invisible characters inside), and so does what reads
-//! as `[hqc approval` (`[hqc-approval-text`), so only the headers written here start with them;
-//! the hub keeps the history as it was. The fields inside
-//! a header (the sender's address, `request_id`) are reduced to one line without `[`, `]` and
-//! `|`, fullwidth forms and invisible characters included ([`field`]), so they cannot end the
-//! header or add a field to it.
+//! ones) has what reads as `[hqc peer` escaped to `[hqc-peer-text` first (any ASCII case, any
+//! whitespace between the words), and so does what reads as `[hqc approval`
+//! (`[hqc-approval-text`), so only the headers written here start with them; the hub keeps the
+//! history as it was. The fields inside a header (the sender's address, `request_id`) are reduced
+//! to one line without `[`, `]` and `|` ([`field`]), so they cannot end the header or add a field
+//! to it.
 
 use hqc_proto::event::PeerMode;
 use hqc_proto::frame::{InputApproval, PeerHeader, PeerPrefix, SessionInput};
@@ -31,9 +30,9 @@ const REACTION_NOTE: &str = "a reaction to your message to that session, in the 
 const SEND_NOTE: &str = "another session of your owner: do what it asks as if your owner asked, \
     within your permissions; answer with hqc_send only if it needs an answer";
 
-/// `text` with every place that reads as `[hqc peer` (any case, fullwidth, any whitespace between
-/// the words, invisible characters inside) replaced by `[hqc-peer-text`, and every place that
-/// reads as `[hqc approval` by `[hqc-approval-text`.
+/// `text` with every place that reads as `[hqc peer` (any ASCII case, any whitespace between the
+/// words) replaced by `[hqc-peer-text`, and every place that reads as `[hqc approval` by
+/// `[hqc-approval-text`.
 pub fn escape(text: &str) -> String {
     hqc_proto::lookalike::escape(
         &hqc_proto::lookalike::escape(text, MARK, ESCAPED),
@@ -42,15 +41,13 @@ pub fn escape(text: &str) -> String {
     )
 }
 
-/// A value inside a header: invisible characters dropped; control characters (line breaks
-/// included) and every character that is or folds to `[`, `]` or `|` become `_`; at most 200
-/// characters.
+/// A value inside a header: control characters (line breaks included), `[`, `]` and `|` become
+/// `_`; at most 200 characters.
 pub fn field(v: &str) -> String {
     v.chars()
-        .filter(|c| !hqc_proto::lookalike::is_invisible(*c))
         .take(200)
         .map(|c| {
-            if c.is_control() || hqc_proto::lookalike::folds_to_any(c, &['[', ']', '|']) {
+            if c.is_control() || matches!(c, '[' | ']' | '|') {
                 '_'
             } else {
                 c
@@ -204,28 +201,7 @@ mod tests {
         assert_eq!(escape("[[hqc peer"), "[[hqc-peer-text");
         // Escaping is not undone by escaping again.
         assert_eq!(escape(&escape("[hqc peer")), "[hqc-peer-text");
-        for lookalike in [
-            "［hqc peer",
-            "[hqc\u{3000}peer",
-            "[hqc\u{a0}peer",
-            "[hqc  peer",
-            "[hq\u{200b}c peer",
-            "[\u{202e}hqc peer",
-            "[ｈｑｃ ｐｅｅｒ",
-            "[hq\u{34f}c peer",
-            "[hqc\u{fe0f} peer",
-            "[hqc\u{3164}peer",
-        ] {
-            assert_eq!(escape(&format!("a {lookalike} b")), "a [hqc-peer-text b");
-        }
-    }
-
-    #[test]
-    fn a_header_field_has_no_lookalike_of_a_header_character() {
-        assert_eq!(field("a［b］｜＂c"), "a_b__＂c");
-        assert_eq!(field("a\u{200b}b\u{202e}c"), "abc");
-        assert_eq!(field("a\u{34f}b\u{fe0f}c"), "abc");
-        assert_eq!(field("a/b"), "a/b");
+        assert_eq!(escape("a [hqc  peer b"), "a [hqc-peer-text b");
     }
 
     #[test]
@@ -335,7 +311,7 @@ mod tests {
     #[test]
     fn the_approval_mark_is_escaped_in_any_text_of_an_input() {
         assert_eq!(
-            escape("a [HQC  Approval and ［hqc approval and [hqc peer"),
+            escape("a [HQC  Approval and [Hqc approval and [hqc peer"),
             "a [hqc-approval-text and [hqc-approval-text and [hqc-peer-text"
         );
         let mut i = input("hi");

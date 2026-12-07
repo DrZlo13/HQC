@@ -6372,3 +6372,97 @@ async fn a_start_does_not_cancel_a_waiting_decider_switch() {
     assert_eq!(deciders(&adapters), [false, true]);
     w.stop().await;
 }
+
+/// A session started as an approver (`decider`), auto, with input `a`'s turn running.
+async fn decider_turn(c: &mut HubConn, env: &Env, adapters: &FakeAdapters, sid: Uuid, a: Uuid) {
+    let mut start = env.start_payload(sid);
+    start["permission_mode"] = json!("auto");
+    start["decider"] = json!(true);
+    c.frame("session.start", start).await;
+    c.expect("ack").await;
+    state_with_mode(c, sid, "auto").await;
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    assert_eq!(deciders(adapters), [true]);
+}
+
+// SPEC 0.335: a decider's runtime that lists any tool but `hqc_read` and `hqc_decide` in its
+// `system init` is killed, and what it had fails, not retryable, so the hub gives the requests
+// to the owner; the decider's own two tools pass.
+#[tokio::test]
+async fn a_decider_whose_runtime_lists_more_tools_is_stopped() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, r) = (Uuid::now_v7(), Uuid::now_v7());
+    decider_turn(&mut c, &env, &adapters, sid, a).await;
+    let fr = c.frame("session.input", approval_input(sid, r)).await;
+    adapters
+        .wait_for("the request into the turn", has_call(inject_call(sid, r)))
+        .await;
+    let tools = |extra: &[&str]| {
+        let mut t = vec![
+            "mcp__hqc__hqc_decide".to_string(),
+            "mcp__hqc__hqc_read".to_string(),
+        ];
+        t.extend(extra.iter().map(|s| s.to_string()));
+        AdapterEvent::Tools(t)
+    };
+    adapters.emit(sid, tools(&[])).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!adapters.calls().contains(&FakeCall::Kill(sid)));
+    adapters.emit(sid, tools(&["Bash"])).await;
+    adapters
+        .wait_for("the kill", |c| c.contains(&FakeCall::Kill(sid)))
+        .await;
+    let err = reply_to(&mut c, &fr).await;
+    assert_eq!(err["type"], "error", "{err}");
+    assert_eq!(err["payload"]["retryable"], false, "{err}");
+    let msg = err["payload"]["message"].as_str().unwrap();
+    assert!(msg.contains("Bash"), "{err}");
+    w.stop().await;
+}
+
+// SPEC 0.335: the hub's request to an approver that the runtime dropped at the owner's Stop fails
+// "cancelled by Stop" (the hub gives it to the owner) instead of going into the history.
+#[tokio::test]
+async fn an_approval_dropped_at_a_stop_fails() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, r) = (Uuid::now_v7(), Uuid::now_v7());
+    decider_turn(&mut c, &env, &adapters, sid, a).await;
+    let fr = c.frame("session.input", approval_input(sid, r)).await;
+    adapters
+        .wait_for("the request into the turn", has_call(inject_call(sid, r)))
+        .await;
+    let fs = c
+        .frame("session.stop", json!({"session_id": sid, "quiet": true}))
+        .await;
+    assert_eq!(ack_of(&mut c, &fs).await["id"], fs.as_str());
+    adapters.end_turn_carrying(sid, vec![], vec![r]).await;
+    let err = reply_to(&mut c, &fr).await;
+    assert_eq!(err["type"], "error", "{err}");
+    assert_eq!(err["payload"]["retryable"], false, "{err}");
+    assert_eq!(err["payload"]["message"], "cancelled by Stop", "{err}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !adapters.calls().contains(&quiet_call(sid, r)),
+        "{:?}",
+        adapters.calls()
+    );
+    w.stop().await;
+}

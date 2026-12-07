@@ -47,6 +47,7 @@ fn label(ev: &AdapterEvent) -> String {
         AdapterEvent::OwnTurnEnded => "own_turn_ended".into(),
         AdapterEvent::QuietTaken { event_ids } => format!("quiet_taken:{}", event_ids.len()),
         AdapterEvent::QuietCancelled { .. } => "quiet_cancelled".into(),
+        AdapterEvent::Tools(t) => format!("tools:{}", t.len()),
         AdapterEvent::Exited { error } => format!("exited:{error:?}"),
         AdapterEvent::RuntimeSessionId(s) => format!("runtime_session_id:{s}"),
         AdapterEvent::Title(t) => format!("title:{t}"),

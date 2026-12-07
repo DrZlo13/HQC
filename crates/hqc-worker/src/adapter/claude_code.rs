@@ -825,6 +825,41 @@ pub fn fork_point(text: &str, at: &[Uuid]) -> Option<(Uuid, Vec<Uuid>)> {
     Some((main[i], main[..=i].to_vec()))
 }
 
+/// SPEC 0.335: `enabledPlugins` for a decider's `--settings`: every plugin a settings file the
+/// CLI may load turns on (the user's in `config_dir`, a folder's `.claude/settings.json` and
+/// `.claude/settings.local.json` in `folders`), turned off. An empty object would turn nothing
+/// off: the CLI merges the sources key by key, and `--settings` wins only for the keys it names
+/// (checked on 2.1.336). A file that cannot be read names none.
+fn plugins_off(
+    config_dir: Option<&std::path::Path>,
+    folders: &[&std::path::Path],
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut files: Vec<PathBuf> = config_dir
+        .map(|d| d.join("settings.json"))
+        .into_iter()
+        .collect();
+    for f in folders {
+        for name in ["settings.json", "settings.local.json"] {
+            files.push(f.join(".claude").join(name));
+        }
+    }
+    let mut off = serde_json::Map::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if let Some(on) = v["enabledPlugins"].as_object() {
+            for k in on.keys() {
+                off.insert(k.clone(), false.into());
+            }
+        }
+    }
+    off
+}
+
 impl ClaudeCodeAdapter {
     /// The claude session uuid: `runtime_session_id` from the hub, or the hqc session id
     /// when the hub sent none.
@@ -874,7 +909,9 @@ impl ClaudeCodeAdapter {
     ///   ScheduleWakeup, CronCreate or any other; checked on 2.1.336), the hqc server alone
     ///   (`--strict-mcp-config` always, none of the hub's or the machine's servers) with every
     ///   hqc tool but [`hqc_proto::mcp::DECIDER_TOOLS`] in `--disallowedTools`, no Chrome, no
-    ///   hub skills or agents and `--disable-slash-commands`.
+    ///   hub skills or agents, `--disable-slash-commands` and every plugin of the settings
+    ///   files off ([`plugins_off`]); the engine reports the tools of `system init`
+    ///   ([`AdapterEvent::Tools`]), which the supervisor checks.
     pub fn command(
         &self,
         spec: &StartSpec,
@@ -984,6 +1021,13 @@ impl ClaudeCodeAdapter {
             args.extend(disallowed);
         }
         let mut settings = spec.environment.permissions.settings();
+        if decider {
+            settings["enabledPlugins"] = plugins_off(
+                self.opts.config_dir.as_deref(),
+                &[&spec.workspace, &spec.workdir],
+            )
+            .into();
+        }
         if self.opts.native_messaging == NativeMessaging::Subagents {
             settings["crossSessionInbound"] = "refuse".into();
         }

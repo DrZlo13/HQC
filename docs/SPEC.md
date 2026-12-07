@@ -6168,9 +6168,16 @@ Edit, Write, Agent, ScheduleWakeup, CronCreate or any other),
 `--allowedTools` with `hqc_read` and `hqc_decide` alone and every other hqc tool in
 `--disallowedTools` (the CLI drops them from the agent's tools), `--strict-mcp-config` and an
 `--mcp-config` with the hqc server alone (none of the hub's or the machine's servers, no
-`hqc_api`, script or secret tools), no `--plugin-dir`, `--no-chrome` and
-`--disable-slash-commands`; checked on CLI 2.1.336, whose `system init` then lists
-`mcp__hqc__hqc_decide` and `mcp__hqc__hqc_read` only. The choice between them depends on whether the transcript
+`hqc_api`, script or secret tools), no `--plugin-dir`, `--no-chrome`,
+`--disable-slash-commands`, and `enabledPlugins` in `--settings` with every plugin the user's
+`settings.json` and the folder's `.claude/settings.json` and `.claude/settings.local.json` turn
+on set to `false` (the CLI merges the sources key by key, so an empty object would turn none
+off); checked on CLI 2.1.336, whose `system init` then lists `mcp__hqc__hqc_decide` and
+`mcp__hqc__hqc_read` only. The worker checks that list on every `system init` of a decider's
+process, which comes before the model's first answer: any other tool (a CLI that reads
+`--tools ""` otherwise, a plugin's server) kills the process, its inputs fail, not to be sent
+again (the hub gives the requests among them to the owner at once), and the session's feed says
+why (`decider_tools`). The choice between them depends on whether the transcript
 `<config>/projects/<encoded cwd>/<uuid>.jsonl` exists (§9), not on `mode` from `session.start`:
 both `start` and `resume` of the adapter use `--resume` when the file exists, otherwise
 `--session-id`. Since 0.100 a session with `has_history` that gets `--session-id` (its
@@ -8733,7 +8740,9 @@ said (a `session.start` built before the session became one, a stale order): ano
 restarted into them first, once idle, the request waiting as an input does during a move, and on
 a runtime that cannot be a decider the input is refused, which hands the request to the owner
 at once (`unavailable`); the hub hands it the input only while the worker sends both
-`capabilities.approver` and `capabilities.decider`. A session the owner makes an approver is restarted into the decider's tools once no turn and no
+`capabilities.approver` and `capabilities.decider`. A request the runtime dropped at the owner's
+Stop fails `cancelled by Stop` (to the owner at once) instead of going into the history without
+a turn (§17.2), and the worker checks the tools of the decider's runtime as it starts (§8.1). A session the owner makes an approver is restarted into the decider's tools once no turn and no
 subagent runs (§5.3), its background tasks ending with the process, and restarted with its own
 tools when it is no approver any more; the client says so when the owner chooses it. Creating a
 session with an approver and forking one that has one make the approver a decider too. Only
@@ -10747,8 +10756,9 @@ script's MCP calls follow the session's own mode. §10.1, §2.1, §5.3, §5.4, �
 approver is a decider — while it decides for a session, its Claude Code agent runs with
 `hqc_read` and `hqc_decide` alone in every mode, none of the runtime's own tools
 (`session.start.decider` and `session.permission_mode.decider`, a restart once idle when that
-changes, `capabilities.decider`), the worker writes a request to an approver only into such a
-process, the hub refuses its other hqc tools, and a session that is not Claude
+changes, `capabilities.decider`, its plugins off and the tools of its `system init` checked), the
+worker writes a request to an approver only into such a process and fails one dropped at a Stop,
+the hub refuses its other hqc tools, and a session that is not Claude
 Code, or on a worker without the capability, is no approver (`422 invalid_approver`); a session
 with an approver no longer ranks as `auto` (`PermissionMode::ranked` is gone). §16: a
 schedule's `created_by` is kept for the approver's check only. The rails stay: the chain's limits,

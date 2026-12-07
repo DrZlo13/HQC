@@ -1728,6 +1728,15 @@ impl Core {
                     self.cli_session = id.map(str::to_owned);
                     out.extend(self.on_mode(&v["permissionMode"], false));
                     out.extend(self.on_init(&v));
+                    // SPEC 0.335: what the agent can call, for the decider's check.
+                    if let Some(tools) = v["tools"].as_array() {
+                        out.push(Action::Emit(AdapterEvent::Tools(
+                            tools
+                                .iter()
+                                .filter_map(|t| t.as_str().map(str::to_owned))
+                                .collect(),
+                        )));
+                    }
                     out.extend(self.on_init_problems(&v));
                     out
                 }

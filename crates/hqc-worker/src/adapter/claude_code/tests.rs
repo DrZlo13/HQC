@@ -313,6 +313,7 @@ fn shape(events: &[AdapterEvent]) -> Vec<String> {
             AdapterEvent::Wakeup(at) => format!("wakeup:{}", at.is_some()),
             // Every `system/init` carries it; the T38 tests look at it on their own.
             AdapterEvent::PermissionMode(_) => continue,
+            AdapterEvent::Tools(_) => continue,
             // Every turn's `rate_limit_event`; `limits_of_a_rate_limit_event` looks at it.
             AdapterEvent::Limits(_) => continue,
             // With every count and progress; `live_subagents_are_listed` looks at it.
@@ -1043,6 +1044,18 @@ async fn an_approver_starts_with_the_deciders_tools_alone() {
     s.agent_api = true;
     s.browser = true;
     s.decider = true;
+    // Plugins the user's and the folder's settings files turn on.
+    std::fs::write(
+        config.path().join("settings.json"),
+        r#"{"enabledPlugins": {"tools@market": true}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.path().join(".claude")).unwrap();
+    std::fs::write(
+        work.path().join(".claude").join("settings.local.json"),
+        r#"{"enabledPlugins": {"local@market": true, "off@market": false}}"#,
+    )
+    .unwrap();
     let (tx, _rx) = mpsc::channel(16);
     let mut a = factory.create(&s, tx);
     a.start(&s).await.unwrap();
@@ -1082,6 +1095,12 @@ async fn an_approver_starts_with_the_deciders_tools_alone() {
     }
     assert!(!args.contains(&"--chrome".to_string()), "{args:?}");
     assert!(!args.contains(&"--plugin-dir".to_string()), "{args:?}");
+    let settings: serde_json::Value = serde_json::from_str(&after("--settings")[0]).unwrap();
+    assert_eq!(
+        settings["enabledPlugins"],
+        json!({"tools@market": false, "local@market": false, "off@market": false}),
+        "{settings}"
+    );
     let cfg: serde_json::Value = serde_json::from_str(&after("--mcp-config")[0]).unwrap();
     assert_eq!(
         cfg,
@@ -2565,6 +2584,30 @@ fn the_answer_to_initialize_gives_the_commands() {
     assert!(
         core.on_line(&changed.to_string()).is_empty(),
         "the same list: not reported again"
+    );
+}
+
+/// SPEC 0.335: every `system init` reports the tools it lists, for the decider's check.
+#[test]
+fn an_init_reports_its_tools() {
+    let mut core = Core::new(Uuid::now_v7(), false);
+    let init = json!({"type": "system", "subtype": "init", "session_id": CLI_SESSION,
+        "model": "claude-haiku-5-5", "permissionMode": "default",
+        "tools": ["mcp__hqc__hqc_decide", "mcp__hqc__hqc_read", "Bash"]});
+    let tools: Vec<Vec<String>> = emitted(core.on_line(&init.to_string()))
+        .into_iter()
+        .filter_map(|e| match e {
+            AdapterEvent::Tools(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [vec![
+            "mcp__hqc__hqc_decide".to_string(),
+            "mcp__hqc__hqc_read".into(),
+            "Bash".into()
+        ]]
     );
 }
 

@@ -170,6 +170,9 @@ pub enum AdapterEvent {
     /// `session/set_config_option`, SPEC §8.2); sent as `session.state.agent_options`.
     /// Reported when they change.
     AgentOptions(Vec<hqc_proto::frame::AgentOption>),
+    /// The tools the runtime lists for the agent (Claude Code: `tools` of every `system
+    /// init`), which the supervisor checks for a decider (SPEC 0.335).
+    Tools(Vec<String>),
     /// The process ended by itself. Not required after `kill`. The adapter keeps nothing of
     /// that process: the next `start`/`resume` starts a new one.
     Exited { error: Option<String> },

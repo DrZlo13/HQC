@@ -2710,9 +2710,13 @@ impl Session {
     async fn write_quiet(&mut self) -> bool {
         // The hub's quiet input waits for the end of a turn the runtime runs by itself.
         let own_turn = self.adapter.runs_own_turn();
-        let (mut marked, rest): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut self.queue)
-            .into_iter()
-            .partition(|q| q.quiet && !(own_turn && q.input.quiet));
+        let (mut marked, rest): (Vec<Queued>, Vec<Queued>) =
+            std::mem::take(&mut self.queue).into_iter().partition(|q| {
+                q.quiet
+                    && !(own_turn && q.input.quiet)
+                    // SPEC 0.335: never into a process with all its tools.
+                    && !(q.input.approval.is_some() && !self.process_decider)
+            });
         self.queue = rest.into();
         if marked.is_empty() {
             return false;
@@ -3467,6 +3471,7 @@ impl Session {
                     self.send_state();
                 }
             }
+            AdapterEvent::Tools(tools) => self.check_decider_tools(tools).await,
             AdapterEvent::Exited { error } => {
                 if self.state == ProcessState::Stopped {
                     return;
@@ -3589,10 +3594,14 @@ impl Session {
     fn mark_quiet(&mut self, mut q: Queued) {
         // What the runtime gets decides: a message of another session that starts with a path
         // carries a header first and is no command.
-        if crate::peer::runtime_input(&q.input, false)
-            .text
-            .trim_start()
-            .starts_with('/')
+        // The hub's request to an approver is no line for the history either: never decided
+        // there, and written later perhaps into a process with all its tools (SPEC 0.335). It
+        // fails, and the hub gives the request to the owner.
+        if q.input.approval.is_some()
+            || crate::peer::runtime_input(&q.input, false)
+                .text
+                .trim_start()
+                .starts_with('/')
         {
             self.cancelled_by_stop(&q.frame_id, q.input.event_id);
         } else {
@@ -3801,6 +3810,48 @@ impl Session {
             && !self.adapter.runs_own_turn()
             && self.subagents == 0
             && self.background_tasks == 0
+    }
+
+    /// SPEC 0.335: a process started as a decider whose runtime lists any tool but the
+    /// decider's (a CLI that reads `--tools ""` otherwise, a plugin's MCP server) is killed
+    /// before it can call one: the list comes with `system init`, before the model's first
+    /// answer. Everything written into it or waiting for it fails, not to be sent again, so the
+    /// hub gives the approvals among them to the owner at once; the session's feed says why.
+    async fn check_decider_tools(&mut self, tools: Vec<String>) {
+        if !self.process_decider || self.state == ProcessState::Stopped {
+            return;
+        }
+        let allowed: Vec<String> = hqc_proto::mcp::DECIDER_TOOLS
+            .iter()
+            .map(|t| format!("mcp__hqc__{t}"))
+            .collect();
+        let extra: Vec<String> = tools.into_iter().filter(|t| !allowed.contains(t)).collect();
+        if extra.is_empty() {
+            return;
+        }
+        let why = format!(
+            "The approver's agent started with tools beyond hqc_read and hqc_decide ({}): it was stopped, and the requests it had go to the owner",
+            extra.join(", ")
+        );
+        tracing::error!(session_id = %self.id, "{why}");
+        let mut frames: Vec<String> = self.turn.take().map(|t| t.frame_id).into_iter().collect();
+        frames.extend(
+            std::mem::take(&mut self.injected)
+                .into_iter()
+                .map(|q| q.frame_id),
+        );
+        frames.extend(
+            std::mem::take(&mut self.quiet_out)
+                .into_iter()
+                .map(|q| q.frame_id),
+        );
+        frames.extend(self.queue.drain(..).map(|q| q.frame_id));
+        self.kill_process("the decider's tools were not cut down")
+            .await;
+        for f in frames {
+            self.reply_input(&f, wire_error(error_code::INTERNAL, why.clone(), false));
+        }
+        self.system_event(&why, "decider_tools");
     }
 
     async fn kill_process(&mut self, why: &str) {

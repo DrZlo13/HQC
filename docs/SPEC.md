@@ -99,7 +99,8 @@ its owner's machine for anyone who can write to its sessions.
   `approval.response`), nothing in another worker's sessions and no `chain` or `delivery` (the
   hub drops them, since 0.39), so it neither resets its turns' chain limits nor queues input.
   An approver gets a request under a header its worker writes, and takes no message or schedule
-  from another session (§5.3, since 0.300); it decides only a request the hub holds for it.
+  from another session (§5.3, since 0.300); it decides only a request the hub holds for it, in
+  `ask` whatever its own mode, in a turn nothing joins (§10.1, since 0.335).
 
 **Rails** (against model mistakes and bugs; an agent runs as the worker's OS user and a
 compromised hub already runs code through it, so neither stops a determined attacker):
@@ -123,7 +124,8 @@ compromised hub already runs code through it, so neither stops a determined atta
 - Limits (§7, §20, since 0.39, T36): `mcp.call` per session and worker, open asks, peer messages
   per session, minute and chain, spawned sessions, schedules and their runs, searches, upload
   bytes. Chains bound loops between agents, and a schedule continues its chain. A turn one
-  session starts in another runs in the target's own mode, like any other input (since 0.335);
+  session starts in another runs in the target's own mode, like any other input (since 0.335),
+  except the hub's request to an approver, which runs in `ask` (§10.1);
   `hqc_spawn` and `hqc_room` start new sessions in `ask` (§7). `allow_subagent_messages` (§8.1, since 0.84) lets an agent reach the account's
   other Claude sessions past these limits.
 - Between sessions of one worker (§14): the processes share the OS user, files and
@@ -1465,8 +1467,9 @@ MCP calls (worker → hub → worker):
   (§4); a change of the flag alone is a
   switch too. `session.input.approval` (since 0.300) is the hub's request to an approver: the
   worker puts its own header `[hqc approval request <request_id> from <peer.from>]` before the
-  text instead of the peer header (the input keeps its `peer` of mode `send`, so it queues and
-  joins as a `send`), and escapes `[hqc approval` in the text of any input as it does `[hqc
+  text instead of the peer header (the input keeps its `peer` of mode `send`, so it queues as a
+  `send`; since 0.335 it neither joins a turn nor is joined, and its turn runs in `ask`, §10.1),
+  and escapes `[hqc approval` in the text of any input as it does `[hqc
   peer` (§7.1).
 - `session.model` {session_id, model | null} → `ack` (since 0.74) — the user changed the
   session's model (§6); `null` — the runtime's default. A running Claude Code agent switches at
@@ -8533,7 +8536,8 @@ and tools that need a person (§8.1); the rest runs without the classifier, and 
 and the worker runs `allow_all` only with `[permissions] allow_all = true` (§14); spawned
 sessions start in `ask` (§7). This is the worker's mode, unlike `auto_approve`, which
 the hub applies to requests that do reach it. A turn woken by another agent runs in the
-session's own mode, as any input does (since 0.335; from 0.43 it ran at most in the lowest mode
+session's own mode, as any input does, except the hub's request to an approver, which runs in
+`ask` (§10.1) (since 0.335; from 0.43 it ran at most in the lowest mode
 up the chain, T39, T40, §7.1). Requests of such a turn go to the worker owner as always and are
 answered in the target's feed or from the sessions waiting on it.
 
@@ -8694,9 +8698,15 @@ paused, deleted, stopped, offline, failing to start) hands nothing over by itsel
 after the 5 minutes (the owner's choice). `approval.handover` carries a copy of the card; the hub
 pushes it and lists the request in Requests. The owner may still answer a request at the approver
 (an older client shows its card): the first answer closes it. A session has one approver; an
-approver has none of its own. The approver decides in its own mode (since 0.335; until then the
-request input held it to `ask`, and a session with an approver ranked as `auto` in caps), and the
-request input joins a running turn of it as another session's `send` does (§17.2). Only a
+approver has none of its own. The approver decides in `ask` whatever its own mode, since the
+request's text quotes the asking agent: the worker asks the runtime for `ask` before it hands the
+request over and waits for the runtime's report of it (`worker.permission_mode`, §4); a runtime
+that refuses the switch or does not report it in 10 seconds is restarted in `ask`. The request
+input never joins a running turn and nothing joins the turn it starts (§17.2), and the next input
+asks for the session's own mode again. The hub treats `hqc_card` and `hqc_api` in a turn whose
+input carries `approval` as in `ask` (§7). `hqc_read` and `hqc_decide` are pre-allowed (§8.1), so
+the approver decides with no card of its own. Since 0.335 a session with an approver no longer
+ranks as `auto` in caps. Only a
 Claude Code session may have an approver: Codex and ACP agents neither stop a turn on a deny without
 a text nor give a deny's text to the agent (§8.2, §8.6), so `PATCH` and `POST` refuse an approver
 for them (`422 invalid_approver`) and the client offers none; any session may be an approver.
@@ -9954,7 +9964,8 @@ join. Of several that may join the worker writes the first one, then the
 next. The turn takes nothing only when its own input is an `hqc_ask`, or another `peer` input
 that is not a `send`: its final answer goes to its sender and an input written into it would
 shape that answer or, carried with the ask into a turn the CLI runs by itself, take it. A turn
-started by a `send` takes what may join. The agent must also have no open `approval` or
+started by a `send` takes what may join. The hub's request to an approver (`approval`, §10.1)
+neither joins a turn nor takes anything (since 0.335). The agent must also have no open `approval` or
 `clarify`. A person's input that carries buffered sends of other sessions (`peer_prefix`, §7.1)
 may join. The hub
 honours `joined` only for a `user.message` without `schedule_id`, a room's input to its agent
@@ -10688,8 +10699,8 @@ Everyone runs sessions in `auto` and the hub has one user, so the cap held nothi
 cost a mode switch and its confirmation per turn, restarts of ACP agents and its own rules for
 joining a turn. A turn one session starts in another (`hqc_send`, `hqc_ask`, the prompt of
 `hqc_spawn`, a schedule's run, a room's input and notice, a late reply, a failed live card's wake,
-a buffered send, the hub's request to an approver) now runs in the target's own mode, like any
-other input. §7.1, §3, §4, §5.3, §5.4, §6: the chain is `{chain_id, depth, hops}`;
+a buffered send) now runs in the target's own mode, like any other input; the hub's request to an
+approver runs in `ask` (below). §7.1, §3, §4, §5.3, §5.4, §6: the chain is `{chain_id, depth, hops}`;
 `session.input.permission_cap`, `session.state.capped_input`, `approval.request.turn_cap`, the
 session's `permission_capped_by` and the header's "(asked by …) · … after this turn" are gone, and
 so are the table `input_caps` and the column `sessions.permission_capped_by` (migration `0076`).
@@ -10699,8 +10710,11 @@ older worker reads a missing key as a cap at Ask. §17.2: an input of another se
 running turn whatever the modes, an input is no longer dropped at a Stop for its cap, and the
 worker no longer switches the runtime's mode for a turn (§8.1, §8.2 `mode_above_cap`, §8.6). §7,
 §7.2: `hqc_move` is no longer refused in a turn under an `ask` cap, and `hqc_card`, `hqc_api` and a
-script's MCP calls follow the session's own mode. §10.1: the approver decides in its own mode, and
-a session with an approver no longer ranks as `auto` (`PermissionMode::ranked` is gone). §16: a
+script's MCP calls follow the session's own mode. §10.1, §5.3, §17.2: the approver decides in
+`ask`, since the request quotes the asking agent: the worker switches the runtime to `ask` and
+waits for its report (or restarts it in `ask`) before the request input, which neither joins a turn
+nor is joined, and the hub treats `hqc_card` and `hqc_api` in that turn as in `ask`; a session with
+an approver no longer ranks as `auto` (`PermissionMode::ranked` is gone). §16: a
 schedule's `created_by` is kept for the approver's check only. The rails stay: the chain's limits,
 the spawn and schedule limits, `hqc_spawn` and `hqc_room` starting sessions in `ask`, and the
 approver (§2.1).

@@ -1387,6 +1387,7 @@ impl Supervisor {
             permission_mode: None,
             asked_mode: spec.permission_mode,
             moving: None,
+            process_decider: false,
             released: false,
             started_once: false,
             resume_requested: false,
@@ -1650,6 +1651,9 @@ struct Session {
     /// A `session.start` with another folder that came while the agent ran (a move, SPEC
     /// §5.3): the next process starts with it.
     moving: Option<Box<StartSpec>>,
+    /// The running process was started with the decider's tools alone (SPEC 0.335): what a
+    /// decider switch compares with, and what lets the hub's request to an approver in.
+    process_decider: bool,
     /// Stopped for that writer: `locked_by: vscode` until the next `session.start`.
     released: bool,
     started_once: bool,
@@ -2168,16 +2172,52 @@ impl Session {
     /// Become an approver or stop being one (SPEC 0.335). The agent's tools are fixed at its
     /// start, so a running process is restarted with them as a move is
     /// ([`Session::restart_for_move`], in the same folder): once no turn and no subagent runs,
-    /// and no input reaches the old process meanwhile. The caller restarts.
+    /// and no input reaches the old process meanwhile. The caller restarts. Compared with what
+    /// the running process started with, so a `session.start` that cancels a waiting move does
+    /// not cancel the switch with it. Only Claude Code's tools can be cut down.
     fn switch_decider(&mut self, decider: bool) {
-        if self.spec.decider == decider {
+        if decider && self.spec.runtime != Runtime::ClaudeCode {
+            tracing::warn!(session_id = %self.id, "decider asked for a runtime that cannot be one; ignored");
             return;
         }
-        tracing::info!(session_id = %self.id, decider, "approver's tools switched; the agent restarts once idle");
-        self.spec.decider = decider;
-        if self.state != ProcessState::Stopped && self.moving.is_none() {
+        if self.spec.decider != decider {
+            tracing::info!(session_id = %self.id, decider, "approver's tools switched");
+            self.spec.decider = decider;
+        }
+        if self.state != ProcessState::Stopped
+            && self.process_decider != decider
+            && self.moving.is_none()
+        {
+            tracing::info!(session_id = %self.id, decider, "the agent restarts with the approver's tools switched once idle");
             self.moving = Some(Box::new(self.spec.clone()));
         }
+    }
+
+    /// SPEC 0.335: the hub's request to an approver goes only into a process started with the
+    /// decider's tools. `true`: queued input `at` is such a request and may not go now — the
+    /// session becomes a decider and its process restarts once idle (the input keeps its place;
+    /// the move path holds every input meanwhile), or, on a runtime that cannot be one, the
+    /// input is refused, and the hub gives the request to the owner.
+    fn approval_held(&mut self, at: usize) -> bool {
+        if self.queue[at].input.approval.is_none() || self.process_decider {
+            return false;
+        }
+        if self.spec.runtime != Runtime::ClaudeCode {
+            if let Some(q) = self.queue.remove(at) {
+                tracing::warn!(session_id = %self.id, event_id = %q.input.event_id, "approval request refused: the runtime cannot be a decider");
+                self.reply_input(
+                    &q.frame_id,
+                    wire_error(
+                        error_code::INVALID_FRAME,
+                        "an approver must be a Claude Code session: this runtime's tools cannot be cut down to the decider's",
+                        false,
+                    ),
+                );
+            }
+            return true;
+        }
+        self.switch_decider(true);
+        true
     }
 
     /// Run `model` from now on: the next start takes it from the spec, a running agent
@@ -2644,6 +2684,9 @@ impl Session {
             let Some(at) = self.queue.iter().position(|q| !q.quiet) else {
                 return;
             };
+            if self.approval_held(at) {
+                continue;
+            }
             let q = self.queue.remove(at).expect("position is in the queue");
             let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
@@ -2796,6 +2839,9 @@ impl Session {
         let Some(i) = at else {
             return false;
         };
+        if self.approval_held(i) {
+            return false;
+        }
         let Some(q) = self.queue.remove(i) else {
             return false;
         };
@@ -2903,8 +2949,13 @@ impl Session {
     /// input the runtime holds back is taken out of its queue first ([`Session::withdraw`]) and
     /// written again as it was, with a new `uuid` of the runtime's.
     async fn input_now(&mut self, event_id: Uuid) -> anyhow::Result<Option<bool>> {
+        // Never the hub's request to an approver (it has `peer` too): that goes as a turn of a
+        // decider's process ([`Session::approval_held`]).
         let may = |i: &SessionInput| {
-            i.peer.is_none() && i.schedule_id.is_none() && !i.text.trim_start().starts_with('/')
+            i.peer.is_none()
+                && i.approval.is_none()
+                && i.schedule_id.is_none()
+                && !i.text.trim_start().starts_with('/')
         };
         // Not into the turn the owner's Stop is ending: what came after it goes after the quiet
         // lines (SPEC 0.231).
@@ -3615,6 +3666,7 @@ impl Session {
             }
         }
         self.take_move();
+        self.process_decider = self.spec.decider && self.spec.runtime == Runtime::ClaudeCode;
         self.set_state(ProcessState::Starting);
         if let Err(e) = self.relocate().await {
             tracing::warn!(session_id = %self.id, "agent start failed: {e:#}");

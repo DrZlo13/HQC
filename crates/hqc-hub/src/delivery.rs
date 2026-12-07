@@ -281,9 +281,11 @@ async fn approval_fate(
 ) -> anyhow::Result<Fate> {
     // Asked first, whatever became of the request: such a worker would read the input as a
     // message of another session to be done as the owner asks.
+    // Since SPEC 0.335 also its approver's tools alone: a worker that reconnected as an older
+    // binary would run the request with all of them.
     let takes = db::worker(&app.db, worker_id)
         .await?
-        .is_some_and(|w| w.capabilities["approver"] == true);
+        .is_some_and(|w| w.capabilities["approver"] == true && w.capabilities["decider"] == true);
     if !takes {
         return Ok(Fate::Rolled);
     }
@@ -585,6 +587,22 @@ pub async fn on_input_failed(
             .await?;
             // An ask it carried is answered at once, not at its timeout.
             crate::peers::input_failed(app, &s, &row, &err.message).await?;
+            // The hub's request to an approver the worker refused (SPEC 0.335: a runtime that
+            // cannot run with the decider's tools): the owner's now, not in 5 minutes.
+            if let Some((asker, request_id)) = approval_of(&row.payload) {
+                if let Some(p) = db::request_by_id(&app.db, asker, "approval", &request_id)
+                    .await?
+                    .filter(|r| r.closed_at.is_none() && r.approver_id == Some(session_id))
+                {
+                    Box::pin(requests::hand_over(
+                        app,
+                        &p,
+                        hqc_proto::event::HandoverWhy::Unavailable,
+                        None,
+                    ))
+                    .await?;
+                }
+            }
             // An input from a room: the room says so (SPEC §7.1.1).
             crate::rooms::input_failed(app, &s, &row, &err.message).await?;
         }

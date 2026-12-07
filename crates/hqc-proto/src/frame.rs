@@ -764,9 +764,8 @@ pub enum HubFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         approver: bool,
         /// Since SPEC 0.335: the session is another session's approver, so its agent runs with
-        /// the decider's tools alone ([`crate::mcp::DECIDER_TOOLS`],
-        /// [`crate::mcp::DECIDER_FILE_TOOLS`]); a change restarts a running agent once it is
-        /// idle. Only `true` is sent.
+        /// the decider's tools alone ([`crate::mcp::DECIDER_TOOLS`], none of the runtime's
+        /// own); a change restarts a running agent once it is idle. Only `true` is sent.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         decider: bool,
     },

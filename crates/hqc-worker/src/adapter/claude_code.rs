@@ -870,8 +870,8 @@ impl ClaudeCodeAdapter {
     /// - `disallowed_tools` → `--disallowedTools`, `system_prompt` →
     ///   `--append-system-prompt`. Nothing of `session.start` is silently dropped;
     /// - `decider` (an approver, SPEC 0.335): the decider's tools alone, whatever the mode:
-    ///   `--tools` with [`hqc_proto::mcp::DECIDER_FILE_TOOLS`] (no Bash, Edit, Write, Agent,
-    ///   ScheduleWakeup, CronCreate and the rest of the built-in set), the hqc server alone
+    ///   `--tools ""` (none of the built-in set: no Read, Bash, Edit, Write, Agent,
+    ///   ScheduleWakeup, CronCreate or any other; checked on 2.1.336), the hqc server alone
     ///   (`--strict-mcp-config` always, none of the hub's or the machine's servers) with every
     ///   hqc tool but [`hqc_proto::mcp::DECIDER_TOOLS`] in `--disallowedTools`, no Chrome, no
     ///   hub skills or agents and `--disable-slash-commands`.
@@ -926,7 +926,8 @@ impl ClaudeCodeAdapter {
         // SPEC 0.333: hqc's tools one by one, all but those the CLI's own check is to see
         // (`hqc_card`, `hqc_api`, `hqc_spawn`, `hqc_room`): in `auto` its classifier judges them as it does
         // Bash; in the ask mode the engine answers its prompt for them, since the hub asks.
-        // An approver's are the decider's alone, and its built-in tools the read-only ones.
+        // An approver's are the decider's alone, and it has none of the built-in tools: a
+        // request's text may ask it to read the owner's files into its answer to the asker.
         let allowed: Vec<String> = if decider {
             hqc_proto::mcp::DECIDER_TOOLS
                 .iter()
@@ -941,7 +942,7 @@ impl ClaudeCodeAdapter {
         if decider {
             args.extend([
                 "--tools".into(),
-                hqc_proto::mcp::DECIDER_FILE_TOOLS.join(","),
+                String::new(),
                 "--disable-slash-commands".into(),
             ]);
         }

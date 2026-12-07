@@ -3561,7 +3561,7 @@ describe('a new session', () => {
       expect(listed()).toEqual(['Step determinism']);
       await click(root.querySelector('.ctx-menu .btn-approver-session'));
       expect(confirm).toHaveBeenCalledWith(
-        "Step determinism answers this session's permission requests instead of you; what it does not decide in 5 minutes comes to you. While it is an approver, its agent restarts with only the tools to decide: hqc_read, hqc_decide and reading files",
+        "Step determinism answers this session's permission requests instead of you; what it does not decide in 5 minutes comes to you. While it is an approver, its agent restarts with only the tools to decide: hqc_read and hqc_decide",
       );
       expect(chips()[2]).toBe('Permissions: Approver: Step determinism');
       await typeMessage('Go');

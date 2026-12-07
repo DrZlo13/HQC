@@ -605,23 +605,25 @@ pub fn claude_code_only() -> ApiError {
 /// Tells the worker of session `id` whether the session is an approver now (SPEC 0.335): its
 /// agent runs with the decider's tools alone while it is one, and restarts once idle when that
 /// changes. Sent as `session.permission_mode` with the mode it runs, which the worker keeps; an
-/// offline worker gets it with `session.start`. A failed read is only logged.
+/// offline worker gets it with `session.start`. The flag is read and sent under the connection's
+/// lock, which a `session.start` is built and sent under too ([`crate::delivery`]), so the later
+/// of the two frames carries the later flag. A failed read is only logged.
 pub async fn sync_decider(app: &AppState, id: Uuid) {
     let r = async {
         let Some(s) = db::session(&app.db, id).await? else {
             return anyhow::Ok(());
         };
+        let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) else {
+            return Ok(());
+        };
+        let _st = conn.st.lock().await;
         let decider = db::is_approver(&app.db, id).await?;
-        crate::api::send_to_worker(
-            app,
-            &s,
-            hqc_proto::frame::HubFrame::SessionPermissionMode {
-                session_id: id,
-                permission_mode: peers::session_mode(&s),
-                approver: s.approver_id.is_some(),
-                decider,
-            },
-        );
+        conn.send(hqc_proto::frame::HubFrame::SessionPermissionMode {
+            session_id: id,
+            permission_mode: peers::session_mode(&s),
+            approver: s.approver_id.is_some(),
+            decider,
+        });
         Ok(())
     }
     .await;

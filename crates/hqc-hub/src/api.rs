@@ -1664,10 +1664,12 @@ async fn insert_session(
         number,
     )
     .await?;
-    // Before the first start, which carries it.
+    // Before the first start, which carries it; the approver runs with the decider's tools from
+    // now on (SPEC 0.335).
     if let Some(a) = approver {
         db::set_session_approver(&app.db, id, Some(a)).await?;
         app.session_changed(a);
+        crate::approver::sync_decider(app, a).await;
     }
     if b.provider_id.is_some() {
         // Before the first start, which carries it.

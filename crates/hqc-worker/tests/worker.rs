@@ -6277,3 +6277,98 @@ async fn becoming_an_approver_restarts_the_agent_once_idle() {
     );
     w.stop().await;
 }
+
+/// The hub's request to an approver (SPEC §10.1), as a `session.input` frame.
+fn approval_input(sid: Uuid, eid: Uuid) -> Value {
+    let mut v = send_input(sid, eid, "decide this request");
+    v["approval"] = json!({"request_id": "r1"});
+    v
+}
+
+fn deciders(adapters: &FakeAdapters) -> Vec<bool> {
+    adapters.start_specs().iter().map(|s| s.decider).collect()
+}
+
+// SPEC 0.335: the hub's request to an approver goes only into a process started with the
+// decider's tools, whatever the hub's last frame said: a process running with all of them is
+// restarted first, once its turn ends, and the request is not written into that turn.
+#[tokio::test]
+async fn an_approval_input_never_reaches_a_process_with_all_its_tools() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    started_in(&mut c, &env, sid, "auto").await;
+    let (a, r) = (Uuid::now_v7(), Uuid::now_v7());
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    c.frame("session.input", approval_input(sid, r)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        injected_calls(&adapters).is_empty(),
+        "{:?}",
+        adapters.calls()
+    );
+    assert_eq!(deciders(&adapters), [false]);
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("the request as a turn", has_call(input_call(sid, r)))
+        .await;
+    assert_eq!(deciders(&adapters), [false, true]);
+    let calls = adapters.calls();
+    assert!(index(&calls, &FakeCall::Close(sid)) < index(&calls, &input_call(sid, r)));
+    w.stop().await;
+}
+
+// SPEC 0.335: a `session.start` for the running agent (the hub's on every hello) that comes while
+// a decider switch waits for the turn's end does not cancel it.
+#[tokio::test]
+async fn a_start_does_not_cancel_a_waiting_decider_switch() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let mut start = env.start_payload(sid);
+    start["permission_mode"] = json!("auto");
+    c.frame("session.start", start.clone()).await;
+    c.expect("ack").await;
+    state_with_mode(&mut c, sid, "auto").await;
+    let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    c.frame(
+        "session.permission_mode",
+        json!({"session_id": sid, "permission_mode": "auto", "decider": true}),
+    )
+    .await;
+    start["decider"] = json!(true);
+    start["mode"] = json!("resume");
+    c.frame("session.start", start).await;
+    c.frame("session.input", input(sid, b, "B")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        injected_calls(&adapters).is_empty(),
+        "{:?}",
+        adapters.calls()
+    );
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("input B", has_call(input_call(sid, b)))
+        .await;
+    assert_eq!(deciders(&adapters), [false, true]);
+    w.stop().await;
+}

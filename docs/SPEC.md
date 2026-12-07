@@ -100,8 +100,8 @@ its owner's machine for anyone who can write to its sessions.
   hub drops them, since 0.39), so it neither resets its turns' chain limits nor queues input.
   An approver gets a request under a header its worker writes, and takes no message or schedule
   from another session (§5.3, since 0.300); it decides only a request the hub holds for it, and
-  since 0.335 it runs with the decider's tools alone (`hqc_read`, `hqc_decide`, `Read`, `Grep`,
-  `Glob`) in every mode, so a request's text has nothing else to make it run (§10.1).
+  since 0.335 it runs with the decider's tools alone (`hqc_read`, `hqc_decide`) in every mode,
+  so a request's text has nothing else to make it run or read (§10.1).
 
 **Rails** (against model mistakes and bugs; an agent runs as the worker's OS user and a
 compromised hub already runs code through it, so neither stops a determined attacker):
@@ -6157,20 +6157,20 @@ The process `claude -p --output-format stream-json --input-format stream-json
 --include-partial-messages --replay-user-messages --permission-prompts host
 --permission-prompt-tool stdio --thinking-display summarized [--strict-mcp-config] --mcp-config '<json>'
 --allowedTools mcp__hqc__hqc_list_sessions,… [--disallowedTools <rules…>] [--settings '<json: the environment's rules, crossSessionInbound?, skillOverrides?>']
-[--plugin-dir <the hub's skills>] [--tools Read,Grep,Glob --disable-slash-commands]
+[--plugin-dir <the hub's skills>] [--tools "" --disable-slash-commands]
 (--setting-sources user,local | --setting-sources user,project,local | --restricted)
 --permission-mode <"ask" mode | auto>
 [--append-system-prompt <text>] --session-id <uuid>` for a new session
 (the hub assigns the uuid and puts it in `runtime_session_id`) and `--resume <uuid>` to
 continue. An approver (`decider`, since 0.335, §10.1) runs with the decider's tools alone,
-whatever its mode and environment: `--tools Read,Grep,Glob` (the built-in set cut to the
-read-only file tools: no Bash, Edit, Write, Agent, ScheduleWakeup, CronCreate or any other),
+whatever its mode and environment: `--tools ""` (none of the built-in set: no Read, Bash,
+Edit, Write, Agent, ScheduleWakeup, CronCreate or any other),
 `--allowedTools` with `hqc_read` and `hqc_decide` alone and every other hqc tool in
 `--disallowedTools` (the CLI drops them from the agent's tools), `--strict-mcp-config` and an
 `--mcp-config` with the hqc server alone (none of the hub's or the machine's servers, no
 `hqc_api`, script or secret tools), no `--plugin-dir`, `--no-chrome` and
-`--disable-slash-commands`; checked on CLI 2.1.336, whose `system init` then lists `Glob`,
-`Grep`, `Read`, `mcp__hqc__hqc_decide` and `mcp__hqc__hqc_read` only. The choice between them depends on whether the transcript
+`--disable-slash-commands`; checked on CLI 2.1.336, whose `system init` then lists
+`mcp__hqc__hqc_decide` and `mcp__hqc__hqc_read` only. The choice between them depends on whether the transcript
 `<config>/projects/<encoded cwd>/<uuid>.jsonl` exists (§9), not on `mode` from `session.start`:
 both `start` and `resume` of the adapter use `--resume` when the file exists, otherwise
 `--session-id`. Since 0.100 a session with `has_history` that gets `--session-id` (its
@@ -8718,18 +8718,25 @@ pushes it and lists the request in Requests. The owner may still answer a reques
 (an older client shows its card): the first answer closes it. A session has one approver; an
 approver has none of its own. **The approver is a decider** (since 0.335): while it is the
 approver of a session that is not archived, its agent runs with a fixed set of tools, in every
-mode — `hqc_read` and `hqc_decide`, and the read-only file tools `Read`, `Grep` and `Glob`, which
-show it the files a request is about (the asking agent runs as the same OS user and reads them
-already, so they reach nothing new). Nothing else is there: no Bash, Edit, Write, Agent,
-ScheduleWakeup, CronCreate, no other hqc tool (`hqc_schedule`, `hqc_send`, …), MCP server,
-skill or Chrome (§8.1). The request quotes the asking agent, so a text written to talk the
+mode — `hqc_read` and `hqc_decide` alone. Nothing else is there: none of the runtime's own tools
+(no Read, Bash, Edit, Write, Agent, ScheduleWakeup, CronCreate), no other hqc tool
+(`hqc_schedule`, `hqc_send`, …), MCP server, skill or Chrome (§8.1). Not even file reads: the
+approver may run on another machine and in `auto` or `allow_all`, where a request written to
+make it read the owner's keys would have them read unasked and quoted back to the asker in
+`hqc_decide`'s message. The request quotes the asking agent, so a text written to talk the
 approver into something finds nothing to act with but the decision itself, and no work of the
 approver's (a background subagent, a wakeup, a schedule's run) outlives the turn in another
 mode. The hub refuses every other hqc tool of an approver too (`unavailable`, §7), from an older
-worker or a process started before. Its mode keeps deciding only how its file reads are asked.
-A session the owner makes an approver is restarted into the decider's tools once no turn and no
+worker or a process started before. The worker writes the hub's request to an approver only
+into a process it started with the decider's tools, whatever `decider` the hub's last frame
+said (a `session.start` built before the session became one, a stale order): another process is
+restarted into them first, once idle, the request waiting as an input does during a move, and on
+a runtime that cannot be a decider the input is refused, which hands the request to the owner
+at once (`unavailable`); the hub hands it the input only while the worker sends both
+`capabilities.approver` and `capabilities.decider`. A session the owner makes an approver is restarted into the decider's tools once no turn and no
 subagent runs (§5.3), its background tasks ending with the process, and restarted with its own
-tools when it is no approver any more; the client says so when the owner chooses it. Only
+tools when it is no approver any more; the client says so when the owner chooses it. Creating a
+session with an approver and forking one that has one make the approver a decider too. Only
 Claude Code's tools can be cut down so, so an approver is a Claude Code session on a worker that
 sends `capabilities.decider` (§5.4; else `422 invalid_approver`, and a request of a session
 whose approver is no longer one goes to the owner), and the client offers no other. The request
@@ -10738,9 +10745,10 @@ worker no longer switches the runtime's mode for a turn (§8.1, §8.2 `mode_abov
 §7.2: `hqc_move` is no longer refused in a turn under an `ask` cap, and `hqc_card`, `hqc_api` and a
 script's MCP calls follow the session's own mode. §10.1, §2.1, §5.3, §5.4, §6, §7, §8.1: the
 approver is a decider — while it decides for a session, its Claude Code agent runs with
-`hqc_read`, `hqc_decide`, `Read`, `Grep` and `Glob` alone in every mode (`session.start.decider`
-and `session.permission_mode.decider`, a restart once idle when that changes,
-`capabilities.decider`), the hub refuses its other hqc tools, and a session that is not Claude
+`hqc_read` and `hqc_decide` alone in every mode, none of the runtime's own tools
+(`session.start.decider` and `session.permission_mode.decider`, a restart once idle when that
+changes, `capabilities.decider`), the worker writes a request to an approver only into such a
+process, the hub refuses its other hqc tools, and a session that is not Claude
 Code, or on a worker without the capability, is no approver (`422 invalid_approver`); a session
 with an approver no longer ranks as `auto` (`PermissionMode::ranked` is gone). §16: a
 schedule's `created_by` is kept for the approver's check only. The rails stay: the chain's limits,

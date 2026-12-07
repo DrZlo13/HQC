@@ -1023,7 +1023,7 @@ async fn command_line_carries_the_hqc_mcp_server() {
 }
 
 /// SPEC 0.335: an approver's agent starts with the decider's tools alone, whatever else its
-/// start carries: the read-only file tools of the built-in set, the hqc server alone with every
+/// start carries: none of the built-in set, the hqc server alone with every
 /// hqc tool but `hqc_read` and `hqc_decide` disallowed, no Chrome, no skills.
 #[tokio::test]
 async fn an_approver_starts_with_the_deciders_tools_alone() {
@@ -1058,7 +1058,8 @@ async fn an_approver_starts_with_the_deciders_tools_alone() {
             .cloned()
             .collect()
     };
-    assert_eq!(after("--tools"), ["Read,Grep,Glob"]);
+    // No built-in tool at all.
+    assert_eq!(after("--tools"), [""]);
     assert_eq!(
         after("--allowedTools"),
         ["mcp__hqc__hqc_read,mcp__hqc__hqc_decide"]

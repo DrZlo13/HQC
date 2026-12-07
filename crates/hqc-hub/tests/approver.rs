@@ -1646,6 +1646,7 @@ async fn a_session_is_created_with_an_approver() {
     let f = next(&mut r.w, "session.start").await;
     assert_eq!(f["payload"]["approver"], true, "{f}");
     assert_eq!(f["payload"]["permission_mode"], "ask");
+    approver_told_it_decides(&mut r.w, &r.approver).await;
     let (s, v) = r
         .hub
         .post(
@@ -1667,6 +1668,39 @@ async fn a_session_is_created_with_an_approver() {
         "{v}"
     );
     r.finish().await;
+}
+
+/// The approver's worker is told it decides (SPEC 0.335): `session.permission_mode` with
+/// `decider` for it.
+async fn approver_told_it_decides(w: &mut FakeWorker, approver: &str) {
+    loop {
+        let f = next(w, "session.permission_mode").await;
+        w.reply(&f["id"], "ack", json!({})).await;
+        if f["payload"]["session_id"] == approver {
+            assert_eq!(f["payload"]["decider"], true, "{f}");
+            return;
+        }
+    }
+}
+
+/// SPEC 0.335: a session created with an approver makes a session that decided for nobody a
+/// decider at once, not at its next start.
+#[tokio::test]
+async fn creating_a_session_with_an_approver_makes_the_approver_a_decider() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let mut w = worker(&hub, &t, true).await;
+    let (judge, _) = started(&hub, &mut w, "Judge").await;
+    let pid = hub.personal_project().await;
+    let (s, v) = hub
+        .post(
+            &format!("/api/projects/{pid}/sessions"),
+            json!({"title": "New", "approver": judge}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    approver_told_it_decides(&mut w, &judge).await;
+    hub.finish().await;
 }
 
 /// A fork of a session keeps its approver.
@@ -1696,6 +1730,7 @@ async fn a_fork_keeps_the_approver() {
     let start = next(&mut r.w, "session.start").await;
     assert_eq!(start["payload"]["approver"], true, "{start}");
     assert_eq!(r.hub.session(&r.approver).await["approver_for"], 2);
+    approver_told_it_decides(&mut r.w, &r.approver).await;
     r.finish().await;
 }
 

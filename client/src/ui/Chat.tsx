@@ -2812,11 +2812,11 @@ export function Composer({
       key="mic"
       type="button"
       class={`icon-btn btn-mic ${voiceState === 'recording' ? 'is-recording' : ''} ${voiceState === 'finishing' ? 'is-finishing' : ''}`}
-      aria-label={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'finishing' ? 'Finishing dictation' : 'Dictate'}
-      title={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'finishing' ? 'Finishing dictation…' : 'Dictate the message'}
+      aria-label={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'starting' ? 'Cancel dictation' : voiceState === 'finishing' ? 'Finishing dictation' : 'Dictate'}
+      title={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'starting' ? 'Cancel dictation' : voiceState === 'finishing' ? 'Finishing dictation…' : 'Dictate the message'}
       aria-pressed={voiceState === 'recording'}
       aria-busy={voiceState === 'starting' || voiceState === 'finishing'}
-      disabled={voiceState === 'starting' || voiceState === 'finishing'}
+      disabled={voiceState === 'finishing'}
       onClick={toggleDictation}
     >
       {voiceState === 'recording' ? <span class="mic-dot" aria-hidden="true" /> : <IconMic />}

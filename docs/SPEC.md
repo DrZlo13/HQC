@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.334, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.335, 2026-12-07. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4564,7 +4564,17 @@ the words into the message field, which the owner edits and sends himself. The b
 and in the new-session window, where the browser has `getUserMedia` and an audio worklet) stands
 after attach, on a phone in the row and in the column under attach (above); a press starts the
 dictation, the button turns into a red dot, "Stop dictation", and a press on it sends `stop`;
-from `stop` to `done` the button is off and pulses, "Finishing dictation". From the press to
+from `stop` to `done` the button is off and pulses, "Finishing dictation". The press (since
+0.335) makes the audio context and suspends it at once (Safari wants it made in the press; one
+running while the microphone wakes slows the start). Where the Permissions API says the
+microphone is already `granted`, `/api/voice` opens alongside the microphone; where the browser
+asks first, or cannot tell, it opens once the microphone is, so the hub's idle bound (below) does
+not run while the owner reads the prompt. With the microphone open the context resumes (at most
+5 s, with the worklet loaded, or the dictation fails) and the button is the red dot, the socket
+open or not; before that a press on the button cancels the dictation. Audio heard before the
+socket is open, and a `stop` sent then, wait in the client and go first, in order, when it
+opens; more than 5 s of it waiting, the socket failing, or its closing before `stop` fails the
+dictation, and a microphone that opens after that, or after a cancel, is released at once. From the press to
 `done` the field is read-only, Send is off and no key acts on the field (Enter does not send,
 ArrowUp does not recall a message, Tab takes no command), so a message cannot leave half said.
 The words go in at the caret of the press and replace only their own range as they grow, so a
@@ -10861,6 +10871,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.334 → 0.335 (dictation starts sooner)
+§6, voice input: the press no longer waits for the microphone, then the audio context, then
+`/api/voice`, one after another. The context is made in the press and suspended at once, the
+socket opens alongside the microphone where the microphone is already allowed (after it where
+the browser asks, so a slow answer to the prompt does not meet the hub's idle bound), and the
+context resumes once the microphone is open, within 5 s; the button shows recording then, and
+audio and a `stop` heard before the socket opens wait in the client (at most 5 s of audio) and
+go first, in order. A press while the microphone opens cancels the dictation. On a Mac the owner measured 1.4–1.7 s from
+the press to recording before and about 0.8 s after; the rest is the built-in microphone waking.
 ### 0.333 → 0.334 (cut: MCP tool pins, the worker's frontmatter checks, Unicode folding of header marks, the MCP private-address guard)
 Everyone runs sessions in `auto`, an agent runs as the worker's OS user, and a compromised hub
 already runs code through an agent (§2.1), so four mechanisms that cost code or UX and held

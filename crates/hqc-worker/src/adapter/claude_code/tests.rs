@@ -200,6 +200,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     }
 }
 
@@ -261,7 +262,6 @@ impl Harness {
                 artifact_ids: vec![],
                 peer_prefix: vec![],
                 peer: None,
-                permission_cap: None,
                 schedule_id: None,
                 human: false,
                 approval: None,
@@ -313,6 +313,7 @@ fn shape(events: &[AdapterEvent]) -> Vec<String> {
             AdapterEvent::Wakeup(at) => format!("wakeup:{}", at.is_some()),
             // Every `system/init` carries it; the T38 tests look at it on their own.
             AdapterEvent::PermissionMode(_) => continue,
+            AdapterEvent::Tools(_) => continue,
             // Every turn's `rate_limit_event`; `limits_of_a_rate_limit_event` looks at it.
             AdapterEvent::Limits(_) => continue,
             // With every count and progress; `live_subagents_are_listed` looks at it.
@@ -1022,6 +1023,107 @@ async fn command_line_carries_the_hqc_mcp_server() {
     a.kill().await.unwrap();
 }
 
+/// SPEC 0.336: an approver's agent starts with the decider's tools alone, whatever else its
+/// start carries: none of the built-in set, the hqc server alone with every
+/// hqc tool but `hqc_read` and `hqc_decide` disallowed, no Chrome, no skills.
+#[tokio::test]
+async fn an_approver_starts_with_the_deciders_tools_alone() {
+    let work = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let claude = ScriptedClaude::new("");
+    let launch = super::McpLaunch {
+        program: "/opt/hqc/hqc-worker".into(),
+        socket: "/home/u/.hqc/mcp.sock".into(),
+        bin_dir: "/home/u/.hqc/bin".into(),
+    };
+    let factory =
+        ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone())).with_mcp(launch);
+    let mut s = spec(Uuid::now_v7(), work.path(), Uuid::new_v4());
+    s.session_token = crate::token::Secret::new("hqcs_the_token");
+    s.mcp_servers = vec!["github".into()];
+    s.agent_api = true;
+    s.browser = true;
+    s.decider = true;
+    // Plugins the user's and the folder's settings files turn on.
+    std::fs::write(
+        config.path().join("settings.json"),
+        r#"{"enabledPlugins": {"tools@market": true}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.path().join(".claude")).unwrap();
+    std::fs::write(
+        work.path().join(".claude").join("settings.local.json"),
+        r#"{"enabledPlugins": {"local@market": true, "off@market": false}}"#,
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::channel(16);
+    let mut a = factory.create(&s, tx);
+    a.start(&s).await.unwrap();
+    let args = claude.commands()[0].args.clone();
+    let after = |flag: &str| -> Vec<String> {
+        let i = args
+            .iter()
+            .position(|a| a == flag)
+            .unwrap_or_else(|| panic!("{flag} missing: {args:?}"));
+        args[i + 1..]
+            .iter()
+            .take_while(|a| !a.starts_with("--"))
+            .cloned()
+            .collect()
+    };
+    // No built-in tool at all.
+    assert_eq!(after("--tools"), [""]);
+    assert_eq!(
+        after("--allowedTools"),
+        ["mcp__hqc__hqc_read,mcp__hqc__hqc_decide"]
+    );
+    let disallowed = after("--disallowedTools");
+    for t in hqc_proto::mcp::TOOLS.iter().map(|t| t.name) {
+        let name = format!("mcp__hqc__{t}");
+        assert_eq!(
+            disallowed.contains(&name),
+            !hqc_proto::mcp::DECIDER_TOOLS.contains(&t),
+            "{name}: {disallowed:?}"
+        );
+    }
+    for flag in [
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-chrome",
+    ] {
+        assert!(args.contains(&flag.to_string()), "{flag}: {args:?}");
+    }
+    assert!(!args.contains(&"--chrome".to_string()), "{args:?}");
+    assert!(!args.contains(&"--plugin-dir".to_string()), "{args:?}");
+    let settings: serde_json::Value = serde_json::from_str(&after("--settings")[0]).unwrap();
+    assert_eq!(
+        settings["enabledPlugins"],
+        json!({"tools@market": false, "local@market": false, "off@market": false}),
+        "{settings}"
+    );
+    let cfg: serde_json::Value = serde_json::from_str(&after("--mcp-config")[0]).unwrap();
+    assert_eq!(
+        cfg,
+        json!({"mcpServers": {"hqc": {
+            "type": "stdio",
+            "command": "/opt/hqc/hqc-worker",
+            "args": ["mcp", "--socket", "/home/u/.hqc/mcp.sock"],
+            "env": {"HQC_SESSION_TOKEN": "hqcs_the_token"},
+        }}})
+    );
+    a.kill().await.unwrap();
+
+    // Not an approver: the session's own tools again.
+    s.decider = false;
+    a.start(&s).await.unwrap();
+    let args = claude.commands()[1].args.clone();
+    for flag in ["--tools", "--disable-slash-commands"] {
+        assert!(!args.contains(&flag.to_string()), "{flag}: {args:?}");
+    }
+    assert!(args.contains(&"--chrome".to_string()), "{args:?}");
+    a.kill().await.unwrap();
+}
+
 /// SPEC §8.1, §8.4: session restrictions reach the CLI; nothing is dropped silently.
 #[tokio::test]
 async fn command_line_carries_session_restrictions() {
@@ -1564,8 +1666,7 @@ fn permission_mode_switch_in_the_stream() {
             PermissionMode::Auto
         ))]
     );
-    // Every confirmation of ours is reported, also of the mode it already had: a capped
-    // input waits for it (T39).
+    // Every confirmation of ours is reported, also of the mode it already had.
     assert_eq!(
         core.on_line(ok),
         [Action::Emit(AdapterEvent::PermissionMode(
@@ -1887,7 +1988,6 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,
@@ -1928,7 +2028,6 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,
@@ -1964,7 +2063,6 @@ async fn stop_escalates_to_sigterm_when_sigint_does_not_end_the_turn() {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,
@@ -2044,7 +2142,6 @@ fn another_input(h: &Harness, event_id: Uuid) -> SessionInput {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: true,
         approval: None,
@@ -2249,7 +2346,6 @@ async fn start_the_turn(h: &mut Harness) {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,
@@ -2488,6 +2584,30 @@ fn the_answer_to_initialize_gives_the_commands() {
     assert!(
         core.on_line(&changed.to_string()).is_empty(),
         "the same list: not reported again"
+    );
+}
+
+/// SPEC 0.336: every `system init` reports the tools it lists, for the decider's check.
+#[test]
+fn an_init_reports_its_tools() {
+    let mut core = Core::new(Uuid::now_v7(), false);
+    let init = json!({"type": "system", "subtype": "init", "session_id": CLI_SESSION,
+        "model": "claude-haiku-5-5", "permissionMode": "default",
+        "tools": ["mcp__hqc__hqc_decide", "mcp__hqc__hqc_read", "Bash"]});
+    let tools: Vec<Vec<String>> = emitted(core.on_line(&init.to_string()))
+        .into_iter()
+        .filter_map(|e| match e {
+            AdapterEvent::Tools(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [vec![
+            "mcp__hqc__hqc_decide".to_string(),
+            "mcp__hqc__hqc_read".into(),
+            "Bash".into()
+        ]]
     );
 }
 
@@ -3881,7 +4001,6 @@ fn deny_is_the_tabs_no() {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -4781,7 +4900,6 @@ async fn image_attachments_are_image_blocks() {
         artifact_ids: vec![Uuid::nil()],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -4812,7 +4930,6 @@ fn held_text_is_not_final_before_a_tool_call() {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -4869,7 +4986,6 @@ fn nul_never_reaches_an_event() {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -5103,7 +5219,6 @@ async fn takeover_records_are_registered_as_own() {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -6494,7 +6609,6 @@ fn written(core: &mut Core, sid: Uuid, text: &str) -> Uuid {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -8499,7 +8613,6 @@ fn a_goal_behind_a_dropped_text_is_still_sent() {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -8575,7 +8688,6 @@ fn user_input(sid: Uuid, text: &str) -> SessionInput {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: true,
         approval: None,
@@ -10611,7 +10723,6 @@ async fn task_lists_after_input(
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -12326,7 +12437,6 @@ async fn after_clear_the_process_writes_the_new_transcript() {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -12413,7 +12523,6 @@ async fn a_cleared_folder_is_marked_until_init() {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: false,
         approval: None,
@@ -12621,7 +12730,6 @@ async fn a_title_written_during_a_turn_is_reported_before_its_end() {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,

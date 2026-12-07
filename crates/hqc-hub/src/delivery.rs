@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hqc_proto::{
     client_frame::ServerFrame,
-    event::{Chain, PeerMode},
+    event::PeerMode,
     frame::{
         error_code, HubFrame, InputApproval, PeerHeader, PermissionMode, Runtime, SessionInput,
         SessionStart, StartMode, WireError,
@@ -156,7 +156,7 @@ async fn kick_inner(
                 if !db::mark_input_handed(&app.db, p.event_id).await? {
                     continue;
                 }
-                let mut frame = input_frame(session_id, p.event_id, &p.payload, p.chain.as_ref());
+                let mut frame = input_frame(session_id, p.event_id, &p.payload);
                 // An input from the agent's room goes with the hub's lines in front of its text
                 // instead of a peer header (SPEC §7.1.1); the feed keeps the text as sent.
                 if let Some(text) = crate::rooms::input_text(app, &s, &p).await? {
@@ -167,15 +167,14 @@ async fn kick_inner(
                 // An owner's reaction set to go without a turn goes into the history of a Claude
                 // Code agent quietly (SPEC 0.303, 0.306); other runtimes cannot write quietly, so
                 // for them it is a message. Another session's reaction (SPEC 0.311) is never
-                // queued: it waits in the send buffer, under the cap of its chain.
+                // queued: it waits in the send buffer.
                 frame.quiet = s.runtime == "claude_code" && is_quiet_reaction(&p.payload);
                 // The buffer of messages of other sessions goes with the next other input, not over
                 // the hub's request to an approver, which no text of theirs may stand in front of,
-                // and not over a quiet one: it is written without the check of the buffered
-                // messages' mode that a turn's cap makes, so they wait for the next input. Nor
-                // over a slash command, which text in front of it would turn into a plain
-                // message (no compaction, the whole context written to the cache, the turn run
-                // under the buffer's cap): the buffer waits for the next input.
+                // and not over a quiet one, which starts no turn to read them in. Nor over a slash
+                // command, which text in front of it would turn into a plain message (no
+                // compaction, the whole context written to the cache): the buffer waits for the
+                // next input.
                 if frame.approval.is_none()
                     && !frame.quiet
                     && !frame.text.trim_start().starts_with('/')
@@ -183,17 +182,10 @@ async fn kick_inner(
                     let prefix = crate::peers::take_prefix(app, session_id, p.event_id).await?;
                     // Messages of other sessions in front of the owner's text: the line is no
                     // longer what the owner typed.
-                    if !prefix.messages.is_empty() {
+                    if !prefix.is_empty() {
                         frame.human = false;
                     }
-                    frame.peer_prefix = prefix.messages;
-                    // Buffered text never runs above the mode of the session that sent it (T40).
-                    if let Some(cap) = prefix
-                        .cap
-                        .filter(|c| *c < frame.permission_cap.unwrap_or(PermissionMode::AllowAll))
-                    {
-                        frame.permission_cap = Some(cap);
-                    }
+                    frame.peer_prefix = prefix;
                 }
                 // A fork's agent learns it is a copy with its first input (SPEC §6), unless it is
                 // a slash command, which text in front of it would turn into a plain message; the
@@ -289,9 +281,11 @@ async fn approval_fate(
 ) -> anyhow::Result<Fate> {
     // Asked first, whatever became of the request: such a worker would read the input as a
     // message of another session to be done as the owner asks.
+    // Since SPEC 0.336 also its approver's tools alone: a worker that reconnected as an older
+    // binary would run the request with all of them.
     let takes = db::worker(&app.db, worker_id)
         .await?
-        .is_some_and(|w| w.capabilities["approver"] == true);
+        .is_some_and(|w| w.capabilities["approver"] == true && w.capabilities["decider"] == true);
     if !takes {
         return Ok(Fate::Rolled);
     }
@@ -302,8 +296,7 @@ async fn approval_fate(
 }
 
 /// The input without `peer_prefix`; `approval` for the hub's request to an approver (SPEC 0.300);
-/// `peer` for a `peer.message` (SPEC §7.1); the cap of
-/// its chain, if it has one (T39); `schedule_id` of a run of a schedule (§16, §17.2); `human`
+/// `peer` for a `peer.message` (SPEC §7.1); `schedule_id` of a run of a schedule (§16, §17.2); `human`
 /// only for what the owner typed in the input route (`payload.human`, SPEC 0.219) and no
 /// message of another session or schedule run. The hub's own notes, which are `user.message`
 /// too, have no such mark; the caller takes it off an input with text of a room or of other
@@ -311,12 +304,7 @@ async fn approval_fate(
 /// input and leave its mark: a fork's first-input note and (SPEC 0.313) the hub's notes that the
 /// user stopped a live card, both put in front by the caller, and the worker's note of the
 /// background tasks a move stopped.
-fn input_frame(
-    session_id: Uuid,
-    event_id: Uuid,
-    payload: &Value,
-    chain: Option<&Value>,
-) -> SessionInput {
+fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInput {
     let peer = match (
         payload.get("from").and_then(Value::as_str),
         payload.get("mode"),
@@ -348,9 +336,6 @@ fn input_frame(
             .unwrap_or_default(),
         peer_prefix: Vec::new(),
         peer,
-        permission_cap: chain
-            .and_then(|c| serde_json::from_value::<Chain>(c.clone()).ok())
-            .and_then(|c| c.permission_cap),
         schedule_id: payload
             .get("schedule_id")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
@@ -453,6 +438,8 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
             vec![]
         },
         approver: s.approver_id.is_some(),
+        // SPEC 0.336: an approver runs with the decider's tools alone.
+        decider: db::is_approver(&app.db, s.id).await?,
         // SPEC 0.311: while the owner lets agents react; later changes go as
         // `session.agent_reactions`.
         agent_reactions: crate::agent_reactions::for_start(app, s).await?,
@@ -600,6 +587,22 @@ pub async fn on_input_failed(
             .await?;
             // An ask it carried is answered at once, not at its timeout.
             crate::peers::input_failed(app, &s, &row, &err.message).await?;
+            // The hub's request to an approver the worker refused (SPEC 0.336: a runtime that
+            // cannot run with the decider's tools): the owner's now, not in 5 minutes.
+            if let Some((asker, request_id)) = approval_of(&row.payload) {
+                if let Some(p) = db::request_by_id(&app.db, asker, "approval", &request_id)
+                    .await?
+                    .filter(|r| r.closed_at.is_none() && r.approver_id == Some(session_id))
+                {
+                    Box::pin(requests::hand_over(
+                        app,
+                        &p,
+                        hqc_proto::event::HandoverWhy::Unavailable,
+                        None,
+                    ))
+                    .await?;
+                }
+            }
             // An input from a room: the room says so (SPEC §7.1.1).
             crate::rooms::input_failed(app, &s, &row, &err.message).await?;
         }

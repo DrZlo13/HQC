@@ -598,22 +598,6 @@ async fn late_marked(hub: &TestHub, rid: &str) -> bool {
     .await
     .unwrap()
 }
-/// `session.state` of a running agent in `mode`, the frame acked.
-async fn report_mode(w: &mut FakeWorker, sid: &str, mode: &str) {
-    let id = w
-        .send(
-            "session.state",
-            json!({"session_id": sid, "process_state": "running", "locked_by": "hqc",
-                   "permission_mode": mode}),
-        )
-        .await;
-    loop {
-        let f = w.recv().await;
-        if f["type"] == "ack" && f["id"] == id.as_str() {
-            return;
-        }
-    }
-}
 
 /// A send of a third session to the asker is not the reply to an ask of the target: it is
 /// buffered as any send, and the target's own send answers the ask without it.
@@ -697,30 +681,6 @@ async fn two_joined_asks_are_answered_one_per_send() {
         s.w1.reply(&r["id"], "ack", json!({})).await;
     }
 }
-/// A late reply carries the chain the target's own `hqc_send` would (T39): the target in Ask
-/// answering an asker in Allow all does not get its text run in Allow all.
-#[tokio::test]
-async fn a_late_reply_is_capped_by_the_target_not_the_asker() {
-    let hub = TestHub::start().await;
-    let mut s = setup(&hub).await;
-    let (a, b) = (s.a.0.clone(), s.b.0.clone());
-    report_mode(&mut s.w1, &a, "allow_all").await;
-    report_mode(&mut s.w2, &b, "ask").await;
-    let (rid, input) = ask(
-        &mut s,
-        json!({"text": "slow?", "session": "personal/helper", "timeout_s": 1}),
-    )
-    .await;
-    assert_eq!(input["payload"]["permission_cap"], "allow_all", "{input}");
-    let r = s.w1.expect("mcp.result").await;
-    assert_eq!(r["payload"]["error"]["code"], "timeout");
-    s.w1.reply(&r["id"], "ack", json!({})).await;
-    ack_input(&mut s.w2, &input).await;
-    s.w2.event(final_answer(&b, &input, "Done.")).await;
-    let f = late_reply(&mut s, &rid, "Done.").await;
-    assert_eq!(f["payload"]["permission_cap"], "ask", "{f}");
-}
-
 /// A late reply to an asker that does not wake on a send waits in its send buffer, once.
 #[tokio::test]
 async fn a_late_reply_to_a_buffering_asker_is_buffered_once() {
@@ -1186,20 +1146,18 @@ async fn set_session(hub: &TestHub, sid: &str, sql: &str, value: &str) {
 }
 
 /// A session that takes no message of a session gets no late reply (SPEC 0.302): an approver
-/// (SPEC 0.300) or one driven from VS Code (§9.3). An approver's timeout promises none; an asker
-/// that became one after the timeout has the final message that answers it late not forwarded.
+/// (SPEC 0.300) or one driven from VS Code (§9.3). An asker that became one after the timeout has
+/// the final message that answers it late not forwarded. (Since SPEC 0.336 an approver asks
+/// nothing: `hqc_ask` is none of its tools.)
 #[tokio::test]
 async fn a_late_reply_does_not_reach_an_asker_that_takes_no_messages() {
     const APPROVER: &str = "UPDATE sessions SET approver_id = $1::uuid WHERE id = $2";
     const VSCODE: &str = "UPDATE sessions SET locked_by = $1 WHERE id = $2";
-    for case in ["approver before", "approver after", "vscode after"] {
+    for case in ["approver after", "vscode after"] {
         let hub = TestHub::start().await;
         let mut s = setup(&hub).await;
         let (a, b, c) = (s.a.0.clone(), s.b.0.clone(), s.c.0.clone());
         // A decides the permission requests of C, which has nothing else to do here.
-        if case == "approver before" {
-            set_session(&hub, &c, APPROVER, &a).await;
-        }
         let (rid, input) = ask(
             &mut s,
             json!({"text": "slow?", "session": "personal/helper", "timeout_s": 1}),
@@ -1210,7 +1168,7 @@ async fn a_late_reply_does_not_reach_an_asker_that_takes_no_messages() {
             .as_str()
             .unwrap()
             .contains("reaches you as a message");
-        assert_eq!(promised, case != "approver before", "{case}: {r}");
+        assert!(promised, "{case}: {r}");
         assert_eq!(late_marked(&hub, &rid).await, promised, "{case}");
         s.w1.reply(&r["id"], "ack", json!({})).await;
         match case {
@@ -1240,24 +1198,25 @@ async fn a_late_reply_does_not_reach_an_asker_that_takes_no_messages() {
 
 /// An approver takes no message of a session (SPEC 0.300), but the reply to its own ask that
 /// joined the target's turn is the result of its call (SPEC 0.302): the target's send answers
-/// it, and the next send, with no ask to answer, is refused as before.
+/// it, and the next send, with no ask to answer, is refused as before. The ask is from before
+/// it became an approver: since SPEC 0.336 an approver asks nothing.
 #[tokio::test]
 async fn a_send_answers_an_approvers_joined_ask_and_is_refused_after() {
     let hub = TestHub::start().await;
     let mut s = setup(&hub).await;
     let (a, c) = (s.a.0.clone(), s.c.0.clone());
     let tb = s.b.1.clone();
+    busy(&hub, &mut s).await;
+    let (rid, input) = ask(
+        &mut s,
+        json!({"text": "Why do you need it?", "session": "personal/helper"}),
+    )
+    .await;
     set_session(
         &hub,
         &c,
         "UPDATE sessions SET approver_id = $1::uuid WHERE id = $2",
         &a,
-    )
-    .await;
-    busy(&hub, &mut s).await;
-    let (rid, input) = ask(
-        &mut s,
-        json!({"text": "Why do you need it?", "session": "personal/helper"}),
     )
     .await;
     join(&mut s, &input).await;
@@ -1308,23 +1267,24 @@ async fn a_send_answers_an_approvers_joined_ask_and_is_refused_after() {
 
 /// An approver's ask of a turn of its own is answered by the final message only: a send from
 /// that turn does not go with the reply (SPEC 0.302), since a joined send is buffered into the
-/// asker when the ask fails, and an approver takes no message of a session (SPEC 0.300).
+/// asker when the ask fails, and an approver takes no message of a session (SPEC 0.300). The ask
+/// is from before it became an approver: since SPEC 0.336 an approver asks nothing.
 #[tokio::test]
 async fn a_send_from_a_turn_on_an_approvers_ask_does_not_go_with_its_reply() {
     let hub = TestHub::start().await;
     let mut s = setup(&hub).await;
     let (a, c) = (s.a.0.clone(), s.c.0.clone());
     let tb = s.b.1.clone();
+    let (rid, input) = ask(
+        &mut s,
+        json!({"text": "quick?", "session": "personal/helper", "timeout_s": 1}),
+    )
+    .await;
     set_session(
         &hub,
         &c,
         "UPDATE sessions SET approver_id = $1::uuid WHERE id = $2",
         &a,
-    )
-    .await;
-    let (rid, input) = ask(
-        &mut s,
-        json!({"text": "quick?", "session": "personal/helper", "timeout_s": 1}),
     )
     .await;
     ack_input(&mut s.w2, &input).await;

@@ -401,8 +401,8 @@ async fn send_and_deliver(w: &mut FakeWorker, token: &str, to: &str, text: &str)
 
 /// A reaction to another session's message: the reacting session keeps `agent.reaction`, the
 /// sender gets a `peer.message` of mode `reaction` with the quote and the meaning. It waits in the
-/// sender's send buffer, Claude Code or not, and goes with the next input, whose turn takes the
-/// cap of the reaction's chain (T40); it never is an input of its own. The quote is the message's
+/// sender's send buffer, Claude Code or not, and goes with the next input; it never is an input
+/// of its own. The quote is the message's
 /// own text of the piece, never the agent's string: what it adds besides letters and digits
 /// (punctuation, line breaks, invisible tag characters) goes nowhere.
 #[tokio::test]
@@ -425,18 +425,7 @@ async fn another_sessions_message_gets_a_reaction_that_starts_no_turn() {
         .into_iter()
         .find(|e| e["event_id"] == si["payload"]["event_id"])
         .unwrap();
-    // The helper runs in `ask`: its reaction's chain is capped there.
-    sqlx::query("UPDATE sessions SET permission_mode = 'ask' WHERE id = $1")
-        .bind(b.parse::<Uuid>().unwrap())
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-    // The asker runs in `allow_all` and has nothing unread to begin with.
-    sqlx::query("UPDATE sessions SET permission_mode = 'allow_all', effective_permission_mode = 'allow_all' WHERE id = $1")
-        .bind(a.parse::<Uuid>().unwrap())
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
+    // The asker has nothing unread to begin with.
     let unread_before = hub.session(&a).await["unread"].clone();
 
     // What the match does not check: punctuation, line breaks, invisible tag characters.
@@ -474,7 +463,7 @@ async fn another_sessions_message_gets_a_reaction_that_starts_no_turn() {
         "{stored}"
     );
 
-    // The owner's next input carries it, as a reaction, and runs at most in the reaction's cap.
+    // The owner's next input carries it, as a reaction.
     let (s, r) = hub
         .post(&format!("/api/sessions/{a}/input"), json!({"text": "next"}))
         .await;
@@ -485,7 +474,6 @@ async fn another_sessions_message_gets_a_reaction_that_starts_no_turn() {
     assert_eq!(prefix["reaction"], true, "{si}");
     assert_eq!(prefix["from"], "personal/helper");
     assert_eq!(prefix["text"], "> green, ship\n\n👀 — Seen, working on it");
-    assert_eq!(si["payload"]["permission_cap"], "ask", "{si}");
     w.reply(
         &si["id"],
         "ack",

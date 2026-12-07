@@ -752,7 +752,6 @@ export class AppState {
         // Only when the hub's summary names them: the session object has them either way.
         approver: s.approver !== undefined ? s.approver : known.approver,
         approver_for: s.approver_for !== undefined ? s.approver_for : known.approver_for,
-        permission_capped_by: s.permission_capped_by,
         subagents: s.subagents,
         background_tasks: s.background_tasks,
         output_per_s: s.output_per_s,
@@ -1686,12 +1685,14 @@ export class AppState {
   }
 
   /** The sessions that may be given the decisions of session `exceptId`: the owner's live ones
-   *  that run an agent of their own, not a room, a worker's service session or an archived one;
-   *  by title. The hub checks the rest (`invalid_approver`). */
+   *  that run Claude Code (only its tools can be cut down to the decider's, SPEC 0.336), not a
+   *  room, a worker's service session or an archived one; by title. The hub checks the rest
+   *  (`invalid_approver`). */
   approverCandidates(exceptId?: string): { id: string; address: string; title: string }[] {
     const out: { id: string; address: string; title: string }[] = [];
     for (const s of this.sessions.values()) {
       if (s.id === exceptId || s.archived || s.system || s.room_mode || s.room_id) continue;
+      if (s.runtime && s.runtime !== 'claude_code') continue;
       const found = this.findSession(s.id);
       if (found) out.push(found);
     }

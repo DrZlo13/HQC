@@ -202,41 +202,8 @@ describe('permission mode', () => {
     }
   });
 
-  // T39: a turn capped by a message from a session in Ask.
-  it('shows a capped turn as Ask, who asked, and the own mode after it', async () => {
-    const { app } = setup('running', {
-      permission_mode: 'auto',
-      effective_permission_mode: 'ask',
-      permission_capped_by: 'personal/a',
-    });
-    await mount(app);
-    expect(mark()).toEqual({ auto: undefined, ask: 'Ask (asked by personal/a) · Auto after this turn' });
-    expect($('.perm-capped')!.getAttribute('title')).toContain('cannot raise permissions');
-
-    // The turn ends: the summary drops the cap and the worker runs Auto again.
-    const s = app.sessions.get('s1')!;
-    await act(async () =>
-      app.mergeSummary([
-        {
-          session_id: 's1',
-          project_id: 'p1',
-          title: s.title,
-          state: 'idle',
-          queue_len: 0,
-          unread: 0,
-          last_seq: 7,
-          last_read_seq: 7,
-          permission_mode: 'auto',
-          effective_permission_mode: 'auto',
-        },
-      ]),
-    );
-    expect(mark()).toEqual({ auto: 'Auto', ask: undefined });
-  });
-
-  // SPEC 0.129: Allow all stands out like Auto; asked but not run yet it says so; a turn an
-  // Auto cap holds down shows Auto, who asked, and Allow all after it.
-  it('marks Allow all, what the worker runs below it, and an Auto cap', async () => {
+  // SPEC 0.129: Allow all stands out like Auto; asked but not run yet it says so.
+  it('marks Allow all and what the worker runs below it', async () => {
     const all = () => $('.perm-allow-all')?.textContent;
     let { app } = setup('idle', { permission_mode: 'allow_all', effective_permission_mode: 'allow_all' });
     await mount(app);
@@ -253,32 +220,6 @@ describe('permission mode', () => {
     ({ app } = setup('idle', { permission_mode: 'allow_all', effective_permission_mode: 'ask' }));
     await mount(app);
     expect(mark()).toEqual({ auto: undefined, ask: 'Ask (Allow all asked)' });
-    render(null, root);
-
-    ({ app } = setup('running', {
-      permission_mode: 'allow_all',
-      effective_permission_mode: 'auto',
-      permission_capped_by: 'personal/a',
-    }));
-    await mount(app);
-    expect(mark()).toEqual({ auto: 'Auto (asked by personal/a) · Allow all after this turn', ask: undefined });
-    expect($('.perm-capped')!.getAttribute('title')).toContain('cannot raise permissions');
-    render(null, root);
-
-    // An Ask cap on an Allow all session names Allow all as the mode after it.
-    ({ app } = setup('running', {
-      permission_mode: 'allow_all',
-      effective_permission_mode: 'ask',
-      permission_capped_by: 'personal/a',
-    }));
-    await mount(app);
-    expect(mark()).toEqual({ auto: undefined, ask: 'Ask (asked by personal/a) · Allow all after this turn' });
-    render(null, root);
-
-    // With no mode of its own it runs the worker's default, which the client does not know.
-    ({ app } = setup('running', { effective_permission_mode: 'ask', permission_capped_by: 'personal/a' }));
-    await mount(app);
-    expect(mark()).toEqual({ auto: undefined, ask: "Ask (asked by personal/a) · the session's own mode after this turn" });
   });
 
   it('switches to Allow all after its own one-line confirmation', async () => {

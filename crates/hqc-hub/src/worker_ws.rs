@@ -514,7 +514,6 @@ async fn handle_text(
             commands,
             command_info,
             permission_mode,
-            capped_input,
             subagents,
             background_tasks,
             foreground_calls,
@@ -532,7 +531,6 @@ async fn handle_text(
                 commands,
                 command_info,
                 permission_mode,
-                capped_input,
                 subagents,
                 background_tasks,
                 foreground_calls,
@@ -851,7 +849,6 @@ struct StateFrame {
     commands: Option<Vec<String>>,
     command_info: Option<Vec<SlashCommand>>,
     permission_mode: Option<hqc_proto::frame::PermissionMode>,
-    capped_input: Option<Uuid>,
     subagents: u32,
     background_tasks: u32,
     foreground_calls: Vec<String>,
@@ -876,7 +873,6 @@ async fn on_session_state(
         commands,
         command_info,
         permission_mode,
-        capped_input,
         subagents,
         background_tasks,
         foreground_calls,
@@ -945,8 +941,6 @@ async fn on_session_state(
     if let Some(m) = permission_mode {
         db::set_effective_permission_mode(&app.db, session_id, m).await?;
     }
-    // A turn under a peer message's cap, or none (T39): every report says which.
-    db::set_permission_capped_by(&app.db, session_id, capped_input).await?;
     // Every report carries the count; absent is 0.
     db::set_subagents(&app.db, session_id, subagents).await?;
     // The worker's empty list after its agent's end may have been lost with the link (SPEC §4).

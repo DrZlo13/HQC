@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use hqc_proto::event::{Author, CardState, EventKind};
-use hqc_proto::frame::{McpError, PermissionMode, WorkerFrame};
+use hqc_proto::frame::{McpError, WorkerFrame};
 use hqc_proto::mcp::error_code;
 use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
@@ -96,9 +96,6 @@ pub struct Launch {
     /// The session runs on a model provider: the worker's own Anthropic credentials are not in
     /// the script's environment, as they are not in its agent's.
     pub provider: bool,
-    /// The cap of the agent's turn that made the card: its script's MCP calls are held to it
-    /// (SPEC 0.321).
-    pub cap: Option<PermissionMode>,
 }
 
 /// What a line of the channel was refused for; its words go to the card's error tail.
@@ -304,8 +301,6 @@ struct Live {
     /// The script's `/bin/sh`, until it is reaped: a process that descends from it is the
     /// card's script, to which the session's hub MCP servers are open ([`Cards::script_session`]).
     script_pid: Option<u32>,
-    /// The cap of the turn that made the card, which holds the script's MCP calls down.
-    cap: Option<PermissionMode>,
     ctl: mpsc::UnboundedSender<Ctl>,
     /// The stored `card` event; its ack with a number opens the flow of values.
     start_event: Uuid,
@@ -438,7 +433,6 @@ impl Cards {
         let mut live = Live {
             session_id: l.session_id,
             script_pid: u32::try_from(pgid).ok(),
-            cap: l.cap,
             ctl: ctl.clone(),
             start_event: start.event_id,
             acked: false,
@@ -652,13 +646,13 @@ impl Cards {
         }
     }
 
-    /// The session whose live card runs process `pid` as its script's shell, and the cap of the
-    /// turn that made the card: not a process that is gone, whose number may be another's now.
-    pub fn script_session(&self, pid: u32) -> Option<(Uuid, Option<PermissionMode>)> {
+    /// The session whose live card runs process `pid` as its script's shell: not a process that
+    /// is gone, whose number may be another's now.
+    pub fn script_session(&self, pid: u32) -> Option<Uuid> {
         self.lock()
             .values()
             .find(|l| l.script_pid == Some(pid))
-            .map(|l| (l.session_id, l.cap))
+            .map(|l| l.session_id)
     }
 
     /// The script's shell was reaped: its number is nobody's proof from now on.

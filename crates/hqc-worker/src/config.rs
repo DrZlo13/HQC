@@ -1144,8 +1144,12 @@ pub struct StartSpec {
     pub permission_mode: PermissionMode,
     /// `session.start.approver` (SPEC 0.300), which a later `session.permission_mode` changes:
     /// the session's permission requests go to an approver session. The runtime still runs in
-    /// `permission_mode`; the worker ranks the session by [`StartSpec::ranked_mode`].
+    /// `permission_mode`.
     pub approver: bool,
+    /// `session.start.decider` (SPEC 0.336), which a later `session.permission_mode` changes:
+    /// the session is another session's approver, and its agent runs with the decider's tools
+    /// alone (only Claude Code: [`Config::check_start`] refuses any other runtime).
+    pub decider: bool,
     /// hqc's allow rules of the workspace (T48), shared by every session in it; `None` for a
     /// session without workspace.
     pub folder_rules: Option<crate::permissions::FolderRules>,
@@ -1198,13 +1202,6 @@ pub struct StartSpec {
 }
 
 impl StartSpec {
-    /// The mode that ranks the session where modes are compared (the rule of joining a running
-    /// turn, whether a cap holds the session down): [`PermissionMode::ranked`]. Where the
-    /// runtime is asked for a mode, `permission_mode` is used as it is.
-    pub fn ranked_mode(&self) -> PermissionMode {
-        self.permission_mode.ranked(self.approver)
-    }
-
     /// The working directory still exists and still resolves inside the workspace: a symlink
     /// may have been swapped since `session.start` (SPEC §2.1).
     pub fn recheck_workdir(&self) -> anyhow::Result<()> {
@@ -1442,6 +1439,13 @@ impl Config {
         if !s.owner_is_worker_owner && !self.allow_foreign_sessions {
             return Err("foreign sessions are not allowed on this worker".into());
         }
+        // SPEC 0.336: only Claude Code's tools can be cut down to the decider's.
+        if s.decider && s.runtime != Runtime::ClaudeCode {
+            return Err(
+                "an approver must be a Claude Code session: this runtime's tools cannot be cut down to the decider's"
+                    .into(),
+            );
+        }
         let (provider, provider_refused) = match &s.provider {
             None => (None, None),
             Some(p) => match self.provider(p) {
@@ -1589,6 +1593,7 @@ impl Config {
                 provider.is_some(),
             ),
             approver: s.approver,
+            decider: s.decider,
             // The supervisor gives a session in a workspace the folder's shared list.
             folder_rules: None,
             fork: s.fork.clone(),
@@ -2091,6 +2096,13 @@ environment = "lab"
         let mut none = s.clone();
         none.acp_agent = None;
         assert!(c.check_start(&none).is_err());
+        // SPEC 0.336: an ACP agent's tools cannot be cut down to the decider's.
+        let mut decider = s.clone();
+        decider.decider = true;
+        assert!(c
+            .check_start(&decider)
+            .unwrap_err()
+            .contains("an approver must be a Claude Code session"));
         let mut claude = s.clone();
         claude.runtime = Runtime::ClaudeCode;
         assert!(c.check_start(&claude).is_err());

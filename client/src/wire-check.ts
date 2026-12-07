@@ -44,7 +44,7 @@ type PayloadIgnored = {
   system: 'from_session_id' | keyof W.SessionForked;
   // The worker's own marks on the request (what it knew of the turn and of the call): the hub
   // routes by them, the card does not show them.
-  'approval.request': 'turn_cap' | 'approver_mode' | 'ask_rule' | 'safety_check';
+  'approval.request': 'approver_mode' | 'ask_rule' | 'safety_check';
 };
 type IgnoredOf<T> = T extends keyof PayloadIgnored ? PayloadIgnored[T] : never;
 

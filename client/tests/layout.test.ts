@@ -107,9 +107,8 @@ describe('layout widths', () => {
     // At its narrowest the folder holds its copy and VS Code buttons: it does not run onto the "/"
     // after it.
     expect(rule('.chat-path')['min-width']).toBe('56px');
-    // The copy button neither gives way nor grows with "Copied"; a capped mode keeps its name.
+    // The copy button neither gives way nor grows with "Copied".
     expect([rule('.chat-path .btn-copy')['flex'], rule('.chat-path .btn-copy')['height']]).toEqual(['none', '24px']);
-    expect(rule('.chat:not(.chat-phone) .chat-meta .perm-capped')['min-width']).toBe('5em');
     expect(rule('.chat-spawned a:focus-visible, .chat-path .btn-copy:focus-visible')['outline-offset']).toBe('-2px');
   });
 

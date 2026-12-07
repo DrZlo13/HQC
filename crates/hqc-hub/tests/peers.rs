@@ -577,8 +577,7 @@ async fn a_quiet_ack_fails_the_ask_it_carried() {
     hub.finish().await;
 }
 
-/// SPEC §5.2: an `hqc_ask` whose input the worker refuses for good (a capped one dropped at the
-/// owner's Stop) gets no turn and so no answer: the ask fails at once with the reason, not at its
+/// SPEC §5.2: an `hqc_ask` whose input the worker refuses for good gets no turn and so no answer: the ask fails at once with the reason, not at its
 /// timeout.
 #[tokio::test]
 async fn a_refused_input_fails_the_ask_it_carried() {

@@ -268,7 +268,6 @@ pub async fn ingest_worker_event(
         safety_check,
         args_preview,
         approver_mode,
-        turn_cap,
         ..
     } = &ev.kind
     {
@@ -285,7 +284,6 @@ pub async fn ingest_worker_event(
                     .as_deref()
                     .is_some_and(|a| !a.is_empty() && serde_json::from_str::<Value>(a).is_err()),
                 approver_mode: *approver_mode,
-                turn_cap: *turn_cap,
             },
         )
         .await?;

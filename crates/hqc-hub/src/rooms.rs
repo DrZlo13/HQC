@@ -17,8 +17,7 @@
 //!   ([`escape`], [`input_text`]); the feed keeps
 //!   the text as sent. In front go the other agents'
 //!   posts since the agent's previous input from the room, in a conversation the owner's
-//!   messages too; their files go with it, and they cap it to the lowest cap kept with those
-//!   posts where that is below its own.
+//!   messages too, and their files go with it.
 //! - The final message of a turn that took such an input, as the input that opened the turn or
 //!   one that joined it, with a message from after the room's last `POST /stop`, is the agent's
 //!   post in the room, a `peer.message` from the agent without `delivery` with the files the
@@ -30,8 +29,7 @@
 //! - In `conversation` the agents speak one at a time, in the room's order. The end of the
 //!   speaker's turn, with none of its inputs from the room still waiting for its worker, moves
 //!   the circle on ([`decide`]): its latest post since it became the speaker wakes the next agent
-//!   after it, with its files and capped to the posting agent's mode where that is below its own,
-//!   until the hub's hops limit of posts ([`crate::config::Limits::peer_hops_per_chain`], 20 by
+//!   after it, with its files, until the hub's hops limit of posts ([`crate::config::Limits::peer_hops_per_chain`], 20 by
 //!   default) follow the owner's or a non-member's last message (then one `system
 //!   room_stopped`); else its pass hands the last post, the owner's message or a non-member's on
 //!   to the next agent, until every agent but its author passed; else the room stops
@@ -47,7 +45,7 @@
 //!   the others left to `hqc_read`.
 //! - All of it is decided and stored under the room's [`lock`].
 
-use hqc_proto::{api::RoomMode, event::Chain, frame::PermissionMode, mcp::MAX_ARGS};
+use hqc_proto::{api::RoomMode, event::Chain, mcp::MAX_ARGS};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -138,9 +136,7 @@ fn files_of(payload: Option<&Value>) -> Vec<Uuid> {
 /// input queue of each of `targets` but its author: a `peer.message` from its author (the room
 /// for the owner's message) with the event's text, `room {session_id, seq}` and as files the
 /// event's, then those of the messages that go in front of it ([`room_block`]), each once. The
-/// input is capped by the cap kept with a post for an agent whose own mode is above it, and by
-/// the posts that go in front of it ([`entries_cap`]); it carries the chain of a non-member's message
-/// or a post on ([`chain_of`]), the owner's message starts one. Its id is derived from the agent
+/// input carries the chain of a non-member's message or a post on ([`chain_of`]), the owner's message starts one. Its id is derived from the agent
 /// and the event, so a repeat stores nothing twice.
 async fn wake(
     app: &AppState,
@@ -150,7 +146,7 @@ async fn wake(
 ) -> anyhow::Result<()> {
     let text = source.payload["text"].as_str().unwrap_or_default();
     let source_files = files_of(source.payload.get("artifact_ids"));
-    let (from_id, from, cap) = if source.kind == "peer.message" {
+    let (from_id, from) = if source.kind == "peer.message" {
         let Some(from_id) = source.payload["from_session_id"]
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
@@ -158,26 +154,14 @@ async fn wake(
             return Ok(());
         };
         let from = source.payload["from"].as_str().unwrap_or("?").to_string();
-        // The cap of the posting agent's mode, kept in the post's chain (T39).
-        let cap = source
-            .chain
-            .clone()
-            .and_then(|c| serde_json::from_value::<Chain>(c).ok())
-            .and_then(|c| {
-                c.permission_cap
-                    .map(|m| (m, c.capped_by.unwrap_or_else(|| from.clone())))
-            });
-        (from_id, from, cap)
+        (from_id, from)
     } else {
-        (room.id, peers::address(app, room).await?, None)
+        (room.id, peers::address(app, room).await?)
     };
     for m in targets {
         if m.id == from_id {
             continue;
         }
-        // A cap at or above the agent's own mode holds nothing down, and a capped input would
-        // not join a running turn (SPEC §17.2).
-        let mut cap = cap.clone().filter(|(c, _)| *c < own_mode(m));
         let block = room_block(
             app,
             room.id,
@@ -187,12 +171,6 @@ async fn wake(
             is_conversation(room),
         )
         .await?;
-        // Kept in the input's chain: the turn on it, and what the turn sends and posts, carry it.
-        if let Some(low) =
-            entries_cap(m, &block).filter(|(c, _)| cap.as_ref().is_none_or(|(k, _)| c < k))
-        {
-            cap = Some(low);
-        }
         let mut files = source_files.clone();
         for f in block.iter().flat_map(|e| files_of(e.files.as_ref())) {
             if !files.contains(&f) {
@@ -214,7 +192,7 @@ async fn wake(
         }
         // An input from a message that came from a session carries its chain on, hops and all: a
         // loop through the room runs into the chain limit. The owner's message starts one.
-        let chain = made_chain(m, id, chain_of(source), cap);
+        let chain = made_chain(m, id, chain_of(source));
         store(app, m, id, from_id, payload, Some("pending"), chain).await?;
         delivery::kick(app, m.id, false).await;
     }
@@ -334,65 +312,10 @@ fn next_after(members: &[SessionRow], after: Uuid, skip: Option<Uuid>) -> Option
         .find(|m| Some(m.id) != skip)
 }
 
-/// The cap of session `m`'s input, not stored yet, with `block` in front of it ([`room_block`]),
-/// or of its notice with the entries it carries ([`notify`], which leaves out the owner's
-/// messages and the reader's own that its own mode capped): the lowest cap kept with the posts and
-/// the messages there when it is below the session's own mode, named by the first with it (its
-/// chain's `capped_by`, else its author). Their text never runs above the mode of the session that
-/// wrote it (T40).
-fn entries_cap<'a>(
-    m: &SessionRow,
-    block: impl IntoIterator<Item = &'a BlockEntry>,
-) -> Option<(PermissionMode, String)> {
-    let mut low: Option<(PermissionMode, String)> = None;
-    for post in block {
-        let Some(c) = post
-            .chain
-            .clone()
-            .and_then(|c| serde_json::from_value::<Chain>(c).ok())
-        else {
-            continue;
-        };
-        let Some(mode) = c.permission_cap.filter(|x| *x < own_mode(m)) else {
-            continue;
-        };
-        if low.as_ref().is_none_or(|(l, _)| mode < *l) {
-            low = Some((mode, c.capped_by.unwrap_or_else(|| post.address.clone())));
-        }
-    }
-    low
-}
-
-/// The mode agent `s` runs a turn in without a cap: the one the user asked for, else the one its
-/// worker reported (its default); `allow_all` while neither is known. Where an approver decides
-/// its permission requests, `auto`.
-fn own_mode(s: &SessionRow) -> PermissionMode {
-    s.permission_mode
-        .as_deref()
-        .or(s.effective_permission_mode.as_deref())
-        .and_then(PermissionMode::parse)
-        .unwrap_or(PermissionMode::AllowAll)
-        // A session whose requests an approver decides ranks as `auto` (SPEC 0.300).
-        .ranked(s.approver_id.is_some())
-}
-
 /// The chain of message `id` of room session `s`: `chain` gone on, or a person's, as an input of
-/// a person has (SPEC §7.1), capped by `cap` when given (T39). Only `cap` lowers it: what the
-/// chain capped is in `cap` already.
-fn made_chain(
-    s: &SessionRow,
-    id: Uuid,
-    chain: Option<Chain>,
-    cap: Option<(PermissionMode, String)>,
-) -> Chain {
-    let chain = chain.map(|c| {
-        json!(Chain {
-            permission_cap: None,
-            capped_by: None,
-            ..c
-        })
-    });
-    peers::input_chain(s.id, id, chain, cap)
+/// a person has (SPEC §7.1).
+fn made_chain(s: &SessionRow, id: Uuid, chain: Option<Chain>) -> Chain {
+    peers::input_chain(s.id, id, chain.map(|c| json!(c)))
 }
 
 /// A `peer.message` of a room in session `s` (an agent's input, or a post in the room), authored
@@ -743,8 +666,7 @@ async fn took_room_input(
 /// Agent `s`'s post in room `room` of its final message `row` with text `text`, ending the turn
 /// `opening` opened ([`on_final`]): the files the agent attached between `opening` (or its
 /// previous final message, when later) and `row`, as a reply to an ask has them
-/// ([`peers::reply_files`], linked to the room), and the cap of the posting agent's mode its
-/// `hqc_send` would carry (T39); with `aside`, `aside: true`: the circle of a conversation goes on
+/// ([`peers::reply_files`], linked to the room); with `aside`, `aside: true`: the circle of a conversation goes on
 /// as if the post were not there ([`last_message`], [`decide`]). Its id is derived from `row`, so
 /// a repeat stores nothing twice.
 async fn post(
@@ -782,14 +704,6 @@ async fn post(
     .into_iter()
     .map(|f| f.artifact_id)
     .collect();
-    // The lowest mode of the posting agent and up its turn's chain, as for its `hqc_send`;
-    // `allow_all` holds nobody down. Kept with the post: it caps an input made from the post, and
-    // one that carries the post in front ([`wake`]).
-    let turn = turn_chain(app, s.id, opening).await?;
-    let cap = match peers::chain_cap(Some(&turn), peers::sender_mode(s), &from) {
-        (mode, Some(by)) => Some((mode, by)),
-        (_, None) => None,
-    };
     let mut payload = json!({"from_session_id": s.id, "from": from, "text": text, "mode": "send"});
     if !files.is_empty() {
         payload["artifact_ids"] = json!(files);
@@ -803,11 +717,10 @@ async fn post(
     // The owner's message that joined the turn is a person writing: the post goes on from the chain
     // of the input made from it, which that message started, not from the turn's older one.
     let turn = match owner_joined(app, s, room, opening, row).await? {
-        Some(joined) => turn_chain(app, s.id, &joined).await?,
-        None => turn,
+        Some(joined) => turn_chain(s.id, &joined),
+        None => turn_chain(s.id, opening),
     };
-    let chain = peers::moved_on(Some(turn), false, peers::sender_mode(s), &from);
-    let chain = made_chain(room, id, Some(chain), cap);
+    let chain = made_chain(room, id, Some(peers::moved_on(Some(turn), false)));
     store(app, room, id, s.id, payload, None, chain).await
 }
 
@@ -878,7 +791,7 @@ async fn runtime_line(
 }
 
 /// The speaker `s`'s post `post` in conversation `room`, at the end of its turn ([`decide`]): it
-/// wakes the next agent after `s`, with its files and cap, while at most the hub's hops limit
+/// wakes the next agent after `s`, with its files, while at most the hub's hops limit
 /// (`peer_hops_per_chain`) of posts follow the owner's or a non-member's last message before it;
 /// past them the room gets `system room_stopped` instead.
 async fn after_post(
@@ -1125,7 +1038,7 @@ pub async fn input_failed(
         return Ok(());
     };
     // A message from before the room's last Stop: the Stop wrote its line and ended the round,
-    // and the agent's input the Stop made fail (a capped one the worker dropped) adds neither
+    // and the agent's input the Stop made fail adds neither
     // ([`on_final`] ignores such a message the same way).
     let message = row.payload["room"]["seq"].as_i64().unwrap_or(i64::MAX);
     if message <= last_stop(app, room.id).await? {
@@ -1199,8 +1112,7 @@ async fn council_ended(app: &AppState, room: &SessionRow) -> anyhow::Result<()> 
 /// nor a session that is archived or gone. The notice is stored under the room's [`lock`], which
 /// the caller holds, with the end that caused it, so one end tells a session once. Its chain is
 /// the last post's moved on ([`peers::moved_on`]), else that of the session's message, and holds
-/// whatever the limits; it is capped by every entry since the boundary, the left-out ones too, as
-/// an agent's input is by the posts in front of it ([`entries_cap`]). The reason is cleaned like
+/// whatever the limits. The reason is cleaned like
 /// a name ([`clean_name`]).
 pub async fn round_ended(app: &AppState, room: &SessionRow, reason: &str) -> anyhow::Result<()> {
     let senders: Vec<Uuid> = sqlx::query_scalar(&format!(
@@ -1304,7 +1216,7 @@ async fn notify(
     let last = posts().next_back().and_then(|p| p.chain.clone()).or(latest);
     let chain = last
         .and_then(|c| serde_json::from_value(c).ok())
-        .map(|c| peers::moved_on(Some(c), false, PermissionMode::AllowAll, address));
+        .map(|c| peers::moved_on(Some(c), false));
     let id = once_id(
         "room.notice",
         sender.id,
@@ -1317,21 +1229,7 @@ async fn notify(
         "mode": "send",
         "notice_seq": notice_seq,
     });
-    // Everything the notice carries but the owner's messages can bring a cap: another session's
-    // message too, which the reader would run as its own mode. The reader's own message only
-    // when another session capped it (it was written in a turn that session started); its cap by
-    // the reader's own mode is none to the reader.
-    let me = peers::address(app, sender).await?;
-    let capped = entries.iter().filter(|e| {
-        !e.owner
-            && (!e.mine
-                || e.chain
-                    .as_ref()
-                    .and_then(|c| c.get("capped_by"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|by| by != me))
-    });
-    let chain = made_chain(sender, id, chain, entries_cap(sender, capped));
+    let chain = made_chain(sender, id, chain);
     store(app, sender, id, room.id, payload, Some("pending"), chain).await?;
     delivery::kick(app, sender.id, false).await;
     Ok(())
@@ -1402,25 +1300,9 @@ fn notice_text(address: &str, reason: &str, entries: &[BlockEntry]) -> String {
 }
 
 /// The chain of the turn of agent `session_id` on its input `input` (SPEC §7.1): the input's
-/// own, capped by the send buffer the input carried when that was lower (T40, `input_caps`).
-pub(crate) async fn turn_chain(
-    app: &AppState,
-    session_id: Uuid,
-    input: &EventRow,
-) -> anyhow::Result<Chain> {
-    let buffered: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT permission_cap, capped_by FROM input_caps WHERE event_id = $1")
-            .bind(input.event_id)
-            .fetch_optional(&app.db)
-            .await?;
-    let buffered =
-        buffered.and_then(|(cap, by)| cap.as_deref().and_then(PermissionMode::parse).zip(by));
-    Ok(peers::input_chain(
-        session_id,
-        input.event_id,
-        input.chain.clone(),
-        buffered,
-    ))
+/// own, or for a person's input one derived from it.
+pub(crate) fn turn_chain(session_id: Uuid, input: &EventRow) -> Chain {
+    peers::input_chain(session_id, input.event_id, input.chain.clone())
 }
 
 #[cfg(test)]

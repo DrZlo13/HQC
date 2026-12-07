@@ -540,6 +540,7 @@ pub async fn delete_project(
     for s in &sessions {
         if let Some(a) = s.approver_id {
             app.session_changed(a);
+            crate::approver::sync_decider(&app, a).await;
         }
         crate::approver::related_changed(&app, s.id).await;
     }
@@ -1663,10 +1664,12 @@ async fn insert_session(
         number,
     )
     .await?;
-    // Before the first start, which carries it.
+    // Before the first start, which carries it; the approver runs with the decider's tools from
+    // now on (SPEC 0.336).
     if let Some(a) = approver {
         db::set_session_approver(&app.db, id, Some(a)).await?;
         app.session_changed(a);
+        crate::approver::sync_decider(app, a).await;
     }
     if b.provider_id.is_some() {
         // Before the first start, which carries it.
@@ -1989,6 +1992,7 @@ pub async fn patch_session(
         if let Some(approver) = s.approver_id {
             crate::approver::hand_over_all(&app, id).await?;
             app.session_changed(approver);
+            crate::approver::sync_decider(&app, approver).await;
         }
         // A stopped agent starts in it; an offline worker gets it with `session.start`.
         send_to_worker(
@@ -1998,6 +2002,7 @@ pub async fn patch_session(
                 session_id: id,
                 permission_mode: m,
                 approver: false,
+                decider: db::is_approver(&app.db, id).await?,
             },
         );
     }
@@ -2136,11 +2141,14 @@ async fn change_approver(
             session_id: s.id,
             permission_mode: PermissionMode::Ask,
             approver: id.is_some(),
+            decider: db::is_approver(&app.db, s.id).await?,
         },
     );
-    // The headers of both approvers say for how many sessions they decide.
+    // The headers of both approvers say for how many sessions they decide, and their agents run
+    // with the decider's tools or without them (SPEC 0.336).
     for a in [s.approver_id, id].into_iter().flatten() {
         app.session_changed(a);
+        crate::approver::sync_decider(app, a).await;
     }
     Ok(())
 }
@@ -2216,6 +2224,7 @@ async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     // Its approver's count, and the headers of the sessions it decided for ("deleted session").
     if let Some(a) = s.approver_id {
         app.session_changed(a);
+        crate::approver::sync_decider(app, a).await;
     }
     crate::approver::related_changed(app, id).await;
     Ok(())
@@ -2249,7 +2258,7 @@ async fn cleanup_frame(app: &AppState, s: &SessionRow) -> anyhow::Result<Option<
 }
 
 /// Fire-and-forget control frame; `false` when the worker is offline.
-fn send_to_worker(app: &AppState, s: &SessionRow, frame: HubFrame) -> bool {
+pub(crate) fn send_to_worker(app: &AppState, s: &SessionRow, frame: HubFrame) -> bool {
     match s.worker_id.and_then(|w| app.workers.get(w)) {
         Some(conn) => {
             conn.send(frame);
@@ -3112,6 +3121,9 @@ async fn archive_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     crate::peers::archived(app, s).await?;
     app.session_changed(id);
     crate::approver::related_changed(app, id).await;
+    if let Some(a) = s.approver_id {
+        crate::approver::sync_decider(app, a).await;
+    }
     Ok(())
 }
 
@@ -3138,6 +3150,9 @@ pub async fn unarchive(
     app.session_changed(id);
     crate::approver::related_changed(&app, id).await;
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
+    if let Some(a) = s.approver_id {
+        crate::approver::sync_decider(&app, a).await;
+    }
     Ok(Json(json!(state::view(&app, user.id, s).await?)))
 }
 

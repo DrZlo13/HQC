@@ -147,6 +147,8 @@ pub async fn fork(app: &AppState, s: &SessionRow, event_id: Uuid) -> ApiResult<S
     if let Some(a) = s.approver_id {
         db::set_session_approver(&app.db, id, Some(a)).await?;
         app.session_changed(a);
+        // A decider already, unless the source was archived (SPEC 0.336).
+        crate::approver::sync_decider(app, a).await;
     }
     if let Some(source) = source {
         let f = json!({"runtime_session_id": source, "at_event_ids": cuts});

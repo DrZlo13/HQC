@@ -93,7 +93,7 @@ struct State {
     start_modes: Vec<(Uuid, PermissionMode)>,
     /// The spec of every `start`/`resume`, in order.
     start_specs: Vec<StartSpec>,
-    /// `set_permission_mode` fails, as for a runtime that cannot switch (T39).
+    /// `set_permission_mode` fails, as for a runtime that cannot switch.
     refuse_modes: bool,
     /// What [`Adapter::can_inject`] answers; false by default, as for a runtime that takes
     /// no input during a turn.
@@ -141,7 +141,7 @@ impl FakeAdapters {
         self.lock().pid = Some(pid);
     }
 
-    /// Make every following `set_permission_mode` fail (T39).
+    /// Make every following `set_permission_mode` fail.
     pub fn set_refuse_modes(&self, refuse: bool) {
         self.lock().refuse_modes = refuse;
     }

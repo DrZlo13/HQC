@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hqc_proto::frame::{AgentReactions, McpError, PermissionMode};
+use hqc_proto::frame::{AgentReactions, McpError};
 use hqc_proto::mcp::error_code;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -212,14 +212,13 @@ impl HubStart {
     }
 }
 
-/// Where a script call came from: it decides which turn's cap the call is held to (SPEC 0.321).
+/// Where a script call came from (SPEC 0.321).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptSource {
     /// A process that descends from the session's agent.
     Agent,
-    /// A process that descends from the shell of a live card's script; `cap` is the cap of the
-    /// agent's turn that made the card, if it had one.
-    Card { cap: Option<PermissionMode> },
+    /// A process that descends from the shell of a live card's script.
+    Card,
 }
 
 /// A script's `tools/call`, put to the session's task, which decides whether it may run (SPEC
@@ -861,7 +860,7 @@ const TOOL_SHOWN: usize = 128;
 pub fn script_call_line(source: ScriptSource, tool: &str, args: &Value, why: &str) -> String {
     let who = match source {
         ScriptSource::Agent => "A script of the agent",
-        ScriptSource::Card { .. } => "A live card's script",
+        ScriptSource::Card => "A live card's script",
     };
     format!(
         "{who} called {}: {why}. Arguments: {}",

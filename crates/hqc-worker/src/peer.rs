@@ -94,22 +94,6 @@ pub fn approver_reason(address: &str, message: &str) -> String {
     format!("[approver session {}] {message}", field(address))
 }
 
-/// The note an agent gets for an input dropped at the owner's Stop because it has a cap below
-/// `allow_all` (SPEC 0.248): what was dropped (the message of its `peer`, a schedule's run, or
-/// just a message), never its text. Buffered `send` messages in front of it stay in the hub's
-/// buffer and come with the next input, so they are not named.
-pub fn dropped_note(input: &SessionInput) -> String {
-    let what = match (&input.peer, input.schedule_id) {
-        (Some(p), _) => format!("A message from the session {}", field(&p.from)),
-        (None, Some(_)) => "A scheduled message".to_string(),
-        (None, None) => "A message".to_string(),
-    };
-    format!(
-        "[hqc] {what} was dropped at the owner's Stop because of a permission conflict: it may \
-         run only in a permission mode below Allow all. Its text is not shown."
-    )
-}
-
 /// The "Messages from other sessions" block, empty without messages.
 fn prefix_block(messages: &[PeerPrefix]) -> String {
     if messages.is_empty() {
@@ -181,7 +165,6 @@ mod tests {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,

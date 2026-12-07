@@ -22,7 +22,7 @@
 
 use hqc_proto::{
     event::{ApprovalCanonical, ApproverRef, Chain, HandoverWhy, RequestHandover},
-    frame::{McpCall, McpError, PermissionMode},
+    frame::{McpCall, McpError},
     mcp::error_code,
 };
 use serde::Deserialize;
@@ -102,6 +102,13 @@ pub async fn approver_ok(
     if a.locked_by == "vscode" {
         return no("is held by VS Code");
     }
+    // SPEC 0.336: an approver runs with the decider's tools alone, which only Claude Code's can
+    // be cut down to.
+    if a.runtime != "claude_code" {
+        return no(
+            "is not a Claude Code session: only Claude Code runs with the approver's tools alone",
+        );
+    }
     let Some(worker) = db::worker(&app.db, worker_id).await? else {
         return no("has no worker");
     };
@@ -113,6 +120,9 @@ pub async fn approver_ok(
     }
     if worker.capabilities["approver"] != true {
         return no("is on a worker that does not take the approver mode: update it");
+    }
+    if worker.capabilities["decider"] != true {
+        return no("is on a worker that cannot run an approver with its tools alone: update it");
     }
     Ok(Ok(Approver {
         session: a,
@@ -143,8 +153,6 @@ pub struct Asked {
     pub args_cut: bool,
     /// The session has the approver flag on the worker now.
     pub approver_mode: bool,
-    /// The cap of the turn the worker runs, if one is lowered.
-    pub turn_cap: Option<PermissionMode>,
 }
 
 /// Who gets the `approval.request` of session `s` before it is stored: the approver it returns,
@@ -174,10 +182,8 @@ pub async fn route(
     }
     // The approver only for a request of a session that has one and runs it now, that is no
     // person's alone (the runtime's own checks, the owner's `ask` rules, a safety check: allowing
-    // it once is no boundary, one write can leave rules or hooks that stay) and does not stand in a
-    // turn a session in `ask` lowered: that one asks the owner, as a message must not raise
-    // rights (SPEC §7.1). A request whose arguments came cut goes to the owner too. `auto_approve`
-    // answers by itself.
+    // it once is no boundary, one write can leave rules or hooks that stay). A request whose
+    // arguments came cut goes to the owner too. `auto_approve` answers by itself.
     let Some(id) = s.approver_id else {
         return Ok(None);
     };
@@ -186,7 +192,6 @@ pub async fn route(
         || asked.safety_check
         || asked.args_cut
         || !asked.approver_mode
-        || asked.turn_cap == Some(PermissionMode::Ask)
         || s.auto_approve
     {
         return Ok(None);
@@ -240,16 +245,11 @@ pub async fn ask(
     let address = peers::address(app, asker).await?;
     let turn = peers::last_delivered(app, asker.id)
         .await?
-        .map(|(input, chain, cap, by)| {
-            let buffered = cap.as_deref().and_then(PermissionMode::parse).zip(by);
-            peers::input_chain(asker.id, input, chain, buffered)
-        });
+        .map(|(input, chain)| peers::input_chain(asker.id, input, chain));
     let chain = Chain {
         chain_id: Uuid::now_v7(),
         depth: turn.as_ref().map_or(0, |c| c.depth).saturating_add(1),
         hops: turn.as_ref().map_or(0, |c| c.hops).saturating_add(1),
-        permission_cap: Some(PermissionMode::Ask),
-        capped_by: Some(address.clone()),
     };
     let payload = json!({
         "from_session_id": asker.id,
@@ -600,6 +600,36 @@ pub fn claude_code_only() -> ApiError {
         "invalid_approver",
         "only a Claude Code session can give its permission requests to an approver".into(),
     )
+}
+
+/// Tells the worker of session `id` whether the session is an approver now (SPEC 0.336): its
+/// agent runs with the decider's tools alone while it is one, and restarts once idle when that
+/// changes. Sent as `session.permission_mode` with the mode it runs, which the worker keeps; an
+/// offline worker gets it with `session.start`. The flag is read and sent under the connection's
+/// lock, which a `session.start` is built and sent under too ([`crate::delivery`]), so the later
+/// of the two frames carries the later flag. A failed read is only logged.
+pub async fn sync_decider(app: &AppState, id: Uuid) {
+    let r = async {
+        let Some(s) = db::session(&app.db, id).await? else {
+            return anyhow::Ok(());
+        };
+        let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) else {
+            return Ok(());
+        };
+        let _st = conn.st.lock().await;
+        let decider = db::is_approver(&app.db, id).await?;
+        conn.send(hqc_proto::frame::HubFrame::SessionPermissionMode {
+            session_id: id,
+            permission_mode: peers::session_mode(&s),
+            approver: s.approver_id.is_some(),
+            decider,
+        });
+        Ok(())
+    }
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(session_id = %id, error = %e, "the worker was not told whether the session is an approver");
+    }
 }
 
 /// Tells the clients that watch the sessions around session `id` that it changed: its approver's

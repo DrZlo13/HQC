@@ -144,6 +144,7 @@ async fn live_mcode_turn_asks_and_answers_over_acp() {
         acp_agent: Some(agent),
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -159,7 +160,6 @@ async fn live_mcode_turn_asks_and_answers_over_acp() {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,

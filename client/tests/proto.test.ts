@@ -220,13 +220,7 @@ describe('examples/wire', () => {
     // T50: when it was archived; absent for a live one.
     expect(parseSessionInfo(load('api.session.archived.json'))).toMatchObject({ archived: true, archived_at: '2026-11-01T22:45:00Z' });
     expect(s.archived_at).toBeUndefined();
-    // T39: a turn capped by a message, in the session and its summary; the cap in a chain.
-    expect(s.permission_capped_by).toBe('hqc/build-bot');
-    expect(sys.permission_capped_by).toBeUndefined();
     const one = parseServerFrame(load('client.session.summary.json'));
-    expect(one.type === 'session.summary' && one.session.permission_capped_by).toBe('hqc/build-bot');
-    const peer = parseEvent(load('event.peer.message.json'));
-    expect(peer.chain).toMatchObject({ permission_cap: 'ask', capped_by: 'hqc/build-bot' });
     const usage = parseEvent(load('event.usage.json'));
     expect(usage.type === 'usage' && [usage.payload.cost_usd, usage.payload.session_cost_usd]).toEqual([0.0123, 0.4567]);
     // SPEC 0.68: the subagents the agent runs now, in the session and its summary; absent is 0.

@@ -579,6 +579,7 @@ fn spec(workdir: &std::path::Path, agent: Arc<AcpAgent>) -> StartSpec {
         acp_agent: Some(agent),
         fork: None,
         approver: false,
+        decider: false,
     }
 }
 
@@ -610,7 +611,6 @@ fn input(text: &str) -> SessionInput {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: true,
         approval: None,
@@ -1071,7 +1071,7 @@ fn an_agent_runs_the_highest_mode_its_table_has() {
 }
 
 /// Security review of part 1: only a mode the agent took is reported; a switch it refused, or
-/// one its table has no id for, is an error, so the supervisor starts it again lower (T39).
+/// one its table has no id for, is an error, so the supervisor starts it again in that mode.
 #[tokio::test]
 async fn a_mode_the_agent_did_not_take_is_never_reported() {
     let dir = tempfile::tempdir().unwrap();

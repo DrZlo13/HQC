@@ -100,11 +100,6 @@ export interface Chain {
   chain_id: Uuid;
   depth: number;
   hops: number;
-  /** The highest mode a turn this message starts may run in (T39); absent: no cap. */
-  permission_cap?: PermissionMode;
-  /** With a cap below `allow_all`: the address of the first session up the chain in the
-   *  cap's mode, which set it. */
-  capped_by?: string;
 }
 
 export interface EventBase {
@@ -1193,8 +1188,6 @@ function parseChain(v: unknown): Chain {
     chain_id: str(c, 'chain_id'),
     depth: num(c, 'depth'),
     hops: num(c, 'hops'),
-    permission_cap: optPermissionMode(c, 'permission_cap'),
-    capped_by: optStr(c, 'capped_by'),
   };
 }
 
@@ -1494,7 +1487,6 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
       tolerantEnum(x, 'mode', PEER_MODES);
       optStr(x, 'request_id');
     }
-    optPermissionMode(p, 'permission_cap');
     optBool(p, 'human');
   },
   'session.stop': (p) => void str(p, 'session_id'),
@@ -1601,7 +1593,6 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     optStr(p, 'title');
     optStrArr(p, 'commands');
     optPermissionMode(p, 'permission_mode');
-    optStr(p, 'capped_input');
   },
 };
 
@@ -1667,7 +1658,6 @@ export interface SessionSummary {
   /** As on the session object; a summary names them only when the hub does. */
   approver?: ApproverInfo | null;
   approver_for?: number;
-  permission_capped_by?: string;
   /** Subagents the agent runs now; absent is 0. */
   subagents?: number;
   /** Background tasks the runtime lists for the agent now; absent is 0. */
@@ -1796,7 +1786,6 @@ export function parseSummary(v: unknown): SessionSummary {
     effective_permission_mode: optPermissionMode(s, 'effective_permission_mode'),
     approver: parseApproverInfo(s),
     approver_for: optNum(s, 'approver_for'),
-    permission_capped_by: optStr(s, 'permission_capped_by'),
     subagents: optNum(s, 'subagents'),
     background_tasks: optNum(s, 'background_tasks'),
     output_per_s: optNum(s, 'output_per_s'),
@@ -1961,9 +1950,6 @@ export interface SessionInfo {
   approver?: ApproverInfo | null;
   /** How many sessions, not archived, give their permission requests to this one; absent is 0. */
   approver_for?: number;
-  /** While the current turn runs below the session's own mode under a peer message's cap
-   *  (T39): the address of the session up the chain whose mode set it. */
-  permission_capped_by?: string;
   /** Subagents the agent runs now, as its worker last reported; absent is 0. */
   subagents?: number;
   /** Background tasks the runtime lists for the agent now (its own and its subagents'
@@ -2286,7 +2272,6 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     effective_permission_mode: optPermissionMode(o, 'effective_permission_mode'),
     approver: parseApproverInfo(o),
     approver_for: optNum(o, 'approver_for'),
-    permission_capped_by: optStr(o, 'permission_capped_by'),
     subagents: optNum(o, 'subagents'),
     background_tasks: optNum(o, 'background_tasks'),
     output_per_s: optNum(o, 'output_per_s'),

@@ -17,6 +17,7 @@ fn caps(approver: bool) -> Value {
     let mut c = json!({"claude_code": {"version": "2.1.307"}, "acp_agents": []});
     if approver {
         c["approver"] = json!(true);
+        c["decider"] = json!(true);
     }
     c
 }
@@ -86,8 +87,15 @@ impl Rig {
             .await;
         assert_eq!(s, 200, "{v}");
         let f = next(&mut self.w, "session.permission_mode").await;
+        assert_eq!(f["payload"]["session_id"], self.asker.as_str(), "{f}");
         assert_eq!(f["payload"]["approver"], true, "{f}");
         assert_eq!(f["payload"]["permission_mode"], "ask", "{f}");
+        assert!(f["payload"].get("decider").is_none(), "{f}");
+        self.w.reply(&f["id"], "ack", json!({})).await;
+        // SPEC 0.336: the approver's agent runs with the decider's tools from now on.
+        let f = next(&mut self.w, "session.permission_mode").await;
+        assert_eq!(f["payload"]["session_id"], approver, "{f}");
+        assert_eq!(f["payload"]["decider"], true, "{f}");
         self.w.reply(&f["id"], "ack", json!({})).await;
     }
 
@@ -240,12 +248,6 @@ async fn a_request_goes_to_the_approver() {
     assert_eq!(p["session_id"], r.approver.as_str());
     assert_eq!(p["approval"], json!({"request_id": "r1"}));
     assert_eq!(p["peer"]["from"], "personal/asker");
-    // The approver reads what the asking session wrote and read, so its turn is capped at `ask`:
-    // anything but hqc's own tools is a card to the owner.
-    assert_eq!(p["permission_cap"], "ask", "{input}");
-    let stored = r.last(&r.approver, "peer.message").await;
-    assert_eq!(stored["chain"]["permission_cap"], "ask", "{stored}");
-    assert_eq!(stored["chain"]["capped_by"], "personal/asker", "{stored}");
     r.finish().await;
 }
 
@@ -344,21 +346,6 @@ async fn long_whole_arguments_go_to_the_approver() {
 #[tokio::test]
 async fn a_request_of_a_worker_without_the_mode_goes_to_the_owner() {
     goes_to_the_owner(json!({"approver_mode": false})).await;
-}
-
-#[tokio::test]
-async fn a_request_in_a_turn_lowered_to_ask_goes_to_the_owner() {
-    goes_to_the_owner(json!({"turn_cap": "ask"})).await;
-}
-
-/// A turn lowered to `auto` is still the approver's to decide.
-#[tokio::test]
-async fn a_request_in_a_turn_lowered_to_auto_goes_to_the_approver() {
-    let mut r = rig().await;
-    r.request("r1", json!({"turn_cap": "auto"})).await;
-    r.approver_input().await;
-    assert!(r.open().await.is_empty());
-    r.finish().await;
 }
 
 #[tokio::test]
@@ -512,8 +499,11 @@ async fn an_input_of_a_closed_request_is_withdrawn() {
         )
         .await;
     assert_eq!(s, 200, "{v}");
-    let f = next(&mut w, "session.permission_mode").await;
-    w.reply(&f["id"], "ack", json!({})).await;
+    // The asker's mode, then the approver's tools (SPEC 0.336).
+    for _ in 0..2 {
+        let f = next(&mut w, "session.permission_mode").await;
+        w.reply(&f["id"], "ack", json!({})).await;
+    }
     send_request(&mut w, &asker, request_payload("r1")).await;
     hub.wait_events(&approver, "the input", |e| {
         e.iter().any(|e| e["type"] == "peer.message")
@@ -1310,7 +1300,7 @@ async fn a_session_cannot_schedule_a_message_to_an_approver() {
     )
     .await;
     assert_eq!(code(&res), "invalid_args", "{res}");
-    // Its own schedule is its own.
+    // Nor can it schedule one itself: `hqc_schedule` is none of its tools (SPEC 0.336).
     let res = call(
         &mut r.w,
         &r.token.clone(),
@@ -1318,7 +1308,7 @@ async fn a_session_cannot_schedule_a_message_to_an_approver() {
         json!({"session": "personal/approver", "message": "hi", "at": "2099-01-01T00:00:00Z"}),
     )
     .await;
-    assert!(res.get("result").is_some(), "{res}");
+    assert_eq!(code(&res), "unavailable", "{res}");
     r.finish().await;
 }
 
@@ -1358,27 +1348,6 @@ async fn a_run_of_a_schedule_an_agent_set_is_skipped_at_an_approver() {
     );
     assert_eq!(hqc_hub::schedules::run_due(&hub.app).await.unwrap(), 0);
     hub.finish().await;
-}
-
-// ------------------------------------------------------------------------------- the ranks
-
-/// A session whose requests an approver decides sends as `auto`, though it runs in `ask`.
-#[tokio::test]
-async fn a_session_with_an_approver_sends_as_auto() {
-    let mut r = rig().await;
-    let (third, _) = started(&r.hub, &mut r.w, "Third").await;
-    let res = call(
-        &mut r.w,
-        &r.asker_token.clone(),
-        "hqc_send",
-        json!({"text": "hi", "session": "personal/third"}),
-    )
-    .await;
-    assert!(res.get("result").is_some(), "{res}");
-    let input = next(&mut r.w, "session.input").await;
-    assert_eq!(input["payload"]["session_id"], third.as_str());
-    assert_eq!(input["payload"]["permission_cap"], "auto", "{input}");
-    r.finish().await;
 }
 
 // ------------------------------------------------------------------ hand-over: sweep, PATCH
@@ -1677,6 +1646,7 @@ async fn a_session_is_created_with_an_approver() {
     let f = next(&mut r.w, "session.start").await;
     assert_eq!(f["payload"]["approver"], true, "{f}");
     assert_eq!(f["payload"]["permission_mode"], "ask");
+    approver_told_it_decides(&mut r.w, &r.approver).await;
     let (s, v) = r
         .hub
         .post(
@@ -1698,6 +1668,39 @@ async fn a_session_is_created_with_an_approver() {
         "{v}"
     );
     r.finish().await;
+}
+
+/// The approver's worker is told it decides (SPEC 0.336): `session.permission_mode` with
+/// `decider` for it.
+async fn approver_told_it_decides(w: &mut FakeWorker, approver: &str) {
+    loop {
+        let f = next(w, "session.permission_mode").await;
+        w.reply(&f["id"], "ack", json!({})).await;
+        if f["payload"]["session_id"] == approver {
+            assert_eq!(f["payload"]["decider"], true, "{f}");
+            return;
+        }
+    }
+}
+
+/// SPEC 0.336: a session created with an approver makes a session that decided for nobody a
+/// decider at once, not at its next start.
+#[tokio::test]
+async fn creating_a_session_with_an_approver_makes_the_approver_a_decider() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let mut w = worker(&hub, &t, true).await;
+    let (judge, _) = started(&hub, &mut w, "Judge").await;
+    let pid = hub.personal_project().await;
+    let (s, v) = hub
+        .post(
+            &format!("/api/projects/{pid}/sessions"),
+            json!({"title": "New", "approver": judge}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    approver_told_it_decides(&mut w, &judge).await;
+    hub.finish().await;
 }
 
 /// A fork of a session keeps its approver.
@@ -1727,6 +1730,7 @@ async fn a_fork_keeps_the_approver() {
     let start = next(&mut r.w, "session.start").await;
     assert_eq!(start["payload"]["approver"], true, "{start}");
     assert_eq!(r.hub.session(&r.approver).await["approver_for"], 2);
+    approver_told_it_decides(&mut r.w, &r.approver).await;
     r.finish().await;
 }
 
@@ -1793,53 +1797,6 @@ async fn a_rooms_end_of_round_notice_is_not_sent_to_an_approver() {
     };
     assert_eq!(notices(y).await, 1, "the other writer is told");
     assert_eq!(notices(x).await, 0, "the approver is not");
-    hub.finish().await;
-}
-
-/// The next `session.input` of the worker, the `session.start`s before it acked.
-async fn input_after_starts(w: &mut FakeWorker) -> Value {
-    loop {
-        let f = w.recv().await;
-        match f["type"].as_str() {
-            Some("session.start") => w.reply(&f["id"], "ack", json!({})).await,
-            Some("session.input") => return f,
-            _ => {}
-        }
-    }
-}
-
-/// An agent of a room whose requests an approver decides ranks as `auto`: a message capped at
-/// `ask` keeps its cap on the agent's input, where an agent in `ask` would run it uncapped.
-#[tokio::test]
-async fn a_room_agent_with_an_approver_ranks_as_auto() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let mut w = worker(&hub, &t, true).await;
-    let (_, xt) = started(&hub, &mut w, "Writer").await;
-    let (judge, _) = started(&hub, &mut w, "Judge").await;
-    let room = make_room(
-        &hub,
-        json!({"title": "Panel", "mode": "council", "permission_mode": "ask",
-               "agents": [{"name": "A", "model": "opus"}]}),
-    )
-    .await;
-    // An approver of an agent of a room is no API's to give: set where the code reads it.
-    sqlx::query("UPDATE sessions SET approver_id = $1 WHERE room_id = $2")
-        .bind(judge.parse::<Uuid>().unwrap())
-        .bind(room["id"].as_str().unwrap().parse::<Uuid>().unwrap())
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-    let id = w
-        .send(
-            "mcp.call",
-            json!({"request_id": Uuid::now_v7().to_string(), "session_token": xt,
-                   "tool": "hqc_send", "args": {"text": "Do it.", "session": "personal/panel"}}),
-        )
-        .await;
-    let input = input_after_starts(&mut w).await;
-    let _ = id;
-    assert_eq!(input["payload"]["permission_cap"], "ask", "{input}");
     hub.finish().await;
 }
 
@@ -1921,30 +1878,6 @@ async fn a_session_that_is_not_claude_code_gets_no_approver() {
         );
         assert!(r.hub.session(&other).await["approver"].is_null());
     }
-    r.finish().await;
-}
-
-/// Any runtime may be an approver.
-#[tokio::test]
-async fn a_session_of_any_runtime_may_be_an_approver() {
-    let mut r = rig().await;
-    let (other, _) = started(&r.hub, &mut r.w, "Other").await;
-    let codex = r.hub.create_session("Codex judge").await;
-    let _ = next(&mut r.w, "session.start").await;
-    sqlx::query("UPDATE sessions SET runtime = 'codex' WHERE id = $1")
-        .bind(codex.parse::<Uuid>().unwrap())
-        .execute(&r.hub.app.db)
-        .await
-        .unwrap();
-    let (s, v) = r
-        .hub
-        .patch(
-            &format!("/api/sessions/{other}"),
-            json!({"approver": codex}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    assert_eq!(v["approver"]["id"], codex.as_str(), "{v}");
     r.finish().await;
 }
 
@@ -2100,24 +2033,6 @@ async fn renaming_an_approver_updates_the_header_of_its_sessions() {
     r.finish().await;
 }
 
-/// The agent's own `hqc_rename`.
-#[tokio::test]
-async fn an_approvers_hqc_rename_updates_the_header_of_its_sessions() {
-    let mut r = rig().await;
-    let mut c = watching(&r).await;
-    let token = r.token.clone();
-    let res = call(
-        &mut r.w,
-        &token,
-        "hqc_rename",
-        json!({"title": "Judge Fred"}),
-    )
-    .await;
-    assert!(res.get("result").is_some(), "{res}");
-    summary_that(&mut c, &r.asker, |s| s["approver"]["title"] == "Judge Fred").await;
-    r.finish().await;
-}
-
 /// A hub, a worker and a started asker whose approver is a started session with the default title
 /// ("Session N"), the only kind a title of the runtime or of the hub replaces.
 async fn untitled_judge() -> (TestHub, FakeWorker, String, String) {
@@ -2194,5 +2109,166 @@ async fn a_generated_title_of_an_approver_updates_the_header_of_its_sessions() {
         s["approver"]["title"] == "Fix the login bug"
     })
     .await;
+    hub.finish().await;
+}
+
+// ------------------------------------------------------------------------- decider (0.336)
+
+/// SPEC 0.336: an approver's agent starts with the decider's tools (`session.start.decider`),
+/// and taking the approver off tells its worker it is no approver any more.
+#[tokio::test]
+async fn an_approvers_start_says_it_decides_and_taking_it_off_says_it_no_longer_does() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let mut w = worker(&hub, &t, true).await;
+    let (asker, _) = started(&hub, &mut w, "Asker").await;
+    let (approver, _) = started(&hub, &mut w, "Approver").await;
+    let (s, v) = hub
+        .patch(
+            &format!("/api/sessions/{asker}"),
+            json!({"approver": approver}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let mut decider = None;
+    for _ in 0..2 {
+        let f = next(&mut w, "session.permission_mode").await;
+        if f["payload"]["session_id"] == approver.as_str() {
+            decider = Some(f["payload"]["decider"].clone());
+        }
+    }
+    assert_eq!(decider, Some(json!(true)));
+    // The worker connects anew with no agent running: an input to the approver starts it.
+    w.close().await;
+    let mut w = FakeWorker::connect(&hub, &t).await.unwrap();
+    w.hello_with(WS_PATH, hub.boot_id, json!({"capabilities": caps(true)}))
+        .await;
+    for f in w.within(Duration::from_millis(500)).await {
+        if f["type"] == "session.start" {
+            w.reply(&f["id"], "ack", json!({})).await;
+        }
+    }
+    let (s, v) = hub
+        .post(
+            &format!("/api/sessions/{approver}/input"),
+            json!({"text": "hello"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let start = loop {
+        let f = next(&mut w, "session.start").await;
+        w.reply(&f["id"], "ack", json!({})).await;
+        if f["payload"]["session_id"] == approver.as_str() {
+            break f;
+        }
+    };
+    assert_eq!(start["payload"]["decider"], true, "{start}");
+    let (s, v) = hub
+        .patch(&format!("/api/sessions/{asker}"), json!({"approver": null}))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let mut seen = None;
+    for _ in 0..2 {
+        let f = next(&mut w, "session.permission_mode").await;
+        if f["payload"]["session_id"] == approver.as_str() {
+            seen = Some(f);
+        }
+    }
+    let f = seen.expect("a frame for the approver");
+    assert!(f["payload"].get("decider").is_none(), "{f}");
+    hub.finish().await;
+}
+
+/// SPEC 0.336: the hub refuses an approver every hqc tool but `hqc_read` and `hqc_decide`.
+#[tokio::test]
+async fn an_approver_has_only_the_deciders_tools() {
+    let mut r = rig().await;
+    let token = r.token.clone();
+    for (tool, args) in [
+        ("hqc_send", json!({"session": r.asker, "text": "hi"})),
+        ("hqc_rename", json!({"title": "x"})),
+        ("hqc_schedule", json!({"text": "later", "in": "1m"})),
+        ("hqc_list_sessions", json!({})),
+    ] {
+        let res = call(&mut r.w, &token, tool, args).await;
+        assert_eq!(code(&res), "unavailable", "{tool}: {res}");
+        assert!(
+            res["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("hqc_read and hqc_decide"),
+            "{res}"
+        );
+    }
+    let res = call(&mut r.w, &token, "hqc_read", json!({"session": r.asker})).await;
+    assert!(res.get("error").is_none(), "{res}");
+    // The asker is no approver: its tools are its own.
+    let asker_token = r.asker_token.clone();
+    let res = call(
+        &mut r.w,
+        &asker_token,
+        "hqc_rename",
+        json!({"title": "Asker"}),
+    )
+    .await;
+    assert!(res.get("error").is_none(), "{res}");
+    r.finish().await;
+}
+
+/// SPEC 0.336: only Claude Code's tools can be cut down to the decider's, on a worker that does
+/// it: a Codex session, or a session of a worker without the `decider` capability, is no
+/// approver (`422 invalid_approver`).
+#[tokio::test]
+async fn an_approver_must_run_claude_code_on_a_worker_that_restricts_it() {
+    let mut r = rig().await;
+    let (other, _) = started(&r.hub, &mut r.w, "Other").await;
+    sqlx::query("UPDATE sessions SET runtime = 'codex' WHERE id = $1")
+        .bind(other.parse::<Uuid>().unwrap())
+        .execute(&r.hub.app.db)
+        .await
+        .unwrap();
+    let v = refused(&r, &other).await;
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Claude Code"),
+        "{v}"
+    );
+    r.finish().await;
+
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let mut w = FakeWorker::connect(&hub, &t).await.expect("connect");
+    w.hello_with(
+        WS_PATH,
+        hub.boot_id,
+        json!({"capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": [],
+                                "approver": true}}),
+    )
+    .await;
+    let pid = hub.personal_project().await;
+    let (s, v) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
+    assert_eq!(s, 201, "{v}");
+    let (asker, _) = started(&hub, &mut w, "Asker").await;
+    let (other, _) = started(&hub, &mut w, "Other").await;
+    let (s, v) = hub
+        .patch(
+            &format!("/api/sessions/{asker}"),
+            json!({"approver": other}),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (422, Some("invalid_approver")),
+        "{v}"
+    );
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("update it"),
+        "{v}"
+    );
     hub.finish().await;
 }

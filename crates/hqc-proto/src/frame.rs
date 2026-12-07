@@ -211,11 +211,6 @@ pub enum WorkerFrame {
         /// Absent — not known yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_mode: Option<PermissionMode>,
-        /// The input whose `permission_cap` the agent runs its current turn under (since
-        /// SPEC 0.43, T39): the cap is below the session's own mode, and the runtime confirmed
-        /// the cap's mode for this turn. Absent — no cap applies now.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        capped_input: Option<Uuid>,
         /// How many subagents the session's agent runs now (since SPEC 0.68; Claude Code:
         /// from `system/task_started` with `task_type: local_agent` to the task's end, in
         /// the background or not, SPEC §8.1). Repeated in every following `session.state`,
@@ -765,10 +760,14 @@ pub enum HubFrame {
         permission_mode: PermissionMode,
         /// Since SPEC 0.300: the session's permission requests are given to another session
         /// (the approver); only `true` is sent. Claude Code still runs in `permission_mode`
-        /// (`ask`), the flag only makes the worker rank the session as [`PermissionMode::Auto`]
-        /// where it compares modes ([`PermissionMode::ranked`]).
+        /// (`ask`); the flag makes the worker mark its requests `approver_mode`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         approver: bool,
+        /// Since SPEC 0.336: the session is another session's approver, so its agent runs with
+        /// the decider's tools alone ([`crate::mcp::DECIDER_TOOLS`], none of the runtime's
+        /// own); a change restarts a running agent once it is idle. Only `true` is sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        decider: bool,
     },
     /// The user changed the session's model: a running agent switches at once, mid-turn too
     /// (Claude Code: from its next model call); `null` is the runtime's default, which a
@@ -1783,9 +1782,7 @@ pub enum Runtime {
 
 /// A session's permission mode (SPEC §3 Session, §8.1, T38): what the runtime does with a
 /// tool call no rule of the worker's `[permissions]` decides. The worker's `deny` stops a
-/// call in every mode. Ordered from the lowest: `Ask < Auto < AllowAll`; a cap (T39) is the
-/// lowest mode up a chain, and a capped turn runs in the lower of the cap and the session's
-/// own mode.
+/// call in every mode. Ordered from the lowest: `Ask < Auto < AllowAll`.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -1804,20 +1801,6 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
-    /// The mode that ranks the session where modes are compared (since SPEC 0.300): a session
-    /// whose requests go to an approver ranks as `Auto` though Claude Code runs it in `Ask`; any
-    /// other session ranks as its own mode. The worker and the hub both use this, never the raw
-    /// mode, where a session's own mode meets a cap: the rule of joining a running turn, whether
-    /// a cap holds the session down (the header's lowered turn) and the mode a message leaves
-    /// with. The runtime is still asked for the raw mode.
-    pub fn ranked(self, approver: bool) -> PermissionMode {
-        if approver {
-            Self::Auto
-        } else {
-            self
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ask => "ask",
@@ -1934,6 +1917,10 @@ pub struct SessionStart {
     /// approver); see [`HubFrame::SessionPermissionMode`]. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approver: bool,
+    /// Since SPEC 0.336: the session is another session's approver; see
+    /// [`HubFrame::SessionPermissionMode`]. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decider: bool,
     /// hqc's allow rules of the session's workspace (since SPEC 0.52, T48), as
     /// [`crate::rules`] writes them; later changes come as `workspace.rules`. Absent when
     /// empty.
@@ -2252,11 +2239,6 @@ pub struct SessionInput {
     /// `text` (SPEC §7.1, since 0.34); absent for a `user.message`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<PeerHeader>,
-    /// `permission_cap` of the input's chain (since SPEC 0.43, T39): a session whose own mode
-    /// is higher runs this turn in the cap's mode (`ask`, or since 0.129 `auto` for a session
-    /// in `allow_all`). The worker only ever lowers the mode for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_cap: Option<PermissionMode>,
     /// `schedule_id` of a `user.message` the hub cron sent (since SPEC 0.68, §16): the run
     /// waits for the end of a running turn instead of joining it (§17.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2684,10 +2666,6 @@ mod tests {
         (
             "session.state",
             include_str!("../examples/wire/worker.session.state.released.json"),
-        ),
-        (
-            "session.state",
-            include_str!("../examples/wire/worker.session.state.capped.json"),
         ),
         (
             "result",
@@ -3521,8 +3499,7 @@ mod tests {
         assert!(matches!(f.body, HubFrame::SessionModel { model: None, .. }));
     }
 
-    /// SPEC 0.129: `allow_all` is a mode on the wire, the highest one: a cap of `auto` holds
-    /// it down to `auto` (T39).
+    /// SPEC 0.129: `allow_all` is a mode on the wire, the highest one.
     #[test]
     fn allow_all_is_the_highest_mode() {
         use PermissionMode::{AllowAll, Ask, Auto};
@@ -3538,17 +3515,6 @@ mod tests {
         assert!(Ask < Auto && Auto < AllowAll);
         assert_eq!(AllowAll.min(Auto), Auto);
         assert_eq!(Auto.min(Ask), Ask);
-    }
-
-    /// SPEC 0.300: a session whose requests go to an approver ranks as `auto`, any other as its
-    /// own mode.
-    #[test]
-    fn an_approver_ranks_the_session_as_auto() {
-        use PermissionMode::{AllowAll, Ask, Auto};
-        for m in [Ask, Auto, AllowAll] {
-            assert_eq!(m.ranked(false), m);
-        }
-        assert_eq!(Ask.ranked(true), Auto);
     }
 
     /// SPEC 0.300: the approver flag of `session.start` and `session.permission_mode` and the
@@ -3589,6 +3555,10 @@ mod tests {
         assert!(serde_json::to_value(&s).unwrap().get("approver").is_none());
         s.approver = true;
         assert_eq!(serde_json::to_value(&s).unwrap()["approver"], true);
+        assert!(!s.decider);
+        assert!(serde_json::to_value(&s).unwrap().get("decider").is_none());
+        s.decider = true;
+        assert_eq!(serde_json::to_value(&s).unwrap()["decider"], true);
 
         let input: SessionInput = serde_json::from_value(json!({
             "session_id": Uuid::nil(), "event_id": Uuid::nil(), "text": "t",

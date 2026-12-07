@@ -705,7 +705,7 @@ pub async fn ensure_system_session(db: &PgPool, worker_id: Uuid) -> sqlx::Result
 /// The worker restarted: none of its agents runs any more (SPEC §17.3).
 pub async fn worker_restarted(db: &PgPool, worker_id: Uuid) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE sessions SET process_state = 'stopped', permission_capped_by = NULL, subagents = 0,
+        "UPDATE sessions SET process_state = 'stopped', subagents = 0,
             background_tasks = 0,
             locked_by = CASE WHEN locked_by = 'hqc' THEN 'none' ELSE locked_by END
          WHERE worker_id = $1",
@@ -1758,8 +1758,6 @@ pub struct SessionRow {
     pub permission_mode: Option<String>,
     /// The mode the worker last reported (`session.state.permission_mode`).
     pub effective_permission_mode: Option<String>,
-    /// The address whose `ask` caps the current turn (T39, `session.state.capped_input`).
-    pub permission_capped_by: Option<String>,
     /// The subagents the agent runs now (`session.state.subagents`).
     pub subagents: i32,
     /// The background tasks the runtime lists for the agent now
@@ -1789,7 +1787,7 @@ const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.wo
     s.disallowed_tools, s.restricted, s.start_failures, s.turn_open, s.last_turn_error, \
     s.start_sent, s.system, s.vscode_active_at, s.held_by, s.vscode_held_at, s.commands, s.created_at, \
     s.updated_at, s.spawned_by, s.permission_mode, s.effective_permission_mode, \
-    s.permission_capped_by, s.subagents, s.background_tasks, s.provider_id, s.browser, s.paused_at, \
+    s.subagents, s.background_tasks, s.provider_id, s.browser, s.paused_at, \
     s.room_mode, s.room_id, s.approver_id";
 
 pub async fn session(db: &PgPool, id: Uuid) -> sqlx::Result<Option<SessionRow>> {
@@ -2267,33 +2265,6 @@ pub async fn set_background_tasks(db: &PgPool, id: Uuid, n: u32) -> sqlx::Result
     )
     .bind(id)
     .bind(i32::try_from(n).unwrap_or(i32::MAX))
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-/// Who caps the session's current turn (T39): `capped_by` of the chain of the session's
-/// input `capped_input`, as the worker reports it, or of the send buffer it carried when that
-/// cap is lower than its own chain's (T40, `input_caps`); `None` clears it.
-pub async fn set_permission_capped_by(
-    db: &PgPool,
-    id: Uuid,
-    capped_input: Option<Uuid>,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE sessions s SET permission_capped_by = c.by
-         FROM (SELECT CASE WHEN $2::uuid IS NULL THEN NULL ELSE
-                 COALESCE((SELECT CASE WHEN array_position(m.modes, i.permission_cap)
-                                            < COALESCE(array_position(m.modes, e.chain ->> 'permission_cap'),
-                                                       cardinality(m.modes))
-                                       THEN i.capped_by ELSE e.chain ->> 'capped_by' END
-                           FROM events e LEFT JOIN input_caps i ON i.event_id = e.event_id,
-                                (SELECT ARRAY['ask', 'auto', 'allow_all'] AS modes) m
-                           WHERE e.event_id = $2 AND e.session_id = $1), '?') END AS by) c
-         WHERE s.id = $1 AND s.permission_capped_by IS DISTINCT FROM c.by",
-    )
-    .bind(id)
-    .bind(capped_input)
     .execute(db)
     .await?;
     Ok(())

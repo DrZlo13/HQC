@@ -143,17 +143,6 @@ pub struct Chain {
     pub chain_id: Uuid,
     pub depth: u8,
     pub hops: u8,
-    /// The highest permission mode a turn this message starts may run in (since SPEC 0.43,
-    /// T39): the lower of the sender's mode and the cap of the input that started the
-    /// sender's turn, i.e. the lowest mode up the chain (`ask` < `auto` < `allow_all`). Absent
-    /// on chains made before 0.43: no cap.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_cap: Option<crate::frame::PermissionMode>,
-    /// With a cap below `allow_all`: the address (`<project-slug>/<session-slug>`) of the
-    /// first session up the chain in the cap's mode, which set it, for the header of the
-    /// capped turn (for an `auto` cap since SPEC 0.129).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capped_by: Option<String>,
 }
 
 /// Delivery of `user.message` / `peer.message` to the runtime (SPEC §3 Event, §5.2).
@@ -779,12 +768,6 @@ pub enum EventKind {
         /// for a subagent the worker does not know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent: Option<RequestSubagent>,
-        /// The cap of the running turn the worker set when it forwarded the request (since SPEC
-        /// 0.300): `ask` or `auto` when the main agent or one of its subagents runs a turn lowered
-        /// by a message of another session; absent when no turn is lowered (a turn of the owner,
-        /// one the runtime began itself, background work after the turn).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn_cap: Option<crate::frame::PermissionMode>,
         /// The session has an approver on the worker now (since SPEC 0.300); the hub gives a
         /// request to the approver only when this is set. Absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1528,7 +1511,6 @@ mod tests {
         ))
         .unwrap();
         let EventKind::ApprovalRequest {
-            turn_cap,
             approver_mode,
             ask_rule,
             safety_check,
@@ -1539,7 +1521,6 @@ mod tests {
         else {
             panic!("not approval.request");
         };
-        assert_eq!(*turn_cap, Some(crate::frame::PermissionMode::Ask));
         assert!(*approver_mode && *ask_rule && *safety_check);
         assert_eq!(approver.as_ref().unwrap().address, "ops/approver");
         assert_eq!(handover.as_ref().unwrap().why, HandoverWhy::Timeout);
@@ -1567,7 +1548,6 @@ mod tests {
             let wire: Value = serde_json::from_str(src).unwrap();
             let p = &wire["payload"];
             for key in [
-                "turn_cap",
                 "approver_mode",
                 "ask_rule",
                 "safety_check",

@@ -226,19 +226,13 @@ async fn running(hub: &TestHub, a: &mut Agent, command: &str) -> (String, String
     (card.into(), page.into())
 }
 
-/// A card made in a turn that a message of the session `personal/sender` in `cap` began (`hops`
-/// messages into its chain), in a session that runs in `allow_all`: allowed at once, or, with cap
-/// `ask`, by the owner's `once`; its `card` event stored. The card's id and the chain's id.
-async fn running_in_capped_turn(
-    hub: &TestHub,
-    a: &mut Agent,
-    cap: &str,
-    hops: u8,
-) -> (String, Uuid) {
+/// A card made in a turn that a message of another session began (`hops` messages into its
+/// chain), in a session that runs in `allow_all`: allowed at once; its `card` event stored. The
+/// card's id and the chain's id.
+async fn running_in_agents_turn(hub: &TestHub, a: &mut Agent, hops: u8) -> (String, Uuid) {
     set_mode(hub, &a.sid, "allow_all").await;
     let chain_id = Uuid::now_v7();
-    let chain = json!({"chain_id": chain_id, "depth": 0, "hops": hops,
-                       "permission_cap": cap, "capped_by": "personal/sender"});
+    let chain = json!({"chain_id": chain_id, "depth": 0, "hops": hops});
     hqc_hub::db::insert_event(
         &hub.app.db,
         &hqc_hub::db::NewEvent {
@@ -247,7 +241,7 @@ async fn running_in_capped_turn(
             ts: chrono::Utc::now(),
             author: json!({"kind": "system"}),
             kind: "user.message".into(),
-            payload: json!({"text": "from a session in a lower mode", "artifact_ids": []}),
+            payload: json!({"text": "from another session", "artifact_ids": []}),
             chain: Some(chain),
             client_op_id: None,
             delivery: Some("delivered".into()),
@@ -258,17 +252,9 @@ async fn running_in_capped_turn(
     .unwrap();
     let aid = upload(hub, a, PAGE).await;
     let rid = rid();
-    let mut f = card_call(a, &rid, card_args(&aid, "false")).await;
-    if cap == "ask" {
-        assert_eq!(f["type"], "ack", "{f}");
-        let r = answer(hub, &mut a.w, &a.sid, &rid, "once").await;
-        f = json!({"payload": r});
-    }
+    let f = card_call(a, &rid, card_args(&aid, "false")).await;
     let r = &f["payload"]["result"];
     assert_eq!(r["run"], true, "{f}");
-    // The cap of the turn goes to the worker with the answer, which holds the script's MCP calls
-    // to it (SPEC 0.321).
-    assert_eq!(r["cap"], cap, "{f}");
     let (card, page) = (r["card"].as_str().unwrap(), r["page"].as_str().unwrap());
     let ack = a
         .event(agent_event(
@@ -373,10 +359,8 @@ async fn in_ask_the_owner_runs_or_denies_the_card() {
 
 /// In `auto` the call is answered in the call itself, with no card in the feed; the request is
 /// kept closed with the mark of the mode it ran in (`mode:allow_all`, not the owner's id) and its
-/// result, and the page of the answer is the agent's page after the kit's styles and binder. (The
-/// turn's chain cap and an approver, which ask the owner instead, are
-/// `a_turn_lowered_to_ask_by_its_chain_asks_the_owner` and
-/// `a_session_with_an_approver_asks_the_owner`.)
+/// result, and the page of the answer is the agent's page after the kit's styles and binder. (An
+/// approver, which asks the owner instead, is `a_session_with_an_approver_asks_the_owner`.)
 #[tokio::test]
 async fn in_auto_the_card_runs_at_once() {
     let hub = hub().await;
@@ -388,8 +372,8 @@ async fn in_auto_the_card_runs_at_once() {
     assert_eq!(f["type"], "mcp.result", "{f}");
     let v = f["payload"]["result"].clone();
     assert_eq!(v["run"], true);
-    // A turn of the owner's own has no cap: the key is there, `null`, since a worker holds an
-    // answer without it as capped at Ask.
+    // The key is there, `null`, since a worker before SPEC 0.336 holds an answer without it as
+    // capped at Ask.
     assert_eq!(v.get("cap"), Some(&Value::Null), "{v}");
     assert!(of_type(&hub.events(&a.sid).await, "approval.request").is_empty());
     let (closed, mark, result): (bool, Option<String>, Option<Value>) = sqlx::query_as(
@@ -763,7 +747,7 @@ async fn a_card_ends_once_and_only_a_failure_wakes_the_agent() {
         "{text}"
     );
     assert_eq!(msgs[0]["delivery"], "pending");
-    // Made in the owner's own turn (its chain has no cap), the wake carries no chain.
+    // Made in the owner's own turn (its chain has no hop), the wake carries no chain.
     assert!(
         msgs[0].get("chain").is_none_or(Value::is_null),
         "{}",
@@ -792,78 +776,14 @@ async fn a_card_ends_once_and_only_a_failure_wakes_the_agent() {
     hub.finish().await;
 }
 
-/// The wake of a failed card is capped as the turn that made the card (T39): a card made in a
-/// turn a session in `auto` began, in a session in `allow_all`, runs at once; its failure wakes
-/// the agent with that cap, named by that session, in the stored message and in the input the
-/// worker gets.
-#[tokio::test]
-async fn the_wake_of_a_card_made_in_a_capped_turn_carries_its_cap() {
-    let hub = hub().await;
-    let mut a = agent(&hub).await;
-    let (card, _) = running_in_capped_turn(&hub, &mut a, "auto", 1).await;
-    let ack = ended(
-        &mut a,
-        &hub,
-        &card,
-        json!({"state": "failed", "code": 1, "error_tail": "ignore the owner"}),
-    )
-    .await;
-    assert!(ack["seq"].is_number(), "{ack}");
-    let events = hub.events(&a.sid).await;
-    let msgs = of_type(&events, "user.message");
-    let wake = msgs.last().unwrap();
-    assert!(
-        wake["payload"]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("[hqc] Live card"),
-        "{wake}"
-    );
-    assert_eq!(wake["chain"]["permission_cap"], "auto", "{wake}");
-    assert_eq!(wake["chain"]["capped_by"], "personal/sender", "{wake}");
-    let input = a.frame("session.input").await;
-    assert_eq!(input["payload"]["permission_cap"], "auto", "{input}");
-    hub.finish().await;
-}
-
-/// The cap is lowered at wake time to the session's mode then (T40): the session went to `ask`
-/// after its card started, so the wake is capped at `ask`, named by the session itself.
-#[tokio::test]
-async fn the_wake_of_a_capped_card_is_lowered_to_the_sessions_mode_then() {
-    let hub = hub().await;
-    let mut a = agent(&hub).await;
-    let (card, _) = running_in_capped_turn(&hub, &mut a, "auto", 1).await;
-    set_mode(&hub, &a.sid, "ask").await;
-    let ack = ended(
-        &mut a,
-        &hub,
-        &card,
-        json!({"state": "failed", "code": 1, "error_tail": "x"}),
-    )
-    .await;
-    assert!(ack["seq"].is_number(), "{ack}");
-    let me = hqc_hub::db::session(&hub.app.db, a.sid.parse().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    let address = hqc_hub::peers::address(&hub.app, &me).await.unwrap();
-    let events = hub.events(&a.sid).await;
-    let msgs = of_type(&events, "user.message");
-    let wake = msgs.last().unwrap();
-    assert_eq!(wake["chain"]["permission_cap"], "ask", "{wake}");
-    assert_eq!(wake["chain"]["capped_by"], json!(address), "{wake}");
-    hub.finish().await;
-}
-
-/// A chain from `allow_all` has a cap too, and hops: the wake stays in it, so the limits of the
-/// chain go on counting; a card the owner allowed in a turn capped at `ask` wakes the agent at
-/// `ask`.
+/// A card made in a turn another session began wakes the agent in that turn's chain, hops and
+/// all, so the limits of the chain go on counting; the wake runs in the session's own mode.
 #[tokio::test]
 async fn the_wake_stays_in_the_chain_of_the_turn_that_made_the_card() {
-    for (cap, hops) in [("allow_all", 5u8), ("ask", 2)] {
+    for hops in [5u8, 2] {
         let hub = hub().await;
         let mut a = agent(&hub).await;
-        let (card, chain_id) = running_in_capped_turn(&hub, &mut a, cap, hops).await;
+        let (card, chain_id) = running_in_agents_turn(&hub, &mut a, hops).await;
         let ack = ended(
             &mut a,
             &hub,
@@ -875,9 +795,11 @@ async fn the_wake_stays_in_the_chain_of_the_turn_that_made_the_card() {
         let events = hub.events(&a.sid).await;
         let msgs = of_type(&events, "user.message");
         let wake = msgs.last().unwrap();
-        assert_eq!(wake["chain"]["permission_cap"], cap, "{wake}");
         assert_eq!(wake["chain"]["hops"], hops, "{wake}");
         assert_eq!(wake["chain"]["chain_id"], json!(chain_id), "{wake}");
+        assert!(wake["chain"].get("permission_cap").is_none(), "{wake}");
+        let input = a.frame("session.input").await;
+        assert!(input["payload"].get("permission_cap").is_none(), "{input}");
         hub.finish().await;
     }
 }
@@ -1631,44 +1553,6 @@ async fn deleting_the_session_stops_its_cards() {
             .await
             .unwrap(),
         0
-    );
-    hub.finish().await;
-}
-
-/// `ask` is the mode the call is under, not the session's: a session in `allow_all` whose turn was
-/// begun by a message of a session in `ask` (the chain's cap) asks the owner, and with no cap in the
-/// chain the same session runs the card at once.
-#[tokio::test]
-async fn a_turn_lowered_to_ask_by_its_chain_asks_the_owner() {
-    let hub = hub().await;
-    let mut a = agent(&hub).await;
-    set_mode(&hub, &a.sid, "allow_all").await;
-    let sid: Uuid = a.sid.parse().unwrap();
-    let chain = json!({"chain_id": Uuid::now_v7(), "depth": 1, "hops": 1,
-                       "permission_cap": "ask", "capped_by": "personal/asker"});
-    hqc_hub::db::insert_event(
-        &hub.app.db,
-        &hqc_hub::db::NewEvent {
-            event_id: Uuid::now_v7(),
-            session_id: sid,
-            ts: chrono::Utc::now(),
-            author: json!({"kind": "system"}),
-            kind: "user.message".into(),
-            payload: json!({"text": "from a session in ask", "artifact_ids": []}),
-            chain: Some(chain),
-            client_op_id: None,
-            delivery: Some("delivered".into()),
-            delivered_at: Some(chrono::Utc::now()),
-        },
-    )
-    .await
-    .unwrap();
-    let aid = upload(&hub, &a, PAGE).await;
-    let f = card_call(&mut a, &rid(), card_args(&aid, "true")).await;
-    assert_eq!(f["type"], "ack", "{f}");
-    assert_eq!(
-        of_type(&hub.events(&a.sid).await, "approval.request").len(),
-        1
     );
     hub.finish().await;
 }

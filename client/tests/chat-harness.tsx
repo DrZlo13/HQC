@@ -32,7 +32,6 @@ export interface ChatSetupOptions {
   spawned_by?: SpawnedBy;
   permission_mode?: PermissionMode;
   effective_permission_mode?: PermissionMode;
-  permission_capped_by?: string;
   /** SPEC 0.300: the session that answers this one's permission requests, and how many sessions
    *  give theirs to this one. */
   approver?: SessionInfo['approver'];
@@ -161,7 +160,6 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     spawned_by: opts.spawned_by,
     permission_mode: opts.permission_mode,
     effective_permission_mode: opts.effective_permission_mode,
-    permission_capped_by: opts.permission_capped_by,
     approver: opts.approver,
     approver_for: opts.approver_for,
     subagents: opts.subagents,

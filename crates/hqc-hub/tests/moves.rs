@@ -725,7 +725,7 @@ async fn next_input(w: &mut FakeWorker) -> Value {
 
 /// The wake input after a move (`c.inputs`, or the next one) checked: the owner's
 /// `user.message` "you moved…" into `path`, without `peer`, in the call's chain moved on and
-/// in the session's own mode (`auto` here: no `ask` cap), once, after `session_moved`.
+/// once, after `session_moved`.
 async fn wake_input(hub: &TestHub, w: &mut FakeWorker, sid: &str, c: Call, path: &str) -> String {
     let input = match c.inputs.into_iter().next() {
         Some(f) => f,
@@ -734,7 +734,6 @@ async fn wake_input(hub: &TestHub, w: &mut FakeWorker, sid: &str, c: Call, path:
     let p = &input["payload"];
     assert_eq!(p["session_id"], sid);
     assert!(p["peer"].is_null(), "{p}");
-    assert_ne!(p["permission_cap"], "ask", "{p}");
     let text = p["text"].as_str().unwrap().to_string();
     assert!(text.contains(path), "{text}");
     let events = hub.events(sid).await;
@@ -1606,121 +1605,6 @@ async fn the_tool_refuses() {
     hub.finish().await;
 }
 
-/// The chain of the call's turn decides (SPEC §7.1), not the worker's report, which names a
-/// cap only for a session in `auto`: in a session in `ask`, a turn that another agent in `ask`
-/// started with `hqc_send` moves nothing, before `fs.stat`; nor does the same turn capped by the
-/// session itself.
-#[tokio::test]
-async fn a_turn_another_agent_capped_does_not_move() {
-    let hub = TestHub::start().await;
-    let (mut w, sid, token, _) = agent(&hub, "ask", json!({})).await;
-    let pid = hub.personal_project().await;
-    let (s, v) = hub.add_workspace(&mut w, &pid, "/w/two").await;
-    assert_eq!(s, 201, "{v}");
-    let workspace = hub.session(&sid).await["workspace_id"].clone();
-
-    // Another session in `ask`, in a person's turn, sends to this one.
-    let (s, v) = hub
-        .post(
-            &format!("/api/projects/{pid}/sessions"),
-            json!({"title": "sender", "permission_mode": "ask"}),
-        )
-        .await;
-    assert_eq!(s, 201, "{v}");
-    let sender = v["id"].as_str().unwrap().to_string();
-    let start = ack_start(&mut w, &sender).await;
-    let id = w
-        .send(
-            "session.state",
-            json!({"session_id": sender, "process_state": "running", "locked_by": "hqc",
-                   "permission_mode": "ask"}),
-        )
-        .await;
-    assert_eq!(w.expect("ack").await["id"], id.as_str());
-    let (s, v) = hub
-        .post(
-            &format!("/api/sessions/{sender}/input"),
-            json!({"text": "tell the other one to move"}),
-        )
-        .await;
-    assert_eq!(s, 201, "{v}");
-    let input = w.expect("session.input").await;
-    w.reply(
-        &input["id"],
-        "ack",
-        json!({"event_id": input["payload"]["event_id"]}),
-    )
-    .await;
-    let id = w
-        .send(
-            "mcp.call",
-            json!({"request_id": Uuid::now_v7().to_string(),
-                   "session_token": start["payload"]["session_token"], "tool": "hqc_send",
-                   "args": {"session": "personal/moving", "text": "move into /w/two"}}),
-        )
-        .await;
-    let (mut sent, mut peer) = (None, None);
-    while sent.is_none() || peer.is_none() {
-        let f = w.recv().await;
-        match f["type"].as_str().unwrap() {
-            "mcp.result" if f["id"] == id.as_str() => sent = Some(f),
-            "session.input" if f["payload"]["session_id"] == sid.as_str() => peer = Some(f),
-            _ => panic!("unexpected frame {f}"),
-        }
-    }
-    let sent = sent.unwrap();
-    assert!(sent["payload"].get("error").is_none(), "{sent}");
-    let peer = peer.unwrap();
-    assert_eq!(peer["payload"]["permission_cap"], "ask", "{peer}");
-    w.reply(
-        &peer["id"],
-        "ack",
-        json!({"event_id": peer["payload"]["event_id"]}),
-    )
-    .await;
-    let turn = peer["payload"]["event_id"].clone();
-
-    let c = call_move(
-        &mut w,
-        &token,
-        &Uuid::now_v7().to_string(),
-        &turn,
-        json!({"path": "/w/two"}),
-    )
-    .await;
-    assert!(c.stats.is_empty() && c.starts.is_empty(), "{}", c.result);
-    assert_eq!(c.result["error"]["code"], "unavailable", "{}", c.result);
-    let m = c.result["error"]["message"].as_str().unwrap();
-    assert!(m.contains("ask cap of personal/sender"), "{m}");
-    assert_eq!(hub.session(&sid).await["workspace_id"], workspace);
-    assert!(move_requests(&hub.events(&sid).await).is_empty());
-
-    // A cap the session set itself (as on another agent's answer to its own message in `ask`).
-    sqlx::query(
-        "UPDATE events SET chain = jsonb_set(chain, '{capped_by}', '\"personal/moving\"')
-         WHERE event_id = $1",
-    )
-    .bind(turn.as_str().unwrap().parse::<Uuid>().unwrap())
-    .execute(&hub.app.db)
-    .await
-    .unwrap();
-    let c = call_move(
-        &mut w,
-        &token,
-        &Uuid::now_v7().to_string(),
-        &turn,
-        json!({"path": "/w/two"}),
-    )
-    .await;
-    assert!(c.stats.is_empty() && c.starts.is_empty(), "{}", c.result);
-    assert_eq!(c.result["error"]["code"], "unavailable", "{}", c.result);
-    let m = c.result["error"]["message"].as_str().unwrap();
-    assert!(m.contains("ask cap of personal/moving"), "{m}");
-    assert_eq!(hub.session(&sid).await["workspace_id"], workspace);
-    assert!(move_requests(&hub.events(&sid).await).is_empty());
-    hub.finish().await;
-}
-
 /// The stored result of request `rid` of session `sid`; `None` while there is none.
 async fn stored_result(hub: &TestHub, sid: &str, rid: &str) -> Option<Value> {
     sqlx::query_scalar(
@@ -2055,48 +1939,6 @@ async fn delivered(w: &mut FakeWorker, c: Call) -> Value {
     )
     .await;
     input
-}
-
-/// In a session in `ask` the input after a move into another project is capped by the session
-/// itself, named by its address there (SPEC §7, §7.1): a move from the turn it starts is
-/// refused for that cap, before `fs.stat`, and the session stays.
-#[tokio::test]
-async fn a_move_from_the_turn_after_a_move_is_refused() {
-    let hub = TestHub::start().await;
-    let (mut w, sid, token, turn) = agent(&hub, "ask", json!({})).await;
-    for (name, path) in [("Other", "/w/other"), ("Third", "/w/third")] {
-        let (s, p) = hub.post("/api/projects", json!({ "name": name })).await;
-        assert_eq!(s, 201, "{p}");
-        let (s, v) = hub
-            .add_workspace(&mut w, p["id"].as_str().unwrap(), path)
-            .await;
-        assert_eq!(s, 201, "{v}");
-    }
-
-    let rid = Uuid::now_v7().to_string();
-    let c = call_move(&mut w, &token, &rid, &turn, json!({"path": "/w/other"})).await;
-    assert_eq!(
-        c.result["result"]["address"], "other/moving",
-        "{}",
-        c.result
-    );
-    let wake = delivered(&mut w, c).await;
-    assert_eq!(wake["payload"]["permission_cap"], "ask", "{wake}");
-    let chain = input_chain(&hub, &wake).await;
-    assert_eq!(chain["capped_by"], "other/moving", "{chain}");
-
-    let workspace = hub.session(&sid).await["workspace_id"].clone();
-
-    let rid = Uuid::now_v7().to_string();
-    let turn = wake["payload"]["event_id"].clone();
-    let c = call_move(&mut w, &token, &rid, &turn, json!({"path": "/w/third"})).await;
-    assert!(c.stats.is_empty() && c.starts.is_empty(), "{}", c.result);
-    assert_eq!(c.result["error"]["code"], "unavailable", "{}", c.result);
-    let m = c.result["error"]["message"].as_str().unwrap();
-    assert!(m.contains("ask cap of other/moving"), "{m}");
-    assert_eq!(hub.session(&sid).await["workspace_id"], workspace);
-    assert_eq!(moved_events(&hub.events(&sid).await).len(), 1);
-    hub.finish().await;
 }
 
 /// A repeat of a move made at once, after the input it queued reached the worker (SPEC §5.2):

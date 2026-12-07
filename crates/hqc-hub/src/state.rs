@@ -260,7 +260,6 @@ async fn build(
                     .effective_permission_mode
                     .as_deref()
                     .and_then(PermissionMode::parse),
-                permission_capped_by: s.permission_capped_by,
                 subagents: s.subagents.max(0) as u32,
                 background_tasks: s.background_tasks.max(0) as u32,
                 output_per_s: app.token_rate(s.id),

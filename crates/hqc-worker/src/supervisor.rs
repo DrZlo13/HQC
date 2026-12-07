@@ -381,12 +381,14 @@ enum Cmd {
     Kill {
         id: String,
     },
-    /// The mode the session runs in from now on, already decided by the config (T38), and
-    /// whether its requests go to an approver session (SPEC 0.300).
+    /// The mode the session runs in from now on, already decided by the config (T38),
+    /// whether its requests go to an approver session (SPEC 0.300) and whether it is one
+    /// (SPEC 0.335).
     PermissionMode {
         id: String,
         mode: PermissionMode,
         approver: bool,
+        decider: bool,
     },
     /// The session's model from now on; `None` — the runtime's default.
     Model {
@@ -791,6 +793,7 @@ impl Supervisor {
                 session_id,
                 permission_mode,
                 approver,
+                decider,
             } => {
                 if !self.sessions.contains_key(&session_id) {
                     // Nothing runs: the next `session.start` carries the mode.
@@ -798,7 +801,15 @@ impl Supervisor {
                     return;
                 }
                 let mode = self.cfg.permission_mode(session_id, Some(permission_mode));
-                (session_id, Cmd::PermissionMode { id, mode, approver })
+                (
+                    session_id,
+                    Cmd::PermissionMode {
+                        id,
+                        mode,
+                        approver,
+                        decider,
+                    },
+                )
             }
             // Checked as in `session.start`: the value ends up on the agent's command line.
             HubFrame::SessionModel { session_id, model } => {
@@ -1810,6 +1821,8 @@ impl Session {
                     self.spec.session_token = spec.session_token.clone();
                     // Switches the worker missed while it was offline (T38).
                     self.switch_mode(spec.permission_mode, spec.approver).await;
+                    // A move below carries the flag (`take_move`).
+                    let decider = spec.decider;
                     self.switch_model(spec.model.clone()).await;
                     self.switch_agent_config(spec.agent_config.clone()).await;
                     // Another folder is a move (SPEC §5.3): the agent goes there once no turn
@@ -1821,6 +1834,7 @@ impl Session {
                         tracing::warn!(session_id = %self.id, "session.start for a running agent; keeping the running one");
                     }
                     self.moving = moving.then_some(spec);
+                    self.switch_decider(decider);
                     self.link.reply(&id, ack(None));
                     self.restart_for_move().await;
                     // What waited for the move goes to the new process, or, the move
@@ -2011,8 +2025,15 @@ impl Session {
                 }
                 self.link.reply(&id, ack(None));
             }
-            Cmd::PermissionMode { id, mode, approver } => {
+            Cmd::PermissionMode {
+                id,
+                mode,
+                approver,
+                decider,
+            } => {
                 self.switch_mode(mode, approver).await;
+                self.switch_decider(decider);
+                self.restart_for_move().await;
                 self.link.reply(&id, ack(None));
             }
             Cmd::Model { id, model } => {
@@ -2141,6 +2162,21 @@ impl Session {
         if !self.ask_runtime(mode).await && self.turn.is_none() {
             self.restart_in_mode("the runtime cannot switch").await;
             self.pump().await;
+        }
+    }
+
+    /// Become an approver or stop being one (SPEC 0.335). The agent's tools are fixed at its
+    /// start, so a running process is restarted with them as a move is
+    /// ([`Session::restart_for_move`], in the same folder): once no turn and no subagent runs,
+    /// and no input reaches the old process meanwhile. The caller restarts.
+    fn switch_decider(&mut self, decider: bool) {
+        if self.spec.decider == decider {
+            return;
+        }
+        tracing::info!(session_id = %self.id, decider, "approver's tools switched; the agent restarts once idle");
+        self.spec.decider = decider;
+        if self.state != ProcessState::Stopped && self.moving.is_none() {
+            self.moving = Some(Box::new(self.spec.clone()));
         }
     }
 
@@ -2365,15 +2401,29 @@ impl Session {
         {
             return;
         }
-        self.stopped_by_move += self.background_tasks;
+        // In the same folder it is a switch of the approver's tools (SPEC 0.335): a session that
+        // becomes an approver cannot start its background tasks again, and one that stops being
+        // one had none, so the agent is told only of a move.
+        let moved = self
+            .moving
+            .as_ref()
+            .is_some_and(|m| m.workdir != self.spec.workdir);
+        if moved {
+            self.stopped_by_move += self.background_tasks;
+        }
         // A Stop the old process got cancels nothing the new one drops (`end_turn`).
         self.stop_asked = false;
         // A process with background tasks is killed (they die with it); any other lets its
         // transcript be written out before it is moved.
-        if self.quiet() {
-            self.close_process("moved to another folder").await;
+        let why = if moved {
+            "moved to another folder"
         } else {
-            self.kill_process("moved to another folder").await;
+            "restarted with the approver's tools switched"
+        };
+        if self.quiet() {
+            self.close_process(why).await;
+        } else {
+            self.kill_process(why).await;
         }
         if let Err(e) = self.ensure_running().await {
             if !waits(&e) {
@@ -2392,6 +2442,7 @@ impl Session {
             session_token: self.spec.session_token.clone(),
             permission_mode: self.spec.permission_mode,
             approver: self.spec.approver,
+            decider: self.spec.decider,
             model: self.spec.model.clone(),
             agent_config: self.spec.agent_config.clone(),
             ..*next

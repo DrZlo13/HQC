@@ -579,6 +579,7 @@ fn spec(workdir: &std::path::Path, agent: Arc<AcpAgent>) -> StartSpec {
         acp_agent: Some(agent),
         fork: None,
         approver: false,
+        decider: false,
     }
 }
 

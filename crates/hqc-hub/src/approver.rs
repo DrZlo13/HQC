@@ -102,6 +102,13 @@ pub async fn approver_ok(
     if a.locked_by == "vscode" {
         return no("is held by VS Code");
     }
+    // SPEC 0.335: an approver runs with the decider's tools alone, which only Claude Code's can
+    // be cut down to.
+    if a.runtime != "claude_code" {
+        return no(
+            "is not a Claude Code session: only Claude Code runs with the approver's tools alone",
+        );
+    }
     let Some(worker) = db::worker(&app.db, worker_id).await? else {
         return no("has no worker");
     };
@@ -113,6 +120,9 @@ pub async fn approver_ok(
     }
     if worker.capabilities["approver"] != true {
         return no("is on a worker that does not take the approver mode: update it");
+    }
+    if worker.capabilities["decider"] != true {
+        return no("is on a worker that cannot run an approver with its tools alone: update it");
     }
     Ok(Ok(Approver {
         session: a,
@@ -590,6 +600,34 @@ pub fn claude_code_only() -> ApiError {
         "invalid_approver",
         "only a Claude Code session can give its permission requests to an approver".into(),
     )
+}
+
+/// Tells the worker of session `id` whether the session is an approver now (SPEC 0.335): its
+/// agent runs with the decider's tools alone while it is one, and restarts once idle when that
+/// changes. Sent as `session.permission_mode` with the mode it runs, which the worker keeps; an
+/// offline worker gets it with `session.start`. A failed read is only logged.
+pub async fn sync_decider(app: &AppState, id: Uuid) {
+    let r = async {
+        let Some(s) = db::session(&app.db, id).await? else {
+            return anyhow::Ok(());
+        };
+        let decider = db::is_approver(&app.db, id).await?;
+        crate::api::send_to_worker(
+            app,
+            &s,
+            hqc_proto::frame::HubFrame::SessionPermissionMode {
+                session_id: id,
+                permission_mode: peers::session_mode(&s),
+                approver: s.approver_id.is_some(),
+                decider,
+            },
+        );
+        Ok(())
+    }
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(session_id = %id, error = %e, "the worker was not told whether the session is an approver");
+    }
 }
 
 /// Tells the clients that watch the sessions around session `id` that it changed: its approver's

@@ -200,6 +200,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     }
 }
 
@@ -1018,6 +1019,88 @@ async fn command_line_carries_the_hqc_mcp_server() {
     s.session_token = crate::token::Secret::new("hqcs_next");
     a.resume(&s).await.unwrap();
     assert!(claude.commands()[1].args[i + 1].contains("hqcs_next"));
+    a.kill().await.unwrap();
+}
+
+/// SPEC 0.335: an approver's agent starts with the decider's tools alone, whatever else its
+/// start carries: the read-only file tools of the built-in set, the hqc server alone with every
+/// hqc tool but `hqc_read` and `hqc_decide` disallowed, no Chrome, no skills.
+#[tokio::test]
+async fn an_approver_starts_with_the_deciders_tools_alone() {
+    let work = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let claude = ScriptedClaude::new("");
+    let launch = super::McpLaunch {
+        program: "/opt/hqc/hqc-worker".into(),
+        socket: "/home/u/.hqc/mcp.sock".into(),
+        bin_dir: "/home/u/.hqc/bin".into(),
+    };
+    let factory =
+        ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone())).with_mcp(launch);
+    let mut s = spec(Uuid::now_v7(), work.path(), Uuid::new_v4());
+    s.session_token = crate::token::Secret::new("hqcs_the_token");
+    s.mcp_servers = vec!["github".into()];
+    s.agent_api = true;
+    s.browser = true;
+    s.decider = true;
+    let (tx, _rx) = mpsc::channel(16);
+    let mut a = factory.create(&s, tx);
+    a.start(&s).await.unwrap();
+    let args = claude.commands()[0].args.clone();
+    let after = |flag: &str| -> Vec<String> {
+        let i = args
+            .iter()
+            .position(|a| a == flag)
+            .unwrap_or_else(|| panic!("{flag} missing: {args:?}"));
+        args[i + 1..]
+            .iter()
+            .take_while(|a| !a.starts_with("--"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(after("--tools"), ["Read,Grep,Glob"]);
+    assert_eq!(
+        after("--allowedTools"),
+        ["mcp__hqc__hqc_read,mcp__hqc__hqc_decide"]
+    );
+    let disallowed = after("--disallowedTools");
+    for t in hqc_proto::mcp::TOOLS.iter().map(|t| t.name) {
+        let name = format!("mcp__hqc__{t}");
+        assert_eq!(
+            disallowed.contains(&name),
+            !hqc_proto::mcp::DECIDER_TOOLS.contains(&t),
+            "{name}: {disallowed:?}"
+        );
+    }
+    for flag in [
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-chrome",
+    ] {
+        assert!(args.contains(&flag.to_string()), "{flag}: {args:?}");
+    }
+    assert!(!args.contains(&"--chrome".to_string()), "{args:?}");
+    assert!(!args.contains(&"--plugin-dir".to_string()), "{args:?}");
+    let cfg: serde_json::Value = serde_json::from_str(&after("--mcp-config")[0]).unwrap();
+    assert_eq!(
+        cfg,
+        json!({"mcpServers": {"hqc": {
+            "type": "stdio",
+            "command": "/opt/hqc/hqc-worker",
+            "args": ["mcp", "--socket", "/home/u/.hqc/mcp.sock"],
+            "env": {"HQC_SESSION_TOKEN": "hqcs_the_token"},
+        }}})
+    );
+    a.kill().await.unwrap();
+
+    // Not an approver: the session's own tools again.
+    s.decider = false;
+    a.start(&s).await.unwrap();
+    let args = claude.commands()[1].args.clone();
+    for flag in ["--tools", "--disable-slash-commands"] {
+        assert!(!args.contains(&flag.to_string()), "{flag}: {args:?}");
+    }
+    assert!(args.contains(&"--chrome".to_string()), "{args:?}");
     a.kill().await.unwrap();
 }
 

@@ -393,7 +393,7 @@ describe('Approver… in the mode menu', () => {
     await mount(app);
     await open();
     await act(async () => $$('.ctx-menu .btn-approver-session').find((b) => b.textContent!.includes('Reviewer'))!.click());
-    expect(confirm).toHaveBeenCalledWith("Reviewer answers this session's permission requests instead of you; what it does not decide in 5 minutes comes to you");
+    expect(confirm).toHaveBeenCalledWith("Reviewer answers this session's permission requests instead of you; what it does not decide in 5 minutes comes to you. While it is an approver, its agent restarts with only the tools to decide: hqc_read, hqc_decide and reading files");
     expect(api.patchSession).toHaveBeenCalledWith('s1', { approver: APPROVER });
     expect(text('.btn-mode-pill')).toBe('Approver: Reviewer');
   });

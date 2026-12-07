@@ -319,6 +319,21 @@ async fn run(app: &AppState, worker_id: Uuid, c: &McpCall) -> Result<Answer, Mcp
             format!("the hub has no tool {}", c.tool),
         )
     })?;
+    // SPEC 0.335: an approver's agent has the decider's tools alone; its worker starts it so,
+    // and the hub refuses the rest too, from an older worker or a process started before.
+    if !hqc_proto::mcp::DECIDER_TOOLS.contains(&tool.name)
+        && db::is_approver(&app.db, caller.id)
+            .await
+            .map_err(internal)?
+    {
+        return Err(err(
+            error_code::UNAVAILABLE,
+            format!(
+                "this session decides other sessions' permissions: it has only {}",
+                hqc_proto::mcp::DECIDER_TOOLS.join(" and ")
+            ),
+        ));
+    }
     (tool.run)(app, &caller, c).await
 }
 

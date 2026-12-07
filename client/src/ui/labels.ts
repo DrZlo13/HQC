@@ -148,7 +148,7 @@ export const APPROVER_MINUTES = 5;
 
 /** What the owner is asked first when a session's permission requests are given to `title`. */
 export function approverConfirm(title: string): string {
-  return `${title} answers this session's permission requests instead of you; what it does not decide in ${APPROVER_MINUTES} minutes comes to you`;
+  return `${title} answers this session's permission requests instead of you; what it does not decide in ${APPROVER_MINUTES} minutes comes to you. While it is an approver, its agent restarts with only the tools to decide: hqc_read, hqc_decide and reading files`;
 }
 
 /** The header of a session that others give their permission requests to. */

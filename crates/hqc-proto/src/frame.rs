@@ -760,10 +760,15 @@ pub enum HubFrame {
         permission_mode: PermissionMode,
         /// Since SPEC 0.300: the session's permission requests are given to another session
         /// (the approver); only `true` is sent. Claude Code still runs in `permission_mode`
-        /// (`ask`), the flag only makes the worker rank the session as [`PermissionMode::Auto`]
-        /// where it compares modes ([`PermissionMode::ranked`]).
+        /// (`ask`); the flag makes the worker mark its requests `approver_mode`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         approver: bool,
+        /// Since SPEC 0.335: the session is another session's approver, so its agent runs with
+        /// the decider's tools alone ([`crate::mcp::DECIDER_TOOLS`],
+        /// [`crate::mcp::DECIDER_FILE_TOOLS`]); a change restarts a running agent once it is
+        /// idle. Only `true` is sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        decider: bool,
     },
     /// The user changed the session's model: a running agent switches at once, mid-turn too
     /// (Claude Code: from its next model call); `null` is the runtime's default, which a
@@ -1913,6 +1918,10 @@ pub struct SessionStart {
     /// approver); see [`HubFrame::SessionPermissionMode`]. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approver: bool,
+    /// Since SPEC 0.335: the session is another session's approver; see
+    /// [`HubFrame::SessionPermissionMode`]. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decider: bool,
     /// hqc's allow rules of the session's workspace (since SPEC 0.52, T48), as
     /// [`crate::rules`] writes them; later changes come as `workspace.rules`. Absent when
     /// empty.
@@ -3547,6 +3556,10 @@ mod tests {
         assert!(serde_json::to_value(&s).unwrap().get("approver").is_none());
         s.approver = true;
         assert_eq!(serde_json::to_value(&s).unwrap()["approver"], true);
+        assert!(!s.decider);
+        assert!(serde_json::to_value(&s).unwrap().get("decider").is_none());
+        s.decider = true;
+        assert_eq!(serde_json::to_value(&s).unwrap()["decider"], true);
 
         let input: SessionInput = serde_json::from_value(json!({
             "session_id": Uuid::nil(), "event_id": Uuid::nil(), "text": "t",

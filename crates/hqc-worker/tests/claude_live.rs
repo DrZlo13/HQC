@@ -164,6 +164,7 @@ async fn live_repo_settings_ignored() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -314,6 +315,7 @@ async fn live_environment_ssh() {
                 acp_agent: None,
                 fork: None,
                 approver: false,
+                decider: false,
             };
             println!("--- {dir}: environment {}", spec.environment.name);
             let (tx, mut rx) = mpsc::channel(4096);
@@ -555,6 +557,7 @@ async fn live_environment_ssh_keys() {
                 acp_agent: None,
                 fork: None,
                 approver: false,
+                decider: false,
             };
             println!("--- {dir}: environment {}", spec.environment.name);
             let (tx, mut rx) = mpsc::channel(4096);
@@ -716,6 +719,7 @@ async fn live_folder_rules() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -834,6 +838,7 @@ async fn live_permission_mode_switch() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1001,6 +1006,7 @@ async fn live_bash_turn_with_approval() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1258,6 +1264,7 @@ async fn live_permission_policy() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1405,6 +1412,7 @@ async fn live_ai_title() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1602,6 +1610,7 @@ async fn live_input_joins_turn() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1767,6 +1776,7 @@ async fn live_move_resumes_in_the_new_folder() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let input = |text: &str| SessionInput {
         session_id,
@@ -1914,6 +1924,7 @@ async fn live_hub_skill() {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);

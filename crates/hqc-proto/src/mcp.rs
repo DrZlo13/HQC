@@ -62,6 +62,14 @@ pub const SECRET_TOOLS: &[&str] = &[SECRET, SSH_KEYGEN];
 /// caller's and on any runtime). Every other tool is pre-allowed ([`pre_allowed`]).
 pub const RUNTIME_CHECKED: &[&str] = &[CARD, API, SPAWN, ROOM];
 
+/// Since SPEC 0.335: the only hqc tools an approver's agent has (§10.1); the hub refuses any
+/// other from it.
+pub const DECIDER_TOOLS: &[&str] = &[READ, DECIDE];
+/// Since SPEC 0.335: the runtime's own tools an approver's agent has, all read-only: they show
+/// it the files a request is about. The asking agent runs as the same OS user and reads them
+/// already, so they reach nothing new.
+pub const DECIDER_FILE_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
+
 /// The tools a runtime runs without its own check: all but [`RUNTIME_CHECKED`] (SPEC §8.1).
 pub fn pre_allowed() -> impl Iterator<Item = &'static str> {
     TOOLS

@@ -6217,3 +6217,63 @@ async fn a_tool_result_goes_after_its_files() {
     assert_eq!(p["result_preview"], "again");
     w.stop().await;
 }
+
+// SPEC 0.335: a session that becomes an approver restarts with the decider's tools once its turn
+// ends, and an input that came meanwhile goes to the new process, not into the old one's turn;
+// one that stops being an approver restarts with its own tools again.
+#[tokio::test]
+async fn becoming_an_approver_restarts_the_agent_once_idle() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    started_in(&mut c, &env, sid, "auto").await;
+    let (a, b, d) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", has_call(input_call(sid, a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    let decider = |on: bool| json!({"session_id": sid, "permission_mode": "auto", "decider": on});
+    c.frame("session.permission_mode", decider(true)).await;
+    c.frame("session.input", input(sid, b, "B")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(adapters.start_specs().len(), 1, "{:?}", adapters.calls());
+    assert!(
+        injected_calls(&adapters).is_empty(),
+        "{:?}",
+        adapters.calls()
+    );
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("input B", has_call(input_call(sid, b)))
+        .await;
+    let specs = adapters.start_specs();
+    assert_eq!(
+        specs.iter().map(|s| s.decider).collect::<Vec<_>>(),
+        [false, true]
+    );
+    let calls = adapters.calls();
+    assert!(index(&calls, &FakeCall::Close(sid)) < index(&calls, &FakeCall::Resume(sid)));
+    assert!(index(&calls, &FakeCall::Resume(sid)) < index(&calls, &input_call(sid, b)));
+    adapters.accept_input(sid, b).await;
+    adapters.end_turn(sid).await;
+    c.frame("session.permission_mode", decider(false)).await;
+    c.frame("session.input", input(sid, d, "D")).await;
+    adapters
+        .wait_for("input D", has_call(input_call(sid, d)))
+        .await;
+    assert_eq!(
+        adapters
+            .start_specs()
+            .iter()
+            .map(|s| s.decider)
+            .collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    w.stop().await;
+}

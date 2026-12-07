@@ -1120,6 +1120,7 @@ export type HubFrame = {
     session_id: string,
     permission_mode: PermissionMode,
     approver?: boolean,
+    decider?: boolean,
   },
 } | {
   "type": "session.model",
@@ -2029,6 +2030,7 @@ export type SessionStart = {
   requested_by_owner?: boolean,
   permission_mode?: PermissionMode | null,
   approver?: boolean,
+  decider?: boolean,
   allow_rules?: Array<string>,
   fork?: ForkFrom | null,
   has_history?: boolean,

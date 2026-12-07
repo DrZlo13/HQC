@@ -436,6 +436,8 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
             vec![]
         },
         approver: s.approver_id.is_some(),
+        // SPEC 0.335: an approver runs with the decider's tools alone.
+        decider: db::is_approver(&app.db, s.id).await?,
         // SPEC 0.311: while the owner lets agents react; later changes go as
         // `session.agent_reactions`.
         agent_reactions: crate::agent_reactions::for_start(app, s).await?,

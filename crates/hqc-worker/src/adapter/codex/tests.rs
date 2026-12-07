@@ -244,6 +244,7 @@ fn spec(workdir: &std::path::Path) -> StartSpec {
         acp_agent: None,
         fork: None,
         approver: false,
+        decider: false,
     }
 }
 

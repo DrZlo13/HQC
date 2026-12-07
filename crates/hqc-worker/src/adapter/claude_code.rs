@@ -868,7 +868,13 @@ impl ClaudeCodeAdapter {
     /// - the hub's skills and agents ([`StartSpec::skill_dir`], SPEC 0.245, 0.315) →
     ///   `--plugin-dir`, and `skillOverrides` off for the skills' names in `--settings`;
     /// - `disallowed_tools` → `--disallowedTools`, `system_prompt` →
-    ///   `--append-system-prompt`. Nothing of `session.start` is silently dropped.
+    ///   `--append-system-prompt`. Nothing of `session.start` is silently dropped;
+    /// - `decider` (an approver, SPEC 0.335): the decider's tools alone, whatever the mode:
+    ///   `--tools` with [`hqc_proto::mcp::DECIDER_FILE_TOOLS`] (no Bash, Edit, Write, Agent,
+    ///   ScheduleWakeup, CronCreate and the rest of the built-in set), the hqc server alone
+    ///   (`--strict-mcp-config` always, none of the hub's or the machine's servers) with every
+    ///   hqc tool but [`hqc_proto::mcp::DECIDER_TOOLS`] in `--disallowedTools`, no Chrome, no
+    ///   hub skills or agents and `--disable-slash-commands`.
     pub fn command(
         &self,
         spec: &StartSpec,
@@ -894,12 +900,14 @@ impl ClaudeCodeAdapter {
         ]
         .map(String::from)
         .into();
-        if !spec.environment.allow_local_mcp {
+        let decider = spec.decider;
+        if decider || !spec.environment.allow_local_mcp {
             args.push("--strict-mcp-config".into());
         }
         if let Some(m) = &self.opts.mcp {
-            args.extend([
-                "--mcp-config".into(),
+            let config = if decider {
+                m.config(&spec.session_token, false, false, false, &[], &[])
+            } else {
                 m.config(
                     &spec.session_token,
                     secrets.is_some(),
@@ -911,23 +919,36 @@ impl ClaudeCodeAdapter {
                         .as_ref()
                         .map(|l| l.names())
                         .unwrap_or_default(),
-                ),
-            ]);
+                )
+            };
+            args.extend(["--mcp-config".into(), config]);
         }
         // SPEC 0.333: hqc's tools one by one, all but those the CLI's own check is to see
         // (`hqc_card`, `hqc_api`, `hqc_spawn`, `hqc_room`): in `auto` its classifier judges them as it does
         // Bash; in the ask mode the engine answers its prompt for them, since the hub asks.
-        args.extend([
-            "--allowedTools".into(),
+        // An approver's are the decider's alone, and its built-in tools the read-only ones.
+        let allowed: Vec<String> = if decider {
+            hqc_proto::mcp::DECIDER_TOOLS
+                .iter()
+                .map(|t| format!("mcp__hqc__{t}"))
+                .collect()
+        } else {
             hqc_proto::mcp::pre_allowed()
                 .map(|t| format!("mcp__hqc__{t}"))
-                .collect::<Vec<_>>()
-                .join(","),
-        ]);
+                .collect()
+        };
+        args.extend(["--allowedTools".into(), allowed.join(",")]);
+        if decider {
+            args.extend([
+                "--tools".into(),
+                hqc_proto::mcp::DECIDER_FILE_TOOLS.join(","),
+                "--disable-slash-commands".into(),
+            ]);
+        }
         // SPEC 0.148: Chrome only for a session its owner gave it; never by the CLI's own
         // default (`/chrome`'s "enabled by default").
         args.push(
-            if spec.browser {
+            if spec.browser && !decider {
                 "--chrome"
             } else {
                 "--no-chrome"
@@ -935,7 +956,16 @@ impl ClaudeCodeAdapter {
             .into(),
         );
         let mut disallowed: Vec<String> = spec.disallowed_tools.clone();
-        if spec.browser {
+        if decider {
+            disallowed.extend(
+                hqc_proto::mcp::TOOLS
+                    .iter()
+                    .map(|t| t.name)
+                    .filter(|t| !hqc_proto::mcp::DECIDER_TOOLS.contains(t))
+                    .map(|t| format!("mcp__hqc__{t}")),
+            );
+        }
+        if spec.browser && !decider {
             for t in BROWSER_DISALLOWED {
                 if !disallowed.iter().any(|d| d == t) {
                     disallowed.push(t.to_string());
@@ -961,7 +991,7 @@ impl ClaudeCodeAdapter {
         // agents (SPEC 0.315) are in the same plugin and need no override: the CLI has none for
         // agents, and an agent of the machine or the repository of the same name wins for the
         // bare name, while `hqc:<name>` is always the hub's.
-        if let Some(dir) = &spec.skill_dir {
+        if let Some(dir) = spec.skill_dir.as_ref().filter(|_| !decider) {
             if !spec.skills.is_empty() {
                 settings["skillOverrides"] = spec
                     .skills

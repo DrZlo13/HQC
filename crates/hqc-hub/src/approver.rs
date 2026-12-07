@@ -60,18 +60,18 @@ impl Approver {
     }
 }
 
-/// Whether session `id` can decide the permission requests of an asker whose worker belongs to
-/// `worker_owner` now, else why not (a sentence about it, for the log and for a `422`): one
+/// Whether session `id` can decide the permission requests of an asker of `owner` now, else why
+/// not (a sentence about it, for the log and for a `422`): one
 /// function for the route of a request, `PATCH /api/sessions/{id}` and `POST
 /// /api/projects/{id}/sessions`. `asker`: the asking session, none while it is being created. The
-/// approver is a live session of the owner of the asker's worker, on a machine of theirs that is
-/// connected and takes the mode; it has no approver of its own (they do not chain) and is none of
+/// approver is a live session of the same owner, on a machine that is connected and takes the
+/// mode; it has no approver of its own (they do not chain) and is none of
 /// a room, a service session or one VS Code holds.
 pub async fn approver_ok(
     app: &AppState,
     id: Uuid,
     asker: Option<Uuid>,
-    worker_owner: Uuid,
+    owner: Uuid,
 ) -> anyhow::Result<Result<Approver, String>> {
     let Some(a) = db::session(&app.db, id).await? else {
         return Ok(Err("it does not exist".into()));
@@ -105,8 +105,8 @@ pub async fn approver_ok(
     let Some(worker) = db::worker(&app.db, worker_id).await? else {
         return no("has no worker");
     };
-    if a.owner_id != worker_owner || worker.owner_id != worker_owner {
-        return no("is not a session of the worker's owner on a machine of theirs");
+    if a.owner_id != owner {
+        return no("is not a session of yours");
     }
     if worker.revoked_at.is_some() || !app.workers.is_online(worker_id) {
         return no("is on a machine that is not connected");
@@ -166,11 +166,7 @@ pub async fn route(
         payload["approver"] = json!(reference(app, id).await?);
         // Whoever it was, the row is the approver's: when it cannot be asked now the sweep
         // hands the request over.
-        return Ok(
-            approver_ok(app, id, Some(s.id), worker_owner(app, s).await?)
-                .await?
-                .ok(),
-        );
+        return Ok(approver_ok(app, id, Some(s.id), s.owner_id).await?.ok());
     }
     // The approver only for a request of a session that has one and runs it now, that is no
     // person's alone (the runtime's own checks, the owner's `ask` rules, a safety check: allowing
@@ -191,7 +187,7 @@ pub async fn route(
     {
         return Ok(None);
     }
-    match approver_ok(app, id, Some(s.id), worker_owner(app, s).await?).await? {
+    match approver_ok(app, id, Some(s.id), s.owner_id).await? {
         Ok(a) => {
             payload["approver"] = json!(a.reference());
             Ok(Some(a))
@@ -205,16 +201,6 @@ pub async fn route(
             Ok(None)
         }
     }
-}
-
-/// The owner of the worker `s` runs on, a nil id without one.
-async fn worker_owner(app: &AppState, s: &SessionRow) -> anyhow::Result<Uuid> {
-    Ok(match s.worker_id {
-        Some(w) => db::worker(&app.db, w)
-            .await?
-            .map_or(Uuid::nil(), |w| w.owner_id),
-        None => Uuid::nil(),
-    })
 }
 
 /// A message to the approver, written by the hub with the request `request_id` of `asker` (SPEC

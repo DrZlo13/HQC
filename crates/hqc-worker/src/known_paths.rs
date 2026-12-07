@@ -1,11 +1,9 @@
 //! Folders this worker has agreed to run sessions in (SPEC §10.2): `$HQC_HOME/known_workspaces.json`,
 //! a JSON array of canonical paths.
 //!
-//! A `session.start` in a folder that is not here, for a session the worker owner neither
-//! owns (`owner_is_worker_owner`) nor put the folder in a project for (`requested_by_owner`),
-//! waits for the owner's `once` through `worker.approval.request`. A folder gets here when
-//! the owner allows it or starts a session in it. The file is local, like the rest of the
-//! worker's policy: the hub cannot add to it (SPEC §2.1, §14).
+//! A folder gets here when a session starts in it; the worker's workspace creation and its
+//! sweep of old inbox folders read it. The file is local, like the rest of the worker's policy
+//! (SPEC §2.1, §14).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

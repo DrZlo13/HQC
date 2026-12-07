@@ -1361,24 +1361,12 @@ async fn a_card_the_daemon_refuses_uploads_nothing_and_sends_nothing() {
         assert!(is_err && text.starts_with(want), "{args}: {text}");
     }
 
-    // A session without a working folder runs no commands.
-    let sid_b = Uuid::now_v7();
-    let mut p = start(&env, sid_b, TOKEN_B);
-    p["restricted"] = json!(true);
-    let id = c.frame("session.start", p).await;
-    assert_eq!(c.expect("ack").await["id"], id.as_str());
-    let mut rt_b = Runtime::spawn(&env, Some(TOKEN_B));
-    rt_b.initialize().await;
-    rt_b.call_tool(2, "hqc_card", ok("true", "page.html")).await;
-    let (is_err, text) = result_text(&rt_b.recv().await);
-    assert!(is_err && text.starts_with("invalid_args: "), "{text}");
-
     assert!(hub.artifacts.uploads().is_empty());
     assert!(c
         .maybe("mcp.call", Duration::from_millis(300))
         .await
         .is_none());
-    drop((rt, rt_b));
+    drop(rt);
     w.stop().await;
 }
 

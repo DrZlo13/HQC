@@ -1,15 +1,14 @@
-//! Removing what the worker wrote for sessions (T21, SPEC §5.3, §8.4, §12, §17.4).
+//! Removing what the worker wrote for sessions (T21, SPEC §5.3, §12, §17.4).
 //!
 //! - `session.cleanup` from the hub (archived or deleted session): the inbox folders
-//!   `<workspace>/<cwd>/.hqc/inbox/<event_id>` of the listed inputs, or, for a session without
-//!   workspace, its scratch folder `<scratch_root>/<session_id>` ([`session`]).
+//!   `<workspace>/<cwd>/.hqc/inbox/<event_id>` of the listed inputs ([`session`]).
 //! - At start: inbox folders older than [`INBOX_MAX_AGE`] in the working directories the worker
 //!   knows — its known workspaces and the folders it wrote inboxes into ([`sweep`]).
 //!
 //! The hub is not trusted with paths (SPEC §2.1): the workspace must resolve inside
 //! `allowed_roots`, the working directory inside the workspace, and `.hqc` and `inbox` must be
-//! real folders, not symlinks. Only direct children of `.hqc/inbox` named by an event uuid, and
-//! only `<scratch_root>/<uuid>`, are ever removed; a symlink there is removed as a link, never
+//! real folders, not symlinks. Only direct children of `.hqc/inbox` named by an event uuid are
+//! ever removed; a symlink there is removed as a link, never
 //! followed.
 
 use std::path::{Component, Path, PathBuf};
@@ -40,16 +39,7 @@ pub fn session(cfg: &Config, c: &SessionCleanup) -> anyhow::Result<usize> {
             }
             Ok(n)
         }
-        None => {
-            let root = match cfg.scratch_root.canonicalize() {
-                Ok(r) => r,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-                Err(e) => return Err(e).context("scratch root"),
-            };
-            Ok(usize::from(remove_entry(
-                &root.join(c.session_id.to_string()),
-            )?))
-        }
+        None => Ok(0),
     }
 }
 
@@ -183,13 +173,11 @@ mod tests {
     use super::*;
 
     fn config(root: &Path) -> Config {
-        let mut c = Config::parse(&format!(
+        Config::parse(&format!(
             "hub_url = \"http://127.0.0.1:1\"\nallowed_roots = [\"{}\"]\n",
             root.display()
         ))
-        .unwrap();
-        c.scratch_root = root.join("home/scratch");
-        c
+        .unwrap()
     }
 
     fn touch(p: &Path) {
@@ -274,27 +262,6 @@ mod tests {
             assert!(!inbox.join(id.to_string()).exists());
         }
         assert!(victim.exists(), "nothing outside the workspace is removed");
-    }
-
-    #[test]
-    fn scratch_folder_of_a_session_without_workspace() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        let cfg = config(&root);
-        let (sid, other) = (Uuid::new_v4(), Uuid::new_v4());
-        touch(&cfg.scratch_root.join(sid.to_string()).join("notes.md"));
-        touch(&cfg.scratch_root.join(other.to_string()).join("notes.md"));
-        let c = SessionCleanup {
-            session_id: sid,
-            workspace_path: None,
-            cwd: ".".into(),
-            event_ids: vec![],
-        };
-        assert_eq!(session(&cfg, &c).unwrap(), 1);
-        assert!(!cfg.scratch_root.join(sid.to_string()).exists());
-        assert!(cfg.scratch_root.join(other.to_string()).exists());
-        assert!(cfg.scratch_root.exists());
-        assert_eq!(session(&cfg, &c).unwrap(), 0);
     }
 
     #[test]

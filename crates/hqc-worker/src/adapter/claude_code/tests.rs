@@ -178,7 +178,6 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         runtime_session_id: Some(claude_session.to_string()),
         system_prompt: None,
         disallowed_tools: vec![],
-        restricted: false,
         auto_approve: false,
         session_token: crate::token::Secret::new("st"),
         ask_timeout_s: 600,
@@ -1057,30 +1056,11 @@ async fn command_line_carries_session_restrictions() {
     assert_eq!(after("--append-system-prompt"), ["Answer in Russian."]);
     assert_eq!(after("--setting-sources"), ["user,local"]);
     assert_eq!(after("--permission-mode"), ["default"]);
-    assert!(!args.contains(&"--restricted".to_string()));
-    a.kill().await.unwrap();
-
-    // Restricted: `--restricted` instead of the settings files.
-    s.restricted = true;
-    s.disallowed_tools.clear();
-    s.system_prompt = None;
-    a.start(&s).await.unwrap();
-    let args = claude.commands()[1].args.clone();
-    assert!(args.contains(&"--restricted".to_string()), "{args:?}");
-    for absent in ["--setting-sources", "--append-system-prompt"] {
-        assert!(!args.contains(&absent.to_string()), "{absent}: {args:?}");
-    }
-    // Restricted or not, the native messaging tools stay off.
-    let i = args.iter().position(|a| a == "--disallowedTools").unwrap();
-    assert_eq!(args[i + 1..i + 3], ["ListAgents", "SendMessage"]);
-    assert!(args
-        .windows(2)
-        .any(|w| w == ["--permission-mode", "default"]));
     a.kill().await.unwrap();
 }
 
-/// T12 (SPEC §8.1, §14): `[permissions]` reach the CLI as `--settings` on every start,
-/// restricted included; a session in auto gets `--permission-mode auto` (T38), the others the
+/// T12 (SPEC §8.1, §14): `[permissions]` reach the CLI as `--settings` on every start; a
+/// session in auto gets `--permission-mode auto` (T38), the others the
 /// CLI's ask mode.
 #[tokio::test]
 async fn command_line_carries_permissions() {
@@ -1115,10 +1095,6 @@ async fn command_line_carries_permissions() {
     a.start(&s).await.unwrap();
     assert_eq!(settings(0), want);
     a.kill().await.unwrap();
-    s.restricted = true;
-    a.start(&s).await.unwrap();
-    assert_eq!(settings(1), want, "restricted keeps --settings");
-    a.kill().await.unwrap();
 
     // Both lists empty: only voice off.
     s.environment = with_permissions(Permissions {
@@ -1126,7 +1102,7 @@ async fn command_line_carries_permissions() {
         ..Permissions::default()
     });
     a.start(&s).await.unwrap();
-    assert_eq!(settings(2), json!({"voiceEnabled": false}));
+    assert_eq!(settings(1), json!({"voiceEnabled": false}));
     a.kill().await.unwrap();
 
     // The worker config gives the CLI's ask mode; the session's mode picks the flag (T38).
@@ -1156,8 +1132,6 @@ async fn command_line_carries_permissions() {
     s.permission_mode = PermissionMode::Ask;
     assert_eq!(mode(&a, &s), "manual");
     s.permission_mode = PermissionMode::Auto;
-    assert_eq!(mode(&a, &s), "auto", "restricted too");
-    s.restricted = false;
     assert_eq!(mode(&a, &s), "auto");
     // The deny list goes with auto as with ask.
     assert!(a
@@ -1353,8 +1327,7 @@ environment = "infra"
 }
 
 /// SPEC §8.1, §14: a session in a folder whose environment has `project_settings` reads the
-/// project setting source too; a session elsewhere on the same worker does not, and a
-/// restricted one stays `--restricted` with no `--setting-sources`.
+/// project setting source too; a session elsewhere on the same worker does not.
 #[tokio::test]
 async fn command_line_reads_project_settings_by_the_environment() {
     let root = tempfile::tempdir().unwrap();
@@ -1384,10 +1357,9 @@ environment = "mine"
         events: mpsc::channel(1).0,
         proc: None,
     };
-    let args = |dir: &str, restricted: bool| {
+    let args = |dir: &str| {
         let mut s = spec(Uuid::now_v7(), &root.join(dir), Uuid::new_v4());
         s.environment = cfg.environment(&s.workspace);
-        s.restricted = restricted;
         a.command(&s, &Uuid::nil(), Launch::New, None, None).args
     };
     let sources = |args: &[String]| {
@@ -1397,25 +1369,16 @@ environment = "mine"
     };
 
     assert_eq!(
-        sources(&args("mine", false)).as_deref(),
+        sources(&args("mine")).as_deref(),
         Some("user,project,local")
     );
-    assert_eq!(
-        sources(&args("other", false)).as_deref(),
-        Some("user,local")
-    );
-    let restricted = args("mine", true);
-    assert!(
-        restricted.contains(&"--restricted".to_string()),
-        "{restricted:?}"
-    );
-    assert_eq!(sources(&restricted), None, "{restricted:?}");
+    assert_eq!(sources(&args("other")).as_deref(), Some("user,local"));
 }
 
 /// SPEC 0.129: a session in allow_all starts with `--permission-mode bypassPermissions`; with
-/// `[permissions] allow_all` every process of a session that is not restricted gets
-/// `--allow-dangerously-skip-permissions`, so that a switch to allow_all takes (the CLI
-/// refuses the flag together with `--restricted`); without it none does, `allow_auto` or not.
+/// `[permissions] allow_all` every process of a session gets
+/// `--allow-dangerously-skip-permissions`, so that a switch to allow_all takes; without it none
+/// does, `allow_auto` or not.
 #[test]
 fn allow_all_starts_in_bypass_permissions() {
     use crate::permissions::{PermissionMode, Permissions};
@@ -1460,9 +1423,6 @@ fn allow_all_starts_in_bypass_permissions() {
         s.permission_mode = m;
         assert!(allows(&args(&s)), "{m:?}: with allow_all");
     }
-    s.restricted = true;
-    assert!(!allows(&args(&s)), "never with --restricted");
-    s.restricted = false;
     s.environment = with_permissions(Permissions {
         allow_auto: false,
         allow_all: true,
@@ -1476,7 +1436,7 @@ fn allow_all_starts_in_bypass_permissions() {
 #[test]
 fn allow_all_switches_as_bypass_permissions() {
     use crate::permissions::PermissionMode;
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let Action::Write(v) = core.set_permission_mode(PermissionMode::AllowAll) else {
         panic!("not a write");
     };
@@ -1513,7 +1473,7 @@ fn permission_mode_switch_in_the_stream() {
         .collect();
     assert_eq!(sent, ["auto", "default"]);
 
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     for (mode, want) in [
         (PermissionMode::Auto, "auto"),
         (PermissionMode::Ask, "default"),
@@ -1556,7 +1516,7 @@ fn permission_mode_switch_in_the_stream() {
     assert_eq!(requests, 1);
 
     // The CLI's answer to our request reports the mode too; a refusal changes nothing.
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let ok = r#"{"type":"control_response","response":{"subtype":"success","request_id":"hqc-mode-1","response":{"mode":"auto"}}}"#;
     assert_eq!(
         core.on_line(ok),
@@ -1651,7 +1611,7 @@ async fn adapter_switches_the_model_of_a_running_process() {
     h.adapter.kill().await.unwrap();
     h.adapter.set_model("haiku").await.unwrap();
 
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let ok = r#"{"type":"control_response","response":{"subtype":"success","request_id":"hqc-model-1","response":{"model":"claude-sonnet-5-5"}}}"#;
     assert!(core.on_line(ok).is_empty(), "{ok}");
     let a = core.on_line(
@@ -2192,7 +2152,7 @@ async fn a_cancel_the_cli_does_not_answer_is_an_error() {
 #[test]
 fn an_unanswered_cancel_leaves_a_late_cancelled_input_dropped() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -2328,7 +2288,7 @@ fn a_lost_transcript_write_is_a_feed_line() {
             r#"{{"type":"system","subtype":"session_writes_lost","error_code":"{code}","lost":{lost},"uuid":"4f0e2d3c-1b2a-4c5d-8e9f-0a1b2c3d4e5f"}}"#
         )
     };
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let lines = |core: &mut Core, l: String| system_events(&core.on_line(&l));
     assert_eq!(
         lines(&mut core, line("ENOSPC", r#"["transcript","global_config"]"#)),
@@ -2416,7 +2376,7 @@ async fn every_process_gets_initialize_first() {
 /// `commands_changed` replaces it.
 #[test]
 fn the_answer_to_initialize_gives_the_commands() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let init = writes(&[core.initialize()]);
     let id = init[0]["request_id"].as_str().unwrap();
     let error = json!({"type": "control_response", "response": {"subtype": "error", "request_id": id,
@@ -2496,7 +2456,7 @@ fn the_answer_to_initialize_gives_the_commands() {
 /// the hub refuses.
 #[test]
 fn the_commands_reported_are_what_the_hub_keeps() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut names = vec!["x".repeat(101), "y".repeat(100)];
     names.extend((0..600).map(|i| format!("c{i}")));
     let changed = json!({"type": "system", "subtype": "commands_changed",
@@ -2535,8 +2495,8 @@ fn a_new_conversation_lasts_until_its_first_model_turn_ends() {
         }
         v.to_string()
     };
-    assert!(!Core::new(sid, false).fresh(), "a resumed conversation");
-    let mut core = Core::new(sid, false).with_new_conversation(true);
+    assert!(!Core::new(sid).fresh(), "a resumed conversation");
+    let mut core = Core::new(sid).with_new_conversation(true);
     assert!(core.fresh());
     core.on_line(&result(None));
     assert!(!core.fresh(), "the first model turn ended");
@@ -2580,7 +2540,7 @@ fn clear_moves_the_session_to_a_new_transcript() {
         v.to_string()
     };
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let mut actions = Vec::new();
     written(&mut core, sid, "Reply with exactly: ONE");
     for l in [
@@ -2709,7 +2669,7 @@ fn writes(actions: &[Action]) -> Vec<Value> {
 #[test]
 fn session_rule_answers_repeats_itself() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
 
     let a = core.on_line(&can_use_tool_line(&fx, "r1", None));
     assert_eq!(approvals(&a), 1);
@@ -2748,7 +2708,7 @@ fn session_rule_answers_repeats_itself() {
     assert_eq!((approvals(&a), writes(&a).len()), (1, 0));
 
     // A new process starts with no rules.
-    let mut fresh = Core::new(Uuid::now_v7(), false);
+    let mut fresh = Core::new(Uuid::now_v7());
     assert_eq!(
         approvals(&fresh.on_line(&can_use_tool_line(&fx, "r6", None))),
         1
@@ -2756,25 +2716,12 @@ fn session_rule_answers_repeats_itself() {
 }
 
 #[test]
-fn approval_errors_and_restricted_always() {
+fn approval_errors() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), true);
-    let a = core.on_line(&can_use_tool_line(&fx, "r1", None));
-    // Restricted: no `always` offered.
-    let ids: Vec<String> = match &a[0] {
-        Action::Emit(AdapterEvent::Event(e)) => match &e.kind {
-            EventKind::ApprovalRequest { options, .. } => {
-                options.iter().map(|o| o.id.clone()).collect()
-            }
-            _ => panic!(),
-        },
-        _ => panic!(),
-    };
-    assert_eq!(ids, ["once", "session", "deny"]);
+    let mut core = Core::new(Uuid::now_v7());
+    core.on_line(&can_use_tool_line(&fx, "r1", None));
     assert!(core.answer_approval("r1", "bogus", None).is_err());
     assert!(core.answer_approval("nope", "once", None).is_err());
-    // `always`, not offered in restricted mode, is refused and the request stays open.
-    assert!(core.answer_approval("r1", "always", None).is_err());
     assert_eq!(core.session_rules(), 0);
     let w = writes(&core.answer_approval("r1", "session", None).unwrap());
     assert!(w[0]["response"]["response"]
@@ -2786,8 +2733,7 @@ fn approval_errors_and_restricted_always() {
 }
 
 /// A request carries its call's arguments also when a subagent asks (SPEC 0.207), and an
-/// option's grant is the rules the answer acts on: restricted, `session` still lists them and
-/// there is no `always`.
+/// option's grant is the rules the answer acts on.
 #[test]
 fn a_request_carries_the_call_and_the_grants() {
     let fx = fixture!("permission-allow");
@@ -2798,7 +2744,7 @@ fn a_request_carries_the_call_and_the_grants() {
     v["request_id"] = json!("r1");
     v["request"]["agent_id"] = json!("a8b8fdc3b4a031d4f");
     let want = args_preview("Bash", &v["request"]["input"]);
-    let mut core = Core::new(Uuid::now_v7(), true);
+    let mut core = Core::new(Uuid::now_v7());
     let a = core.on_line(&v.to_string());
     let (args, options) = match &a[0] {
         Action::Emit(AdapterEvent::Event(e)) => match &e.kind {
@@ -2812,7 +2758,6 @@ fn a_request_carries_the_call_and_the_grants() {
         _ => panic!(),
     };
     assert_eq!(args, Some(want));
-    assert!(options.iter().all(|o| o.id != "always"));
     assert_eq!(
         grant_of(&options, "session").unwrap().rules,
         ["Bash(touch hqc-marker-once *)"]
@@ -2876,12 +2821,12 @@ fn always_is_not_offered_for_denied_calls() {
     assert!(line.contains("git push origin master"), "{line}");
 
     // Without a policy the same request offers `always`.
-    let mut plain = Core::new(Uuid::now_v7(), false);
+    let mut plain = Core::new(Uuid::now_v7());
     let (ids, hint) = approval_of(&plain.on_line(&line));
     assert_eq!(ids, ["once", "session", "always", "deny"]);
     assert_eq!(hint, None);
 
-    let mut core = Core::new(Uuid::now_v7(), false).with_policy(policy(&[], &["Bash(git push:*)"]));
+    let mut core = Core::new(Uuid::now_v7()).with_policy(policy(&[], &["Bash(git push:*)"]));
     let a = core.on_line(&line);
     assert_eq!(approvals(&a), 0);
     let w = writes(&a);
@@ -2912,7 +2857,7 @@ fn folder_rules_in_can_use_tool() {
     let rules = crate::permissions::FolderRules::default();
     rules.set(&["Bash(python3 *)".into(), "Bash(git push *)".into()]);
     let root = std::path::PathBuf::from("/w/proj");
-    let mut core = Core::new(Uuid::now_v7(), false)
+    let mut core = Core::new(Uuid::now_v7())
         .with_policy(policy(&[], &["Bash(git push:*)"]))
         .with_folder(rules.clone(), root);
     let allowed = |a: &[Action]| {
@@ -2972,7 +2917,7 @@ fn folder_rules_in_can_use_tool() {
 }
 
 /// An MCP tool's approval offers "all tools of this server" for the session, and as a folder
-/// rule when the session has a folder and is not restricted; answering the session one allows
+/// rule when the session has a folder; answering the session one allows
 /// the server's other tools without a card and not another server's.
 #[test]
 fn an_mcp_server_is_allowed_whole() {
@@ -2981,35 +2926,30 @@ fn an_mcp_server_is_allowed_whole() {
             "subtype": "can_use_tool", "tool_name": tool, "input": {}}})
         .to_string()
     };
-    let with_folder = |restricted: bool| {
-        Core::new(Uuid::now_v7(), restricted).with_folder(
+    let with_folder = || {
+        Core::new(Uuid::now_v7()).with_folder(
             crate::permissions::FolderRules::default(),
             std::path::PathBuf::from("/w/proj"),
         )
     };
     let ids = |core: &mut Core, tool: &str| approval_of(&core.on_line(&mcp("r", tool))).0;
 
-    let mut core = with_folder(false);
+    let mut core = with_folder();
     assert_eq!(
         ids(&mut core, "mcp__srv__one"),
         ["once", "session", "server_session", "server_always", "deny"]
     );
-    // Not an MCP tool, no folder, restricted: fewer options.
+    // Not an MCP tool, no folder: fewer options.
     assert!(!ids(&mut core, "Edit")
         .iter()
         .any(|i| i.starts_with("server_")));
-    let mut core = Core::new(Uuid::now_v7(), false);
-    assert_eq!(
-        ids(&mut core, "mcp__srv__one"),
-        ["once", "session", "server_session", "deny"]
-    );
-    let mut core = with_folder(true);
+    let mut core = Core::new(Uuid::now_v7());
     assert_eq!(
         ids(&mut core, "mcp__srv__one"),
         ["once", "session", "server_session", "deny"]
     );
     // A request only a person may answer offers no standing answer (SPEC §8.1).
-    let mut core = with_folder(false);
+    let mut core = with_folder();
     let line = json!({"type": "control_request", "request_id": "h", "request": {
         "subtype": "can_use_tool", "tool_name": "mcp__srv__one", "input": {},
         "requires_user_interaction": true}})
@@ -3021,20 +2961,20 @@ fn an_mcp_server_is_allowed_whole() {
     }
     assert_eq!(core.session_rules(), 0);
     assert!(core.answer_approval("h", "once", None).is_ok());
-    let mut core = with_folder(true);
+    let mut core = Core::new(Uuid::now_v7());
     ids(&mut core, "mcp__srv__one");
     assert!(core.answer_approval("r", "server_always", None).is_err());
     assert!(core.answer_approval("r", "server_session", None).is_ok());
     // A name another server's tool could share (`hqc_`'s `x`, `a__b`'s `x`) offers no
     // answer for the whole server.
-    let mut core = with_folder(false);
+    let mut core = with_folder();
     for tool in ["mcp__hqc___x", "mcp___a__x", "mcp__a__b__x"] {
         assert_eq!(ids(&mut core, tool), ["once", "session", "deny"], "{tool}");
         assert!(core.answer_approval("r", "server_session", None).is_err());
         assert!(core.answer_approval("r", "deny", None).is_ok());
     }
 
-    let mut core = with_folder(false);
+    let mut core = with_folder();
     ids(&mut core, "mcp__srv__one");
     let a = core.answer_approval("r", "server_session", None).unwrap();
     assert_eq!(writes(&a)[0]["response"]["response"]["behavior"], "allow");
@@ -3046,7 +2986,7 @@ fn an_mcp_server_is_allowed_whole() {
 
     // `server_always` is allowed the same way; an answer for a tool that is not an MCP one
     // is refused and the request stays open.
-    let mut core = with_folder(false);
+    let mut core = with_folder();
     ids(&mut core, "mcp__srv__one");
     core.answer_approval("r", "server_always", None).unwrap();
     assert_eq!(approvals(&core.on_line(&mcp("r2", "mcp__srv__two"))), 0);
@@ -3060,8 +3000,8 @@ fn an_mcp_server_is_allowed_whole() {
 #[test]
 fn approval_carries_policy_hint() {
     let fx = fixture!("always-git-push", "2.1.308");
-    let mut core = Core::new(Uuid::now_v7(), false)
-        .with_policy(policy(&["Bash(cargo test:*)"], &["Bash(sudo:*)"]));
+    let mut core =
+        Core::new(Uuid::now_v7()).with_policy(policy(&["Bash(cargo test:*)"], &["Bash(sudo:*)"]));
     let a = core.on_line(&can_use_tool_line(&fx, "r1", Some("cargo test -p x")));
     assert_eq!(approval_of(&a).1, Some(hqc_proto::event::PolicyHint::Allow));
     let a = core.on_line(&can_use_tool_line(&fx, "r2", Some("touch x")));
@@ -3084,7 +3024,7 @@ fn approval_carries_policy_hint() {
 #[test]
 fn cli_denial_becomes_a_system_event() {
     let fx = fixture!("settings-deny", "2.1.308");
-    let mut core = Core::new(Uuid::now_v7(), false)
+    let mut core = Core::new(Uuid::now_v7())
         .with_policy(policy(&["Bash(git status:*)"], &["Bash(git push:*)"]));
     let mut all = Vec::new();
     for l in fx.stream.lines() {
@@ -3103,7 +3043,7 @@ fn cli_denial_becomes_a_system_event() {
             EventKind::ToolResult { error: true, result_preview, .. } if result_preview.contains("has been denied")))));
 
     // A classifier refusal (mode auto) is reported, but not as the worker's policy.
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let a = core.on_line(
         r#"{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"t","decision_reason_type":"classifier","message":"Blocked."}"#,
     );
@@ -3120,7 +3060,7 @@ fn clarify_cancel_and_multi() {
         .into_iter()
         .find(|v| v["type"] == "control_request")
         .unwrap();
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     core.on_line(&req.to_string());
     let rid = req["request_id"].as_str().unwrap();
     // The hub cancelled: empty answers → deny.
@@ -3149,7 +3089,7 @@ fn clarify_cancel_and_multi() {
 /// "Other", or the labels joined with ", " (cc_remote docs/SPEC.md §2.11).
 #[test]
 fn clarify_question_in_full_and_free_text() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let req = json!({"type": "control_request", "request_id": "q1", "request": {
         "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "Pick a color", "header": "Color", "multiSelect": false, "options": [
@@ -3238,7 +3178,7 @@ fn a_request_only_a_person_may_answer_reaches_the_card() {
     ];
 
     // A session rule.
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     core.on_line(&can_use_tool_line(&fx, "r0", None));
     core.answer_approval("r0", "session", None).unwrap();
     assert_eq!(
@@ -3263,7 +3203,7 @@ fn a_request_only_a_person_may_answer_reaches_the_card() {
     let rules = crate::permissions::FolderRules::default();
     rules.set(&["Bash(touch *)".into()]);
     let mut core =
-        Core::new(Uuid::now_v7(), false).with_folder(rules, std::path::PathBuf::from("/w/proj"));
+        Core::new(Uuid::now_v7()).with_folder(rules, std::path::PathBuf::from("/w/proj"));
     let a = core.on_line(&can_use_tool_line(&fx, "f0", None));
     assert_eq!((approvals(&a), writes(&a).len()), (0, 1));
     for (i, (k, v)) in only.iter().enumerate() {
@@ -3274,7 +3214,7 @@ fn a_request_only_a_person_may_answer_reaches_the_card() {
         assert!(p.get("rule_suggestions").is_none(), "{k}: {p}");
     }
     // Any other request is no person's only.
-    let mut plain = Core::new(Uuid::now_v7(), false);
+    let mut plain = Core::new(Uuid::now_v7());
     let p = approval_wire(&plain.on_line(&can_use_tool_line(&fx, "p1", None)));
     assert!(p.get("human_only").is_none(), "{p}");
 }
@@ -3284,7 +3224,7 @@ fn a_request_only_a_person_may_answer_reaches_the_card() {
 #[test]
 fn approval_carries_the_reason_and_the_tools_name() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let p = approval_wire(&core.on_line(&patched(&fx, "r1", |r| {
         r["decision_reason"] = json!("Permission rule 'Bash(touch:*)' requires approval");
         r["display_name"] = json!("Shell");
@@ -3319,7 +3259,7 @@ fn approval_carries_the_reason_and_the_tools_name() {
 #[test]
 fn an_ask_rule_names_itself_on_the_card() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     // The request as 2.1.329 sent it for an `Artifact` call under the ask rule `Artifact`.
     let p = approval_wire(&core.on_line(&patched(&fx, "r1", |r| {
         r["decision_reason_type"] = json!("rule");
@@ -3370,7 +3310,7 @@ fn an_ask_rule_names_itself_on_the_card() {
 #[test]
 fn an_ask_rule_marks_the_request() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let rule = approval_wire(&core.on_line(&patched(&fx, "r1", |r| {
         r["decision_reason_type"] = json!("rule");
     })));
@@ -3401,7 +3341,7 @@ fn an_ask_rule_marks_the_request() {
 #[test]
 fn a_safety_check_marks_the_request() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let typed = approval_wire(&core.on_line(&patched(&fx, "r1", |r| {
         r["decision_reason_type"] = json!("safetyCheck");
     })));
@@ -3463,7 +3403,7 @@ fn withdraw(request_id: &str) -> String {
 #[test]
 fn a_withdrawn_request_closes_its_card() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     core.on_line(&can_use_tool_line(&fx, "r1", None));
     let a = core.on_line(&withdraw("r1"));
     assert_eq!(
@@ -3515,7 +3455,7 @@ fn ask_line(request_id: &str) -> String {
 fn a_request_withdrawn_by_stop_is_stopped() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&can_use_tool_line(&fx, "r1", None));
     core.on_line(&ask_line("q1"));
@@ -3544,7 +3484,7 @@ fn a_request_withdrawn_by_stop_is_stopped() {
 fn a_background_subagents_request_withdrawn_under_stop_is_withdrawn() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     play(
         &mut core,
@@ -3568,7 +3508,7 @@ fn a_background_subagents_request_withdrawn_under_stop_is_withdrawn() {
 fn a_request_withdrawn_after_no_is_stopped_until_the_result() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&can_use_tool_line(&fx, "r1", None));
     core.on_line(&ask_line("q1"));
@@ -3621,7 +3561,7 @@ fn clarify_wire(actions: &[Action]) -> Value {
 /// it open.
 #[test]
 fn an_mcp_servers_form_is_a_question_card() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let form = json!({
         "requested_schema": {"type": "object", "required": ["region"], "properties": {
             "keep": {"type": "boolean", "description": "Keep the old release"},
@@ -3694,7 +3634,7 @@ fn an_mcp_servers_form_is_a_question_card() {
 /// a URL are answered `cancel` at once, with a `system elicitation_unsupported` line.
 #[test]
 fn an_mcp_servers_link_and_a_form_hqc_cannot_ask() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let a = core.on_line(&elicitation(
         "e1",
         json!({"mode": "url", "url": "https://github.com/login/device", "elicitation_id": "x"}),
@@ -3753,7 +3693,7 @@ fn an_mcp_servers_link_and_a_form_hqc_cannot_ask() {
 /// description as 1024; the field's name, the key of the answer, is kept whole.
 #[test]
 fn an_mcp_servers_long_message_is_cut() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let long = "m".repeat(10 * 1024);
     let name = "n".repeat(2 * 1024);
     let a = core.on_line(&elicitation(
@@ -3786,7 +3726,7 @@ fn an_mcp_servers_long_message_is_cut() {
 /// elicitation_unsupported` line, and gives no card.
 #[test]
 fn an_mcp_servers_request_over_256_kib_is_cancelled() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let values: Vec<String> = (0..300)
         .map(|i| format!("{i:04}{}", "v".repeat(1020)))
         .collect();
@@ -3819,7 +3759,7 @@ fn an_mcp_servers_request_over_256_kib_is_cancelled() {
 /// cut on a char boundary and gets the truncation mark.
 #[test]
 fn clarify_option_previews() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let x = |n: usize| "x".repeat(n);
     // "é" is two bytes across the limit: the cut drops it whole.
     let long = format!("{}é tail", x(OPTION_PREVIEW_LIMIT - 1));
@@ -3873,7 +3813,7 @@ fn clarify_option_previews() {
 fn deny_is_the_tabs_no() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     core.input(&SessionInput {
         session_id: sid,
         event_id: Uuid::now_v7(),
@@ -3955,7 +3895,7 @@ fn deny_is_the_tabs_no() {
 fn no_cancels_the_other_open_request() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&can_use_tool_line(&fx, "r1", None));
     core.on_line(&can_use_tool_line(&fx, "r2", Some("touch other")));
@@ -3981,7 +3921,7 @@ fn no_cancels_the_other_open_request() {
 fn turn_end_cancels_only_the_main_agents_requests() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&can_use_tool_line(&fx, "main", None));
     let mut sub: Value = serde_json::from_str(&can_use_tool_line(
@@ -4015,7 +3955,7 @@ fn turn_end_cancels_only_the_main_agents_requests() {
 fn turn_end_cancels_a_foreground_subagents_request() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     play(
         &mut core,
@@ -4051,7 +3991,7 @@ fn turn_end_cancels_a_foreground_subagents_request() {
 fn no_to_a_background_subagent_does_not_interrupt() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     play(
         &mut core,
@@ -4086,7 +4026,7 @@ fn no_to_a_background_subagent_does_not_interrupt() {
 #[test]
 fn end_of_turn_status_names_its_input() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     for _ in 0..2 {
         let input = started(&mut core, sid);
         let evs = emitted(core.on_line(
@@ -4111,7 +4051,7 @@ fn end_of_turn_status_names_its_input() {
 #[test]
 fn an_interrupted_answer_is_marked_and_the_turn_says_so() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = started(&mut core, sid);
     let a = play(
         &mut core,
@@ -4158,7 +4098,7 @@ fn an_interrupted_answer_is_marked_and_the_turn_says_so() {
 #[test]
 fn an_interrupted_turn_without_tokens_gives_no_usage_line() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let a = play(
         &mut core,
@@ -4191,7 +4131,7 @@ fn an_interrupted_turn_without_tokens_gives_no_usage_line() {
 /// `session_tokens` of every `usage` the `result` line `r` makes, as the wire shows it.
 fn session_tokens_of(r: Value) -> Vec<Option<u64>> {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     events(&emitted(core.on_line(&r.to_string())))
         .into_iter()
@@ -4231,7 +4171,7 @@ fn usage_carries_the_session_tokens_of_model_usage() {
 fn a_turn_that_ended_early_says_why() {
     let sid = Uuid::now_v7();
     let end = |fields: Value| {
-        let mut core = Core::new(sid, false);
+        let mut core = Core::new(sid);
         started(&mut core, sid);
         let mut r = json!({"type": "result", "num_turns": 1, "total_cost_usd": 0.001,
             "usage": {"input_tokens": 4, "output_tokens": 2}});
@@ -4303,7 +4243,7 @@ fn a_turn_that_ended_early_says_why() {
 #[test]
 fn a_turn_the_cli_starts_by_itself_can_be_stopped() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     play(
         &mut core,
@@ -4332,7 +4272,7 @@ fn a_turn_the_cli_starts_by_itself_can_be_stopped() {
 #[test]
 fn a_turn_the_cli_starts_by_itself_is_running() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let running = |a: Vec<Action>| -> usize {
         events(&emitted(a))
@@ -4370,7 +4310,7 @@ fn a_turn_the_cli_starts_by_itself_is_running() {
 #[test]
 fn a_turn_the_cli_starts_by_itself_names_no_input() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     play(
         &mut core,
@@ -4437,7 +4377,7 @@ fn a_turn_the_cli_starts_by_itself_names_no_input() {
 #[test]
 fn an_input_during_a_turn_the_cli_starts_by_itself_keeps_its_last_text() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(sid, "Run `sleep 5` in the background.");
     let b = user_input(sid, "Reply with the single word PONG.");
     let init = json!({"type": "system", "subtype": "init", "model": "claude-haiku-5-5",
@@ -4504,7 +4444,7 @@ fn an_input_during_a_turn_the_cli_starts_by_itself_keeps_its_last_text() {
 #[test]
 fn a_new_request_drops_the_text_of_an_abandoned_attempt() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let ev = |e: Value| {
         json!({"type": "stream_event", "parent_tool_use_id": null, "event": e,
@@ -4562,7 +4502,7 @@ fn a_new_request_drops_the_text_of_an_abandoned_attempt() {
 #[test]
 fn a_new_request_drops_the_thinking_of_an_abandoned_attempt() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let ev = |e: Value| {
         json!({"type": "stream_event", "parent_tool_use_id": null, "event": e,
@@ -4641,7 +4581,7 @@ fn a_new_request_drops_the_thinking_of_an_abandoned_attempt() {
 #[test]
 fn a_reply_without_a_stream_drops_the_text_of_an_abandoned_attempt() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let ev = |e: Value| {
         json!({"type": "stream_event", "parent_tool_use_id": null, "event": e,
@@ -4723,7 +4663,7 @@ fn a_reply_without_a_stream_drops_the_text_of_an_abandoned_attempt() {
 
 #[test]
 fn control_response_echo_and_unknown_requests() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let echo = r#"{"type":"control_response","response":{"subtype":"success","request_id":"x","response":{"behavior":"allow"}}}"#;
     assert!(core.on_line(echo).is_empty());
     assert!(core.on_line("not json").is_empty());
@@ -4773,7 +4713,7 @@ async fn image_attachments_are_image_blocks() {
     assert_eq!(images.len(), 1);
 
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = SessionInput {
         session_id: sid,
         event_id: Uuid::now_v7(),
@@ -4803,7 +4743,7 @@ async fn image_attachments_are_image_blocks() {
 #[test]
 fn held_text_is_not_final_before_a_tool_call() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = Uuid::now_v7();
     core.input(&SessionInput {
         session_id: sid,
@@ -4861,7 +4801,7 @@ fn held_text_is_not_final_before_a_tool_call() {
 #[test]
 fn nul_never_reaches_an_event() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     core.input(&SessionInput {
         session_id: sid,
         event_id: Uuid::now_v7(),
@@ -4935,7 +4875,7 @@ fn nul_never_reaches_an_event() {
 #[test]
 fn thinking_chunks_are_thinking_deltas() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let chunk = |delta: Value| {
         json!({"type":"stream_event","parent_tool_use_id":null,"event":{
@@ -4973,8 +4913,7 @@ fn thinking_chunks_are_thinking_deltas() {
 
 /// SPEC §8.1: Claude Code's own cross-session messaging by the worker config. By default the
 /// command line is as without these options: `ListAgents` and `SendMessage` disallowed, no
-/// `crossSessionInbound`. `allow_subagent_messages` keeps `SendMessage` (not in restricted
-/// mode) and refuses other sessions' messages; `allow_native_messaging` wins over it: both
+/// `crossSessionInbound`. `allow_subagent_messages` keeps `SendMessage` and refuses other sessions' messages; `allow_native_messaging` wins over it: both
 /// tools, no `crossSessionInbound`.
 #[tokio::test]
 async fn native_messaging_follows_the_worker_config() {
@@ -4983,7 +4922,7 @@ async fn native_messaging_follows_the_worker_config() {
         "hub_url = \"https://h\"\nallowed_roots = [{0:?}]\n",
         work.path().display().to_string()
     );
-    let args = |toml: &str, restricted: bool| -> Vec<String> {
+    let args = |toml: &str| -> Vec<String> {
         let cfg = crate::config::Config::parse(&format!("{base}{toml}")).unwrap();
         let f = ClaudeCodeAdapters::from_config(&cfg, "default".into());
         let a = ClaudeCodeAdapter {
@@ -4993,8 +4932,7 @@ async fn native_messaging_follows_the_worker_config() {
             events: mpsc::channel(1).0,
             proc: None,
         };
-        let mut s = spec(Uuid::now_v7(), work.path(), Uuid::new_v4());
-        s.restricted = restricted;
+        let s = spec(Uuid::now_v7(), work.path(), Uuid::new_v4());
         a.command(&s, &Uuid::nil(), Launch::New, None, None).args
     };
     let disallowed = |args: &[String]| -> Vec<String> {
@@ -5052,25 +4990,14 @@ async fn native_messaging_follows_the_worker_config() {
     ]
     .map(String::from)
     .into();
-    assert_eq!(args("", false), want);
+    assert_eq!(args(""), want);
 
     let subagents = "allow_subagent_messages = true\n";
-    let sub = args(subagents, false);
+    let sub = args(subagents);
     assert_eq!(disallowed(&sub), ["ListAgents"]);
     assert_eq!(settings(&sub)["crossSessionInbound"], "refuse");
-    // `--restricted` does not remove `SendMessage` by itself.
-    let restricted = args(subagents, true);
-    assert!(
-        restricted.contains(&"--restricted".to_string()),
-        "{restricted:?}"
-    );
-    assert_eq!(disallowed(&restricted), ["ListAgents", "SendMessage"]);
-    assert_eq!(settings(&restricted)["crossSessionInbound"], "refuse");
 
-    let on = args(
-        "allow_native_messaging = true\nallow_subagent_messages = true\n",
-        false,
-    );
+    let on = args("allow_native_messaging = true\nallow_subagent_messages = true\n");
     assert_eq!(disallowed(&on), Vec::<String>::new());
     assert_eq!(settings(&on).get("crossSessionInbound"), None, "{on:?}");
 }
@@ -5225,7 +5152,7 @@ async fn a_model_switch_record_is_own() {
 /// names neither window gives nothing.
 #[test]
 fn limits_of_a_rate_limit_event() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794150000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.39,"resetsAt":1794150000,"status":"allowed"},"seven_day":{"utilization":0.23,"resetsAt":1794283200,"status":"allowed"}}},"uuid":"c4eef22b-3339-410d-a1d4-64ea1db4f46e","session_id":"fe2b6ce5-0e5c-46bb-afc3-9c91cd7dff97"}"#;
     let out = core.on_line(line);
     let [Action::Emit(AdapterEvent::Limits(l))] = out.as_slice() else {
@@ -5606,7 +5533,7 @@ async fn local_command_without_echo_is_taken() {
 #[test]
 fn a_result_with_no_model_turn_and_no_tokens_has_no_usage() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     for (tokens, want) in [(0, 0), (12, 1)] {
         started(&mut core, sid);
         let evs = emitted(core.on_line(&format!(
@@ -5625,7 +5552,7 @@ fn a_result_with_no_model_turn_and_no_tokens_has_no_usage() {
 #[test]
 fn a_result_with_no_model_turn_leaves_the_background_cost_to_the_next_turn() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false).with_cost_baseline(Some(cost_state(1.0, 0, 0)));
+    let mut core = Core::new(sid).with_cost_baseline(Some(cost_state(1.0, 0, 0)));
     started(&mut core, sid);
     let usage = usages(core.on_line(
         r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_ms":3,"result":"","total_cost_usd":2.5,"usage":{"input_tokens":0,"output_tokens":0}}"#,
@@ -5669,7 +5596,7 @@ fn a_turn_after_background_spending_carries_the_tokens_behind_its_cost() {
             .collect()
     };
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let plain = cost_tokens(core.on_line(&result(0.1, (1000, 100, 500), (1000, 100, 500), (0, 0))));
     assert_eq!(plain, vec![None]);
@@ -5707,7 +5634,7 @@ fn compact_keeps_its_usage() {
         baseline.is_some_and(|b| (b.total_cost_usd - 0.0032966).abs() < 1e-12),
         "{baseline:?}"
     );
-    let mut core = Core::new(sid, false).with_cost_baseline(baseline);
+    let mut core = Core::new(sid).with_cost_baseline(baseline);
     started(&mut core, sid);
     let actions = play(&mut core, fx.stream);
     let (costs, _) = costs_and_commands(&actions);
@@ -5791,7 +5718,7 @@ fn context_fields(actions: Vec<Action>) -> Vec<(Option<u64>, Option<u64>, Option
 #[test]
 fn the_context_is_the_last_main_response_not_a_subagents() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&response_line(
         1,
@@ -5817,7 +5744,7 @@ fn the_context_is_the_last_main_response_not_a_subagents() {
 #[test]
 fn a_synthetic_line_leaves_the_context_alone() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&response_line(
         1,
@@ -5841,7 +5768,7 @@ fn the_context_limit_is_the_window_less_the_reserve_and_the_margin() {
     let usage = json!({"input_tokens": 1, "output_tokens": 1});
     let run = |result: String| {
         let sid = Uuid::now_v7();
-        let mut core = Core::new(sid, false);
+        let mut core = Core::new(sid);
         started(&mut core, sid);
         core.on_line(&response_line(1, usage.clone(), false));
         context_fields(core.on_line(&result))
@@ -5873,20 +5800,20 @@ fn the_limit_is_found_under_the_requested_model() {
     let entry = json!({"contextWindow": 1_000_000, "maxOutputTokens": 64_000, "canonicalModel": "claude-opus-5-5"});
     let usage = json!({"input_tokens": 1, "output_tokens": 1});
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     core.on_line(&init_line("claude-opus-5-5[1m]"));
     started(&mut core, sid);
     core.on_line(&response_line(1, usage.clone(), false));
     let got = context_fields(core.on_line(&turn_result_as("claude-opus-5-5[1m]", entry.clone())));
     assert_eq!(got, vec![(Some(2), Some(967_000), None)]);
     // No `init`: by `canonicalModel`.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&response_line(1, usage, false));
     let got = context_fields(core.on_line(&turn_result_as("some-provider-id", entry.clone())));
     assert_eq!(got, vec![(Some(2), Some(967_000), None)]);
     // No response of this process: the size is unknown, the limit is not.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     core.on_line(&init_line("claude-opus-5-5[1m]"));
     started(&mut core, sid);
     let got = context_fields(core.on_line(&turn_result_as("claude-opus-5-5[1m]", entry)));
@@ -5900,7 +5827,7 @@ fn the_limit_is_found_under_the_requested_model() {
 fn the_cache_ttl_follows_the_writes_seen() {
     let run = |usage: Value, entry: Value| {
         let sid = Uuid::now_v7();
-        let mut core = Core::new(sid, false);
+        let mut core = Core::new(sid);
         started(&mut core, sid);
         core.on_line(&response_line(1, usage, false));
         context_fields(core.on_line(&turn_result(entry)))[0].2
@@ -5941,7 +5868,7 @@ fn the_cache_ttl_counts_from_the_request() {
     let sid = Uuid::now_v7();
     let near = |ttl: Option<u64>, full: u64| ttl.is_some_and(|t| t <= full && t + 30 >= full);
     // A response seen from its first line, which started 100 s before the result.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&response_line(1, hour.clone(), false));
     core.rewind_response(Duration::from_secs(100));
@@ -5950,7 +5877,7 @@ fn the_cache_ttl_counts_from_the_request() {
         3500
     ));
     // The `message_start` came first: its time stands, the later line does not restart it.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(
         r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}}}"#,
@@ -5962,7 +5889,7 @@ fn the_cache_ttl_counts_from_the_request() {
         3500
     ));
     // Past the TTL: 0.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&response_line(1, hour, false));
     core.rewind_response(Duration::from_secs(4000));
@@ -5977,7 +5904,7 @@ fn the_cache_ttl_counts_from_the_request() {
 #[test]
 fn the_context_takes_the_output_count_of_the_message_delta() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(
         r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}}}"#,
@@ -6015,7 +5942,7 @@ fn the_context_takes_the_output_count_of_the_message_delta() {
 #[test]
 fn the_context_after_a_compaction_is_its_post_tokens() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let hour = json!({"input_tokens": 80_000, "output_tokens": 20,
         "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 80_000}});
@@ -6049,7 +5976,7 @@ fn the_context_after_a_compaction_is_its_post_tokens() {
 #[test]
 fn a_clear_forgets_the_context() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&response_line(
         1,
@@ -6120,7 +6047,7 @@ const COMPACT_BOUNDARY: &str = r#"{"type":"system","subtype":"compact_boundary",
 #[test]
 fn a_compactions_usage_carries_the_growth_of_model_usage() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let turn = usage_tokens(core.on_line(
         r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":900,"result":"ok","total_cost_usd":0.0017356,"usage":{"input_tokens":16961,"output_tokens":79},"modelUsage":{"claude-haiku-5-5":{"inputTokens":16961,"outputTokens":79,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.0017356}}}"#,
@@ -6140,7 +6067,7 @@ fn a_compactions_usage_carries_the_growth_of_model_usage() {
 #[test]
 fn a_resumed_compactions_tokens_start_from_the_last_cost_state() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false).with_cost_baseline(Some(cost_state(0.0017356, 16961, 79)));
+    let mut core = Core::new(sid).with_cost_baseline(Some(cost_state(0.0017356, 16961, 79)));
     started(&mut core, sid);
     core.on_line(COMPACT_BOUNDARY);
     let compaction = usage_tokens(core.on_line(&compaction_result(0.0043673, 35298, 1675)));
@@ -6157,7 +6084,7 @@ fn a_resumed_compactions_tokens_start_from_the_last_cost_state() {
 #[test]
 fn a_compactions_tokens_sum_the_models_and_carry_the_background_spending() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(
         r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":900,"result":"ok","total_cost_usd":0.0017356,"usage":{"input_tokens":16961,"output_tokens":79},"modelUsage":{"claude-haiku-5-5":{"inputTokens":16961,"outputTokens":79,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.0017356}}}"#,
@@ -6185,7 +6112,7 @@ fn a_compactions_tokens_sum_the_models_and_carry_the_background_spending() {
 #[test]
 fn a_compaction_after_clear_counts_its_tokens_from_the_new_conversation() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(
         r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":900,"result":"ok","total_cost_usd":0.0017356,"usage":{"input_tokens":16961,"output_tokens":79},"modelUsage":{"claude-haiku-5-5":{"inputTokens":16961,"outputTokens":79,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.0017356}}}"#,
@@ -6217,7 +6144,7 @@ fn a_compaction_after_clear_counts_its_tokens_from_the_new_conversation() {
 fn a_subagents_request_is_cancelled_when_it_ends() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     play(
         &mut core,
@@ -6308,7 +6235,7 @@ fn turn_cost_is_the_growth_of_the_session_total() {
     // The set has no transcript of its own: it is `cost-resume`'s first process.
     let stream =
         include_str!("../../../../hqc-claude-jsonl/fixtures/stream-cost-turns-2.1.308.jsonl");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let (costs, commands) = costs_and_commands(&play(&mut core, stream));
     assert_eq!(costs, [(0.00216749, 0.00216749), (0.0018188, 0.00398629)]);
     assert_eq!(commands.len(), 1, "init twice, one report");
@@ -6335,7 +6262,7 @@ fn turn_cost_is_the_growth_of_the_session_total() {
 fn output_tokens_are_counted_per_response() {
     let stream =
         include_str!("../../../../hqc-claude-jsonl/fixtures/stream-cost-turns-2.1.308.jsonl");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut turns = Vec::new();
     for l in stream.lines() {
         core.on_line(l);
@@ -6359,7 +6286,7 @@ fn output_tokens_are_counted_per_response() {
 /// `message_delta` leaves nothing that the next one's count is reduced by.
 #[test]
 fn output_tokens_count_while_the_response_is_written() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let ev = |e: Value| json!({"type":"stream_event","parent_tool_use_id":null,"event":e});
     let delta = |d: Value| ev(json!({"type":"content_block_delta","index":0,"delta":d}));
     let start = ev(json!({"type":"message_start","message":{}})).to_string();
@@ -6390,13 +6317,13 @@ fn resumed_turn_cost_starts_from_the_last_cost_state() {
     let fx = fixture!("cost-resume", "2.1.308");
     let baseline = hqc_claude_jsonl::last_cost_state(before_resume(fx.transcript));
     assert_eq!(baseline.map(|b| b.total_cost_usd), Some(0.00398629));
-    let mut core = Core::new(Uuid::now_v7(), false).with_cost_baseline(baseline);
+    let mut core = Core::new(Uuid::now_v7()).with_cost_baseline(baseline);
     let (costs, _) = costs_and_commands(&play(&mut core, fx.stream));
     assert_eq!(costs, [(0.00034981, 0.0043361)]);
 
     // A total below the baseline (a CLI that did not carry the cost over) is not negative,
     // and the next turn is counted from the higher of the two.
-    let mut core = Core::new(Uuid::now_v7(), false).with_cost_baseline(Some(cost_state(1.0, 0, 0)));
+    let mut core = Core::new(Uuid::now_v7()).with_cost_baseline(Some(cost_state(1.0, 0, 0)));
     let (costs, _) = costs_and_commands(&play(&mut core, fx.stream));
     assert_eq!(costs, [(0.0, 0.0043361)]);
     let result = fx
@@ -6449,7 +6376,7 @@ fn command_list_is_reported_when_it_changes() {
     let fx = fixture!("cost-resume", "2.1.308");
     let init = fx.stream.lines().find(|l| l.contains("\"init\"")).unwrap();
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     written(&mut core, sid, "x");
     assert_eq!(costs_and_commands(&core.on_line(init)).1.len(), 1);
     assert!(
@@ -6509,7 +6436,7 @@ fn written(core: &mut Core, sid: Uuid, text: &str) -> Uuid {
 #[test]
 fn background_task_notification_is_a_system_event() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let stream = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","role":"assistant","content":[{"type":"text","text":"WAITING"}]},"parent_tool_use_id":null,"uuid":"6f1d0c3e-3c2f-4a55-9d0e-1a2b3c4d5e6f"}
 {"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.0073724,"usage":{"input_tokens":4,"output_tokens":283}}
@@ -6552,7 +6479,7 @@ fn background_task_notification_is_a_system_event() {
 #[test]
 fn only_a_background_task_is_a_notification() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let stream = r#"{"type":"system","subtype":"task_started","task_id":"bfis28nrx","tool_use_id":"toolu_01FoCFY4DmUbVxXAembc44PX","description":"Sleep for 15 seconds","is_backgrounded":false,"task_type":"local_bash","uuid":"0f6c1d2e-1111-4a55-9d0e-1a2b3c4d5e01"}
 {"type":"system","subtype":"task_notification","task_id":"bfis28nrx","tool_use_id":"toolu_01FoCFY4DmUbVxXAembc44PX","status":"completed","output_file":"","summary":"Sleep for 15 seconds","uuid":"0f6c1d2e-1111-4a55-9d0e-1a2b3c4d5e02"}
@@ -6591,7 +6518,7 @@ fn only_a_background_task_is_a_notification() {
 /// `only_a_background_task_is_a_notification`).
 #[test]
 fn a_task_notification_carries_its_call_status_and_task() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let stream = r#"{"type":"system","subtype":"task_started","task_id":"a52af2b436ded4cea","tool_use_id":"toolu_01B2anRdzK42h65tA2gdwhb2","description":"Sleep and reply with number","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":1,"task_type":"local_agent"}
 {"type":"system","subtype":"task_notification","task_id":"a52af2b436ded4cea","status":"failed","summary":"4"}
 {"type":"system","subtype":"task_notification","task_id":"bnx80r4bg","tool_use_id":"toolu_01LkxBZReUQu4HTFtoWqC3Nb","status":"stopped","summary":"Sleep for 20 seconds"}"#;
@@ -6631,7 +6558,7 @@ fn a_task_notification_carries_its_call_status_and_task() {
 /// notification's `usage`; its `output_file`, when there is one, right after the line.
 #[test]
 fn a_task_end_carries_its_usage_and_output() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let stream = r#"{"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_A1","status":"completed","output_file":"/tmp/tasks/a1.output","summary":"Fixed both nets.","usage":{"total_tokens":23176,"tool_uses":4,"duration_ms":61000}}
 {"type":"system","subtype":"task_notification","task_id":"a2","tool_use_id":"toolu_A2","status":"completed","output_file":"","summary":"Done, 4."}
 {"type":"system","subtype":"task_notification","task_id":"bnx80r4bg","tool_use_id":"toolu_B1","status":"failed","output_file":"/tmp/tasks/bnx80r4bg.output","summary":"Background command \"make\" failed with exit code 2"}"#;
@@ -6668,7 +6595,7 @@ fn a_task_end_carries_its_usage_and_output() {
 /// no usage. One this process saw start keeps it.
 #[test]
 fn a_task_stopped_before_this_process_has_no_usage() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let stream = r#"{"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_A1","status":"stopped","summary":"Background agent \"Review\" didn't finish before the previous session ended","usage":{"total_tokens":9000,"tool_uses":3,"duration_ms":1085000}}
 {"type":"system","subtype":"task_started","task_id":"a2","tool_use_id":"toolu_A2","description":"Check","task_type":"local_agent","is_backgrounded":true}
 {"type":"system","subtype":"task_notification","task_id":"a2","tool_use_id":"toolu_A2","status":"stopped","summary":"Stopped.","usage":{"total_tokens":100,"tool_uses":1,"duration_ms":5000}}"#;
@@ -6689,7 +6616,7 @@ fn a_task_stopped_before_this_process_has_no_usage() {
 /// its own tasks, with `ambient: true`) is no activity: no line, no output.
 #[test]
 fn a_task_kept_out_of_the_transcript_gives_no_line() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let a = play(
         &mut core,
         r#"{"type":"system","subtype":"task_notification","task_id":"m1","status":"completed","output_file":"/tmp/tasks/m1.output","summary":"saving memories","skip_transcript":true,"ambient":true}"#,
@@ -6771,7 +6698,7 @@ fn the_tasks_of_an_ambient_one_are_the_agents() {
 #[test]
 fn a_subagents_request_names_it() {
     let fx = fixture!("permission-allow");
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     play(
         &mut core,
         r#"{"type":"system","subtype":"task_started","task_id":"a8b8fdc3b4a031d4f","tool_use_id":"toolu_01BR8iav6ZtPUAhpuCWdQPCt","description":"Touch hqc-live-check file","is_backgrounded":true,"task_type":"local_agent"}"#,
@@ -6814,7 +6741,7 @@ fn a_subagents_request_names_it() {
 /// The other fields go from the shortest value to the longest.
 #[test]
 fn an_agent_calls_prompt_goes_last_in_its_preview() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let input = json!({"description": "Fix the nets", "prompt": "x".repeat(70_000),
         "subagent_type": "general-purpose", "run_in_background": true});
     let line = json!({"type": "assistant", "parent_tool_use_id": null,
@@ -6850,7 +6777,7 @@ fn an_agent_calls_prompt_goes_last_in_its_preview() {
 /// lost, so its row showed just "Write"; a Bash script took its `description` and `timeout`.
 #[test]
 fn a_cut_preview_keeps_the_short_fields() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let line = json!({"type": "assistant", "parent_tool_use_id": null,
         "uuid": "6f1d0c3e-3c2f-4a55-9d0e-1a2b3c4d5e71",
         "message": {"model": "claude-haiku-5-5", "role": "assistant", "content": [
@@ -6918,7 +6845,7 @@ fn a_cut_preview_keeps_the_short_fields() {
 #[test]
 fn foreground_calls_are_reported() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let stream = r#"{"type":"system","subtype":"task_started","task_id":"bfis28nrx","tool_use_id":"toolu_01FoCFY4DmUbVxXAembc44PX","description":"Sleep for 15 seconds","is_backgrounded":false,"task_type":"local_bash","uuid":"0f6c1d2e-1111-4a55-9d0e-1a2b3c4d5e01"}
 {"type":"system","subtype":"task_started","task_id":"b6yusn86f","owned_by_subagent":true,"tool_use_id":"toolu_01T7e2mWErkbKbbTuuN4vYrm","description":"Sleep for 6 seconds","is_backgrounded":false,"parent_task_id":"a52af2b436ded4cea","task_type":"local_bash","uuid":"0f6c1d2e-1111-4a55-9d0e-1a2b3c4d5e04"}
@@ -6960,7 +6887,7 @@ fn foreground_calls_are_reported() {
 /// answer, `{backgrounded}` or an error, gives no action.
 #[test]
 fn background_asks_the_cli_to_move_the_call() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let Action::Write(v) = core.background("toolu_01LkxBZReUQu4HTFtoWqC3Nb") else {
         panic!("not a write");
     };
@@ -6984,7 +6911,7 @@ fn background_asks_the_cli_to_move_the_call() {
 /// CLI's answer, `{}` or an error, gives no action.
 #[test]
 fn stop_task_asks_the_cli_to_stop_the_task() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let Action::Write(v) = core.stop_task("a52af2b436ded4cea") else {
         panic!("not a write");
     };
@@ -7010,7 +6937,7 @@ fn stop_task_asks_the_cli_to_stop_the_task() {
 /// `stopped`): its row goes, the command's stays, and its "Background task" line comes.
 #[test]
 fn a_subagent_row_and_a_command_row_are_stoppable() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let lines = [
         r#"{"type":"system","subtype":"task_started","task_id":"a52af2b436ded4cea","tool_use_id":"toolu_01B2anRdzK42h65tA2gdwhb2","description":"Sleep and reply with number","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":1,"task_type":"local_agent"}"#,
         r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a52af2b436ded4cea","task_type":"local_agent","description":"Sleep and reply with number"},{"task_id":"b2st7oc3z","task_type":"local_bash","description":"Run the full pass over 1000 boards on cirunner"}]}"#,
@@ -7072,7 +6999,7 @@ fn a_subagent_row_and_a_command_row_are_stoppable() {
 fn compact_boundary_is_a_system_event() {
     let fx = fixture!("resume-compact", "2.1.308");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let a = play(&mut core, fx.stream);
     let summary = lines(fx.stream)
@@ -7106,7 +7033,7 @@ fn compact_boundary_is_a_system_event() {
 fn compact_boundary_without_a_summary_has_the_fixed_text() {
     let fx = fixture!("resume-compact", "2.1.308");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let a: Vec<Action> = lines(fx.stream)
         .into_iter()
@@ -7126,7 +7053,7 @@ fn compact_boundary_without_a_summary_has_the_fixed_text() {
 fn a_compaction_held_at_the_process_end_has_the_fixed_text() {
     let fx = fixture!("resume-compact", "2.1.308");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let mut a: Vec<Action> = lines(fx.stream)
         .into_iter()
@@ -7147,7 +7074,7 @@ fn a_compaction_held_at_the_process_end_has_the_fixed_text() {
 fn a_subagent_line_does_not_release_a_held_compaction() {
     let fx = fixture!("resume-compact", "2.1.308");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let all = lines(fx.stream);
     let at = all.iter().position(|v| v["isSynthetic"] == true).unwrap();
@@ -7172,7 +7099,7 @@ fn a_subagent_line_does_not_release_a_held_compaction() {
 fn a_compaction_carries_its_trigger_and_tokens() {
     let fx = fixture!("resume-compact", "2.1.308");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let compaction = play(&mut core, fx.stream)
         .into_iter()
@@ -7203,7 +7130,7 @@ fn a_compaction_carries_its_trigger_and_tokens() {
 #[test]
 fn a_failed_compaction_is_a_line() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let a = play(
         &mut core,
@@ -7238,7 +7165,7 @@ fn a_failed_compaction_is_a_line() {
 #[test]
 fn the_activity_follows_the_stream() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let retry = |attempt, error_status| {
         Some(Activity::Retrying(ApiRetry {
@@ -7363,7 +7290,7 @@ fn the_activity_follows_the_stream() {
 #[test]
 fn cli_notices_are_lines() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let a = play(
         &mut core,
@@ -7403,7 +7330,7 @@ fn cli_notices_are_lines() {
 #[test]
 fn stop_hook_notices_are_not_lines() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let cap = "A hook blocked the turn from ending 9 consecutive times \u{2014} overriding and ending turn.";
     let a = play(
@@ -7436,7 +7363,7 @@ fn stop_hook_notices_are_not_lines() {
 #[test]
 fn a_model_fallback_is_a_line_and_names_the_usage() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let a = play(
         &mut core,
@@ -7484,7 +7411,7 @@ fn a_model_fallback_is_a_line_and_names_the_usage() {
 #[test]
 fn a_refused_answer_is_retracted() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let [t, c, r, h, n] = std::array::from_fn::<Uuid, 5, _>(|_| Uuid::new_v4());
     let assistant = |u: Uuid, content: Value, supersedes: &[Uuid]| {
@@ -7584,7 +7511,7 @@ fn a_refused_answer_is_retracted() {
 #[test]
 fn an_answer_the_cli_dropped_is_retracted_when_it_asks_again() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let [t, c, again] = std::array::from_fn::<Uuid, 3, _>(|_| Uuid::new_v4());
     let assistant = |u: Uuid, content: Value| {
@@ -7631,7 +7558,7 @@ fn an_answer_the_cli_dropped_is_retracted_when_it_asks_again() {
 /// line with the model it runs on, kept as the session's, not the notice's own text.
 #[test]
 fn a_restricted_model_is_a_line_and_the_kept_model() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let line = json!({"type": "system", "subtype": "informational", "level": "warning",
         "content": "claude-opus-4-1 is not available on your plan; using claude-sonnet-5-5",
         "model_restriction": {"requested_model": "claude-opus-4-1",
@@ -7658,7 +7585,7 @@ fn a_restricted_model_is_a_line_and_the_kept_model() {
 /// line in all.
 #[test]
 fn a_refused_pick_of_a_restricted_model_is_one_line() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let id = match core.set_model("claude-opus-4-1") {
         Action::Write(v) => v["request_id"].as_str().unwrap().to_owned(),
         a => panic!("{a:?}"),
@@ -7704,7 +7631,7 @@ fn a_refused_pick_of_a_restricted_model_is_one_line() {
 /// another model, gives neither a line nor its model.
 #[test]
 fn a_restriction_of_an_earlier_pick_is_only_logged() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     core.set_model("claude-opus-4-1");
     core.set_model("claude-sonnet-5");
     let notice = json!({"type": "system", "subtype": "informational", "level": "warning",
@@ -7721,7 +7648,7 @@ fn a_restriction_of_an_earlier_pick_is_only_logged() {
 #[test]
 fn a_refused_model_switch_is_a_line_and_the_kept_model() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let line = json!({"type": "control_response", "response": {"subtype": "error",
         "request_id": "hqc-model-0199f3a2-7c10-7000-8000-000000000001",
         "error": "Model claude-nope is not available", "error_code": "not_found",
@@ -7757,7 +7684,7 @@ fn a_refused_model_switch_is_a_line_and_the_kept_model() {
 /// newer switch, and gives neither a line nor that model; one of the latest switch does.
 #[test]
 fn a_refusal_of_an_older_model_switch_is_dropped() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut request = |model: &str| match core.set_model(model) {
         Action::Write(v) => v["request_id"].as_str().unwrap().to_owned(),
         a => panic!("{a:?}"),
@@ -7783,7 +7710,7 @@ fn a_refusal_of_an_older_model_switch_is_dropped() {
 /// the model asked for gives no line.
 #[test]
 fn a_failed_answer_naming_the_model_asked_for_is_no_line() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let id = match core.set_model("claude-sonnet-5") {
         Action::Write(v) => v["request_id"].as_str().unwrap().to_owned(),
         a => panic!("{a:?}"),
@@ -7799,7 +7726,7 @@ fn a_failed_answer_naming_the_model_asked_for_is_no_line() {
 #[test]
 fn a_refusal_answered_by_another_model_names_it_in_the_usage() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let mut turn = |scope: Option<&str>| {
         started(&mut core, sid);
         let mut fallback = json!({"type": "system", "subtype": "model_refusal_fallback",
@@ -7837,7 +7764,7 @@ fn a_refusal_answered_by_another_model_names_it_in_the_usage() {
 /// error, an error answer with its text. It opens no turn and writes no event of its own.
 #[test]
 fn a_side_question_is_asked_and_answered_outside_the_conversation() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let event_id = Uuid::now_v7();
     let Action::Write(v) = core.side_question(event_id, "What now?", &[]) else {
         panic!("not a write");
@@ -7920,7 +7847,7 @@ fn a_side_question_is_asked_and_answered_outside_the_conversation() {
 fn a_local_refusal_fallback_retracts_nothing() {
     let retractions = |scope: Option<&str>| {
         let sid = Uuid::now_v7();
-        let mut core = Core::new(sid, false);
+        let mut core = Core::new(sid);
         started(&mut core, sid);
         let t = Uuid::new_v4();
         play(
@@ -7951,7 +7878,7 @@ fn a_local_refusal_fallback_retracts_nothing() {
 /// CLI sends `init` before every turn, and the same set again gives none.
 #[test]
 fn init_problems_are_lines_when_they_change() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let init = |servers: Value, errors: Option<Value>| {
         let mut v = json!({"type": "system", "subtype": "init", "model": "claude-opus-5-5",
             "permissionMode": "default", "session_id": "s", "mcp_servers": servers});
@@ -8001,7 +7928,7 @@ fn init_problems_are_lines_when_they_change() {
 /// second; a new estimate goes at most once per 2 s, the end of the thinking at once.
 #[test]
 fn a_thinking_estimate_goes_at_most_once_per_two_seconds() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let activities = |core: &mut Core, line: Value| -> Vec<Option<Activity>> {
         core.on_line(&line.to_string())
             .into_iter()
@@ -8035,7 +7962,7 @@ fn a_thinking_estimate_goes_at_most_once_per_two_seconds() {
 /// its `parent_tool_use_id` the call's own) is a heartbeat, not a subagent's line.
 #[test]
 fn a_heartbeat_is_reported() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let line = json!({"type": "tool_progress", "tool_use_id": "toolu_01Hb-heartbeat-0",
         "tool_name": "Bash", "parent_tool_use_id": "toolu_01Hb", "elapsed_time_seconds": 30,
         "heartbeat": true, "session_id": "s", "uuid": "0f6c1d2e-7777-4a55-9d0e-1a2b3c4d5e01"});
@@ -8051,7 +7978,7 @@ fn a_heartbeat_is_reported() {
 /// it, which says the retry resolved; one of a subagent not in the list changes nothing.
 #[test]
 fn a_subagent_retry_is_on_its_row() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     // Subagent a55949578b136436b of call toolu_01Ti9wrYYVp7kqsruhoHEsLf.
     core.on_line(TWO_SUBAGENTS.lines().next().unwrap());
     let progress = |retry: Option<&str>| {
@@ -8097,7 +8024,7 @@ fn a_subagent_retry_is_on_its_row() {
 #[test]
 fn synthetic_reply_is_a_runtime_agent_message() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = started(&mut core, sid);
     let u: Uuid = "c294c442-b0d3-4724-94a4-17d06e405b0a".parse().unwrap();
     let text = "There's an issue with the selected model (claude-bogus-model-9-9). It may not \
@@ -8162,7 +8089,7 @@ fn synthetic_reply_is_a_runtime_agent_message() {
 #[test]
 fn turn_ended_by_a_synthetic_reply_has_a_final_runtime_message() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = started(&mut core, sid);
     let text = "There's an issue with the selected model (claude-bogus-model-9-9). It may not \
                 exist or you may not have access to it.";
@@ -8193,7 +8120,7 @@ fn turn_ended_by_a_synthetic_reply_has_a_final_runtime_message() {
 #[test]
 fn synthetic_refusal_is_a_refusal_agent_message() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = started(&mut core, sid);
     let text = "API Error: Opus 5.5's safeguards flagged this session. Claude Code can't respond \
                 to your last message with Opus 5.5. Try rephrasing the request in a new session \
@@ -8230,7 +8157,7 @@ fn synthetic_refusal_is_a_refusal_agent_message() {
 #[test]
 fn a_slash_commands_output_is_a_system_line() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let u: Uuid = "1d2f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b".parse().unwrap();
     let line = |text: &str, extra: &str| {
@@ -8269,7 +8196,7 @@ fn a_slash_commands_output_is_a_system_line() {
     assert_eq!(events(&evs)[1].author, Author::System);
 
     // Without `local_command_run` it is still a command's output.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let panel = "/config opens an interactive panel and isn't available in this environment";
     let evs = emitted(core.on_line(&line(panel, &source(panel))));
@@ -8278,7 +8205,7 @@ fn a_slash_commands_output_is_a_system_line() {
     assert!(matches!(&shown[0].kind, EventKind::System { code, .. } if code == "command_output"));
 
     // Without `local_command_source` it is the CLI's reply to the turn, held until the turn ends.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     assert!(emitted(core.on_line(&line("API Error", ""))).is_empty());
     let evs = emitted(core.on_line(r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0}}"#));
@@ -8288,7 +8215,7 @@ fn a_slash_commands_output_is_a_system_line() {
     )));
 
     // A long output is cut.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let long = "x".repeat(5000);
     let evs = emitted(core.on_line(&line(&long, &source("x"))));
@@ -8422,7 +8349,7 @@ fn a_goal_record_read_before_the_text_it_judged_waits_behind_it() {
         "message": {"model": "claude-opus-5-5", "role": "assistant", "content":
             [{"type": "tool_use", "id": "toolu_g", "name": "Bash", "input": {}}]}})
     .to_string();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     assert!(emitted(core.on_line(&text_line(Uuid::new_v4(), "Done."))).is_empty());
     assert!(core
@@ -8435,7 +8362,7 @@ fn a_goal_record_read_before_the_text_it_judged_waits_behind_it() {
 
     // The turn's last text keeps `final`; the goal line follows the turn's `usage`, which the
     // feed draws with that text.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&text_line(Uuid::new_v4(), "Done."));
     assert!(core.on_goal(&goal_at(None, GoalState::Unmet)).is_empty());
@@ -8447,7 +8374,7 @@ fn a_goal_record_read_before_the_text_it_judged_waits_behind_it() {
 
     // Nothing held: sent at once. One written before the held text: sent at once, which is
     // above it.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     assert_eq!(
         goal_shape(core.on_goal(&goal_at(Some(LATER), GoalState::Set))),
@@ -8468,7 +8395,7 @@ fn a_goal_record_read_before_the_text_it_judged_waits_behind_it() {
 fn a_goal_behind_a_dropped_text_is_still_sent() {
     use hqc_claude_jsonl::GoalState;
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let h = Uuid::new_v4();
     core.on_line(&text_line(h, "I can't help with that."));
@@ -8486,7 +8413,7 @@ fn a_goal_behind_a_dropped_text_is_still_sent() {
     assert!(!got.iter().any(|g| g.starts_with("text:")), "{got:?}");
 
     // An input written while a text is held drops it; the goal comes out with that call.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     core.on_line(&text_line(Uuid::new_v4(), "Done."));
     assert!(core
@@ -8682,7 +8609,7 @@ fn trace(actions: &[Action], names: &[(Uuid, &str)]) -> Vec<String> {
 #[test]
 fn every_message_has_a_fresh_uuid_and_its_echo_is_matched_by_it() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -8714,7 +8641,7 @@ fn every_message_has_a_fresh_uuid_and_its_echo_is_matched_by_it() {
 #[test]
 fn a_message_during_a_command_joins_the_turn() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(
         sid,
         "Run the bash command `sleep 8` in the foreground and then reply with the single word DONE.",
@@ -8765,7 +8692,7 @@ fn a_message_during_a_command_joins_the_turn() {
 #[test]
 fn a_message_during_the_final_answer_is_carried() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(
         sid,
         "Without using any tools, write a 700-word story about a lighthouse keeper.",
@@ -8820,7 +8747,7 @@ fn a_message_during_the_final_answer_is_carried() {
 #[test]
 fn a_message_before_an_interrupt_is_carried() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(
         sid,
         "Run the bash command `sleep 15` in the foreground and then reply with the single word DONE.",
@@ -8882,7 +8809,7 @@ fn a_message_before_an_interrupt_is_carried() {
 #[test]
 fn carried_messages_cancelled_after_the_result_end_their_turn() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(
         sid,
         "Run the bash command `sleep 15` in the foreground and then reply with the single word DONE.",
@@ -8948,7 +8875,7 @@ fn carried_messages_cancelled_after_the_result_end_their_turn() {
 #[test]
 fn a_carried_local_command_is_taken_by_its_own_result() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "/name x"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -8993,7 +8920,7 @@ fn a_carried_local_command_is_taken_by_its_own_result() {
 #[test]
 fn a_cancelled_message_is_not_taken() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -9057,7 +8984,7 @@ fn cancel_request(core: &mut Core, event_id: Uuid, uuid: &str) -> String {
 #[test]
 fn a_persons_input_is_human_and_send_now_has_priority_now() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(sid, "first");
     let first = writes(&core.input(&a));
     assert_eq!(first[0]["origin"], json!({"kind": "human"}));
@@ -9083,7 +9010,7 @@ fn a_persons_input_is_human_and_send_now_has_priority_now() {
     );
     assert!(from_peer[0].get("origin").is_none(), "{from_peer:?}");
     // Send now only goes into a turn that runs.
-    let mut idle = Core::new(sid, false);
+    let mut idle = Core::new(sid);
     assert!(idle.inject_now_with_images(&b, vec![]).is_none());
 }
 
@@ -9093,7 +9020,7 @@ fn a_persons_input_is_human_and_send_now_has_priority_now() {
 #[test]
 fn a_withdrawn_message_is_never_accepted_or_dropped() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -9133,7 +9060,7 @@ fn a_withdrawn_message_is_never_accepted_or_dropped() {
 #[test]
 fn a_message_the_cli_took_is_not_withdrawn() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b, d) = (
         user_input(sid, "first"),
         user_input(sid, "second"),
@@ -9179,7 +9106,7 @@ fn a_message_the_cli_took_is_not_withdrawn() {
 #[test]
 fn withdrawing_a_carried_message_ends_the_turn_it_kept_running() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b, d) = (
         user_input(sid, "first"),
         user_input(sid, "second"),
@@ -9237,7 +9164,7 @@ fn withdrawing_a_carried_message_ends_the_turn_it_kept_running() {
 #[test]
 fn withdrawing_the_message_that_began_the_turn_ends_it() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(sid, "first");
     let ua = line_uuid(&core.input(&a));
     play(&mut core, &lifecycle(&ua, "queued"));
@@ -9255,7 +9182,7 @@ fn withdrawing_the_message_that_began_the_turn_ends_it() {
 #[test]
 fn a_result_between_the_cancel_and_its_answer_drops_nothing() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -9294,7 +9221,7 @@ fn a_result_between_the_cancel_and_its_answer_drops_nothing() {
 #[test]
 fn a_message_started_without_an_echo_is_taken() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "/name x"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -9336,7 +9263,7 @@ fn a_message_started_without_an_echo_is_taken() {
 #[test]
 fn without_lifecycle_lines_a_message_written_during_the_turn_is_carried() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     core.input(&a);
     let mut out = play(
@@ -9380,7 +9307,7 @@ fn without_lifecycle_lines_a_message_written_during_the_turn_is_carried() {
 #[test]
 fn a_message_during_a_turn_the_cli_began_waits_for_it() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(sid, "Use the Agent tool once with subagent_type general-purpose and run_in_background set to true");
     let b = user_input(sid, "Reply with the single word PONG.");
     let ua = line_uuid(&core.input(&a));
@@ -9435,7 +9362,7 @@ fn a_message_during_a_turn_the_cli_began_waits_for_it() {
 #[test]
 fn a_message_taken_into_a_turn_the_cli_began_is_its_input() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(
         sid,
         "Run the bash command `sleep 6` in the background and reply with the single word WAITING.",
@@ -9490,7 +9417,7 @@ fn a_message_taken_into_a_turn_the_cli_began_is_its_input() {
 #[test]
 fn a_message_taken_into_a_turn_the_cli_began_joined_it() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(
         sid,
         "Run the bash command `sleep 6` in the background and reply with the single word WAITING.",
@@ -9549,7 +9476,7 @@ fn accepted(actions: &[Action]) -> Vec<(Uuid, bool)> {
 fn no_message_goes_into_a_turn_that_asks() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     assert!(!core.can_inject(), "no turn");
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     core.input(&a);
@@ -9570,7 +9497,7 @@ fn no_message_goes_into_a_turn_that_asks() {
 /// status changes nothing.
 #[test]
 fn running_subagents_are_counted() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let stream = TWO_SUBAGENTS;
     // The count reported by each line, in order.
     let counts: Vec<Vec<u32>> = stream
@@ -9635,7 +9562,7 @@ fn live_subagents_are_listed() {
 #[test]
 fn live_subagents_carry_their_call() {
     let calls = |lines: &[&str]| -> Vec<Vec<Vec<Option<String>>>> {
-        let mut core = Core::new(Uuid::now_v7(), false);
+        let mut core = Core::new(Uuid::now_v7());
         lines
             .iter()
             .map(|l| {
@@ -9684,7 +9611,7 @@ fn live_row(id: &str, title: &str, progress: Option<(&str, u64, u64)>) -> LiveRo
 
 /// The lists of subagents each line sends, in order.
 fn live_lists<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Vec<Vec<LiveRow>>> {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     lines
         .map(|l| {
             core.on_line(l)
@@ -9819,7 +9746,7 @@ fn a_monitor_of_the_agent_is_listed() {
         r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bwatch1","task_type":"local_bash","description":"Watch the run's log"}]}"#.into(),
         r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#.into(),
     ];
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let lists: Vec<Vec<Vec<MonitorRow>>> = lines
         .iter()
         .map(|l| {
@@ -9888,7 +9815,7 @@ fn now_ms() -> i64 {
 /// CLI: not `stoppable`.
 #[test]
 fn a_wakeup_is_a_row_until_it_fires() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let arm =
         |core: &mut Core, id: &str, reason: &str, at: i64, error: bool, parent: Option<&str>| {
             core.on_line(&tool_call(
@@ -9967,7 +9894,7 @@ fn a_wakeup_is_a_row_until_it_fires() {
 /// of an id no job has do not. It is no task of the CLI: not `stoppable`.
 #[test]
 fn a_cron_job_is_a_row_until_it_is_deleted() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let create = |core: &mut Core, id: &str, error: bool, data: Value, parent: Option<&str>| {
         core.on_line(&tool_call(
             id,
@@ -10065,7 +9992,7 @@ fn task(subject: &str, status: TaskStatus, active_form: Option<&str>) -> AgentTa
 #[test]
 fn a_todo_write_replaces_the_task_list() {
     use TaskStatus::*;
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let write = |core: &mut Core, id: &str, todos: Value, error: bool, parent: Option<&str>| {
         core.on_line(&tool_call(
             id,
@@ -10177,7 +10104,7 @@ fn task_update(core: &mut Core, input: Value, updated: bool) -> Vec<Vec<AgentTas
 #[test]
 fn the_task_tools_keep_the_task_list() {
     use TaskStatus::*;
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     assert_eq!(
         task_create(&mut core, "1", "Fix"),
         [vec![task("Fix", Pending, Some("Doing Fix"))]]
@@ -10247,7 +10174,7 @@ fn the_task_tools_keep_the_task_list() {
 #[test]
 fn parallel_task_creates_in_one_record_lose_nothing() {
     use TaskStatus::*;
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let calls: Vec<Value> = ["A", "B", "C"]
         .iter()
         .enumerate()
@@ -10310,7 +10237,7 @@ fn parallel_task_creates_in_one_record_lose_nothing() {
 #[test]
 fn a_call_the_cli_corrected_is_read_from_its_result_text() {
     use TaskStatus::*;
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let lists = task_call(
         &mut core,
         "TaskCreate",
@@ -10374,7 +10301,7 @@ fn a_call_the_cli_corrected_is_read_from_its_result_text() {
 #[test]
 fn a_task_list_result_of_a_record_of_several_changes_nothing() {
     use TaskStatus::*;
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     task_create(&mut core, "1", "Keep");
     let call =
         |id: &str, tool: &str| json!({"type": "tool_use", "id": id, "name": tool, "input": {}});
@@ -10468,7 +10395,7 @@ fn the_replay_of_a_task_list_result_of_a_record_of_several_changes_nothing() {
 /// A subject and an `active_form` are cut at 512 bytes, the list at 200 tasks.
 #[test]
 fn the_task_list_is_cut_to_its_limits() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let long = "я".repeat(300); // 600 bytes
     let todos: Vec<Value> = (0..250)
         .map(|i| {
@@ -10580,7 +10507,7 @@ fn tasks_transcript() -> String {
 fn a_resumed_core_has_the_tasks_of_its_transcript() {
     use TaskStatus::*;
     let seeded = super::engine::resurrected_tasks(&tasks_transcript());
-    let mut core = Core::new(Uuid::now_v7(), false).with_resumed_tasks(seeded);
+    let mut core = Core::new(Uuid::now_v7()).with_resumed_tasks(seeded);
     assert!(core.resumed_live().is_empty(), "no event for the seed");
     let lists = task_update(
         &mut core,
@@ -10746,7 +10673,7 @@ async fn a_copys_resume_replays_only_what_follows_its_cut() {
     };
     // What a live update of task #1 (the copy's own) sends on top of a replay.
     let shown = |tasks| {
-        let mut core = Core::new(Uuid::now_v7(), false).with_resumed_tasks(tasks);
+        let mut core = Core::new(Uuid::now_v7()).with_resumed_tasks(tasks);
         task_update(
             &mut core,
             json!({"taskId": "1", "status": "completed"}),
@@ -10824,7 +10751,7 @@ async fn a_copys_second_start_resumes_with_its_own_tasks_only() {
 /// `/clear` starts a new conversation: its task list is empty, said once.
 #[test]
 fn a_clear_empties_the_task_list() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let todos = json!({"todos": [{"content": "A", "status": "pending", "activeForm": "Aing"}]});
     core.on_line(&tool_call("toolu_c", "TodoWrite", todos, None));
     assert_eq!(
@@ -10844,7 +10771,7 @@ fn a_clear_empties_the_task_list() {
 /// fire goes too.
 #[test]
 fn a_cron_fire_takes_the_job_due_next() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let create = |core: &mut Core, call: &str, id: &str, cron: &str, recurring: bool, next: i64| {
         core.on_line(&tool_call(
             call,
@@ -10967,8 +10894,7 @@ fn a_resume_brings_back_the_cron_jobs_of_the_transcript() {
     let now = now_ms();
     let transcript = cron_transcript(now);
 
-    let core =
-        Core::new(Uuid::now_v7(), false).with_resumed_cron(resurrected_cron_jobs(&transcript, now));
+    let core = Core::new(Uuid::now_v7()).with_resumed_cron(resurrected_cron_jobs(&transcript, now));
     let before = now_ms();
     let lists = live_rows(core.resumed_live());
     let after = now_ms();
@@ -10994,7 +10920,7 @@ fn a_resume_brings_back_the_cron_jobs_of_the_transcript() {
     assert!((3_599_000..=3_600_000).contains(&one_shot), "{one_shot}");
 
     // Without a job there is no list.
-    assert!(Core::new(Uuid::now_v7(), false)
+    assert!(Core::new(Uuid::now_v7())
         .with_resumed_cron(vec![])
         .resumed_live()
         .is_empty());
@@ -11215,7 +11141,7 @@ fn a_command_a_subagent_left_running_is_listed_after_its_report() {
 /// `task_started`, not from the report that made it a row.
 #[test]
 fn a_command_a_subagent_left_running_counts_from_its_start() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     for l in COMMANDS_BESIDE_A_SUBAGENT[..3].iter().copied() {
         core.on_line(l);
     }
@@ -11240,7 +11166,7 @@ fn a_command_a_subagent_left_running_counts_from_its_start() {
 /// 0.141), so that a client can tell a command from a subagent that has not reported yet.
 #[test]
 fn a_row_says_whether_it_is_a_subagent_or_a_command() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut last = None;
     for l in COMMANDS_BESIDE_A_SUBAGENT[..4].iter().copied() {
         for a in core.on_line(l) {
@@ -11268,7 +11194,7 @@ fn a_row_says_whether_it_is_a_subagent_or_a_command() {
 /// on until its `task_notification`.
 #[test]
 fn a_foreground_subagent_stops_counting_at_the_result() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let stream = r#"{"type":"system","subtype":"task_started","task_id":"a55949578b136436b","run_id":"0mw3mr55z-1b9c337c","tool_use_id":"toolu_01Ti9wrYYVp7kqsruhoHEsLf","description":"Reply with number","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":1,"task_type":"local_agent","prompt":"Reply with the number 4.","uuid":"0f6c1d2e-5555-4a55-9d0e-1a2b3c4d5e01"}
 {"type":"system","subtype":"task_started","task_id":"a52af2b436ded4cea","run_id":"0mw3mxs60-f1597f03","tool_use_id":"toolu_01B2anRdzK42h65tA2gdwhb2","description":"Sleep and reply with number","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":1,"task_type":"local_agent","uuid":"0f6c1d2e-5555-4a55-9d0e-1a2b3c4d5e02"}
 {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"terminal_reason":"aborted_tools","total_cost_usd":0.001,"usage":{"input_tokens":4,"output_tokens":2}}
@@ -11291,7 +11217,7 @@ fn a_foreground_subagent_stops_counting_at_the_result() {
     assert_eq!(counts, [vec![1], vec![2], vec![1], vec![], vec![], vec![0]]);
 
     // The new count goes before the end of the turn: a waiting move checks it there.
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut lines = stream.lines();
     core.on_line(lines.next().unwrap());
     core.on_line(lines.next().unwrap());
@@ -11340,7 +11266,7 @@ const MOVED_SUBAGENT: &str = r#"{"type":"system","subtype":"background_tasks_cha
 
 /// The subagent and background task counts and the ends of turns each line reports, in order.
 fn task_counts<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Vec<String>> {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     lines
         .map(|l| {
             core.on_line(l)
@@ -11497,7 +11423,7 @@ fn a_subagent_waiting_on_its_background_command_stays_listed() {
     want[23] = vec![vec![]];
     assert_eq!(live_lists(MOVED_SUBAGENT.lines()), want);
 
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let lines: Vec<&str> = MOVED_SUBAGENT.lines().collect();
     for l in &lines[..2] {
         core.on_line(l);
@@ -11575,7 +11501,7 @@ fn one_background_command() -> Vec<String> {
 
 /// The `system` lines each line reports, by its index.
 fn system_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(usize, String, String)> {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     lines
         .enumerate()
         .flat_map(|(i, l)| {
@@ -11815,7 +11741,7 @@ fn a_subagent_that_reports_twice_is_listed_twice() {
 /// the held end is not lost, it gives its line at the exit.
 #[test]
 fn a_held_subagent_end_comes_at_exit() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut got = vec![];
     for l in MOVED_SUBAGENT.lines().take(10) {
         got.extend(system_events(&core.on_line(l)));
@@ -11836,7 +11762,7 @@ fn a_held_subagent_end_comes_at_exit() {
 fn a_subagent_waiting_on_its_background_command_keeps_its_request() {
     let fx = fixture!("permission-allow");
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let mut req: Value =
         serde_json::from_str(&can_use_tool_line(&fx, "sub", Some("touch x"))).unwrap();
@@ -11895,7 +11821,7 @@ fn a_subagent_that_reports_with_its_command_running_ends_at_once() {
             (7, "subagents:0".to_string())
         ]
     );
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut last = None;
     for l in LEFT_RUNNING {
         for a in core.on_line(l) {
@@ -11981,7 +11907,7 @@ fn leftovers_of(actions: Vec<Action>) -> Vec<Told> {
 #[test]
 fn a_command_a_subagent_left_running_is_told_once_after_30_min() {
     let fed = |extra: &[&str]| {
-        let mut core = Core::new(Uuid::now_v7(), false);
+        let mut core = Core::new(Uuid::now_v7());
         for l in LEFT_RUNNING.iter().chain(extra) {
             core.on_line(l);
         }
@@ -12041,7 +11967,7 @@ fn fed_into(mut core: Core, lines: &[&str]) -> (Core, std::time::Instant) {
 
 /// A core of the default period that has read `lines`.
 fn fed(lines: &[&str]) -> (Core, std::time::Instant) {
-    fed_into(Core::new(Uuid::now_v7(), false), lines)
+    fed_into(Core::new(Uuid::now_v7()), lines)
 }
 
 /// A background command that runs on is told at 55 min and again at each 55 min after, with its
@@ -12108,7 +12034,7 @@ fn a_monitor_and_a_foreground_call_are_not_told() {
         r#"{"type":"system","subtype":"task_started","task_id":"bfis28nrx","tool_use_id":"toolu_01FoCFY4DmUbVxXAembc44PX","description":"Sleep for 15 seconds","is_backgrounded":false,"task_type":"local_bash"}"#,
         r#"{"type":"system","subtype":"task_started","task_id":"ac5672f5fc80df8ec","tool_use_id":"toolu_01TYRCeySHmvXd7Md3Y1rgb8","description":"Run ping and reply with 4","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":1,"task_type":"local_agent"}"#,
     ];
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let mut rows = Vec::new();
     for l in lines {
         for a in core.on_line(l) {
@@ -12180,7 +12106,7 @@ fn a_command_first_seen_late_is_told_at_its_next_mark() {
 #[test]
 fn the_period_is_the_workers_setting() {
     let ten_min = Duration::from_secs(600);
-    let core = Core::new(Uuid::now_v7(), false).with_long_run_note(Some(ten_min));
+    let core = Core::new(Uuid::now_v7()).with_long_run_note(Some(ten_min));
     let (mut core, at) = fed_into(core, &BACKGROUND_COMMAND);
     assert!(long_runs_of(core.long_runs(at)).is_empty());
     assert!(long_runs_of(core.long_runs(at + ten_min - Duration::from_secs(5))).is_empty());
@@ -12189,7 +12115,7 @@ fn the_period_is_the_workers_setting() {
     assert!((600..610).contains(&told[0][0].running_s));
     assert_eq!(long_runs_of(core.long_runs(at + 2 * ten_min)).len(), 1);
 
-    let core = Core::new(Uuid::now_v7(), false).with_long_run_note(None);
+    let core = Core::new(Uuid::now_v7()).with_long_run_note(None);
     let (mut core, at) = fed_into(core, &BACKGROUND_COMMAND);
     for hours in [0, 1, 5, 24] {
         let late = at + Duration::from_secs(hours * 3600);
@@ -12828,7 +12754,7 @@ async fn a_large_transcript_is_read_for_its_title_only_at_the_turns_end() {
 /// title at once, not at the end of the turn.
 #[test]
 fn a_title_from_the_stream_is_reported_at_once() {
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let line = |title: &str| {
         json!({"type": "system", "subtype": "session_title_changed", "title": title,
             "uuid": Uuid::new_v4(), "session_id": CLI_SESSION})
@@ -12849,7 +12775,7 @@ fn a_title_from_the_stream_is_reported_at_once() {
 #[test]
 fn a_wakeup_is_reported_until_it_fires() {
     const DUE: i64 = 1794439200000;
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     let call = |id: &str, parent: Option<&str>| {
         json!({"type": "assistant", "message": {"model": "claude-haiku-5-5", "role": "assistant",
             "content": [{"type": "tool_use", "id": id, "name": "ScheduleWakeup",
@@ -12924,7 +12850,7 @@ fn tool_result_line(content: Value, tool_use_result: Option<Value>) -> String {
 #[test]
 fn a_long_result_goes_with_its_whole_text() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let long = format!("{}é", "x".repeat(5000));
     let got = emitted(core.on_line(&tool_result_line(json!(long), None)));
@@ -12960,7 +12886,7 @@ fn a_long_result_goes_with_its_whole_text() {
 #[test]
 fn a_result_image_goes_with_it() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let content = json!([
         {"type":"text","text":"Screenshot"},
@@ -12990,7 +12916,7 @@ fn a_result_image_goes_with_it() {
 #[test]
 fn an_agent_result_is_its_report() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let content = json!([
         {"type":"text","text":"The nets are fine."},
@@ -13051,7 +12977,7 @@ fn an_agent_result_is_its_report() {
 #[test]
 fn no_content_is_no_message() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let mut got = vec![];
     for l in [
@@ -13084,7 +13010,7 @@ fn grant_rules_past_the_cap_say_how_many_more() {
 #[test]
 fn an_interrupt_does_not_cancel_the_queue_wholesale() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     started(&mut core, sid);
     let (req, _, _) = core.interrupt().expect("a turn runs");
     assert_eq!(
@@ -13100,7 +13026,7 @@ fn an_interrupt_does_not_cancel_the_queue_wholesale() {
 #[test]
 fn a_stop_cancels_the_lines_the_cli_has_not_taken() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b, c, d) = (
         user_input(sid, "first"),
         user_input(sid, "second"),
@@ -13157,7 +13083,7 @@ fn a_stop_cancels_the_lines_the_cli_has_not_taken() {
         "{t:?}"
     );
     // Nothing runs: nothing to cancel.
-    let mut idle = Core::new(sid, false);
+    let mut idle = Core::new(sid);
     assert!(idle.cancel_unstarted().is_empty());
 }
 
@@ -13168,7 +13094,7 @@ fn a_stop_cancels_the_lines_the_cli_has_not_taken() {
 #[test]
 fn a_head_line_the_cli_cancels_before_it_started_comes_back_dropped() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(sid, "first");
     let ua = line_uuid(&core.input(&a));
     let asked = writes(&core.cancel_unstarted());
@@ -13181,7 +13107,7 @@ fn a_head_line_the_cli_cancels_before_it_started_comes_back_dropped() {
 
     // In a turn the runtime started by itself the head line is not what keeps the turn open:
     // its `cancelled` ends nothing, and the turn's own `result` brings it back as dropped.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     play(&mut core, &sonnet_init_line());
     assert!(core.runs_own_turn());
     let ua = line_uuid(&core.input(&a));
@@ -13201,7 +13127,7 @@ fn a_head_line_the_cli_cancels_before_it_started_comes_back_dropped() {
 #[test]
 fn a_line_a_stop_cancelled_is_withdrawn_at_once() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let (a, b) = (user_input(sid, "first"), user_input(sid, "second"));
     let ua = line_uuid(&core.input(&a));
     play(
@@ -13236,7 +13162,7 @@ fn a_line_a_stop_cancelled_is_withdrawn_at_once() {
         "{t:?}"
     );
     // The other order: the turn ended first, B came back dropped, there is nothing to withdraw.
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let ua = line_uuid(&core.input(&a));
     play(
         &mut core,
@@ -13261,7 +13187,7 @@ fn a_line_a_stop_cancelled_is_withdrawn_at_once() {
 #[test]
 fn a_stop_never_cancels_a_quiet_line() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let a = user_input(sid, "first");
     let ua = line_uuid(&core.input(&a));
     play(
@@ -13308,7 +13234,7 @@ fn sonnet_init_line() -> String {
 #[test]
 fn a_quiet_line_is_taken_by_its_result_and_makes_no_turn() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = user_input(sid, "Also remember: the code word is OTTER-42.");
     let action = core.input_quiet_with_images(&input, vec![]);
     let line = &writes(&[action])[0];
@@ -13360,7 +13286,7 @@ fn a_quiet_line_is_taken_by_its_result_and_makes_no_turn() {
 #[test]
 fn quiet_lines_taken_together_are_each_named_once() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let inputs: Vec<SessionInput> = ["first", "second", "third"]
         .into_iter()
         .map(|t| user_input(sid, &format!("Remember the {t} code word.")))
@@ -13418,7 +13344,7 @@ fn quiet_lines_taken_together_are_each_named_once() {
 #[test]
 fn a_quiet_line_the_cli_drops_is_told_cancelled() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let input = user_input(sid, "Remember OTTER-42.");
     let q = line_uuid(&[core.input_quiet_with_images(&input, vec![])]);
     let mut got = emitted(core.on_line(&lifecycle(&q, "queued")));
@@ -13448,7 +13374,7 @@ fn a_quiet_line_the_cli_drops_is_told_cancelled() {
 #[test]
 fn a_turn_after_a_quiet_line_is_an_ordinary_turn() {
     let sid = Uuid::now_v7();
-    let mut core = Core::new(sid, false);
+    let mut core = Core::new(sid);
     let quiet = user_input(sid, "Remember OTTER-42.");
     let q = line_uuid(&[core.input_quiet_with_images(&quiet, vec![])]);
     for l in [
@@ -13764,7 +13690,7 @@ fn runtime_checked_hqc_tool_asks_once() {
         v["request"]["input"] = json!({"title": "t", "command": "sleep 1", "page_file": "p.html"});
         v.to_string()
     };
-    let mut core = Core::new(Uuid::now_v7(), false);
+    let mut core = Core::new(Uuid::now_v7());
     core.on_line(&line("default"));
     let a = core.on_line(&prompt("r1", "mcp__hqc__hqc_card"));
     assert_eq!(approvals(&a), 0);

@@ -69,10 +69,10 @@ pub async fn fork(app: &AppState, s: &SessionRow, event_id: Uuid) -> ApiResult<S
         ));
     };
     let worker = db::worker(&app.db, worker_id).await?;
-    if !worker.is_some_and(|w| w.owner_id == s.owner_id && w.revoked_at.is_none()) {
+    if !worker.is_some_and(|w| w.revoked_at.is_none()) {
         return Err(ApiError::Conflict(
             "not_forkable",
-            "the session's worker is not its owner's".into(),
+            "the session's worker is revoked".into(),
         ));
     }
     let at = db::event(&app.db, event_id)

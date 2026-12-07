@@ -64,7 +64,7 @@ type PayloadFields = {
 
 type AgentFields = 'model' | 'agent_config' | 'runtime' | 'acp_agent' | 'provider' | 'browser';
 type SessionIgnored = 'auto_approve' | 'created_at' | 'locked_by' | 'owner_id' | 'title_source' | 'wake_on_send';
-type AgentIgnored = 'disallowed_tools' | 'process_state' | 'restricted' | 'runtime_session_id' | 'start_failures' | 'system_prompt';
+type AgentIgnored = 'disallowed_tools' | 'process_state' | 'runtime_session_id' | 'start_failures' | 'system_prompt';
 
 export type WireChecks = [
   Ok<Values<P.EventType, WireEventType>>,

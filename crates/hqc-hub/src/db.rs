@@ -428,8 +428,6 @@ pub struct WorkerRow {
     pub environments: Value,
     pub env_bindings: Value,
     pub allowed_roots: Value,
-    pub allow_foreign_sessions: bool,
-    pub share_local_models: bool,
     pub local_models: Value,
     /// The worker's service session (SPEC §10.2); set at enrollment, by migration 0006 for
     /// older workers, and by [`ensure_system_session`] if still missing.
@@ -456,8 +454,8 @@ impl WorkerRow {
 }
 
 const WORKER_COLS: &str = "id, owner_id, name, os, revoked_at, last_seen, protocol_version, \
-    capabilities, environments, env_bindings, allowed_roots, allow_foreign_sessions, \
-    share_local_models, local_models, system_session_id, created_at, updated_at, machine_hash, \
+    capabilities, environments, env_bindings, allowed_roots, local_models, \
+    system_session_id, created_at, updated_at, machine_hash, \
     providers, session_secrets, browser";
 
 pub async fn worker(db: &PgPool, id: Uuid) -> sqlx::Result<Option<WorkerRow>> {
@@ -506,10 +504,9 @@ pub async fn worker_hello(
     sqlx::query_scalar(
         "WITH old AS (SELECT boot_id FROM workers WHERE id = $1)
          UPDATE workers SET protocol_version = $2, capabilities = $3, environments = $4,
-            env_bindings = $5, allowed_roots = $6, allow_foreign_sessions = $7,
-            share_local_models = $8, local_models = $9, boot_id = $10, last_seen = now(),
-            machine_hash = COALESCE($11, machine_hash), providers = $12, session_secrets = $13,
-            browser = $14, worktrees = $15, updated_at = now()
+            env_bindings = $5, allowed_roots = $6, local_models = $7, boot_id = $8,
+            last_seen = now(), machine_hash = COALESCE($9, machine_hash), providers = $10,
+            session_secrets = $11, browser = $12, worktrees = $13, updated_at = now()
          WHERE id = $1 AND revoked_at IS NULL
          RETURNING (SELECT boot_id FROM old)",
     )
@@ -519,8 +516,6 @@ pub async fn worker_hello(
     .bind(serde_json::to_value(&h.environments).unwrap_or_default())
     .bind(serde_json::to_value(&h.env_bindings).unwrap_or_default())
     .bind(serde_json::to_value(&h.allowed_roots).unwrap_or_default())
-    .bind(h.allow_foreign_sessions)
-    .bind(h.share_local_models)
     .bind(serde_json::to_value(&h.local_models).unwrap_or_default())
     .bind(h.boot_id)
     .bind(h.machine_id.as_deref().and_then(machine_hash))
@@ -1733,7 +1728,6 @@ pub struct SessionRow {
     pub process_state: String,
     pub system_prompt: Option<String>,
     pub disallowed_tools: Value,
-    pub restricted: bool,
     pub start_failures: i32,
     pub turn_open: bool,
     pub last_turn_error: bool,
@@ -1786,7 +1780,7 @@ pub struct SessionRow {
 const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.worker_id, s.cwd, \
     s.title, s.title_source, s.slug, s.auto_approve, s.wake_on_send, s.locked_by, s.last_seq, s.archived, s.archived_at, \
     s.runtime, s.acp_agent, s.model, s.agent_config, s.runtime_session_id, s.process_state, s.system_prompt, \
-    s.disallowed_tools, s.restricted, s.start_failures, s.turn_open, s.last_turn_error, \
+    s.disallowed_tools, s.start_failures, s.turn_open, s.last_turn_error, \
     s.start_sent, s.system, s.vscode_active_at, s.held_by, s.vscode_held_at, s.commands, s.created_at, \
     s.updated_at, s.spawned_by, s.permission_mode, s.effective_permission_mode, \
     s.permission_capped_by, s.subagents, s.background_tasks, s.provider_id, s.browser, s.paused_at, \

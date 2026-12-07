@@ -11,8 +11,6 @@
     "environments": [],
     "env_bindings": [],
     "allowed_roots": ["/Users/home-mac/work"],
-    "allow_foreign_sessions": false,
-    "share_local_models": false,
     "local_models": [],
     "session_secrets": true,
     "browser": true,

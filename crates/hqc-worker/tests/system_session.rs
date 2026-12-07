@@ -1,5 +1,5 @@
-//! T17: confirmation of a new folder for someone else's session and the worker's log lines
-//! in its service session (SPEC §10.2). Fake hub, fake adapters.
+//! T17: the folders the worker knows and its log lines in its service session (SPEC §10.2).
+//! Fake hub, fake adapters.
 
 mod common;
 
@@ -11,179 +11,38 @@ use common::*;
 use hqc_worker::adapter::fake::FakeAdapters;
 use hqc_worker::known_paths::KnownPaths;
 use hqc_worker::worker_log::{self, LogLine};
-use serde_json::{json, Value};
+use serde_json::json;
 use uuid::Uuid;
 
-/// `allow_foreign_sessions = true`: the folder check is what this file is about.
-fn foreign_config(env: &Env, hub_url: &str) -> hqc_worker::config::Config {
-    let text = env.config_toml(hub_url).replace(
-        "allow_foreign_sessions = false",
-        "allow_foreign_sessions = true",
-    );
-    hqc_worker::config::Config::parse(&text).unwrap()
-}
-
-fn foreign_start(env: &Env, sid: Uuid) -> Value {
-    let mut p = env.start_payload(sid);
-    p["owner_is_worker_owner"] = json!(false);
-    p
-}
-
-fn known(env: &Env) -> KnownPaths {
-    KnownPaths::load(&env.known_paths()).unwrap()
-}
-
-/// Someone else's session in a folder the worker has not seen: `session.start` waits for
-/// `worker.approval.request` -> `once`, then goes on and the folder is remembered; the
-/// next foreign session there starts without asking.
+/// A session's folder becomes known without asking anyone (SPEC §10.2, since 0.336: a hub has
+/// one owner, who owns its workers), and the worker sends no `worker.approval.request`.
 #[tokio::test]
-async fn new_folder_for_a_foreign_session_needs_the_owner() {
+async fn a_sessions_folder_becomes_known() {
     let env = Env::new();
     let adapters = FakeAdapters::new();
     let mut hub = FakeHub::start().await;
-    let w = start_worker_with(&env, foreign_config(&env, &hub.url()), &adapters);
+    let w = start_worker(&env, &hub.url(), &adapters);
     let mut c = hub.accept().await;
     c.handshake().await;
-
-    let sid = Uuid::now_v7();
-    let start_id = c.frame("session.start", foreign_start(&env, sid)).await;
-    let req = c.expect("worker.approval.request").await;
-    let p = &req["payload"];
-    assert_eq!(p["kind"], "workspace.use");
-    let folder = env.workspace().display().to_string();
-    assert!(p["description"].as_str().unwrap().contains(&folder), "{p}");
-    let expires: chrono::DateTime<Utc> = serde_json::from_value(p["expires_at"].clone()).unwrap();
-    assert!(expires > Utc::now() + chrono::TimeDelta::minutes(5));
-    let request_id = p["request_id"].as_str().unwrap().to_string();
-    c.send(json!({"id": req["id"], "type": "ack", "payload": {}}))
-        .await;
-    // Nothing starts and no ack comes while the owner has not answered.
-    assert!(c.maybe("ack", Duration::from_millis(200)).await.is_none());
-    assert_eq!(adapters.created(), 0);
-
-    // A second start in the same folder waits for the same request.
-    let sid2 = Uuid::now_v7();
-    let start2 = c.frame("session.start", foreign_start(&env, sid2)).await;
-    assert!(c
-        .maybe("worker.approval.request", Duration::from_millis(200))
-        .await
-        .is_none());
-
-    let resp = c
-        .frame(
-            "worker.approval.response",
-            json!({"request_id": request_id, "option_id": "once"}),
-        )
-        .await;
-    let mut acked = vec![];
-    for _ in 0..3 {
-        acked.push(c.expect("ack").await["id"].as_str().unwrap().to_string());
-    }
-    acked.sort();
-    let mut want = vec![resp, start_id, start2];
-    want.sort();
-    assert_eq!(acked, want);
-    assert!(known(&env).contains(&env.workspace()));
-
-    // Known now: the next foreign session starts at once.
-    let sid3 = Uuid::now_v7();
-    let id3 = c.frame("session.start", foreign_start(&env, sid3)).await;
-    let ack = c.expect("ack").await;
-    assert_eq!(ack["id"], id3.as_str());
-    assert!(c
-        .skipped
-        .iter()
-        .all(|f| f["type"] != "worker.approval.request"));
-    w.stop().await;
-}
-
-/// `deny` refuses the start (`invalid_frame`, not retryable) and nothing is remembered;
-/// an answer nobody waits for is acked and dropped.
-#[tokio::test]
-async fn refused_folder_refuses_the_start() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker_with(&env, foreign_config(&env, &hub.url()), &adapters);
-    let mut c = hub.accept().await;
-    c.handshake().await;
-
-    let sid = Uuid::now_v7();
-    let start_id = c.frame("session.start", foreign_start(&env, sid)).await;
-    let req = c.expect("worker.approval.request").await;
-    let request_id = req["payload"]["request_id"].clone();
-    c.frame(
-        "worker.approval.response",
-        json!({"request_id": request_id, "option_id": "deny"}),
-    )
-    .await;
-    let err = c.expect("error").await;
-    assert_eq!(err["id"], start_id.as_str());
-    assert_eq!(err["payload"]["code"], "invalid_frame");
-    assert_eq!(err["payload"]["retryable"], false);
-    assert_eq!(adapters.created(), 0);
-    assert!(!known(&env).contains(&env.workspace()));
-
-    let late = c
-        .frame(
-            "worker.approval.response",
-            json!({"request_id": "wa-unknown", "option_id": "once"}),
-        )
-        .await;
-    let ack = c.expect("ack").await;
-    assert_eq!(ack["id"], late.as_str());
-    w.stop().await;
-}
-
-/// The worker owner's own sessions, and sessions in a workspace the owner added
-/// (`requested_by_owner`), need no confirmation; the folder becomes known.
-#[tokio::test]
-async fn owner_needs_no_confirmation() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker_with(&env, foreign_config(&env, &hub.url()), &adapters);
-    let mut c = hub.accept().await;
-    c.handshake().await;
-
     let id = c
         .frame("session.start", env.start_payload(Uuid::now_v7()))
         .await;
     assert_eq!(c.expect("ack").await["id"], id.as_str());
-    assert!(known(&env).contains(&env.workspace()));
-
-    // Another folder, a foreign session in a workspace the owner added.
-    std::fs::create_dir_all(env.root().join("other")).unwrap();
-    let mut p = foreign_start(&env, Uuid::now_v7());
-    p["workspace_path"] = json!(env.root().join("other").display().to_string());
-    p["requested_by_owner"] = json!(true);
-    let id = c.frame("session.start", p).await;
+    assert!(KnownPaths::load(&env.known_paths())
+        .unwrap()
+        .contains(&env.workspace()));
+    // An answer nobody waits for is acked.
+    let id = c
+        .frame(
+            "worker.approval.response",
+            json!({"request_id": "wa-gone", "option_id": "once"}),
+        )
+        .await;
     assert_eq!(c.expect("ack").await["id"], id.as_str());
     assert!(c
         .skipped
         .iter()
         .all(|f| f["type"] != "worker.approval.request"));
-    w.stop().await;
-}
-
-/// A request lost with the connection is sent again, with the same `request_id`.
-#[tokio::test]
-async fn waiting_request_is_sent_again_after_reconnect() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker_with(&env, foreign_config(&env, &hub.url()), &adapters);
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    c.frame("session.start", foreign_start(&env, Uuid::now_v7()))
-        .await;
-    let first = c.expect("worker.approval.request").await;
-    c.close().await;
-
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    let again = c.expect("worker.approval.request").await;
-    assert_eq!(again["payload"], first["payload"]);
     w.stop().await;
 }
 

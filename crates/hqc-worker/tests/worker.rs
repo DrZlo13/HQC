@@ -145,7 +145,7 @@ async fn enroll_then_run_says_hello() {
         p["allowed_roots"],
         json!([env.root().display().to_string()])
     );
-    assert_eq!(p["allow_foreign_sessions"], false);
+    assert!(p.get("allow_foreign_sessions").is_none());
     assert!(
         p["capabilities"].get("claude_code").is_none(),
         "no claude binary configured: {p}"
@@ -336,8 +336,6 @@ async fn a_delta_goes_before_a_stored_event_queued_after_it() {
         environments: vec![],
         env_bindings: vec![],
         allowed_roots: vec![],
-        allow_foreign_sessions: false,
-        share_local_models: false,
         local_models: vec![],
         providers: vec![],
         session_secrets: false,
@@ -723,7 +721,6 @@ async fn start_outside_config_is_rejected() {
         ("workspace_path", json!("root/ws")),
         ("workspace_path", Value::Null),
         ("cwd", json!("../..")),
-        ("owner_is_worker_owner", json!(false)),
     ];
     for (field, value) in bad {
         let mut p = env.start_payload(sid);
@@ -3351,7 +3348,7 @@ async fn title_request_runs_claude_once() {
     std::fs::set_permissions(&bin, exec).unwrap();
     let mut config = env.config(&hub.url());
     config.claude_bin = Some(bin.clone());
-    config.scratch_root = env.dir.path().join("home/scratch");
+    config.titles_root = env.dir.path().join("home/titles");
     let w = start_worker_with(&env, config, &adapters);
     let mut c = hub.accept().await;
     c.handshake().await;

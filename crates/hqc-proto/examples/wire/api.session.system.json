@@ -11,7 +11,6 @@
     "runtime": "none",
     "process_state": "stopped",
     "disallowed_tools": [],
-    "restricted": false,
     "start_failures": 0
   },
   "auto_approve": false,

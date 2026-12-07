@@ -119,11 +119,13 @@ async fn service_session_is_created_and_takes_no_input() {
     w.expect_silence(Duration::from_millis(200)).await;
     assert!(hub.events(&sid).await.is_empty());
 
-    // Ordinary sessions in a folder the owner added say so to the worker (SPEC §10.2).
+    // Ordinary sessions start; the hub still says `owner_is_worker_owner: true` and
+    // `restricted: false` for workers before SPEC 0.336.
     let other = hub.create_session("work").await;
     let start = ack_start(&mut w, &other).await;
     assert_eq!(start["payload"]["owner_is_worker_owner"], true);
-    assert_eq!(start["payload"]["requested_by_owner"], true);
+    assert_eq!(start["payload"]["restricted"], false);
+    assert!(start["payload"].get("requested_by_owner").is_none());
     hub.finish().await;
 }
 
@@ -245,45 +247,6 @@ async fn worker_approval_round_trip() {
     let ev = hub.events(&sid).await;
     assert_eq!(ev[2]["payload"]["level"], "warn");
     assert_eq!(hub.session(&sid).await["unread"].as_u64().unwrap(), before);
-    hub.finish().await;
-}
-
-/// Only the worker's owner answers (SPEC §10.2, §11): with the session in the user's
-/// project but the worker given to someone else, the answer is refused.
-#[tokio::test]
-async fn only_the_worker_owner_answers() {
-    let hub = TestHub::start().await;
-    let (worker_id, token) = hub.enroll("home-mac").await;
-    let (mut w, ack) = FakeWorker::online(&hub, &token, WS_PATH).await;
-    let sid = ack["payload"]["system_session_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    ask(
-        &mut w,
-        request("wa-2", Utc::now() + chrono::TimeDelta::minutes(10)),
-    )
-    .await;
-    wait_events(&hub, &sid, 1).await;
-
-    let other = hqc_hub::db::ensure_user(&hub.app.db, "other@example.com")
-        .await
-        .unwrap();
-    sqlx::query("UPDATE workers SET owner_id = $2 WHERE id = $1")
-        .bind(Uuid::parse_str(&worker_id).unwrap())
-        .bind(other.id)
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-    let (s, v) = hub
-        .post(
-            &format!("/api/sessions/{sid}/requests/wa-2"),
-            json!({"option_id": "once"}),
-        )
-        .await;
-    assert_eq!(s, 403, "{v}");
-    w.expect_silence(Duration::from_millis(200)).await;
-    assert_eq!(hub.events(&sid).await.len(), 1);
     hub.finish().await;
 }
 

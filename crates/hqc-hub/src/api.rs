@@ -1,8 +1,7 @@
 //! REST API (SPEC §6): iteration 1 plus projects and workspaces (T14), and the worker
 //! enrollment endpoints (SPEC §5.1).
 //!
-//! Access control: `can` stands on every request. Iteration 1 has no grants (SPEC §11,
-//! iteration 6), so a person can act only on their own projects, sessions and workers.
+//! Access control: a person acts only on their own projects, sessions and workers (SPEC §11).
 
 use axum::{
     extract::{Path, Query, State},
@@ -46,18 +45,6 @@ use crate::{
     worker_ws::{RequestError, StartState},
 };
 
-/// SPEC §11 `can(user, action, resource)`. Iteration 1: owner only.
-#[derive(Debug, Clone, Copy)]
-pub enum Action {
-    Read,
-    Write,
-    Manage,
-}
-
-fn can(user: &CurrentUser, _action: Action, s: &SessionRow) -> bool {
-    s.owner_id == user.id
-}
-
 /// The worker's service session takes no input and is neither stopped, archived nor
 /// deleted (SPEC §10.2): `409 system_session`.
 pub(crate) fn not_system(s: &SessionRow) -> ApiResult<()> {
@@ -74,11 +61,10 @@ pub(crate) async fn session_for(
     app: &AppState,
     user: &CurrentUser,
     id: Uuid,
-    action: Action,
 ) -> ApiResult<SessionRow> {
     match db::session(&app.db, id).await? {
         // Not found and not allowed look the same: no existence leak.
-        Some(s) if can(user, action, &s) => Ok(s),
+        Some(s) if s.owner_id == user.id => Ok(s),
         _ => Err(ApiError::NotFound),
     }
 }
@@ -968,7 +954,7 @@ pub async fn delete_workspace(
     if q.archive_sessions {
         // Before the folder goes: their processes are killed first.
         for sid in db::live_session_ids_in_workspace(&app.db, ws.id).await? {
-            let s = session_for(&app, &user, sid, Action::Manage).await?;
+            let s = session_for(&app, &user, sid).await?;
             not_system(&s)?;
             archive_session(&app, &s).await?;
         }
@@ -1066,7 +1052,7 @@ pub async fn takeover(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     crate::mirror::takeover(&app, &s).await?;
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
@@ -1092,7 +1078,7 @@ pub async fn move_session(
     Path(id): Path<Uuid>,
     Json(b): Json<MoveSession>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Manage).await?;
+    let s = session_for(&app, &user, id).await?;
     let project = b.project.as_deref();
     let m = crate::moves::move_session(&app, &s, &b.path, project, b.create, None).await?;
     Ok(Json(json!(state::view(&app, user.id, m.session).await?)))
@@ -1648,10 +1634,8 @@ async fn insert_session(
             cwd,
             title: title.as_deref(),
             model: b.model.as_deref(),
-            // Only the worker owner may enable it (SPEC §10.1); here that is the creator.
-            auto_approve: b.auto_approve && worker.owner_id == owner,
-            // The creator owns the worker (above), so `auto` and `allow_all` are theirs to
-            // choose (T38). With an approver the mode is `ask` (SPEC 0.300).
+            auto_approve: b.auto_approve,
+            // With an approver the mode is `ask` (SPEC 0.300).
             permission_mode: b
                 .approver
                 .as_ref()
@@ -1833,7 +1817,7 @@ pub async fn fork_session(
     Path(id): Path<Uuid>,
     Json(b): Json<ForkSession>,
 ) -> ApiResult<impl IntoResponse> {
-    let s = session_for(&app, &user, id, Action::Manage).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     let new = crate::fork::fork(&app, &s, b.event_id).await?;
     let v = state::view(&app, user.id, new).await?;
@@ -1845,7 +1829,7 @@ pub async fn get_session(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Read).await?;
+    let s = session_for(&app, &user, id).await?;
     Ok(Json(json!(state::view(&app, user.id, s).await?)))
 }
 
@@ -1895,7 +1879,7 @@ pub async fn patch_session(
     Path(id): Path<Uuid>,
     Json(b): Json<PatchSession>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Manage).await?;
+    let s = session_for(&app, &user, id).await?;
     if b.approver.is_some() && b.permission_mode.is_some() {
         return Err(ApiError::BadRequest(
             "approver and permission_mode are not set together: the mode is ask with an approver, and a mode of its own takes the approver off".into(),
@@ -1941,13 +1925,9 @@ pub async fn patch_session(
         crate::approver::related_changed(&app, id).await;
     }
     if let Some(a) = b.auto_approve {
-        let owner = match s.worker_id {
-            Some(w) => db::worker(&app.db, w).await?.map(|w| w.owner_id),
-            None => None,
-        };
-        if a && (owner != Some(user.id) || s.system) {
+        if a && (s.worker_id.is_none() || s.system) {
             return Err(ApiError::Forbidden(
-                "only the worker owner enables auto_approve".into(),
+                "auto_approve is for a session with an agent on a worker".into(),
             ));
         }
         sqlx::query("UPDATE sessions SET auto_approve = $2, updated_at = now() WHERE id = $1")
@@ -1963,15 +1943,9 @@ pub async fn patch_session(
                 "the worker's service session has no agent".into(),
             ));
         }
-        let owner = match s.worker_id {
-            Some(w) => db::worker(&app.db, w).await?.map(|w| w.owner_id),
-            None => None,
-        };
-        // Auto and Allow all run tool calls the worker owner would otherwise be asked about
-        // (SPEC §10.1).
-        if m != PermissionMode::Ask && owner != Some(user.id) {
+        if m != PermissionMode::Ask && s.worker_id.is_none() {
             return Err(ApiError::Forbidden(format!(
-                "only the worker owner switches a session to {}",
+                "a session without an agent on a worker does not switch to {}",
                 m.as_str()
             )));
         }
@@ -2002,7 +1976,7 @@ pub async fn patch_session(
         );
     }
     if let Some(approver) = b.approver {
-        change_approver(&app, &user, &s, approver).await?;
+        change_approver(&app, &s, approver).await?;
     }
     if let Some(p) = b.provider_id {
         if let Some(p) = p {
@@ -2026,19 +2000,19 @@ pub async fn patch_session(
             };
             match worker {
                 // The owner's own Chrome, on their own machine (SPEC §14).
-                Some(w) if w.owner_id == user.id && s.owner_id == user.id && w.browser => {}
-                Some(w) if w.owner_id == user.id && s.owner_id == user.id => {
+                Some(w) if w.browser => {}
+                Some(w) => {
                     return Err(ApiError::Unprocessable(
                         "browser_not_allowed",
                         format!(
-                            "worker {} does not give a browser: add browser = true to its worker.toml",
-                            w.name
-                        ),
+                        "worker {} does not give a browser: add browser = true to its worker.toml",
+                        w.name
+                    ),
                     ))
                 }
-                _ => {
+                None => {
                     return Err(ApiError::Forbidden(
-                        "only the worker owner gives a session their browser".into(),
+                        "a session without a worker has no browser".into(),
                     ))
                 }
             }
@@ -2091,13 +2065,11 @@ pub async fn patch_session(
 }
 
 /// `approver` of a `PATCH` (SPEC 0.300): session `s` gives its permission requests to the session
-/// `approver` names (id or address), or, with `null`, takes them back, the mode staying `ask`. Only
-/// the worker owner does it, as they alone switch a session to `auto` or `allow_all`; the approver
-/// must pass [`crate::approver::approver_ok`] (`422 invalid_approver` says why not). What the
+/// `approver` names (id or address), or, with `null`, takes them back, the mode staying `ask`. The
+/// approver must pass [`crate::approver::approver_ok`] (`422 invalid_approver` says why not). What the
 /// previous approver had open goes to the owner.
 async fn change_approver(
     app: &AppState,
-    user: &CurrentUser,
     s: &SessionRow,
     approver: Option<String>,
 ) -> ApiResult<()> {
@@ -2107,11 +2079,9 @@ async fn change_approver(
     };
     let chosen = match approver {
         Some(text) => {
-            let Some(worker) = worker.filter(|w| w.owner_id == user.id && s.owner_id == user.id)
-            else {
+            let Some(worker) = worker else {
                 return Err(ApiError::Forbidden(
-                    "only the worker owner gives a session's permission requests to an approver"
-                        .into(),
+                    "a session without a worker has no approver".into(),
                 ));
             };
             if s.runtime != "claude_code" {
@@ -2172,7 +2142,7 @@ pub async fn delete_session(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    let s = session_for(&app, &user, id, Action::Manage).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     // Before the room: deleting it would clear their `room_id`.
     if s.room_mode.is_some() {
@@ -2222,22 +2192,21 @@ async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
 }
 
 /// `session.cleanup` for an archived or deleted session (T21, SPEC §5.3, §17.4): its inbox
-/// folders, or the scratch folder of a session without workspace. `None` when there is
-/// nothing on a worker to clean. A worker that is offline misses it; its own sweep of old
+/// folders. `None` when there is nothing on a worker to clean. A worker that is offline misses it; its own sweep of old
 /// inbox folders at start covers that.
 async fn cleanup_frame(app: &AppState, s: &SessionRow) -> anyhow::Result<Option<HubFrame>> {
     if s.system || s.worker_id.is_none() {
         return Ok(None);
     }
-    let workspace_path = match s.workspace_id {
-        Some(w) => match db::workspace(&app.db, w).await? {
-            Some(ws) => Some(ws.path),
-            None => return Ok(None),
-        },
-        None => None,
+    let Some(w) = s.workspace_id else {
+        return Ok(None);
     };
+    let Some(ws) = db::workspace(&app.db, w).await? else {
+        return Ok(None);
+    };
+    let workspace_path = Some(ws.path);
     let event_ids = db::inbox_events(&app.db, s.id).await?;
-    if workspace_path.is_some() && event_ids.is_empty() {
+    if event_ids.is_empty() {
         return Ok(None);
     }
     Ok(Some(HubFrame::SessionCleanup(SessionCleanup {
@@ -2274,7 +2243,7 @@ pub async fn session_events(
     Path(id): Path<Uuid>,
     Query(q): Query<EventsQuery>,
 ) -> ApiResult<Json<EventPage>> {
-    let s = session_for(&app, &user, id, Action::Read).await?;
+    let s = session_for(&app, &user, id).await?;
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let rows = match q.before_seq {
         Some(b) => db::events_before(&app.db, id, b, limit, db::Withdrawn::Included).await?,
@@ -2431,7 +2400,7 @@ pub async fn input(
     Json(b): Json<InputRequest>,
 ) -> ApiResult<(StatusCode, Json<InputResponse>)> {
     let reply = |status, r: &db::EventRow| (status, Json(InputResponse { event: r.to_json() }));
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     driven_from_hqc(&s)?;
     if b.text.trim().is_empty() && b.artifact_ids.is_empty() {
@@ -2743,7 +2712,7 @@ pub async fn withdraw(
     user: CurrentUser,
     Path((id, event_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     driven_from_hqc(&s)?;
     own_waiting_input(&app, &s, event_id).await?;
@@ -2819,7 +2788,7 @@ pub async fn input_now(
     user: CurrentUser,
     Path((id, event_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     driven_from_hqc(&s)?;
     own_waiting_input(&app, &s, event_id).await?;
@@ -2854,7 +2823,7 @@ pub async fn stop(
     by_agent: Option<Extension<AgentCaller>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     let sent = if s.room_mode.is_some() {
         stop_room(&app, &s, by_agent.is_some()).await?
@@ -2938,7 +2907,7 @@ pub async fn background(
     Path(id): Path<Uuid>,
     Json(b): Json<BackgroundRequest>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     if b.call_id.is_empty() || b.call_id.len() > MAX_CALL_ID || b.call_id.contains('\0') {
         return Err(ApiError::BadRequest(format!(
@@ -2962,7 +2931,7 @@ pub async fn restart(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     driven_from_hqc(&s)?;
     let sent = restart_agent(&app, &s).await;
@@ -3003,7 +2972,7 @@ pub async fn stop_task(
     user: CurrentUser,
     Path((id, task_id)): Path<(Uuid, String)>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     if task_id.is_empty() || task_id.len() > MAX_TASK_ID || task_id.contains('\0') {
         return Err(ApiError::BadRequest(format!(
@@ -3038,7 +3007,7 @@ pub async fn subagent_history(
     Path((id, task_id)): Path<(Uuid, String)>,
     Query(q): Query<SubagentHistoryQuery>,
 ) -> ApiResult<Json<api::SubagentHistoryPage>> {
-    let s = session_for(&app, &user, id, Action::Read).await?;
+    let s = session_for(&app, &user, id).await?;
     if !hqc_proto::frame::valid_history_task_id(&task_id) {
         return Err(ApiError::BadRequest(format!(
             "task_id must be 1 to {} bytes of [A-Za-z0-9_-]",
@@ -3068,7 +3037,7 @@ pub async fn retry(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    not_system(&session_for(&app, &user, id, Action::Write).await?)?;
+    not_system(&session_for(&app, &user, id).await?)?;
     let n = delivery::retry(&app, id).await?;
     Ok(Json(json!({ "requeued": n })))
 }
@@ -3078,7 +3047,7 @@ pub async fn archive(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Manage).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     archive_session(&app, &s).await?;
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
@@ -3120,7 +3089,7 @@ pub async fn unarchive(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Manage).await?;
+    let s = session_for(&app, &user, id).await?;
     // A room has no workspace of its own (SPEC §7.1.1).
     if s.workspace_id.is_none() && s.room_mode.is_none() {
         // Its workspace record was removed while it was archived (SPEC §13.2).
@@ -3147,7 +3116,7 @@ pub async fn answer_request(
     Path((id, request_id)): Path<(Uuid, String)>,
     Json(b): Json<requests::AnswerBody>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     let r = requests::answer(&app, &user, &s, &request_id, b).await?;
     Ok(Json(json!(r)))
 }
@@ -3173,7 +3142,7 @@ pub async fn read_cursor(
     Path(id): Path<Uuid>,
     Json(b): Json<ReadCursor>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Read).await?;
+    let s = session_for(&app, &user, id).await?;
     let seq =
         db::set_read_cursor(&app.db, user.id, id, b.last_read_seq.clamp(0, s.last_seq)).await?;
     app.session_changed(id);
@@ -3188,7 +3157,7 @@ pub async fn favorite_session(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    session_for(&app, &user, id, Action::Read).await?;
+    session_for(&app, &user, id).await?;
     let at = db::add_favorite(&app.db, db::Favorite::Session, user.id, id).await?;
     app.session_changed(id);
     Ok(Json(json!({ "favorite_at": at })))
@@ -3200,7 +3169,7 @@ pub async fn unfavorite_session(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    session_for(&app, &user, id, Action::Read).await?;
+    session_for(&app, &user, id).await?;
     db::remove_favorite(&app.db, db::Favorite::Session, user.id, id).await?;
     app.session_changed(id);
     Ok(StatusCode::NO_CONTENT)
@@ -3271,8 +3240,6 @@ pub async fn workers(
                 "environments": w.environments,
                 "env_bindings": w.env_bindings,
                 "allowed_roots": w.allowed_roots,
-                "allow_foreign_sessions": w.allow_foreign_sessions,
-                "share_local_models": w.share_local_models,
                 "local_models": w.local_models,
                 "session_secrets": w.session_secrets,
                 "browser": w.browser,

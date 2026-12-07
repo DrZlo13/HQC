@@ -256,11 +256,8 @@ async fn spawned_sessions_and_peer_messages_do_not_carry_auto() {
 }
 
 #[tokio::test]
-async fn only_the_worker_owner_switches_to_auto() {
+async fn another_users_session_is_not_found() {
     let hub = TestHub::start().await;
-    let (worker_id, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (sid, _) = started(&hub, &mut w, json!({"title": "Mine"})).await;
     let db = &hub.app.db;
     let stranger = hqc_hub::db::ensure_user(db, "stranger@example.com")
         .await
@@ -295,31 +292,4 @@ async fn only_the_worker_owner_switches_to_auto() {
             .await;
         assert_eq!(s, 404, "{mode}");
     }
-
-    // My session on another owner's worker: ask yes, auto and allow_all no.
-    sqlx::query("UPDATE workers SET owner_id = $2 WHERE id = $1::uuid")
-        .bind(&worker_id)
-        .bind(stranger.id)
-        .execute(db)
-        .await
-        .unwrap();
-    for mode in ["auto", "allow_all"] {
-        let (s, v) = hub
-            .patch(
-                &format!("/api/sessions/{sid}"),
-                json!({"permission_mode": mode}),
-            )
-            .await;
-        assert_eq!(s, 403, "{mode}: {v}");
-    }
-    let (s, v) = hub
-        .patch(
-            &format!("/api/sessions/{sid}"),
-            json!({"permission_mode": "ask"}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    assert_eq!(v["permission_mode"], "ask");
-    let f = w.expect("session.permission_mode").await;
-    assert_eq!(f["payload"]["permission_mode"], "ask");
 }

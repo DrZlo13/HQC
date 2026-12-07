@@ -40,7 +40,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    api::{self, Action},
+    api,
     app::{AppState, Notice},
     artifacts::{self, ArtifactRow},
     auth::{AgentCaller, CurrentUser},
@@ -153,7 +153,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             "live cards are not set up on this hub (HQC_ARTIFACT_PUBLIC_BASE is not set)",
         ));
     }
-    if caller.restricted || caller.workspace_id.is_none() {
+    if caller.workspace_id.is_none() {
         return Err(unavailable(
             "the session has no working folder to run a script in",
         ));
@@ -165,15 +165,6 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     }
     if caller.runtime != "claude_code" {
         return Err(unavailable("a live card is for a Claude Code session"));
-    }
-    let worker = match caller.worker_id {
-        Some(w) => db::worker(&app.db, w).await.map_err(internal)?,
-        None => None,
-    };
-    if worker.map(|w| w.owner_id) != Some(caller.owner_id) {
-        return Err(unavailable(
-            "only the owner of the worker may run a script on it",
-        ));
     }
     if !title_fits(&a.title) {
         return Err(invalid(format!(
@@ -1140,7 +1131,7 @@ async fn card_for(
     id: Uuid,
 ) -> ApiResult<(SessionRow, CardRow)> {
     let row = row_of(&app.db, id).await?.ok_or(ApiError::NotFound)?;
-    let s = api::session_for(app, user, row.session_id, Action::Write).await?;
+    let s = api::session_for(app, user, row.session_id).await?;
     Ok((s, row))
 }
 

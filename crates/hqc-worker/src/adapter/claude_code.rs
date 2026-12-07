@@ -235,7 +235,7 @@ pub enum NativeMessaging {
     /// The default: [`NATIVE_MESSAGING_TOOLS`] disallowed.
     Off,
     /// `allow_subagent_messages`: only `ListAgents` disallowed, so an agent continues its own
-    /// subagents with `SendMessage` (a restricted session keeps it disallowed too), and
+    /// subagents with `SendMessage`, and
     /// `"crossSessionInbound": "refuse"` in `--settings`.
     Subagents,
     /// `allow_native_messaging`: nothing disallowed, no `crossSessionInbound`.
@@ -254,10 +254,10 @@ impl NativeMessaging {
     }
 
     /// What goes into `--disallowedTools` after the session's own rules.
-    fn disallowed(self, restricted: bool) -> &'static [&'static str] {
+    fn disallowed(self) -> &'static [&'static str] {
         match self {
-            Self::Subagents if !restricted => &["ListAgents"],
-            Self::Off | Self::Subagents => NATIVE_MESSAGING_TOOLS,
+            Self::Subagents => &["ListAgents"],
+            Self::Off => NATIVE_MESSAGING_TOOLS,
             Self::On => &[],
         }
     }
@@ -843,20 +843,16 @@ impl ClaudeCodeAdapter {
     /// - `--thinking-display summarized`, as the VS Code extension passes it: without it the
     ///   thinking blocks of newer models (opus 5.5 on 2.1.312) come with empty text;
     /// - `--setting-sources user,local` and `--permission-mode` (the ask mode, `auto` or
-    ///   `bypassPermissions`, T38; with `[permissions] allow_all` and without `restricted`
-    ///   also `--allow-dangerously-skip-permissions`, so that a switch to `allow_all` takes): a
+    ///   `bypassPermissions`, T38; with `[permissions] allow_all` also `--allow-dangerously-skip-permissions`, so that a switch to `allow_all` takes): a
     ///   repository's own `.claude/settings.json` (hooks, `defaultMode`) is not applied;
     ///   `local` stays for the rules `always` writes; `--setting-sources user,project,local`
     ///   when the environment has `project_settings` (the owner trusts every repository in
     ///   its folders, SPEC §14);
-    /// - `restricted` → `--restricted` (no command-running tools, file tools confined to the
-    ///   working directory, no settings files; SPEC §8.4);
     /// - the allow/deny rules of the session's environment (`[permissions]` merged with the
-    ///   environment's, T43) → `--settings`, in restricted mode too (the CLI applies
-    ///   `--settings` there, checked on 2.1.308);
+    ///   environment's, T43) → `--settings`;
     /// - [`NATIVE_MESSAGING_TOOLS`] → `--disallowedTools`, by [`NativeMessaging`]: none with
-    ///   `allow_native_messaging`; with `allow_subagent_messages` only `ListAgents` (both in
-    ///   restricted mode) and `"crossSessionInbound": "refuse"` in `--settings`;
+    ///   `allow_native_messaging`; with `allow_subagent_messages` only `ListAgents` and
+    ///   `"crossSessionInbound": "refuse"` in `--settings`;
     /// - `--strict-mcp-config` unless the environment has `allow_local_mcp` (the hqc server
     ///   is in `--mcp-config` either way); [`crate::config::Environment::process_env`];
     ///   `SSH_AUTH_SOCK` only as `ssh_agent`, the socket of the process's own ssh-agent (T44);
@@ -942,7 +938,7 @@ impl ClaudeCodeAdapter {
                 }
             }
         }
-        for t in self.opts.native_messaging.disallowed(spec.restricted) {
+        for t in self.opts.native_messaging.disallowed() {
             if !disallowed.iter().any(|d| d == t) {
                 disallowed.push(t.to_string());
             }
@@ -975,16 +971,12 @@ impl ClaudeCodeAdapter {
             }
         }
         args.extend(["--settings".into(), settings.to_string()]);
-        if spec.restricted {
-            args.push("--restricted".into());
+        let sources = if spec.environment.project_settings {
+            PROJECT_SETTING_SOURCES
         } else {
-            let sources = if spec.environment.project_settings {
-                PROJECT_SETTING_SOURCES
-            } else {
-                SETTING_SOURCES
-            };
-            args.extend(["--setting-sources".into(), sources.into()]);
-        }
+            SETTING_SOURCES
+        };
+        args.extend(["--setting-sources".into(), sources.into()]);
         args.extend([
             "--permission-mode".into(),
             match spec.permission_mode {
@@ -994,9 +986,8 @@ impl ClaudeCodeAdapter {
             },
         ]);
         // Lets a running process be switched to `bypassPermissions` (the CLI refuses the switch
-        // otherwise), only where the worker owner allowed `allow_all`; `--restricted` refuses
-        // the flag (CLI 2.1.312).
-        if spec.environment.permissions.allow_all && !spec.restricted {
+        // otherwise), only where the worker owner allowed `allow_all`.
+        if spec.environment.permissions.allow_all {
             args.push("--allow-dangerously-skip-permissions".into());
         }
         if let Some(p) = spec.system_prompt.as_deref().filter(|p| !p.is_empty()) {
@@ -1356,7 +1347,7 @@ impl ClaudeCodeAdapter {
             },
             None => None,
         };
-        let mut core = Core::new(self.session_id, spec.restricted)
+        let mut core = Core::new(self.session_id)
             .with_policy(Arc::new(Policy::new(&spec.environment.permissions)))
             .with_cost_baseline(cost_baseline)
             .with_new_conversation(launch.new_conversation())

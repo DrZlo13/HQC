@@ -737,43 +737,6 @@ async fn a_transcript_that_cannot_move_stays() {
     w.stop().await;
 }
 
-/// Someone else's session that moves into a folder the worker has not run sessions in waits
-/// for the owner's consent, as a new one does (SPEC §10.2).
-#[tokio::test]
-async fn a_move_into_a_new_folder_needs_the_owner() {
-    let env = Env::new();
-    let other = other(&env);
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let text = env.config_toml(&hub.url()).replace(
-        "allow_foreign_sessions = false",
-        "allow_foreign_sessions = true",
-    );
-    let config = hqc_worker::config::Config::parse(&text).unwrap();
-    let w = start_worker_with(&env, config, &adapters);
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    let sid = Uuid::now_v7();
-    let mut start = env.start_payload(sid);
-    start["owner_is_worker_owner"] = json!(false);
-    start["requested_by_owner"] = json!(true);
-    started(&mut c, start.clone()).await;
-
-    start["requested_by_owner"] = json!(false);
-    start["workspace_path"] = json!(other.display().to_string());
-    let id = c.frame("session.start", start).await;
-    let req = c.expect("worker.approval.request").await;
-    assert!(
-        req["payload"]["description"]
-            .as_str()
-            .unwrap()
-            .contains(&other.display().to_string()),
-        "{req}"
-    );
-    assert!(c.skipped.iter().all(|f| f["id"] != id.as_str()));
-    w.stop().await;
-}
-
 /// The agent is stopped right after its turn's final answer: the hub gets that answer, which
 /// goes through the outbox, before the `session.state` frames that follow it, which do not
 /// (SPEC §5.2); a `stopped` before it would lose the turn. Moves back and forth, many times:
@@ -1213,8 +1176,6 @@ async fn bare_connection(
         environments: vec![],
         env_bindings: vec![],
         allowed_roots: vec![],
-        allow_foreign_sessions: false,
-        share_local_models: false,
         local_models: vec![],
         providers: vec![],
         session_secrets: false,

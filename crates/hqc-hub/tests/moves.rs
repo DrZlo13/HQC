@@ -1149,63 +1149,6 @@ async fn another_environment_asks() {
     hub.finish().await;
 }
 
-/// Only the session owner answers a move of it: anyone else is `403` and the request stays
-/// open. (Over HTTP another user does not see the session at all, `404`, SPEC §11.)
-#[tokio::test]
-async fn only_the_owner_answers_a_move() {
-    let hub = TestHub::start().await;
-    let (mut w, sid, token, turn) = agent(&hub, "auto", json!({})).await;
-    let rid = Uuid::now_v7().to_string();
-    call_deferred(
-        &mut w,
-        &token,
-        &rid,
-        &turn,
-        json!({"path": "/w/missing-baz"}),
-    )
-    .await;
-
-    let other = hqc_hub::db::ensure_user(&hub.app.db, "other@example.com")
-        .await
-        .unwrap();
-    let user = hqc_hub::auth::CurrentUser {
-        id: other.id,
-        email: other.email,
-        display_name: other.display_name,
-        timezone: other.timezone,
-        personal_project_id: other.personal_project_id.unwrap(),
-        theme: Default::default(),
-        look: Default::default(),
-        thinking: Default::default(),
-        project_sort: Default::default(),
-        new_session_project_id: None,
-        quick_messages: Vec::new(),
-        reactions: hqc_proto::event::default_reactions(),
-        agent_reactions: hqc_proto::event::default_agent_reactions(),
-        agent_reactions_enabled: true,
-        task_tools: false,
-    };
-    let s = hqc_hub::db::session(&hub.app.db, sid.parse().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    let body = hqc_hub::requests::AnswerBody {
-        option_id: Some("once".into()),
-        answers: None,
-        message: None,
-        action: None,
-    };
-    let r = hqc_hub::requests::answer(&hub.app, &user, &s, &rid, body).await;
-    assert!(
-        matches!(r, Err(hqc_hub::error::ApiError::Forbidden(_))),
-        "{r:?}"
-    );
-    w.expect_silence(Duration::from_millis(300)).await;
-    assert_eq!(open_moves(&hub, &sid).await, 1);
-    assert_eq!(hub.session(&sid).await["state"], "waiting");
-    hub.finish().await;
-}
-
 /// `POST /stop` cancels an open move request as it does an approval: `approval.cancel
 /// {stopped}` in the feed, an error to the call, then `session.stop`; nothing is made.
 #[tokio::test]

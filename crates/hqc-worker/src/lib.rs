@@ -138,8 +138,6 @@ impl Worker {
             environments: self.config.environments.iter().map(|e| e.info()).collect(),
             env_bindings: self.config.env_bindings.clone(),
             allowed_roots: Config::path_strings(&self.config.allowed_roots),
-            allow_foreign_sessions: self.config.allow_foreign_sessions,
-            share_local_models: false,
             local_models: vec![],
             // Names only, never `base_url` or a key (SPEC §14).
             providers: self

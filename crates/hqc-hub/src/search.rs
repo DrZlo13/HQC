@@ -9,7 +9,7 @@
 //! - Whose: the owner's sessions, archived ones included (and marked), the workers' service
 //!   sessions left out, and of a room's agents' sessions the inputs from the room, which the
 //!   room has itself; for an agent of a room ([`Query::room_agent`]) also the room and its
-//!   other agents' sessions left out. Until grants (iteration 6) nobody else's.
+//!   other agents' sessions left out. Nobody else's.
 //! - How: the `hqc` configuration stems Russian and English words, so a word finds its other
 //!   forms. [`Parsed`] reads the query (words ANDed, `"phrase"`, `or`, `-word`, `word*`);
 //!   Postgres reads each operand with `to_tsquery` ([`READ`]), and [`Parsed::assembled`] puts

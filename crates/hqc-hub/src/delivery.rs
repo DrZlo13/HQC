@@ -371,13 +371,6 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         Some(id) => db::workspace(&app.db, id).await?,
         None => None,
     };
-    let worker_owner = match s.worker_id {
-        Some(w) => db::worker(&app.db, w).await?.map(|w| w.owner_id),
-        None => None,
-    };
-    let requested_by_owner = ws
-        .as_ref()
-        .is_some_and(|w| worker_owner == Some(w.owner_id));
     // The folder's hqc rules (T48); later changes go as `workspace.rules`.
     let allow_rules = match &ws {
         Some(w) => db::workspace_rule_texts(&app.db, w.id).await?,
@@ -392,8 +385,7 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
     } else {
         StartMode::New
     };
-    let hub_skills_go =
-        !s.restricted && s.runtime == "claude_code" && worker_owner == Some(s.owner_id);
+    let hub_skills_go = s.runtime == "claude_code";
     Ok(SessionStart {
         session_id: s.id,
         mode,
@@ -407,13 +399,12 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         runtime_session_id: s.runtime_session_id.clone(),
         system_prompt: s.system_prompt.clone(),
         disallowed_tools: serde_json::from_value(s.disallowed_tools.clone()).unwrap_or_default(),
-        restricted: s.restricted,
+        // For workers before SPEC 0.336, which require both (§5.1).
+        legacy_restricted: false,
         auto_approve: s.auto_approve,
         session_token: token,
-        owner_is_worker_owner: worker_owner == Some(s.owner_id),
+        legacy_owner_is_worker_owner: true,
         ask_timeout_s: app.config.timing.ask_timeout_s,
-        // The worker owner added the folder, so they agreed to sessions in it (SPEC §10.2).
-        requested_by_owner,
         permission_mode: s.permission_mode.as_deref().and_then(PermissionMode::parse),
         allow_rules,
         // Every start sends it; the worker forks only while the session has no transcript.
@@ -430,18 +421,13 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         browser: s.browser,
         no_wait: false,
         // SPEC 0.235: the names only; the worker takes them where its environment has `hub_mcp`.
-        // Only for the owner's own worker: a foreign worker gets no name of them.
-        mcp_servers: if s.restricted
-            || !matches!(s.runtime.as_str(), "claude_code" | "acp" | "codex")
-            || worker_owner != Some(s.owner_id)
-        {
+        mcp_servers: if !matches!(s.runtime.as_str(), "claude_code" | "acp" | "codex") {
             vec![]
         } else {
             crate::mcp_servers::names_for(&app.db, s.owner_id, s.project_id).await?
         },
         // SPEC 0.245: names and hashes; the worker takes them where its environment has
-        // `hub_skills`. Only for the owner's own worker, as the MCP servers. Agents (SPEC 0.315)
-        // go on the same terms.
+        // `hub_skills`. Agents (SPEC 0.315) go on the same terms.
         skills: if hub_skills_go {
             crate::skills::refs_for(&app.db, s.owner_id, s.project_id, SkillKind::Skill).await?
         } else {
@@ -457,7 +443,7 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         // `session.agent_reactions`.
         agent_reactions: crate::agent_reactions::for_start(app, s).await?,
         // SPEC 0.314: the worker lists `hqc_api` for it; the hub decides each call itself.
-        agent_api: crate::agent_api::offered(app, s, worker_owner).is_ok(),
+        agent_api: crate::agent_api::offered(app, s).is_ok(),
         // SPEC 0.329: the owner's setting, taken by a Claude Code agent as it starts.
         task_tools: db::user_by_id(&app.db, s.owner_id)
             .await?

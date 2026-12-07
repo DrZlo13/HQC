@@ -246,7 +246,6 @@ pub struct Agent {
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
-    pub restricted: bool,
     pub start_failures: u32,
     /// The model provider the agent runs on (since SPEC 0.144); absent — the runtime's own
     /// endpoint and `model`.

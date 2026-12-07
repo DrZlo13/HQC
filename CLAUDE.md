@@ -13,8 +13,8 @@ server (`hqc_*` tools), the hub's remote MCP servers, skills and agents, and the
 - Iterations (SPEC §19): 1–10 are done, each with its task list in `docs/ITERATION-<n>.md`
   (1 hub/worker/chat, 2 projects and workspaces, 3 hqc MCP, 4 clone/worktree/ephemeral
   workspaces, 5 model providers, 6 secrets in a session, 7 remote MCP from the hub, 8 skills
-  from the hub, 9 local MCP servers, 10 ACP agents and Codex). Next: 11 sharing, 12 native app
-  and several agents in one session.
+  from the hub, 9 local MCP servers, 10 ACP agents and Codex). 11 (sharing) was dropped: a hub
+  has one owner. Next: 12 native app and several agents in one session.
 - `docs/BACKLOG.md` holds requests not planned into an iteration yet. Each task names the spec
   sections it implements and its acceptance criteria.
 - `docs/RUNBOOK.md` is how to deploy and run it (hub, worker, client, agent setups);
@@ -41,8 +41,8 @@ server (`hqc_*` tools), the hub's remote MCP servers, skills and agents, and the
 - Rust stable, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace` must pass before a commit (client changes: its tests too). CI runs
   the same.
-- The worker does not trust the hub for `allowed_roots`, environments, bindings,
-  `allow_foreign_sessions`, local MCP servers and ACP agents; the user's identity and answers
+- The worker does not trust the hub for `allowed_roots`, environments, bindings, local MCP
+  servers and ACP agents; the user's identity and answers
   to permission requests come from the hub and are trusted (SPEC §2.1, §14). A compromised hub
   can therefore run code on every connected worker within its owner's policy. Keep that
   invariant in every worker change. Never edit a `worker.toml` on a machine for a task.

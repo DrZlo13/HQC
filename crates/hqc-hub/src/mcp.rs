@@ -6,9 +6,8 @@
 //!   session of another worker.
 //! - The arguments are at most [`MAX_ARGS`] bytes and must fit the tool's argument type
 //!   (unknown fields refused), otherwise `invalid_args`.
-//! - Tools act with the rights of the calling session's owner (SPEC §7): until grants
-//!   (iteration 6) only on the owner's own projects and sessions; anything else is
-//!   `not_found`, as if it did not exist.
+//! - Tools act with the rights of the calling session's owner (SPEC §7): only on the owner's
+//!   own projects and sessions; anything else is `not_found`, as if it did not exist.
 //! - Every error has the one shape `{code, message}` ([`McpError`]).
 //! - A call whose answer was lost is sent again with the same `request_id` (SPEC §5.2). A
 //!   tool with side effects acts once per `request_id`: what it writes is keyed by it

@@ -17,7 +17,7 @@
 //! answer or the hub's cancellation goes back as `worker.approval.response`.
 //!
 //! An agent's `hqc_card` that needs the owner (kind `card`, SPEC §7, §10.1) lives in the calling
-//! session as `hqc_publish` does; the worker owner answers it ([`crate::cards`]). So does an
+//! session as `hqc_publish` does; the owner answers it ([`crate::cards`]). So does an
 //! `hqc_api` change (kind `api`, SPEC 0.314, [`crate::agent_api`]).
 //!
 //! An agent's `hqc_move` that needs the owner (kind `move`, SPEC §7, §10.1) lives in the
@@ -106,16 +106,8 @@ fn deny_option(payload: &Value) -> Option<String> {
         .map(|o| o.id.clone())
 }
 
-/// The owner of the session's worker, `None` without one: who answers its approvals and an MCP
-/// server's request (SPEC §10.1, §11).
-async fn worker_owner(app: &AppState, s: &SessionRow) -> ApiResult<Option<Uuid>> {
-    Ok(match s.worker_id {
-        Some(w) => db::worker(&app.db, w).await?.map(|w| w.owner_id),
-        None => None,
-    })
-}
-
-/// `POST /api/sessions/{id}/requests/{request_id}`.
+/// `POST /api/sessions/{id}/requests/{request_id}`: `s` is a session of `user` (a hub has one
+/// owner, who owns its workers, SPEC §2.1), so whoever reaches it answers.
 pub async fn answer(
     app: &AppState,
     user: &CurrentUser,
@@ -132,12 +124,6 @@ pub async fn answer(
     };
     let (frame, ev_type, ev_payload) = match p.kind.as_str() {
         "approval" => {
-            // Approvals go to the worker owner only (SPEC §10.1, §11).
-            if worker_owner(app, s).await? != Some(user.id) {
-                return Err(ApiError::Forbidden(
-                    "only the worker owner answers approvals".into(),
-                ));
-            }
             let option_id = body
                 .option_id
                 .ok_or_else(|| ApiError::BadRequest("option_id is required".into()))?;
@@ -176,23 +162,6 @@ pub async fn answer(
                     if publish || card || api { kind } else { "move" }
                 )));
             }
-            // Only the session owner, whose session moves or whose files go public (SPEC §7,
-            // §9.2, §10.1); a card runs a command on the worker's machine: its owner, and so does
-            // an `hqc_api` call, which an agent may make only on its own owner's worker.
-            if card || api {
-                if worker_owner(app, s).await? != Some(user.id) {
-                    return Err(ApiError::Forbidden(format!(
-                        "only the worker owner answers a {} request",
-                        if card { "live card's" } else { "hqc_api" }
-                    )));
-                }
-            } else if s.owner_id != user.id {
-                return Err(ApiError::Forbidden(if publish {
-                    "only the session owner answers a publication from it".into()
-                } else {
-                    "only the session owner answers a move of it".into()
-                }));
-            }
             let option_id = body
                 .option_id
                 .ok_or_else(|| ApiError::BadRequest("option_id is required".into()))?;
@@ -226,11 +195,6 @@ pub async fn answer(
                     "a request for a secret is declined here; give it with POST /api/sessions/{id}/secrets".into(),
                 ));
             }
-            if s.owner_id != user.id {
-                return Err(ApiError::Forbidden(
-                    "only the session owner answers a request for a secret".into(),
-                ));
-            }
             match body.option_id.as_deref() {
                 Some(worker_approval::DENY) => {}
                 _ => {
@@ -252,16 +216,6 @@ pub async fn answer(
                     "a worker request takes no message".into(),
                 ));
             }
-            // Only the owner of the worker that asks (SPEC §10.2).
-            let owner = match p.worker_id {
-                Some(w) => db::worker(&app.db, w).await?.map(|w| w.owner_id),
-                None => None,
-            };
-            if owner != Some(user.id) {
-                return Err(ApiError::Forbidden(
-                    "only the worker owner answers its requests".into(),
-                ));
-            }
             let option_id = body
                 .option_id
                 .ok_or_else(|| ApiError::BadRequest("option_id is required".into()))?;
@@ -277,14 +231,7 @@ pub async fn answer(
             )
         }
         "clarify" => {
-            // An MCP server runs with the worker owner's credentials: only the worker owner
-            // answers its request; the agent's own question, anyone with `write` (SPEC §10.1, §11).
             let from_server = p.payload.get("server").is_some_and(|v| !v.is_null());
-            if from_server && worker_owner(app, s).await? != Some(user.id) {
-                return Err(ApiError::Forbidden(
-                    "only the worker owner answers an MCP server's request".into(),
-                ));
-            }
             if body.message.is_some() {
                 return Err(ApiError::BadRequest(
                     "a clarify request takes answers, not a message".into(),

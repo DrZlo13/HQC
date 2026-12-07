@@ -791,52 +791,12 @@ async fn taking_back_a_waiting_message_asks_in_auto() {
     hub.finish().await;
 }
 
-/// A room's agent, a restricted session and a session on a worker its owner does not own are
-/// refused.
+/// A room's agent is refused.
 #[tokio::test]
-async fn a_rooms_agent_a_restricted_session_and_a_foreign_worker_are_refused() {
+async fn a_rooms_agent_is_refused() {
     let hub = agent_hub().await;
     let mut a = agent(&hub).await;
     let sid: Uuid = a.sid.parse().unwrap();
-    let other = hqc_hub::db::ensure_user(&hub.app.db, "other@example.com")
-        .await
-        .unwrap();
-    let me: Uuid = sqlx::query_scalar("SELECT owner_id FROM sessions WHERE id = $1")
-        .bind(sid)
-        .fetch_one(&hub.app.db)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE workers SET owner_id = $1")
-        .bind(other.id)
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-    let (code, m) = refused(&api(&mut a, &rid(), get("/api/workers")).await);
-    assert_eq!(code, "unavailable");
-    assert!(m.contains("worker of its own owner"), "{m}");
-    sqlx::query("UPDATE workers SET owner_id = $1")
-        .bind(me)
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-
-    sqlx::query("UPDATE sessions SET restricted = true WHERE id = $1")
-        .bind(sid)
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-    let (code, m) = refused(&api(&mut a, &rid(), get("/api/workers")).await);
-    assert_eq!(
-        (code.as_str(), m.contains("restricted")),
-        ("unavailable", true),
-        "{m}"
-    );
-    sqlx::query("UPDATE sessions SET restricted = false WHERE id = $1")
-        .bind(sid)
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-
     let room = hub.create_session("Room").await;
     ack_start(&mut a.w, &room).await;
     sqlx::query("UPDATE sessions SET room_id = $2 WHERE id = $1")

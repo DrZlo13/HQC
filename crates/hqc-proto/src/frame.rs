@@ -1414,8 +1414,8 @@ fn check_vault_line(what: &str, s: &str) -> Result<(), String> {
 
 /// `secret.put {request_id, session_id, kind, name, value?, vault?, vault_field?, passphrase?,
 /// remember?, comment?}` -> `result` [`SecretPutResult`] or `error` (since SPEC 0.147, §5.3). `request_id` equals the
-/// frame `id`. The worker takes it only with `session_secrets`, for a session of its owner
-/// that is not restricted and whose agent runs now; `value` is the secret (`secret`) or the
+/// frame `id`. The worker takes it only with `session_secrets`, for a session whose agent runs
+/// now; `value` is the secret (`secret`) or the
 /// private key (`ssh_key`), absent for `ssh_keygen`; instead of `value`, `vault` names the
 /// Vaultwarden (Bitwarden) entry that holds it, which the worker reads itself with `rbw` (only
 /// with `vault` on in its `worker.toml`): exactly one of the two for `secret` and `ssh_key`;
@@ -1565,10 +1565,6 @@ pub struct Hello {
     pub env_bindings: Vec<EnvBinding>,
     #[serde(default)]
     pub allowed_roots: Vec<String>,
-    #[serde(default)]
-    pub allow_foreign_sessions: bool,
-    #[serde(default)]
-    pub share_local_models: bool,
     #[serde(default)]
     pub local_models: Vec<serde_json::Value>,
     /// The model providers `worker.toml` allows (`[providers.<name>]`, since SPEC 0.144):
@@ -1915,15 +1911,17 @@ pub struct SessionStart {
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
-    pub restricted: bool,
+    /// Always `false` (since SPEC 0.336, which removed restricted sessions): workers before it
+    /// require the field. The worker ignores it.
+    #[serde(default, rename = "restricted")]
+    pub legacy_restricted: bool,
     pub auto_approve: bool,
     pub session_token: String,
-    pub owner_is_worker_owner: bool,
+    /// Always `true` (since SPEC 0.336: a hub has one owner, who owns its workers): workers
+    /// before it require the field. The worker ignores it.
+    #[serde(default, rename = "owner_is_worker_owner")]
+    pub legacy_owner_is_worker_owner: bool,
     pub ask_timeout_s: u32,
-    /// The workspace was added by the worker owner: starting a session in it needs no
-    /// confirmation of a new folder (SPEC §10.2). Sent only when true.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub requested_by_owner: bool,
     /// The mode hqc asks for (T38); absent: the worker's `[permissions] mode`. The worker
     /// may run a lower mode (`ask` for `auto` with `allow_auto = false`, the highest it allows
     /// for `allow_all` without `allow_all = true`) and reports what it runs in
@@ -1983,7 +1981,7 @@ pub struct SessionStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_reactions: Option<AgentReactions>,
     /// Since SPEC 0.314: the hub has `HQC_AGENT_API=1` and the session may call its REST API
-    /// as its owner (an unrestricted session of the worker's owner, not a room's agent): the
+    /// as its owner (not a room's agent): the
     /// hqc MCP server lists `hqc_api`. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_api: bool,
@@ -3488,8 +3486,9 @@ mod tests {
 
     #[test]
     fn t17_fields_are_optional() {
-        // A hub before T17 sends no `system_session_id`; `requested_by_owner` is sent only
-        // when true.
+        // A hub before T17 sends no `system_session_id`. Since SPEC 0.336 the hub still sends
+        // `restricted: false` and `owner_is_worker_owner: true` for older workers, and a hub
+        // before it sends `requested_by_owner`, which is ignored.
         let ack: Envelope<HubFrame> =
             serde_json::from_str(include_str!("../examples/wire/hub.hello.ack.json")).unwrap();
         assert!(matches!(
@@ -3504,10 +3503,17 @@ mod tests {
         let HubFrame::SessionStart(mut s) = start.body else {
             panic!("not session.start");
         };
-        assert!(!s.requested_by_owner);
-        s.requested_by_owner = true;
-        let v = serde_json::to_value(&s).unwrap();
-        assert_eq!(v["requested_by_owner"], true);
+        assert!(s.legacy_owner_is_worker_owner && !s.legacy_restricted);
+        let mut v = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            (&v["restricted"], &v["owner_is_worker_owner"]),
+            (&json!(false), &json!(true))
+        );
+        v["requested_by_owner"] = json!(true);
+        v.as_object_mut().unwrap().remove("restricted");
+        v.as_object_mut().unwrap().remove("owner_is_worker_owner");
+        s = serde_json::from_value(v).unwrap();
+        assert!(!s.legacy_owner_is_worker_owner);
         assert_eq!(serde_json::to_value(Runtime::None).unwrap(), "none");
     }
 

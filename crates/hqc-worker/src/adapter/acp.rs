@@ -2,8 +2,7 @@
 //! the Agent Client Protocol v1 over stdio (JSON-RPC, one message per line).
 //!
 //! Nothing here knows an agent by name: what is particular to one is its `[acp_agents.<name>]`
-//! table of `worker.toml` ([`AcpAgent`]): the command, the environments that may run it, its own
-//! ids of hqc's modes and the config option that may carry them, a start flag for Allow all,
+//! table of `worker.toml` ([`AcpAgent`]): the command, its own ids of hqc's modes and the config option that may carry them, a start flag for Allow all,
 //! a warning.
 //!
 //! - `start`/`resume`: the process in the session's working folder with its environment (§14),

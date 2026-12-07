@@ -1343,8 +1343,13 @@ agent that speaks the Agent Client Protocol v1 over stdio, declared in `worker.t
 code for any one agent: a block below is all it knows of one. Install the agent and sign it in
 **on the machine** (hqc does not sign these agents in), add its block, restart the worker
 (SIGUSR1), and check `hqc-worker env`: the agent is listed with its `warning`. It runs in every
-folder, in that folder's environment (an old `environments` line is ignored). At its start the worker asks each agent `initialize`; one that does not answer is not
-offered (the log says why). In the client the new session window then has an "Agent" chip.
+folder, in that folder's environment (an old `environments` line is ignored). At its start the
+worker asks each agent `initialize`; one that does not answer is not offered (the log says why).
+In the client the new session window then has an "Agent" chip.
+
+Upgrading to SPEC 0.338: a block with no `environments` key, or with `environments = []`, used to
+run nowhere; it now runs in every folder with that folder's environment (variables, ssh keys, MCP
+servers). If you parked an agent that way, remove its block or comment it out.
 
 What hqc controls and what it does not:
 

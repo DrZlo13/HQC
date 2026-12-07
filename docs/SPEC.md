@@ -10377,7 +10377,7 @@ is not asked, does not see the question or the answer, and does not work on it.
 10. Google's and OpenAI's agents on the owner's subscriptions (planned since 0.266), by two
    adapters. First the generic ACP adapter (§8.2), which knows no agent by name: each agent is a
    `[acp_agents.<name>]` table of `worker.toml` (`command`, `args`, `env`, the environments that may
-   run it, `modes` for Ask / Auto / Allow all, `allow_all_args`, a `warning` that `hqc-worker env`
+   run it (until 0.338), `modes` for Ask / Auto / Allow all, `allow_all_args`, a `warning` that `hqc-worker env`
    prints), ready blocks in RUNBOOK; a
    session is `runtime: acp` with `acp_agent: <name>`; its first agent is Antigravity CLI (`agy
    acp`; Gemini CLI no longer serves Google accounts since 2026-06-18), at the owner's risk under
@@ -10669,7 +10669,9 @@ without a hub each of these would have to be done peer-to-peer.
 The owner picks the agent in the client and listed every environment for it anyway, forgetting
 new ones, so the list was friction, not a boundary: what bounds an agent is what its environment
 gives the process. §14: `[codex]` and `[acp_agents.<name>]` lose `environments`; a configured
-agent runs in every folder, and a `worker.toml` that still has the key loads, the key ignored.
+agent runs in every folder, and a `worker.toml` that still has the key loads, the key ignored. A
+block without the key or with `environments = []` ran nowhere and now runs everywhere: an agent
+parked that way is to be removed or commented out.
 §8.2, §8.6: the worker no longer refuses a start by the folder's environment (`invalid_frame`).
 §3 Worker, §5.4: `hello.capabilities.codex` and `acp_agents[]` drop `environments` (a hub ignores
 them from an older worker). §6, §7.1.1: `POST .../sessions` and `.../rooms` drop `422

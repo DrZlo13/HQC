@@ -52,6 +52,10 @@ export function voiceSocketUrl(loc: Location = location): string {
  *  words (10 s, SPEC 0.318) and a margin. */
 export const FINISH_BOUND_MS = 12_000;
 
+/** How much audio waits for the hub's socket to open; a socket slower than that fails the
+ *  dictation rather than lose the words. */
+export const PENDING_MAX_SECONDS = 5;
+
 /** Whether this browser can capture the microphone and run an audio worklet. */
 export function canDictate(): boolean {
   return (
@@ -80,34 +84,36 @@ export class Dictation {
   private source?: MediaStreamAudioSourceNode;
   private node?: AudioWorkletNode;
   private socket?: WebSocket;
+  /** What the worklet gave before the socket opened, in order; `null` once it is open. */
+  private pending: (ArrayBuffer | string)[] | null = [];
+  private pendingBytes = 0;
   private state: VoiceState = 'idle';
   private over = false;
   private finishTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly opts: DictationOptions) {}
 
-  /** Starts listening. The audio context is made before anything is awaited, as Safari wants it
-   *  made in the press. */
+  /** Starts listening. The audio context is made in the press, as Safari wants it, but held
+   *  suspended until the microphone is open: a context running while the microphone wakes makes
+   *  the start slower. The hub's socket opens alongside the microphone, and the audio heard
+   *  before it is open waits in `pending`. */
   async start(): Promise<void> {
     this.set('starting');
     try {
       const ctx = (this.ctx = new AudioContext());
+      void ctx.suspend().catch(() => {});
+      const socket = (this.socket = new WebSocket(voiceSocketUrl()));
+      socket.binaryType = 'arraybuffer';
+      socket.onopen = () => this.opened();
+      socket.onmessage = (e) => this.heard(e.data);
+      socket.onerror = () => this.fail(this.pending ? 'the hub did not open the voice connection' : 'the voice connection broke');
+      socket.onclose = () => this.end();
       const stream = (this.stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       }));
       if (this.over) return this.release();
       await Promise.all([ctx.resume(), ctx.audioWorklet.addModule(workletUrl)]);
       if (this.over) return this.release();
-      const socket = (this.socket = new WebSocket(voiceSocketUrl()));
-      socket.binaryType = 'arraybuffer';
-      await new Promise<void>((resolve, reject) => {
-        socket.onopen = () => resolve();
-        socket.onerror = () => reject(new Error('the hub did not open the voice connection'));
-      });
-      if (this.over) return this.release();
-      socket.onmessage = (e) => this.heard(e.data);
-      socket.onerror = () => this.fail('the voice connection broke');
-      socket.onclose = () => this.end();
       const node = (this.node = new AudioWorkletNode(ctx, 'voice-capture', {
         channelCount: 1,
         channelCountMode: 'explicit',
@@ -145,11 +151,21 @@ export class Dictation {
   }
 
   private frame(data: unknown): void {
-    if (data === 'flushed') {
-      this.socket?.send('{"type":"stop"}');
-    } else if (data instanceof ArrayBuffer && this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(data);
-    }
+    const out = data === 'flushed' ? '{"type":"stop"}' : data instanceof ArrayBuffer ? data : null;
+    if (out === null || this.over) return;
+    if (!this.pending) return this.socket?.send(out);
+    this.pending.push(out);
+    if (out instanceof ArrayBuffer) this.pendingBytes += out.byteLength;
+    // PCM16: two bytes a sample.
+    if (this.pendingBytes > PENDING_MAX_SECONDS * this.opts.sampleRate * 2) this.fail('the hub did not open the voice connection');
+  }
+
+  /** The socket is open: what was heard meanwhile goes first, in order. */
+  private opened(): void {
+    const held = this.pending ?? [];
+    this.pending = null;
+    this.pendingBytes = 0;
+    for (const m of held) this.socket?.send(m);
   }
 
   private heard(data: unknown): void {
@@ -181,7 +197,7 @@ export class Dictation {
   private end(): void {
     if (this.over) return;
     // The hub closed the socket before the stop: the dictation broke off.
-    if (this.state === 'recording') return this.fail('the voice connection closed');
+    if (this.state !== 'finishing') return this.fail('the voice connection closed');
     this.release();
     this.set('idle');
   }
@@ -197,7 +213,7 @@ export class Dictation {
     this.stream?.getTracks().forEach((t) => t.stop());
     this.node?.disconnect();
     if (this.socket) {
-      this.socket.onmessage = this.socket.onerror = this.socket.onclose = null;
+      this.socket.onopen = this.socket.onmessage = this.socket.onerror = this.socket.onclose = null;
       this.socket.close();
     }
     void this.ctx?.close().catch(() => {});

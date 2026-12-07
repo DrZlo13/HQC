@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { parseMe } from '../src/proto';
 import { Composer } from '../src/ui/Chat';
 import { Resampler, pcm16le } from '../src/voice-dsp';
-import { FINISH_BOUND_MS, Transcript, insertSaid, voiceSocketUrl } from '../src/voice';
+import { FINISH_BOUND_MS, PENDING_MAX_SECONDS, Transcript, insertSaid, voiceSocketUrl } from '../src/voice';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 
@@ -77,10 +77,15 @@ describe('the text', () => {
 
 // ---- the composer with a fake microphone and a fake hub --------------------------------
 
+// What the fakes were asked to do, in order.
+let log: string[] = [];
+
 class FakeSocket {
   static last: FakeSocket;
   static readonly OPEN = 1;
-  readyState = 1;
+  /** Whether a new socket opens on its own, a microtask later. */
+  static autoOpen = true;
+  readyState = 0;
   binaryType = '';
   sent: unknown[] = [];
   onopen: (() => void) | null = null;
@@ -91,9 +96,20 @@ class FakeSocket {
   constructor(url: string) {
     this.url = url;
     FakeSocket.last = this;
-    queueMicrotask(() => this.onopen?.());
+    log.push('socket');
+    if (FakeSocket.autoOpen) queueMicrotask(() => this.open());
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  fault() {
+    this.readyState = 3;
+    this.onerror?.();
+    this.onclose?.();
   }
   send(d: unknown) {
+    if (this.readyState !== 1) throw new Error('not open');
     this.sent.push(d);
   }
   close() {
@@ -128,25 +144,37 @@ class FakeNode {
 class FakeContext {
   destination = {};
   audioWorklet = { addModule: vi.fn(async () => {}) };
-  resume = async () => {};
-  close = async () => {};
+  constructor() {
+    log.push('context');
+  }
+  suspend = async () => void log.push('suspend');
+  resume = async () => void log.push('resume');
+  close = async () => void log.push('close');
   createGain = () => ({ gain: { value: 1 }, connect: (n: unknown) => n });
   createMediaStreamSource = () => ({ connect: (n: unknown) => n, disconnect() {} });
 }
 
 let root: HTMLElement;
 let tracksStopped = 0;
+const fakeStream = () => ({ getTracks: () => [{ stop: () => void tracksStopped++ }] });
 beforeEach(() => {
   tracksStopped = 0;
+  log = [];
+  FakeSocket.autoOpen = true;
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal('AudioWorkletNode', FakeNode);
   vi.stubGlobal('navigator', {
-    mediaDevices: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: () => void tracksStopped++ }] })) },
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => {
+        log.push('microphone');
+        return fakeStream();
+      }),
+    },
   });
   (window as unknown as Record<string, unknown>).AudioContext = FakeContext;
 });
 afterEach(() => {
-  if (root) render(null, root);
+  if (root) act(() => render(null, root));
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
 });
@@ -328,6 +356,145 @@ describe('a dictation that goes wrong or is dropped', () => {
     expect(field().value).toContain('NOTE');
     expect(field().value).toContain('before hello after');
     expect(field().value).not.toContain('hel hello');
+  });
+});
+
+describe('a fast start', () => {
+  /** A microphone that opens when the test says so. */
+  const holdMic = () => {
+    const mic = {} as { open: () => void; deny: () => void };
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: () => {
+          log.push('microphone asked');
+          return new Promise((resolve, reject) => {
+            mic.open = () => resolve(fakeStream());
+            mic.deny = () => reject(new DOMException('no', 'NotAllowedError'));
+          });
+        },
+      },
+    });
+    return mic;
+  };
+  const press = async () => {
+    const notices: string[] = [];
+    mount(<Composer onSend={() => {}} voice={{ sample_rate: 16000 }} onNotice={(m) => notices.push(m)} />);
+    await act(async () => mic()!.click());
+    await settle();
+    return notices;
+  };
+  const pcm = (n: number) => new Uint8Array([n, n]).buffer;
+  const say = (n: number) => FakeNode.last.port.onmessage!({ data: pcm(n) });
+  const bytes = (sent: unknown[]) => sent.map((m) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m));
+
+  it('makes the context suspended and opens the socket before the microphone, and resumes the context after it', async () => {
+    FakeSocket.autoOpen = false;
+    const m = holdMic();
+    await press();
+    expect(log).toEqual(['context', 'suspend', 'socket', 'microphone asked']);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => m.open());
+    await settle();
+    expect(log.slice(4)).toEqual(['resume']);
+    // Recording before the socket is open.
+    expect(FakeSocket.last.readyState).toBe(0);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('holds the audio heard before the socket opens and sends it first, in order', async () => {
+    FakeSocket.autoOpen = false;
+    await press();
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+    say(1);
+    say(2);
+    expect(FakeSocket.last.sent).toEqual([]);
+    FakeSocket.last.open();
+    say(3);
+    expect(bytes(FakeSocket.last.sent)).toEqual([[1, 1], [2, 2], [3, 3]]);
+  });
+
+  it('holds the stop too when the speech ends before the socket opens', async () => {
+    FakeSocket.autoOpen = false;
+    const notices = await press();
+    say(1);
+    await act(async () => mic()!.click());
+    expect(tracksStopped).toBe(1);
+    expect(mic()!.classList.contains('is-finishing')).toBe(true);
+    FakeSocket.last.open();
+    expect(bytes(FakeSocket.last.sent)).toEqual([[1, 1], [7, 7], '{"type":"stop"}']);
+    await act(async () => FakeSocket.last.tell({ type: 'done' }));
+    await settle();
+    expect(mic()!.getAttribute('aria-pressed')).toBe('false');
+    expect(field().readOnly).toBe(false);
+    expect(notices).toEqual([]);
+  });
+
+  it('fails rather than hold more than a few seconds of audio for a socket that does not open', async () => {
+    FakeSocket.autoOpen = false;
+    const notices = await press();
+    // 100 ms frames at 16 kHz: 3200 bytes each.
+    const frames = PENDING_MAX_SECONDS * 10;
+    for (let i = 0; i < frames; i++) FakeNode.last.port.onmessage!({ data: new ArrayBuffer(3200) });
+    expect(notices).toEqual([]);
+    await act(async () => FakeNode.last.port.onmessage!({ data: new ArrayBuffer(3200) }));
+    expect(notices).toEqual(['Voice input failed: the hub did not open the voice connection']);
+    expect(tracksStopped).toBe(1);
+    expect(FakeSocket.last.readyState).toBe(3);
+    expect(field().readOnly).toBe(false);
+  });
+
+  it('closes the socket and the context when the microphone is denied', async () => {
+    const m = holdMic();
+    const notices = await press();
+    expect(FakeSocket.last.readyState).toBe(1);
+    await act(async () => m.deny());
+    await settle();
+    expect(notices).toEqual(['Voice input failed: microphone access was denied']);
+    expect(FakeSocket.last.readyState).toBe(3);
+    expect(log.at(-1)).toBe('close');
+    expect(mic()!.disabled).toBe(false);
+  });
+
+  it('releases the microphone that opens after the socket failed', async () => {
+    FakeSocket.autoOpen = false;
+    const m = holdMic();
+    const notices = await press();
+    await act(async () => FakeSocket.last.fault());
+    expect(notices).toEqual(['Voice input failed: the hub did not open the voice connection']);
+    expect(log.at(-1)).toBe('close');
+    expect(mic()!.disabled).toBe(false);
+    await act(async () => m.open());
+    await settle();
+    expect(tracksStopped).toBe(1);
+    expect(log).not.toContain('resume');
+    expect(mic()!.getAttribute('aria-pressed')).toBe('false');
+    expect(notices).toHaveLength(1);
+  });
+
+  it('stops the microphone when the socket fails while recording, before it opened', async () => {
+    FakeSocket.autoOpen = false;
+    const notices = await press();
+    say(1);
+    await act(async () => FakeSocket.last.fault());
+    expect(notices).toEqual(['Voice input failed: the hub did not open the voice connection']);
+    expect(tracksStopped).toBe(1);
+    expect(log.at(-1)).toBe('close');
+    expect(mic()!.getAttribute('aria-pressed')).toBe('false');
+    expect(field().readOnly).toBe(false);
+  });
+
+  it('leaks nothing when the field goes away before the microphone or the socket is ready', async () => {
+    FakeSocket.autoOpen = false;
+    const m = holdMic();
+    const notices = await press();
+    act(() => render(null, root));
+    expect(FakeSocket.last.readyState).toBe(3);
+    expect(log.at(-1)).toBe('close');
+    await act(async () => m.open());
+    await settle();
+    expect(tracksStopped).toBe(1);
+    expect(log).not.toContain('resume');
+    expect(notices).toEqual([]);
   });
 });
 

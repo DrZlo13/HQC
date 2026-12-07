@@ -359,10 +359,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             execute(&app, owner, &call, a.body.as_ref()).await.map(Some)
         })));
     }
-    let mode = crate::peers::action_mode(app, caller, c)
-        .await
-        .map_err(internal)?;
-    let ask = call.class == Class::AlwaysAsk || crate::peers::asks_owner(caller, mode);
+    let ask = call.class == Class::AlwaysAsk || crate::peers::asks_owner(caller);
     let mut shown = json!({"method": call.method, "path": call.target});
     let mut stored = json!({
         "request_id": c.request_id,
@@ -388,6 +385,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         ask_owner(app, caller, &c.request_id, &stored, event_payload).await?;
         Ok(Answer::Later)
     } else {
+        let mode = crate::peers::session_mode(caller);
         run_at_once(app, caller, &c.request_id, &stored, mode).await
     }
 }

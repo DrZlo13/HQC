@@ -489,34 +489,11 @@ pub fn session_mode(s: &SessionRow) -> PermissionMode {
     asked.map_or(runs, |a| a.min(runs))
 }
 
-/// The mode an action of the agent made by call `c` runs in (SPEC 0.313, 0.314: `hqc_card`,
-/// `hqc_api`): `ask` in a turn on the hub's request to an approver (`payload.approval`, SPEC
-/// §10.1), whose text is the asking agent's; else the session's mode ([`session_mode`]).
-pub(crate) async fn action_mode(
-    app: &AppState,
-    caller: &SessionRow,
-    c: &McpCall,
-) -> anyhow::Result<PermissionMode> {
-    if let Some((input, _)) = call_input(app, caller, c).await? {
-        let approval: Option<bool> = sqlx::query_scalar(
-            "SELECT payload ? 'approval' FROM events WHERE event_id = $1 AND session_id = $2",
-        )
-        .bind(input)
-        .bind(caller.id)
-        .fetch_optional(&app.db)
-        .await?;
-        if approval == Some(true) {
-            return Ok(PermissionMode::Ask);
-        }
-    }
-    Ok(session_mode(caller))
-}
-
-/// Whether the owner is asked before an action of the agent that runs in `mode`
-/// ([`action_mode`]) runs: `mode` is `ask`, or the session has an approver. Else the action
-/// runs at once.
-pub(crate) fn asks_owner(caller: &SessionRow, mode: PermissionMode) -> bool {
-    mode == PermissionMode::Ask || caller.approver_id.is_some()
+/// Whether the owner is asked before an action of the agent runs (SPEC 0.313, 0.314:
+/// `hqc_card`, `hqc_api`): its [`session_mode`] is `ask`, or the session has an approver. Else
+/// the action runs at once.
+pub(crate) fn asks_owner(caller: &SessionRow) -> bool {
+    session_mode(caller) == PermissionMode::Ask || caller.approver_id.is_some()
 }
 
 /// The chain of a new message from a turn with chain `turn`: a human's turn starts one, `hops` grows on every message and `depth` on every

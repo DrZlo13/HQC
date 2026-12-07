@@ -3,8 +3,7 @@
 //!
 //! - [`tool`]: `hqc_card` is refused at once without a domain for attachments, in a session
 //!   without a working folder, of a user who does not own the worker, of a room's agent, or not
-//!   of Claude Code. The mode is the session's, `ask` in a turn on the hub's request to an
-//!   approver ([`crate::peers::action_mode`]): in `ask`, and in a session with an approver, the owner is asked (a
+//!   of Claude Code. The mode is the session's ([`crate::peers::session_mode`]): in `ask`, and in a session with an approver, the owner is asked (a
 //!   request of kind [`KIND`], one at a time per session, deferred as `hqc_publish` is); in `auto`
 //!   and `allow_all` the request is written closed and allowed at once. Either way the call gets
 //!   `{card, run: true, page, cap: null}`, `page` being the agent's page wrapped into a document
@@ -205,10 +204,8 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     let turn = crate::peers::call_chain(app, caller, c)
         .await
         .map_err(internal)?;
-    let mode = crate::peers::action_mode(app, caller, c)
-        .await
-        .map_err(internal)?;
-    let ask = crate::peers::asks_owner(caller, mode);
+    let ask = crate::peers::asks_owner(caller);
+    let mode = crate::peers::session_mode(caller);
     let replaces = match a.replaces.as_deref().map(Uuid::parse_str) {
         None => None,
         Some(Ok(id)) => Some(id),

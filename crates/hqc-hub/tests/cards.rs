@@ -2243,37 +2243,3 @@ async fn a_workers_approval_request_loses_its_card() {
     assert!(req[0]["payload"].get("card").is_none(), "{}", req[0]);
     hub.finish().await;
 }
-
-/// The turn on the hub's request to an approver runs in `ask` whatever the session's mode (SPEC
-/// §10.1, 0.335): a card in it asks the owner.
-#[tokio::test]
-async fn the_turn_on_an_approval_request_asks_the_owner() {
-    let hub = hub().await;
-    let mut a = agent(&hub).await;
-    set_mode(&hub, &a.sid, "allow_all").await;
-    let asker = Uuid::now_v7();
-    hqc_hub::db::insert_event(
-        &hub.app.db,
-        &hqc_hub::db::NewEvent {
-            event_id: Uuid::now_v7(),
-            session_id: a.sid.parse().unwrap(),
-            ts: chrono::Utc::now(),
-            author: json!({"kind": "agent", "id": asker}),
-            kind: "peer.message".into(),
-            payload: json!({"text": "[hqc approval request] run a card", "mode": "send",
-                            "approval": {"session_id": asker, "request_id": "r1"}}),
-            chain: Some(json!({"chain_id": Uuid::now_v7(), "depth": 1, "hops": 1})),
-            client_op_id: None,
-            delivery: Some("delivered".into()),
-            delivered_at: Some(chrono::Utc::now()),
-        },
-    )
-    .await
-    .unwrap();
-    let aid = upload(&hub, &a, PAGE).await;
-    let f = card_call(&mut a, &rid(), card_args(&aid, "true")).await;
-    assert_eq!(f["type"], "ack", "{f}");
-    let events = hub.events(&a.sid).await;
-    assert_eq!(of_type(&events, "approval.request").len(), 1, "{events:?}");
-    hub.finish().await;
-}

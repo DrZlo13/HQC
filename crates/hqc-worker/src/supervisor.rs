@@ -192,10 +192,6 @@ pub const APPROVAL_TTL: Duration = Duration::from_secs(600);
 /// After `expires_at`, the start gives up even if the hub never answered.
 const APPROVAL_GRACE: Duration = Duration::from_secs(30);
 
-/// How long the hub's request to an approver waits for the runtime to confirm Ask before the
-/// process is started again in Ask ([`Session::ask_wait`]).
-const ASK_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
-
 pub fn wire_error(code: &str, message: impl Into<String>, retryable: bool) -> WorkerFrame {
     WorkerFrame::Error(WireError {
         code: code.into(),
@@ -1379,7 +1375,6 @@ impl Supervisor {
             wake_at: None,
             permission_mode: None,
             asked_mode: spec.permission_mode,
-            ask_wait: None,
             moving: None,
             released: false,
             started_once: false,
@@ -1599,17 +1594,6 @@ fn is_compact(input: &SessionInput) -> bool {
             .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
 }
 
-/// The mode a turn on `input` runs in: Ask for the hub's request to an approver (its text is
-/// the asking agent's, which may carry instructions planted in what that agent read), the
-/// session's own `own` for any other input.
-fn turn_mode(input: &SessionInput, own: PermissionMode) -> PermissionMode {
-    if input.approval.is_some() {
-        PermissionMode::Ask
-    } else {
-        own
-    }
-}
-
 mod script;
 
 struct Session {
@@ -1650,13 +1634,8 @@ struct Session {
     /// with, then what the runtime reports; repeated in every `session.state`.
     permission_mode: Option<PermissionMode>,
     /// The mode last asked of the running process: its start flag or our last switch. The
-    /// session's own mode is `spec.permission_mode`; they differ after a refused switch and
-    /// during a turn on the hub's request to an approver, which runs in Ask ([`turn_mode`]).
+    /// session's own mode is `spec.permission_mode`; they differ after a refused switch.
     asked_mode: PermissionMode,
-    /// The hub's request to an approver waits at the head of the queue for the runtime to
-    /// confirm Ask, until this deadline ([`Session::pump`]); then the process is started again
-    /// in Ask.
-    ask_wait: Option<Instant>,
     /// A `session.start` with another folder that came while the agent ran (a move, SPEC
     /// §5.3): the next process starts with it.
     moving: Option<Box<StartSpec>>,
@@ -1730,7 +1709,6 @@ impl Session {
         loop {
             self.busy.store(self.working(), Ordering::Relaxed);
             let idle_deadline = self.idle_deadline();
-            let ask_deadline = self.ask_wait;
             tokio::select! {
                 c = cmds.recv() => {
                     // A reconnect and a holder of some transcript (any Claude Code on the
@@ -1774,11 +1752,6 @@ impl Session {
                 _ = sleep_until_opt(idle_deadline), if idle_deadline.is_some() => {
                     tracing::info!(session_id = %self.id, "idle timeout, stopping the agent");
                     self.close_process("idle timeout").await;
-                }
-                _ = sleep_until_opt(ask_deadline), if ask_deadline.is_some() => {
-                    self.ask_wait = None;
-                    self.restart_in_mode("the runtime did not confirm Ask for an approval request in time").await;
-                    self.pump().await;
                 }
             }
         }
@@ -2161,16 +2134,6 @@ impl Session {
         self.spec.permission_mode = mode;
         self.spec.approver = approver;
         if self.state == ProcessState::Stopped {
-            return;
-        }
-        // A turn on the hub's request to an approver, or one waiting to start, stays in Ask:
-        // the next input asks for the session's mode ([`Session::pump`]).
-        if self.ask_wait.is_some()
-            || self
-                .turn
-                .as_ref()
-                .is_some_and(|t| t.input.approval.is_some())
-        {
             return;
         }
         // A runtime that cannot switch now runs a new process in the mode: at once when it is
@@ -2581,12 +2544,9 @@ impl Session {
     /// Hands the next queued input to the adapter if no turn is running, or writes it into
     /// the running turn ([`Session::inject_next`]). While a move waits the input is for the
     /// agent in the new folder: it waits as long as something holds the move, then the move
-    /// goes first ([`Session::restart_for_move`]). Every input runs in the session's own mode
-    /// but the hub's request to an approver, which runs in Ask ([`turn_mode`]) and is handed
-    /// over only once the runtime reports Ask: Claude Code's switch is a control request
-    /// whose answer comes later, so the input waits for that report ([`Session::ask_wait`]).
+    /// goes first ([`Session::restart_for_move`]). Every input runs in the session's own mode.
     async fn pump(&mut self) {
-        while self.state == ProcessState::Running && self.ask_wait.is_none() {
+        while self.state == ProcessState::Running {
             // The stopped turn has not ended: what the owner's Stop marks is not complete yet,
             // and nothing new goes into that turn (SPEC 0.231).
             if self.stop_quiet {
@@ -2637,22 +2597,12 @@ impl Session {
             let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
             };
-            // After a switch the runtime refused, a process that cannot run the turn's mode is
-            // started again in it before the turn.
-            let mode = turn_mode(&q.input, self.spec.permission_mode);
-            if !self.ask_runtime(mode).await {
+            // After a switch the runtime refused, a process that cannot run the session's mode
+            // is started again in it before the turn.
+            if !self.ask_runtime(self.spec.permission_mode).await {
                 self.queue.push_front(q);
                 self.restart_in_mode("the runtime cannot switch").await;
                 continue;
-            }
-            if mode == PermissionMode::Ask
-                && q.input.approval.is_some()
-                && self.permission_mode != Some(PermissionMode::Ask)
-            {
-                tracing::info!(session_id = %self.id, event_id = %q.input.event_id, "approval request: waiting for the runtime to confirm Ask");
-                self.queue.push_front(q);
-                self.ask_wait = Some(Instant::now() + ASK_CONFIRM_TIMEOUT);
-                return;
             }
             self.hand(q, input, files).await;
         }
@@ -2752,22 +2702,20 @@ impl Session {
     /// session (`peer.mode` `send` or `ask`, no `schedule_id`); an `hqc_ask` that joins is
     /// answered by the agent's first `hqc_send` to its sender (SPEC 0.302, [`peer::header`]).
     /// It goes past the waiting inputs in front of it that are no person's and cannot join (a
-    /// schedule run, the hub's request to an approver), which keep their places for after the turn; a person's input that cannot
+    /// schedule run), which keep their places for after the turn; a person's input that cannot
     /// join (a slash command) stops the search, so a person's own inputs keep their order. A quiet one (the
     /// owner's reaction without a turn, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
     /// the turn, and the inputs behind it still join. The turn takes nothing if its own input
-    /// is an `hqc_ask` (its result is the answer to its sender) or the hub's request to an
-    /// approver (it runs in Ask, and neither joins the other), the runtime asks nothing now
+    /// is an `hqc_ask` (its result is the answer to its sender), the runtime asks nothing now
     /// and no move waits (the input is for the agent in the new folder).
     /// False: nothing goes, what waits waits for the end of the turn.
     async fn inject_next(&mut self) -> bool {
         if self.moving.is_some()
             || self.turn.as_ref().is_some_and(|t| {
-                t.input.approval.is_some()
-                    || t.input
-                        .peer
-                        .as_ref()
-                        .is_some_and(|p| p.mode != PeerMode::Send)
+                t.input
+                    .peer
+                    .as_ref()
+                    .is_some_and(|p| p.mode != PeerMode::Send)
             })
             || !self.adapter.can_inject()
         {
@@ -2778,8 +2726,7 @@ impl Session {
             let input = &q.input;
             // Quiet (a Stop marked it, or an owner's reaction without a turn): goes into the history, not into a
             // turn.
-            // The hub's request to an approver runs as a turn of its own, in Ask.
-            if q.quiet || input.schedule_id.is_some() || input.approval.is_some() {
+            if q.quiet || input.schedule_id.is_some() {
                 continue;
             }
             match &input.peer {
@@ -3002,21 +2949,10 @@ impl Session {
         }
     }
 
-    /// The mode a new process starts in: that of the turn on the first queued input that runs
-    /// one ([`turn_mode`]), else the session's own.
-    fn start_mode(&self) -> PermissionMode {
-        let own = self.spec.permission_mode;
-        self.queue
-            .iter()
-            .find(|q| !q.quiet)
-            .map_or(own, |q| turn_mode(&q.input, own))
-    }
-
-    /// Kills the process and starts it again in the mode of the next turn ([`Session::start_mode`]):
+    /// Kills the process and starts it again, which makes it start in the session's own mode:
     /// for a runtime that cannot switch a running process.
     async fn restart_in_mode(&mut self, why: &str) {
-        tracing::warn!(session_id = %self.id, "restarting the agent in the next turn's mode: {why}");
-        self.ask_wait = None;
+        tracing::warn!(session_id = %self.id, "restarting the agent in the session's mode: {why}");
         self.kill_process("permission mode").await;
         if let Err(e) = self.ensure_running().await {
             if !waits(&e) {
@@ -3428,10 +3364,6 @@ impl Session {
                     self.permission_mode = Some(m);
                     self.send_state();
                 }
-                // The runtime confirmed Ask: the approval request waiting for it goes.
-                if m == PermissionMode::Ask && self.ask_wait.take().is_some() {
-                    self.pump().await;
-                }
             }
             AdapterEvent::Exited { error } => {
                 if self.state == ProcessState::Stopped {
@@ -3672,7 +3604,7 @@ impl Session {
         }));
         // `mode: resume` from the hub, or this process ran the agent before (kill, idle
         // timeout, crash). The Claude Code adapter checks for the transcript either way.
-        let mode = self.start_mode();
+        let mode = self.spec.permission_mode;
         // SPEC 0.245: the hub's skills, and since 0.315 its agents, as they are now, in a
         // plugin folder; those that could not be had are left out of this start.
         let (skill_dir, skills, agents) = match self
@@ -3687,7 +3619,6 @@ impl Session {
             skill_dir,
             skills,
             agents,
-            permission_mode: mode,
             ..self.spec.clone()
         };
         // A provider key kept in Vaultwarden is read at every start, into this copy only: a key
@@ -3820,8 +3751,6 @@ impl Session {
     fn set_state(&mut self, s: ProcessState) {
         if s == ProcessState::Stopped {
             self.slot = None;
-            // The next process starts in the next turn's mode ([`Session::start_mode`]).
-            self.ask_wait = None;
             // Its MCP server is gone with it; a call still open fails.
             self.link.mcp().unbind(self.id);
             // And its subagents, background tasks, foreground calls and wakeup; the next

@@ -141,7 +141,7 @@ pub fn summary(cfg: &Config) -> String {
     for b in &cfg.env_bindings {
         let _ = writeln!(out, "  {} -> {}", b.path, b.environment);
     }
-    acp_agents(&mut out, cfg, None);
+    acp_agents(&mut out, cfg);
     // SPEC 0.144: a session runs on one only when the hub describes it with this base_url.
     out.push_str("providers:\n");
     if cfg.providers.is_empty() {
@@ -285,7 +285,6 @@ pub fn which(cfg: &Config, path: &Path) -> anyhow::Result<String> {
             "off"
         }
     );
-    acp_agents(&mut out, cfg, Some(&e.name));
     let p = &cfg.permissions;
     let _ = writeln!(
         out,
@@ -329,18 +328,11 @@ pub fn add_key(store: &Store, name: &str, file: &Path) -> anyhow::Result<String>
     ))
 }
 
-/// `[acp_agents.*]` (SPEC §8.2), all of them or those environment `only` may run, each with
-/// its `warning`; values of `env` never.
-fn acp_agents(out: &mut String, cfg: &Config, only: Option<&str>) {
-    let agents: Vec<_> = cfg
-        .acp_agents
-        .iter()
-        .filter(|a| only.is_none_or(|e| a.allowed_in(e)))
-        .collect();
-    out.push_str(match only {
-        None => "acp_agents:\n",
-        Some(_) => "ACP agents this folder may run:\n",
-    });
+/// `[acp_agents.*]` (SPEC §8.2), each with its `warning`; values of `env` never. Every folder
+/// may run each of them (SPEC 0.338).
+fn acp_agents(out: &mut String, cfg: &Config) {
+    let agents = &cfg.acp_agents;
+    out.push_str("acp_agents:\n");
     if agents.is_empty() {
         out.push_str("  none\n");
     }
@@ -352,45 +344,37 @@ fn acp_agents(out: &mut String, cfg: &Config, only: Option<&str>) {
             a.command.display(),
             a.args.join(" ")
         );
-        if only.is_none() {
-            let envs = if a.environments.is_empty() {
-                "none (it runs nowhere)".to_string()
-            } else {
-                a.environments.join(", ")
-            };
-            let _ = writeln!(out, "    environments: {envs}");
-            let names: Vec<&str> = a.env.names().collect();
-            if !names.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "    env: {}",
-                    names
-                        .iter()
-                        .map(|n| format!("{n}=***"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-            }
-            let modes = [
-                ("ask", &a.modes.ask),
-                ("auto", &a.modes.auto),
-                ("allow_all", &a.modes.allow_all),
-            ]
-            .iter()
-            .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k}={v}")))
-            .collect::<Vec<_>>();
+        let names: Vec<&str> = a.env.names().collect();
+        if !names.is_empty() {
             let _ = writeln!(
                 out,
-                "    modes: {}",
-                if modes.is_empty() {
-                    "none (runs Ask only)".to_string()
-                } else {
-                    modes.join(" ")
-                }
+                "    env: {}",
+                names
+                    .iter()
+                    .map(|n| format!("{n}=***"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             );
-            if !a.allow_all_args.is_empty() {
-                let _ = writeln!(out, "    allow_all_args: {}", a.allow_all_args.join(" "));
+        }
+        let modes = [
+            ("ask", &a.modes.ask),
+            ("auto", &a.modes.auto),
+            ("allow_all", &a.modes.allow_all),
+        ]
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k}={v}")))
+        .collect::<Vec<_>>();
+        let _ = writeln!(
+            out,
+            "    modes: {}",
+            if modes.is_empty() {
+                "none (runs Ask only)".to_string()
+            } else {
+                modes.join(" ")
             }
+        );
+        if !a.allow_all_args.is_empty() {
+            let _ = writeln!(out, "    allow_all_args: {}", a.allow_all_args.join(" "));
         }
         if let Some(w) = &a.warning {
             let _ = writeln!(out, "    warning: {w}");
@@ -407,7 +391,7 @@ mod tests {
         let c = Config::parse(
             "hub_url = \"https://h\"\nallowed_roots = [\"/a\"]\n\
              [acp_agents.agy]\ncommand = \"/usr/local/bin/agy\"\nargs = [\"acp\"]\n\
-             env = { AGY_TOKEN = \"secret-value\" }\nenvironments = [\"default\"]\n\
+             env = { AGY_TOKEN = \"secret-value\" }\n\
              modes = { ask = \"default\" }\nwarning = \"use at your own risk\"\n",
         )
         .unwrap();

@@ -511,23 +511,13 @@ export function NewSessionChips({
   const custom = isTypedModel(values.model);
   // A provider the draft chose that this workspace's worker does not allow is not shown.
   const chosenProvider = app.providersFor(workspace?.worker_id).find((p) => p.id === values.provider_id);
-  // SPEC §8.2: the ACP agents of the workspace's worker; one the draft chose that this worker
-  // does not have is not shown. The worker refuses one its folder may not run.
+  // SPEC §8.2: the ACP agents of the workspace's worker, each runs in every folder (SPEC 0.338);
+  // one the draft chose that this worker does not have is not shown.
   const agents = withModel ? app.acpAgentsFor(workspace?.worker_id) : [];
   // SPEC §8.6: Codex on the workspace's worker.
   const codex = withModel ? app.codexFor(workspace?.worker_id) : undefined;
-  // SPEC 0.283: an agent the folder's environment may not run is offered disabled, with why;
-  // one chosen before the workspace or the worktree changed gives way to Claude Code, with a
-  // note. The worker decides at the start.
-  const env = withModel ? app.newSessionEnvironment({ projectId, ...values }) : undefined;
-  const notAllowed = (name: string, environments: string[] | undefined) => app.agentNotAllowed(workspace?.worker_id, name, environments, env);
-  const chosenAgent = agents.find((a) => a.name === values.acp_agent && !notAllowed(a.name, a.environments));
-  const codexNotAllowed = codex && notAllowed('Codex', codex.environments);
-  const chosenCodex = !chosenAgent && !!values.codex && !!codex && !codexNotAllowed;
-  const fallback =
-    (values.acp_agent && !chosenAgent && notAllowed(values.acp_agent, agents.find((a) => a.name === values.acp_agent)?.environments)) ||
-    (!values.acp_agent && values.codex && codexNotAllowed) ||
-    undefined;
+  const chosenAgent = agents.find((a) => a.name === values.acp_agent);
+  const chosenCodex = !chosenAgent && !!values.codex && !!codex;
   // SPEC 0.281: the models the chosen ACP agent offered in its last session on the worker.
   const agentModels = chosenAgent?.config?.find((o) => o.category === 'model');
   const agentModel = agentModels && values.model ? agentModels.values.find((v) => v.value === values.model) : undefined;
@@ -667,25 +657,20 @@ export function NewSessionChips({
                 detail: codex.signed_in === false ? `${codex.version ?? ''} · not signed in` : codex.version,
                 cls: 'btn-agent-codex',
                 checked: chosenCodex,
-                disabled: !!codexNotAllowed,
-                title: codexNotAllowed || "OpenAI's Codex on this machine, signed in there",
+                title: "OpenAI's Codex on this machine, signed in there",
                 onSelect: () => onChange({ codex: true, acp_agent: undefined, model: undefined, provider_id: undefined, approver: undefined }),
               } as MenuEntry,
             ]
           : []),
         ...agents.map(
-          (a): MenuEntry => {
-            const why = notAllowed(a.name, a.environments);
-            return {
-              label: a.name,
-              detail: a.version ? `ACP · ${a.version}` : 'ACP',
-              cls: 'btn-agent-acp',
-              title: why || "An agent of this machine's worker.toml, signed in on the machine",
-              disabled: !!why,
-              checked: chosenAgent?.name === a.name,
-              onSelect: () => onChange({ acp_agent: a.name, codex: undefined, model: undefined, provider_id: undefined, approver: undefined }),
-            };
-          },
+          (a): MenuEntry => ({
+            label: a.name,
+            detail: a.version ? `ACP · ${a.version}` : 'ACP',
+            cls: 'btn-agent-acp',
+            title: "An agent of this machine's worker.toml, signed in on the machine",
+            checked: chosenAgent?.name === a.name,
+            onSelect: () => onChange({ acp_agent: a.name, codex: undefined, model: undefined, provider_id: undefined, approver: undefined }),
+          }),
         ),
       ];
       menu = <ContextMenu {...at} label="Agent" heading="Agent" items={items} />;
@@ -875,10 +860,9 @@ export function NewSessionChips({
           'model',
           <IconModel />,
           <span class="new-chip-text">
-            Model: <b>{chosenCodex ? values.model ?? 'default' : chosenProvider ? chosenProvider.label : values.model && !fallback ? modelName(values.model) : 'default'}</b>
+            Model: <b>{chosenCodex ? values.model ?? 'default' : chosenProvider ? chosenProvider.label : values.model ? modelName(values.model) : 'default'}</b>
           </span>,
         )}
-      {fallback && <div class="new-chip-note">{fallback}: the session starts with Claude Code.</div>}
       {menu}
     </div>
   );

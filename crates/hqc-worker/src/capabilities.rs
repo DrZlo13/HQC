@@ -31,7 +31,7 @@ pub fn build(claude_version: Option<&str>) -> Value {
 }
 
 /// `acp_agents` (SPEC §3 Worker, §5.4, §8.2): each agent of `worker.toml` that answered
-/// `initialize`, with what it said and the environments that may run it; one that did not is
+/// `initialize`, with what it said; one that did not is
 /// left out and logged, and its `warning` is logged once here.
 pub async fn acp_agents(agents: &[std::sync::Arc<crate::config::AcpAgent>], cwd: &Path) -> Value {
     let mut list = Vec::new();
@@ -45,7 +45,6 @@ pub async fn acp_agents(agents: &[std::sync::Arc<crate::config::AcpAgent>], cwd:
                 list.push(json!({
                     "name": a.name,
                     "version": p.version,
-                    "environments": a.environments,
                     "load_session": p.load_session,
                     "resume": p.resume,
                     "image": p.image,
@@ -59,9 +58,8 @@ pub async fn acp_agents(agents: &[std::sync::Arc<crate::config::AcpAgent>], cwd:
     Value::Array(list)
 }
 
-/// `codex` (SPEC §3 Worker, §5.4, §8.6): the version, whether it is signed in and its models,
-/// with the environments that may run it; absent when `[codex]` is not set or Codex does not
-/// answer (the log says why).
+/// `codex` (SPEC §3 Worker, §5.4, §8.6): the version, whether it is signed in and its models;
+/// absent when `[codex]` is not set or Codex does not answer (the log says why).
 pub async fn codex(codex: Option<&crate::config::CodexConfig>, cwd: &Path) -> Option<Value> {
     let c = codex?;
     match crate::adapter::codex::probe(c, cwd.to_path_buf(), Duration::from_secs(30)).await {
@@ -77,7 +75,6 @@ pub async fn codex(codex: Option<&crate::config::CodexConfig>, cwd: &Path) -> Op
                 "version": p.version,
                 "signed_in": p.signed_in,
                 "models": p.models,
-                "environments": c.environments,
             }))
         }
         Err(e) => {

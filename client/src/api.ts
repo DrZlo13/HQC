@@ -277,7 +277,7 @@ export interface WorkerInfo {
   browser?: boolean;
   /** Its `hello.capabilities`: `claude_code.login` (SPEC 0.185) — its Claude Code is signed
    *  in from hqc. */
-  capabilities?: { claude_code?: { version?: string; login?: boolean }; acp_agents?: AcpAgentInfo[]; codex?: CodexInfo; worktree_origins?: boolean };
+  capabilities?: { claude_code?: { version?: string; login?: boolean }; acp_agents?: AcpAgentInfo[]; codex?: CodexInfo };
   /** Its `hello.env_bindings` (SPEC §14): the environment of each bound folder. */
   env_bindings?: EnvBinding[];
 }
@@ -294,15 +294,12 @@ export interface CodexInfo {
   version?: string;
   signed_in?: boolean;
   models?: { id: string; name?: string; default?: boolean; efforts?: string[] }[];
-  environments?: string[];
 }
 
 /** An ACP agent of a worker's `worker.toml` that answered at its start (SPEC §8.2, §5.4). */
 export interface AcpAgentInfo {
   name: string;
   version?: string;
-  /** The environments whose folders may run it. */
-  environments?: string[];
   /** What it offered for its model and thinking level in its last session on the worker,
    *  without what was set there (SPEC 0.281); absent: no session of it ran there yet. */
   config?: AgentOption[];

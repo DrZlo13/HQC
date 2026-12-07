@@ -1473,10 +1473,7 @@ pub(crate) async fn session_place<'b>(
         Some(w) if w.owner_id == owner && w.revoked_at.is_none() => w,
         _ => return Err(ApiError::BadRequest("unknown worker".into())),
     };
-    // A new worktree's environment is its own folder's, which the hub knows only once the
-    // worktree is made: the worker checks it at the start.
-    let environment = b.isolation.is_none().then_some(ws.environment.as_str());
-    check_runtime(&worker, environment, b)?;
+    check_runtime(&worker, b)?;
     if let Some(p) = b.provider_id {
         crate::providers::check(app, owner, &worker, p).await?;
     }
@@ -1518,31 +1515,10 @@ pub(crate) async fn session_place<'b>(
 
 /// `runtime` and `acp_agent` of a new session (SPEC §8.2, §8.6): Claude Code by default, an ACP
 /// agent the worker named in `hello`, or Codex when the worker named it, without a model
-/// provider. One whose `environments` leave out `environment`, the workspace's as the worker's
-/// bindings give it, is refused early (SPEC 0.283); the worker checks again (SPEC §2.1).
-fn check_runtime(
-    worker: &db::WorkerRow,
-    environment: Option<&str>,
-    b: &CreateSessionRequest,
-) -> ApiResult<()> {
+/// provider. A configured agent runs in every folder (SPEC 0.338); the `environments` an older
+/// worker still sends with an agent are ignored, and such a worker refuses the start itself.
+fn check_runtime(worker: &db::WorkerRow, b: &CreateSessionRequest) -> ApiResult<()> {
     use hqc_proto::frame::Runtime;
-    // An agent's `environments` from `hello`; an older worker without them is not checked.
-    let allowed = |agent: &Value| {
-        let (Some(env), Some(l)) = (environment, agent["environments"].as_array()) else {
-            return true;
-        };
-        l.iter().any(|e| e == env)
-    };
-    let refuse = |code: &'static str, agent: &str| {
-        ApiError::Unprocessable(
-            code,
-            format!(
-                "{agent} is not allowed in the environment {} on {}",
-                environment.unwrap_or_default(),
-                worker.name
-            ),
-        )
-    };
     match (b.runtime, b.acp_agent.as_deref()) {
         (None | Some(Runtime::ClaudeCode), None) => Ok(()),
         (Some(Runtime::Acp), Some(name)) => {
@@ -1555,15 +1531,13 @@ fn check_runtime(
                 .as_array()
                 .and_then(|l| l.iter().find(|a| a["name"] == name));
             match offered {
-                Some(a) if allowed(a) => Ok(()),
-                Some(_) => Err(refuse("acp_agent_not_allowed_here", name)),
+                Some(_) => Ok(()),
                 None => {
                     // Named, so that an agent calling `hqc_room` can pick one.
                     let names: Vec<&str> = worker.capabilities["acp_agents"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|a| allowed(a))
                         .filter_map(|a| a["name"].as_str())
                         .collect();
                     let has = match names.as_slice() {
@@ -1595,10 +1569,8 @@ fn check_runtime(
                     "codex_unavailable",
                     format!("the worker {} has no Codex", worker.name),
                 ))
-            } else if allowed(codex) {
-                Ok(())
             } else {
-                Err(refuse("codex_not_allowed_here", "Codex"))
+                Ok(())
             }
         }
         (_, Some(_)) => Err(ApiError::BadRequest(
@@ -1785,7 +1757,7 @@ pub async fn new_room(
     // then checks every agent again as it creates its session.
     let (ws, worker, _, _) = session_place(app, owner, project, &agents[0].0).await?;
     for (req, _) in &agents[1..] {
-        check_runtime(&worker, Some(ws.environment.as_str()), req)?;
+        check_runtime(&worker, req)?;
         if let Some(p) = req.provider_id {
             crate::providers::check(app, owner, &worker, p).await?;
         }

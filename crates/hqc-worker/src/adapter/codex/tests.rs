@@ -253,7 +253,6 @@ fn adapters(fake: &FakeCodex) -> CodexAdapters {
         CodexOptions {
             codex: Some(Arc::new(CodexConfig {
                 command: "/opt/test/codex".into(),
-                environments: vec!["default".into()],
             })),
             mcp: Some(McpLaunch {
                 program: "/opt/test/hqc-worker".into(),

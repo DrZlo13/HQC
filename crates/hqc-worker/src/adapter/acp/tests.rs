@@ -533,7 +533,6 @@ fn agent(modes: AcpModes) -> Arc<AcpAgent> {
         command: "/opt/test/fake-agent".into(),
         args: vec!["acp".into()],
         env: EnvVars::default(),
-        environments: vec!["default".into()],
         modes,
         mode_option: None,
         allow_all_args: vec![],

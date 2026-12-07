@@ -160,23 +160,16 @@ struct RawConfig {
 #[serde(deny_unknown_fields)]
 struct RawCodex {
     command: PathBuf,
-    #[serde(default)]
-    environments: Vec<String>,
+    /// Removed in SPEC 0.338 (a configured agent runs in every folder); read and ignored.
+    #[serde(default, rename = "environments")]
+    _environments: Option<serde::de::IgnoredAny>,
 }
 
-/// Codex on this machine (SPEC §8.6): the `codex` binary, signed in on the machine, and the
-/// environments whose folders may run it.
+/// Codex on this machine (SPEC §8.6): the `codex` binary, signed in on the machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodexConfig {
     /// Absolute: a non-interactive shell's `PATH` rarely has it.
     pub command: PathBuf,
-    pub environments: Vec<String>,
-}
-
-impl CodexConfig {
-    pub fn allowed_in(&self, environment: &str) -> bool {
-        self.environments.iter().any(|e| e == environment)
-    }
 }
 
 /// `[acp_agents.<name>]` (SPEC §8.2, §14, iteration 10): an agent the generic ACP adapter runs.
@@ -188,8 +181,9 @@ struct RawAcpAgent {
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
-    #[serde(default)]
-    environments: Vec<String>,
+    /// Removed in SPEC 0.338 (a configured agent runs in every folder); read and ignored.
+    #[serde(default, rename = "environments")]
+    _environments: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     modes: AcpModes,
     /// The config option that carries the mode, when it is neither the agent's session mode
@@ -255,8 +249,6 @@ pub struct AcpAgent {
     pub args: Vec<String>,
     /// On top of the environment's process environment.
     pub env: EnvVars,
-    /// The environments whose folders may run it; none: nowhere.
-    pub environments: Vec<String>,
     pub modes: AcpModes,
     /// The id of the config option that carries the mode, when the table names one: the
     /// values of `modes` are that option's values, and the agent's own session modes
@@ -271,11 +263,6 @@ pub struct AcpAgent {
 }
 
 impl AcpAgent {
-    /// Whether a folder of `environment` may run it.
-    pub fn allowed_in(&self, environment: &str) -> bool {
-        self.environments.iter().any(|e| e == environment)
-    }
-
     /// The highest of hqc's modes up to `mode` the agent can run: one the table names (or
     /// Allow all by `allow_all_args`), else Ask, which an agent always runs as it starts.
     pub fn mode_for(&self, mode: PermissionMode) -> PermissionMode {
@@ -294,11 +281,7 @@ impl AcpAgent {
 }
 
 /// `[acp_agents.<name>]`: checked at load.
-fn parse_acp_agent(
-    name: &str,
-    raw: RawAcpAgent,
-    environments: &[Arc<Environment>],
-) -> anyhow::Result<AcpAgent> {
+fn parse_acp_agent(name: &str, raw: RawAcpAgent) -> anyhow::Result<AcpAgent> {
     if name.is_empty()
         || name.len() > 32
         || !name
@@ -322,11 +305,6 @@ fn parse_acp_agent(
         }
         if v.contains('\0') {
             bail!("env: {k}: the value contains a NUL character");
-        }
-    }
-    for e in &raw.environments {
-        if e != DEFAULT_ENVIRONMENT && !environments.iter().any(|x| &x.name == e) {
-            bail!("environments: there is no [environments.{e}]");
         }
     }
     for id in [&raw.modes.ask, &raw.modes.auto, &raw.modes.allow_all]
@@ -367,7 +345,6 @@ fn parse_acp_agent(
         command: raw.command,
         args: raw.args,
         env: EnvVars(raw.env),
-        environments: raw.environments,
         modes: raw.modes,
         mode_option: raw.mode_option,
         allow_all_args: raw.allow_all_args,
@@ -1299,7 +1276,7 @@ impl Config {
             .acp_agents
             .into_iter()
             .map(|(name, a)| {
-                parse_acp_agent(&name, a, &environments)
+                parse_acp_agent(&name, a)
                     .map(Arc::new)
                     .with_context(|| format!("acp_agents.{name}"))
             })
@@ -1310,15 +1287,7 @@ impl Config {
                 if !c.command.is_absolute() {
                     bail!("codex: command must be an absolute path");
                 }
-                for e in &c.environments {
-                    if e != DEFAULT_ENVIRONMENT && !environments.iter().any(|x| &x.name == e) {
-                        bail!("codex: environments: there is no [environments.{e}]");
-                    }
-                }
-                Some(Arc::new(CodexConfig {
-                    command: c.command,
-                    environments: c.environments,
-                }))
+                Some(Arc::new(CodexConfig { command: c.command }))
             }
         };
         let home = hqc_home().unwrap_or_else(|_| std::env::temp_dir().join("hqc"));
@@ -1374,32 +1343,19 @@ impl Config {
         };
         // Resolved here on every `session.start`, never taken from the hub (SPEC §2.1).
         let environment = self.environment(&ws);
-        // SPEC §8.2: an ACP agent of `worker.toml`, only where its table lets the folder's
-        // environment run it.
+        // SPEC §8.2: an ACP agent of `worker.toml`; a configured agent runs in every folder.
         let acp_agent = match (s.runtime, &s.acp_agent) {
             (Runtime::Acp, Some(name)) => {
                 let Some(a) = self.acp_agents.iter().find(|a| &a.name == name) else {
                     return Err(format!("acp_agent {name} is not configured on this worker"));
                 };
-                if !a.allowed_in(&environment.name) {
-                    return Err(format!(
-                        "acp_agent {name} may not run in the environment {} of this folder",
-                        environment.name
-                    ));
-                }
                 Some(a.clone())
             }
             (Runtime::Acp, None) => return Err("runtime acp needs acp_agent".into()),
             // SPEC §8.6: Codex as `worker.toml` gives it, on the same terms as an ACP agent.
             (Runtime::Codex, None) => {
-                let Some(c) = &self.codex else {
+                if self.codex.is_none() {
                     return Err("codex is not configured on this worker".into());
-                };
-                if !c.allowed_in(&environment.name) {
-                    return Err(format!(
-                        "codex may not run in the environment {} of this folder",
-                        environment.name
-                    ));
                 }
                 None
             }
@@ -1968,10 +1924,10 @@ environment = "lab"
         assert!(!c.check_start(&s).unwrap().agent_api);
     }
 
-    /// SPEC §8.2, iteration 10: `[acp_agents]` checked at load; a session runs one only where
-    /// its table lets the folder's environment.
+    /// SPEC §8.2, iteration 10: `[acp_agents]` checked at load; a configured agent runs in
+    /// every folder (SPEC 0.338).
     #[test]
-    fn acp_agents_are_checked_and_bound_to_environments() {
+    fn acp_agents_are_checked_at_load() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("ws")).unwrap();
         let toml = |extra: &str| {
@@ -1982,12 +1938,12 @@ environment = "lab"
         };
         let c = Config::parse(&toml(
             "[acp_agents.agy]\ncommand = \"/usr/local/bin/agy\"\nargs = [\"acp\"]\n\
-             environments = [\"default\"]\nmodes = { ask = \"default\" }\n\
+             modes = { ask = \"default\" }\n\
              allow_all_args = [\"--dangerously-skip-permissions\"]\n\
              warning = \"at your own risk\"\n\
              steer = \"prompt\"\n\
-             [acp_agents.nowhere]\ncommand = \"/bin/x\"\n\
-             [acp_agents.opt]\ncommand = \"/bin/x\"\nenvironments = [\"default\"]\n\
+             [acp_agents.plain]\ncommand = \"/bin/x\"\n\
+             [acp_agents.opt]\ncommand = \"/bin/x\"\n\
              modes = { ask = \"default\", allow_all = \"full\" }\nmode_option = \"permissionMode\"\n",
         ))
         .unwrap();
@@ -1996,10 +1952,10 @@ environment = "lab"
         assert_eq!(agy.modes.ask.as_deref(), Some("default"));
         assert_eq!(agy.warning.as_deref(), Some("at your own risk"));
         assert_eq!(agy.steer, AcpSteer::Prompt);
-        assert_eq!(c.acp_agents[1].steer, AcpSteer::Off);
+        assert_eq!(c.acp_agents[2].steer, AcpSteer::Off);
         assert_eq!(c.acp_agents[0].mode_option, None);
         assert_eq!(
-            c.acp_agents[2].mode_option.as_deref(),
+            c.acp_agents[1].mode_option.as_deref(),
             Some("permissionMode")
         );
         let ws = dir.path().join("ws");
@@ -2009,8 +1965,11 @@ environment = "lab"
         let spec = c.check_start(&s).unwrap();
         assert_eq!(spec.acp_agent.as_ref().unwrap().name, "agy");
         let mut other = s.clone();
-        other.acp_agent = Some("nowhere".into());
-        assert!(c.check_start(&other).unwrap_err().contains("may not run"));
+        other.acp_agent = Some("plain".into());
+        assert_eq!(
+            c.check_start(&other).unwrap().acp_agent.unwrap().name,
+            "plain"
+        );
         other.acp_agent = Some("missing".into());
         assert!(c
             .check_start(&other)
@@ -2032,7 +1991,6 @@ environment = "lab"
         for bad in [
             "[acp_agents.agy]\ncommand = \"agy\"\n",
             "[acp_agents.Agy]\ncommand = \"/bin/agy\"\n",
-            "[acp_agents.agy]\ncommand = \"/bin/agy\"\nenvironments = [\"lab\"]\n",
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nmodes = { yolo = \"x\" }\n",
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nwarning = \"two\\nlines\"\n",
             "[acp_agents.agy]\ncommand = \"/bin/agy\"\nmodes = { auto = \"a\" }\n",
@@ -2043,6 +2001,32 @@ environment = "lab"
         ] {
             assert!(Config::parse(&toml(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// SPEC 0.338: a file that still gives an agent `environments` loads, the key ignored, and
+    /// the agent runs in a folder of an environment the old list left out.
+    #[test]
+    fn an_old_agent_environments_list_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ws")).unwrap();
+        let c = Config::parse(&format!(
+            "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\n\
+             [environments.lab]\n\
+             [acp_agents.agy]\ncommand = \"/bin/agy\"\nenvironments = [\"lab\", \"gone\"]\n\
+             [codex]\ncommand = \"/bin/codex\"\nenvironments = []\n",
+            dir.path().display().to_string(),
+        ))
+        .unwrap();
+        let ws = dir.path().join("ws");
+        let mut s = start(&ws);
+        s.runtime = Runtime::Acp;
+        s.acp_agent = Some("agy".into());
+        let spec = c.check_start(&s).unwrap();
+        assert_eq!(spec.environment.name, DEFAULT_ENVIRONMENT);
+        assert_eq!(spec.acp_agent.unwrap().name, "agy");
+        s.runtime = Runtime::Codex;
+        s.acp_agent = None;
+        assert!(c.check_start(&s).is_ok());
     }
 
     /// SPEC 0.147: secrets only with `session_secrets`; its workspace's kept keys with it.
@@ -2150,10 +2134,8 @@ environment = "lab"
         assert!(!refused.browser && refused.browser_refused.unwrap().contains("browser is off"));
         let mut codex = s.clone();
         codex.runtime = Runtime::Codex;
-        let on_codex = Config::parse(&toml(
-            "browser = true\n[codex]\ncommand = \"/bin/codex\"\nenvironments = [\"default\"]\n",
-        ))
-        .unwrap();
+        let on_codex =
+            Config::parse(&toml("browser = true\n[codex]\ncommand = \"/bin/codex\"\n")).unwrap();
         assert!(on_codex
             .check_start(&codex)
             .unwrap()

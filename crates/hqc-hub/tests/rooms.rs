@@ -5186,9 +5186,9 @@ async fn hqc_read_reads_a_room_and_the_entries_its_notice_left_out() {
 }
 
 /// SPEC 0.327: a room's agents may be ACP agents and Codex, as a session may: each runtime the
-/// workspace's worker named and its environment allows, its session started on it with its
-/// role as `system_prompt`, titled by the agent's name without a model; one the worker lacks or
-/// the environment refuses fails the room before anything is stored. An ACP agent's refusal
+/// workspace's worker named, its session started on it with its role as `system_prompt`,
+/// titled by the agent's name without a model; one the worker lacks fails the room before
+/// anything is stored. An ACP agent's refusal
 /// stops a council as a runtime's reply does.
 #[tokio::test]
 async fn a_rooms_agents_may_be_acp_agents_and_codex() {
@@ -5196,16 +5196,10 @@ async fn a_rooms_agents_may_be_acp_agents_and_codex() {
     let (_, token) = hub.enroll("one").await;
     let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
     let capabilities = json!({"claude_code": {"version": "2.1.307"},
-        "codex": {"version": "0.172.0", "signed_in": true, "models": [], "environments": ["default"]},
-        "acp_agents": [
-            {"name": "agy", "version": "1.5.22", "environments": ["default"]},
-            {"name": "infra-only", "version": "1.0", "environments": ["infra"]}]});
-    w.hello_with(
-        WS_PATH,
-        hub.boot_id,
-        json!({"capabilities": capabilities, "environments": ["default", "infra"]}),
-    )
-    .await;
+        "codex": {"version": "0.172.0", "signed_in": true, "models": []},
+        "acp_agents": [{"name": "agy", "version": "1.5.22"}]});
+    w.hello_with(WS_PATH, hub.boot_id, json!({"capabilities": capabilities}))
+        .await;
     let pid = hub.personal_project().await;
     let (s, ws) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
     assert_eq!(s, 201, "{ws}");
@@ -5221,28 +5215,22 @@ async fn a_rooms_agents_may_be_acp_agents_and_codex() {
         }
     };
     let before = rooms(&hub).await;
-    for (agent, code, message) in [
-        (
-            json!({"runtime": "acp", "acp_agent": "nope"}),
-            "acp_agent_unavailable",
-            "the worker one has no ACP agent nope (it has: agy)",
-        ),
-        (
-            json!({"runtime": "acp", "acp_agent": "infra-only"}),
-            "acp_agent_not_allowed_here",
-            "infra-only is not allowed in the environment default on one",
-        ),
-    ] {
-        // The refused agent second: every agent is checked, not the first alone.
-        let (s, v) = hub
-            .post(
-                &format!("/api/projects/{pid}/rooms"),
-                json!({"mode": "council", "agents": [{}, agent]}),
-            )
-            .await;
-        assert_eq!((s, v["error"].as_str()), (422, Some(code)), "{v}");
-        assert_eq!(v["message"], message, "{v}");
-    }
+    // The refused agent second: every agent is checked, not the first alone.
+    let (s, v) = hub
+        .post(
+            &format!("/api/projects/{pid}/rooms"),
+            json!({"mode": "council", "agents": [{}, {"runtime": "acp", "acp_agent": "nope"}]}),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (422, Some("acp_agent_unavailable")),
+        "{v}"
+    );
+    assert_eq!(
+        v["message"], "the worker one has no ACP agent nope (it has: agy)",
+        "{v}"
+    );
     for agent in [
         json!({"runtime": "acp"}),
         json!({"runtime": "codex", "acp_agent": "agy"}),

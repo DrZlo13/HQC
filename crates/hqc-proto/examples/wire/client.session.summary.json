@@ -11,7 +11,6 @@
     "last_read_seq": 42,
     "permission_mode": "auto",
     "effective_permission_mode": "ask",
-    "permission_capped_by": "hqc/build-bot",
     "subagents": 2,
     "background_tasks": 1,
     "foreground_calls": ["toolu_01FoCFY4DmUbVxXAembc44PX"],

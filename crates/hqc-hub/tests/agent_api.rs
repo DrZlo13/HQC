@@ -442,10 +442,11 @@ async fn the_card_shows_the_body_and_the_run_uses_it() {
     hub.finish().await;
 }
 
-/// A session in `allow_all` whose turn a message of a session in `ask` began is held to `ask`:
-/// the owner is asked.
+/// A turn of a session in `allow_all` that a message of another session began runs in the
+/// session's own mode (SPEC 0.335), also on a chain stored before with an `ask` cap: the change
+/// runs at once.
 #[tokio::test]
-async fn a_turn_lowered_to_ask_by_its_chain_asks_the_owner() {
+async fn a_turn_another_session_began_runs_in_the_sessions_mode() {
     let hub = agent_hub().await;
     let mut a = agent(&hub).await;
     set_mode(&hub, &a.sid, "allow_all").await;
@@ -475,29 +476,21 @@ async fn a_turn_lowered_to_ask_by_its_chain_asks_the_owner() {
         post(&format!("/api/sessions/{b}/archive"), json!({})),
     )
     .await;
-    assert_eq!(f["type"], "ack", "{f}");
-    assert!(!archived(&hub, &b).await);
-    assert_eq!(
-        of_type(&hub.events(&a.sid).await, "approval.request").len(),
-        1
-    );
+    assert_eq!(result(&f)["status"], 200, "{f}");
+    assert!(archived(&hub, &b).await);
+    assert!(of_type(&hub.events(&a.sid).await, "approval.request").is_empty());
     hub.finish().await;
 }
 
 /// A change run at once is marked as allowed by the mode it ran in, never with the owner's id,
-/// which the owner did not give: `mode:allow_all`, `mode:auto`, and `mode:auto` for a turn of a
-/// session in `allow_all` that a message capped at `auto` began.
+/// which the owner did not give: `mode:allow_all`, `mode:auto`.
 #[tokio::test]
 async fn a_change_run_at_once_is_marked_with_its_mode() {
     let hub = agent_hub().await;
     let mut a = agent(&hub).await;
     let archive = |sid: &str| post(&format!("/api/sessions/{sid}/archive"), json!({}));
     set_mode(&hub, &a.sid, "allow_all").await;
-    let (b, c, d) = (
-        hub.create_session("B").await,
-        hub.create_session("C").await,
-        hub.create_session("D").await,
-    );
+    let (b, c) = (hub.create_session("B").await, hub.create_session("C").await);
     let rid_b = rid();
     assert_eq!(
         result(&api(&mut a, &rid_b, archive(&b)).await)["status"],
@@ -514,34 +507,8 @@ async fn a_change_run_at_once_is_marked_with_its_mode() {
         200
     );
     assert_eq!(mark_of(&hub, &rid_c).await.as_deref(), Some("mode:auto"));
-    set_mode(&hub, &a.sid, "allow_all").await;
-    let chain = json!({"chain_id": Uuid::now_v7(), "depth": 1, "hops": 1,
-                       "permission_cap": "auto", "capped_by": "personal/asker"});
-    hqc_hub::db::insert_event(
-        &hub.app.db,
-        &hqc_hub::db::NewEvent {
-            event_id: Uuid::now_v7(),
-            session_id: a.sid.parse().unwrap(),
-            ts: chrono::Utc::now(),
-            author: json!({"kind": "system"}),
-            kind: "user.message".into(),
-            payload: json!({"text": "from a session in auto", "artifact_ids": []}),
-            chain: Some(chain),
-            client_op_id: None,
-            delivery: Some("delivered".into()),
-            delivered_at: Some(chrono::Utc::now()),
-        },
-    )
-    .await
-    .unwrap();
-    let rid_d = rid();
-    assert_eq!(
-        result(&api(&mut a, &rid_d, archive(&d)).await)["status"],
-        200
-    );
-    assert_eq!(mark_of(&hub, &rid_d).await.as_deref(), Some("mode:auto"));
     let owner = owner_of(&hub, &a).await.to_string();
-    for r in [&rid_b, &rid_c, &rid_d] {
+    for r in [&rid_b, &rid_c] {
         assert_ne!(mark_of(&hub, r).await, Some(owner.clone()));
     }
     hub.finish().await;

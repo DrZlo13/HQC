@@ -1009,7 +1009,6 @@ impl Shared {
             display_name: None,
             human_only: false,
             subagent: None,
-            turn_cap: None,
             approver_mode: false,
             ask_rule: false,
             safety_check: false,
@@ -2338,7 +2337,7 @@ impl Adapter for AcpAdapter {
             return Ok(());
         }
         // Only a mode the agent took is reported; anything else is an error, and the
-        // supervisor starts the process again in the mode asked for (T39, SPEC §8.2).
+        // supervisor starts the process again in the mode asked for (SPEC §8.2).
         match self.send_mode(target).await {
             Ok(true) => {
                 self.reached(target).await;

@@ -13,7 +13,6 @@
       { "id": "allow", "label": "Allow once", "canonical": "once" },
       { "id": "deny", "label": "Deny", "canonical": "deny" }
     ],
-    "turn_cap": "ask",
     "approver_mode": true,
     "ask_rule": true,
     "safety_check": true,

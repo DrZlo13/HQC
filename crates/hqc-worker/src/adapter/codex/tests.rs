@@ -278,7 +278,6 @@ fn input(text: &str) -> SessionInput {
         artifact_ids: vec![],
         peer_prefix: vec![],
         peer: None,
-        permission_cap: None,
         schedule_id: None,
         human: true,
         approval: None,
@@ -950,7 +949,7 @@ async fn in_auto_the_worker_answers_every_request_unless_denied() {
         .iter()
         .any(|k| matches!(k, EventKind::ApprovalRequest { .. })));
     assert_eq!(answer_to(&fake, 900)["decision"], "accept");
-    // A turn capped to `ask` (T39) keeps its cards.
+    // A session switched to `ask` keeps its cards.
     ad.set_permission_mode(PermissionMode::Ask).await.unwrap();
     ad.input(&input("run cargo build")).await.unwrap();
     until(&mut rx, |e| {

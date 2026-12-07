@@ -1780,14 +1780,11 @@ const MODE_CLASSES: Record<PermissionMode, string> = { ask: 'perm-ask', auto: 'p
 
 /** What the mode pill says (T38): its look, tooltip and words, and the words as plain text for
  *  its name. What the worker reports the agent runs in, else what hqc asked for; asked for a
- *  higher mode than the worker runs, both; a turn capped by a message from a session in a lower
- *  mode (T39), the cap's mode for this turn, named by that session, and the session's own mode
- *  after it. With neither known yet the session runs its worker's default (`known` false), which
+ *  higher mode than the worker runs, both. With neither known yet the session runs its worker's default (`known` false), which
  *  the client does not know. */
 function modeFace(info: SessionInfo): { cls: string; title: string; text: ComponentChildren; label: string; known: boolean } {
   const runs = info.effective_permission_mode;
   const asked = info.permission_mode;
-  const by = info.permission_capped_by;
   // Claude Code asks about every call (Ask); the hub gives the requests to the approver (SPEC 0.300).
   if (info.approver) {
     const name = approverName(info.approver);
@@ -1799,22 +1796,6 @@ function modeFace(info: SessionInfo): { cls: string; title: string; text: Compon
         : "The session that answered this session's permission requests was deleted: they all come to you until you change the mode",
       text,
       label: text,
-      known: true,
-    };
-  }
-  if (by) {
-    const now = runs ?? 'ask';
-    // Without a mode of its own the session runs the worker's default, which is not known here.
-    const own = asked ? MODE_LABELS[asked] : "the session's own mode";
-    return {
-      cls: `${MODE_CLASSES[now]} perm-capped`,
-      title: `This turn runs in ${MODE_LABELS[now]}: it was started by a message along a chain with ${by}, which runs in ${MODE_LABELS[now]}, and a message cannot raise permissions. ${asked ? `The session's own mode, ${MODE_LABELS[asked]},` : "The session's own mode"} comes back when the turn ends.`,
-      text: (
-        <>
-          {MODE_LABELS[now]} (asked by {by})<span class="perm-next"> · {own} after this turn</span>
-        </>
-      ),
-      label: `${MODE_LABELS[now]} (asked by ${by}) · ${own} after this turn`,
       known: true,
     };
   }

@@ -121,9 +121,9 @@ impl Worker {
         // it and start from the origin's `HEAD`.
         if let Some(o) = capabilities.as_object_mut() {
             o.insert("worktree_base".into(), true.into());
-            // The worker keeps a session's approver flag and writes `turn_cap` and
-            // `approver_mode` on its requests (SPEC 0.300); without it the hub hands no request
-            // of the session to an approver.
+            // The worker keeps a session's approver flag and writes `approver_mode` on its
+            // requests (SPEC 0.300); without it the hub hands no request of the session to an
+            // approver.
             o.insert("approver".into(), true.into());
             // A worktree's folder runs in its origin's environment, and `worktrees` lists the
             // ones on record (SPEC 0.323); the hub shows an older worker's by their paths.

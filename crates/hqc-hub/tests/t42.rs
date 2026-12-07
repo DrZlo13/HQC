@@ -598,22 +598,6 @@ async fn late_marked(hub: &TestHub, rid: &str) -> bool {
     .await
     .unwrap()
 }
-/// `session.state` of a running agent in `mode`, the frame acked.
-async fn report_mode(w: &mut FakeWorker, sid: &str, mode: &str) {
-    let id = w
-        .send(
-            "session.state",
-            json!({"session_id": sid, "process_state": "running", "locked_by": "hqc",
-                   "permission_mode": mode}),
-        )
-        .await;
-    loop {
-        let f = w.recv().await;
-        if f["type"] == "ack" && f["id"] == id.as_str() {
-            return;
-        }
-    }
-}
 
 /// A send of a third session to the asker is not the reply to an ask of the target: it is
 /// buffered as any send, and the target's own send answers the ask without it.
@@ -697,30 +681,6 @@ async fn two_joined_asks_are_answered_one_per_send() {
         s.w1.reply(&r["id"], "ack", json!({})).await;
     }
 }
-/// A late reply carries the chain the target's own `hqc_send` would (T39): the target in Ask
-/// answering an asker in Allow all does not get its text run in Allow all.
-#[tokio::test]
-async fn a_late_reply_is_capped_by_the_target_not_the_asker() {
-    let hub = TestHub::start().await;
-    let mut s = setup(&hub).await;
-    let (a, b) = (s.a.0.clone(), s.b.0.clone());
-    report_mode(&mut s.w1, &a, "allow_all").await;
-    report_mode(&mut s.w2, &b, "ask").await;
-    let (rid, input) = ask(
-        &mut s,
-        json!({"text": "slow?", "session": "personal/helper", "timeout_s": 1}),
-    )
-    .await;
-    assert_eq!(input["payload"]["permission_cap"], "allow_all", "{input}");
-    let r = s.w1.expect("mcp.result").await;
-    assert_eq!(r["payload"]["error"]["code"], "timeout");
-    s.w1.reply(&r["id"], "ack", json!({})).await;
-    ack_input(&mut s.w2, &input).await;
-    s.w2.event(final_answer(&b, &input, "Done.")).await;
-    let f = late_reply(&mut s, &rid, "Done.").await;
-    assert_eq!(f["payload"]["permission_cap"], "ask", "{f}");
-}
-
 /// A late reply to an asker that does not wake on a send waits in its send buffer, once.
 #[tokio::test]
 async fn a_late_reply_to_a_buffering_asker_is_buffered_once() {

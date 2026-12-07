@@ -244,7 +244,6 @@ impl HubLink {
             commands: None,
             command_info: None,
             permission_mode: None,
-            capped_input: None,
             subagents: 0,
             background_tasks: 0,
             foreground_calls: vec![],

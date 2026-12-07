@@ -46,7 +46,7 @@ use std::{path::Path, time::Duration};
 use hqc_proto::{
     api::WorkspaceState,
     event::{CancelReason, Chain},
-    frame::{worker_approval, McpCall, McpError, McpResult, PermissionMode},
+    frame::{worker_approval, McpCall, McpError, McpResult},
     mcp::error_code,
 };
 use serde::Deserialize;
@@ -133,33 +133,12 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             "the session's agent is not run by hqc now",
         ));
     }
-    // The chain the turn runs on, not the worker's report, which names a cap only while it
-    // holds the session's own mode down. Any `ask` cap refuses, one the session set itself
-    // too (the input after its own move, an answer to its own message, a run of its own
-    // schedule).
     let turn = crate::peers::call_chain(app, caller, c)
         .await
         .map_err(internal)?;
-    if let Some(t) = turn
-        .as_ref()
-        .filter(|t| t.permission_cap == Some(PermissionMode::Ask))
-    {
-        let by = t.capped_by.as_deref().unwrap_or("a session up the chain");
-        return Err(McpError::new(
-            error_code::UNAVAILABLE,
-            format!("this turn runs under the ask cap of {by}; the session does not move from it"),
-        ));
-    }
-    let me = crate::peers::address(app, caller).await.map_err(internal)?;
     // The chain moves on as for a schedule; one at its limit moves nothing (SPEC §7.1). The
     // input's chain is built after the move ([`woken`]), from the same turn.
-    crate::peers::next_chain(
-        turn.clone(),
-        false,
-        crate::peers::sender_mode(caller),
-        &me,
-        app.config.limits.peer_hops_per_chain,
-    )?;
+    crate::peers::next_chain(turn.clone(), false, app.config.limits.peer_hops_per_chain)?;
     // Off the connection's loop: the worker answers `fs.stat` on the connection the call came by.
     let (app, caller, request_id) = (app.clone(), caller.clone(), c.request_id.clone());
     Ok(Answer::Wait(Box::pin(async move {
@@ -202,9 +181,8 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
 }
 
 /// After a move of the calling session: the owner's input "you moved to …" in its queue, once
-/// per call (`wake`), and the call's result. Its chain is that of the call's turn (`turn`, not
-/// capped to `ask`: such a call is refused) moved on, built now, so a cap of the session's own
-/// mode is named by its address in the new project (SPEC §7, §7.1).
+/// per call (`wake`), and the call's result. Its chain is that of the call's turn (`turn`) moved
+/// on (SPEC §7, §7.1).
 async fn woken(
     app: &AppState,
     m: &Moved,
@@ -214,9 +192,8 @@ async fn woken(
     let address = crate::peers::address(app, &m.session)
         .await
         .map_err(internal)?;
-    let mode = crate::peers::sender_mode(&m.session);
     let max_hops = app.config.limits.peer_hops_per_chain;
-    let chain = crate::peers::next_chain(turn, false, mode, &address, max_hops)?;
+    let chain = crate::peers::next_chain(turn, false, max_hops)?;
     let chain = serde_json::to_value(chain).map_err(internal)?;
     let text = format!(
         "You moved to {}, project {}; continue the task.",

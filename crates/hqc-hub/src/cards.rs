@@ -3,13 +3,11 @@
 //!
 //! - [`tool`]: `hqc_card` is refused at once without a domain for attachments, in a session
 //!   without a working folder, of a user who does not own the worker, of a room's agent, or not
-//!   of Claude Code. The mode is the session's ([`crate::peers::session_mode`]) lowered to the cap
-//!   of the turn's chain: in `ask`, and in a session with an approver, the owner is asked (a
+//!   of Claude Code. The mode is the session's ([`crate::peers::session_mode`]): in `ask`, and in a session with an approver, the owner is asked (a
 //!   request of kind [`KIND`], one at a time per session, deferred as `hqc_publish` is); in `auto`
 //!   and `allow_all` the request is written closed and allowed at once. Either way the call gets
-//!   `{card, run: true, page, cap}`, `page` being the agent's page wrapped into a document with the
-//!   card kit ([`document`]) and `cap` the cap of the turn's chain, `null` for none; the worker
-//!   runs the script on it and holds its MCP calls to that cap. Deny: `{denied: true}`.
+//!   `{card, run: true, page, cap: null}`, `page` being the agent's page wrapped into a document
+//!   with the card kit ([`document`]); the worker runs the script on it. Deny: `{denied: true}`.
 //! - The worker then stores `card` ([`on_event`]): the hub checks it against the allowed request,
 //!   writes the event and the row of `cards` in one transaction, and keeps the card's values in
 //!   memory ([`Slot`]). `card.state` ([`on_state`]) only changes those values and tells clients;
@@ -203,12 +201,11 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             ),
         )
     })?;
-    // What the turn's chain allows: a turn a session's message began runs under its cap.
     let turn = crate::peers::call_chain(app, caller, c)
         .await
         .map_err(internal)?;
-    let ask = crate::peers::asks_owner(caller, turn.as_ref());
-    let mode = crate::peers::turn_mode(caller, turn.as_ref());
+    let ask = crate::peers::asks_owner(caller);
+    let mode = crate::peers::session_mode(caller);
     let replaces = match a.replaces.as_deref().map(Uuid::parse_str) {
         None => None,
         Some(Ok(id)) => Some(id),
@@ -235,10 +232,10 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     });
     let event_payload = stored.clone();
     stored["card"]["artifact_id"] = json!(page.id);
-    // An agent's turn made the card (a human's own turn has no cap): its failure wakes the agent
-    // in that chain, under its cap and counted in its limits (T39, T40). Not in the event the
-    // owner sees.
-    if let Some(t) = turn.filter(|t| t.permission_cap.is_some()) {
+    // An agent's turn made the card (a message of another session began it, not a person's
+    // input, whose chain has no hop yet): its failure wakes the agent in that chain, counted in
+    // its limits. Not in the event the owner sees.
+    if let Some(t) = turn.filter(|t| t.hops > 0) {
         stored["card"]["chain"] = serde_json::to_value(t).map_err(internal)?;
     }
     hqc_proto::replace_nul_json(&mut stored);
@@ -388,7 +385,7 @@ pub async fn left_on_start(app: &AppState) {
 }
 
 /// The page of the allowed request `p` wrapped into the document and stored as an `html`
-/// artifact of the session: `{card, run: true, page, cap}`. The card's id is [`once_id`] of the
+/// artifact of the session: `{card, run: true, page, cap: null}`. The card's id is [`once_id`] of the
 /// call, so a repeat gets the same one.
 async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
     let artifact_id: Uuid =
@@ -419,17 +416,13 @@ async fn carry_out(app: &AppState, p: &PendingRow) -> Result<Value, McpError> {
     )
     .await
     .map_err(internal)?;
-    // The cap of the agent's turn that made the card: the worker holds the script's MCP calls
-    // to it. Always sent, `null` for a turn with no cap: a worker holds an answer without the
-    // key, an older hub's, as capped at Ask.
-    let cap = p.payload["card"]["chain"]["permission_cap"]
-        .as_str()
-        .filter(|c| !c.is_empty());
+    // `cap: null` for workers before SPEC 0.335, which hold a script's MCP calls to a cap and
+    // take an answer without the key as capped at Ask.
     Ok(json!({
         "card": once_id(CARD, s.id, &p.request_id),
         "run": true,
         "page": wrapped.id,
-        "cap": cap,
+        "cap": null,
     }))
 }
 
@@ -870,12 +863,9 @@ async fn end(app: &AppState, s: &SessionRow, card_id: Uuid, e: End) -> anyhow::R
         delivery: None,
         delivered_at: None,
     };
-    // The wake is capped as the turn that made the card, lowered to the session's mode now (T40).
+    // The wake goes on in the chain of the turn that made the card.
     let wake_chain = if e.state == CardState::Failed && e.by == "worker" {
-        match chain_of(&app.db, card_id).await? {
-            Some(stored) => Some(crate::peers::capped_chain(app, &stored, Some(s)).await?),
-            None => None,
-        }
+        chain_of(&app.db, card_id).await?
     } else {
         None
     };

@@ -298,7 +298,7 @@ struct Asked {
 }
 
 struct Turn {
-    /// The mode the turn runs in (a T39 cap included): it cannot change during the turn.
+    /// The mode the turn runs in: it cannot change during the turn.
     mode: PermissionMode,
     input: Uuid,
     /// Codex's id of the turn, from `turn/start`'s answer or `turn/started`.
@@ -897,7 +897,6 @@ impl Shared {
             display_name: None,
             human_only: false,
             subagent: None,
-            turn_cap: None,
             approver_mode: false,
             ask_rule: false,
             safety_check: false,
@@ -1118,7 +1117,6 @@ impl Shared {
             display_name: None,
             human_only: false,
             subagent: None,
-            turn_cap: None,
             approver_mode: false,
             ask_rule: false,
             safety_check: false,

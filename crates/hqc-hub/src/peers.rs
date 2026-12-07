@@ -17,8 +17,7 @@
 //!   0015) without `delivery`, and go to the agent in `peer_prefix` of the session's next
 //!   input ([`take_prefix`]); that input's `ack` clears them ([`delivered`]). The buffer
 //!   keeps the newest [`MAX_BUFFER_MESSAGES`] / [`MAX_BUFFER_BYTES`]; the older ones are
-//!   dropped with a `system peer_evicted` in the target. A buffered message with an `ask`
-//!   cap caps the turn of the input that carries it (T40).
+//!   dropped with a `system peer_evicted` in the target.
 //! - An ask is a `PendingRequest` of the asking session (`kind: ask`, `worker_id` of its
 //!   worker, `payload {target_session_id, event_id, to}`), answered later: the target's
 //!   final `agent.message` with `in_reply_to` = the message ([`on_final`]), the timeout
@@ -345,9 +344,8 @@ pub(crate) async fn link_files(
     Ok(())
 }
 
-/// An input with its chain and its cap from the send buffer (`input_caps`: the mode and who
-/// set it).
-type TurnInput = (Uuid, Option<Value>, Option<String>, Option<String>);
+/// An input with its chain.
+type TurnInput = (Uuid, Option<Value>);
 
 /// The input that started the session's current turn (SPEC §7.1): the last input delivered
 /// to it, by the time it was delivered (ties by `seq`): an input that joined the running
@@ -358,10 +356,9 @@ pub(crate) async fn last_delivered(
     session_id: Uuid,
 ) -> anyhow::Result<Option<TurnInput>> {
     Ok(sqlx::query_as(
-        "SELECT e.event_id, e.chain, c.permission_cap, c.capped_by
-         FROM events e LEFT JOIN input_caps c ON c.event_id = e.event_id
-         WHERE e.session_id = $1 AND e.delivery = 'delivered'
-         ORDER BY COALESCE(e.delivered_at, e.ts) DESC, e.seq DESC LIMIT 1",
+        "SELECT event_id, chain FROM events
+         WHERE session_id = $1 AND delivery = 'delivered'
+         ORDER BY COALESCE(delivered_at, ts) DESC, seq DESC LIMIT 1",
     )
     .bind(session_id)
     .fetch_optional(&app.db)
@@ -369,30 +366,15 @@ pub(crate) async fn last_delivered(
 }
 
 /// The chain of input `input` of a session: its own, or for a human's input one derived
-/// from it; capped by `buffered` when the send buffer the input carried had a lower cap than
-/// its own chain (T40, [`take_prefix`]).
-pub(crate) fn input_chain(
-    session_id: Uuid,
-    input: Uuid,
-    chain: Option<Value>,
-    buffered: Option<(PermissionMode, String)>,
-) -> Chain {
-    let mut c = chain
+/// from it.
+pub(crate) fn input_chain(session_id: Uuid, input: Uuid, chain: Option<Value>) -> Chain {
+    chain
         .and_then(|c| serde_json::from_value(c).ok())
         .unwrap_or(Chain {
             chain_id: crate::mcp::once_id("chain", session_id, &input.to_string()),
             depth: 0,
             hops: 0,
-            permission_cap: None,
-            capped_by: None,
-        });
-    if let Some((cap, by)) =
-        buffered.filter(|(cap, _)| *cap < c.permission_cap.unwrap_or(PermissionMode::AllowAll))
-    {
-        c.permission_cap = Some(cap);
-        c.capped_by = Some(by);
-    }
-    c
+        })
 }
 
 /// The chain of call `c` of session `caller`: that of the input the worker says the turn
@@ -411,10 +393,7 @@ pub(crate) async fn call_chain(
 ) -> anyhow::Result<Option<Chain>> {
     Ok(call_input(app, caller, c)
         .await?
-        .map(|(input, chain, cap, by)| {
-            let buffered = cap.as_deref().and_then(PermissionMode::parse).zip(by);
-            input_chain(caller.id, input, chain, buffered)
-        }))
+        .map(|(input, chain)| input_chain(caller.id, input, chain)))
 }
 
 /// The input the turn of call `c` runs on, by the rules of [`call_chain`].
@@ -424,9 +403,8 @@ async fn call_input(
     c: &McpCall,
 ) -> anyhow::Result<Option<TurnInput>> {
     if let Some(input) = c.turn_input {
-        let row: Option<(Option<Value>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT e.chain, c.permission_cap, c.capped_by
-             FROM events e LEFT JOIN input_caps c ON c.event_id = e.event_id
+        let row: Option<(Option<Value>,)> = sqlx::query_as(
+            "SELECT e.chain FROM events e
              WHERE e.event_id = $1 AND e.session_id = $2
                AND e.type IN ('user.message', 'peer.message')
                AND (e.delivery = 'pending'
@@ -440,8 +418,8 @@ async fn call_input(
         .bind(caller.id)
         .fetch_optional(&app.db)
         .await?;
-        if let Some((chain, cap, by)) = row {
-            return Ok(Some((input, chain, cap, by)));
+        if let Some((chain,)) = row {
+            return Ok(Some((input, chain)));
         }
         tracing::debug!(session_id = %caller.id, %input, "turn_input is not the session's current input; the hub's last delivered one counts");
     }
@@ -487,7 +465,7 @@ pub(crate) async fn admit(
 }
 
 /// The chain of a new message, spawn or schedule of session `caller` (SPEC §7.1): its
-/// call's chain moved on ([`next_chain`]) with the caller's mode for the cap (T39).
+/// call's chain moved on ([`next_chain`]).
 pub(crate) async fn outgoing_chain(
     app: &AppState,
     caller: &SessionRow,
@@ -495,23 +473,7 @@ pub(crate) async fn outgoing_chain(
     ask: bool,
 ) -> Result<Chain, McpError> {
     let turn = call_chain(app, caller, c).await.map_err(internal)?;
-    let from = address(app, caller).await.map_err(internal)?;
-    next_chain(
-        turn,
-        ask,
-        sender_mode(caller),
-        &from,
-        app.config.limits.peer_hops_per_chain,
-    )
-}
-
-/// The mode of session `s` for a cap: the lower of what the user asked for (T38) and what its
-/// worker last reported, so a switch to a lower mode counts at once, before the worker
-/// confirms it; `ask` before any report: what the hub does not know cannot lift a cap (T39). A
-/// session whose permission requests an approver decides ranks as `auto`, though it runs in `ask`
-/// (SPEC 0.300, [`PermissionMode::ranked`]).
-pub fn sender_mode(s: &SessionRow) -> PermissionMode {
-    session_mode(s).ranked(s.approver_id.is_some())
+    next_chain(turn, ask, app.config.limits.peer_hops_per_chain)
 }
 
 /// The mode the session's agent runs in for the rights of its own actions: the lower of the one
@@ -527,51 +489,18 @@ pub fn session_mode(s: &SessionRow) -> PermissionMode {
     asked.map_or(runs, |a| a.min(runs))
 }
 
-/// The mode an action of the agent made in a turn with chain `turn` runs in (SPEC 0.313, 0.314:
-/// `hqc_card`, `hqc_api`): the session's mode ([`session_mode`]) lowered to the turn's cap.
-pub(crate) fn turn_mode(caller: &SessionRow, turn: Option<&Chain>) -> PermissionMode {
-    let mode = session_mode(caller);
-    turn.and_then(|t| t.permission_cap)
-        .map_or(mode, |cap| cap.min(mode))
+/// Whether the owner is asked before an action of the agent runs (SPEC 0.313, 0.314:
+/// `hqc_card`, `hqc_api`): its [`session_mode`] is `ask`, or the session has an approver. Else
+/// the action runs at once.
+pub(crate) fn asks_owner(caller: &SessionRow) -> bool {
+    session_mode(caller) == PermissionMode::Ask || caller.approver_id.is_some()
 }
 
-/// Whether the owner is asked before an action of the agent made in a turn with chain `turn`
-/// runs: its [`turn_mode`] is `ask`, or the session has an approver. Else the action runs at
-/// once.
-pub(crate) fn asks_owner(caller: &SessionRow, turn: Option<&Chain>) -> bool {
-    turn_mode(caller, turn) == PermissionMode::Ask || caller.approver_id.is_some()
-}
-
-/// The cap of a message sent in `mode` by `from` from a turn with chain `turn` (T39, SPEC
-/// §7.1): the lowest mode of the sender and every session up the chain, i.e. the lower of
-/// `mode` and the cap of the sender's turn; a human's turn has no cap. Below `allow_all`,
-/// the session that set it: the first one up the chain in the cap's mode.
-pub fn chain_cap(
-    turn: Option<&Chain>,
-    mode: PermissionMode,
-    from: &str,
-) -> (PermissionMode, Option<String>) {
-    match turn.and_then(|t| Some((t.permission_cap?, t.capped_by.clone()))) {
-        Some((cap, by)) if cap <= mode && cap < PermissionMode::AllowAll => {
-            (cap, Some(by.unwrap_or_else(|| from.to_string())))
-        }
-        _ if mode < PermissionMode::AllowAll => (mode, Some(from.to_string())),
-        _ => (PermissionMode::AllowAll, None),
-    }
-}
-
-/// The chain of a new message from a turn with chain `turn`, sent by `from` running in
-/// `mode`: a human's turn starts one, `hops` grows on every message and `depth` on every
+/// The chain of a new message from a turn with chain `turn`: a human's turn starts one, `hops` grows on every message and `depth` on every
 /// ask; over a limit ([`MAX_DEPTH`] asks, `max_hops` messages: the hub's `peer_hops_per_chain`)
-/// is an error, which only a human's turn gets past (SPEC §7.1). The cap is [`chain_cap`].
-pub fn next_chain(
-    turn: Option<Chain>,
-    ask: bool,
-    mode: PermissionMode,
-    from: &str,
-    max_hops: u8,
-) -> Result<Chain, McpError> {
-    let c = moved_on(turn, ask, mode, from);
+/// is an error, which only a human's turn gets past (SPEC §7.1).
+pub fn next_chain(turn: Option<Chain>, ask: bool, max_hops: u8) -> Result<Chain, McpError> {
+    let c = moved_on(turn, ask);
     if c.depth > MAX_DEPTH {
         return Err(err(
             error_code::LIMIT_EXCEEDED,
@@ -589,66 +518,19 @@ pub fn next_chain(
 
 /// [`next_chain`] without the limits: what the turn's chain becomes with one more message. A
 /// room's post carries it, as the agent's own `hqc_send` from that turn would (SPEC §7.1.1).
-pub fn moved_on(turn: Option<Chain>, ask: bool, mode: PermissionMode, from: &str) -> Chain {
-    let (permission_cap, capped_by) = chain_cap(turn.as_ref(), mode, from);
+pub fn moved_on(turn: Option<Chain>, ask: bool) -> Chain {
     match turn {
         None => Chain {
             chain_id: Uuid::now_v7(),
             depth: u8::from(ask),
             hops: 1,
-            permission_cap: Some(permission_cap),
-            capped_by,
         },
         Some(c) => Chain {
             chain_id: c.chain_id,
             depth: c.depth.saturating_add(u8::from(ask)),
             hops: c.hops.saturating_add(1),
-            permission_cap: Some(permission_cap),
-            capped_by,
         },
     }
-}
-
-/// What the stored chain `stored` of something that runs later (a schedule's run, a failed live
-/// card's wake) becomes when it runs: its cap lowered to the mode of `creator`, the session that
-/// made it, now (T40, SPEC §16), `capped_by` the creator's address. A stored `ask` cap stays; a
-/// creator that is gone (`None`) counts as `ask`. An `auto` cap stored before 0.129 names no
-/// session: the creator stands for it.
-pub(crate) async fn capped_chain(
-    app: &AppState,
-    stored: &Value,
-    creator: Option<&SessionRow>,
-) -> anyhow::Result<Value> {
-    let mut c: Chain = serde_json::from_value(stored.clone())?;
-    let stored_cap = c.permission_cap.unwrap_or(PermissionMode::AllowAll);
-    if stored_cap == PermissionMode::Ask {
-        return Ok(stored.clone());
-    }
-    let lower = match creator {
-        None => Some((
-            PermissionMode::Ask,
-            crate::schedules::GONE_CREATOR.to_string(),
-        )),
-        Some(s) => {
-            let mode = sender_mode(s);
-            if mode < stored_cap {
-                Some((mode, address(app, s).await?))
-            } else {
-                None
-            }
-        }
-    };
-    match (lower, creator) {
-        (Some((mode, by)), _) => {
-            c.permission_cap = Some(mode);
-            c.capped_by = Some(by);
-        }
-        (None, Some(s)) if stored_cap < PermissionMode::AllowAll && c.capped_by.is_none() => {
-            c.capped_by = Some(address(app, s).await?);
-        }
-        _ => {}
-    }
-    Ok(serde_json::to_value(c)?)
 }
 
 /// What a `peer.message` says.
@@ -1166,11 +1048,11 @@ pub(crate) async fn buffer(
 /// sent again (a reconnect), exactly those it carried then and that are still buffered. They
 /// stay in the buffer until its `ack`. Taking newer ones into a resent input would let its
 /// `ack` clear them although the agent may have got the first frame, without them (T32).
-///
-/// With them the input's turn takes the lowest cap (T40, SPEC §7.1): the lowest cap below
-/// `allow_all` among them, named by the first message with it (its `capped_by`); it is kept
-/// in `input_caps` for the header and for what the turn sends ([`input_chain`]).
-pub async fn take_prefix(app: &AppState, session_id: Uuid, input: Uuid) -> anyhow::Result<Prefix> {
+pub async fn take_prefix(
+    app: &AppState,
+    session_id: Uuid,
+    input: Uuid,
+) -> anyhow::Result<Vec<PeerPrefix>> {
     let first =
         sqlx::query("INSERT INTO input_prefix (event_id) VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(input)
@@ -1178,7 +1060,7 @@ pub async fn take_prefix(app: &AppState, session_id: Uuid, input: Uuid) -> anyho
             .await?
             .rows_affected()
             == 1;
-    let rows: Vec<(Uuid, Value, DateTime<Utc>, Option<Value>)> = if first {
+    let rows: Vec<(Uuid, Value, DateTime<Utc>)> = if first {
         sqlx::query_as(
             "WITH c AS (
                  UPDATE peer_buffer b SET carried_by = $2
@@ -1186,7 +1068,7 @@ pub async fn take_prefix(app: &AppState, session_id: Uuid, input: Uuid) -> anyho
                    AND NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id = b.carried_by
                                      AND e.event_id <> $2 AND e.delivery = 'pending')
                  RETURNING b.event_id, b.seq)
-             SELECT e.event_id, e.payload, e.ts, e.chain FROM c JOIN events e ON e.event_id = c.event_id
+             SELECT e.event_id, e.payload, e.ts FROM c JOIN events e ON e.event_id = c.event_id
              ORDER BY c.seq",
         )
         .bind(session_id)
@@ -1195,7 +1077,7 @@ pub async fn take_prefix(app: &AppState, session_id: Uuid, input: Uuid) -> anyho
         .await?
     } else {
         sqlx::query_as(
-            "SELECT e.event_id, e.payload, e.ts, e.chain FROM peer_buffer b JOIN events e ON e.event_id = b.event_id
+            "SELECT e.event_id, e.payload, e.ts FROM peer_buffer b JOIN events e ON e.event_id = b.event_id
              WHERE b.session_id = $1 AND b.carried_by = $2 ORDER BY b.seq",
         )
         .bind(session_id)
@@ -1204,57 +1086,20 @@ pub async fn take_prefix(app: &AppState, session_id: Uuid, input: Uuid) -> anyho
         .await?
     };
     let from = |p: &Value| p["from"].as_str().unwrap_or("?").to_string();
-    let mut cap: Option<(PermissionMode, String)> = None;
-    for (_, p, _, chain) in &rows {
-        let Some(c) = chain
-            .clone()
-            .and_then(|c| serde_json::from_value::<Chain>(c).ok())
-        else {
-            continue;
-        };
-        let Some(m) = c.permission_cap.filter(|m| *m < PermissionMode::AllowAll) else {
-            continue;
-        };
-        if cap.as_ref().is_none_or(|(low, _)| m < *low) {
-            cap = Some((m, c.capped_by.unwrap_or_else(|| from(p))));
-        }
-    }
-    if let Some((m, by)) = &cap {
-        sqlx::query(
-            "INSERT INTO input_caps (event_id, permission_cap, capped_by) VALUES ($1, $2, $3)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(input)
-        .bind(m.as_str())
-        .bind(by)
-        .execute(&app.db)
-        .await?;
-    }
-    Ok(Prefix {
-        messages: rows
-            .iter()
-            .map(|(id, p, ts, _)| PeerPrefix {
-                from: from(p),
-                text: p["text"].as_str().unwrap_or_default().to_string(),
-                ts: *ts,
-                event_id: Some(*id),
-                artifact_ids: p
-                    .get("artifact_ids")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default(),
-                reaction: delivery::is_peer_reaction(p),
-            })
-            .collect(),
-        cap: cap.map(|(m, _)| m),
-    })
-}
-
-/// What [`take_prefix`] gives an input.
-pub struct Prefix {
-    /// Its `peer_prefix`.
-    pub messages: Vec<PeerPrefix>,
-    /// The lowest cap below `allow_all` among them (T40).
-    pub cap: Option<PermissionMode>,
+    Ok(rows
+        .iter()
+        .map(|(id, p, ts)| PeerPrefix {
+            from: from(p),
+            text: p["text"].as_str().unwrap_or_default().to_string(),
+            ts: *ts,
+            event_id: Some(*id),
+            artifact_ids: p
+                .get("artifact_ids")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+            reaction: delivery::is_peer_reaction(p),
+        })
+        .collect())
 }
 
 /// Input `input` reached the agent: the messages it carried leave the buffer. They keep no
@@ -1536,10 +1381,8 @@ fn ask_question(payload: &Value) -> Option<Uuid> {
 /// The reply to ask `p`, which timed out (`payload.late`), has come as the final message `text`
 /// of its target `s` (at `seq`, its turn on input `in_reply_to`, the ask's question): it goes to
 /// the asker as a message from `s` (SPEC 0.302), a `send` delivered as any send is ([`send`]). It
-/// carries the chain the target's own `hqc_send` from that turn would carry (T39, as a room's
-/// post does): the question's chain (the turn's own, T40) moved on with the target's mode, so its
-/// cap is the lower of the asker's and the target's, and a target held down is not raised by
-/// what it answers. The message id comes from the ask, so a second forward stores and buffers
+/// carries the chain the target's own `hqc_send` from that turn would carry, as a room's post
+/// does: the question's chain moved on. The message id comes from the ask, so a second forward stores and buffers
 /// nothing again. The ask waits no more. An asker that is archived or gone gets nothing, and so
 /// does one that takes no message of a session now, as [`send`] would refuse it: an approver
 /// (SPEC 0.300) or one driven from VS Code (§9.3).
@@ -1562,9 +1405,8 @@ async fn forward_late(
             && !db::is_approver(&app.db, asker.id).await?
         {
             if let Some(input) = db::event_by_id(&app.db, in_reply_to).await? {
-                let turn = Some(crate::rooms::turn_chain(app, s.id, &input).await?);
-                let from = address(app, s).await?;
-                let chain = moved_on(turn, false, sender_mode(s), &from);
+                let turn = Some(crate::rooms::turn_chain(s.id, &input));
+                let chain = moved_on(turn, false);
                 let files: Vec<Uuid> = reply_files(app, s, asker.id, question, 0, seq, &[])
                     .await?
                     .iter()
@@ -1998,7 +1840,7 @@ mod tests {
 
     #[test]
     fn chains() {
-        let next = |turn, ask| next_chain(turn, ask, PermissionMode::Auto, "p/a", HOPS);
+        let next = |turn, ask| next_chain(turn, ask, HOPS);
         let first = next(None, false).unwrap();
         assert_eq!((first.depth, first.hops), (0, 1));
         let ask = next(None, true).unwrap();
@@ -2027,93 +1869,8 @@ mod tests {
             error_code::LIMIT_EXCEEDED
         );
         // The limit is the hub's setting: under a higher one the same chain goes on.
-        let further = next_chain(Some(long), false, PermissionMode::Auto, "p/a", HOPS + 1).unwrap();
+        let further = next_chain(Some(long), false, HOPS + 1).unwrap();
         assert_eq!(further.hops, HOPS + 1);
-    }
-
-    // T39: `auto` only if the sender and every session up the chain run in `auto`.
-    #[test]
-    fn the_cap_is_the_lowest_mode_up_the_chain() {
-        use PermissionMode::{Ask, Auto};
-        let cap = |c: &Chain| (c.permission_cap, c.capped_by.clone());
-        // A human's turn has no cap: the sender's mode decides.
-        let human = input_chain(Uuid::now_v7(), Uuid::now_v7(), None, None);
-        assert_eq!(human.permission_cap, None);
-        let a = next_chain(Some(human.clone()), true, Auto, "p/a", HOPS).unwrap();
-        assert_eq!(cap(&a), (Some(Auto), Some("p/a".into())));
-        let a = next_chain(Some(human), true, Ask, "p/a", HOPS).unwrap();
-        assert_eq!(cap(&a), (Some(Ask), Some("p/a".into())));
-        // Along the chain: Auto -> Ask -> Auto stays Ask, named by the first one in Ask.
-        let ab = next_chain(None, true, Auto, "p/a", HOPS).unwrap();
-        let bc = next_chain(Some(ab), true, Ask, "p/b", HOPS).unwrap();
-        assert_eq!(cap(&bc), (Some(Ask), Some("p/b".into())));
-        let cd = next_chain(Some(bc), true, Auto, "p/c", HOPS).unwrap();
-        assert_eq!(cap(&cd), (Some(Ask), Some("p/b".into())));
-        let de = next_chain(Some(cd), false, Ask, "p/d", HOPS).unwrap();
-        assert_eq!(
-            cap(&de),
-            (Some(Ask), Some("p/b".into())),
-            "the first Ask names it"
-        );
-        // A chain from before 0.43 carries no cap: the sender's mode decides.
-        let old: Chain =
-            serde_json::from_value(json!({"chain_id": Uuid::now_v7(), "depth": 1, "hops": 1}))
-                .unwrap();
-        assert_eq!(
-            cap(&next_chain(Some(old), false, Auto, "p/a", HOPS).unwrap()),
-            (Some(Auto), Some("p/a".into()))
-        );
-    }
-
-    // SPEC 0.129: three levels, Ask < Auto < Allow all. Only a chain of Allow all sessions has
-    // no cap below it; Auto up the chain holds an Allow all sender down to Auto, named by the
-    // first session in Auto; a buffered message caps a person's input the same way (T40).
-    #[test]
-    fn allow_all_is_capped_by_the_lowest_mode_up_the_chain() {
-        use PermissionMode::{AllowAll, Ask, Auto};
-        let cap = |c: &Chain| (c.permission_cap, c.capped_by.clone());
-        let human = input_chain(Uuid::now_v7(), Uuid::now_v7(), None, None);
-        let a = next_chain(Some(human), false, AllowAll, "p/a", HOPS).unwrap();
-        assert_eq!(cap(&a), (Some(AllowAll), None));
-        let b = next_chain(Some(a.clone()), false, AllowAll, "p/b", HOPS).unwrap();
-        assert_eq!(cap(&b), (Some(AllowAll), None));
-        // Allow all -> Auto -> Allow all stays Auto, named by the first one in Auto.
-        let c = next_chain(Some(b), false, Auto, "p/c", HOPS).unwrap();
-        assert_eq!(cap(&c), (Some(Auto), Some("p/c".into())));
-        let d = next_chain(Some(c), false, AllowAll, "p/d", HOPS).unwrap();
-        assert_eq!(cap(&d), (Some(Auto), Some("p/c".into())));
-        let e = next_chain(Some(d), false, Auto, "p/e", HOPS).unwrap();
-        assert_eq!(
-            cap(&e),
-            (Some(Auto), Some("p/c".into())),
-            "the first Auto names it"
-        );
-        // Ask below an Auto cap lowers it further and names itself.
-        let f = next_chain(Some(e), false, Ask, "p/f", HOPS).unwrap();
-        assert_eq!(cap(&f), (Some(Ask), Some("p/f".into())));
-        assert_eq!(
-            cap(&next_chain(Some(f), false, AllowAll, "p/g", HOPS).unwrap()),
-            (Some(Ask), Some("p/f".into()))
-        );
-        // T40: a buffered Auto cap lowers a person's input (no cap of its own) and an input
-        // capped to Allow all, but not one capped to Ask.
-        let buffered = || Some((Auto, "p/c".to_string()));
-        let (s, i) = (Uuid::now_v7(), Uuid::now_v7());
-        assert_eq!(
-            cap(&input_chain(s, i, None, buffered())),
-            (Some(Auto), Some("p/c".into()))
-        );
-        let own = serde_json::to_value(&a).unwrap();
-        assert_eq!(
-            cap(&input_chain(s, i, Some(own), buffered())),
-            (Some(Auto), Some("p/c".into()))
-        );
-        let asked = next_chain(None, true, Ask, "p/x", HOPS).unwrap();
-        let own = serde_json::to_value(&asked).unwrap();
-        assert_eq!(
-            cap(&input_chain(s, i, Some(own), buffered())),
-            (Some(Ask), Some("p/x".into()))
-        );
     }
 
     #[test]

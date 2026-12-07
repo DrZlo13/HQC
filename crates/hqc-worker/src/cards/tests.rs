@@ -174,7 +174,6 @@ fn card(cards: &Cards, acked: bool) -> (Uuid, Uuid, mpsc::UnboundedReceiver<Ctl>
         Live {
             session_id: session,
             script_pid: None,
-            cap: None,
             ctl,
             start_event: Uuid::now_v7(),
             acked,
@@ -512,7 +511,6 @@ impl Home {
                 ..Environment::default_of(&Default::default())
             }),
             provider,
-            cap: None,
         }
     }
 }
@@ -592,7 +590,7 @@ fn a_scripts_shell_proves_its_session_until_it_is_reaped() {
     let (id, session, _rx) = card(&cards, true);
     assert_eq!(cards.script_session(777), None);
     cards.lock().get_mut(&id).unwrap().script_pid = Some(777);
-    assert_eq!(cards.script_session(777), Some((session, None)));
+    assert_eq!(cards.script_session(777), Some(session));
     assert_eq!(cards.script_session(778), None);
     cards.script_reaped(id);
     assert_eq!(cards.script_session(777), None);

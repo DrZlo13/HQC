@@ -12,5 +12,5 @@
     "mode": "send",
     "reply_to_ask": "0199f3a2-7c10-7000-8000-0000000000a7"
   },
-  "chain": { "chain_id": "0199f3a2-7c10-7000-8000-0000000000c3", "depth": 1, "hops": 2, "permission_cap": "auto", "capped_by": "ops/asker" }
+  "chain": { "chain_id": "0199f3a2-7c10-7000-8000-0000000000c3", "depth": 1, "hops": 2 }
 }

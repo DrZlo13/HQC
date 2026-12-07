@@ -2778,7 +2778,7 @@ select.input {
 
 /* One line, so the header keeps its height while parts of the row come and go. When the row is
    too long the address of "started by" and the folder give way, each to an ellipsis (the whole
-   text on hover), and so does a turn's capped mode; the other parts keep their width, and only a
+   text on hover); the other parts keep their width, and only a
    window too narrow even for them cuts the row at its end. `clip`, not `hidden`: a clipped box
    is no scroll box, so WebKit does not scroll it to a focused link. */
 .chat-meta {
@@ -2831,13 +2831,6 @@ select.input {
 .chat-path .btn-copy:focus-visible {
   outline-offset: -2px;
 }
-/* On a computer a turn's capped mode gives way with the address and the folder, but keeps the
-   mode's name. */
-.chat:not(.chat-phone) .chat-meta .perm-capped {
-  flex: 0 1 auto;
-  min-width: 5em;
-}
-
 /* Neither gives way in a computer's one-line row (a phone's context does, below), and the
    countdown's digits do not move it. */
 .chat-cost,
@@ -2974,11 +2967,6 @@ button.btn-mode-pill.perm-allow-all:hover,
 .btn-mode-pill.perm-approver[aria-expanded='true'],
 .btn-mode-pill.perm-allow-all[aria-expanded='true'] {
   border-color: var(--waiting);
-}
-
-/* T39: a turn capped by a message; the session's own mode, dimmer, after it. */
-.perm-next {
-  opacity: 0.7;
 }
 
 /* The mode pill's switch over its menu: Ask | Auto | Allow all | Approver…, the session's own
@@ -6496,7 +6484,7 @@ a.relay-peer {
 
 /* The pills' line: the mode and the model pills, each at its full text, then "started by"
    (alone without pills). The address gives way first, to an ellipsis; only past it a pill's
-   words do (a long provider's label, a turn's capped mode). */
+   words do (a long provider's label). */
 .chat-pills {
   display: flex;
   flex-wrap: nowrap;

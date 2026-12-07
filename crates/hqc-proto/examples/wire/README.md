@@ -81,11 +81,6 @@ REST: `api.workspace.clone.request.json` (`POST /api/workspaces` with `kind: clo
 `api.workspace.inspect.json` (`GET /api/workspaces/{id}/inspect`); the workspace object has
 `state`.
 
-T39: the chain of `event.peer.message.json` carries a cap (`permission_cap: ask`, `capped_by`),
-which `hub.session.input.peer.json` hands to the worker; `worker.session.state.capped.json` —
-the worker runs that input's turn in `ask` under the cap; `api.session.json` and
-`client.session.summary.json` show the session meanwhile (`permission_capped_by`).
-
 SPEC 0.68: `worker.session.state.json` carries `subagents`, the subagents the agent runs now;
 `api.session.json` and `client.session.summary.json` show it (absent is 0).
 `hub.session.input.scheduled.json` — a run of a schedule (`schedule_id`, §16): the worker never

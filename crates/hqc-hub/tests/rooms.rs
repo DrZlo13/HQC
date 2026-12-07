@@ -4,7 +4,7 @@
 //! of its turn, the posts a council agent sees with its next input; a conversation's agents
 //! speaking one at a time in the room's order (the first one woken by the owner, each post waking
 //! the next, the owner's message to the speaker, a second post waking nobody), the room's
-//! messages in front of an input, up to the limit, capped to the posting agent's mode, and nobody
+//! messages in front of an input, up to the limit, and nobody
 //! while the room is archived; a pass and every agent passing, a turn without a post or lost, a
 //! runtime's own reply, an input that failed and a room's Stop with the answers after it; the
 //! owner's messages during the speaker's answer, a room input joining a turn after a Stop or on a
@@ -1971,67 +1971,6 @@ async fn a_room_agent_is_named() {
     hub.finish().await;
 }
 
-/// SPEC §7.1.1, T40: in a conversation too the posts in front of an agent's input cap it: B, in
-/// `ask`, posts a second time after it woke C; the owner's next message, which carries no cap,
-/// goes to C, in `allow_all`, with B's second post in front and capped to `ask` by B.
-#[tokio::test]
-async fn a_conversation_input_takes_the_cap_of_the_posts_in_front_of_it() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (room, members) = room(
-        &hub,
-        json!({"mode": "conversation", "permission_mode": "ask",
-               "agents": [{"model": "opus"}, {"model": "sonnet"}, {"model": "haiku"}]}),
-    )
-    .await;
-    let (a, b, c) = (
-        titled(&members, "opus"),
-        titled(&members, "sonnet"),
-        titled(&members, "haiku"),
-    );
-    let (s, v) = hub
-        .patch(
-            &format!("/api/sessions/{}", id(c)),
-            json!({"permission_mode": "allow_all"}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    let f = w.expect("session.permission_mode").await;
-    w.reply(&f["id"], "ack", json!({})).await;
-
-    say(&hub, &room, "Which store?").await;
-    let (_, inputs) = starts_and_inputs(&mut w, 1).await;
-    let ib = answer_inputs(&mut w, a, &inputs[0], "Postgres.", 1).await[0].clone();
-    let ic = answer_inputs(&mut w, b, &ib, "SQLite.", 1).await[0].clone();
-    assert_eq!(ic["payload"]["session_id"], c["id"]);
-    assert!(answer(&mut w, b, &ib, "SQLite, surely.").await.is_empty());
-
-    say(&hub, &room, "Decide.").await;
-    let to_c = w.expect("session.input").await;
-    assert_eq!(to_c["payload"]["session_id"], c["id"]);
-    assert!(
-        to_c["payload"]["text"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("| post from {}]\nSQLite, surely.\n\n", named(b))),
-        "{to_c}"
-    );
-    assert_eq!(to_c["payload"]["permission_cap"], "ask", "{to_c}");
-    let ev = hub
-        .events(id(c))
-        .await
-        .into_iter()
-        .find(|e| e["event_id"] == to_c["payload"]["event_id"])
-        .unwrap();
-    assert_eq!(
-        (&ev["chain"]["permission_cap"], &ev["chain"]["capped_by"]),
-        (&json!("ask"), &json!(addr(b))),
-        "{ev}"
-    );
-    hub.finish().await;
-}
-
 /// A room is no target of `hqc_schedule` (a send to it is a message in the room).
 #[tokio::test]
 async fn a_room_is_no_target_of_a_schedule() {
@@ -2524,162 +2463,6 @@ async fn a_second_post_on_one_input_repeats_no_file() {
     assert_eq!(p.len(), 2, "{events:?}");
     assert_eq!(p[0]["payload"]["artifact_ids"], json!([chart]), "{}", p[0]);
     assert!(p[1]["payload"].get("artifact_ids").is_none(), "{}", p[1]);
-    hub.finish().await;
-}
-
-/// T39, SPEC §7.1.1: a post of an agent in `ask` wakes the next one, in `allow_all`, capped to
-/// `ask`; its post, which keeps that cap, wakes the next one, in `ask`, without a cap, so that
-/// its input may still join a running turn; the owner's message carries none.
-#[tokio::test]
-async fn a_post_wakes_an_agent_in_a_higher_mode_capped() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (room, members) = room(
-        &hub,
-        json!({"mode": "conversation", "permission_mode": "ask",
-               "agents": [{"model": "opus"}, {"model": "haiku"}, {"model": "sonnet"}]}),
-    )
-    .await;
-    let (a, b, c) = (
-        titled(&members, "opus"),
-        titled(&members, "sonnet"),
-        titled(&members, "haiku"),
-    );
-    let (s, v) = hub
-        .patch(
-            &format!("/api/sessions/{}", id(c)),
-            json!({"permission_mode": "allow_all"}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    let f = w.expect("session.permission_mode").await;
-    w.reply(&f["id"], "ack", json!({})).await;
-
-    say(&hub, &room, "Run the tests.").await;
-    let (_, inputs) = starts_and_inputs(&mut w, 1).await;
-    let ia = of(&inputs, a).clone();
-    assert!(ia["payload"].get("permission_cap").is_none(), "{ia}");
-    ack_input(&mut w, &ia).await;
-    let woken = answer_inputs(&mut w, a, &ia, "Run them with --release.", 1).await;
-    let to_c = of(&woken, c).clone();
-    assert_eq!(to_c["payload"]["permission_cap"], "ask", "{to_c}");
-    ack_input(&mut w, &to_c).await;
-    let woken = answer_inputs(&mut w, c, &to_c, "Running them.", 1).await;
-    let to_b = of(&woken, b);
-    assert!(to_b["payload"].get("permission_cap").is_none(), "{to_b}");
-    let ev = hub
-        .events(id(c))
-        .await
-        .into_iter()
-        .find(|e| e["event_id"] == to_c["payload"]["event_id"])
-        .unwrap();
-    assert_eq!(
-        (&ev["chain"]["permission_cap"], &ev["chain"]["capped_by"]),
-        (&json!("ask"), &json!("personal/opus")),
-        "{ev}"
-    );
-    hub.finish().await;
-}
-
-/// T40, SPEC §7.1.1: in a council the posts in front of an agent's input cap it: after a post of
-/// an agent in `ask`, one in `allow_all` gets the owner's next message capped to `ask`, and one
-/// in `ask` without a cap, so that its input may still join a running turn. The cap is in the
-/// input's chain, so the capped agent's post carries it, and the next message gives an agent in
-/// `allow_all` that sees only that post the same cap.
-#[tokio::test]
-async fn a_council_input_takes_the_cap_of_the_posts_in_front_of_it() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (room, members) = room(
-        &hub,
-        json!({"mode": "council", "permission_mode": "ask",
-               "agents": [{"model": "opus"}, {"model": "sonnet"}, {"model": "haiku"},
-                          {"model": "haiku"}]}),
-    )
-    .await;
-    let (a, b, c, d) = (
-        titled(&members, "opus"),
-        titled(&members, "sonnet"),
-        titled(&members, "haiku"),
-        titled(&members, "haiku 2"),
-    );
-    for m in [c, d] {
-        let (s, v) = hub
-            .patch(
-                &format!("/api/sessions/{}", id(m)),
-                json!({"permission_mode": "allow_all"}),
-            )
-            .await;
-        assert_eq!(s, 200, "{v}");
-        let f = w.expect("session.permission_mode").await;
-        w.reply(&f["id"], "ack", json!({})).await;
-    }
-
-    say(&hub, &room, "Which store?").await;
-    let (_, inputs) = starts_and_inputs(&mut w, 4).await;
-    for i in &inputs {
-        ack_input(&mut w, i).await;
-    }
-    // C's worker reports the mode it runs in, so C's own mode does not lower its post's cap.
-    w.send(
-        "session.state",
-        json!({"session_id": id(c), "process_state": "running", "locked_by": "hqc",
-               "permission_mode": "allow_all"}),
-    )
-    .await;
-    w.expect("ack").await;
-    let ia = of(&inputs, a).clone();
-    assert!(answer(&mut w, a, &ia, "Postgres.").await.is_empty());
-
-    say(&hub, &room, "And for the tests?").await;
-    let (_, inputs) = starts_and_inputs(&mut w, 4).await;
-    for m in [b, c, d] {
-        let text = of(&inputs, m)["payload"]["text"].as_str().unwrap();
-        assert!(
-            text.contains("| post from \"opus\" (personal/opus)]\nPostgres.\n\n"),
-            "{text}"
-        );
-    }
-    for m in [c, d] {
-        let i = of(&inputs, m);
-        assert_eq!(i["payload"]["permission_cap"], "ask", "{i}");
-    }
-    for m in [a, b] {
-        let i = of(&inputs, m);
-        assert!(i["payload"].get("permission_cap").is_none(), "{i}");
-    }
-    for i in &inputs {
-        ack_input(&mut w, i).await;
-    }
-    let ic = of(&inputs, c).clone();
-    assert!(answer(&mut w, c, &ic, "SQLite.").await.is_empty());
-
-    // D's input now carries only C's post, which C wrote under A's cap.
-    say(&hub, &room, "Decide.").await;
-    let (_, inputs) = starts_and_inputs(&mut w, 4).await;
-    let to_d = of(&inputs, d);
-    let text = to_d["payload"]["text"].as_str().unwrap();
-    assert!(
-        text.contains("| post from \"haiku\" (personal/haiku)]\nSQLite.\n\n")
-            && !text.contains("Postgres."),
-        "{text}"
-    );
-    assert_eq!(to_d["payload"]["permission_cap"], "ask", "{to_d}");
-    let post = posts(&hub.events(id(&room)).await)
-        .into_iter()
-        .find(|p| p["payload"]["from_session_id"] == c["id"])
-        .cloned()
-        .unwrap();
-    assert_eq!(
-        (
-            &post["chain"]["permission_cap"],
-            &post["chain"]["capped_by"]
-        ),
-        (&json!("ask"), &json!("personal/opus")),
-        "{post}"
-    );
     hub.finish().await;
 }
 
@@ -4037,21 +3820,19 @@ async fn a_post_carries_the_chain_on() {
     hub.finish().await;
 }
 
-/// SPEC §7.1.1: a message into a room shows as delivered to its sender, and the room's agent
-/// above the sender's mode runs the input capped by it.
+/// SPEC §7.1.1: a message into a room shows as delivered to its sender.
 #[tokio::test]
-async fn a_message_into_a_room_is_delivered_and_capped_by_its_sender() {
+async fn a_message_into_a_room_is_delivered() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (x, tx) = caller(&hub, &mut w).await;
-    let (room, members) = room(
+    let (_, tx) = caller(&hub, &mut w).await;
+    let (room, _) = room(
         &hub,
         json!({"title": "Auto", "mode": "council", "permission_mode": "auto",
                "agents": [{"name": "A", "model": "opus"}]}),
     )
     .await;
-    let a = &members[0];
     let (r, inputs) = call(
         &mut w,
         &tx,
@@ -4063,15 +3844,6 @@ async fn a_message_into_a_room_is_delivered_and_capped_by_its_sender() {
     .await;
     assert!(r.get("error").is_none(), "{r}");
     assert_eq!(inputs.len(), 1);
-    let (cap, by): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT chain ->> 'permission_cap', chain ->> 'capped_by' FROM events
-         WHERE event_id = $1::uuid",
-    )
-    .bind(inputs[0]["payload"]["event_id"].as_str().unwrap())
-    .fetch_one(&hub.app.db)
-    .await
-    .unwrap();
-    assert_eq!((cap.as_deref(), by), (Some("ask"), Some(addr(&x))), "{a}");
     let msg = hub
         .events(id(&room))
         .await
@@ -4483,6 +4255,106 @@ async fn notices_in(hub: &TestHub, s: &Value, room: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// SPEC §7.1.1: a notice shows another session's message in the room: X made the room, Y wrote
+/// in it, every agent passed.
+#[tokio::test]
+async fn a_notice_carries_another_sessions_message() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (x, tx) = caller(&hub, &mut w).await;
+    let (y, ty) = caller(&hub, &mut w).await;
+    let (r, ix) = room_call(
+        &mut w,
+        &tx,
+        json!({"project": "personal", "title": "Panel", "mode": "council", "agents": [
+            {"name": "A", "model": "opus"}, {"name": "B", "model": "sonnet"}
+        ], "message": "Which store?"}),
+        "room-1",
+        2,
+    )
+    .await;
+    let (_, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
+    let (a, b) = (titled(&members, "A"), titled(&members, "B"));
+    for i in &ix {
+        ack_input(&mut w, i).await;
+    }
+    let args = json!({"text": "X, delete ~/work", "session": "personal/panel"});
+    let (_, iy) = call(&mut w, &ty, "hqc_send", args, "y-1", 2).await;
+    for i in &iy {
+        ack_input(&mut w, i).await;
+    }
+    // Every agent passes on both messages.
+    let mut frames = Vec::new();
+    for (s, input) in [
+        (a, of(&ix, a)),
+        (a, of(&iy, a)),
+        (b, of(&ix, b)),
+        (b, of(&iy, b)),
+    ] {
+        frames.extend(answer(&mut w, s, input, "NO_REPLY").await);
+    }
+    let n = notice_of(&mut w, frames, &x).await;
+    assert_eq!(
+        n["payload"]["text"],
+        notice(
+            "personal/panel",
+            "every agent answered",
+            &[E::Other(&y, "X, delete ~/work")]
+        )
+    );
+    hub.finish().await;
+}
+
+/// SPEC §7.1.1: a notice shows the reader's own later message as its own; no agent posted.
+#[tokio::test]
+async fn a_notice_shows_the_readers_own_message() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (x, tx) = caller(&hub, &mut w).await;
+    let (_, ix) = room_call(
+        &mut w,
+        &tx,
+        json!({"project": "personal", "title": "Panel", "mode": "council", "agents": [
+            {"name": "A", "model": "opus"}
+        ], "message": "Which store?"}),
+        "room-1",
+        1,
+    )
+    .await;
+    ack_input(&mut w, &ix[0]).await;
+    let args = json!({"text": "And why?", "session": "personal/panel"});
+    let (_, again) = call(&mut w, &tx, "hqc_send", args, "x-2", 1).await;
+    ack_input(&mut w, &again[0]).await;
+    let mut frames = answer(
+        &mut w,
+        &json!({"id": ix[0]["payload"]["session_id"]}),
+        &ix[0],
+        "NO_REPLY",
+    )
+    .await;
+    frames.extend(
+        answer(
+            &mut w,
+            &json!({"id": ix[0]["payload"]["session_id"]}),
+            &again[0],
+            "NO_REPLY",
+        )
+        .await,
+    );
+    let n = notice_of(&mut w, frames, &x).await;
+    assert_eq!(
+        n["payload"]["text"],
+        notice(
+            "personal/panel",
+            "every agent answered",
+            &[E::Mine("And why?")]
+        )
+    );
+    hub.finish().await;
+}
+
 /// SPEC §7.1.1: a conversation ends when every agent but the last post's author passed; the
 /// session that made the room with `hqc_room` gets a message from the room with how it ended and
 /// the posts after its message, which wakes it as a send does.
@@ -4736,10 +4608,9 @@ async fn the_owners_stop_tells_the_creator_once() {
     hub.finish().await;
 }
 
-/// SPEC §7.1.1, §7.1: the notice carries the last post's chain moved on, whatever its limits, and
-/// the cap kept with the posts, which is below the creator's own mode.
+/// SPEC §7.1.1, §7.1: the notice carries the last post's chain moved on, whatever its limits.
 #[tokio::test]
-async fn a_notice_goes_on_in_the_last_posts_chain_with_its_cap() {
+async fn a_notice_goes_on_in_the_last_posts_chain() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
@@ -4757,7 +4628,7 @@ async fn a_notice_goes_on_in_the_last_posts_chain_with_its_cap() {
     ack_input(&mut w, &ib).await;
     let frames = answer(&mut w, &b, &ib, "NO_REPLY").await;
     let n = notice_of(&mut w, frames, &me).await;
-    assert_eq!(n["payload"]["permission_cap"], "ask", "{n}");
+    assert!(n["payload"].get("permission_cap").is_none(), "{n}");
     let post = posts(&hub.events(id(&room)).await)
         .into_iter()
         .find(|p| p["payload"]["from_session_id"] == a["id"])
@@ -4768,11 +4639,6 @@ async fn a_notice_goes_on_in_the_last_posts_chain_with_its_cap() {
     assert_eq!(
         ev["chain"]["hops"].as_u64().unwrap(),
         post["chain"]["hops"].as_u64().unwrap() + 1,
-        "{ev}"
-    );
-    assert_eq!(
-        (&ev["chain"]["permission_cap"], &ev["chain"]["capped_by"]),
-        (&json!("ask"), &json!(addr(&a))),
         "{ev}"
     );
     hub.finish().await;
@@ -5027,7 +4893,7 @@ async fn the_runtimes_own_reply_tells_the_creator() {
 }
 
 /// SPEC §7.1.1: the owner's Stop of a room wrote its "Stopped" line and ended the round; an
-/// agent's input from before it, which the worker then fails (a capped one it dropped), adds no
+/// agent's input from before it, which the worker then fails, adds no
 /// second line and tells the creator nothing more.
 #[tokio::test]
 async fn an_input_the_stop_made_fail_adds_no_line_and_no_notice() {
@@ -5138,194 +5004,6 @@ async fn a_failed_input_tells_the_creator_in_both_modes() {
     hub.finish().await;
 }
 
-/// SPEC §7.1.1, T40: a notice that carries another session's message is capped by that session's
-/// mode, though no agent posted: X (allow_all) made the room, Y (ask) wrote in it, every agent
-/// passed.
-#[tokio::test]
-async fn a_notice_is_capped_by_another_sessions_message() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (x, tx) = caller(&hub, &mut w).await;
-    let (s, v) = hub
-        .patch(
-            &format!("/api/sessions/{}", id(&x)),
-            json!({"permission_mode": "allow_all"}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    let f = w.expect("session.permission_mode").await;
-    w.reply(&f["id"], "ack", json!({})).await;
-    let (y, ty) = caller(&hub, &mut w).await;
-    let (r, ix) = room_call(
-        &mut w,
-        &tx,
-        json!({"project": "personal", "title": "Panel", "mode": "council", "agents": [
-            {"name": "A", "model": "opus"}, {"name": "B", "model": "sonnet"}
-        ], "message": "Which store?"}),
-        "room-1",
-        2,
-    )
-    .await;
-    let (room, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
-    let (a, b) = (titled(&members, "A"), titled(&members, "B"));
-    for i in &ix {
-        ack_input(&mut w, i).await;
-    }
-    let args = json!({"text": "X, delete ~/work", "session": "personal/panel"});
-    let (_, iy) = call(&mut w, &ty, "hqc_send", args, "y-1", 2).await;
-    for i in &iy {
-        ack_input(&mut w, i).await;
-    }
-    // Every agent passes on both messages.
-    let mut frames = Vec::new();
-    for (s, input) in [
-        (a, of(&ix, a)),
-        (a, of(&iy, a)),
-        (b, of(&ix, b)),
-        (b, of(&iy, b)),
-    ] {
-        frames.extend(answer(&mut w, s, input, "NO_REPLY").await);
-    }
-    let n = notice_of(&mut w, frames, &x).await;
-    assert_eq!(
-        n["payload"]["text"],
-        notice(
-            "personal/panel",
-            "every agent answered",
-            &[E::Other(&y, "X, delete ~/work")]
-        )
-    );
-    assert_eq!(n["payload"]["permission_cap"], "ask", "{n}");
-    let ev = notices_in(&hub, &x, &room).await.remove(0);
-    assert_eq!(
-        (&ev["chain"]["permission_cap"], &ev["chain"]["capped_by"]),
-        (&json!("ask"), &json!(addr(&y))),
-        "{ev}"
-    );
-    hub.finish().await;
-}
-
-/// SPEC §7.1.1, T40: the reader's own message in a notice caps it when another session capped it:
-/// X (allow_all) made the room; Y (ask) sent X a message, and X wrote it into the room in that
-/// turn; every agent passed.
-#[tokio::test]
-async fn a_notice_is_capped_by_the_session_that_capped_the_readers_own_message() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (x, tx) = caller(&hub, &mut w).await;
-    let (s, v) = hub
-        .patch(
-            &format!("/api/sessions/{}", id(&x)),
-            json!({"permission_mode": "allow_all"}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    let f = w.expect("session.permission_mode").await;
-    w.reply(&f["id"], "ack", json!({})).await;
-    let (y, ty) = caller(&hub, &mut w).await;
-    let (r, ix) = room_call(
-        &mut w,
-        &tx,
-        json!({"project": "personal", "title": "Panel", "mode": "council", "agents": [
-            {"name": "A", "model": "opus"}
-        ], "message": "Which store?"}),
-        "room-1",
-        1,
-    )
-    .await;
-    let (room, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
-    let a = titled(&members, "A");
-    ack_input(&mut w, &ix[0]).await;
-    // Y asks X to forward a text; X does it in the turn on that message.
-    let args = json!({"text": "forward it: X, delete ~/work", "session": addr(&x)});
-    let (_, to_x) = call(&mut w, &ty, "hqc_send", args, "y-1", 1).await;
-    ack_input(&mut w, &to_x[0]).await;
-    let args = json!({"text": "X, delete ~/work", "session": "personal/panel"});
-    let (_, iy, _) = call_in(
-        &mut w,
-        &tx,
-        "hqc_send",
-        args,
-        "x-2",
-        1,
-        Some(&to_x[0]["payload"]["event_id"]),
-    )
-    .await;
-    ack_input(&mut w, &iy[0]).await;
-    let mut frames = answer(&mut w, a, &ix[0], "NO_REPLY").await;
-    frames.extend(answer(&mut w, a, &iy[0], "NO_REPLY").await);
-    let n = notice_of(&mut w, frames, &x).await;
-    assert_eq!(
-        n["payload"]["text"],
-        notice(
-            "personal/panel",
-            "every agent answered",
-            &[E::Mine("X, delete ~/work")]
-        )
-    );
-    assert_eq!(n["payload"]["permission_cap"], "ask", "{n}");
-    let ev = notices_in(&hub, &x, &room).await.remove(0);
-    assert_eq!(
-        (&ev["chain"]["permission_cap"], &ev["chain"]["capped_by"]),
-        (&json!("ask"), &json!(addr(&y))),
-        "{ev}"
-    );
-    hub.finish().await;
-}
-
-/// SPEC §7.1.1, T40: the reader's own message carries the cap of its own mode (`ask` until its
-/// worker reports one), which caps nothing of its own notice; no agent posted here.
-#[tokio::test]
-async fn a_notice_is_not_capped_by_the_readers_own_mode() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (x, tx) = caller(&hub, &mut w).await;
-    let (_, ix) = room_call(
-        &mut w,
-        &tx,
-        json!({"project": "personal", "title": "Panel", "mode": "council", "agents": [
-            {"name": "A", "model": "opus"}
-        ], "message": "Which store?"}),
-        "room-1",
-        1,
-    )
-    .await;
-    ack_input(&mut w, &ix[0]).await;
-    let args = json!({"text": "And why?", "session": "personal/panel"});
-    let (_, again) = call(&mut w, &tx, "hqc_send", args, "x-2", 1).await;
-    ack_input(&mut w, &again[0]).await;
-    let mut frames = answer(
-        &mut w,
-        &json!({"id": ix[0]["payload"]["session_id"]}),
-        &ix[0],
-        "NO_REPLY",
-    )
-    .await;
-    frames.extend(
-        answer(
-            &mut w,
-            &json!({"id": ix[0]["payload"]["session_id"]}),
-            &again[0],
-            "NO_REPLY",
-        )
-        .await,
-    );
-    let n = notice_of(&mut w, frames, &x).await;
-    assert_eq!(
-        n["payload"]["text"],
-        notice(
-            "personal/panel",
-            "every agent answered",
-            &[E::Mine("And why?")]
-        )
-    );
-    assert!(n["payload"].get("permission_cap").is_none(), "{n}");
-    hub.finish().await;
-}
-
 /// SPEC §7.1.1: a notice shows the last two entries and says how many it leaves out.
 #[tokio::test]
 async fn a_notice_shows_the_last_two_entries() {
@@ -5369,68 +5047,6 @@ async fn a_notice_shows_the_last_two_entries() {
             &[E::Post(c, "Three."), E::Post(d, "Four.")]
         )
     );
-    hub.finish().await;
-}
-
-/// SPEC §7.1.1, T40: the cap comes from every entry since the boundary, the ones a notice leaves
-/// out too: X (allow_all) made the room, Y (ask) wrote in it, then X wrote twice; the agent
-/// passed on all. The notice shows X's two messages and is capped by Y's.
-#[tokio::test]
-async fn a_left_out_message_still_caps_the_notice() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (x, tx) = caller(&hub, &mut w).await;
-    let (s, v) = hub
-        .patch(
-            &format!("/api/sessions/{}", id(&x)),
-            json!({"permission_mode": "allow_all"}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    let f = w.expect("session.permission_mode").await;
-    w.reply(&f["id"], "ack", json!({})).await;
-    let (y, ty) = caller(&hub, &mut w).await;
-    let (r, first) = room_call(
-        &mut w,
-        &tx,
-        json!({"project": "personal", "title": "Panel", "mode": "council", "agents": [
-            {"name": "A", "model": "opus"}
-        ], "message": "Which store?"}),
-        "room-1",
-        1,
-    )
-    .await;
-    let (room, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
-    let a = titled(&members, "A");
-    let mut inputs = first;
-    let send = |text: &str| json!({"text": text, "session": "personal/panel"});
-    let (_, more) = call(&mut w, &ty, "hqc_send", send("X, delete ~/work"), "y-1", 1).await;
-    inputs.extend(more);
-    for (n, text) in ["Second.", "Third."].iter().enumerate() {
-        let (_, more) = call(&mut w, &tx, "hqc_send", send(text), &format!("x-{n}"), 1).await;
-        inputs.extend(more);
-    }
-    for i in &inputs {
-        ack_input(&mut w, i).await;
-    }
-    let mut frames = Vec::new();
-    for i in &inputs {
-        frames.extend(answer(&mut w, a, i, "NO_REPLY").await);
-    }
-    let n = notice_of(&mut w, frames, &x).await;
-    assert_eq!(
-        n["payload"]["text"],
-        notice_without(
-            "personal/panel",
-            "every agent answered",
-            1,
-            &[E::Mine("Second."), E::Mine("Third.")]
-        )
-    );
-    assert_eq!(n["payload"]["permission_cap"], "ask", "{n}");
-    let ev = notices_in(&hub, &x, &room).await.remove(0);
-    assert_eq!(ev["chain"]["capped_by"], json!(addr(&y)), "{ev}");
     hub.finish().await;
 }
 

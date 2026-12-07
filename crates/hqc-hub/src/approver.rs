@@ -22,7 +22,7 @@
 
 use hqc_proto::{
     event::{ApprovalCanonical, ApproverRef, Chain, HandoverWhy, RequestHandover},
-    frame::{McpCall, McpError, PermissionMode},
+    frame::{McpCall, McpError},
     mcp::error_code,
 };
 use serde::Deserialize;
@@ -143,8 +143,6 @@ pub struct Asked {
     pub args_cut: bool,
     /// The session has the approver flag on the worker now.
     pub approver_mode: bool,
-    /// The cap of the turn the worker runs, if one is lowered.
-    pub turn_cap: Option<PermissionMode>,
 }
 
 /// Who gets the `approval.request` of session `s` before it is stored: the approver it returns,
@@ -174,10 +172,8 @@ pub async fn route(
     }
     // The approver only for a request of a session that has one and runs it now, that is no
     // person's alone (the runtime's own checks, the owner's `ask` rules, a safety check: allowing
-    // it once is no boundary, one write can leave rules or hooks that stay) and does not stand in a
-    // turn a session in `ask` lowered: that one asks the owner, as a message must not raise
-    // rights (SPEC §7.1). A request whose arguments came cut goes to the owner too. `auto_approve`
-    // answers by itself.
+    // it once is no boundary, one write can leave rules or hooks that stay). A request whose
+    // arguments came cut goes to the owner too. `auto_approve` answers by itself.
     let Some(id) = s.approver_id else {
         return Ok(None);
     };
@@ -186,7 +182,6 @@ pub async fn route(
         || asked.safety_check
         || asked.args_cut
         || !asked.approver_mode
-        || asked.turn_cap == Some(PermissionMode::Ask)
         || s.auto_approve
     {
         return Ok(None);
@@ -240,16 +235,11 @@ pub async fn ask(
     let address = peers::address(app, asker).await?;
     let turn = peers::last_delivered(app, asker.id)
         .await?
-        .map(|(input, chain, cap, by)| {
-            let buffered = cap.as_deref().and_then(PermissionMode::parse).zip(by);
-            peers::input_chain(asker.id, input, chain, buffered)
-        });
+        .map(|(input, chain)| peers::input_chain(asker.id, input, chain));
     let chain = Chain {
         chain_id: Uuid::now_v7(),
         depth: turn.as_ref().map_or(0, |c| c.depth).saturating_add(1),
         hops: turn.as_ref().map_or(0, |c| c.hops).saturating_add(1),
-        permission_cap: Some(PermissionMode::Ask),
-        capped_by: Some(address.clone()),
     };
     let payload = json!({
         "from_session_id": asker.id,

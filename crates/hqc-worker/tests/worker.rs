@@ -152,7 +152,7 @@ async fn enroll_then_run_says_hello() {
     );
     // Workspaces are hub objects since T14: the worker announces only allowed_roots.
     assert!(p["capabilities"].get("workspace_path").is_none(), "{p}");
-    // SPEC 0.300: this worker keeps the approver flag and writes `turn_cap` on requests.
+    // SPEC 0.300: this worker keeps the approver flag and writes `approver_mode` on requests.
     assert_eq!(p["capabilities"]["approver"], true, "{p}");
     assert!(p["boot_id"].as_str().unwrap().parse::<Uuid>().is_ok());
     // Give the worker a moment to log the ack, then stop it like launchd would.
@@ -2205,23 +2205,6 @@ async fn allow_all_needs_its_own_setting() {
     }
 }
 
-/// A worker whose owner allowed Allow all (`[permissions] allow_all = true`, SPEC 0.129).
-fn allow_all_worker(env: &Env, hub_url: &str, adapters: &FakeAdapters) -> RunningWorker {
-    let cfg = hqc_worker::config::Config::parse(&format!(
-        "{}[permissions]\nallow_all = true\n",
-        env.config_toml(hub_url)
-    ))
-    .unwrap();
-    start_worker_with(env, cfg, adapters)
-}
-
-/// An input with `permission_cap` (T39).
-fn capped_input(sid: Uuid, eid: Uuid, cap: &str) -> Value {
-    let mut v = input(sid, eid, "from another session");
-    v["permission_cap"] = json!(cap);
-    v
-}
-
 /// The next `session.state` of `sid` that `pred` accepts.
 async fn state_where(c: &mut HubConn, sid: Uuid, pred: impl Fn(&Value) -> bool) -> Value {
     let hit = |st: &Value| {
@@ -2266,459 +2249,6 @@ fn switches(calls: &[FakeCall]) -> Vec<PermissionMode> {
 
 use hqc_proto::frame::PermissionMode;
 
-// T39: a capped input in an auto session waits for the runtime's `ask`, runs in it, and the
-// session's own mode comes back before the user's input queued after it.
-#[tokio::test]
-async fn a_capped_turn_runs_in_ask_and_the_mode_comes_back() {
-    use PermissionMode::{Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-
-    let (e1, e2) = (Uuid::now_v7(), Uuid::now_v7());
-    c.frame("session.input", capped_input(sid, e1, "ask")).await;
-    adapters
-        .wait_for("switch down", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, Ask))
-        })
-        .await;
-    // The user's input queues meanwhile; nothing reaches the runtime before it confirms.
-    c.frame("session.input", input(sid, e2, "mine")).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !adapters
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Input { .. })),
-        "{:?}",
-        adapters.calls()
-    );
-    adapters.emit(sid, AdapterEvent::PermissionMode(Ask)).await;
-    let first = FakeCall::Input {
-        session_id: sid,
-        event_id: e1,
-    };
-    adapters
-        .wait_for("capped input", |c| c.contains(&first))
-        .await;
-    let st = state_where(&mut c, sid, |st| st["payload"]["capped_input"] == json!(e1)).await;
-    assert_eq!(st["payload"]["permission_mode"], "ask");
-    adapters.accept_input(sid, e1).await;
-    adapters.end_turn(sid).await;
-
-    // Back to auto first, then the user's input.
-    let second = FakeCall::Input {
-        session_id: sid,
-        event_id: e2,
-    };
-    let calls = adapters
-        .wait_for("the user's input", |c| c.contains(&second))
-        .await;
-    assert_eq!(switches(&calls), [Ask, Auto]);
-    assert!(index(&calls, &FakeCall::PermissionMode(sid, Auto)) < index(&calls, &second));
-    adapters.emit(sid, AdapterEvent::PermissionMode(Auto)).await;
-    let st = state_with_mode(&mut c, sid, "auto").await;
-    assert!(st["payload"].get("capped_input").is_none(), "{st}");
-    w.stop().await;
-}
-
-// T39: a switch the user asks for during a capped turn waits for its end; meanwhile the
-// session reports the cap that holds it down.
-#[tokio::test]
-async fn a_switch_during_a_capped_turn_waits_for_its_end() {
-    use PermissionMode::Auto;
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "ask").await;
-
-    // In ask already: the capped input goes at once, no switch.
-    let e1 = Uuid::now_v7();
-    c.frame("session.input", capped_input(sid, e1, "ask")).await;
-    adapters
-        .wait_for("capped input", |c| {
-            c.contains(&FakeCall::Input {
-                session_id: sid,
-                event_id: e1,
-            })
-        })
-        .await;
-    adapters.accept_input(sid, e1).await;
-    let id = c
-        .frame(
-            "session.permission_mode",
-            json!({"session_id": sid, "permission_mode": "auto"}),
-        )
-        .await;
-    loop {
-        let ack = c.expect("ack").await;
-        if ack["id"] == id.as_str() {
-            break;
-        }
-    }
-    let st = state_where(&mut c, sid, |st| st["payload"]["capped_input"] == json!(e1)).await;
-    assert_eq!(st["payload"]["permission_mode"], "ask");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(switches(&adapters.calls()), [], "not raised mid-turn");
-
-    adapters.end_turn(sid).await;
-    let calls = adapters
-        .wait_for("the user's mode", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, Auto))
-        })
-        .await;
-    assert_eq!(switches(&calls), [Auto]);
-    w.stop().await;
-}
-
-// T39: the cap only lowers: `auto` on an input changes nothing, in an ask session or an auto
-// one, and the worker's `allow_auto` is not touched by it.
-#[tokio::test]
-async fn the_cap_never_raises() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    for mode in ["ask", "auto"] {
-        let sid = Uuid::now_v7();
-        started_in(&mut c, &env, sid, mode).await;
-        let e = Uuid::now_v7();
-        c.frame("session.input", capped_input(sid, e, "auto")).await;
-        adapters
-            .wait_for("input", |c| {
-                c.contains(&FakeCall::Input {
-                    session_id: sid,
-                    event_id: e,
-                })
-            })
-            .await;
-        adapters.accept_input(sid, e).await;
-        adapters.end_turn(sid).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(switches(&adapters.calls()), []);
-    w.stop().await;
-}
-
-// SPEC 0.129: an `auto` cap holds an Allow all session down to Auto: the runtime is switched
-// to Auto and confirms it before the input, the session reports the cap meanwhile, a switch the
-// user asks for goes no higher than Auto until the turn ends, and Allow all comes back after
-// it. A stopped agent starts in Auto for such an input. On a worker that allows Allow all.
-#[tokio::test]
-async fn an_auto_cap_holds_allow_all_down_to_auto() {
-    use PermissionMode::{AllowAll, Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = allow_all_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "allow_all").await;
-    assert_eq!(adapters.start_modes(), [(sid, AllowAll)]);
-
-    let e1 = Uuid::now_v7();
-    c.frame("session.input", capped_input(sid, e1, "auto"))
-        .await;
-    adapters
-        .wait_for("switch down", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, Auto))
-        })
-        .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let first = FakeCall::Input {
-        session_id: sid,
-        event_id: e1,
-    };
-    assert!(
-        !adapters.calls().contains(&first),
-        "before the runtime confirms Auto"
-    );
-    adapters.emit(sid, AdapterEvent::PermissionMode(Auto)).await;
-    adapters
-        .wait_for("capped input", |c| c.contains(&first))
-        .await;
-    let st = state_where(&mut c, sid, |st| st["payload"]["capped_input"] == json!(e1)).await;
-    assert_eq!(st["payload"]["permission_mode"], "auto");
-    adapters.accept_input(sid, e1).await;
-
-    // A switch to Ask mid-turn goes at once; back to Allow all goes no higher than Auto.
-    for mode in ["ask", "allow_all"] {
-        let id = c
-            .frame(
-                "session.permission_mode",
-                json!({"session_id": sid, "permission_mode": mode}),
-            )
-            .await;
-        loop {
-            let ack = c.expect("ack").await;
-            if ack["id"] == id.as_str() {
-                break;
-            }
-        }
-    }
-    adapters
-        .wait_for("switches mid-turn", |c| switches(c).len() == 3)
-        .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(switches(&adapters.calls()), [Auto, Ask, Auto]);
-
-    adapters.end_turn(sid).await;
-    adapters
-        .wait_for("own mode back", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, AllowAll))
-        })
-        .await;
-    assert_eq!(switches(&adapters.calls()), [Auto, Ask, Auto, AllowAll]);
-
-    // Stopped: the next process starts in Auto for an `auto`-capped input, and an `ask` cap
-    // starts it in Ask.
-    for (cap, want) in [("auto", Auto), ("ask", Ask)] {
-        c.frame("session.kill", json!({"session_id": sid})).await;
-        state_where(&mut c, sid, |st| {
-            st["payload"]["process_state"] == "stopped"
-        })
-        .await;
-        let e = Uuid::now_v7();
-        c.frame("session.input", capped_input(sid, e, cap)).await;
-        adapters
-            .wait_for("input", |c| {
-                c.contains(&FakeCall::Input {
-                    session_id: sid,
-                    event_id: e,
-                })
-            })
-            .await;
-        assert_eq!(adapters.start_modes().last(), Some(&(sid, want)), "{cap}");
-        adapters.accept_input(sid, e).await;
-        adapters.end_turn(sid).await;
-    }
-    w.stop().await;
-}
-
-// SPEC 0.129: an `allow_all` cap (a chain of Allow all sessions) holds nothing down, on a
-// worker that allows Allow all.
-#[tokio::test]
-async fn an_allow_all_cap_changes_nothing() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = allow_all_worker(&env, &hub.url(), &adapters);
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    for mode in ["ask", "auto", "allow_all"] {
-        let sid = Uuid::now_v7();
-        started_in(&mut c, &env, sid, mode).await;
-        let e = Uuid::now_v7();
-        c.frame("session.input", capped_input(sid, e, "allow_all"))
-            .await;
-        adapters
-            .wait_for("input", |c| {
-                c.contains(&FakeCall::Input {
-                    session_id: sid,
-                    event_id: e,
-                })
-            })
-            .await;
-        adapters.accept_input(sid, e).await;
-        adapters.end_turn(sid).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(switches(&adapters.calls()), []);
-    w.stop().await;
-}
-
-// SPEC 0.129: an Auto session whose runtime lowered itself (`plan` reads as Ask) takes an
-// input capped to Auto at once: nothing is asked of the runtime, so nothing would confirm it,
-// and waiting would end in a restart after MODE_SWITCH_TIMEOUT.
-#[tokio::test]
-async fn a_runtime_below_the_cap_takes_the_capped_input_at_once() {
-    use PermissionMode::{Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    adapters.emit(sid, AdapterEvent::PermissionMode(Ask)).await;
-    state_with_mode(&mut c, sid, "ask").await;
-
-    let e = Uuid::now_v7();
-    c.frame("session.input", capped_input(sid, e, "auto")).await;
-    let calls = adapters
-        .wait_for("capped input", |c| {
-            c.contains(&FakeCall::Input {
-                session_id: sid,
-                event_id: e,
-            })
-        })
-        .await;
-    assert_eq!(switches(&calls), []);
-    assert!(ends(&calls, sid) == 0, "{calls:?}");
-    assert_eq!(adapters.start_modes(), [(sid, Auto)]);
-    adapters.accept_input(sid, e).await;
-    adapters.end_turn(sid).await;
-    w.stop().await;
-}
-
-// T39: a runtime that cannot switch is restarted in ask for the capped input; a process
-// started again later starts in the session's own mode.
-#[tokio::test]
-async fn a_runtime_that_cannot_switch_is_restarted_in_ask() {
-    use PermissionMode::{Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    adapters.set_refuse_modes(true);
-
-    let e1 = Uuid::now_v7();
-    c.frame("session.input", capped_input(sid, e1, "ask")).await;
-    let first = FakeCall::Input {
-        session_id: sid,
-        event_id: e1,
-    };
-    let calls = adapters
-        .wait_for("capped input", |c| c.contains(&first))
-        .await;
-    assert!(index(&calls, &FakeCall::Kill(sid)) < index(&calls, &FakeCall::Resume(sid)));
-    assert_eq!(adapters.start_modes(), [(sid, Auto), (sid, Ask)]);
-    adapters.accept_input(sid, e1).await;
-    adapters.end_turn(sid).await;
-
-    // The process lost later starts in the session's mode for an input without a cap.
-    c.frame("session.kill", json!({"session_id": sid})).await;
-    adapters.wait_for("kill", |c| ends(c, sid) == 2).await;
-    let e2 = Uuid::now_v7();
-    c.frame("session.input", input(sid, e2, "mine")).await;
-    adapters
-        .wait_for("input", |c| {
-            c.contains(&FakeCall::Input {
-                session_id: sid,
-                event_id: e2,
-            })
-        })
-        .await;
-    assert_eq!(
-        adapters.start_modes(),
-        [(sid, Auto), (sid, Ask), (sid, Auto)]
-    );
-    w.stop().await;
-}
-
-// Security re-review of iteration 10: a runtime that reports a mode above the cap of the capped
-// turn that runs (it switched itself) is stopped and started again in the capped mode; an input
-// it took already is not run again (it is in the conversation, and the hub has its ack).
-#[tokio::test]
-async fn a_raise_above_the_cap_stops_the_turn_without_running_it_again() {
-    use PermissionMode::{AllowAll, Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let e1 = Uuid::now_v7();
-    c.frame("session.input", capped_input(sid, e1, "ask")).await;
-    adapters
-        .wait_for("switch down", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, Ask))
-        })
-        .await;
-    adapters.emit(sid, AdapterEvent::PermissionMode(Ask)).await;
-    let first = FakeCall::Input {
-        session_id: sid,
-        event_id: e1,
-    };
-    adapters
-        .wait_for("capped input", |c| c.contains(&first))
-        .await;
-    adapters.accept_input(sid, e1).await;
-    // The agent moves itself to a mode hqc does not know (reported as Allow all).
-    adapters
-        .emit(sid, AdapterEvent::PermissionMode(AllowAll))
-        .await;
-    let calls = adapters
-        .wait_for("restarted", |c| c.contains(&FakeCall::Resume(sid)))
-        .await;
-    assert!(index(&calls, &FakeCall::Kill(sid)) < index(&calls, &FakeCall::Resume(sid)));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        adapters.calls().iter().filter(|x| **x == first).count(),
-        1,
-        "taken once"
-    );
-    assert_eq!(adapters.start_modes()[0], (sid, Auto));
-    w.stop().await;
-}
-
-// Security re-review of iteration 10: an agent that keeps raising itself before it takes the
-// capped input does not loop: the input goes back by `requeue`, whose bound fails it.
-#[tokio::test]
-async fn a_raise_before_the_input_was_taken_stops_at_the_requeue_bound() {
-    use PermissionMode::{AllowAll, Ask};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let e1 = Uuid::now_v7();
-    c.frame("session.input", capped_input(sid, e1, "ask")).await;
-    adapters
-        .wait_for("switch down", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, Ask))
-        })
-        .await;
-    adapters.emit(sid, AdapterEvent::PermissionMode(Ask)).await;
-    let input_call = FakeCall::Input {
-        session_id: sid,
-        event_id: e1,
-    };
-    let mut handed = 0;
-    for _ in 0..6 {
-        let n = handed + 1;
-        let got = tokio::time::timeout(
-            Duration::from_secs(2),
-            adapters.wait_for("handed", |c| {
-                c.iter().filter(|x| **x == input_call).count() >= n
-            }),
-        )
-        .await;
-        if got.is_err() {
-            break;
-        }
-        handed = n;
-        // Raised before it took the input.
-        adapters
-            .emit(sid, AdapterEvent::PermissionMode(AllowAll))
-            .await;
-    }
-    assert!((1..=3).contains(&handed), "handed {handed} times");
-    w.stop().await;
-}
-
 // Security re-review of iteration 10: the owner's switch down that the running process refuses
 // (an ACP agent started with its Allow all flag) restarts it in that mode, so later turns do not
 // run higher than the session's mode.
@@ -2746,63 +2276,6 @@ async fn a_refused_switch_down_restarts_the_idle_agent() {
     let calls = adapters.calls();
     assert!(
         index(&calls, &FakeCall::PermissionMode(sid, Ask)) < index(&calls, &FakeCall::Kill(sid))
-    );
-    w.stop().await;
-}
-
-// T39: a stopped agent starts in ask for a capped input (no switch needed); a turn lost with
-// its process leaves nothing behind: the next input starts the process in the session's mode.
-#[tokio::test]
-async fn a_stopped_agent_starts_in_ask_for_a_capped_input() {
-    use PermissionMode::{Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    c.frame("session.kill", json!({"session_id": sid})).await;
-    adapters.wait_for("kill", |c| ends(c, sid) > 0).await;
-
-    let e1 = Uuid::now_v7();
-    c.frame("session.input", capped_input(sid, e1, "ask")).await;
-    adapters
-        .wait_for("capped input", |c| {
-            c.contains(&FakeCall::Input {
-                session_id: sid,
-                event_id: e1,
-            })
-        })
-        .await;
-    assert_eq!(adapters.start_modes(), [(sid, Auto), (sid, Ask)]);
-    assert_eq!(switches(&adapters.calls()), []);
-    state_where(&mut c, sid, |st| st["payload"]["capped_input"] == json!(e1)).await;
-    adapters.accept_input(sid, e1).await;
-
-    // The process dies mid-turn.
-    adapters
-        .emit(sid, AdapterEvent::Exited { error: None })
-        .await;
-    let st = state_where(&mut c, sid, |st| {
-        st["payload"]["process_state"] == "stopped"
-    })
-    .await;
-    assert!(st["payload"].get("capped_input").is_none(), "{st}");
-    let e2 = Uuid::now_v7();
-    c.frame("session.input", input(sid, e2, "mine")).await;
-    adapters
-        .wait_for("input", |c| {
-            c.contains(&FakeCall::Input {
-                session_id: sid,
-                event_id: e2,
-            })
-        })
-        .await;
-    assert_eq!(
-        adapters.start_modes(),
-        [(sid, Auto), (sid, Ask), (sid, Auto)]
     );
     w.stop().await;
 }
@@ -4113,35 +3586,6 @@ async fn a_peer_message_that_says_compact_is_no_compaction() {
     w.stop().await;
 }
 
-// SPEC §17.2: a capped input does not go into a turn: it waits for its end and runs as a turn
-// of its own.
-#[tokio::test]
-async fn a_capped_input_waits_for_the_end_of_the_turn() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    let (a, k) = (Uuid::now_v7(), Uuid::now_v7());
-    turn_of(&mut c, &env, &adapters, sid, a).await;
-
-    c.frame("session.input", capped_input(sid, k, "ask")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        injected_calls(&adapters).is_empty(),
-        "{:?}",
-        adapters.calls()
-    );
-    adapters.end_turn(sid).await;
-    adapters
-        .wait_for("K as a turn", has_call(input_call(sid, k)))
-        .await;
-    w.stop().await;
-}
-
 /// `hqc_ask` P of another session, as a `session.input` frame.
 fn ask_input(sid: Uuid, eid: Uuid) -> Value {
     let mut v = input(sid, eid, "Is the build green?");
@@ -4625,10 +4069,10 @@ async fn a_persons_input_does_not_pass_a_slash_command() {
     w.stop().await;
 }
 
-// SPEC §17.2: a turn started by a `send`, or capped to `ask`, takes a person's input; the turn
-// of an `hqc_ask` takes nothing, a `send` included (its answer goes to its sender).
+// SPEC §17.2: a turn started by a `send` takes a person's input; the turn of an `hqc_ask` takes
+// nothing, a `send` included (its answer goes to its sender).
 #[tokio::test]
-async fn what_may_join_goes_into_a_send_turn_and_a_capped_turn_but_not_an_ask_turn() {
+async fn what_may_join_goes_into_a_send_turn_but_not_an_ask_turn() {
     let env = Env::new();
     let adapters = FakeAdapters::new();
     adapters.set_injectable(true);
@@ -4638,9 +4082,7 @@ async fn what_may_join_goes_into_a_send_turn_and_a_capped_turn_but_not_an_ask_tu
     let mut c = hub.accept().await;
     c.handshake().await;
     start_session(&mut c, &env, sid).await;
-    let (s, u, k, v, p, t) = (
-        Uuid::now_v7(),
-        Uuid::now_v7(),
+    let (s, u, p, t) = (
         Uuid::now_v7(),
         Uuid::now_v7(),
         Uuid::now_v7(),
@@ -4659,18 +4101,6 @@ async fn what_may_join_goes_into_a_send_turn_and_a_capped_turn_but_not_an_ask_tu
     adapters.accept_input(sid, u).await;
     adapters.end_turn(sid).await;
 
-    c.frame("session.input", capped_input(sid, k, "ask")).await;
-    adapters
-        .wait_for("the capped input as a turn", has_call(input_call(sid, k)))
-        .await;
-    adapters.accept_input(sid, k).await;
-    c.frame("session.input", input(sid, v, "mine")).await;
-    adapters
-        .wait_for("V into the capped turn", has_call(inject_call(sid, v)))
-        .await;
-    adapters.accept_input(sid, v).await;
-    adapters.end_turn(sid).await;
-
     c.frame("session.input", ask_input(sid, p)).await;
     adapters
         .wait_for("the ask as a turn", has_call(input_call(sid, p)))
@@ -4678,66 +4108,11 @@ async fn what_may_join_goes_into_a_send_turn_and_a_capped_turn_but_not_an_ask_tu
     adapters.accept_input(sid, p).await;
     c.frame("session.input", send_input(sid, t, "FYI")).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        injected_calls(&adapters),
-        [inject_call(sid, u), inject_call(sid, v)]
-    );
+    assert_eq!(injected_calls(&adapters), [inject_call(sid, u)]);
     adapters.end_turn(sid).await;
     adapters
         .wait_for("the send after the ask", has_call(input_call(sid, t)))
         .await;
-    w.stop().await;
-}
-
-// SPEC §17.2: a `send` whose cap is below the session's own mode does not go into a running
-// turn (it would hold the turn's mode down); a person's input goes past it, and a send whose
-// cap is the session's mode goes in.
-#[tokio::test]
-async fn a_send_capped_below_the_session_does_not_join() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let (a, s, u, m) = (
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-    );
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-
-    let mut low = send_input(sid, s, "from a session in ask");
-    low["permission_cap"] = json!("ask");
-    c.frame("session.input", low).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        injected_calls(&adapters).is_empty(),
-        "{:?}",
-        adapters.calls()
-    );
-    c.frame("session.input", input(sid, u, "mine")).await;
-    adapters
-        .wait_for("U past the capped send", has_call(inject_call(sid, u)))
-        .await;
-    let mut level = send_input(sid, m, "from a session in auto");
-    level["permission_cap"] = json!("auto");
-    c.frame("session.input", level).await;
-    adapters
-        .wait_for("the send of the same mode", has_call(inject_call(sid, m)))
-        .await;
-    assert_eq!(
-        injected_calls(&adapters),
-        [inject_call(sid, u), inject_call(sid, m)]
-    );
     w.stop().await;
 }
 
@@ -4751,76 +4126,9 @@ async fn started_with_approver(c: &mut HubConn, env: &Env, sid: Uuid) {
     state_with_mode(c, sid, "ask").await;
 }
 
-/// The `send` of a session in `ask` (cap `ask`) into the running turn of `sid`: whether it
-/// went in. A person's input first, as the turn that runs.
-async fn ask_send_joins(adapters: &FakeAdapters, c: &mut HubConn, sid: Uuid) -> bool {
-    let (a, s) = (Uuid::now_v7(), Uuid::now_v7());
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-    let mut low = send_input(sid, s, "from a session in ask");
-    low["permission_cap"] = json!("ask");
-    c.frame("session.input", low).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let joined = adapters.calls().contains(&inject_call(sid, s));
-    adapters.end_turn(sid).await;
-    joined
-}
-
-// SPEC 0.300: a session whose requests go to an approver ranks as `auto`: a `send` capped at
-// `ask` does not go into its running turn, as in an `auto` session; the runtime still runs in
-// `ask` throughout. A session in `ask` without the flag takes the same send in.
-#[tokio::test]
-async fn an_approver_session_ranks_as_auto_for_joining_a_turn() {
-    use PermissionMode::Auto;
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let (plain, flagged) = (Uuid::now_v7(), Uuid::now_v7());
-    let mut c = hub.accept().await;
-    c.handshake().await;
-
-    started_in(&mut c, &env, plain, "ask").await;
-    assert!(
-        ask_send_joins(&adapters, &mut c, plain).await,
-        "a plain session in ask takes a send capped at ask: {:?}",
-        adapters.calls()
-    );
-
-    started_with_approver(&mut c, &env, flagged).await;
-    assert!(
-        !ask_send_joins(&adapters, &mut c, flagged).await,
-        "{:?}",
-        adapters.calls()
-    );
-    // The capped send ran as a turn of its own, in the raw mode: nothing asked the runtime for
-    // `auto`, and the process started in `ask`.
-    adapters
-        .wait_for("the send as a turn", |calls| {
-            calls
-                .iter()
-                .filter(
-                    |c| matches!(c, FakeCall::Input { session_id, .. } if *session_id == flagged),
-                )
-                .count()
-                == 2
-        })
-        .await;
-    assert!(!switches(&adapters.calls()).contains(&Auto));
-    assert!(adapters
-        .start_modes()
-        .iter()
-        .all(|(_, m)| *m == PermissionMode::Ask));
-    w.stop().await;
-}
-
 // SPEC 0.300: the flag arrives on a running session in `session.permission_mode` and in a
-// repeated `session.start`; a flag alone with the same mode is a switch (no early exit), and
-// asks the runtime for nothing.
+// repeated `session.start`; a flag alone with the same mode is a switch (no early exit): the
+// next forwarded request carries it, and the runtime is asked for no mode.
 #[tokio::test]
 async fn the_approver_flag_switches_a_running_session() {
     let env = Env::new();
@@ -4840,11 +4148,8 @@ async fn the_approver_flag_switches_a_running_session() {
         )
         .await;
     ack_of(&mut c, &id).await;
-    assert!(
-        !ask_send_joins(&adapters, &mut c, by_mode).await,
-        "{:?}",
-        adapters.calls()
-    );
+    adapters.emit(by_mode, request_event(by_mode, "r1")).await;
+    assert_eq!(request_payload(&mut c).await["approver_mode"], true);
 
     started_in(&mut c, &env, by_start, "ask").await;
     let mut again = env.start_payload(by_start);
@@ -4853,11 +4158,8 @@ async fn the_approver_flag_switches_a_running_session() {
     let id = c.frame("session.start", again).await;
     ack_of(&mut c, &id).await;
     // Both frames only record the flag: the runtime is asked for no mode.
-    assert!(
-        !ask_send_joins(&adapters, &mut c, by_start).await,
-        "{:?}",
-        adapters.calls()
-    );
+    adapters.emit(by_start, request_event(by_start, "r2")).await;
+    assert_eq!(request_payload(&mut c).await["approver_mode"], true);
     assert!(switches(&adapters.calls()).is_empty());
     w.stop().await;
 }
@@ -4889,7 +4191,6 @@ fn request_event(sid: Uuid, request_id: &str) -> AdapterEvent {
             display_name: None,
             human_only: false,
             subagent: None,
-            turn_cap: None,
             approver_mode: false,
             ask_rule: false,
             safety_check: false,
@@ -4900,9 +4201,9 @@ fn request_event(sid: Uuid, request_id: &str) -> AdapterEvent {
 }
 
 // SPEC 0.300: every `approval.request` the worker forwards says whether the session has an
-// approver and, inside a lowered turn, the cap of that turn.
+// approver.
 #[tokio::test]
-async fn a_forwarded_request_carries_the_turn_cap_and_the_approver_flag() {
+async fn a_forwarded_request_carries_the_approver_flag() {
     let env = Env::new();
     let adapters = FakeAdapters::new();
     let mut hub = FakeHub::start().await;
@@ -4912,57 +4213,31 @@ async fn a_forwarded_request_carries_the_turn_cap_and_the_approver_flag() {
     c.handshake().await;
     started_with_approver(&mut c, &env, flagged).await;
 
-    // A turn lowered by a message of another session in `ask`.
-    let k = Uuid::now_v7();
-    c.frame("session.input", capped_input(flagged, k, "ask"))
-        .await;
-    adapters
-        .wait_for("the capped turn", has_call(input_call(flagged, k)))
-        .await;
-    adapters.accept_input(flagged, k).await;
-    // By its rank (`auto`) the cap holds the session down, which the header shows.
-    state_where(&mut c, flagged, |st| {
-        st["payload"]["capped_input"] == json!(k)
-    })
-    .await;
-    adapters.emit(flagged, request_event(flagged, "r1")).await;
-    let p = request_payload(&mut c).await;
-    assert_eq!(
-        (&p["turn_cap"], &p["approver_mode"]),
-        (&json!("ask"), &json!(true)),
-        "{p}"
-    );
-    adapters.end_turn(flagged).await;
-
-    // A turn of the owner: no cap.
     let o = Uuid::now_v7();
     c.frame("session.input", input(flagged, o, "mine")).await;
     adapters
         .wait_for("the turn of the owner", has_call(input_call(flagged, o)))
         .await;
     adapters.accept_input(flagged, o).await;
-    adapters.emit(flagged, request_event(flagged, "r2")).await;
+    adapters.emit(flagged, request_event(flagged, "r1")).await;
     let p = request_payload(&mut c).await;
-    assert!(
-        p.get("turn_cap").is_none() && p["approver_mode"] == true,
-        "{p}"
-    );
+    assert_eq!(p["approver_mode"], true, "{p}");
 
-    // A session without the flag: no `approver_mode`, a cap all the same.
+    // A session without the flag: no `approver_mode`.
     started_in(&mut c, &env, plain, "ask").await;
     let k = Uuid::now_v7();
-    c.frame("session.input", capped_input(plain, k, "auto"))
-        .await;
+    c.frame(
+        "session.input",
+        send_input(plain, k, "from another session"),
+    )
+    .await;
     adapters
-        .wait_for("the capped turn", has_call(input_call(plain, k)))
+        .wait_for("the send's turn", has_call(input_call(plain, k)))
         .await;
     adapters.accept_input(plain, k).await;
-    adapters.emit(plain, request_event(plain, "r3")).await;
+    adapters.emit(plain, request_event(plain, "r2")).await;
     let p = request_payload(&mut c).await;
-    assert!(
-        p.get("approver_mode").is_none() && p["turn_cap"] == "auto",
-        "{p}"
-    );
+    assert!(p.get("approver_mode").is_none(), "{p}");
     w.stop().await;
 }
 
@@ -5016,218 +4291,6 @@ async fn an_approvers_denial_text_is_marked() {
             ("r3".to_string(), Some("owner's words".to_string())),
         ]
     );
-    w.stop().await;
-}
-
-// SPEC 0.302, §17.2: an `hqc_ask` whose cap is below the session's own mode does not join a
-// running turn either (it would hold the turn's mode down); a person's input goes past it, and
-// an ask whose cap is the session's mode goes in.
-#[tokio::test]
-async fn an_ask_capped_below_the_session_does_not_join() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let (a, p, u, m) = (
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-    );
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-
-    let mut low = ask_input(sid, p);
-    low["permission_cap"] = json!("ask");
-    c.frame("session.input", low).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        injected_calls(&adapters).is_empty(),
-        "{:?}",
-        adapters.calls()
-    );
-    c.frame("session.input", input(sid, u, "mine")).await;
-    adapters
-        .wait_for("U past the capped ask", has_call(inject_call(sid, u)))
-        .await;
-    let mut level = ask_input(sid, m);
-    level["permission_cap"] = json!("auto");
-    c.frame("session.input", level).await;
-    adapters
-        .wait_for("the ask of the same mode", has_call(inject_call(sid, m)))
-        .await;
-    assert_eq!(
-        injected_calls(&adapters),
-        [inject_call(sid, u), inject_call(sid, m)]
-    );
-    w.stop().await;
-}
-
-// SPEC §17.2: a `send` joins only while the runtime is confirmed at or below its cap: an owner's
-// switch the runtime has not confirmed (or refused) leaves the turn above it.
-#[tokio::test]
-async fn a_send_does_not_join_while_the_runtime_is_above_its_cap() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let (a, s, u) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-
-    // The owner lowers the session to ask; the fake runtime never confirms it.
-    c.frame(
-        "session.permission_mode",
-        json!({"session_id": sid, "permission_mode": "ask"}),
-    )
-    .await;
-    c.expect("ack").await;
-    adapters
-        .wait_for(
-            "the switch to ask",
-            has_call(FakeCall::PermissionMode(sid, PermissionMode::Ask)),
-        )
-        .await;
-    let mut low = send_input(sid, s, "from a session in ask");
-    low["permission_cap"] = json!("ask");
-    c.frame("session.input", low).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        injected_calls(&adapters).is_empty(),
-        "{:?}",
-        adapters.calls()
-    );
-    // A person's input is not held by the runtime's mode.
-    c.frame("session.input", input(sid, u, "mine")).await;
-    adapters
-        .wait_for("U past the send", has_call(inject_call(sid, u)))
-        .await;
-    w.stop().await;
-}
-
-// SPEC §17.2: a `send` that becomes the next turn (the runtime ran it by itself) keeps its cap:
-// the owner's raise during that turn stays at it, as for a send that waited in the queue.
-#[tokio::test]
-async fn a_carried_send_keeps_its_cap_on_the_turn() {
-    use PermissionMode::{AllowAll, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let cfg = hqc_worker::config::Config::parse(&format!(
-        "{}[permissions]\nallow_all = true\n",
-        env.config_toml(&hub.url())
-    ))
-    .unwrap();
-    let w = start_worker_with(&env, cfg, &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let (a, s) = (Uuid::now_v7(), Uuid::now_v7());
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-
-    let mut capped = send_input(sid, s, "from a session in auto");
-    capped["permission_cap"] = json!("auto");
-    c.frame("session.input", capped).await;
-    adapters
-        .wait_for("the send into the turn", has_call(inject_call(sid, s)))
-        .await;
-    // The runtime ends the turn and runs the send by itself.
-    adapters.end_turn_carrying(sid, vec![s], vec![]).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    c.frame(
-        "session.permission_mode",
-        json!({"session_id": sid, "permission_mode": "allow_all"}),
-    )
-    .await;
-    c.expect("ack").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let calls = adapters.calls();
-    assert!(
-        !calls.contains(&FakeCall::PermissionMode(sid, AllowAll)),
-        "{calls:?}"
-    );
-    assert!(switches(&calls).iter().all(|m| *m <= Auto), "{calls:?}");
-    w.stop().await;
-}
-
-// SPEC §17.2, T39: a send that joined a capped turn and becomes the next turn runs it in its own
-// mode (the lower of its cap and the session's), not in the one the turn before left: the
-// runtime is switched up and the hub learns the turn is no longer held by the cap.
-#[tokio::test]
-async fn a_carried_send_after_a_capped_turn_runs_in_its_own_mode() {
-    use PermissionMode::{Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let (s1, s2) = (Uuid::now_v7(), Uuid::now_v7());
-
-    // T0: a send from a session in ask; the runtime is lowered to ask for it.
-    let mut first = send_input(sid, s1, "from a session in ask");
-    first["permission_cap"] = json!("ask");
-    c.frame("session.input", first).await;
-    adapters
-        .wait_for(
-            "the switch to ask",
-            has_call(FakeCall::PermissionMode(sid, Ask)),
-        )
-        .await;
-    adapters.emit(sid, AdapterEvent::PermissionMode(Ask)).await;
-    adapters
-        .wait_for("S1 as a turn", has_call(input_call(sid, s1)))
-        .await;
-    state_where(&mut c, sid, |st| st["payload"]["capped_input"] == json!(s1)).await;
-    adapters.accept_input(sid, s1).await;
-
-    // A send from a session in auto joins it (the runtime is at ask, below the cap).
-    let mut second = send_input(sid, s2, "from a session in auto");
-    second["permission_cap"] = json!("auto");
-    c.frame("session.input", second).await;
-    adapters
-        .wait_for("S2 into the turn", has_call(inject_call(sid, s2)))
-        .await;
-    c.skipped.clear();
-    // The runtime ends the turn and runs S2 by itself.
-    adapters.end_turn_carrying(sid, vec![s2], vec![]).await;
-    let calls = adapters
-        .wait_for(
-            "the switch up to auto",
-            has_call(FakeCall::PermissionMode(sid, Auto)),
-        )
-        .await;
-    assert_eq!(switches(&calls), [Ask, Auto]);
-    let st = state_where(&mut c, sid, |st| {
-        st["payload"].get("capped_input").is_none()
-    })
-    .await;
-    assert!(st["payload"].get("capped_input").is_none(), "{st}");
     w.stop().await;
 }
 
@@ -5735,79 +4798,6 @@ async fn a_quiet_input_into_a_stopped_session_starts_the_agent_and_is_written_qu
     w.stop().await;
 }
 
-// SPEC 0.303: a process started again while a 👌 waits in front of a capped input starts in that
-// input's mode: the 👌 runs no turn, so the mode follows the next input that does.
-#[tokio::test]
-async fn a_process_started_behind_a_quiet_input_takes_the_mode_of_the_capped_one() {
-    use PermissionMode::{Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    let (a, q, e) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-    // During the turn the 👌 and a capped input wait, in this order.
-    c.frame("session.input", quiet_input(sid, q, "👌")).await;
-    c.frame("session.input", capped_input(sid, e, "ask")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // The process dies mid-turn; the next one starts for what waits.
-    adapters
-        .emit(sid, AdapterEvent::Exited { error: None })
-        .await;
-    adapters
-        .wait_for("started again", |c| {
-            c.iter().any(|c| matches!(c, FakeCall::Resume(_)))
-        })
-        .await;
-    assert_eq!(adapters.start_modes(), [(sid, Auto), (sid, Ask)]);
-    w.stop().await;
-}
-
-// SPEC 0.303: a capped turn that ends while a 👌 and another capped input wait, in this order,
-// does not raise the runtime to the session's mode in between: the 👌 runs no turn.
-#[tokio::test]
-async fn a_quiet_input_in_front_of_a_capped_one_keeps_the_capped_mode() {
-    use PermissionMode::{Ask, Auto};
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    c.frame("session.kill", json!({"session_id": sid})).await;
-    adapters.wait_for("kill", |c| ends(c, sid) > 0).await;
-    let (e1, q, e2) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-    c.frame("session.input", capped_input(sid, e1, "ask")).await;
-    adapters
-        .wait_for("capped input", has_call(input_call(sid, e1)))
-        .await;
-    adapters.accept_input(sid, e1).await;
-    c.frame("session.input", quiet_input(sid, q, "👌")).await;
-    c.frame("session.input", capped_input(sid, e2, "ask")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    adapters.end_turn(sid).await;
-    adapters
-        .wait_for("the quiet write", has_call(quiet_call(sid, q)))
-        .await;
-    adapters.quiet_taken(sid, vec![q]).await;
-    adapters
-        .wait_for("the second capped input", has_call(input_call(sid, e2)))
-        .await;
-    assert_eq!(adapters.start_modes(), [(sid, Auto), (sid, Ask)]);
-    assert_eq!(switches(&adapters.calls()), []);
-    w.stop().await;
-}
-
 // SPEC 0.231: the process of a Stop's quiet lines dies before the runtime took them: they go
 // back to the queue and the next process gets them quiet again.
 #[tokio::test]
@@ -5951,333 +4941,6 @@ async fn a_stop_in_the_runtimes_own_turn_writes_what_waits_quiet() {
         .filter(|c| matches!(c, FakeCall::InputQuiet { .. }))
         .collect();
     assert_eq!(quiet, [&quiet_call(sid, b), &quiet_call(sid, d)]);
-    w.stop().await;
-}
-
-/// The `error` answering frame `id`, already read or next.
-async fn error_of(c: &mut HubConn, id: &str) -> Value {
-    if let Some(i) = c.skipped.iter().position(|f| f["id"] == id) {
-        return c.skipped.remove(i);
-    }
-    loop {
-        let f = c.expect("error").await;
-        if f["id"] == id {
-            return f;
-        }
-    }
-}
-
-/// The note an agent gets for an input dropped at the owner's Stop because of its cap.
-fn dropped_note(what: &str) -> String {
-    format!(
-        "[hqc] {what} was dropped at the owner's Stop because of a permission \
-         conflict: it may run only in a permission mode below Allow all. Its text is not shown."
-    )
-}
-
-/// The reason the frame of an input dropped at the owner's Stop fails with.
-const DROPPED_AT_STOP: &str =
-    "dropped at Stop: it may run only in a permission mode below Allow all";
-
-/// A capped input `v` that waits in the queue of a session in `auto` while a turn runs, at the
-/// owner's Stop: the error its frame gets, and the text of the one note written quiet after the
-/// turn ended (the input itself is neither written nor run).
-async fn capped_input_at_a_stop(
-    c: &mut HubConn,
-    env: &Env,
-    adapters: &FakeAdapters,
-    v: Value,
-) -> (Value, String) {
-    let sid = Uuid::now_v7();
-    let (a, e) = (
-        Uuid::now_v7(),
-        v["event_id"].as_str().unwrap().parse().unwrap(),
-    );
-    started_in(c, env, sid, "auto").await;
-    let mut a_in = input(sid, a, "A");
-    a_in["human"] = json!(true);
-    c.frame("session.input", a_in).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-    assert_eq!(c.expect("ack").await["payload"], json!({"event_id": a}));
-    let mut v = v;
-    v["session_id"] = json!(sid);
-    let fe = c.frame("session.input", v).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let fs = c
-        .frame("session.stop", json!({"session_id": sid, "quiet": true}))
-        .await;
-    assert_eq!(ack_of(c, &fs).await["id"], fs.as_str());
-    adapters.end_turn(sid).await;
-    let calls = adapters
-        .wait_for("the note quiet", |c| {
-            c.iter()
-                .any(|c| matches!(c, FakeCall::InputQuiet { session_id, .. } if *session_id == sid))
-        })
-        .await;
-    let quiet: Vec<&FakeCall> = calls
-        .iter()
-        .filter(|c| matches!(c, FakeCall::InputQuiet { session_id, .. } if *session_id == sid))
-        .collect();
-    assert_eq!(quiet.len(), 1, "{calls:?}");
-    assert!(!calls.contains(&quiet_call(sid, e)), "{calls:?}");
-    assert!(!calls.contains(&input_call(sid, e)), "{calls:?}");
-    let FakeCall::InputQuiet { event_id, .. } = quiet[0] else {
-        unreachable!()
-    };
-    let note = adapters
-        .inputs()
-        .into_iter()
-        .find(|(i, _)| i.event_id == *event_id)
-        .unwrap()
-        .0;
-    assert!(note.peer.is_none() && note.peer_prefix.is_empty() && note.permission_cap.is_none());
-    let err = error_of(c, &fe).await;
-    (err, note.text)
-}
-
-// SPEC 0.231: an input with a cap below `allow_all` (here below the session's mode too) that waits
-// at the owner's Stop is not written into the history (the owner's next turn, in a higher mode,
-// would see it unhandled there): its frame fails, and the agent gets a quiet note of its own, after
-// the quiet inputs, that the session sent a message and it was dropped, without its text. The note
-// has no frame, so it is acked nowhere, and a normal input waits for it like for any quiet line.
-#[tokio::test]
-async fn a_stop_drops_the_capped_send_that_waits_and_tells_the_agent() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    let (a, b, s, n) = (
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-        Uuid::now_v7(),
-    );
-    started_in(&mut c, &env, sid, "auto").await;
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-    assert_eq!(c.expect("ack").await["payload"], json!({"event_id": a}));
-    let fb = c.frame("session.input", input(sid, b, "B")).await;
-    adapters
-        .wait_for("B into the turn", has_call(inject_call(sid, b)))
-        .await;
-    let mut send = send_input(sid, s, "SECRET TEXT");
-    send["permission_cap"] = json!("ask");
-    let fsend = c.frame("session.input", send).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let fstop = c
-        .frame("session.stop", json!({"session_id": sid, "quiet": true}))
-        .await;
-    assert_eq!(ack_of(&mut c, &fstop).await["id"], fstop.as_str());
-    adapters.end_turn_carrying(sid, vec![], vec![b]).await;
-    let calls = adapters
-        .wait_for("B and the note", |c| {
-            c.iter()
-                .filter(|c| matches!(c, FakeCall::InputQuiet { .. }))
-                .count()
-                == 2
-        })
-        .await;
-    let quiet: Vec<&FakeCall> = calls
-        .iter()
-        .filter(|c| matches!(c, FakeCall::InputQuiet { .. }))
-        .collect();
-    assert_eq!(quiet[0], &quiet_call(sid, b), "{calls:?}");
-    let FakeCall::InputQuiet {
-        event_id: note_id, ..
-    } = quiet[1]
-    else {
-        unreachable!()
-    };
-    assert!(!calls.contains(&quiet_call(sid, s)), "{calls:?}");
-    assert!(!calls.contains(&input_call(sid, s)), "{calls:?}");
-    let note = adapters
-        .inputs()
-        .into_iter()
-        .find(|(i, _)| i.event_id == *note_id)
-        .unwrap()
-        .0;
-    assert_eq!(note.text, dropped_note("A message from the session hqc/a"));
-    assert!(!note.text.contains("SECRET TEXT"));
-    // The send's frame fails, not retryable, with the reason.
-    let err = error_of(&mut c, &fsend).await;
-    assert_eq!(err["payload"]["retryable"], false, "{err}");
-    assert_eq!(err["payload"]["message"], DROPPED_AT_STOP, "{err}");
-    // A normal input waits for the note's acceptance too.
-    let fnew = c.frame("session.input", input(sid, n, "N")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!adapters.calls().contains(&input_call(sid, n)));
-    adapters.quiet_taken(sid, vec![b, *note_id]).await;
-    assert_eq!(
-        ack_of(&mut c, &fb).await["payload"],
-        json!({"event_id": b, "quiet": true})
-    );
-    adapters
-        .wait_for("N as a turn", has_call(input_call(sid, n)))
-        .await;
-    adapters.accept_input(sid, n).await;
-    // The next ack is N's: the note answered no frame.
-    let next = c.expect("ack").await;
-    assert_eq!(next["id"], fnew.as_str(), "{next}");
-    w.stop().await;
-}
-
-// SPEC 0.231: the note names what was dropped: the message of its `peer` (the buffered sends in
-// front of it stay in the hub's buffer and are not named), a schedule's run, or just a message.
-#[tokio::test]
-async fn the_dropped_note_names_what_was_dropped() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    adapters.set_injectable(true);
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    let prefix = json!({"from": "hqc/b", "text": "SECRET", "ts": "2026-11-24T10:00:00Z"});
-    let mut with_peer = send_input(Uuid::nil(), Uuid::now_v7(), "x");
-    with_peer["permission_cap"] = json!("ask");
-    with_peer["peer"]["from"] = json!("hqc/c[x]");
-    with_peer["peer_prefix"] = json!([prefix]);
-    let (err, text) = capped_input_at_a_stop(&mut c, &env, &adapters, with_peer).await;
-    assert_eq!(err["payload"]["retryable"], false, "{err}");
-    assert_eq!(text, dropped_note("A message from the session hqc/c_x_"));
-
-    let mut scheduled = input(Uuid::nil(), Uuid::now_v7(), "tick");
-    scheduled["permission_cap"] = json!("ask");
-    scheduled["schedule_id"] = json!(Uuid::now_v7());
-    let (_, text) = capped_input_at_a_stop(&mut c, &env, &adapters, scheduled).await;
-    assert_eq!(text, dropped_note("A scheduled message"));
-
-    let mut none = input(Uuid::nil(), Uuid::now_v7(), "from a room");
-    none["permission_cap"] = json!("ask");
-    let (_, text) = capped_input_at_a_stop(&mut c, &env, &adapters, none).await;
-    assert_eq!(text, dropped_note("A message"));
-    w.stop().await;
-}
-
-// SPEC 0.248: an input capped at the session's own mode is dropped at the owner's Stop as well
-// (the owner may raise the mode before the next turn, which would find it unhandled there): its
-// frame fails and the agent gets the note. A cap of `allow_all` lowers nothing: such an input is
-// written quiet as any other.
-#[tokio::test]
-async fn a_stop_drops_an_input_capped_at_the_sessions_mode() {
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    let (a, s, o) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-    started_in(&mut c, &env, sid, "auto").await;
-    c.frame("session.input", input(sid, a, "A")).await;
-    adapters
-        .wait_for("input A", has_call(input_call(sid, a)))
-        .await;
-    adapters.accept_input(sid, a).await;
-    assert_eq!(c.expect("ack").await["payload"], json!({"event_id": a}));
-    let mut at_mode = send_input(sid, s, "SECRET TEXT");
-    at_mode["permission_cap"] = json!("auto");
-    let fs = c.frame("session.input", at_mode).await;
-    let mut uncapped = send_input(sid, o, "FYI");
-    uncapped["permission_cap"] = json!("allow_all");
-    c.frame("session.input", uncapped).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let fstop = c
-        .frame("session.stop", json!({"session_id": sid, "quiet": true}))
-        .await;
-    assert_eq!(ack_of(&mut c, &fstop).await["id"], fstop.as_str());
-    adapters.end_turn(sid).await;
-    let calls = adapters
-        .wait_for("O and the note", |c| {
-            c.iter()
-                .filter(|c| matches!(c, FakeCall::InputQuiet { .. }))
-                .count()
-                == 2
-        })
-        .await;
-    let quiet: Vec<&FakeCall> = calls
-        .iter()
-        .filter(|c| matches!(c, FakeCall::InputQuiet { .. }))
-        .collect();
-    assert_eq!(quiet[0], &quiet_call(sid, o), "{calls:?}");
-    let FakeCall::InputQuiet {
-        event_id: note_id, ..
-    } = quiet[1]
-    else {
-        unreachable!()
-    };
-    assert!(!calls.contains(&quiet_call(sid, s)), "{calls:?}");
-    assert!(!calls.contains(&input_call(sid, s)), "{calls:?}");
-    let note = adapters
-        .inputs()
-        .into_iter()
-        .find(|(i, _)| i.event_id == *note_id)
-        .unwrap()
-        .0;
-    assert_eq!(note.text, dropped_note("A message from the session hqc/a"));
-    let err = error_of(&mut c, &fs).await;
-    assert_eq!(err["payload"]["retryable"], false, "{err}");
-    assert_eq!(err["payload"]["message"], DROPPED_AT_STOP, "{err}");
-    w.stop().await;
-}
-
-// SPEC 0.231: a capped input that waits for the runtime to confirm its mode (while the runtime
-// runs a turn of its own) is no reason for the owner's Stop to forget it: it is marked, and
-// once the stopped turn has ended it fails like any dropped capped input, with the note to the
-// agent, not left waiting for a confirmation that comes later.
-#[tokio::test]
-async fn a_stop_drops_the_capped_input_that_waits_for_its_mode() {
-    use PermissionMode::Ask;
-    let env = Env::new();
-    let adapters = FakeAdapters::new();
-    let mut hub = FakeHub::start().await;
-    let w = start_worker(&env, &hub.url(), &adapters);
-    let sid = Uuid::now_v7();
-    let mut c = hub.accept().await;
-    c.handshake().await;
-    started_in(&mut c, &env, sid, "auto").await;
-    adapters.set_own_turn(true);
-    let e1 = Uuid::now_v7();
-    let mut send = send_input(sid, e1, "SECRET TEXT");
-    send["permission_cap"] = json!("ask");
-    let f1 = c.frame("session.input", send).await;
-    adapters
-        .wait_for("switch down", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, Ask))
-        })
-        .await;
-    let fs = c
-        .frame("session.stop", json!({"session_id": sid, "quiet": true}))
-        .await;
-    assert_eq!(ack_of(&mut c, &fs).await["id"], fs.as_str());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!adapters
-        .calls()
-        .iter()
-        .any(|c| matches!(c, FakeCall::InputQuiet { .. })));
-    adapters.set_own_turn(false);
-    adapters.end_turn(sid).await;
-    let calls = adapters
-        .wait_for("the note quiet", |c| {
-            c.iter().any(|c| matches!(c, FakeCall::InputQuiet { .. }))
-        })
-        .await;
-    assert!(!calls.contains(&quiet_call(sid, e1)), "{calls:?}");
-    assert!(!calls.contains(&input_call(sid, e1)), "{calls:?}");
-    let note = adapters.inputs().pop().unwrap().0;
-    assert_eq!(note.text, dropped_note("A message from the session hqc/a"));
-    let err = error_of(&mut c, &f1).await;
-    assert_eq!(err["payload"]["retryable"], false, "{err}");
     w.stop().await;
 }
 

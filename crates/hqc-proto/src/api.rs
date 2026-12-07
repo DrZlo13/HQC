@@ -79,12 +79,6 @@ pub struct Session {
     /// (`session.state.permission_mode`); what the client shows. Absent until reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_permission_mode: Option<PermissionMode>,
-    /// While the current turn runs under a peer message's cap (T39, SPEC §10.1): the
-    /// address of the session up the chain whose mode lowered this session's own mode for
-    /// the turn (`ask` lowers `auto` and `allow_all`, `auto` lowers `allow_all`), as the
-    /// worker reported it (`session.state.capped_input`). Absent otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_capped_by: Option<String>,
     /// How many subagents the session's agent runs now, as its worker last reported it
     /// (`session.state.subagents`, since SPEC 0.68). Absent — 0.
     #[serde(default, skip_serializing_if = "crate::frame::is_zero")]
@@ -208,7 +202,6 @@ impl Session {
             held_by: self.held_by.clone(),
             permission_mode: self.permission_mode,
             effective_permission_mode: self.effective_permission_mode,
-            permission_capped_by: self.permission_capped_by.clone(),
             subagents: self.subagents,
             background_tasks: self.background_tasks,
             output_per_s: self.output_per_s,

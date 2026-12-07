@@ -22,8 +22,7 @@
 //!   (`Limits::schedule_runs_per_owner_hour`, more are skipped).
 //! - A schedule an agent creates keeps the chain of its call, moved on like a send (SPEC
 //!   §7.1); its runs carry it, so a turn they start continues that chain: an agent cannot
-//!   keep itself running for ever by scheduling its next turn. Each run is capped by the
-//!   lower of the chain's cap and its creator's mode at run time (T40, [`run_chain`]).
+//!   keep itself running for ever by scheduling its next turn.
 
 use std::{str::FromStr, sync::Mutex, time::Duration};
 
@@ -700,7 +699,7 @@ async fn send(app: &AppState, r: &ScheduleRow, due: DateTime<Utc>) -> anyhow::Re
         return Ok(None);
     }
     db::clear_turn_error(&app.db, s.id).await?;
-    let chain = run_chain(app, r).await?;
+    let chain = r.chain.clone();
     let payload: Value = json!({"text": r.message, "artifact_ids": [], "schedule_id": r.id});
     let stored = events::store_hub_event_with_id(
         app,
@@ -717,25 +716,6 @@ async fn send(app: &AppState, r: &ScheduleRow, due: DateTime<Utc>) -> anyhow::Re
         tracing::info!(id = %r.id, session_id = %s.id, %due, "scheduled message sent");
     }
     Ok(Some(s.id))
-}
-
-/// `capped_by` of a run whose schedule's creator is gone (deleted, or not stored before 0.44).
-pub const GONE_CREATOR: &str = "a deleted session";
-
-/// The chain a run of `r` carries: none for a person's schedule; for an agent's, the stored
-/// one capped with the lower of its stored cap and the creator's effective mode now (T40,
-/// SPEC §16), a creator that is gone counting as `ask`.
-async fn run_chain(app: &AppState, r: &ScheduleRow) -> anyhow::Result<Option<Value>> {
-    let Some(stored) = &r.chain else {
-        return Ok(None);
-    };
-    let creator = match r.created_by {
-        Some(id) => db::session(&app.db, id).await?,
-        None => None,
-    };
-    Ok(Some(
-        crate::peers::capped_chain(app, stored, creator.as_ref()).await?,
-    ))
 }
 
 #[cfg(test)]

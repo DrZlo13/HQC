@@ -622,7 +622,7 @@ fn script_session(
             .or_else(|| {
                 link.cards()
                     .script_session(p.pid)
-                    .map(|(sid, cap)| (sid, ScriptSource::Card { cap }))
+                    .map(|sid| (sid, ScriptSource::Card))
             })
     });
     let Some((sid, source)) = found else {

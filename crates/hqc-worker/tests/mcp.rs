@@ -1231,8 +1231,8 @@ async fn states_within(c: &mut HubConn, d: Duration) -> Vec<Value> {
     }
 }
 
-/// Calls `hqc_card` and answers the call as the hub does once the owner allowed it, for a turn
-/// with no cap (`cap: null`); returns the card's id and its `card` event frame.
+/// Calls `hqc_card` and answers the call as the hub does once the owner allowed it; returns the
+/// card's id and its `card` event frame.
 async fn start_card(
     env: &Env,
     hub: &FakeHub,
@@ -1241,31 +1241,6 @@ async fn start_card(
     call_id: u64,
     card: Uuid,
     command: &str,
-) -> Value {
-    start_card_with(
-        env,
-        hub,
-        rt,
-        c,
-        call_id,
-        card,
-        command,
-        json!({"cap": null}),
-    )
-    .await
-}
-
-/// [`start_card`] with only the fields of `extra` added to the hub's answer (`cap`, or none).
-#[allow(clippy::too_many_arguments)]
-async fn start_card_with(
-    env: &Env,
-    hub: &FakeHub,
-    rt: &mut Runtime,
-    c: &mut HubConn,
-    call_id: u64,
-    card: Uuid,
-    command: &str,
-    extra: Value,
 ) -> Value {
     std::fs::write(env.workspace().join("page.html"), b"<p>hi</p>").unwrap();
     rt.call_tool(
@@ -1276,10 +1251,7 @@ async fn start_card_with(
     .await;
     let f = c.expect("mcp.call").await;
     let page = hub.artifacts.uploads().last().unwrap().id;
-    let mut answer = json!({"card": card, "run": true, "page": page});
-    for (k, v) in extra.as_object().unwrap() {
-        answer[k] = v.clone();
-    }
+    let answer = json!({"card": card, "run": true, "page": page});
     c.send(json!({"id": f["id"], "type": "mcp.result", "payload": {
         "request_id": f["payload"]["request_id"],
         "result": answer}}))
@@ -2270,8 +2242,8 @@ async fn a_deny_rule_stops_a_script_call() {
 }
 
 /// A live card's script keeps calling after the agent's process is gone (SPEC 0.321): the
-/// session's registration outlives the agent, and a card made by a turn with no cap runs in the
-/// session's mode (Allow all here).
+/// session's registration outlives the agent, and the card's script runs in the session's mode
+/// (Allow all here).
 #[tokio::test]
 async fn a_card_script_calls_after_the_agent_stopped() {
     let (env, hub, w, mut c, sid, _a) = script_setup(true, "allow_all", "allow_all = true").await;
@@ -2441,65 +2413,6 @@ async fn an_ask_rule_asks_a_script_call_even_in_allow_all() {
     w.stop().await;
 }
 
-/// SPEC 0.321: the cap of the agent's running turn holds its script as it holds the agent. In an
-/// Allow-all session the turn of an input capped at Ask raises a card for a script's call, with
-/// the turn's cap on it; once that turn has ended, the session's mode runs the same call at once.
-#[tokio::test]
-async fn a_capped_turn_holds_its_scripts_call_to_a_card() {
-    use hqc_proto::frame::PermissionMode::{AllowAll, Ask};
-    use hqc_worker::adapter::AdapterEvent;
-    let (env, _hub, w, mut c, sid, adapters) =
-        script_setup(true, "allow_all", "allow_all = true").await;
-    let eid = Uuid::now_v7();
-    c.frame(
-        "session.input",
-        json!({"session_id": sid, "event_id": eid, "text": "from another session",
-               "artifact_ids": [], "peer_prefix": [], "permission_cap": "ask"}),
-    )
-    .await;
-    adapters
-        .wait_for("switch down", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, Ask))
-        })
-        .await;
-    adapters.emit(sid, AdapterEvent::PermissionMode(Ask)).await;
-    let input = FakeCall::Input {
-        session_id: sid,
-        event_id: eid,
-    };
-    adapters
-        .wait_for("capped input", |c| c.contains(&input))
-        .await;
-    adapters.accept_input(sid, eid).await;
-
-    let run = script_call(&env, "fake", "ping", "{}");
-    let (req, card) = script_card(&mut c).await;
-    assert_eq!(
-        (&card["tool"], &card["turn_cap"]),
-        (&json!("mcp__fake__ping"), &json!("ask")),
-        "{card}"
-    );
-    respond(&mut c, sid, &req, "once").await;
-    upstream_answer(&mut c, ok_result()).await;
-    assert_eq!(run.await.unwrap().status.code(), Some(0));
-
-    // The turn ends and the session is back in Allow all: the call goes to the hub with no card
-    // (nobody answers one here, so a card would leave the frame never sent).
-    adapters.end_turn(sid).await;
-    adapters
-        .wait_for("switch back", |c| {
-            c.contains(&FakeCall::PermissionMode(sid, AllowAll))
-        })
-        .await;
-    adapters
-        .emit(sid, AdapterEvent::PermissionMode(AllowAll))
-        .await;
-    let run = script_call(&env, "fake", "ping", "{}");
-    upstream_answer(&mut c, ok_result()).await;
-    assert_eq!(run.await.unwrap().status.code(), Some(0));
-    w.stop().await;
-}
-
 /// SPEC 0.321: an allow rule of `[permissions]` lets a call run in Ask with no card.
 #[tokio::test]
 async fn a_permissions_allow_rule_lets_a_script_call_run_in_ask_mode() {
@@ -2661,56 +2574,6 @@ async fn a_process_the_cards_shell_left_behind_is_refused() {
         .is_none());
     drop(rt);
     w.stop().await;
-}
-
-/// The command of a card's script that calls `ping` of the hub's server once `go` exists.
-fn card_calls_ping(env: &Env) -> (std::path::PathBuf, String) {
-    let trigger = env.workspace().join("go");
-    let command = format!(
-        "while [ ! -e {t} ]; do sleep 0.05; done; {bin} mcp call fake ping '{{}}' --socket {sock} \
-         > /dev/null 2> /dev/null",
-        t = trigger.display(),
-        bin = binary(),
-        sock = env.mcp_socket().display(),
-    );
-    (trigger, command)
-}
-
-/// SPEC 0.321: a live card's script is held to the cap of the turn that made the card, which the
-/// hub's answer to `hqc_card` carries: in an Allow-all session the script of a card made by a turn
-/// capped at Ask raises a card, with the cap on it (a card with `cap: null` runs, as the test of a
-/// card after the agent stopped has it). SPEC 0.328: an answer without the key, an older hub's,
-/// which sent it only for a capped turn, is held as capped at Ask too.
-#[tokio::test]
-async fn a_card_scripts_call_is_held_to_the_cap_of_the_turn_that_made_it() {
-    for extra in [json!({"cap": "ask"}), json!({})] {
-        let (env, hub, w, mut c, _sid, _a) =
-            script_setup(true, "allow_all", "allow_all = true").await;
-        let (trigger, command) = card_calls_ping(&env);
-        let mut rt = Runtime::spawn(&env, Some(TOKEN_A));
-        rt.initialize().await;
-        let ev = start_card_with(
-            &env,
-            &hub,
-            &mut rt,
-            &mut c,
-            2,
-            Uuid::now_v7(),
-            &command,
-            extra.clone(),
-        )
-        .await;
-        c.ack_event(&ev, 1).await;
-        std::fs::write(&trigger, b"1").unwrap();
-        let (_, card) = script_card(&mut c).await;
-        assert_eq!(
-            (&card["tool"], &card["turn_cap"]),
-            (&json!("mcp__fake__ping"), &json!("ask")),
-            "{extra}: {card}"
-        );
-        drop(rt);
-        w.stop().await;
-    }
 }
 
 /// SPEC 0.321: `auto` has no classifier and no owner behind a script's call: with no rule that

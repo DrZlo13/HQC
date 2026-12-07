@@ -240,12 +240,6 @@ async fn a_request_goes_to_the_approver() {
     assert_eq!(p["session_id"], r.approver.as_str());
     assert_eq!(p["approval"], json!({"request_id": "r1"}));
     assert_eq!(p["peer"]["from"], "personal/asker");
-    // The approver reads what the asking session wrote and read, so its turn is capped at `ask`:
-    // anything but hqc's own tools is a card to the owner.
-    assert_eq!(p["permission_cap"], "ask", "{input}");
-    let stored = r.last(&r.approver, "peer.message").await;
-    assert_eq!(stored["chain"]["permission_cap"], "ask", "{stored}");
-    assert_eq!(stored["chain"]["capped_by"], "personal/asker", "{stored}");
     r.finish().await;
 }
 
@@ -344,21 +338,6 @@ async fn long_whole_arguments_go_to_the_approver() {
 #[tokio::test]
 async fn a_request_of_a_worker_without_the_mode_goes_to_the_owner() {
     goes_to_the_owner(json!({"approver_mode": false})).await;
-}
-
-#[tokio::test]
-async fn a_request_in_a_turn_lowered_to_ask_goes_to_the_owner() {
-    goes_to_the_owner(json!({"turn_cap": "ask"})).await;
-}
-
-/// A turn lowered to `auto` is still the approver's to decide.
-#[tokio::test]
-async fn a_request_in_a_turn_lowered_to_auto_goes_to_the_approver() {
-    let mut r = rig().await;
-    r.request("r1", json!({"turn_cap": "auto"})).await;
-    r.approver_input().await;
-    assert!(r.open().await.is_empty());
-    r.finish().await;
 }
 
 #[tokio::test]
@@ -1360,27 +1339,6 @@ async fn a_run_of_a_schedule_an_agent_set_is_skipped_at_an_approver() {
     hub.finish().await;
 }
 
-// ------------------------------------------------------------------------------- the ranks
-
-/// A session whose requests an approver decides sends as `auto`, though it runs in `ask`.
-#[tokio::test]
-async fn a_session_with_an_approver_sends_as_auto() {
-    let mut r = rig().await;
-    let (third, _) = started(&r.hub, &mut r.w, "Third").await;
-    let res = call(
-        &mut r.w,
-        &r.asker_token.clone(),
-        "hqc_send",
-        json!({"text": "hi", "session": "personal/third"}),
-    )
-    .await;
-    assert!(res.get("result").is_some(), "{res}");
-    let input = next(&mut r.w, "session.input").await;
-    assert_eq!(input["payload"]["session_id"], third.as_str());
-    assert_eq!(input["payload"]["permission_cap"], "auto", "{input}");
-    r.finish().await;
-}
-
 // ------------------------------------------------------------------ hand-over: sweep, PATCH
 
 async fn handover_why(r: &Rig) -> String {
@@ -1793,53 +1751,6 @@ async fn a_rooms_end_of_round_notice_is_not_sent_to_an_approver() {
     };
     assert_eq!(notices(y).await, 1, "the other writer is told");
     assert_eq!(notices(x).await, 0, "the approver is not");
-    hub.finish().await;
-}
-
-/// The next `session.input` of the worker, the `session.start`s before it acked.
-async fn input_after_starts(w: &mut FakeWorker) -> Value {
-    loop {
-        let f = w.recv().await;
-        match f["type"].as_str() {
-            Some("session.start") => w.reply(&f["id"], "ack", json!({})).await,
-            Some("session.input") => return f,
-            _ => {}
-        }
-    }
-}
-
-/// An agent of a room whose requests an approver decides ranks as `auto`: a message capped at
-/// `ask` keeps its cap on the agent's input, where an agent in `ask` would run it uncapped.
-#[tokio::test]
-async fn a_room_agent_with_an_approver_ranks_as_auto() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let mut w = worker(&hub, &t, true).await;
-    let (_, xt) = started(&hub, &mut w, "Writer").await;
-    let (judge, _) = started(&hub, &mut w, "Judge").await;
-    let room = make_room(
-        &hub,
-        json!({"title": "Panel", "mode": "council", "permission_mode": "ask",
-               "agents": [{"name": "A", "model": "opus"}]}),
-    )
-    .await;
-    // An approver of an agent of a room is no API's to give: set where the code reads it.
-    sqlx::query("UPDATE sessions SET approver_id = $1 WHERE room_id = $2")
-        .bind(judge.parse::<Uuid>().unwrap())
-        .bind(room["id"].as_str().unwrap().parse::<Uuid>().unwrap())
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-    let id = w
-        .send(
-            "mcp.call",
-            json!({"request_id": Uuid::now_v7().to_string(), "session_token": xt,
-                   "tool": "hqc_send", "args": {"text": "Do it.", "session": "personal/panel"}}),
-        )
-        .await;
-    let input = input_after_starts(&mut w).await;
-    let _ = id;
-    assert_eq!(input["payload"]["permission_cap"], "ask", "{input}");
     hub.finish().await;
 }
 

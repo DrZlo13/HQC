@@ -594,7 +594,7 @@ pub async fn hand_over_as(
         return Ok(true);
     };
     // The card is built from this event alone: the fields of the request, without what is about
-    // who answers it.
+    // who answers it (`turn_cap` in a request stored before SPEC 0.335).
     let mut request = row.payload.clone();
     if let Some(o) = request.as_object_mut() {
         for k in [

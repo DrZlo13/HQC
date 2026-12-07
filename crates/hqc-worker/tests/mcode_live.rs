@@ -159,7 +159,6 @@ async fn live_mcode_turn_asks_and_answers_over_acp() {
             artifact_ids: vec![],
             peer_prefix: vec![],
             peer: None,
-            permission_cap: None,
             schedule_id: None,
             human: false,
             approval: None,

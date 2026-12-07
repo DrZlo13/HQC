@@ -16,9 +16,7 @@
 //!    the workspace's settings files, which the agent writes as it works there, give no allow
 //!    rule (the user's file is trusted although a script, running as the worker's user, can
 //!    write it too);
-//! 4. otherwise the mode decides: the session's mode lowered by the cap of the agent's running
-//!    turn (for a script of the agent) or by the cap of the turn that made the card (for a card's
-//!    script). The owner is asked with a permission card unless the mode is `allow_all` and no
+//! 4. otherwise the session's mode decides. The owner is asked with a permission card unless the mode is `allow_all` and no
 //!    approver decides the session's requests: `auto` is held as `ask`, since a script's call has
 //!    no classifier and no owner behind it; only `allow_all` runs it.
 //!
@@ -43,7 +41,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::Session;
-use crate::mcp::{ScriptAsk, ScriptSource};
+use crate::mcp::ScriptAsk;
 use crate::permissions;
 
 /// Resolves when the script that asked about the open card is gone; never when no card is open.
@@ -179,17 +177,8 @@ impl Session {
         {
             return Verdict::Run(Why::Session);
         }
-        // The cap of the turn holds a script as it holds the agent: of the agent's running turn
-        // for a script of the agent, of the turn that made the card for a card's script.
-        let cap = match ask.source {
-            ScriptSource::Agent => self.turn_cap(),
-            ScriptSource::Card { cap } => cap,
-        };
-        let mode = cap.map_or(self.spec.permission_mode, |c| {
-            self.spec.permission_mode.min(c)
-        });
         // No classifier and no owner stand behind a script's call: only `allow_all` runs it.
-        if self.spec.approver || mode != PermissionMode::AllowAll {
+        if self.spec.approver || self.spec.permission_mode != PermissionMode::AllowAll {
             Verdict::Ask
         } else {
             Verdict::Run(Why::AllowAll)
@@ -234,10 +223,6 @@ impl Session {
         }
         options.push(option("deny", "Deny", ApprovalCanonical::Deny));
         let request_id = format!("script-mcp-{}", Uuid::now_v7());
-        let turn_cap = match ask.source {
-            ScriptSource::Agent => self.turn_cap(),
-            ScriptSource::Card { cap } => cap,
-        };
         let ev = crate::adapter::new_event(
             self.id,
             Author::Agent { id: self.id },
@@ -264,7 +249,6 @@ impl Session {
                 // `once` to one that is not, and a script's call in Auto has no one else behind it.
                 human_only: true,
                 subagent: None,
-                turn_cap,
                 // The owner answers: a script's call is not the approver's to decide (SPEC 0.321).
                 approver_mode: false,
                 ask_rule: ask_rule.is_some(),

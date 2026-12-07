@@ -752,7 +752,6 @@ export class AppState {
         // Only when the hub's summary names them: the session object has them either way.
         approver: s.approver !== undefined ? s.approver : known.approver,
         approver_for: s.approver_for !== undefined ? s.approver_for : known.approver_for,
-        permission_capped_by: s.permission_capped_by,
         subagents: s.subagents,
         background_tasks: s.background_tasks,
         output_per_s: s.output_per_s,

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.334, 2026-12-06. Status: the architecture agreed after six reviews and a survey of
+Version 0.335, 2026-12-07. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -122,11 +122,9 @@ compromised hub already runs code through it, so neither stops a determined atta
   `project_settings` (since 0.83) a repository's own hooks run outside `deny` and unasked.
 - Limits (§7, §20, since 0.39, T36): `mcp.call` per session and worker, open asks, peer messages
   per session, minute and chain, spawned sessions, schedules and their runs, searches, upload
-  bytes. Chains bound loops between agents, and a schedule continues its chain. A message raises
-  no permissions (T39, T40, §7.1): a turn one session starts in another runs at most in the
-  lowest mode up the chain (`ask` < `auto` < `allow_all`, an approver ranking as `auto`), and
-  what it leaves running goes on in the session's own mode; the hub computes the cap, the worker
-  applies it. `allow_subagent_messages` (§8.1, since 0.84) lets an agent reach the account's
+  bytes. Chains bound loops between agents, and a schedule continues its chain. A turn one
+  session starts in another runs in the target's own mode, like any other input (since 0.335);
+  `hqc_spawn` and `hqc_room` start new sessions in `ask` (§7). `allow_subagent_messages` (§8.1, since 0.84) lets an agent reach the account's
   other Claude sessions past these limits.
 - Between sessions of one worker (§14): the processes share the OS user, files and
   environment; the MCP socket takes a session's token only from a descendant of that session's
@@ -145,7 +143,10 @@ stdio server runs as the owner before any check, results were never pinned, and 
 rewrite the pins or approve them itself), the worker's strict check of a skill's or an agent's
 frontmatter (an agent edits the files on disk), Unicode folding of header marks (NFKC, invisible
 characters, Hangul fillers), and the hub's refusal of a private or loopback address for a remote
-MCP server (only the owner sets the URL; `HQC_MCP_ALLOW_PRIVATE` is gone).
+MCP server (only the owner sets the URL; `HQC_MCP_ALLOW_PRIVATE` is gone). Cut in 0.335: the
+chain's permission cap (T39, T40), which held a turn one session started in another to the lowest
+mode up the chain. Everyone runs in `auto`, so it held nothing there, while it cost a mode switch
+per turn, restarts of ACP agents and a second set of rules for joining a turn.
 
 ## 3. Data model
 
@@ -437,9 +438,7 @@ agent runs in, `session.state.permission_mode`, §5.4; what the client shows),
 session's permission requests, §10.1; while it is set `permission_mode` is `ask`; no foreign key:
 a deleted approver stays here, and every request goes to the owner until the owner changes the
 mode),
-`permission_capped_by` (nullable; since 0.43, T39: while the worker runs the current turn
-below the session's own mode under its input's cap, §7.1, the address of the session up the
-chain whose mode set it, from `session.state.capped_input`, §5.4), `subagents` (since 0.70: the subagents the agent
+`subagents` (since 0.70: the subagents the agent
 runs now, from `session.state.subagents`, §5.4; 0 after a worker restart),
 `background_tasks` (since 0.104: the background tasks the runtime lists for the agent now,
 from `session.state.background_tasks`, §5.4; 0 after a worker restart), `output_per_s` (since
@@ -523,8 +522,9 @@ question card the mirror builds from block `i` gets v5 of `"<uuid>/<i>/clarify.r
 `"<uuid>/<i>/clarify.response"` (§9.1);
 for everything else — v7 from the sender), `seq` (assigned by the hub, monotonic within the
 session), `ts`, `author` (`{kind: user|agent, id}` or `{kind: system}` without `id`; for an
-agent `id` = its `session_id`), `type`, `payload`, `chain` (`{chain_id, depth, hops,
-permission_cap?, capped_by?}` for agent→agent chains, otherwise null; the cap since 0.43, §7.1), `client_op_id` (echoed back to the client), `delivery` and
+agent `id` = its `session_id`), `type`, `payload`, `chain` (`{chain_id, depth, hops}`
+for agent→agent chains, otherwise null, §7.1; a chain stored before 0.335 may also have
+`permission_cap` and `capped_by`, which nothing reads), `client_op_id` (echoed back to the client), `delivery` and
 `delivered_at` — two flat event fields, only on `user.message` and `peer.message`:
 `delivery` ∈ `pending | delivered | failed | withdrawn`, `delivered_at` — the delivery time;
 `withdrawn` (since 0.219) is a message its owner took back before the agent took it (§17.2): it is
@@ -718,7 +718,8 @@ fields) and `at` (a time); `timezone` — an IANA name, the owner's `timezone` w
 was skipped); `catch_up` false by default. Deleting the session deletes its schedules.
 Since 0.44 (T40, migration `0023`): `created_by` — the session whose agent made the schedule
 (`hqc_schedule`), not part of the API object; null for a person's schedule, and once that
-session is deleted (the schedule stays). Its runs are capped by that session's mode (§16).
+session is deleted (the schedule stays). An approver does not take the runs of another
+session's schedule (§16); until 0.335 the runs were also capped by that session's mode.
 
 ## 4. Event schema
 
@@ -738,7 +739,7 @@ the client renders only them. The "source" column is the component that produces
 | `agent.thinking` | `text` | adapter, if the runtime provides it |
 | `tool.call` | `call_id`, `tool`, `args_preview` | adapter |
 | `tool.result` | `call_id`, `result_preview`, `error` (bool), `error_text?` (short error text; since 0.194 an opened call row in the client shows it only when it is not the start of `result_preview`, which the Claude Code adapter cuts from the same text), `duration_ms?`, `artifact_id?` (a diff or a large result, §12; since 0.180 the Claude Code adapter's whole text of a result longer than `result_preview`, its first 2 MiB, kind `text`, §8.1), `artifact_ids[]?` (since 0.180: the result's images, kind `image`, in order; absent when none, §8.1) | adapter |
-| `approval.request` | `request_id`, `tool`, `description`, `args_preview?`, `options[{id, label, canonical, grant?}]`, `expires_at?`, `policy_hint?` (allow/deny), `rule_suggestions?[{part, rule?}]`, `secret?{name, kind, vault?, vault_field?, reads_vault?}`, `subagent?{task_id, description}` (since 0.181: the subagent that asks, §10.1; absent for the agent itself and a subagent the adapter does not know) | adapter; `options` are **the agent's real options**, `canonical` ∈ once/session/always/deny/deny_always for the client's buttons (since 0.213 also the option ids `server_session` and `server_always`, canonical `session` and `always`, on an MCP tool's card, §10.1); `args_preview` (since 0.207) — the call's arguments as `tool.call.args_preview` carries them (the same limit and form), so a card that does not stand right after its call (a subagent's, another session's, one in the Requests list) shows the whole command and every argument; absent from an older worker; `grant` of an option (since 0.207) — what choosing it grants besides this call: `{place, rules?[], exact?}`, `place` ∈ `session` (the worker's session rules, until the process ends) / `local_settings` (Claude Code writes the rules to `.claude/settings.local.json` at the root of the git repository containing the session's cwd, §8.1), `rules` — as Claude Code writes a rule, `toolName` or `toolName(ruleContent)`, at most 10, each at most 256 bytes (a rule cut there ends with `…`; past 10 the tenth item is `… N more`, the count of the rules not listed, which the option grants as well), `exact` — the exact call is allowed too; no field — the option grants nothing more (`once`, `deny`) or the worker does not say; `policy_hint` — the call matches an `allow` or `deny` rule of the worker's `[permissions]` block (§14); no field — it matches neither; the client labels the card with it; `rule_suggestions` (since 0.52, T48) — the hqc rules the worker suggests for "Allow in this folder" (§10.1): one per simple part of a Bash command (`rule` absent when it has none for that part), the tool name for another tool; absent for a session without a workspace and for a command the worker's matcher cannot split; since 0.180 `reason?` — why the runtime asks (Claude Code: `decision_reason`, at most 1024 bytes; since 0.217, for a call an ask rule caught, the rule's tool and settings file, §8.1), `display_name?` — the runtime's name of the tool (at most 256 bytes), both absent when blank, and `human_only?` — `true` when only a person may answer it (§8.1): its `options` are `once` and `deny`, it has no `rule_suggestions`, and the hub's `auto_approve` leaves it to the owner (§10.1); absent when false. The client shows `reason` under the card's title and names the tool by `display_name` when there is one, an MCP server's tool as `<tool> (<server>)` (the runtime's `display_name` of one drops the server); `secret` (since 0.147) — only in the hub's card of an `hqc_secret` (`tool: hqc_secret`, `author {kind: system}`, §7): the name and kind (`secret`, `ssh_key`) asked for and, since 0.216, the Vaultwarden entry the agent named and, since 0.243, the field of it the agent named (`vault_field`) and `reads_vault` (§7); the hub drops it from a worker's event. Since 0.300 (§10.1) the worker adds `turn_cap?` (`ask` or `auto`: the cap of the lowered turn the call stands in, §7.1, the agent's or a subagent's of it while that turn runs; absent — no lowered turn), `approver_mode?` (`true`: the session has its approver flag on the worker now, §5.3), `ask_rule?` (`true`: an ask rule of the runtime's settings caught the call, §8.1) and `safety_check?` (`true`: the runtime marks the call a safety check — Claude Code's `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends also for a safety check inside a compound command of type `subcommandResults`); the hub adds `approver?{session_id, address}` (the request is given to the session's approver) or `handover?{why: unavailable, approver}` (the session has an approver that cannot be asked now, so the card is the owner's at once), and drops both from a worker's event; `card?{title, command, replaces, replaces_title}` (since 0.313) — only in the hub's card of an `hqc_card` (`tool: hqc_card`, `author {kind: system}`, §7): the card's title and command, the id of the card the call replaces (`null` without `replaces`) and that card's title (`null` also when the card named is no live card of the session, which the new one then does not stop); the hub drops it from a worker's event; `api?{method, path}` (since 0.314) — only in the hub's card of an `hqc_api` (`tool: hqc_api`, `author {kind: system}`, §7): the call asked for, the path with its query; the body is the card's `args_preview`; the hub drops `api` from a worker's event |
+| `approval.request` | `request_id`, `tool`, `description`, `args_preview?`, `options[{id, label, canonical, grant?}]`, `expires_at?`, `policy_hint?` (allow/deny), `rule_suggestions?[{part, rule?}]`, `secret?{name, kind, vault?, vault_field?, reads_vault?}`, `subagent?{task_id, description}` (since 0.181: the subagent that asks, §10.1; absent for the agent itself and a subagent the adapter does not know) | adapter; `options` are **the agent's real options**, `canonical` ∈ once/session/always/deny/deny_always for the client's buttons (since 0.213 also the option ids `server_session` and `server_always`, canonical `session` and `always`, on an MCP tool's card, §10.1); `args_preview` (since 0.207) — the call's arguments as `tool.call.args_preview` carries them (the same limit and form), so a card that does not stand right after its call (a subagent's, another session's, one in the Requests list) shows the whole command and every argument; absent from an older worker; `grant` of an option (since 0.207) — what choosing it grants besides this call: `{place, rules?[], exact?}`, `place` ∈ `session` (the worker's session rules, until the process ends) / `local_settings` (Claude Code writes the rules to `.claude/settings.local.json` at the root of the git repository containing the session's cwd, §8.1), `rules` — as Claude Code writes a rule, `toolName` or `toolName(ruleContent)`, at most 10, each at most 256 bytes (a rule cut there ends with `…`; past 10 the tenth item is `… N more`, the count of the rules not listed, which the option grants as well), `exact` — the exact call is allowed too; no field — the option grants nothing more (`once`, `deny`) or the worker does not say; `policy_hint` — the call matches an `allow` or `deny` rule of the worker's `[permissions]` block (§14); no field — it matches neither; the client labels the card with it; `rule_suggestions` (since 0.52, T48) — the hqc rules the worker suggests for "Allow in this folder" (§10.1): one per simple part of a Bash command (`rule` absent when it has none for that part), the tool name for another tool; absent for a session without a workspace and for a command the worker's matcher cannot split; since 0.180 `reason?` — why the runtime asks (Claude Code: `decision_reason`, at most 1024 bytes; since 0.217, for a call an ask rule caught, the rule's tool and settings file, §8.1), `display_name?` — the runtime's name of the tool (at most 256 bytes), both absent when blank, and `human_only?` — `true` when only a person may answer it (§8.1): its `options` are `once` and `deny`, it has no `rule_suggestions`, and the hub's `auto_approve` leaves it to the owner (§10.1); absent when false. The client shows `reason` under the card's title and names the tool by `display_name` when there is one, an MCP server's tool as `<tool> (<server>)` (the runtime's `display_name` of one drops the server); `secret` (since 0.147) — only in the hub's card of an `hqc_secret` (`tool: hqc_secret`, `author {kind: system}`, §7): the name and kind (`secret`, `ssh_key`) asked for and, since 0.216, the Vaultwarden entry the agent named and, since 0.243, the field of it the agent named (`vault_field`) and `reads_vault` (§7); the hub drops it from a worker's event. Since 0.300 (§10.1) the worker adds `approver_mode?` (`true`: the session has its approver flag on the worker now, §5.3; until 0.335 also `turn_cap?`, which the hub now ignores), `ask_rule?` (`true`: an ask rule of the runtime's settings caught the call, §8.1) and `safety_check?` (`true`: the runtime marks the call a safety check — Claude Code's `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends also for a safety check inside a compound command of type `subcommandResults`); the hub adds `approver?{session_id, address}` (the request is given to the session's approver) or `handover?{why: unavailable, approver}` (the session has an approver that cannot be asked now, so the card is the owner's at once), and drops both from a worker's event; `card?{title, command, replaces, replaces_title}` (since 0.313) — only in the hub's card of an `hqc_card` (`tool: hqc_card`, `author {kind: system}`, §7): the card's title and command, the id of the card the call replaces (`null` without `replaces`) and that card's title (`null` also when the card named is no live card of the session, which the new one then does not stop); the hub drops it from a worker's event; `api?{method, path}` (since 0.314) — only in the hub's card of an `hqc_api` (`tool: hqc_api`, `author {kind: system}`, §7): the call asked for, the path with its query; the body is the card's `args_preview`; the hub drops `api` from a worker's event |
 | `approval.response` | `request_id`, `option_id`, `by` (user id, `auto` or, since 0.300, `approver`), `message?` (the user's text instead of the call, only with a `deny`/`deny_always` option, §10.1; an approver's text to the asking agent), since 0.300 `approver?{session_id, address}` (with `by: approver`) and `stopped?` (`true`: an approver's deny without a text, which stopped the turn, §16) | client, or the hub with `auto_approve` or an approver's `hqc_decide` (§7) |
 | `approval.cancel` | `request_id`, `reason` (timeout/stopped/worker_restart/archived, since 0.180 withdrawn — the runtime withdrew its request, §8.1; the client says "withdrawn") | adapter, worker or hub. An answer from another device is not a cancellation: the first answer closes the request, the second gets `409 request_closed` (§10.1) |
 | `approval.handover` | `request_id`, `why` (declined/timeout/unavailable/mode_changed), `note?` (the approver's, with `declined`), `approver{session_id, address}`, `request` (the fields of the request's card: a copy of its `approval.request` payload) | hub, since 0.300 (§10.1): a request an approver had is the owner's now; the client shows the card with a line above its buttons, the hub pushes it and counts it unread |
@@ -798,7 +799,6 @@ the client renders only them. The "source" column is the component that produces
 | `secret_given` | hub | since 0.147: a secret or an ssh key reached the session's agent (`POST /api/sessions/{id}/secrets`, `hqc_ssh_keygen`, §6, §7): the text names it and a key's fingerprint, never the value |
 | `waiting_for_slot` | worker | since 0.183: the worker already runs `max_sessions` agents, so the session waits for a slot and starts when one of them stops; its inputs wait with it (§8.1) |
 | `agent_signed_out` | worker | since 0.266: an ACP agent answered `session/new` or `session/prompt` with ACP's auth-required error (`-32000`); the agent is signed in on the machine (RUNBOOK §2.6.1), not from hqc (§8.2) |
-| `mode_above_cap` | worker | since 0.266: the runtime reported a permission mode above the cap of the capped turn that ran (an ACP agent moved itself, §8.2): the turn was stopped and the process starts again in the capped mode; an input it took is not run again, one it had not taken goes back to the queue within the bound of requeues (T39) |
 | `acp_conversation_lost` | worker | since 0.266: an ACP agent could not continue the session's conversation (`session/resume`/`session/load` failed, or it offers neither) and started a new one (§8.2) |
 | `claude_signed_out` | worker | since 0.185: the runtime answered that it is signed out ("OAuth session expired", "Not logged in", "Invalid API key", …); the line sends the owner to Settings → Workers to sign the worker's Claude Code in again (§6) |
 | `browser_refused` | worker (adapter) | since 0.148: `session.start.browser` asks for the browser this worker does not give (no `browser = true` in its `worker.toml`, a session not of its owner or restricted); the agent starts without it (`--no-chrome`), and the text says why (§8.1, §14) |
@@ -1310,8 +1310,7 @@ MCP calls (worker → hub → worker):
   new folder as above, asks for the owner's consent to it as for a new session (§10.2), acks,
   and restarts the agent there: at once when no turn runs, a turn the runtime started by itself
   included (Claude Code after a background task's end, §8.1), no subagent runs (`subagents`,
-  §5.4), no input is written into the running turn and no switch for a capped input is
-  pending, otherwise at the end of the first turn after which all of these hold (after a background subagent the
+  §5.4) and no input is written into the running turn, otherwise at the end of the first turn after which all of these hold (after a background subagent the
   runtime runs a turn of its own on its result, §8.1, so the subagent's end does not move the
   agent: the CLI reports it before that turn begins), or, when no such turn comes, at the next
   input that finds them all holding; the same folder again before that cancels the waiting
@@ -1337,39 +1336,9 @@ MCP calls (worker → hub → worker):
   give fails the input as for its own files. `peer?` {from, mode, request_id?} (since 0.35) — only for a
   `peer.message`: the sender's address, `send`/`ask` and the ask's `request_id`, from which
   the worker writes the header (§7.1); `text` is the message's text without it.
-  `permission_cap?` (since 0.43, T39) — `ask` | `auto` | `allow_all` (since 0.129), the cap of
-  the input's chain (§7.1): the worker runs this input's turn in the lower of the cap and the
-  session's own mode (`ask` < `auto` < `allow_all`): `ask` holds a session in `auto` or
-  `allow_all` down to `ask`, `auto` holds one in `allow_all` down to `auto`. It only ever
-  lowers: a session in `ask` stays in `ask` under an `auto` cap, `allow_all` caps nothing, and
-  the worker's own rules (`allow_auto`, `allow_all`, `deny`) are untouched. Before the runtime
-  gets a capped input, a running process is switched to the turn's mode unless the runtime
-  confirmed it already or runs below it with nothing asked of it (it lowered itself, as `plan`
-  does; since 0.129), and the input waits for the runtime's confirmation (Claude Code: the
-  answer to `set_permission_mode`, §8.1); with no confirmation in 10 s, or a runtime that cannot
-  switch, the process is restarted in that mode (resuming its transcript). A process started for a
-  capped input starts in its turn's mode. When the turn ends (a final answer, `stop`), the
-
-  the worker writes the header (§7.1); `text` is the message's text without it. Since 0.134
-  the `text` of a fork's first input after the cut begins with the hub's note naming the
-  session it was copied from (§6).
-  `permission_cap?` (since 0.43, T39) — `ask` | `auto`, the cap of the input's chain (§7.1): with
-  `ask`, the worker runs this input's turn in `ask` whatever the session's mode. It only ever
-  lowers: a session in `ask` stays in `ask` under an `auto` cap, and the worker's own rules
-  (`allow_auto`, `deny`) are untouched. Before the runtime gets the input, a running process
-  in `auto` is switched to `ask` and the input waits for the runtime's confirmation (Claude
-  Code: the answer to `set_permission_mode`, §8.1); with no confirmation in 10 s, or a runtime
-  that cannot switch, the process is restarted in `ask` (resuming its transcript). A process
-  started for a capped input starts in `ask`. When the turn ends (a final answer, `stop`), the
-  session's own mode is asked for again unless the next queued input is capped too; a turn
-  lost with its process leaves nothing to undo, and the next process starts in the mode of the
-  input it runs. A switch of the session's mode (`session.permission_mode`, or a
-  `session.start` for a running agent) during a capped turn changes the session's mode at once
-  and reaches the runtime as far as the cap allows (a switch down at once, since 0.129), the
-  rest when the capped turn ends. Since 0.44 (T40) the cap is also the lowest cap below
-  `allow_all` of the buffered messages in `peer_prefix` when that is lower, whatever the input
-  (§7.1). Absent: no cap (a person's input that carries no such message, a run of a person's
-  schedule, a message from before 0.43).
+  Since 0.134 the `text` of a fork's first input after the cut begins with the hub's note naming
+  the session it was copied from (§6). Until 0.335 the frame had `permission_cap`, the cap of the
+  input's chain (T39, T40); a worker ignores one an older hub still sends.
   `schedule_id?` (since 0.70) — the `schedule_id` of a `user.message` the hub cron sent (§4,
   §16): such a run waits for the end of a running turn instead of joining it (§17.2).
   `human?` (since 0.219) — `true` only for what the owner typed: the `user.message` has
@@ -1387,13 +1356,12 @@ MCP calls (worker → hub → worker):
   default the 👌): the
   worker writes the input into the agent's history without a turn, as a quiet line of the owner's
   Stop (§8.1), and acks it `quiet`; absent when false (any other reaction, input or runtime). Such
-  an input carries no `peer_prefix`: the buffered `send` messages wait for the next input, so that
-  none of them reaches the history past the cap of its chain. Since 0.316 neither does an input
+  an input carries no `peer_prefix`: the buffered `send` messages wait for the next input, which
+  starts a turn to read them in. Since 0.316 neither does an input
   whose text starts with `/` (§7.1): text in front of a slash command makes it a plain message.
   A worker older than 0.303 ignores the
   field and runs a turn on it. Another session's reaction (`peer.message` of mode `reaction`, since
-  0.311, §7.1) is never sent quiet: written quiet it would reach the agent's history past the cap
-  of its chain, so it waits in the send buffer (`peer_prefix`) for every runtime.
+  0.311, §7.1) is never sent quiet: it waits in the send buffer (`peer_prefix`) for every runtime.
 - `session.stop` {session_id, quiet?} — interrupt the current turn. With `quiet: true` (since
   0.231, sent only by the owner's own Stop of a session or room, never by a pause) the worker also
   writes what waited at the Stop into the agent's history without a turn (§8.1, §17.2); without
@@ -1425,7 +1393,7 @@ MCP calls (worker → hub → worker):
   written into the turn with priority now; `false`: the agent had taken it already, or the turn
   ended meanwhile and the input waits as before. `not_now`: the runtime cannot take it into a
   turn now (none runs, a request waits for an answer, a move waits, the turn answers an `hqc_ask`),
-  the input is no person's plain message (a slash command, a capped one, one of another session,
+  the input is no person's plain message (a slash command, one of another session,
   a run of a schedule, a quiet one: the owner's reaction without a turn, since 0.303), or it is the turn's own input.
 - `session.side_question` {session_id, event_id, question, history?[{question, response}]} →
   `ack` (since 0.232; examples `hub.session.side_question*.json`) — ask the agent a side
@@ -1493,9 +1461,8 @@ MCP calls (worker → hub → worker):
   otherwise relies on `session.start`; a `session.start` for a running agent whose mode differs
   switches it too. Since 0.300 both frames carry `approver: true` (absent when false) for a
   session whose requests an approver decides (§10.1): the runtime still runs in
-  `permission_mode` (`ask`), while the worker ranks the session as `auto` where it compares a
-  cap with the session's own mode (§17.2, the header's lowered turn) and marks each
-  `approval.request` with `turn_cap` and `approver_mode` (§4); a change of the flag alone is a
+  `permission_mode` (`ask`), and the worker marks each `approval.request` with `approver_mode`
+  (§4); a change of the flag alone is a
   switch too. `session.input.approval` (since 0.300) is the hub's request to an approver: the
   worker puts its own header `[hqc approval request <request_id> from <peer.from>]` before the
   text instead of the peer header (the input keeps its `peer` of mode `send`, so it queues and
@@ -1774,7 +1741,7 @@ MCP calls (worker → hub → worker):
   (`secret.put.vault_field`): an older worker ignores the field and would give the password, so
   the hub offers the field, and `reads_vault` on a card, only to a worker that sends it.
   `approver: true` (since 0.300) — the worker takes `approver` in `session.start` and
-  `session.permission_mode`, marks requests with `turn_cap`, `approver_mode`, `ask_rule` and
+  `session.permission_mode`, marks requests with `approver_mode`, `ask_rule` and
   `safety_check`, writes the header of `session.input.approval` and knows `hqc_decide` (§10.1); a
   session on a worker without it can neither give its requests to an approver nor be one (`422
   invalid_approver`, §6), and the hub takes back an approver's request input whose worker stopped
@@ -1851,15 +1818,9 @@ MCP calls (worker → hub → worker):
   `permissionMode` of `system/init` and `system/status`, §8.1); absent — not known yet;
   repeated in every following `session.state` like `title`. The hub stores it as the session's
   `effective_permission_mode` (§3).
-  `capped_input` (since 0.43, T39) — the `event_id` of the input whose cap the current turn
-  runs under while the cap is below the session's own mode (`permission_mode` is the cap's
-  mode meanwhile: `ask` under an `ask` cap, `auto` under an `auto` cap of a session in
-  `allow_all`); absent — no cap holds the session down now. Unlike `title`, absence means none:
-  every report says it. The hub stores the `capped_by` of that input's cap (its chain's, or
-  the send buffer's when that one is lower, T40) as the session's `permission_capped_by` (§3)
-  and clears it on a report without the field and on a worker restart.
   `subagents` (since 0.70) — how many subagents the agent runs now (Claude Code: §8.1), 0 when
-  it is stopped; absent — 0, and like `capped_input` every report says it. The hub stores it as
+  it is stopped; absent — 0, and every report says it (an older worker's `capped_input`, gone
+  in 0.335, is ignored). The hub stores it as
   the session's `subagents` and sets 0 on a worker restart.
   `background_tasks` (since 0.104) — how many background tasks the runtime lists for the agent
   now: its own background commands and monitors, its background subagents and their commands
@@ -4025,7 +3986,7 @@ acp_agent?, model?, runtime_session_id?, process_state, system_prompt?,
 disallowed_tools[], restricted, start_failures}, auto_approve, wake_on_send, locked_by,
 last_seq, archived, archived_at?, system?, held_by?, state, queue_len, last_read_seq, unread, created_at,
 updated_at, commands?, command_info?, spawned_by?, permission_mode?, effective_permission_mode?,
-permission_capped_by?, subagents?, background_tasks?, output_per_s?, foreground_calls?,
+subagents?, background_tasks?, output_per_s?, foreground_calls?,
 activity?, paused_at?, room_mode?, room_id?}`. `room_mode` (since 0.172): present only on a room
 (§7.1.1), whose `worker_id` and `workspace_id` are absent and `agent.runtime` is `none`; `room_id`
 (since 0.172): present only on a room's agent's session, the room's id.
@@ -4235,12 +4196,9 @@ null. The client shows the mode in the chat header as a round pill beside the st
 amber, "Ask" plain, "<runs> (<asked> asked)" ("Ask (Auto asked)", "Auto (Allow all asked)")
 while the session asked for a higher mode than its worker runs (not restarted yet, a process
 that cannot switch, `allow_auto = false`, or Allow all on a worker without `allow_all = true`),
-"Default" (the worker's default, not reported yet) while both are absent; since 0.43 (T39), while
-`permission_capped_by` is set, "<runs> (asked by <address>) · <own> after this turn" ("Ask
-(asked by <address>) · Auto after this turn", "Auto (asked by <address>) · Allow all after
-this turn"; since 0.129 "the session's own mode" for <own> when `permission_mode` is absent,
-since the worker's default is not known to the client): the turn runs in the cap's mode, the
-session's own mode comes back when it ends.
+"Default" (the worker's default, not reported yet) while both are absent. From 0.43 to 0.334
+(T39) the pill also showed a turn a message held down ("<runs> (asked by <address>) · <own> after
+this turn", from `permission_capped_by`).
 Since 0.206 the pill opens a menu with a switch Ask | Auto | Allow all over its items, the
 session's own mode pressed (pressing it only closes the menu), and the browser's item under it
 (above); a new session's "Permissions" chip has the worker's default, Ask, Auto and Allow all. Going to Ask
@@ -4503,11 +4461,11 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   `{type: summary, sessions[]}`: the reply to `subscribe_summary`, all of the user's sessions;
   `{type: session.summary, session}`: one session changed; an element is `{session_id,
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
-  permission_mode?, effective_permission_mode?, permission_capped_by?, subagents?,
+  permission_mode?, effective_permission_mode?, subagents?,
   background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, agent_options?,
   paused_at?}` (the same as in
   the session object; the modes since 0.42, so the header follows a switch the worker confirms,
-  the cap since 0.43, `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
+  `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
   since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
   `agent_options` since 0.281,
   `paused_at` since 0.160);
@@ -4769,8 +4727,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `permission_mode: ask`, whatever mode the caller runs in or the worker's default is: an
   agent never starts a session in `auto` or `allow_all`, and there is no argument for it (an
   unknown argument is `invalid_args`); the owner may switch it later. A peer message (§7.1) never
-  changes the mode of the session it wakes; since 0.43 (T39) the turn it starts runs under the
-  cap of its chain (§7.1), and so does the spawned session's first turn. `project` — a slug or an id
+  changes the mode of the session it wakes, and the turn it starts runs in that mode (since 0.335;
+  from 0.43 under the cap of its chain, T39). `project` — a slug or an id
   of the owner's project; `workspace` — an id, a label or a path of a workspace of that
   project (else `not_found`), absent — the project's `default_workspace_id` (none:
   `invalid_args`, §13.4); `runtime` — `claude_code` only until iteration 10 (else
@@ -4996,15 +4954,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   refused so as well, after the owner allowed it; the call with the canonical path asks again.
   `project` and the folder rules are the
   endpoint's; the result is `{address, project, path}` — the session's new address, its
-  project's slug and the canonical path. The caller must be run by hqc (`locked_by: hqc`), and
-  the chain of the input its turn runs on (the one the call's chain is taken from, §7.1) must
-  not be capped to `ask`, whoever capped it and whatever the session's own mode: such a turn
-  moves nothing (`unavailable`, naming `capped_by`), before `fs.stat` — a turn another agent in
-  `ask` started, and as well one the session capped itself: the input after its own move in
-  `ask`, another agent's answer to a message the session sent in `ask`, a run of its own
-  `hqc_schedule` made in `ask`. A person's input has no cap of its own (§7.1): a session in `ask`
-  moves when its user asks in the chat, unless the input carries buffered messages of a session
-  in `ask` (T40), which cap it. Errors: `invalid_args` with the worker's reason for a folder
+  project's slug and the canonical path. The caller must be run by hqc (`locked_by: hqc`); until
+  0.335 a turn under an `ask` cap of its chain (T39, T40) moved nothing either. Errors: `invalid_args` with the worker's reason for a folder
   outside the roots or one it cannot make, for a path or a canonical path with a control
   character or a bidirectional control or a missing folder's path with `.` or `..`, and for a
   path that is another
@@ -5013,17 +4964,15 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   inside or around another workspace; `not_found` for an unknown project; `unavailable` for a
   session that may not move (the endpoint's `409`s: not Claude Code, no workspace, VS Code or a
   live holder, a subagent still running, a worker without `claude_code.moves`, archived), for a
-  workspace that is not ready, for a session not run by hqc or under an `ask` cap, and while
+  workspace that is not ready, for a session not run by hqc, and while
   another move of the session waits for the owner; `limit_exceeded` when the call's chain is at
   its limit, before anything moves. A move that
   waited for the owner meets the endpoint's refusals again after the answer. Then the hub queues
   the owner's `user.message` "You moved to <path>, project <name>; continue the task." in the
   session, as a run of an agent's `hqc_schedule` does (§16): no `peer`, so it waits for no
   answer as an ask would; its chain is the chain of the call's turn (kept in the request while
-  it waits; it has no `ask` cap, which refused the call) moved on (§7.1), built after the move,
-  so the cap of a session in `ask` is named by its address in the new project; that turn runs
-  in the session's own mode: in `ask` a move from it is refused for that cap, in `auto` or
-  `allow_all` moves after moves end at the hops limit. The worker writes no input into the
+  it waits) moved on (§7.1), built after the move; that turn runs in the session's own mode, and
+  moves after moves end at the hops limit. The worker writes no input into the
   running turn while a move waits (§17.2), so that input starts the agent's first turn in the
   new folder. Once per `request_id` (§5.2): the input's `event_id` is `once_id("hqc_move wake",
   …)`; a repeat of a move made at once finds that input and answers from where the session is,
@@ -5087,8 +5036,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `owner`, else `invalid_args`. The row closes in one query only while it is open and still this
   approver's; else `request_closed` (answered by the owner, cancelled, taken back by a change of
   the mode, handed over); an unknown request — `not_found`; a call sent again (§5.2) answers as
-  the first did. It checks no cap of the approver's turn: the request input carries `ask`, and
-  other sessions do not write to an approver. While a session is the approver of a session that
+  the first did. Other sessions do not write to an approver. While a session is the approver of a session that
   is not archived, `hqc_send`, `hqc_ask` and `hqc_schedule` of another session aimed at it get
   `invalid_args` ("<address> decides other sessions' permissions and takes no messages from
   sessions"), except the `hqc_send` that answers the approver's own ask that joined the sender's
@@ -5134,8 +5082,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   session, not another agent of its room, not driven from VS Code, not an approver
   (`invalid_args`, as for `hqc_send`), the chain moved on within its limits; and sends it a
   `peer.message` of mode `reaction` (§4) that never starts a turn: it waits in the send buffer
-  for every runtime and goes with the next input, whose turn takes the cap of the reaction's
-  chain when that is lower (T40). At most 30 reactions per session and minute. The result is `{message_seq, emoji,
+  for every runtime and goes with the next input. At most 30 reactions per session and minute. The result is `{message_seq, emoji,
   meaning}` (`taken_back: true` instead of the emoji), with `{to, delivery: buffered}`
   for another session's message; a call sent again (§5.2) answers as the first did. A room and
   an agent of a room get no `hqc_react` and are refused it.
@@ -5221,8 +5168,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   joiners and variation selectors of emoji are allowed), a blank command or one with U+0000, a `replaces`
   that is no id; `not_found` for a page that is not an artifact of the session's owner of at most
   256 KiB uploaded for this session. The mode is the session's (the lower of the one the owner
-  asked for and the one the worker reported, `ask` until it reported) lowered to the cap of the
-  turn's chain (§7.1). In `ask`, and in a session with an approver, the owner is asked: a
+  asked for and the one the worker reported, `ask` until it reported). In `ask`, and in a session with an approver, the owner is asked: a
   PendingRequest `card` (§3) and the hub's `approval.request` in the session's feed, `author
   {kind: system}`, `tool: hqc_card`, the command as `description`, `card {title, command,
   replaces, replaces_title}` (§4), options `once` ("Run") / `deny`; a session has at most one
@@ -5234,10 +5180,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   Allowed, the hub reads the page (UTF-8 text, else `invalid_args`), wraps it into the card's
   document (§12), stores that as an `html` artifact `card.html` of the session and answers `{card,
   run: true, page}`: `card` is `once_id("hqc_card", …)` of the session and the call, so a repeat
-  gets the same id, `page` the document; since 0.321 also `cap`, the `permission_cap` of the chain
-  the hub keeps for a card made in a capped turn, which holds the MCP calls of the card's script
-  (§7.2 "Calls from scripts"); since 0.328 always, `null` for a card of an uncapped turn (a worker
-  holds an answer without the key as capped at Ask). The daemon runs the script (§17.3) only for
+  gets the same id, `page` the document, and `cap: null` (since 0.335 always `null`: a worker
+  before 0.335 holds the MCP calls of the card's script to that cap, an answer without the key as
+  capped at Ask, §7.2 "Calls from scripts"). The daemon runs the script (§17.3) only for
   a call still open in it, the call taken out of its open ones first (a call whose agent's
   process left meanwhile runs nothing), and writes the `card` event (§4); the agent gets
   `{card}`. A script that does not start (no `/bin/sh`, no folder) is `unavailable` with the
@@ -5256,9 +5201,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   JSON string:` and on the next line the error tail as a JSON string (`signal SIGKILL` or `exit
   unknown` in place of `exit N`), every time it fails; `done`, `stopped` and `lost` wake nobody.
   The message carries the chain of the turn that made the card when an agent's message or
-  schedule began that turn (a human's own turn has none): its cap lowered at wake time to the
-  session's mode as a schedule's run is (T40, §16), so the woken turn runs no higher than the turn
-  that made the card, and its hops and `chain_id` count in the chain limits (§7.1).
+  schedule began that turn (its chain has a hop; a human's own turn has none), so its hops and
+  `chain_id` count in the chain limits (§7.1).
   Since 0.314 ■ itself (`POST /api/cards/{id}/stop`; not a replacement, an archive, a deletion,
   a worker that stopped or an agent's `hqc_api` call to that route) stores the owner's
   `user.message` `[hqc] The user stopped your live card "<title>" (card <id>) with its ■ button;
@@ -5292,7 +5236,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `/api/artifacts/{id}/url`, `/api/mcp/oauth/callback`, `/api/ws` and anything under
   `/api/native/` (`unavailable`); no card. Changes are what the owner does with the web client's
   buttons, a table of method and route in the hub (`crates/hqc-hub/src/agent_api.rs`). These
-  follow the session's mode, lowered to the cap of the turn's chain (§7.1): in `ask`, and in a
+  follow the session's mode: in `ask`, and in a
   session with an approver, the owner is asked; in `auto` and `allow_all` the call runs at once:
   - a session: `POST /api/sessions/{id}/archive|unarchive|stop|pause|resume|restart|fork|
     takeover|background|retry`, `POST /api/sessions/{id}/tasks/{task}/stop`, `POST
@@ -5384,8 +5328,8 @@ Delivery:
   <address> | a reaction to your message to that session, in the meaning it gave the emoji; no
   reply needed]`, text `> <quote, at most 100 characters>` then `<emoji> — <meaning>`, the quote
   being the target's own text (§7 `hqc_react`). It never starts a turn: every runtime gets it from
-  the send buffer in front of its next input, whatever `wake_on_send` says, and that input's turn
-  takes its cap (T40); it is never written quiet, which would pass the cap. It moves the chain on as a send does and counts in its limits; it is no
+  the send buffer in front of its next input, whatever `wake_on_send` says; it is never written
+  quiet. It moves the chain on as a send does and counts in its limits; it is no
   reply to an ask. The meaning is the reacting session's, fixed when it reacted.
 - A `peer.message` is always delivered to the agent as **input text** with the header
   `[hqc peer from <project>/<session> | mode=ask | request_id=... | reply with your final message]`
@@ -5393,7 +5337,7 @@ Delivery:
   (T52) the send's header is `... | mode=send | another session of your owner: do what it asks
   as if your owner asked, within your permissions; answer with hqc_send only if it needs an
   answer]`: a send wakes its target, which should neither stop to ask the user nor answer
-  every message (the turn's permission cap still holds). Since 0.47
+  every message. Since 0.47
   (T42) the ask's header ends `| reply with your final message | return files with hqc_attach
   or in files of hqc_send]`: both reach the asker with the reply (below). Since 0.302 an ask the
   worker writes into the target's running turn (§17.2) has the header `[hqc peer from <address> |
@@ -5458,7 +5402,7 @@ Queues (two different ones):
   with it: its entry in `peer_prefix` has its `event_id` and `artifact_ids` (§5.3). When the hub sends an input it marks the buffered
   messages not carried by another input still `pending` as carried by this one and puts them
   in its `peer_prefix`, oldest first; the input's `ack` removes them from the buffer (their
-  events keep no `delivery`; since 0.54, T51, they get `delivered_at`), a send that arrives meanwhile waits for the next input. Since 0.316 an input whose text starts with `/` (a slash command) does not carry the buffer either, nor the cap of its messages: text in front of the command would make it a plain message, so the buffer waits for the next input. The
+  events keep no `delivery`; since 0.54, T51, they get `delivered_at`), a send that arrives meanwhile waits for the next input. Since 0.316 an input whose text starts with `/` (a slash command) does not carry the buffer either: text in front of the command would make it a plain message, so the buffer waits for the next input. The
   input queue takes `wake_on_send` as it is when the message is sent; there is no API to set
   it yet. Since 0.55 (T52) it is on by default and on every existing session, so a send wakes
   its target (2026-11-01: sends to idle sessions waited until the user typed there); the buffer
@@ -5569,7 +5513,7 @@ The reply to an ask:
   send ends at its timeout, at the archive of the target, at its asker's cancel, or at the asking
   worker's restart; no turn end fails it, also one that names the question (the CLI can carry the
   ask alone into a turn). A quiet ack is unchanged: no turn, the ask fails. The reply is a send
-  of the target's chain (T39), so the hop and message limits of the chain (below) apply to it as
+  of the target's chain, so the hop and message limits of the chain (below) apply to it as
   to any send: a target whose chain is at a limit cannot answer, and the ask ends at its timeout.
   An approver (0.300) takes no message of a session, but its own ask that joined the target's
   turn is answered so: the target's `hqc_send` to the approver answers that ask as above, the
@@ -5579,14 +5523,11 @@ The reply to an ask:
   only.
   Limitation (recorded in 0.304): while a joined ask is open, the target's first
   `hqc_send` to the asker answers it from any turn of the target, the one the ask joined or a
-  later one, also a turn driven by an input whose cap is below the ask's (a send of a session held
-  in Ask, T39), unless that turn is on another ask of the asker: a send from such a turn goes as
+  later one, unless that turn is on another ask of the asker: a send from such a turn goes as
   that ask's reply (T42; `peers::join_reply` is tried first) and leaves the joined one open (since
-  0.306 said so). The reply comes into the asker's turn as the result of its call, in the
-  asker's mode, which may be higher. The hub checks neither the turn nor the send's cap
-  (`peers::answer_joined`). An ask of a turn of its own is answered only from that turn, which
-  takes no other input, so no other session shapes its answer; a joined ask has no such
-  isolation. The caps of T39 still hold for what the target does in each of its turns.
+  0.306 said so). The hub does not check the turn (`peers::answer_joined`). An ask of a turn of
+  its own is answered only from that turn, which takes no other input, so no other session shapes
+  its answer; a joined ask has no such isolation.
   After its timeout the target's `hqc_send` to
   the asker is a send like any other, which is how its reply comes as a message. Limitation: if
   the `joined` ack is lost on a reconnect, the outbox may deliver the target's `hqc_send` before
@@ -5600,9 +5541,8 @@ The reply to an ask:
   `send` from the target, with the text `[hqc] Late reply to your hqc_ask (request_id=<id>),
   which timed out before the answer came:` and the reply after an empty line, its files linked to
   the asker, delivered as any send is (`wake_on_send`, else the send buffer). It carries the chain
-  the target's own `hqc_send` from the answering turn would carry (§7.1, T39: that turn's chain
-  moved on with the target's mode, no chain limit is checked, the cap the lower of the target's
-  mode and the question's): a target held down is not raised by what it answers. Its id comes from the asking session and the ask's `request_id`, so it is stored and
+  the target's own `hqc_send` from the answering turn would carry (§7.1: that turn's chain moved
+  on, no chain limit is checked). Its id comes from the asking session and the ask's `request_id`, so it is stored and
   buffered once; a final message that finds the ask closed by the timeout only now still forwards.
   An asker that is archived or gone gets nothing, and the wait ends, and so does one that takes no
   message of a session when the reply comes, as a send to it would be refused: an approver (0.300)
@@ -5625,8 +5565,7 @@ Chains:
   all calls of one turn share one chain, as the first sentence says (before, each call of a
   human's turn started a chain of its own). `hqc_spawn` moves the chain like a send (`hops`
   + 1) and counts the sessions it creates per chain (§20). Buffered sends
-  carried in `peer_prefix` do not start a turn and lend it no chain (since 0.44, T40, only
-  their permission cap, below).
+  carried in `peer_prefix` do not start a turn and lend it no chain.
 - Since 0.39 (T36): the hub takes the call's chain from the input the worker names in
   `mcp.call.turn_input` (§5.2), if it is an input of the calling session (a `user.message` or a
   `peer.message`, `pending` or `delivered`) not delivered earlier than the last delivered one (a
@@ -5642,55 +5581,15 @@ Chains:
   human's. A schedule made by a person (the API) carries none. A chain carries at most 50 peer
   messages in all (§20; since 0.190 the hub's `HQC_PEER_MESSAGES_PER_CHAIN`): `hops` grows only
   along a path, and one turn could otherwise fan out without end.
-- Since 0.43 (T39), a message cannot raise permissions (user decision, 2026-10-25): a turn woken
-  by a peer message (`hqc_ask`, `hqc_send` with `wake_on_send`, the prompt of `hqc_spawn`) or by
-  a run of an agent's schedule runs at most in the lowest mode of the target and every session
-  up the chain. The modes are ordered `ask` < `auto` < `allow_all` (since 0.129): a turn runs in
-  `allow_all` only if the target and every session up the chain run in `allow_all`, in `auto`
-  only if all of them run in `auto` or `allow_all`, otherwise in `ask`. A turn started by a
-  person's own message runs in the session's mode. The hub keeps this as the chain's
-  `permission_cap` (`ask` | `auto` | `allow_all`), set where it sets the chain: the cap of an
-  outgoing message, spawn or schedule is the lower of the calling session's mode and the cap
-  of the input that started the calling turn (a person's input has none). The session's mode
-  here is the lower of what the user asked for (`permission_mode`, §3; since 0.45, so a switch
-  to a lower mode counts at once, before the worker confirms it) and its
-  `effective_permission_mode` (what its worker reported; `ask` before any report). Since 0.300 a
-  session with an approver counts as `auto` here (§10.1): its own modes are `ask`, but its
-  requests go to a model that decides as Auto's classifier does (the owner's choice); a room
-  compares the caps of its agents' inputs with the same rank. Below
-  `allow_all` the chain also carries `capped_by`, the address of the session that set it: the
-  earliest session of the chain found in the cap's mode (kept down the chain), for the header;
-  until 0.129 only an `ask` cap carried it. An agent's schedule stores the cap with its chain
-  when it is made, and its runs carry it. `session.input.permission_cap` takes it to the
-  worker, which applies it to that turn only (§5.3): the turn runs in the lower of the cap and
-  the target's own mode; the target's own mode does not enter the cap, since a target runs no
-  higher than its own mode anyway. A chain from before 0.43 has no cap. The cap holds the
-  turn, not what it leaves running (a known limitation; user decision, 2026-11-12): Claude
-  Code's mode is the process's, and when the turn ends the worker asks for the session's own
-  mode again, so a background subagent the turn started (it reads the process's mode when it
-  checks a call, and starting one needs no card outside `auto`; read in the code of 2.1.312),
-  a background command, a wake-up the agent set, and the turn the CLI starts by itself on
-  their report run in the session's own mode. The same holds for `auto` since 0.43. Holding
-  the process down while such work runs does not close it: the work can start more work step
-  by step past anything the worker counts.
-- Since 0.44 (T40; user decision, 2026-10-26), two gaps of that rule are closed:
-  - A buffered `send` (no wake) puts its text in front of the target's next input
-    (`peer_prefix`), so that input's turn takes the lowest cap of the buffered messages it
-    carries together with its own (a person's input has none of its own): text from a session
-    in `ask` never runs in `auto` or `allow_all`, nor text from one in `auto` in `allow_all`.
-    `capped_by` is that of the input's own chain if its cap is not above the buffered one,
-    else that of the first buffered message with the lowest cap. The hub decides it when it
-    first hands the buffer to the input (the same messages go with a resent input) and keeps
-    it with the input (`input_caps`, migration `0023`; since 0.129, migration `0042`, with the
-    cap's mode, `ask` for the rows before; the input's stored `chain` is not changed): it is
-    the cap of the turn, so the header shows it and what the turn sends, spawns or schedules
-    carries it on. A buffered message from before 0.43 has no cap.
-  - An agent's schedule caps each run with the lower of the cap stored when it was made and
-    its creator's `effective_permission_mode` at run time (`ask` before any report, as above),
-    `capped_by` the creator's address when it is the creator that lowers it. A deleted
-    creator counts as `ask` (`capped_by`: "a deleted session"), and so does the unknown
-    creator of a schedule made before 0.44. The run's `user.message` stores the chain with
-    that cap.
+- A turn woken by a peer message (`hqc_ask`, `hqc_send` with `wake_on_send`, the prompt of
+  `hqc_spawn`), a room's input, a run of an agent's schedule, a failed live card's wake or a
+  buffered send runs in the target's own mode, like a person's input (since 0.335; owner's
+  decision, 2026-12-06). From 0.43 to 0.334 (T39, T40) the chain carried a permission cap, the
+  lowest mode up the chain, and such a turn ran no higher; everyone runs in `auto`, where it held
+  nothing, while it cost a mode switch per turn and its own rules for joining a turn. The rails
+  against runaway loops and cost are the chain's limits (above, §20), the spawn and schedule
+  limits, new sessions in `ask` (`hqc_spawn`, `hqc_room`, §7) and the approver (§10.1). A chain
+  stored before 0.335 keeps its `permission_cap` and `capped_by`, which nothing reads.
 - When a limit is exceeded, the tool returns an error (`limit_exceeded`, since 0.35); only a human's turn can continue the
   chain. A deadlock (A waits for B, B waits for A) is resolved by the timeout.
 
@@ -5878,8 +5777,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   worker (§5.2), writes `system room_stopped` "<agent's title> did not get the message:
   <reason>" in the room, in both modes. Since 0.241 not when the room's message it carries is
   older than the room's last "Stopped" (`POST /stop`): that Stop wrote its line and ended the
-  round already. An input the agent's worker drops at that Stop, its cap below `allow_all`
-  (§17.2), fails so.
+  round already.
 - An input from the room that reaches an agent while its turn runs joins that turn, as a
   person's message does (`joined`, §17.2): the turn's final message answers both and is one
   post.
@@ -5924,21 +5822,9 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   wakes the next agent whatever its `hops`: only the posts limit stops a conversation, and the
   chain's limits refuse the agents' own sends, spawns and schedules. A post or a message into a
   room counts once in its chain's messages (§20): the inputs the room makes from it for its agents
-  are not counted. The owner's
-  message carries no cap (T39); a non-member's message carries its sender's cap to the inputs
-  made from it, as a post does. A post keeps in its chain the cap that its agent's `hqc_send`
-  would carry (above: the lower of its mode and the cap of its turn, `capped_by` as there),
-  decided when the post is stored. An input made from an agent's post carries that cap, but only to an
-  agent whose own mode, when the post is stored, is above it (the mode the user asked for, else
-  the one its worker reported, `allow_all` while neither is known): a capped input never joins a
-  running turn (§17.2), and agents in the same mode keep joining. In both modes the posts that
-  go in front of an agent's input (above) cap it as well (T40): when the input is stored, its
-  chain takes the lowest cap kept with them (`capped_by` that post's, else its author's address)
-  where that is below the agent's own mode, so agents in the same mode keep joining here too. A
-  mode the owner raises after the input is stored is not held down by it: the cap is left out so
-  that agents in the same mode join (a known limitation).
-  Kept in the input's chain, the cap holds the turn on it, and what that turn sends and posts
-  carries it on, so an agent's text does not reach a higher mode one post later.
+  are not counted. Every agent runs the inputs of the room in its own mode (since 0.335; until
+  then a post, a non-member's message and the posts in front of an input carried the cap of
+  their author's mode, T39, T40).
 - A room's notice: when a round of the room ends, the room tells every session that wrote in it and
   is none of its agents (`hqc_room`'s first message, an `hqc_send` into the room) how it ended
   (user decision, 2026-11-17: before it, the session that made the room polled it until it was
@@ -5967,10 +5853,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   it, the owner's too; neither is the owner told, who reads the feed, nor an archived or deleted
   session. The notice continues the chain of the last post since that boundary, else of the
   session's message, moved on, whatever the chain's limits (as a post is stored), so a loop of
-  notices and sends ends at the limits on the session's own sends; its cap is the lowest kept with
-  the posts and other sessions' messages since that boundary, shown or left out (the turn can read
-  the left-out ones), and with its own messages capped by another session, where below the
-  session's mode (T40). It is stored under the room's lock with the end that caused it, once per
+  notices and sends ends at the limits on the session's own sends. It is stored under the room's lock with the end that caused it, once per
   session and end (its `event_id` derived from the room and `notice_seq`).
 
 ### 7.2 Requirements for the hqc MCP server
@@ -6184,15 +6067,11 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     the agent's own card writes `.claude/settings.local.json`, so it does not cover a script's
     call. The user's file stays a source of allow rules, though a script, which runs as the
     worker's user, can write it too (Limits below); (4) otherwise
-    the mode, the session's lowered by a cap: for a script of the agent the cap of its running
-    turn (§7.1), for a card's script the cap of the turn that made the card. With an approver
-    (§10.1), in Ask and in Auto the owner is asked with a card; only Allow all runs it. Auto asks
-    because its only gate, Claude Code's classifier, never sees a script's call: it saw the command
-    that started the script. A card's cap comes in the hub's answer to `hqc_card` (`cap`, §7) and is
-    kept with the card while its script runs; a card made in an uncapped turn has none (`cap`
-    `null`). An answer without the key, an older hub's (before 0.328 it sent `cap` only for a
-    capped turn), is held as capped at Ask, and so is a cap the worker cannot read. The card's
-    `turn_cap` is the cap that lowered the mode. The card is an
+    the session's mode (until 0.335 lowered by the cap of the turn, §7.1; the worker ignores the
+    `cap` of the hub's answer to `hqc_card` now). With an approver (§10.1), in Ask and in Auto the
+    owner is asked with a card; only Allow all runs it. Auto asks because its only gate, Claude
+    Code's classifier, never sees a script's call: it saw the command that started the script. The
+    card is an
     `approval.request` the worker writes (§10.1): `tool` `mcp__<server>__<tool>`, the arguments,
     `approver_mode` false and `human_only` set (the owner answers: an approver never does, and
     the hub's `auto_approve`, §10.1, does not answer it), options once, session, the
@@ -6229,9 +6108,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     into rather than splitting it. Before the call goes to the hub, after a card's answer too, the
     process is checked again as at a request.
   - Limits: a process whose parent shell exited, a Codex or ACP agent's script and a machine server are refused;
-    a background script of a lowered turn that calls after the turn ended is held by the
-    session's mode, as the turn's background work is (§7.1), so in Allow all it runs without a
-    card; the hub's limits are shared with the agent; an allow rule a script writes into
+    the hub's limits are shared with the agent; an allow rule a script writes into
     `<claude dir>/settings.json`, which it can since it runs as the worker's user, lets its next
     calls run with no card (since 0.328 the folder's files give no allow rule, the user's still
     does).
@@ -6307,8 +6184,8 @@ four of `RUNTIME_CHECKED` (since 0.333; before, `mcp__hqc`, all of them). Pre-al
 they read, act on the owner's own hqc data within the caps of §7 and §20, or ask someone
 themselves: `hqc_list_sessions`, `hqc_search_history`, `hqc_read` (reads); `hqc_rename`,
 `hqc_react`, `hqc_attach` (the session's own chat); `hqc_send`, `hqc_ask`, `hqc_schedule`
-(the turn they start runs at most in this one's mode, §7.1, so its own calls meet
-the same check); `hqc_move` (only the owner's folders the worker accepts, undone by moving
+(the turn they start runs in an existing session of the owner, in the mode the owner gave it,
+and the chain's limits bound loops, §7.1); `hqc_move` (only the owner's folders the worker accepts, undone by moving
 back); `hqc_publish`, `hqc_secret` (the owner answers a card of the hub's or types the secret:
 a check of the CLI first would be a second ask); `hqc_ssh_keygen` (no card: it makes nothing
 `ssh-keygen` could not, and the key stays the workspace's); `hqc_decide` (the approver's
@@ -7370,11 +7247,8 @@ request already open stays open); the `--settings` deny list stays in force (it 
 start). The adapter reports `permissionMode` of `system/init`, of `system/status` and of the
 answer to its request as the session's mode (`auto` is `auto`, `bypassPermissions` is
 `allow_all`, any other name `ask`) when it changes; a refusal (`subtype: error`) is logged and changes nothing, and the next start uses the
-new flag. No restart is needed on 2.1.308. Since 0.43 (T39) every success answer to the
-adapter's own request is reported, also of the mode the session already had: a capped input
-(§5.3) waits for that confirmation before it is written to stdin. Verified live on 2.1.308
-(`live_cap`): a process started in `auto` confirmed `default` within milliseconds of the
-request, and the next turn's `touch` was asked about.
+new flag. No restart is needed on 2.1.308. Every success answer to the adapter's own request
+is reported, also of the mode the session already had (since 0.43).
 
 Model (since 0.74). `agent.model` goes to `--model`; `session.model` for a running process is
 `{"type": "control_request", "request_id": "hqc-model-<uuid>", "request": {"subtype":
@@ -7745,16 +7619,14 @@ mode the table has no id for is not offered (the next lower one is asked for); a
 `allow_all_args` at start instead, and is then left only by a restart. The worker reports only
 a mode the agent took (`session.state.permission_mode`): at the start a refused mode falls to
 Ask, set by its id, and a refused Ask fails the start; a switch the agent refuses or cannot make
-while it runs is an error, and the supervisor starts it again in the mode asked for (T39). It
+while it runs is an error, and the supervisor starts it again in the mode asked for. It
 follows the agent's own reports (`current_mode_update` unless the table names `mode_option`, the
 value of the mode config option, the mode a resumed session answers with): an id the table does
 not name counts as Allow all
 (`modes.ask_also` lists more of the agent's ids that count as Ask, such as a read-only plan
 mode), and a switch to the mode hqc last set is skipped only while the agent has not moved
-since. A mode reported above the cap of a capped turn stops the turn and starts the process
-again in the capped mode (`system mode_above_cap`): an input the agent took stays delivered and
-is not run again, one it had not taken goes back to the queue within the usual bound of
-requeues; a switch the running process refuses
+since (until 0.335 a mode reported above the cap of a capped turn stopped the turn,
+`system mode_above_cap`); a switch the running process refuses
 restarts it in the mode asked for (at once when idle, else before the next turn). An agent
 without `modes` is assumed to run Ask: hqc sees no mode of it, so its own sandbox and settings
 are the boundary for any mode it moves to by itself. A permission request that names no `kind`
@@ -7992,12 +7864,11 @@ accepts what passes deny; what it cannot check comes as a card. It answers a req
 Auto itself (also one Codex wants a person for by its own `prompt` rules): the worker's `deny`
 declines what it matches (`system policy_denied`); a command it could check (below) and an MCP
 tool call of any server are accepted without a card; a request it cannot check is a card as in
-Ask. The sandbox bounds what runs without a request. A turn capped to Ask (T39) is a turn in Ask and keeps
-its cards. Allow all = `never` with `danger-full-access` (only with `[permissions] allow_all`). `turn/start` carries
+Ask. The sandbox bounds what runs without a request. Allow all = `never` with `danger-full-access` (only with `[permissions] allow_all`). `turn/start` carries
 `approvalPolicy`, `approvalsReviewer` and `sandboxPolicy` only when the mode changed
 since the last turn Codex took (a refused `turn/start` leaves them to be sent again), so the user's own sandbox settings (network access) stay; a switch between
 turns is confirmed at once and goes with the next turn, a switch during a turn is refused and the
-supervisor asks again before the next turn, so a T39 cap takes its turn exactly.
+supervisor asks again before the next turn.
 
 Turns: `turn/start` per input (`ack` once sent); `turn/completed` ends it: `completed` → the final
 `agent.message` of the text since the last tool call, `interrupted` → none (an `interrupted`
@@ -8661,18 +8532,10 @@ and tools that need a person (§8.1); the rest runs without the classifier, and 
 `deny` still stops a call. Only the worker owner switches a session to `auto` or `allow_all` (§6),
 and the worker runs `allow_all` only with `[permissions] allow_all = true` (§14); spawned
 sessions start in `ask` (§7). This is the worker's mode, unlike `auto_approve`, which
-the hub applies to requests that do reach it. A message cannot raise it (since 0.43, T39;
-§7.1): a turn woken by another agent runs at most in the lowest mode up the chain, so a
-session in `auto` or `allow_all` asks about the tool calls of a turn that a session in `ask`
-started, and one in `allow_all` lets the classifier decide in a turn that a session in `auto`
-started, directly or along a chain; the header says so ("Ask (asked by <address>)", "Auto
-(asked by <address>)", §6). What such a turn leaves running (a background subagent or
-command, a wake-up) goes on in the session's own mode after it (§7.1). Requests
-of such a turn go to the worker owner as always and are answered in the target's feed or from
-the sessions waiting on it. Since 0.44 (T40) the same
-holds for a turn whose input carries a buffered send from a session in a lower mode, a
-person's own message included, and for a run of an agent's schedule whose creator runs in a
-lower mode now or was deleted.
+the hub applies to requests that do reach it. A turn woken by another agent runs in the
+session's own mode, as any input does (since 0.335; from 0.43 it ran at most in the lowest mode
+up the chain, T39, T40, §7.1). Requests of such a turn go to the worker owner as always and are
+answered in the target's feed or from the sessions waiting on it.
 
 **Allow in this folder** (since 0.52, T48). Next to "Always allow" (the exact command,
 `.claude/settings.local.json`) the card offers "Allow in this folder" when the request has
@@ -8797,9 +8660,8 @@ session has one, the worker marks the request `approver_mode` (it runs the sessi
 now), the request is neither `human_only`, nor `ask_rule` (an ask rule of the owner's: he set it to
 be asked, §8.1), nor `safety_check` (the runtime's own safety check: one call allowed past it may
 leave settings or git hooks that outlive it), its `args_preview`, when it has one, is whole JSON (a
-cut one would leave the approver judging what it does not see), it does not stand in a turn capped
-at `ask` (`turn_cap`, §7.1: a message must not raise rights, so that turn, its subagents included,
-asks the owner) and `auto_approve` is off. Requests of other kinds (a move, a publication, since 0.313 a live
+cut one would leave the approver judging what it does not see) and `auto_approve` is off (until
+0.335 also not in a turn a message capped at `ask`, `turn_cap`). Requests of other kinds (a move, a publication, since 0.313 a live
 card's run, a secret, the worker's own, an MCP server's form, the agent's question) go to the owner as before. The
 approver must pass the checks of `PATCH` (§6) at that moment; one that does not (deleted, archived,
 paused, its machine off, held by VS Code…) gives the request to the owner at once with `handover
@@ -8807,8 +8669,7 @@ paused, its machine off, held by VS Code…) gives the request to the owner at o
 with `approver`; the owner gets no card, push, unread mark or Requests entry for it, and the session
 stays `running` (§17.1), its activity row saying whom it waits for. The hub then writes the approver
 a `peer.message` of its own (`mode: send`, `delivery: pending`, `payload.approval`) in a chain of
-its own, capped at `ask` (the approver reads what the asking agent wrote, which may carry
-instructions planted in what that agent read) and one hop past the asking turn's chain, so that
+its own (until 0.335 capped at `ask`) one hop past the asking turn's chain, so that
 requests and messages going round between the two come to the chain's limit without spending the
 asking session's. Its text is the request — the asking session's title, address and folder, the
 tool, what the runtime says of the call and why it asks, the subagent, the arguments — with
@@ -8833,14 +8694,9 @@ paused, deleted, stopped, offline, failing to start) hands nothing over by itsel
 after the 5 minutes (the owner's choice). `approval.handover` carries a copy of the card; the hub
 pushes it and lists the request in Requests. The owner may still answer a request at the approver
 (an older client shows its card): the first answer closes it. A session has one approver; an
-approver has none of its own. A session with an approver ranks as `auto` in caps (§7.1, §17.2): a
-session in `allow_all` that it wrote to runs in `auto`. The approver itself ranks as its own mode,
-and runs in `ask` while it decides, as the request input carries `ask`: what its runtime asks about
-in `ask` is a card to the owner, while what passes unasked in `ask` passes too — the hqc tools (they
-need no card in any mode), what the runtime runs unasked (Claude Code: reads in the session's
-folders, read-only commands), the allow rules of its settings, the worker's rules (§14), its session
-and folder rules and, with `auto_approve`, every call; background work it starts goes on in its own
-mode after its turn (§23). One in `auto` or `allow_all` gets the input after its turn ends. Only a
+approver has none of its own. The approver decides in its own mode (since 0.335; until then the
+request input held it to `ask`, and a session with an approver ranked as `auto` in caps), and the
+request input joins a running turn of it as another session's `send` does (§17.2). Only a
 Claude Code session may have an approver: Codex and ACP agents neither stop a turn on a deny without
 a text nor give a deny's text to the agent (§8.2, §8.6), so `PATCH` and `POST` refuse an approver
 for them (`422 invalid_approver`) and the client offers none; any session may be an approver.
@@ -9999,12 +9855,8 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
   paused (§17.3), which would pile up for the resume; a run of an `at` is stored and waits for
   it.
 - Since 0.39 (T36): a schedule made by an agent (`hqc_schedule`) keeps the chain of its call,
-  and its runs carry it (§7.1); since 0.43 (T39) with the chain's permission cap, fixed when
-  the schedule is made: a run of a schedule made by a session in `ask` runs in `ask` (§5.3).
-  Since 0.44 (T40) the cap of each run is the lower of that cap and the creator's
-  (`created_by`, §3) mode at run time, taken as in §7.1: a run of a schedule whose creator has moved
-  from `auto` to `ask` since runs in `ask`, and so does one whose creator was deleted, or was
-  not stored (a schedule from before 0.44). The hub sends at most 60 runs per owner and hour; a run over
+  and its runs carry it (§7.1); a run runs in the target's own mode (since 0.335; from 0.43 it
+  was capped by the creator's mode, T39, T40). The hub sends at most 60 runs per owner and hour; a run over
   that is skipped like a run of a target that takes no input (a warn, `next_run` moves on). The
   count of schedules that may still run and the insert are made under a per-owner lock.
 - Since 0.169 the hub sends the session's subscribers `schedules.live` (§4, §6): the enabled
@@ -10089,31 +9941,22 @@ and starts the next turn; one turn per item, in `seq` order. Since 0.70 a Claude
 takes a person's input as the VS Code tab does: while a turn runs, the worker writes the first
 waiting input that may join into it. A person's input may join when it has no `peer` and no
 `schedule_id` (a run of a schedule, §16), its `text` does not start with `/` after leading
-whitespace (a slash command; since 0.71) and it is not capped to `ask` (§5.3; since 0.129 to
-`auto` either: no cap below `allow_all`). Since 0.174 a `send` of another session may join too, and
+whitespace (a slash command; since 0.71). Since 0.174 a `send` of another session may join too, and
 since 0.302 an `hqc_ask` under the same rules: a `peer` of mode `send` or `ask` with no
-`schedule_id`, whose cap (`permission_cap`, §7.1)
-is not below the session's own mode (since 0.300 a session with an approver ranks as `auto`
-here, so one capped at `ask` waits for a turn of its own, §10.1)
-and which the runtime's mode, as it confirmed it, is not
-above (a switch it refused or has not confirmed yet leaves the turn above the cap, as for a
-capped turn, §5.3), so that it does not hold the turn's mode down; it goes in with its peer
-header like any input of another session (§7.1; an ask has the header of one that joined, which
+`schedule_id` (until 0.335 also not capped below the session's own mode, T39); it goes in with
+its peer header like any input of another session (§7.1; an ask has the header of one that joined, which
 says how to reply). It goes past the waiting inputs in front of it
-that are no person's and cannot join (a run of a schedule, a message of another session that does
-not fit its cap), which keep their places and run as turns of their own after this one; a person's
-input that cannot join (a slash command, a capped one) stops the search, so a person's own
+that are no person's and cannot join (a run of a schedule), which keep their places and run as turns of their own after this one; a person's
+input that cannot join (a slash command) stops the search, so a person's own
 inputs keep their order. A quiet input (the owner's reaction without a turn since 0.303, §5.3, or one a Stop marked)
 is passed too: it goes into the agent's history after the turn, and the inputs behind it still
 join. Of several that may join the worker writes the first one, then the
 next. The turn takes nothing only when its own input is an `hqc_ask`, or another `peer` input
 that is not a `send`: its final answer goes to its sender and an input written into it would
 shape that answer or, carried with the ask into a turn the CLI runs by itself, take it. A turn
-started by a `send` or capped to `ask` or `auto` takes what may join (a capped turn runs in the
-lower mode, which only makes it safer). The agent must also have no open `approval` or
+started by a `send` takes what may join. The agent must also have no open `approval` or
 `clarify`. A person's input that carries buffered sends of other sessions (`peer_prefix`, §7.1)
-may join: the cap of §7.1 caps it whenever one of them comes from a session in `ask` or (since
-0.129) `auto`, and the worker never writes a capped person's input into a running turn. The hub
+may join. The hub
 honours `joined` only for a `user.message` without `schedule_id`, a room's input to its agent
 (since 0.172), which the worker gets without `peer` (§7.1.1), and (since 0.174) a `peer.message`
 of mode `send` or (since 0.302) `ask` without `schedule_id`; a `joined` on any other input is the worker's mistake, logged, not kept, and the
@@ -10136,13 +9979,7 @@ that was written into the turn (its header says to reply with `hqc_send`, §7.1)
 next turn this way is acked `joined: true` all the same (the ask is no turn's input, §7.1); the
 engine sends no `status running` for a turn of carried inputs and a `joined` ack opens no turn on
 the hub, so the worker sends `status running` (no `in_reply_to`) first, which opens the turn there:
-the session shows Running while it works. A send that becomes the next turn
-this way keeps its cap on that turn (since 0.174): an owner's raise of the session's mode
-during it stays at the cap, as for a send that waited in the queue. The runtime is then moved to
-the mode of that turn at once (the lower of the cap and the session's mode; to the session's own
-mode when the new turn is not capped but the one before it was), since it already runs it, with
-no wait for the confirmation: usually that raises the mode and the change may lag a moment;
-after the owner raised the mode during the turn before, it lowers the runtime to the send's cap.
+the session shows Running while it works.
 The same holds for an input sent during a turn the CLI began by itself after a background task
 (since 0.161 it leaves that turn's last text held for its `result`, §8.1); since 0.71
 `session.stop` interrupts such
@@ -10150,8 +9987,7 @@ a turn too (the adapter knows it from the CLI's `system/init` with no input of h
 of hqc's running, the worker gives such an input as a turn of its own; when the CLI takes it into
 the turn it began (the echo comes before that turn's `result`), since 0.251 the worker acks it
 `joined: true` when the hub honours `joined` on it (no `schedule_id`; no `peer`, or a `send`; a
-slash command or a capped input too: the worker gave it as a turn of its own, in its cap's mode,
-and the CLI took it into its turn), so the hub keeps its `joined_after` and the feed stands it
+slash command too: the worker gave it as a turn of its own, and the CLI took it into its turn), so the hub keeps its `joined_after` and the feed stands it
 where the agent took it; a run of a schedule taken so gets a plain `ack`, and so does an `hqc_ask`, whose header says to reply with the final message: that final message answers it by `in_reply_to`, which the plain ack leaves to the turn it opens. The
 CLI's `result` still ends that turn, and an input the CLI runs after it gets a plain `ack`. Before
 0.251 both got a plain `ack`, and the message stood at its own `seq`, above the steps the agent
@@ -10161,7 +9997,7 @@ the CLI cancels after a `session.stop` (a carried input on a second Stop) fails,
 instead of going back to the queue: the person cancelled it. Since 0.231 the owner's own Stop of a
 turn that runs (`session.stop {quiet: true}`: the stop button, a room's Stop; a pause's stop is none
 of these) is "stop the turn, send everything that waited, stop again": when it comes the worker
-marks the inputs it holds (its queue; a capped input waiting for its mode), and when the stopped
+marks the inputs it holds (its queue), and when the stopped
 turn ends it marks the inputs the runtime dropped from that turn (cancelled or not taken: they were
 written before the Stop). It writes the marked ones into the agent's history without a turn (§8.1),
 in `event_id` order, the hub's creation order. The agent knows them next time and does not act on
@@ -10169,21 +10005,8 @@ them now. Each is acked `quiet` when the runtime has taken it, and acked `quiet`
 resends it. A slash command among them fails, not retryable ("cancelled by Stop"): it runs or it
 does not, it is no text for the history (what decides is the text the runtime gets: a message of
 another session whose text starts with a path carries a header first and is no command).
-Since 0.241 so does an input whose cap is below the session's own mode (T39, §7.1: a message of
-another session or a run of an agent's schedule sent with a lower ceiling), and since 0.248 every
-input with a cap below `allow_all`, also one at the session's own mode: it was never handled under
-its cap, and the next turn would find it in the history unhandled in the session's mode then, which
-the owner may raise to `allow_all` meanwhile. The worker fails it, not retryable ("dropped at Stop:
-it may run only in a permission mode below Allow all": the feed shows it not delivered with that
-reason, and an `hqc_ask` it carried fails at once, §7.1), and writes in its place, after the quiet
-inputs, a quiet note of its own that names what was dropped and never its text: "[hqc] A message
-from the session <address> was dropped at the owner's Stop because of a permission conflict: it may
-run only in a permission mode below Allow all. Its text is not shown." ("A scheduled message" for a
-run of a schedule, "A message" otherwise). The note is no input of the hub: the feed does not show
-it, nothing is acked for it, and a `session.kill` or a worker restart before the runtime took it
-loses it. Limitation: an input capped only by the buffered `send` messages it carries in front (T40,
-§7.1), the owner's own message among them, is dropped the same way, and the buffered messages come
-with the next input. Until the
+From 0.241 to 0.334 an input with a cap below `allow_all` (T39, T40) failed there too ("dropped
+at Stop"), with a quiet note of the worker's in its place. Until the
 stopped turn ends nothing new goes into it, and what comes after the Stop is never marked: it waits,
 and goes as an ordinary input once the quiet lines are taken (the CLI runs a "next" line before a
 "later" one, and the agent must see the stopped text first). So a message typed after the Stop runs,
@@ -10208,9 +10031,8 @@ itself) drops the marked inputs at the worker; the hub, which holds them `pendin
 the next process as plain inputs, which run as before 0.231. The "interrupt and send" button does
 `session.stop` and then the input. For runtimes with `steer` (Hermes) a "steer" button is
 available: `session.steer` without interrupting. Two users with `write` share the same queue.
-Each turn runs in its own input's mode (since 0.43, T39): a person's input queued behind a
-capped turn runs in the session's mode (§5.3), unless (since 0.44, T40) it carries a buffered
-send from a session in a lower mode (§7.1).
+Every turn runs in the session's mode (since 0.335; from 0.43 a turn of another session's message
+ran in the lower mode of its chain's cap, T39, T40).
 
 Since 0.219 the owner may take a message of theirs back, or send it in at once, while it waits
 for the agent: it shows `queued` or `awaiting delivery` and, beside its Copy button,
@@ -10235,7 +10057,7 @@ or has a line the CLI holds cancelled and written again that way; the CLI moves 
 is in to the background, which is the point; while the agent writes its answer, the answer stops and
 the message runs next. It goes past the inputs waiting in front of it, as the owner chose; the turn
 takes it under the rules of the input that joins (no `hqc_ask` turn, no move waiting, no open
-request, no slash command, no cap, since 0.303 no reaction that goes in without a turn): a
+request, no slash command, since 0.303 no reaction that goes in without a turn): a
 turn that waits for an answer to a card of the agent's takes
 nothing, so that is `409 not_now` (the client says "The agent cannot take this message into its turn
 now"); one the agent took meanwhile is `sent_now: false` (the client says "Not sent now: the agent
@@ -10280,7 +10102,7 @@ sent now until that worker is connected (§6).
   background task is listed; and a move with no background task listed, which this way lets the
   transcript be written out before it is moved. Every other end is SIGTERM to the process group,
   SIGKILL after 5 s, as before: `session.kill` with work going on, a move with background tasks,
-  a change of the permission cap, the hand-over to VS Code (§9.3: it stops at once) and the
+  a restart for a mode the runtime would not switch to, the hand-over to VS Code (§9.3: it stops at once) and the
   worker's shutdown (10 s for all its agents); a turn running when the close is asked ends so too.
 - Restart (since 0.130, `POST /api/sessions/{id}/restart`, §6): the hub sends `session.kill` and
   right after it `session.start` with `mode: resume`: the process ends and starts again at once,
@@ -10861,6 +10683,28 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.334 → 0.335 (cut: the chain's permission cap, T39 and T40)
+Everyone runs sessions in `auto` and the hub has one user, so the cap held nothing there while it
+cost a mode switch and its confirmation per turn, restarts of ACP agents and its own rules for
+joining a turn. A turn one session starts in another (`hqc_send`, `hqc_ask`, the prompt of
+`hqc_spawn`, a schedule's run, a room's input and notice, a late reply, a failed live card's wake,
+a buffered send, the hub's request to an approver) now runs in the target's own mode, like any
+other input. §7.1, §3, §4, §5.3, §5.4, §6: the chain is `{chain_id, depth, hops}`;
+`session.input.permission_cap`, `session.state.capped_input`, `approval.request.turn_cap`, the
+session's `permission_capped_by` and the header's "(asked by …) · … after this turn" are gone, and
+so are the table `input_caps` and the column `sessions.permission_capped_by` (migration `0076`).
+Old chains keep their keys, which nothing reads; a worker or hub before 0.335 may send the old
+fields, which are ignored. The hub still sends `cap: null` in its answer to `hqc_card`, since an
+older worker reads a missing key as a cap at Ask. §17.2: an input of another session joins a
+running turn whatever the modes, an input is no longer dropped at a Stop for its cap, and the
+worker no longer switches the runtime's mode for a turn (§8.1, §8.2 `mode_above_cap`, §8.6). §7,
+§7.2: `hqc_move` is no longer refused in a turn under an `ask` cap, and `hqc_card`, `hqc_api` and a
+script's MCP calls follow the session's own mode. §10.1: the approver decides in its own mode, and
+a session with an approver no longer ranks as `auto` (`PermissionMode::ranked` is gone). §16: a
+schedule's `created_by` is kept for the approver's check only. The rails stay: the chain's limits,
+the spawn and schedule limits, `hqc_spawn` and `hqc_room` starting sessions in `ask`, and the
+approver (§2.1).
+
 ### 0.333 → 0.334 (cut: MCP tool pins, the worker's frontmatter checks, Unicode folding of header marks, the MCP private-address guard)
 Everyone runs sessions in `auto`, an agent runs as the worker's OS user, and a compromised hub
 already runs code through an agent (§2.1), so four mechanisms that cost code or UX and held

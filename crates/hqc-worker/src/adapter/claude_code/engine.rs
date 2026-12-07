@@ -184,7 +184,7 @@
 //!   `system policy_denied`;
 //! - `permissionMode` of `system` `init` and `system` `status`, and the CLI's answer to our
 //!   `set_permission_mode` → [`AdapterEvent::PermissionMode`] when it changes (T38), and
-//!   on every success of our `set_permission_mode` (T39);
+//!   on every success of our `set_permission_mode`;
 //! - an `error` answer to our latest `set_model` → `system model_not_switched` with the reason
 //!   and the model the CLI kept, and [`AdapterEvent::ModelKept`]; the other answers to our
 //!   `set_model`, and those to `background_tasks` and `stop_task`, are only logged;
@@ -1954,9 +1954,7 @@ impl Core {
     /// The CLI's permission mode: `auto` is `auto`, `bypassPermissions` is `allow_all`, any
     /// other (`default`, which `manual` shows as, or `acceptEdits`/`plan` the CLI may enter
     /// by itself) asks. Reported when it changes, and on every confirmation of a switch of
-    /// ours (`confirm`): the supervisor waits for that before it hands over a capped turn
-    /// (T39), also when the process already ran in the cap's mode because a switch back up
-    /// was refused.
+    /// ours (`confirm`).
     fn on_mode(&mut self, v: &Value, confirm: bool) -> Vec<Action> {
         let Some(m) = v.as_str() else {
             return vec![];
@@ -3655,7 +3653,6 @@ impl Core {
             human_only,
             subagent: self.subagent_of(req),
             // Set by the supervisor, which knows the turn and the session's approver.
-            turn_cap: None,
             approver_mode: false,
             ask_rule,
             safety_check,

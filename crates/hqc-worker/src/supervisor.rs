@@ -6,7 +6,7 @@
 //!   `mode: new` calls [`Adapter::start`], `mode: resume` [`Adapter::resume`] (SPEC §5.3).
 //!   `session.start` for a live process is acked without touching it, unless it names another
 //!   folder: a move, which waits until no turn (also none the runtime started by itself) and
-//!   no subagent runs, nothing is written into a turn and no capped input waits, then stops
+//!   no subagent runs and nothing is written into a turn, then stops
 //!   the process and starts the next one there; meanwhile no input starts a turn in the old
 //!   folder or is written into the running one, and a queued input moves the agent once
 //!   nothing holds the move;
@@ -28,18 +28,12 @@
 //!   the hub's `pending` inputs are the source of truth and come again after `hello`, so an
 //!   input already queued or delivered is recognised by `event_id` and not run twice.
 //! - The owner's Stop (`session.stop {quiet: true}`, SPEC 0.231) with a turn running (also one the
-//!   runtime started by itself) marks what waits at that moment (the queue, a capped input waiting
-//!   for its mode) and, when the turn ends, what the runtime dropped from it, to be written into
-//!   the agent's history without a turn ([`Adapter::input_quiet_with`], in `event_id` order); a
-//!   slash command among them fails with "cancelled by Stop". So does an input with a cap below
-//!   `allow_all` (T39, SPEC 0.248): it was never handled under its cap, and the owner's next turn
-//!   would see it unhandled in the session's mode then, which may be raised to `allow_all`
-//!   meanwhile, so the hub gets an error for it and the agent gets a quiet note of its own instead
-//!   ([`peer::dropped_note`]): what was dropped (another session's message, a scheduled run),
-//!   without its text. Until the turn ends nothing new goes into it; what comes after the Stop is
-//!   never marked. A quiet input's acceptance is `ack {event_id, quiet: true}`
-//!   ([`AdapterEvent::QuietTaken`]), also when it is resent; a note has no frame of the hub, so
-//!   nothing is acked or remembered for it. A quiet line the runtime drops
+//!   runtime started by itself) marks what waits at that moment (the queue) and, when the turn
+//!   ends, what the runtime dropped from it, to be written into the agent's history without a
+//!   turn ([`Adapter::input_quiet_with`], in `event_id` order); a slash command among them fails
+//!   with "cancelled by Stop". Until the turn ends nothing new goes into it; what comes after the
+//!   Stop is never marked. A quiet input's acceptance is `ack {event_id, quiet: true}`
+//!   ([`AdapterEvent::QuietTaken`]), also when it is resent. A quiet line the runtime drops
 //!   ([`AdapterEvent::QuietCancelled`]) is written again. A normal input waits for their acks (the
 //!   CLI takes a "next" line before a "later" one), as do the idle unload and a move. A pause's
 //!   stop (no `quiet`), a Stop with no turn running and a `session.kill` mark and write nothing.
@@ -49,9 +43,8 @@
 //!   turn.
 //! - While a turn runs, the first waiting input that may join goes into it when the runtime
 //!   can take it ([`Adapter::can_inject`]) and the turn's own input is no `hqc_ask`: a
-//!   person's input (no `peer`, no `schedule_id`) that is no slash command and has no cap,
-//!   or a `send` or `hqc_ask` of another session whose cap does not lower the session's mode
-//!   and which the runtime's confirmed mode is not above; it passes the waiting inputs before it that
+//!   person's input (no `peer`, no `schedule_id`) that is no slash command, or a `send` or
+//!   `hqc_ask` of another session; it passes the waiting inputs before it that
 //!   are no person's and cannot join, and the quiet ones, which go into the history after the
 //!   turn ([`Session::inject_next`]), as the VS Code tab takes what the user types meanwhile.
 //!   Its acceptance is `ack {event_id, joined: true}`, also when it is resent; so is that of
@@ -95,18 +88,8 @@
 //!   go through [`Config::permission_mode`] (`auto` only with `allow_auto`, `allow_all` only
 //!   with `allow_all`); a running agent switches at once, a stopped one starts in the mode.
 //!   The mode the runtime confirms is sent in `session.state.permission_mode`, repeated like
-//!   `title`.
-//! - A cap on an input (`session.input.permission_cap`, T39; `ask` < `auto` < `allow_all`):
-//!   the agent runs that turn in the lower of the cap and the session's own mode. A running
-//!   process is switched to that mode and the input waits for the runtime's confirmation
-//!   ([`MODE_SWITCH_TIMEOUT`]; without it, or if the runtime cannot switch, the process is
-//!   restarted in it); a process started for a capped input starts in it. When the turn ends
-//!   (also when it is stopped), the session's own mode comes back unless the next input is
-//!   capped too; a process lost mid-turn starts again in the mode of the input it runs next.
-//!   A cap never raises the mode, and a switch the user asks for meanwhile reaches the
-//!   runtime only as far as the cap allows, the rest at the end of the capped turn.
-//!   `session.state.capped_input` names the input while its cap holds the session's own mode
-//!   down.
+//!   `title`. Every turn runs in the session's own mode, whoever started it; a runtime that
+//!   cannot switch a running process is started again in the mode.
 //! - Model: `session.model` switches a running agent at once, mid-turn too
 //!   ([`Adapter::set_model`]); `null` (the runtime's default) reaches it at its next start,
 //!   as any model reaches a stopped one. A `session.start` for a running agent with another
@@ -170,9 +153,6 @@ use crate::permissions::FolderRules;
 
 /// An input that ends this many turns without being taken is given up (see `end_turn`).
 const MAX_REQUEUES: u8 = 2;
-/// How long a capped input waits for the runtime to confirm the cap's mode before the
-/// process is restarted in it (T39).
-pub const MODE_SWITCH_TIMEOUT: Duration = Duration::from_secs(10);
 use crate::mirror::{MirrorCmd, MirrorHandle};
 
 /// `error.code` for input to a session another writer continues (SPEC §9.3).
@@ -1396,7 +1376,6 @@ impl Supervisor {
             permission_mode: None,
             asked_mode: spec.permission_mode,
             moving: None,
-            lowering: None,
             released: false,
             started_once: false,
             resume_requested: false,
@@ -1588,10 +1567,6 @@ struct Queued {
     /// written into the agent's history without a turn ([`Session::write_quiet`]), never as an
     /// input of a turn.
     quiet: bool,
-    /// Not an input of the hub but hqc's own note to the agent that an input was dropped at the
-    /// Stop ([`Session::mark_quiet`]): it has no frame to ack or fail, and it is written after
-    /// the quiet inputs.
-    note: bool,
 }
 
 struct Turn {
@@ -1599,23 +1574,11 @@ struct Turn {
     input: SessionInput,
     accepted: bool,
     requeued: u8,
-    /// The input has a cap (T39): the runtime confirmed the turn's mode before it got it,
-    /// and the session's own mode waits for the end of the turn.
-    capped: bool,
     /// An `hqc_ask` that was written into a running turn (it got the header of one that joined,
     /// [`peer::header`]) and became this turn, which the runtime ran next with the input before
     /// it: its ack is `joined` all the same (SPEC 0.302), since the turn's final message answers
     /// the last input the runtime took, not this one.
     joined_ask: bool,
-}
-
-/// A capped input waiting for the runtime to confirm its turn's mode (T39), ready to hand
-/// over.
-struct Lowering {
-    q: Queued,
-    input: SessionInput,
-    files: Vec<InboxFile>,
-    deadline: Instant,
 }
 
 /// The input is the `/compact` command, with or without arguments (Claude Code ends the command's
@@ -1629,17 +1592,6 @@ fn is_compact(input: &SessionInput) -> bool {
             .trim()
             .strip_prefix("/compact")
             .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
-}
-
-/// The highest mode the input's turn may run in (T39): its cap, `allow_all` without one.
-fn cap(input: &SessionInput) -> PermissionMode {
-    input.permission_cap.unwrap_or(PermissionMode::AllowAll)
-}
-
-/// The input has a cap below `allow_all` (T39): its turn runs in the lower of the cap and
-/// the session's own mode.
-fn capped(input: &SessionInput) -> bool {
-    cap(input) < PermissionMode::AllowAll
 }
 
 mod script;
@@ -1682,13 +1634,11 @@ struct Session {
     /// with, then what the runtime reports; repeated in every `session.state`.
     permission_mode: Option<PermissionMode>,
     /// The mode last asked of the running process: its start flag or our last switch. The
-    /// session's own mode is `spec.permission_mode`; they differ under a cap (T39).
+    /// session's own mode is `spec.permission_mode`; they differ after a refused switch.
     asked_mode: PermissionMode,
     /// A `session.start` with another folder that came while the agent ran (a move, SPEC
     /// §5.3): the next process starts with it.
     moving: Option<Box<StartSpec>>,
-    /// A capped input waiting for the runtime's confirmation of its turn's mode (T39).
-    lowering: Option<Lowering>,
     /// Stopped for that writer: `locked_by: vscode` until the next `session.start`.
     released: bool,
     started_once: bool,
@@ -1759,7 +1709,6 @@ impl Session {
         loop {
             self.busy.store(self.working(), Ordering::Relaxed);
             let idle_deadline = self.idle_deadline();
-            let lowering_deadline = self.lowering.as_ref().map(|l| l.deadline);
             tokio::select! {
                 c = cmds.recv() => {
                     // A reconnect and a holder of some transcript (any Claude Code on the
@@ -1804,9 +1753,6 @@ impl Session {
                     tracing::info!(session_id = %self.id, "idle timeout, stopping the agent");
                     self.close_process("idle timeout").await;
                 }
-                _ = sleep_until_opt(lowering_deadline), if lowering_deadline.is_some() => {
-                    self.restart_lowered("the runtime did not confirm the turn's mode in time").await;
-                }
             }
         }
         // Events the adapter emitted while being killed.
@@ -1826,7 +1772,6 @@ impl Session {
                     || self.adapter.runs_own_turn()
                     || !self.injected.is_empty()
                     || !self.quiet_out.is_empty()
-                    || self.lowering.is_some()
                     || self.subagents > 0
                     || self.background_tasks > 0
                     || !self.side_pending.is_empty()))
@@ -1940,9 +1885,6 @@ impl Session {
                         self.stop_quiet = true;
                         for q in std::mem::take(&mut self.queue) {
                             self.mark_quiet(q);
-                        }
-                        if let Some(l) = self.lowering.take() {
-                            self.mark_quiet(l.q);
                         }
                     }
                 }
@@ -2180,39 +2122,24 @@ impl Session {
     /// check). A runtime that refuses keeps its mode until its next start; `session.state`
     /// says which mode it runs.
     ///
-    /// Under a cap (T39) the runtime goes no higher than the cap: a lower mode comes at once,
-    /// the rest when the capped turn ends.
-    ///
     /// With `approver` (SPEC 0.300) the session's requests go to an approver session: the
-    /// runtime runs in `mode` as ever, only the rank of the session ([`StartSpec::ranked_mode`])
-    /// changes, so a flag alone is a switch too.
+    /// runtime runs in `mode` as ever; the flag decides where a forwarded request goes
+    /// (`approver_mode`).
     async fn switch_mode(&mut self, mode: PermissionMode, approver: bool) {
         let mode = crate::config::auto_off_provider(self.id, mode, self.spec.provider.is_some());
         if self.spec.permission_mode == mode && self.spec.approver == approver {
             return;
         }
         tracing::info!(session_id = %self.id, mode = mode.as_str(), approver, "permission mode switched");
-        let approver_changed = self.spec.approver != approver;
         self.spec.permission_mode = mode;
         self.spec.approver = approver;
         if self.state == ProcessState::Stopped {
             return;
         }
-        if let Some(c) = self.turn_cap() {
-            tracing::info!(session_id = %self.id, "the turn runs under a cap; the mode follows when it ends");
-            // Whether the cap still holds the session down changed.
-            self.send_state();
-            self.ask_runtime(mode.min(c)).await;
-            return;
-        }
-        if approver_changed {
-            // Whether a cap holds the session down depends on the rank.
-            self.send_state();
-        }
         // A runtime that cannot switch now runs a new process in the mode: at once when it is
         // idle, else before the next turn (`pump` asks again and restarts on a refusal).
-        if !self.ask_runtime(mode).await && self.turn.is_none() && self.lowering.is_none() {
-            self.restart_for_cap("the runtime cannot switch").await;
+        if !self.ask_runtime(mode).await && self.turn.is_none() {
+            self.restart_in_mode("the runtime cannot switch").await;
             self.pump().await;
         }
     }
@@ -2423,8 +2350,7 @@ impl Session {
     /// A move waits (SPEC §5.3): the running process is stopped and started again in the new
     /// folder, its transcript moved there ([`Session::ensure_running`]), once no turn runs (a
     /// turn the runtime started by itself included: [`Adapter::runs_own_turn`]) and no
-    /// subagent, nothing is written into a turn and no capped input waits for its mode (T39);
-    /// the end of a turn calls this again. Not the end of a background subagent: the runtime then
+    /// subagent and nothing is written into a turn; the end of a turn calls this again. Not the end of a background subagent: the runtime then
     /// runs a turn of its own on its result, and the end of that turn moves; a queued input
     /// moves the agent once nothing runs ([`Session::pump`]), in case no such turn comes.
     /// Background commands of the agent itself die with the process; its next input says so.
@@ -2436,7 +2362,6 @@ impl Session {
             || self.subagents > 0
             || !self.injected.is_empty()
             || !self.quiet_out.is_empty()
-            || self.lowering.is_some()
         {
             return;
         }
@@ -2509,15 +2434,6 @@ impl Session {
         })
         .await??;
         Ok(())
-    }
-
-    /// The cap of the capped turn that runs or waits for the runtime's confirmation (T39).
-    fn turn_cap(&self) -> Option<PermissionMode> {
-        match (&self.lowering, &self.turn) {
-            (Some(l), _) => Some(cap(&l.q.input)),
-            (None, Some(t)) if t.capped => Some(cap(&t.input)),
-            _ => None,
-        }
     }
 
     /// Asks the running process for `mode` unless it was asked for it last. A refusal or a
@@ -2593,10 +2509,6 @@ impl Session {
             t.frame_id = id;
             return;
         }
-        if let Some(l) = self.lowering.as_mut().filter(|l| l.q.input.event_id == eid) {
-            l.q.frame_id = id;
-            return;
-        }
         if let Some(q) = self.injected.iter_mut().find(|q| q.input.event_id == eid) {
             q.frame_id = id;
             return;
@@ -2616,7 +2528,6 @@ impl Session {
             quiet: input.quiet,
             input,
             requeued: 0,
-            note: false,
         });
         if self.state == ProcessState::Stopped {
             if let Err(e) = self.ensure_running().await {
@@ -2633,11 +2544,9 @@ impl Session {
     /// Hands the next queued input to the adapter if no turn is running, or writes it into
     /// the running turn ([`Session::inject_next`]). While a move waits the input is for the
     /// agent in the new folder: it waits as long as something holds the move, then the move
-    /// goes first ([`Session::restart_for_move`]). A capped input first waits for the runtime
-    /// to confirm its turn's mode, the lower of its cap and the session's own (T39); an
-    /// uncapped one runs in the session's own mode.
+    /// goes first ([`Session::restart_for_move`]). Every input runs in the session's own mode.
     async fn pump(&mut self) {
-        while self.lowering.is_none() && self.state == ProcessState::Running {
+        while self.state == ProcessState::Running {
             // The stopped turn has not ended: what the owner's Stop marks is not complete yet,
             // and nothing new goes into that turn (SPEC 0.231).
             if self.stop_quiet {
@@ -2688,36 +2597,12 @@ impl Session {
             let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
             };
-            let own = self.spec.permission_mode;
-            let mode = own.min(cap(&q.input));
-            if !capped(&q.input) {
-                // After a capped turn whose next input was capped too (T39), or a switch the
-                // runtime refused: a process that cannot run the session's mode is started
-                // again in it before the turn.
-                if !self.ask_runtime(own).await {
-                    self.queue.push_front(q);
-                    self.restart_for_cap("the runtime cannot switch").await;
-                    continue;
-                }
-            } else if !(self.asked_mode == mode && self.permission_mode.is_some_and(|m| m <= mode))
-            {
-                // The turn's mode is asked for or not confirmed yet. A runtime already at or
-                // below it with nothing new to ask (it may have lowered itself, as `plan` does)
-                // skips this wait: nothing would confirm a mode not asked for.
-                tracing::info!(session_id = %self.id, event_id = %q.input.event_id, mode = mode.as_str(), "capped input: switching the agent first");
-                if !self.ask_runtime(mode).await {
-                    // It cannot switch: a new process in the turn's mode runs it.
-                    self.queue.push_front(q);
-                    self.restart_for_cap("the runtime cannot switch").await;
-                    continue;
-                }
-                self.lowering = Some(Lowering {
-                    q,
-                    input,
-                    files,
-                    deadline: Instant::now() + MODE_SWITCH_TIMEOUT,
-                });
-                return;
+            // After a switch the runtime refused, a process that cannot run the session's mode
+            // is started again in it before the turn.
+            if !self.ask_runtime(self.spec.permission_mode).await {
+                self.queue.push_front(q);
+                self.restart_in_mode("the runtime cannot switch").await;
+                continue;
             }
             self.hand(q, input, files).await;
         }
@@ -2725,11 +2610,9 @@ impl Session {
 
     /// Writes the inputs a Stop marked, and those the hub sent `quiet` (an owner's reaction without a turn,
     /// SPEC 0.303; not while the runtime runs a turn of its own: they wait for its end), into
-    /// the agent's history without a turn, in `event_id`
-    /// order (the hub's creation order) and the notes of dropped inputs after them, to wait in
-    /// [`Session::quiet_out`] for the runtime to take them; one whose attachments or write fail
-    /// gets the error as any input (a note has no frame: it is only logged). `true`: there were
-    /// some.
+    /// the agent's history without a turn, in `event_id` order (the hub's creation order), to
+    /// wait in [`Session::quiet_out`] for the runtime to take them; one whose attachments or
+    /// write fail gets the error as any input. `true`: there were some.
     async fn write_quiet(&mut self) -> bool {
         // The hub's quiet input waits for the end of a turn the runtime runs by itself.
         let own_turn = self.adapter.runs_own_turn();
@@ -2740,7 +2623,7 @@ impl Session {
         if marked.is_empty() {
             return false;
         }
-        marked.sort_by_key(|q| (q.note, q.input.event_id));
+        marked.sort_by_key(|q| q.input.event_id);
         for q in marked {
             let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
@@ -2751,13 +2634,11 @@ impl Session {
                     self.quiet_out.push(q);
                 }
                 Err(e) => {
-                    tracing::warn!(session_id = %self.id, event_id = %q.input.event_id, note = q.note, "input failed: {e:#}");
-                    if !q.note {
-                        self.reply_input(
-                            &q.frame_id,
-                            wire_error(error_code::INTERNAL, format!("{e:#}"), true),
-                        );
-                    }
+                    tracing::warn!(session_id = %self.id, event_id = %q.input.event_id, "input failed: {e:#}");
+                    self.reply_input(
+                        &q.frame_id,
+                        wire_error(error_code::INTERNAL, format!("{e:#}"), true),
+                    );
                 }
             }
         }
@@ -2817,15 +2698,12 @@ impl Session {
 
     /// Writes the first waiting input that may join into the running turn (SPEC §17.2), as
     /// the VS Code tab does with what the user types meanwhile. May join: a person's input
-    /// (no `peer`, no `schedule_id`) that is no slash command and has no cap (T39), and a
-    /// message of another session (`peer.mode` `send` or `ask`, no `schedule_id`) whose cap
-    /// does not lower the session's own mode, which would not hold the turn's mode down, and
-    /// which the runtime is confirmed at or below (as `pump` requires of a capped turn); an
-    /// `hqc_ask` that joins is answered by the agent's first `hqc_send` to its sender (SPEC
-    /// 0.302, [`peer::header`]). It goes past the waiting inputs in front of it that are no
-    /// person's and cannot join (a schedule run, a message with a lower cap), which keep their
-    /// places for after the turn; a person's input that cannot join (a slash command, a capped
-    /// one) stops the search, so a person's own inputs keep their order. A quiet one (the
+    /// (no `peer`, no `schedule_id`) that is no slash command, and a message of another
+    /// session (`peer.mode` `send` or `ask`, no `schedule_id`); an `hqc_ask` that joins is
+    /// answered by the agent's first `hqc_send` to its sender (SPEC 0.302, [`peer::header`]).
+    /// It goes past the waiting inputs in front of it that are no person's and cannot join (a
+    /// schedule run), which keep their places for after the turn; a person's input that cannot
+    /// join (a slash command) stops the search, so a person's own inputs keep their order. A quiet one (the
     /// owner's reaction without a turn, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
     /// the turn, and the inputs behind it still join. The turn takes nothing if its own input
     /// is an `hqc_ask` (its result is the answer to its sender), the runtime asks nothing now
@@ -2843,14 +2721,6 @@ impl Session {
         {
             return false;
         }
-        // The rank, not the mode the runtime runs in: a session whose requests go to an approver
-        // ranks as `auto`, so a `send` capped at `ask` waits for a turn of its own.
-        let own = self.spec.ranked_mode();
-        // The runtime is confirmed at or below the input's cap, as `pump` requires of a capped
-        // turn: a switch it refused or has not confirmed yet leaves the turn above the cap.
-        let (asked, running) = (self.asked_mode, self.permission_mode);
-        let fits_cap =
-            |input: &SessionInput| asked <= cap(input) && running.is_some_and(|m| m <= cap(input));
         let mut at = None;
         for (i, q) in self.queue.iter().enumerate() {
             let input = &q.input;
@@ -2860,16 +2730,12 @@ impl Session {
                 continue;
             }
             match &input.peer {
-                None if input.text.trim_start().starts_with('/') || capped(input) => break,
+                None if input.text.trim_start().starts_with('/') => break,
                 None => {
                     at = Some(i);
                     break;
                 }
-                Some(p)
-                    if matches!(p.mode, PeerMode::Send | PeerMode::Ask)
-                        && cap(input) >= own
-                        && fits_cap(input) =>
-                {
+                Some(p) if matches!(p.mode, PeerMode::Send | PeerMode::Ask) => {
                     at = Some(i);
                     break;
                 }
@@ -2940,15 +2806,6 @@ impl Session {
             }
             return Ok(true);
         }
-        if self
-            .lowering
-            .as_ref()
-            .is_some_and(|l| l.q.input.event_id == event_id)
-        {
-            self.lowering = None;
-            self.pump().await;
-            return Ok(true);
-        }
         if self.delivered.iter().any(|(e, _)| *e == event_id)
             || self.quiet_out.iter().any(|q| q.input.event_id == event_id)
         {
@@ -2985,7 +2842,7 @@ impl Session {
     /// now; `Some(false)`: nothing to do, the agent took it already or the turn ended
     /// meanwhile (the input waits as before); `None`: the turn cannot take input now (none
     /// runs, the runtime asks for an answer, a move waits, the turn answers an `hqc_ask`), or
-    /// the input is no person's plain message (a slash command, a capped one, one of another
+    /// the input is no person's plain message (a slash command, one of another
     /// session, a quiet one that goes into the history without a turn), or this input is the
     /// turn's own, which the runtime starts by itself, or the running turn is a `/compact`
     /// (SPEC 0.316: an input written into it with priority now aborts the compaction,
@@ -2996,10 +2853,7 @@ impl Session {
     /// written again as it was, with a new `uuid` of the runtime's.
     async fn input_now(&mut self, event_id: Uuid) -> anyhow::Result<Option<bool>> {
         let may = |i: &SessionInput| {
-            i.peer.is_none()
-                && i.schedule_id.is_none()
-                && !i.text.trim_start().starts_with('/')
-                && !capped(i)
+            i.peer.is_none() && i.schedule_id.is_none() && !i.text.trim_start().starts_with('/')
         };
         // Not into the turn the owner's Stop is ending: what came after it goes after the quiet
         // lines (SPEC 0.231).
@@ -3064,18 +2918,13 @@ impl Session {
         self.link.mcp().set_turn(self.id, q.input.event_id);
         match self.adapter.input_with(&input, &files).await {
             Ok(()) => {
-                let capped = capped(&q.input);
                 self.turn = Some(Turn {
                     frame_id: q.frame_id,
                     input: q.input,
                     accepted: false,
                     requeued: q.requeued,
-                    capped,
                     joined_ask: false,
                 });
-                if capped {
-                    self.send_state();
-                }
             }
             // The process is gone and its `Exited` is on its way: the input waits for it at the
             // head of the queue, and the new process it starts gets it (SPEC §8.2). Bounded as
@@ -3100,54 +2949,16 @@ impl Session {
         }
     }
 
-    /// The runtime did not confirm the mode of the capped input that waits (T39): the input
-    /// goes back to the head of the queue and a new process in that mode runs it.
-    async fn restart_lowered(&mut self, why: &str) {
-        let Some(l) = self.lowering.take() else {
-            return;
-        };
-        self.queue.push_front(l.q);
-        self.restart_for_cap(why).await;
-        self.pump().await;
-    }
-
-    /// Kills the process and starts it again for the capped input at the head of the
-    /// queue, which makes it start in that input's mode ([`Session::start_mode`]).
-    async fn restart_for_cap(&mut self, why: &str) {
-        tracing::warn!(session_id = %self.id, "restarting the agent in the mode of a capped input: {why}");
-        self.kill_process("permission cap").await;
+    /// Kills the process and starts it again, which makes it start in the session's own mode:
+    /// for a runtime that cannot switch a running process.
+    async fn restart_in_mode(&mut self, why: &str) {
+        tracing::warn!(session_id = %self.id, "restarting the agent in the session's mode: {why}");
+        self.kill_process("permission mode").await;
         if let Err(e) = self.ensure_running().await {
             if !waits(&e) {
                 self.fail_queue(&e);
             }
         }
-    }
-
-    /// The mode a new process starts in: for the next input that runs a turn (a quiet one
-    /// runs none), the lower of its cap and the session's own mode (T39); the session's own
-    /// without one.
-    fn start_mode(&self) -> PermissionMode {
-        let own = self.spec.permission_mode;
-        self.queue
-            .iter()
-            .find(|q| !q.quiet)
-            .map_or(own, |q| own.min(cap(&q.input)))
-    }
-
-    /// The capped turn is over (T39): the session's own mode again, unless the next input
-    /// that runs a turn is capped too.
-    async fn after_capped_turn(&mut self) {
-        if self.state != ProcessState::Running
-            || self
-                .queue
-                .iter()
-                .find(|q| !q.quiet)
-                .is_some_and(|q| capped(&q.input))
-        {
-            return;
-        }
-        let own = self.spec.permission_mode;
-        self.ask_runtime(own).await;
     }
 
     /// Asks the agent a side question, starting its process first when none runs (it answers
@@ -3268,15 +3079,9 @@ impl Session {
     async fn on_event(&mut self, ev: AdapterEvent) {
         match ev {
             AdapterEvent::Event(mut e) => {
-                // A request the approver may decide (SPEC 0.300): the cap of the lowered turn
-                // it comes in, and whether the session has an approver now.
-                if let EventKind::ApprovalRequest {
-                    turn_cap,
-                    approver_mode,
-                    ..
-                } = &mut e.kind
-                {
-                    *turn_cap = self.turn_cap();
+                // A request the approver may decide (SPEC 0.300): whether the session has an
+                // approver now.
+                if let EventKind::ApprovalRequest { approver_mode, .. } = &mut e.kind {
                     *approver_mode = self.spec.approver;
                 }
                 // The runtime's own reply that it is signed out (SPEC 0.185): the feed says how
@@ -3388,11 +3193,8 @@ impl Session {
                         continue;
                     };
                     let q = self.quiet_out.remove(i);
-                    // A note answers no frame of the hub, which never sends its id again.
-                    if !q.note {
-                        self.reply_input(&q.frame_id, quiet_ack(event_id));
-                        self.remember_delivered(event_id, Taken::Quiet);
-                    }
+                    self.reply_input(&q.frame_id, quiet_ack(event_id));
+                    self.remember_delivered(event_id, Taken::Quiet);
                     // It carried the note of a move that stopped background tasks (`prepared`).
                     self.stopped_by_move = 0;
                 }
@@ -3418,36 +3220,7 @@ impl Session {
                 self.pump().await;
             }
             AdapterEvent::TurnEnded { carried, dropped } => {
-                let before = self.turn.as_ref().map(|t| (t.input.event_id, t.capped));
                 self.end_turn(&carried, &dropped);
-                let after = self
-                    .turn
-                    .as_ref()
-                    .map(|t| (t.input.event_id, t.capped, cap(&t.input)));
-                match (before, after) {
-                    // The same input is still the turn (a capped input the runtime carries
-                    // keeps its cap), or no turn before or after: nothing changes.
-                    (Some((was, _)), Some((is, _, _))) if was == is => {}
-                    // Another input became the turn, written into the one before: the runtime
-                    // already runs it, in the mode of the turn before, so no wait as in `pump`.
-                    // This usually raises the mode, which may lag a moment; after the owner
-                    // raised it during the turn before, it lowers the runtime to the send's cap,
-                    // again without waiting for the confirmation.
-                    (old, Some((_, now_capped, now_cap)))
-                        if now_capped || old.is_some_and(|(_, was_capped)| was_capped) =>
-                    {
-                        let own = self.spec.permission_mode;
-                        self.ask_runtime(if now_capped { own.min(now_cap) } else { own })
-                            .await;
-                        self.send_state();
-                    }
-                    // The capped turn is over (T39): the session's own mode again.
-                    (Some((_, true)), None) => {
-                        self.after_capped_turn().await;
-                        self.send_state();
-                    }
-                    _ => {}
-                }
                 self.restart_for_move().await;
                 self.pump().await;
             }
@@ -3591,37 +3364,6 @@ impl Session {
                     self.permission_mode = Some(m);
                     self.send_state();
                 }
-                // The runtime went above the cap of the capped turn that runs (it switched
-                // itself): the turn stops there and the process starts again in the turn's mode
-                // (T39). An input the runtime took stays delivered and is not run again; one it
-                // had not taken yet goes back by `requeue`, whose bound ends a loop.
-                if let Some(c) = self
-                    .turn
-                    .as_ref()
-                    .filter(|t| t.capped)
-                    .map(|t| cap(&t.input))
-                {
-                    if m > c {
-                        let event_id = self.turn.as_ref().map(|t| t.input.event_id);
-                        tracing::warn!(session_id = %self.id, ?event_id, mode = m.as_str(), cap = c.as_str(), "the agent raised its mode during a capped turn: stopping it");
-                        let lost: Vec<Uuid> =
-                            self.injected.iter().map(|q| q.input.event_id).collect();
-                        self.end_turn(&[], &lost);
-                        self.system_event(
-                            "The agent raised its permission mode above this message's cap: the turn was stopped",
-                            "mode_above_cap",
-                        );
-                        self.restart_for_cap("the agent raised its mode").await;
-                        self.pump().await;
-                        return;
-                    }
-                }
-                // The confirmation a capped input waits for (T39).
-                if m == self.asked_mode {
-                    if let Some(l) = self.lowering.take() {
-                        self.hand(l.q, l.input, l.files).await;
-                    }
-                }
             }
             AdapterEvent::Exited { error } => {
                 if self.state == ProcessState::Stopped {
@@ -3636,10 +3378,6 @@ impl Session {
                     self.queue.push_front(q);
                 }
                 self.end_turn(&[], &lost);
-                if let Some(l) = self.lowering.take() {
-                    // It never reached the runtime; the next process starts in its mode.
-                    self.queue.push_front(l.q);
-                }
                 self.set_state(ProcessState::Stopped);
                 if error.is_some() || in_turn {
                     let text = match &error {
@@ -3686,7 +3424,6 @@ impl Session {
                         input: t.input,
                         requeued: t.requeued,
                         quiet: false,
-                        note: false,
                     },
                 );
             } else if !t.accepted {
@@ -3695,7 +3432,6 @@ impl Session {
                     input: t.input,
                     requeued: t.requeued,
                     quiet: false,
-                    note: false,
                 });
             }
         }
@@ -3710,8 +3446,6 @@ impl Session {
             } else if next.is_none() {
                 tracing::info!(session_id = %self.id, event_id = %q.input.event_id, "an input written during the turn starts the next one");
                 self.link.mcp().set_turn(self.id, q.input.event_id);
-                // A send written into the turn carries its cap: the owner's raise stays at it.
-                let capped = capped(&q.input);
                 let joined_ask = q
                     .input
                     .peer
@@ -3722,7 +3456,6 @@ impl Session {
                     input: q.input,
                     accepted: false,
                     requeued: q.requeued,
-                    capped,
                     joined_ask,
                 });
             } else {
@@ -3750,11 +3483,7 @@ impl Session {
     /// Marks input `q` of the owner's Stop (SPEC 0.231) to be written into the agent's history
     /// without a turn ([`Session::write_quiet`], in `event_id` order): the agent knows it next
     /// time and does not act on it now. A slash command fails: it runs or it does not, it is not
-    /// text for the history. So does an input with a cap below `allow_all` (T39, SPEC 0.248),
-    /// also one at the session's own mode: it was never handled under its cap, and the owner's
-    /// next turn would see it unhandled in the session's mode then, which the owner may raise
-    /// meanwhile, so it is not written; the agent gets a note of its own after the inputs
-    /// instead, naming the sender (the `peer` only) and not showing the text ([`peer::dropped_note`]).
+    /// text for the history.
     fn mark_quiet(&mut self, mut q: Queued) {
         // What the runtime gets decides: a message of another session that starts with a path
         // carries a header first and is no command.
@@ -3764,36 +3493,6 @@ impl Session {
             .starts_with('/')
         {
             self.cancelled_by_stop(&q.frame_id, q.input.event_id);
-        } else if capped(&q.input) {
-            tracing::info!(session_id = %self.id, event_id = %q.input.event_id, "input dropped at stop: its cap is below allow_all");
-            self.reply_input(
-                &q.frame_id,
-                wire_error(
-                    error_code::INTERNAL,
-                    "dropped at Stop: it may run only in a permission mode below Allow all"
-                        .to_string(),
-                    false,
-                ),
-            );
-            self.queue.push_back(Queued {
-                frame_id: String::new(),
-                input: SessionInput {
-                    session_id: self.id,
-                    event_id: Uuid::now_v7(),
-                    text: crate::peer::dropped_note(&q.input),
-                    artifact_ids: vec![],
-                    peer_prefix: vec![],
-                    peer: None,
-                    permission_cap: None,
-                    schedule_id: None,
-                    human: false,
-                    approval: None,
-                    quiet: false,
-                },
-                requeued: 0,
-                quiet: true,
-                note: true,
-            });
         } else {
             q.quiet = true;
             self.queue.push_back(q);
@@ -3824,17 +3523,15 @@ impl Session {
         if q.requeued >= MAX_REQUEUES {
             // The runtime keeps ending turns without taking this input: give it up instead of
             // resending it forever (the hub marks it failed after the retries of SPEC §5.2).
-            tracing::error!(session_id = %self.id, event_id = %q.input.event_id, note = q.note, "input never taken by the runtime; giving up");
-            if !q.note {
-                self.reply_input(
-                    &q.frame_id,
-                    wire_error(
-                        error_code::INTERNAL,
-                        "the runtime ended its turns without taking this input".to_string(),
-                        false,
-                    ),
-                );
-            }
+            tracing::error!(session_id = %self.id, event_id = %q.input.event_id, "input never taken by the runtime; giving up");
+            self.reply_input(
+                &q.frame_id,
+                wire_error(
+                    error_code::INTERNAL,
+                    "the runtime ended its turns without taking this input".to_string(),
+                    false,
+                ),
+            );
             return;
         }
         tracing::warn!(session_id = %self.id, event_id = %q.input.event_id, "turn ended before the input was accepted; requeued");
@@ -3907,7 +3604,7 @@ impl Session {
         }));
         // `mode: resume` from the hub, or this process ran the agent before (kill, idle
         // timeout, crash). The Claude Code adapter checks for the transcript either way.
-        let mode = self.start_mode();
+        let mode = self.spec.permission_mode;
         // SPEC 0.245: the hub's skills, and since 0.315 its agents, as they are now, in a
         // plugin folder; those that could not be had are left out of this start.
         let (skill_dir, skills, agents) = match self
@@ -3919,7 +3616,6 @@ impl Session {
             None => (None, vec![], vec![]),
         };
         let mut spec = StartSpec {
-            permission_mode: mode,
             skill_dir,
             skills,
             agents,
@@ -4035,7 +3731,6 @@ impl Session {
         }
         // Not given to the runtime, or not taken: still `pending` in the hub, which sends
         // them again.
-        self.lowering = None;
         self.injected.clear();
         self.quiet_out.clear();
         // The turn a Stop was meant for ended with the process.
@@ -4047,7 +3742,7 @@ impl Session {
     /// Every queued input gets the start failure; the hub counts them (SPEC §5.2).
     fn fail_queue(&mut self, e: &anyhow::Error) {
         let transcript = self.transcript();
-        for q in self.queue.drain(..).filter(|q| !q.note) {
+        for q in self.queue.drain(..) {
             self.link
                 .reply_input(self.id, transcript.as_deref(), &q.frame_id, start_failed(e));
         }
@@ -4106,7 +3801,6 @@ impl Session {
                 .map(|c| c.iter().map(|c| c.name.clone()).collect()),
             command_info: self.commands.clone(),
             permission_mode: self.permission_mode,
-            capped_input: self.capped_input(),
             subagents: self.subagents,
             background_tasks: self.background_tasks,
             foreground_calls: self.foreground_calls.clone(),
@@ -4114,14 +3808,6 @@ impl Session {
             agent_cwd: self.agent_cwd.clone(),
             agent_options: self.agent_options.clone(),
         });
-    }
-
-    /// The input of the current turn while its cap holds the session's own mode down (T39).
-    fn capped_input(&self) -> Option<Uuid> {
-        self.turn
-            .as_ref()
-            .filter(|t| t.capped && cap(&t.input) < self.spec.ranked_mode())
-            .map(|t| t.input.event_id)
     }
 
     /// `subagents.live` with `agents`: sent directly, never stored (SPEC §4).

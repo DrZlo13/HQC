@@ -746,8 +746,6 @@ impl FakeWorker {
             "environments": ["default"],
             "env_bindings": [],
             "allowed_roots": [root],
-            "allow_foreign_sessions": false,
-            "share_local_models": false,
             "local_models": []
         });
         for (k, v) in extra.as_object().unwrap() {

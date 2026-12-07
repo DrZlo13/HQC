@@ -1037,12 +1037,9 @@ async fn an_mcp_servers_request_is_declined_or_done() {
     hub.finish().await;
 }
 
-/// SPEC 0.180: an MCP server runs with the worker owner's credentials, so only the worker owner
-/// answers its request: anyone else with `write` gets `403` and the request stays open; the
-/// owner's answer goes through. (Over HTTP another user does not see the session at all, `404`:
-/// there are no grants yet, SPEC §11.)
+/// SPEC 0.180: the owner answers an MCP server's request.
 #[tokio::test]
-async fn only_the_worker_owner_answers_an_mcp_servers_request() {
+async fn the_owner_answers_an_mcp_servers_request() {
     let hub = TestHub::start().await;
     let (_, token) = hub.enroll("home-mac").await;
     let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
@@ -1051,53 +1048,7 @@ async fn only_the_worker_owner_answers_an_mcp_servers_request() {
     let q = json!({"request_id": "c-1", "server": "deploy", "message": "Deploy the release?",
         "questions": [{"id": "1", "text": "To production?", "options": ["Yes", "No"]}]});
     w.event(agent_event(&sid, "clarify.request", q)).await;
-
-    let other = hqc_hub::db::ensure_user(&hub.app.db, "other@example.com")
-        .await
-        .unwrap();
-    let user = hqc_hub::auth::CurrentUser {
-        id: other.id,
-        email: other.email,
-        display_name: other.display_name,
-        timezone: other.timezone,
-        personal_project_id: other.personal_project_id.unwrap(),
-        theme: Default::default(),
-        look: Default::default(),
-        thinking: Default::default(),
-        project_sort: Default::default(),
-        new_session_project_id: None,
-        quick_messages: Vec::new(),
-        reactions: hqc_proto::event::default_reactions(),
-        agent_reactions: hqc_proto::event::default_agent_reactions(),
-        agent_reactions_enabled: true,
-        task_tools: false,
-    };
-    let s = hqc_hub::db::session(&hub.app.db, sid.parse().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    let body = hqc_hub::requests::AnswerBody {
-        option_id: None,
-        answers: Some(
-            [(
-                "1".to_string(),
-                hqc_proto::event::ClarifyAnswer::One("Yes".into()),
-            )]
-            .into(),
-        ),
-        message: None,
-        action: Some(hqc_proto::event::ClarifyAction::Accept),
-    };
-    let r = hqc_hub::requests::answer(&hub.app, &user, &s, "c-1", body).await;
-    assert!(
-        matches!(r, Err(hqc_hub::error::ApiError::Forbidden(_))),
-        "{r:?}"
-    );
-    w.expect_silence(Duration::from_millis(300)).await;
-    assert!(hqc_hub::db::find_open_request(&hub.app.db, s.id, "c-1")
-        .await
-        .unwrap()
-        .is_some());
+    let sid_uuid: Uuid = sid.parse().unwrap();
 
     let (st, r) = hub
         .post(
@@ -1116,7 +1067,7 @@ async fn only_the_worker_owner_answers_an_mcp_servers_request() {
     let kept: Value = sqlx::query_scalar(
         "SELECT payload FROM events WHERE session_id = $1 AND type = 'clarify.response'",
     )
-    .bind(s.id)
+    .bind(sid_uuid)
     .fetch_one(&hub.app.db)
     .await
     .unwrap();
@@ -1130,7 +1081,7 @@ async fn only_the_worker_owner_answers_an_mcp_servers_request() {
         let r: Value = sqlx::query_scalar(
             "SELECT result FROM pending_requests WHERE session_id = $1 AND request_id = 'c-1'",
         )
-        .bind(s.id)
+        .bind(sid_uuid)
         .fetch_one(&hub.app.db)
         .await
         .unwrap();

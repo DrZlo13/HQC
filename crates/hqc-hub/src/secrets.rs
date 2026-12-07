@@ -1,8 +1,7 @@
 //! Secrets and ssh keys for a session's agent (SPEC §6, §7, since 0.147). The hub keeps none
 //! of them: a value goes from the client's request straight into the worker's `secret.put`
 //! and is in no event, row, log line or error; the worker decides whether it takes it
-//! (`session_secrets` in its `worker.toml`, a session of its owner, not restricted, an agent
-//! that runs).
+//! (`session_secrets` in its `worker.toml`, an agent that runs).
 //!
 //! - `POST /api/sessions/{id}/secrets` ([`give`]): the owner gives a secret or a key, on their
 //!   own or as the answer to the agent's `hqc_secret` (`request_id`). The answer is what the
@@ -47,7 +46,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{
-    api::{self, Action},
+    api,
     app::AppState,
     auth::CurrentUser,
     db::{self, PendingRow, SessionRow, WorkerRow},
@@ -208,7 +207,7 @@ pub async fn give(
     Path(id): Path<Uuid>,
     Json(b): Json<SecretRequest>,
 ) -> ApiResult<Json<SecretGiven>> {
-    let s = api::session_for(&app, &user, id, Action::Write).await?;
+    let s = api::session_for(&app, &user, id).await?;
     api::not_system(&s)?;
     if s.archived {
         return Err(ApiError::Conflict(

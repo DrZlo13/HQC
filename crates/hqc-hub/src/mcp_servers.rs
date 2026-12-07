@@ -754,22 +754,10 @@ async fn run(
             "this session is archived; its agent acts no more",
         ));
     }
-    // The hub's own check, not only the worker's: a foreign worker holds the token of the
-    // session it runs and must not reach its owner's servers with it (SPEC 0.235).
-    let worker_owner: Option<Uuid> =
-        sqlx::query_scalar("SELECT owner_id FROM workers WHERE id = $1")
-            .bind(worker_id)
-            .fetch_optional(&app.db)
-            .await
-            .map_err(internal)?;
-    if caller.restricted
-        || !matches!(caller.runtime.as_str(), "claude_code" | "acp" | "codex")
-        || worker_owner != Some(caller.owner_id)
-    {
+    if !matches!(caller.runtime.as_str(), "claude_code" | "acp" | "codex") {
         return Err(McpError::new(
             error_code::NOT_FOUND,
-            "only an unrestricted session of Claude Code, an ACP agent or Codex on its owner's \
-             own worker gets the hub's MCP servers",
+            "only a session of Claude Code, an ACP agent or Codex gets the hub's MCP servers",
         ));
     }
     if !per_minute(

@@ -16,7 +16,7 @@ use hqc_proto::{
 use uuid::Uuid;
 
 use crate::{
-    api::{driven_from_hqc, not_system, session_for, Action},
+    api::{driven_from_hqc, not_system, session_for},
     app::AppState,
     auth::CurrentUser,
     db, delivery,
@@ -41,7 +41,7 @@ pub async fn side_question(
     Path(id): Path<Uuid>,
     Json(b): Json<SideQuestionRequest>,
 ) -> ApiResult<(StatusCode, Json<InputResponse>)> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     if s.room_mode.is_some() {
         return Err(ApiError::Conflict(

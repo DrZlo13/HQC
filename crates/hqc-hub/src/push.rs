@@ -215,7 +215,6 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
     let row = row.clone();
     let session_owner = s.owner_id;
     let session_id = s.id;
-    let worker_id = s.worker_id;
     tokio::spawn(async move {
         // A request of a session other sessions wait on (`hqc_ask`, SPEC §7.1) is answered
         // where the user waits: the click opens the top of the chain (SPEC §16).
@@ -245,42 +244,30 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
             None => body,
         };
         let payload = message(&s, &row, request_id.as_deref(), body);
-        let mut users = vec![session_owner];
-        // Approvals go to the worker owner (SPEC §10.1, §16).
-        if approval_like {
-            if let Some(w) = worker_id {
-                if let Ok(Some(w)) = db::worker(&app.db, w).await {
-                    if !users.contains(&w.owner_id) {
-                        users.push(w.owner_id);
-                    }
+        let u = session_owner;
+        // Web Push waits while any client shows the session; APNs only while the native app
+        // itself does (SPEC §16): a web tab left open must not keep the phone quiet.
+        let chained = !waiting.is_empty();
+        let seen = |in_native_app: bool| {
+            let watching = |sid| {
+                if in_native_app {
+                    app.is_watching_in_native_app(u, sid)
+                } else {
+                    app.is_watching(u, sid)
                 }
-            }
-        }
-        for u in users {
-            // Web Push waits while any client shows the session; APNs only while the native app
-            // itself does (SPEC §16): a web tab left open must not keep the phone quiet.
-            let chained = u == session_owner && !waiting.is_empty();
-            let seen = |in_native_app: bool| {
-                let watching = |sid| {
-                    if in_native_app {
-                        app.is_watching_in_native_app(u, sid)
-                    } else {
-                        app.is_watching(u, sid)
-                    }
-                };
-                // Watching a waiting session shows the request there (SPEC §10.1).
-                watching(session_id) || (chained && waiting.iter().any(|w| watching(w.session_id)))
             };
-            let (web, apns) = (!seen(false), !seen(true));
-            if !web && !apns {
-                continue;
-            }
-            let mut p = payload.clone();
-            if chained {
-                p["open_session_id"] = serde_json::json!(waiting.last().map(|w| w.session_id));
-            }
-            send_to_user(&app, u, &p, web, apns).await;
+            // Watching a waiting session shows the request there (SPEC §10.1).
+            watching(session_id) || (chained && waiting.iter().any(|w| watching(w.session_id)))
+        };
+        let (web, apns) = (!seen(false), !seen(true));
+        if !web && !apns {
+            return;
         }
+        let mut p = payload;
+        if chained {
+            p["open_session_id"] = serde_json::json!(waiting.last().map(|w| w.session_id));
+        }
+        send_to_user(&app, u, &p, web, apns).await;
     });
 }
 

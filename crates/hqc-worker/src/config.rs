@@ -1,7 +1,6 @@
 //! Local worker config, SPEC §14 (iteration 1 subset).
 //!
-//! The file is the only source of truth for `allowed_roots`, environments and
-//! `allow_foreign_sessions` (SPEC §2.1): `session.start` values are checked against it and a
+//! The file is the only source of truth for `allowed_roots` and environments (SPEC §2.1): `session.start` values are checked against it and a
 //! mismatch is rejected before anything is spawned ([`Config::check_start`]). Workspaces are
 //! hub objects (SPEC §3); the worker only requires their paths to lie inside
 //! `allowed_roots`.
@@ -10,7 +9,6 @@
 //! hub_url = "https://hub.example.net"  # https; http only for loopback or with insecure_http
 //! allowed_roots = ["/Users/me/work"]
 //! idle_timeout = 0               # seconds; 0 = idle agents are never stopped (SPEC §17.3)
-//! allow_foreign_sessions = false
 //! # claude_bin = "/opt/homebrew/bin/claude"   # default: `claude` from PATH
 //! # max_sessions = 8             # agent processes at once
 //! # clone_timeout = 600          # seconds a `git clone` of a new workspace may take (T45)
@@ -114,8 +112,9 @@ struct RawConfig {
     workspace: Option<toml::Table>,
     #[serde(default)]
     idle_timeout: u64,
-    #[serde(default)]
-    allow_foreign_sessions: bool,
+    /// Removed in SPEC 0.337 (a hub has one owner, who owns its workers); read and ignored.
+    #[serde(default, rename = "allow_foreign_sessions")]
+    _allow_foreign_sessions: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     claude_bin: Option<PathBuf>,
     #[serde(default)]
@@ -969,7 +968,6 @@ pub struct Config {
     pub legacy_workspace: bool,
     /// `None`: idle agents are never stopped.
     pub idle_timeout: Option<Duration>,
-    pub allow_foreign_sessions: bool,
     pub claude_bin: Option<PathBuf>,
     /// `hub_url` may be plain http to a non-loopback host (explicit opt-in).
     pub insecure_http: bool,
@@ -989,8 +987,7 @@ pub struct Config {
     /// Write transcripts with `entrypoint: claude-vscode`, so sessions run by hqc appear in
     /// the VS Code extension's history (it lists only its own entrypoint, SPEC §9).
     pub show_in_vscode: bool,
-    /// Take `secret.put` from the hub for sessions of the worker's owner that are not
-    /// restricted (SPEC §14, since 0.147): a secret becomes a file of the agent's process, a key
+    /// Take `secret.put` from the hub for Claude Code sessions (SPEC §14, since 0.147): a secret becomes a file of the agent's process, a key
     /// goes into its ssh-agent and may be kept for the workspace. Off by default.
     pub session_secrets: bool,
     /// An `hqc_secret` card may take its value from Vaultwarden (Bitwarden): the worker reads
@@ -1024,11 +1021,10 @@ pub struct Config {
     pub environments: Vec<Arc<Environment>>,
     /// `[[env_bindings]]`, paths absolute and canonical when they existed at load.
     pub env_bindings: Vec<EnvBinding>,
-    /// The environment of unbound folders and of sessions without a workspace.
+    /// The environment of unbound folders.
     pub default_environment: Arc<Environment>,
-    /// Where sessions without a workspace get their empty folder (SPEC §8.4):
-    /// `$HQC_HOME/scratch/<session_id>`.
-    pub scratch_root: PathBuf,
+    /// Where title requests run (`$HQC_HOME/titles`, [`crate::title`]).
+    pub titles_root: PathBuf,
     /// The skills and agents of the hub (SPEC 0.245, 0.315): `$HQC_HOME/hub-skills`, their
     /// archives and plugin folders ([`crate::hub_skills`]).
     pub skills_root: PathBuf,
@@ -1122,8 +1118,7 @@ pub struct StartSpec {
     /// `session.start.agent_config` (SPEC 0.281), the entries [`valid_agent_config`] keeps; a
     /// later `session.agent_config` changes it.
     pub agent_config: BTreeMap<String, String>,
-    /// The workspace (canonical, inside `allowed_roots`), not the hub's string; for a
-    /// session without workspace its scratch folder.
+    /// The workspace (canonical, inside `allowed_roots`), not the hub's string.
     pub workspace: PathBuf,
     /// Canonical `<workspace>/<cwd>`, the process working directory (SPEC §8.1); checked
     /// again before every spawn ([`StartSpec::recheck_workdir`]).
@@ -1134,7 +1129,6 @@ pub struct StartSpec {
     pub runtime_session_id: Option<String>,
     pub system_prompt: Option<String>,
     pub disallowed_tools: Vec<String>,
-    pub restricted: bool,
     pub auto_approve: bool,
     pub session_token: Secret,
     pub ask_timeout_s: u32,
@@ -1164,8 +1158,7 @@ pub struct StartSpec {
     /// Why `session.start.provider` was not run (SPEC §8.1 `provider_refused`): the session
     /// starts without it.
     pub provider_refused: Option<String>,
-    /// `session_secrets` is on, and the session is its owner's on this worker's owner and not
-    /// restricted (SPEC §14): the process gets `HQC_SECRETS`, an ssh-agent and the workspace's
+    /// `session_secrets` is on, and the session is a Claude Code one (SPEC §14): the process gets `HQC_SECRETS`, an ssh-agent and the workspace's
     /// kept keys. `None`: none of it.
     pub secrets: Option<SessionSecrets>,
     /// `session.start.browser` as this worker allows it (SPEC 0.148): `--chrome`.
@@ -1174,19 +1167,17 @@ pub struct StartSpec {
     /// without it.
     pub browser_refused: Option<String>,
     /// `session.start.mcp_servers` as this worker takes them (SPEC 0.235): only in an
-    /// environment with `hub_mcp`, for an unrestricted Claude Code session of the worker's
-    /// owner, and only valid names.
+    /// environment with `hub_mcp`, for a Claude Code, ACP or Codex session, and only valid
+    /// names.
     pub mcp_servers: Vec<String>,
     /// The MCP servers of this machine the session's environment names (iteration 9), on the
     /// same terms as [`Self::mcp_servers`] but decided by `worker.toml` alone; a server of the
     /// hub of the same name is left out of [`Self::mcp_servers`]. `None`: none.
     pub local_mcp: Option<LocalMcp>,
     /// `session.start.skills` as this worker takes them (SPEC 0.245): only in an environment
-    /// with `hub_skills`, for an unrestricted Claude Code session of the worker's owner, valid
-    /// names and hashes, one per name.
+    /// with `hub_skills`, for a Claude Code session, valid names and hashes, one per name.
     pub skills: Vec<hqc_proto::skills::SkillRef>,
-    /// `session.start.agent_api` (SPEC 0.314) for an unrestricted session of the worker's owner:
-    /// the hqc MCP server lists `hqc_api`. The hub decides each call itself; this only lists.
+    /// `session.start.agent_api` (SPEC 0.314): the hqc MCP server lists `hqc_api`. The hub decides each call itself; this only lists.
     pub agent_api: bool,
     /// `session.start.task_tools` (SPEC 0.329): the owner gives Claude Code agents the task tools;
     /// the worker's own `task_tools` is [`Config::task_tools`].
@@ -1336,7 +1327,6 @@ impl Config {
             allowed_roots,
             legacy_workspace: raw.workspace.is_some(),
             idle_timeout: (raw.idle_timeout > 0).then(|| Duration::from_secs(raw.idle_timeout)),
-            allow_foreign_sessions: raw.allow_foreign_sessions,
             claude_bin: raw.claude_bin,
             insecure_http: raw.insecure_http,
             allow_native_messaging: raw.allow_native_messaging,
@@ -1355,7 +1345,7 @@ impl Config {
             env_bindings,
             max_sessions: raw.max_sessions,
             clone_timeout: Duration::from_secs(raw.clone_timeout),
-            scratch_root: home.join("scratch"),
+            titles_root: home.join("titles"),
             skills_root: home.join("hub-skills"),
             ssh: crate::ssh::Store::in_home(&home),
             secrets: crate::secrets::Stores::in_home(&home),
@@ -1380,21 +1370,12 @@ impl Config {
         }
         let (ws, workdir) = match &s.workspace_path {
             Some(ws) => self.check_workdir(ws, &s.cwd)?,
-            // SPEC §8.4: Claude Code without a workspace runs `--restricted` in an empty
-            // folder of its own.
-            None if s.restricted && s.runtime == Runtime::ClaudeCode => {
-                let dir = self.scratch(s.session_id)?;
-                (dir.clone(), dir)
-            }
-            None => return Err("a session without workspace must be restricted (SPEC §8.4)".into()),
+            None => return Err("a session on a worker needs a workspace".into()),
         };
         // Resolved here on every `session.start`, never taken from the hub (SPEC §2.1).
-        let environment = match &s.workspace_path {
-            Some(_) => self.environment(&ws),
-            None => self.default_environment.clone(),
-        };
+        let environment = self.environment(&ws);
         // SPEC §8.2: an ACP agent of `worker.toml`, only where its table lets the folder's
-        // environment run it, and only for the worker's owner (§11.1).
+        // environment run it.
         let acp_agent = match (s.runtime, &s.acp_agent) {
             (Runtime::Acp, Some(name)) => {
                 let Some(a) = self.acp_agents.iter().find(|a| &a.name == name) else {
@@ -1405,12 +1386,6 @@ impl Config {
                         "acp_agent {name} may not run in the environment {} of this folder",
                         environment.name
                     ));
-                }
-                if !s.owner_is_worker_owner || s.restricted {
-                    return Err(
-                        "an ACP agent runs only an unrestricted session of the worker's owner"
-                            .into(),
-                    );
                 }
                 Some(a.clone())
             }
@@ -1426,19 +1401,11 @@ impl Config {
                         environment.name
                     ));
                 }
-                if !s.owner_is_worker_owner || s.restricted {
-                    return Err(
-                        "Codex runs only an unrestricted session of the worker's owner".into(),
-                    );
-                }
                 None
             }
             (_, Some(_)) => return Err("acp_agent goes with runtime acp".into()),
             (_, None) => None,
         };
-        if !s.owner_is_worker_owner && !self.allow_foreign_sessions {
-            return Err("foreign sessions are not allowed on this worker".into());
-        }
         // SPEC 0.336: only Claude Code's tools can be cut down to the decider's.
         if s.decider && s.runtime != Runtime::ClaudeCode {
             return Err(
@@ -1453,7 +1420,7 @@ impl Config {
                 Err(why) => (None, Some(why)),
             },
         };
-        // SPEC 0.148: the user's Chrome, only where `worker.toml` gives it, for the owner.
+        // SPEC 0.148: the user's Chrome, only where `worker.toml` gives it.
         let (browser, browser_refused) = if !s.browser {
             (false, None)
         } else if !self.browser {
@@ -1461,28 +1428,22 @@ impl Config {
                 false,
                 Some("this worker gives no browser: browser is off in its worker.toml".to_string()),
             )
-        } else if !s.owner_is_worker_owner || s.restricted || s.runtime != Runtime::ClaudeCode {
-            (false, Some("only an unrestricted Claude Code session of the worker's owner gets the browser".to_string()))
+        } else if s.runtime != Runtime::ClaudeCode {
+            (
+                false,
+                Some("only a Claude Code session gets the browser".to_string()),
+            )
         } else {
             (true, None)
         };
-        let secrets = (self.session_secrets
-            && s.owner_is_worker_owner
-            && !s.restricted
-            && s.runtime == Runtime::ClaudeCode)
-            .then(|| SessionSecrets {
+        let secrets =
+            (self.session_secrets && s.runtime == Runtime::ClaudeCode).then(|| SessionSecrets {
                 stores: self.secrets.clone(),
-                workspace: s
-                    .workspace_path
-                    .as_ref()
-                    .map(|_| self.secrets.workspace(&ws)),
+                workspace: Some(self.secrets.workspace(&ws)),
                 rbw: self.vault.then(|| self.rbw_bin.clone()),
             });
-        // Iteration 9: the machine's own servers, for the owner's unrestricted Claude Code
-        // session, as the hub's are.
+        // Iteration 9: the machine's own servers, on the terms of the hub's.
         let local_mcp = (!environment.mcp_servers.is_empty()
-            && s.owner_is_worker_owner
-            && !s.restricted
             && matches!(
                 s.runtime,
                 Runtime::ClaudeCode | Runtime::Acp | Runtime::Codex
@@ -1496,8 +1457,6 @@ impl Config {
         let mut mcp_servers = if s.mcp_servers.is_empty() {
             vec![]
         } else if !environment.hub_mcp
-            || !s.owner_is_worker_owner
-            || s.restricted
             || !matches!(
                 s.runtime,
                 Runtime::ClaudeCode | Runtime::Acp | Runtime::Codex
@@ -1506,8 +1465,7 @@ impl Config {
             tracing::info!(
                 session_id = %s.session_id,
                 servers = ?s.mcp_servers,
-                "the hub's MCP servers not taken: hub_mcp is off here or the session is not \
-                 the owner's unrestricted Claude Code session"
+                "the hub's MCP servers not taken: hub_mcp is off here or the runtime takes none"
             );
             vec![]
         } else {
@@ -1543,17 +1501,13 @@ impl Config {
         // takes them.
         let (skills, agents) = if s.skills.is_empty() && s.agents.is_empty() {
             (vec![], vec![])
-        } else if !environment.hub_skills
-            || !s.owner_is_worker_owner
-            || s.restricted
-            || s.runtime != Runtime::ClaudeCode
-        {
+        } else if !environment.hub_skills || s.runtime != Runtime::ClaudeCode {
             tracing::info!(
                 session_id = %s.session_id,
                 skills = ?s.skills.iter().map(|k| &k.name).collect::<Vec<_>>(),
                 agents = ?s.agents.iter().map(|k| &k.name).collect::<Vec<_>>(),
                 "the hub's skills and agents not taken: hub_skills is off here or the session \
-                 is not the owner's unrestricted Claude Code session"
+                 is not a Claude Code one"
             );
             (vec![], vec![])
         } else {
@@ -1583,7 +1537,6 @@ impl Config {
             runtime_session_id: s.runtime_session_id.clone(),
             system_prompt: s.system_prompt.clone(),
             disallowed_tools: s.disallowed_tools.clone(),
-            restricted: s.restricted,
             auto_approve: s.auto_approve,
             session_token: Secret::new(s.session_token.clone()),
             ask_timeout_s: s.ask_timeout_s,
@@ -1606,7 +1559,7 @@ impl Config {
             mcp_servers,
             local_mcp,
             skills,
-            agent_api: s.agent_api && s.owner_is_worker_owner && !s.restricted,
+            agent_api: s.agent_api,
             task_tools: s.task_tools,
             agents,
             skill_dir: None,
@@ -1786,18 +1739,6 @@ impl Config {
             return Err(format!("cwd {cwd:?} is not a directory"));
         }
         Ok((ws, workdir))
-    }
-
-    /// `<scratch_root>/<session_id>`, created 0700 (SPEC §8.4), canonical.
-    fn scratch(&self, session_id: Uuid) -> Result<PathBuf, String> {
-        let dir = self.scratch_root.join(session_id.to_string());
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(&dir)
-            .and_then(|_| dir.canonicalize())
-            .map_err(|e| format!("scratch folder {}: {e}", dir.display()))
     }
 
     /// `path` (canonical) lies inside one of `allowed_roots`, by components.
@@ -1991,9 +1932,7 @@ environment = "lab"
             root.join("p/o").display().to_string()
         );
 
-        let mut s = start(&root.join("p/o-wt"));
-        s.owner_is_worker_owner = true;
-        s.restricted = false;
+        let s = start(&root.join("p/o-wt"));
         let spec = c.check_start(&s).unwrap();
         assert_eq!(spec.environment.name, "infra");
         assert_eq!(spec.local_mcp.unwrap().environment, "infra");
@@ -2017,31 +1956,20 @@ environment = "lab"
         assert!(c.check_start(&s).unwrap().task_tools);
     }
 
-    /// SPEC 0.314: `session.start.agent_api` reaches the adapter only for an unrestricted session
-    /// of the worker's owner.
+    /// SPEC 0.314: `session.start.agent_api` reaches the adapter.
     #[test]
-    fn the_api_flag_reaches_only_the_owners_unrestricted_session() {
+    fn the_api_flag_reaches_the_adapter() {
         let dir = tempfile::tempdir().unwrap();
         let c = cfg(dir.path());
         let mut s = start(&ws(&c));
         s.agent_api = true;
-        s.owner_is_worker_owner = true;
-        s.restricted = false;
         assert!(c.check_start(&s).unwrap().agent_api);
         s.agent_api = false;
         assert!(!c.check_start(&s).unwrap().agent_api);
-        s.agent_api = true;
-        s.restricted = true;
-        assert!(!c.check_start(&s).unwrap().agent_api);
-        s.restricted = false;
-        s.owner_is_worker_owner = false;
-        if let Ok(spec) = c.check_start(&s) {
-            assert!(!spec.agent_api);
-        }
     }
 
     /// SPEC §8.2, iteration 10: `[acp_agents]` checked at load; a session runs one only where
-    /// its table lets the folder's environment, for the worker's owner.
+    /// its table lets the folder's environment.
     #[test]
     fn acp_agents_are_checked_and_bound_to_environments() {
         let dir = tempfile::tempdir().unwrap();
@@ -2076,8 +2004,6 @@ environment = "lab"
         );
         let ws = dir.path().join("ws");
         let mut s = start(&ws);
-        s.owner_is_worker_owner = true;
-        s.restricted = false;
         s.runtime = Runtime::Acp;
         s.acp_agent = Some("agy".into());
         let spec = c.check_start(&s).unwrap();
@@ -2090,9 +2016,6 @@ environment = "lab"
             .check_start(&other)
             .unwrap_err()
             .contains("not configured"));
-        let mut foreign = s.clone();
-        foreign.owner_is_worker_owner = false;
-        assert!(c.check_start(&foreign).is_err());
         let mut none = s.clone();
         none.acp_agent = None;
         assert!(c.check_start(&none).is_err());
@@ -2122,15 +2045,14 @@ environment = "lab"
         }
     }
 
-    /// SPEC 0.147: secrets only with `session_secrets`, for the owner's session that is not
-    /// restricted; its workspace's kept keys with it.
+    /// SPEC 0.147: secrets only with `session_secrets`; its workspace's kept keys with it.
     #[test]
-    fn secrets_only_for_the_owners_unrestricted_sessions() {
+    fn secrets_only_with_session_secrets() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("ws")).unwrap();
         let toml = |extra: &str| {
             format!(
-                "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\nallow_foreign_sessions = true\n{extra}",
+                "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\n{extra}",
                 dir.path().display().to_string(),
             )
         };
@@ -2141,18 +2063,10 @@ environment = "lab"
         assert!(!off.vault && off.rbw_bin == Path::new("rbw"));
         assert!(Config::parse(&toml("vault = true\n")).unwrap().vault);
         let on = Config::parse(&toml("session_secrets = true\n")).unwrap();
-        let mut s = start(&ws);
-        s.owner_is_worker_owner = true;
-        s.restricted = false;
+        let s = start(&ws);
         let got = on.check_start(&s).unwrap().secrets.unwrap();
         let canonical = ws.canonicalize().unwrap();
         assert_eq!(got.workspace, Some(on.secrets.workspace(&canonical)));
-        let mut restricted = s.clone();
-        restricted.restricted = true;
-        assert!(on.check_start(&restricted).unwrap().secrets.is_none());
-        let mut foreign = s.clone();
-        foreign.owner_is_worker_owner = false;
-        assert!(on.check_start(&foreign).unwrap().secrets.is_none());
     }
 
     /// SPEC 0.223: `task_tools` is off unless `task_tools = true` is written.
@@ -2210,21 +2124,18 @@ environment = "lab"
         );
     }
 
-    /// SPEC 0.148: the browser only with `browser = true`, for the owner's unrestricted
-    /// session; otherwise the session starts without it and says why.
+    /// SPEC 0.148: the browser only with `browser = true`, for a Claude Code session; otherwise the session starts without it and says why.
     #[test]
     fn the_browser_only_where_the_worker_gives_it() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("ws")).unwrap();
         let toml = |extra: &str| {
             format!(
-                "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\nallow_foreign_sessions = true\n{extra}",
+                "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\n{extra}",
                 dir.path().display().to_string(),
             )
         };
         let mut s = start(&dir.path().join("ws"));
-        s.owner_is_worker_owner = true;
-        s.restricted = false;
         let off = Config::parse(&toml("")).unwrap();
         let on = Config::parse(&toml("browser = true\n")).unwrap();
         let plain = on.check_start(&s).unwrap();
@@ -2237,12 +2148,17 @@ environment = "lab"
         assert!(given.browser && given.browser_refused.is_none());
         let refused = off.check_start(&s).unwrap();
         assert!(!refused.browser && refused.browser_refused.unwrap().contains("browser is off"));
-        let mut foreign = s.clone();
-        foreign.owner_is_worker_owner = false;
-        assert!(on.check_start(&foreign).unwrap().browser_refused.is_some());
-        let mut restricted = s.clone();
-        restricted.restricted = true;
-        assert!(!on.check_start(&restricted).unwrap().browser);
+        let mut codex = s.clone();
+        codex.runtime = Runtime::Codex;
+        let on_codex = Config::parse(&toml(
+            "browser = true\n[codex]\ncommand = \"/bin/codex\"\nenvironments = [\"default\"]\n",
+        ))
+        .unwrap();
+        assert!(on_codex
+            .check_start(&codex)
+            .unwrap()
+            .browser_refused
+            .is_some());
     }
 
     /// SPEC 0.243: a provider's `api_key` is the key, or a Vaultwarden entry (and field) the
@@ -2455,10 +2371,6 @@ environment = "lab"
             s.disallowed_tools = vec![tool.into()];
             assert!(c.check_start(&s).is_err(), "tool {tool:?}");
         }
-
-        let mut s = ok.clone();
-        s.owner_is_worker_owner = false;
-        assert!(c.check_start(&s).is_err());
     }
 
     #[cfg(unix)]
@@ -2491,29 +2403,25 @@ environment = "lab"
     }
 
     #[test]
-    fn restricted_session_without_workspace_gets_a_scratch_folder() {
+    fn a_session_without_workspace_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let mut c = cfg(dir.path());
-        c.scratch_root = dir.path().join("home/scratch");
+        let c = cfg(dir.path());
         let mut s = start(&ws(&c));
         s.workspace_path = None;
-        assert!(c.check_start(&s).is_err(), "only restricted");
-        s.restricted = true;
-        let spec = c.check_start(&s).unwrap();
-        let want = dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join(format!("home/scratch/{}", s.session_id));
-        assert_eq!((&spec.workspace, &spec.workdir), (&want, &want));
-        assert!(spec.restricted);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&want).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700);
+        assert!(c.check_start(&s).is_err());
+    }
+
+    /// SPEC 0.337: an `allow_foreign_sessions` left in a file still loads and means nothing.
+    #[test]
+    fn a_left_allow_foreign_sessions_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        for v in ["true", "false"] {
+            Config::parse(&format!(
+                "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\nallow_foreign_sessions = {v}\n",
+                dir.path().display().to_string()
+            ))
+            .unwrap();
         }
-        spec.recheck_workdir().unwrap();
     }
 
     #[test]
@@ -2838,8 +2746,8 @@ environment = "lab"
         assert!(format!("{err:#}").contains("remote_unblock"), "{err:#}");
     }
 
-    /// SPEC 0.235: the hub's MCP servers only in an environment with `hub_mcp`, for an
-    /// unrestricted session of the worker's owner, and only valid names.
+    /// SPEC 0.235: the hub's MCP servers only in an environment with `hub_mcp`, and only valid
+    /// names.
     #[cfg(unix)]
     #[test]
     fn the_hubs_mcp_servers_only_where_hub_mcp_is_on() {
@@ -2862,21 +2770,19 @@ environment = "mcp"
             on = root.join("on").display().to_string(),
         ))
         .unwrap();
-        let start = |ws: &str, owner: bool, restricted: bool| {
+        let start = |ws: &str| {
             let s: hqc_proto::frame::SessionStart = serde_json::from_value(serde_json::json!({
                 "session_id": Uuid::now_v7(), "mode": "new", "runtime": "claude_code",
                 "workspace_path": root.join(ws).display().to_string(), "cwd": ".",
-                "disallowed_tools": [], "restricted": restricted, "auto_approve": false,
-                "session_token": "hqcs_x", "owner_is_worker_owner": owner, "ask_timeout_s": 600,
+                "disallowed_tools": [], "auto_approve": false,
+                "session_token": "hqcs_x", "ask_timeout_s": 600,
                 "mcp_servers": ["github", "wiki", "hqc", "Bad Name"],
             }))
             .unwrap();
             c.check_start(&s).map(|s| s.mcp_servers).unwrap_or_default()
         };
-        assert_eq!(start("on", true, false), ["github", "wiki"]);
-        assert!(start("off", true, false).is_empty(), "no hub_mcp");
-        assert!(start("on", true, true).is_empty(), "restricted");
-        assert!(start("on", false, false).is_empty(), "not the owner's");
+        assert_eq!(start("on"), ["github", "wiki"]);
+        assert!(start("off").is_empty(), "no hub_mcp");
     }
 
     /// Iteration 9: `[environments.<env>.mcp_servers.<name>]`, checked at load.
@@ -2968,7 +2874,7 @@ environment = "mcp"
     /// over the hub's server of the same name.
     #[cfg(unix)]
     #[test]
-    fn local_mcp_servers_for_the_owners_unrestricted_sessions() {
+    fn local_mcp_servers_on_the_terms_of_the_hubs() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         for d in ["fw", "other"] {
@@ -2978,7 +2884,6 @@ environment = "mcp"
             r#"
 hub_url = "https://h"
 allowed_roots = [{root:?}]
-allow_foreign_sessions = true
 [environments.fw]
 hub_mcp = true
 [environments.fw.mcp_servers.figma]
@@ -2994,36 +2899,27 @@ environment = "fw"
             fw = root.join("fw").display().to_string(),
         ))
         .unwrap();
-        let start = |ws: &str, owner: bool, restricted: bool| {
+        let start = |ws: &str| {
             let s: hqc_proto::frame::SessionStart = serde_json::from_value(serde_json::json!({
                 "session_id": Uuid::now_v7(), "mode": "new", "runtime": "claude_code",
                 "workspace_path": root.join(ws).display().to_string(), "cwd": ".",
-                "disallowed_tools": [], "restricted": restricted, "auto_approve": false,
-                "session_token": "hqcs_x", "owner_is_worker_owner": owner, "ask_timeout_s": 600,
+                "disallowed_tools": [], "auto_approve": false,
+                "session_token": "hqcs_x", "ask_timeout_s": 600,
                 "mcp_servers": ["github", "wiki"],
             }))
             .unwrap();
             c.check_start(&s).unwrap()
         };
-        let s = start("fw", true, false);
+        let s = start("fw");
         let local = s.local_mcp.expect("local servers");
         assert_eq!(local.environment, "fw");
         assert_eq!(local.names(), ["figma", "github"]);
         assert_eq!(s.mcp_servers, ["wiki"], "the machine's github wins");
-        assert!(
-            start("other", true, false).local_mcp.is_none(),
-            "default has none"
-        );
-        assert!(start("fw", true, true).local_mcp.is_none(), "restricted");
-        assert!(
-            start("fw", false, false).local_mcp.is_none(),
-            "not the owner's"
-        );
+        assert!(start("other").local_mcp.is_none(), "default has none");
     }
 
     /// SPEC 0.245: the hub's skills (and agents, SPEC 0.315) only in an environment with
-    /// `hub_skills`, for an unrestricted session of the worker's owner, valid names and hashes,
-    /// one per name.
+    /// `hub_skills`, valid names and hashes, one per name.
     #[cfg(unix)]
     #[test]
     fn the_hubs_skills_only_where_hub_skills_is_on() {
@@ -3047,12 +2943,12 @@ environment = "sk"
         ))
         .unwrap();
         let (a, b) = ("a".repeat(64), "b".repeat(64));
-        let start = |ws: &str, owner: bool, restricted: bool| {
+        let start = |ws: &str| {
             let s: hqc_proto::frame::SessionStart = serde_json::from_value(serde_json::json!({
                 "session_id": Uuid::now_v7(), "mode": "new", "runtime": "claude_code",
                 "workspace_path": root.join(ws).display().to_string(), "cwd": ".",
-                "disallowed_tools": [], "restricted": restricted, "auto_approve": false,
-                "session_token": "hqcs_x", "owner_is_worker_owner": owner, "ask_timeout_s": 600,
+                "disallowed_tools": [], "auto_approve": false,
+                "session_token": "hqcs_x", "ask_timeout_s": 600,
                 "skills": [
                     {"name": "wiki", "sha256": b}, {"name": "bench", "sha256": a},
                     {"name": "bench", "sha256": b}, {"name": "Bad", "sha256": a},
@@ -3079,14 +2975,8 @@ environment = "sk"
             vec!["bench".to_string(), "wiki".to_string()],
             vec!["architect".to_string(), "reviewer".to_string()],
         );
-        assert_eq!(start("on", true, false), taken);
-        for (got, why) in [
-            (start("off", true, false), "no hub_skills"),
-            (start("on", true, true), "restricted"),
-            (start("on", false, false), "not the owner's"),
-        ] {
-            assert_eq!(got, (vec![], vec![]), "{why}");
-        }
+        assert_eq!(start("on"), taken);
+        assert_eq!(start("off"), (vec![], vec![]), "no hub_skills");
     }
 
     /// T43: a session.start resolves the environment from the canonical workspace path,

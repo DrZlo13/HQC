@@ -141,14 +141,13 @@ impl Titler {
         }
     }
 
-    /// `claude_bin` (else `claude` from `PATH`); the folders next to `scratch_root`, in
-    /// `$HQC_HOME/titles`.
+    /// `claude_bin` (else `claude` from `PATH`); the folders in `$HQC_HOME/titles`.
     pub fn from_config(cfg: &Config) -> Self {
         Self::new(
             cfg.claude_bin
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("claude")),
-            cfg.scratch_root.with_file_name("titles"),
+            cfg.titles_root.clone(),
             TIMEOUT,
         )
     }

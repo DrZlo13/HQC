@@ -9,7 +9,7 @@
 //! ```
 //!
 //! The lists go to the CLI as `--settings '{"permissions":{"allow":[...],"deny":[...]}}'`
-//! on every start, `--restricted` included; the CLI enforces them. A deny rule wins over an
+//! on every start; the CLI enforces them. A deny rule wins over an
 //! allow rule `always` wrote to `.claude/settings.local.json`, and over `mode = "auto"`
 //! (docs/notes/claude-control-protocol.md, "Permission policy, 2.1.308").
 //!

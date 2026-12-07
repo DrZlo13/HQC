@@ -833,9 +833,6 @@ allowed_roots = ["/Users/me/work"]
 # with --resume). 0 or absent: an idle agent is left alone (§17.3).
 idle_timeout = 0
 
-# Whether to let in sessions of other hub users. Iteration 1 has one user: false.
-allow_foreign_sessions = false
-
 # Path to the Claude Code CLI. Defaults to `claude` from the worker process's PATH. Under
 # launchd PATH is short (~/.local/bin is not in it), so better set it explicitly.
 claude_bin = "/Users/me/.local/bin/claude"
@@ -937,7 +934,7 @@ command, a wake-up the agent set) goes on in the session's own mode after it.
   without `allow_all = true` is a startup error. The setting is the machine's own, like
   `allow_auto`: the hub cannot turn it on, a rail against a hub bug or an owner's session gone
   wrong (a compromised hub gets as much by answering the cards itself, SPEC §2.1). With `allow_all = true` the worker starts every
-  Claude Code process that is not restricted with `--allow-dangerously-skip-permissions`, so
+  Claude Code process with `--allow-dangerously-skip-permissions`, so
   that a running session can be switched to Allow all; a process started before that switches
   only at its next start. Run as root, Claude Code exits at start with that flag unless
   `IS_SANDBOX=1` is set, so a worker running as root keeps `allow_all = false` or sets
@@ -1027,7 +1024,7 @@ url = "http://127.0.0.1:3845/mcp"
 - Restart the worker after editing (SIGUSR1); a mistake in the table stops it with the reason.
   `hqc-worker env` and `env which <folder>` list the servers, values as `***` or the Vaultwarden
   entry's name.
-- Only an unrestricted Claude Code session of the worker's owner gets them. The tools are
+- Claude Code, ACP agent and Codex sessions get them. The tools are
   `mcp__figma__*` and ask for permission like any tool (the deny list applies). A hub server of
   the same name (Settings → MCP servers) is replaced by the machine's.
 - Values from Vaultwarden are read with `rbw` each time a session's CLI starts the server (as a
@@ -1120,7 +1117,7 @@ the form's note goes into your message) or an ssh private key (loaded into the s
 ssh-agent; "Remember for this workspace" keeps it for every later session there). The agent can
 ask for one itself (`hqc_secret`, a card in the chat; a phone's password manager fills it) or
 make a key for a device it sets up (`hqc_ssh_keygen`: it gets the public half to put into the
-device's `authorized_keys`). Only sessions of the worker's owner that are not restricted.
+device's `authorized_keys`). Claude Code sessions only.
 
 - A secret is gone when the agent's process ends (stop, idle stop, restart): the agent asks
   again. Kept keys are in `~/.hqc/workspace-keys/` (0600, without a passphrase); `hqc-worker env`
@@ -1591,9 +1588,11 @@ Per §19.1 and the notes `docs/notes/t2..t6-questions.md`:
   without its conversation (the feed says `transcript_missing`, SPEC §8.1). On a worker set it
   high in `~/.claude/settings.json` of the account the worker runs as:
   `"cleanupPeriodDays": 100000` (about 270 years).
-- **One user**: no sharing and no grants; keep `allow_foreign_sessions` `false`.
+- **One owner per hub**, who owns its workers; another person runs another hub (SPEC §11).
+  `allow_foreign_sessions` went in SPEC 0.337: a `worker.toml` that still has it loads, and
+  the line can go.
 - **Claude Code adapter**: `system_prompt` and `disallowed_tools` are passed
-  (`--append-system-prompt`, `--disallowedTools`), `restricted` as `--restricted`;
+  (`--append-system-prompt`, `--disallowedTools`);
   the repository's `.claude/settings.json` is not applied (`--setting-sources user,local`), but
   `.claude/settings.local.json` is (that is where `always` writes); in an environment with
   `project_settings = true` the repository's `CLAUDE.md` and `.claude/settings.json` apply too

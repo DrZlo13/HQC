@@ -102,7 +102,7 @@ async fn live_a_fork_knows_only_what_came_before() {
     let hub = TestHub::start().await;
     let (_, token) = hub.enroll("home-mac").await;
     let config = Config::parse(&format!(
-        "hub_url = {:?}\nallowed_roots = [{:?}]\nidle_timeout = 0\nallow_foreign_sessions = false\n",
+        "hub_url = {:?}\nallowed_roots = [{:?}]\nidle_timeout = 0\n",
         hub.base,
         run.display().to_string()
     ))

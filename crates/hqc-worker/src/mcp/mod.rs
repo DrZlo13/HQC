@@ -642,7 +642,6 @@ mod tests {
         };
         let home = card::CardHome {
             environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
-            restricted: false,
             provider: false,
         };
         let (ask, _asks) = mpsc::unbounded_channel();
@@ -693,7 +692,6 @@ mod tests {
         let m = McpCalls::default();
         let home = card::CardHome {
             environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
-            restricted: false,
             provider: false,
         };
         let folders = attach::Folders {
@@ -779,7 +777,6 @@ mod tests {
         };
         let home = card::CardHome {
             environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
-            restricted: false,
             provider: false,
         };
         m.bind(sid, &token, folders, home);

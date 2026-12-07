@@ -525,7 +525,6 @@ impl Pending {
 #[derive(Debug)]
 pub struct Core {
     session_id: Uuid,
-    restricted: bool,
     /// The last assistant text: event id, text, whether the CLI wrote it itself, whether an
     /// interrupt cut it off, and whether it is the CLI's reply to a model refusal.
     held: Option<(Uuid, String, bool, bool, bool)>,
@@ -762,10 +761,9 @@ impl Core {
         std::mem::take(&mut self.seen)
     }
 
-    pub fn new(session_id: Uuid, restricted: bool) -> Self {
+    pub fn new(session_id: Uuid) -> Self {
         Self {
             session_id,
-            restricted,
             held: None,
             held_at: None,
             goals_behind: Vec::new(),
@@ -1447,7 +1445,7 @@ impl Core {
                     deny_with(request_id, DENY_MESSAGE, foreground)
                 }
             },
-            // Offered only with a local rule to write and not in restricted mode.
+            // Offered only with a local rule to write.
             "always" => allow(request_id, &input, Some(local_rules)),
             "session" => {
                 self.rules.add(&tool, &input, &suggested);
@@ -3585,7 +3583,7 @@ impl Core {
                 )
             });
         }
-        if !human_only && !local_rules.is_empty() && !self.restricted {
+        if !human_only && !local_rules.is_empty() {
             options.push(ApprovalOption {
                 grant: Some(OptionGrant {
                     place: GrantPlace::LocalSettings,
@@ -3609,7 +3607,7 @@ impl Core {
                 &format!("Allow all {server} tools for this session"),
                 ApprovalCanonical::Session,
             ));
-            if self.folder.is_some() && !self.restricted {
+            if self.folder.is_some() {
                 options.push(option(
                     OPTION_SERVER_ALWAYS,
                     &format!("Always allow all {server} tools in this folder"),

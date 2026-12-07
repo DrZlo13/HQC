@@ -2,8 +2,8 @@
 //! body?)` runs a request through the hub's router as the session's owner, so an agent need not
 //! drive the owner's browser on the web client.
 //!
-//! - Off unless the hub has `HQC_AGENT_API=1`; only for an unrestricted session that is not a
-//!   room's agent and runs on a worker of its own owner ([`offered`]). The hub says so in
+//! - Off unless the hub has `HQC_AGENT_API=1`; only for a session that is not a room's agent
+//!   ([`offered`]). The hub says so in
 //!   `session.start.agent_api`, and the worker lists the tool then.
 //! - The path is `/api/` and segments of a few characters, a query may follow ([`check`]).
 //!   Every GET but a few is a read and runs at once. A change is on a list, by method and route:
@@ -210,26 +210,17 @@ struct Checked {
     mcp_servers: bool,
 }
 
-/// Whether the session may call the API at all: the hub has it on, the session is unrestricted,
-/// not a room's agent, and runs on a worker of its own owner (`worker_owner`). The error says
-/// why not.
-pub fn offered(app: &AppState, s: &SessionRow, worker_owner: Option<Uuid>) -> Result<(), McpError> {
+/// Whether the session may call the API at all: the hub has it on and the session is not a
+/// room's agent. The error says why not.
+pub fn offered(app: &AppState, s: &SessionRow) -> Result<(), McpError> {
     if !app.config.agent_api {
         return Err(unavailable(
             "hqc_api is off on this hub (HQC_AGENT_API is not set)",
         ));
     }
-    if s.restricted {
-        return Err(unavailable("a restricted session has no hqc_api"));
-    }
     if s.room_mode.is_some() || s.room_id.is_some() {
         return Err(unavailable(
             "a room's agent has no hqc_api: the user reads the room, not its agent's session",
-        ));
-    }
-    if worker_owner != Some(s.owner_id) {
-        return Err(unavailable(
-            "only a session on a worker of its own owner may call the hub's API",
         ));
     }
     Ok(())
@@ -346,11 +337,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             }
         };
     }
-    let worker = match caller.worker_id {
-        Some(w) => db::worker(&app.db, w).await.map_err(internal)?,
-        None => None,
-    };
-    offered(app, caller, worker.map(|w| w.owner_id))?;
+    offered(app, caller)?;
     let call = check(&a)?;
     let owner = caller.owner_id;
     if call.class == Class::Read {

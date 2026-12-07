@@ -417,27 +417,14 @@ async fn refusals_before_any_card() {
     let aid = upload(&hub, &a, PAGE).await;
     let sid: Uuid = a.sid.parse().unwrap();
     let args = card_args(&aid, "true");
-    for (what, sql, want) in [
-        (
-            "restricted",
-            "UPDATE sessions SET restricted = true WHERE id = $1",
-            "working folder",
-        ),
-        (
-            "codex",
-            "UPDATE sessions SET restricted = false, runtime = 'codex' WHERE id = $1",
-            "Claude Code",
-        ),
-    ] {
-        sqlx::query(sql)
-            .bind(sid)
-            .execute(&hub.app.db)
-            .await
-            .unwrap();
-        let (code, m) = refused(&card_call(&mut a, &rid(), args.clone()).await);
-        assert_eq!(code, "unavailable", "{what}");
-        assert!(m.contains(want), "{what}: {m}");
-    }
+    sqlx::query("UPDATE sessions SET runtime = 'codex' WHERE id = $1")
+        .bind(sid)
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    let (code, m) = refused(&card_call(&mut a, &rid(), args.clone()).await);
+    assert_eq!(code, "unavailable");
+    assert!(m.contains("Claude Code"), "{m}");
     sqlx::query("UPDATE sessions SET runtime = 'claude_code' WHERE id = $1")
         .bind(sid)
         .execute(&hub.app.db)
@@ -1589,34 +1576,13 @@ async fn a_session_with_an_approver_asks_the_owner() {
     hub.finish().await;
 }
 
-/// A room's agent and a session of a user who does not own the worker get no card.
+/// A room's agent gets no card.
 #[tokio::test]
-async fn a_rooms_agent_and_a_worker_not_the_users_get_no_card() {
+async fn a_rooms_agent_gets_no_card() {
     let hub = hub().await;
     let mut a = agent(&hub).await;
     let aid = upload(&hub, &a, PAGE).await;
     let sid: Uuid = a.sid.parse().unwrap();
-    let other = hqc_hub::db::ensure_user(&hub.app.db, "other@example.com")
-        .await
-        .unwrap();
-    sqlx::query("UPDATE workers SET owner_id = $1")
-        .bind(other.id)
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
-    let (code, m) = refused(&card_call(&mut a, &rid(), card_args(&aid, "true")).await);
-    assert_eq!(code, "unavailable");
-    assert!(m.contains("only the owner of the worker"), "{m}");
-    let me: Uuid = sqlx::query_scalar("SELECT owner_id FROM sessions WHERE id = $1")
-        .bind(sid)
-        .fetch_one(&hub.app.db)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE workers SET owner_id = $1")
-        .bind(me)
-        .execute(&hub.app.db)
-        .await
-        .unwrap();
     let room = hub.create_session("Room").await;
     ack_start(&mut a.w, &room).await;
     sqlx::query("UPDATE sessions SET room_id = $2 WHERE id = $1")

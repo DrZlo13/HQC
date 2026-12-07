@@ -343,7 +343,6 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
         runtime_session_id: s.id,
         process_state: s.turn ? 'running' : 'stopped',
         disallowed_tools: [],
-        restricted: false,
         start_failures: 0,
         ...(s.browser ? { browser: true } : {}),
       },

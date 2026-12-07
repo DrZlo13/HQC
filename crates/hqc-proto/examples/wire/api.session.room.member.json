@@ -15,7 +15,6 @@
     "process_state": "running",
     "system_prompt": "You defend the simplest design that works.",
     "disallowed_tools": [],
-    "restricted": false,
     "start_failures": 0
   },
   "auto_approve": false,

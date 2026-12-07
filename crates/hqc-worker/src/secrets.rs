@@ -1,7 +1,7 @@
 //! Secrets and ssh keys given to a session from the chat (SPEC §14, since 0.147).
 //!
-//! - Only with `session_secrets = true` in `worker.toml`, for a session of the worker's owner
-//!   that is not restricted ([`crate::config::Config::check_start`]); the hub cannot turn it on.
+//! - Only with `session_secrets = true` in `worker.toml`, for a Claude Code session
+//!   ([`crate::config::Config::check_start`]); the hub cannot turn it on.
 //! - A secret is a file `$HQC_SECRETS/<name>` (0600) of one agent process: the folder
 //!   `$HQC_HOME/secrets/<id>/` (0700) is made when the process starts and removed when it
 //!   ends ([`ProcessSecrets`]); a worker that died leaves folders behind, and its next start

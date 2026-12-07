@@ -213,7 +213,7 @@ impl Session {
                 &format!("Allow all {server} tools for this session"),
                 ApprovalCanonical::Session,
             ));
-            if self.spec.folder_rules.is_some() && !self.spec.restricted {
+            if self.spec.folder_rules.is_some() {
                 options.push(option(
                     OPTION_SERVER_ALWAYS,
                     &format!("Always allow all {server} tools in this folder"),

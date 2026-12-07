@@ -222,7 +222,6 @@ fn spec(workdir: &std::path::Path) -> StartSpec {
         runtime_session_id: None,
         system_prompt: None,
         disallowed_tools: vec![],
-        restricted: false,
         auto_approve: false,
         session_token: crate::token::Secret::new("st"),
         ask_timeout_s: 600,

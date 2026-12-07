@@ -1247,8 +1247,6 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
       str(o, 'environment');
     }
     strArr(p, 'allowed_roots');
-    bool(p, 'allow_foreign_sessions');
-    bool(p, 'share_local_models');
     arr(p, 'local_models');
     optStrArr(p, 'providers');
     // SPEC 0.147: the worker takes secrets for its owner's sessions.
@@ -1462,12 +1460,12 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     optStr(p, 'runtime_session_id');
     optStr(p, 'system_prompt');
     strArr(p, 'disallowed_tools');
+    // Always false and true since SPEC 0.337, for workers before it.
     bool(p, 'restricted');
     bool(p, 'auto_approve');
     str(p, 'session_token');
     bool(p, 'owner_is_worker_owner');
     num(p, 'ask_timeout_s');
-    optBool(p, 'requested_by_owner');
     optPermissionMode(p, 'permission_mode');
   },
   'session.input': (p) => {

@@ -126,7 +126,6 @@ cmd_up() {
 hub_url = "$HUB"
 allowed_roots = ["$ROOTS"]
 idle_timeout = 0
-allow_foreign_sessions = false
 claude_bin = "$(command -v claude || echo "$HOME/.local/bin/claude")"
 
 # Approval policy (SPEC §14, RUNBOOK §2.2): allow runs without asking, deny never runs and

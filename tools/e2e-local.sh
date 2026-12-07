@@ -136,7 +136,6 @@ cat >"$RUN/home/worker.toml" <<EOF
 hub_url = "$HUB"
 allowed_roots = ["$WORKSPACE"]
 idle_timeout = 0
-allow_foreign_sessions = false
 $CLAUDE_BIN_LINE
 EOF
 # Run directly (env execs), not through a shell function: $! must be the worker itself.

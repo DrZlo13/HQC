@@ -13,7 +13,6 @@
     "runtime_session_id": "8dd26c03-4e07-4685-b0d2-b99924e96975",
     "process_state": "stopped",
     "disallowed_tools": [],
-    "restricted": false,
     "start_failures": 0
   },
   "auto_approve": false,

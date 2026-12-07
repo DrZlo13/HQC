@@ -2,8 +2,6 @@
 //! `hqc_attach` does, and, once the hub allowed it, runs the script ([`crate::cards`]).
 //!
 //! Before anything is uploaded or sent:
-//! - a session without a working folder (`restricted`: it has no tool that runs commands) is
-//!   refused;
 //! - a command that a `deny` rule of the session's environment stops is refused, as the same
 //!   command of a Bash call is ([`Policy::denied_by`]): the rules of `[permissions]` in
 //!   `worker.toml`, the whole command and each part of it between shell operators; the commands in
@@ -39,8 +37,6 @@ pub const MAX_PAGE: u64 = 256 * 1024;
 pub struct CardHome {
     /// The environment of the session's folder: its `deny` rules and what the script runs with.
     pub environment: Arc<Environment>,
-    /// The session has no working folder and no tool that runs commands.
-    pub restricted: bool,
     /// The session runs on a model provider.
     pub provider: bool,
 }
@@ -85,11 +81,6 @@ impl Attacher {
             args
         })
         .map_err(|e| invalid(e.to_string()))?;
-        if home.restricted {
-            return Err(invalid(
-                "this session has no working folder: it runs no commands, so no card",
-            ));
-        }
         let policy = Policy::new(&home.environment.permissions);
         if let Some(rule) = policy.denied_by("Bash", &json!({ "command": a.command })) {
             return Err(invalid(format!(

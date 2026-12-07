@@ -231,7 +231,6 @@ async fn build(
                     system_prompt: s.system_prompt,
                     disallowed_tools: serde_json::from_value(s.disallowed_tools)
                         .unwrap_or_default(),
-                    restricted: s.restricted,
                     start_failures: s.start_failures.max(0) as u32,
                     provider: s
                         .provider_id

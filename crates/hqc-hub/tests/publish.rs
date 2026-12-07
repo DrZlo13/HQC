@@ -478,63 +478,6 @@ async fn the_owner_denies_a_publication() {
     hub.finish().await;
 }
 
-/// Another user cannot answer the card: `403`, the request stays open, nothing is sent.
-#[tokio::test]
-async fn only_the_owner_answers_a_publication() {
-    let hub = hub().await;
-    let (worker, mut w, sid, token) = agent(&hub).await;
-    let a = upload_site(&hub, &worker, &sid, &page()).await;
-    let rid = rid();
-    let f = publish(
-        &mut w,
-        &token,
-        &rid,
-        json!({"artifact_id": a["id"], "path": "/w/hqc/report"}),
-    )
-    .await;
-    assert_eq!(f["type"], "ack", "{f}");
-
-    let other = hqc_hub::db::ensure_user(&hub.app.db, "other@example.com")
-        .await
-        .unwrap();
-    let user = hqc_hub::auth::CurrentUser {
-        id: other.id,
-        email: other.email,
-        display_name: other.display_name,
-        timezone: other.timezone,
-        personal_project_id: other.personal_project_id.unwrap(),
-        theme: Default::default(),
-        look: Default::default(),
-        thinking: Default::default(),
-        project_sort: Default::default(),
-        new_session_project_id: None,
-        quick_messages: Vec::new(),
-        reactions: hqc_proto::event::default_reactions(),
-        agent_reactions: hqc_proto::event::default_agent_reactions(),
-        agent_reactions_enabled: true,
-        task_tools: false,
-    };
-    let s = hqc_hub::db::session(&hub.app.db, sid.parse().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    let body = hqc_hub::requests::AnswerBody {
-        option_id: Some("once".into()),
-        answers: None,
-        message: None,
-        action: None,
-    };
-    let r = hqc_hub::requests::answer(&hub.app, &user, &s, &rid, body).await;
-    assert!(
-        matches!(r, Err(hqc_hub::error::ApiError::Forbidden(_))),
-        "{r:?}"
-    );
-    w.expect_silence(Duration::from_millis(300)).await;
-    assert_eq!(open_publications(&hub, &sid).await, 1);
-    assert_eq!(row(&hub, a["id"].as_str().unwrap()).await, (None, None));
-    hub.finish().await;
-}
-
 /// The bytes of `zip` with the size unpacked its central directory gives the first entry set
 /// to `size`: the entry claims to unpack to that much.
 fn claimed(mut zip: Vec<u8>, size: u32) -> Vec<u8> {

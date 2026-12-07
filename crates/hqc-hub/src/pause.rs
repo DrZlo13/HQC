@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{
-    api::{driven_from_hqc, not_system, session_for, Action},
+    api::{driven_from_hqc, not_system, session_for},
     app::AppState,
     auth::CurrentUser,
     db, delivery,
@@ -32,7 +32,7 @@ pub async fn pause(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     not_room(&s)?;
     driven_from_hqc(&s)?;
@@ -65,7 +65,7 @@ pub async fn resume(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let s = session_for(&app, &user, id, Action::Write).await?;
+    let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     not_room(&s)?;
     driven_from_hqc(&s)?;

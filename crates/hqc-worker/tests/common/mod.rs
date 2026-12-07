@@ -438,7 +438,7 @@ impl Env {
 
     pub fn config_toml(&self, hub_url: &str) -> String {
         format!(
-            "hub_url = {:?}\nallowed_roots = [{:?}]\nidle_timeout = 0\nallow_foreign_sessions = false\n\
+            "hub_url = {:?}\nallowed_roots = [{:?}]\nidle_timeout = 0\n\
              claude_bin = \"/nonexistent/claude\"\n",
             hub_url,
             self.root().display().to_string(),
@@ -459,10 +459,8 @@ impl Env {
             "cwd": ".",
             "runtime_session_id": Uuid::new_v4(),
             "disallowed_tools": [],
-            "restricted": false,
             "auto_approve": false,
             "session_token": "st_test",
-            "owner_is_worker_owner": true,
             "ask_timeout_s": 600
         })
     }

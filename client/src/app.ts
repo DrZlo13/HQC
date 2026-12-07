@@ -3,7 +3,7 @@
 // the list order (T50) of the projects that have been looked at, a session archived from the
 // list that has not gone to the hub yet, and the archived projects the project search finds.
 
-import { Api, ApiError, type AcpAgentInfo, type CodexInfo, type EnvBinding, type NewRoom, type NewSessionOptions, type NewWorktree, type ProviderFields, type PutSessionOrder, type SessionPatch } from './api';
+import { Api, ApiError, type AcpAgentInfo, type CodexInfo, type NewRoom, type NewSessionOptions, type NewWorktree, type ProviderFields, type PutSessionOrder, type SessionPatch } from './api';
 import type {
   ClarifyAction,
   ClarifyAnswer,
@@ -124,38 +124,6 @@ export interface AnswerDraft {
   patterns?: string[];
 }
 /** A promise with its resolver at hand. */
-/** The environment of folder `path` by a worker's `bindings`, as the worker resolves it
- *  (SPEC §14, `environment_for`): the binding with the longest path that contains it, by whole
- *  path components, else `default`. */
-export function environmentFor(bindings: EnvBinding[], path: string): string {
-  return bindingFor(bindings, path)?.environment ?? 'default';
-}
-
-const pathParts = (p: string) => p.split('/').filter((c) => c && c !== '.');
-
-/** The binding `environmentFor` goes by. */
-function bindingFor(bindings: EnvBinding[], path: string): EnvBinding | undefined {
-  const at = pathParts(path);
-  let best: EnvBinding | undefined;
-  let len = -1;
-  for (const b of bindings) {
-    const bp = pathParts(b.path);
-    if (bp.length > len && bp.length <= at.length && bp.every((c, i) => c === at[i])) {
-      best = b;
-      len = bp.length;
-    }
-  }
-  return best;
-}
-
-/** The environment of a worktree's folder `path` whose origin is in `originEnvironment`, as the
- *  worker resolves it (SPEC §14, since 0.323, `worktree_environment`): a binding at or inside
- *  the folder wins, else the origin's. */
-export function worktreeEnvironment(bindings: EnvBinding[], path: string, originEnvironment: string): string {
-  const b = bindingFor(bindings, path);
-  return b && pathParts(b.path).length >= pathParts(path).length ? b.environment : originEnvironment;
-}
-
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => (resolve = r));
@@ -1595,14 +1563,12 @@ export class AppState {
     const worker = this.workspaces.get(d.projectId)?.find((w) => w.id === workspaceId)?.worker_id;
     // An agent the chosen workspace's worker does not have is left out, as its chip does; an
     // ACP agent takes no Claude model and no provider, only one of its own models.
-    // One the folder's environment may not run is left out too (SPEC 0.283): Claude Code starts.
-    const env = this.newSessionEnvironment(d);
-    const agent = this.acpAgentsFor(worker).find((a) => a.name === d.acp_agent && !this.agentNotAllowed(worker, a.name, a.environments, env));
+    const agent = this.acpAgentsFor(worker).find((a) => a.name === d.acp_agent);
     const acp = agent?.name;
     // SPEC 0.281: an ACP agent takes one of the models it offers.
     const acpModel = agent?.config?.find((o) => o.category === 'model')?.values.find((v) => v.value === d.model)?.value;
     const codexInfo = this.codexFor(worker);
-    const codex = !acp && !!d.codex && !!codexInfo && !this.agentNotAllowed(worker, 'Codex', codexInfo.environments, env);
+    const codex = !acp && !!d.codex && !!codexInfo;
     // A provider the chosen workspace's worker does not allow is left out, as its chip does.
     const provider = acp || codex ? undefined : this.providersFor(worker).find((p) => p.id === d.provider_id)?.id;
     const s = await this.api.createSession(d.projectId, undefined, {
@@ -1717,11 +1683,6 @@ export class AppState {
   acpAgents = new Map<string, AcpAgentInfo[]>();
   /** Codex as each worker named it at its start (SPEC §8.6), by worker id. */
   codexes = new Map<string, CodexInfo>();
-  /** Each worker's `env_bindings` (SPEC §14), by worker id. */
-  envBindings = new Map<string, EnvBinding[]>();
-  /** The workers that run a worktree in its origin's environment (`worktree_origins`, SPEC
-   *  0.323), by id. */
-  worktreeOrigins = new Set<string>();
 
   async loadWorkers(): Promise<void> {
     const ws = await this.api.workers();
@@ -1735,42 +1696,15 @@ export class AppState {
       ]),
     );
     this.codexes = new Map(ws.flatMap((w) => (w.capabilities?.codex ? [[w.id, w.capabilities.codex] as const] : [])));
-    this.envBindings = new Map(ws.map((w) => [w.id, w.env_bindings ?? []]));
-    this.worktreeOrigins = new Set(ws.filter((w) => w.capabilities?.worktree_origins === true).map((w) => w.id));
     this.changed();
   }
 
-  /** The environment a new session's folder is in, as its worker's bindings give it: the
-   *  workspace's, or for a new worktree (SPEC 0.265) that of the folder the hub names for it,
-   *  `<origin>-<branch>`: since 0.323, on a worker that says `worktree_origins`, the origin's
-   *  unless a binding at or inside that folder names another. The worker decides at the start;
-   *  this only keeps the client from offering an agent that would fail there. */
-  newSessionEnvironment(d: NewSessionDraft): string | undefined {
-    const id = this.newSessionWorkspace(d);
-    const w = this.workspaces.get(d.projectId)?.find((x) => x.id === id);
-    if (!w) return undefined;
-    if (!d.worktree || w.kind === 'worktree') return w.environment;
-    // Without a branch, `hqc/session-N`: N, not known yet, names no binding of its own.
-    const branch = d.worktree.branch.trim() || 'hqc/session-N';
-    const bindings = this.envBindings.get(w.worker_id) ?? [];
-    const path = `${w.path.replace(/\/+$/, '')}-${branch.replace(/\//g, '-')}`;
-    return this.worktreeOrigins.has(w.worker_id) ? worktreeEnvironment(bindings, path, w.environment) : environmentFor(bindings, path);
-  }
-
-  /** Why agent `agent` (an ACP agent's name, or Codex) may not start in environment `env` of
-   *  worker `workerId` (SPEC §8.2, §8.6): its `environments` leave the environment out;
-   *  undefined when it may, or when the worker does not say. */
-  agentNotAllowed(workerId: string | undefined, agent: string, environments: string[] | undefined, env: string | undefined): string | undefined {
-    if (!environments || env === undefined || environments.includes(env)) return undefined;
-    return `${agent} is not allowed in the environment ${env} on ${this.workerName(workerId) || 'its worker'}`;
-  }
-
-  /** Codex on worker `workerId`, if it has it; its `worker.toml` decides in which folders. */
+  /** Codex on worker `workerId`, if it has it; it runs in every folder (SPEC 0.338). */
   codexFor(workerId: string | undefined): CodexInfo | undefined {
     return workerId ? this.codexes.get(workerId) : undefined;
   }
 
-  /** The ACP agents worker `workerId` runs; its `worker.toml` decides in which folders. */
+  /** The ACP agents worker `workerId` runs, each in every folder (SPEC 0.338). */
   acpAgentsFor(workerId: string | undefined): AcpAgentInfo[] {
     return (workerId && this.acpAgents.get(workerId)) || [];
   }

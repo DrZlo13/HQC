@@ -4526,12 +4526,12 @@ describe('a room', () => {
       expect(api.createRoom.mock.calls).toEqual([['p1', { mode: 'conversation', workspace_id: 'w2', agents: [{}, {}] }]]);
     });
 
-    it("an agent's runtime is Claude Code, Codex or an ACP agent of the workspace's worker, one its environment may not run disabled with why (SPEC 0.327)", async () => {
+    it("an agent's runtime is Claude Code, Codex or an ACP agent of the workspace's worker (SPEC 0.327, 0.338)", async () => {
       const { app, api } = roomApp();
-      app.codexes.set('wk1', { version: '0.172.0', models: [{ id: 'gpt-5.6', name: 'GPT-5.6' }], environments: ['default'] });
+      app.codexes.set('wk1', { version: '0.172.0', models: [{ id: 'gpt-5.6', name: 'GPT-5.6' }] });
       app.acpAgents.set('wk1', [
-        { name: 'agy', version: '1.5.22', environments: ['default'], config: [{ id: 'model', category: 'model', values: [{ value: 'flash', name: 'Gemini Flash' }] }] },
-        { name: 'infra-only', environments: ['infra'] },
+        { name: 'agy', version: '1.5.22', config: [{ id: 'model', category: 'model', values: [{ value: 'flash', name: 'Gemini Flash' }] }] },
+        { name: 'other' },
       ]);
       location.hash = '#/p/p1/new-room';
       await mount(<App app={app} />);
@@ -4543,7 +4543,7 @@ describe('a room', () => {
         ['Claude Code', false, ''],
         ['Codex', false, "OpenAI's Codex on this machine, signed in there"],
         ['agy (ACP 1.5.22)', false, "An agent of this machine's worker.toml, signed in on the machine"],
-        ['infra-only (ACP)', true, 'infra-only is not allowed in the environment default on home-mac'],
+        ['other (ACP)', false, "An agent of this machine's worker.toml, signed in on the machine"],
       ]);
       // agy: its own models; the unnamed agent is titled by it.
       await set(runtime(), 'acp:agy', ['change']);
@@ -4569,7 +4569,7 @@ describe('a room', () => {
 
     it('an agent whose runtime the next workspace lacks starts with Claude Code, with a note', async () => {
       const { app, api } = roomApp();
-      app.codexes.set('wk1', { version: '0.172.0', environments: ['default'] });
+      app.codexes.set('wk1', { version: '0.172.0' });
       location.hash = '#/p/p1/new-room';
       await mount(<App app={app} />);
       await settle();

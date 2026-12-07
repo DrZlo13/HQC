@@ -1316,19 +1316,11 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       if (body.runtime !== 'acp' || !body.acp_agent) throw fail(400, 'bad_request', 'runtime acp goes with acp_agent');
       const a = w?.capabilities?.acp_agents?.find((x) => x.name === body.acp_agent);
       if (!a) throw fail(422, 'acp_agent_unavailable', `the worker ${w?.name ?? '?'} has no ACP agent ${body.acp_agent}`);
-      // SPEC 0.283: refused early in an environment the agent may not run in (not a worktree's).
-      if (body.isolation === undefined && a.environments && !a.environments.includes(ws.environment)) {
-        throw fail(422, 'acp_agent_not_allowed_here', `${a.name} is not allowed in the environment ${ws.environment} on ${w.name}`);
-      }
       agent.acp_agent = body.acp_agent;
     } else if (body?.runtime === 'codex') {
       // SPEC §8.6: Codex, on a worker that named it.
       const w = allWorkers().find((x) => x.id === ws.worker_id);
       if (!w?.capabilities?.codex) throw fail(422, 'codex_unavailable', `the worker ${w?.name ?? '?'} has no Codex`);
-      const envs = w.capabilities.codex.environments;
-      if (body.isolation === undefined && envs && !envs.includes(ws.environment)) {
-        throw fail(422, 'codex_not_allowed_here', `Codex is not allowed in the environment ${ws.environment} on ${w.name}`);
-      }
       agent.codex = true;
     }
     if (body?.isolation === 'worktree') {
@@ -1778,7 +1770,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   route('GET', '/api/mock/artifacts/:id', (p) => ({ artifact_id: p.id, note: 'mock artifact' }));
   // Workers as the hub lists them (SPEC §6): `revoked` only with `include_revoked=1`.
   const allWorkers = () =>
-    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', environments: ['default'], config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, environments: ['default'], models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
+    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
       revoked.has(w.id) ? { ...w, status: 'revoked', revoked_at: new Date().toISOString() } : w,
     );
   route('GET', '/api/workers', (_, __, q) => ({

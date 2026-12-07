@@ -35,25 +35,21 @@ interface AgentRow {
 }
 
 /** What an agent's runtime is on the chosen workspace: Claude Code (`undefined`), Codex or an
- *  ACP agent of its worker; one the worker lacks or the folder's environment may not run gives
- *  way to Claude Code, with why. */
+ *  ACP agent of its worker; one the worker lacks gives way to Claude Code, with why. */
 interface Runtimes {
   codex?: CodexInfo;
   agents: AcpAgentInfo[];
-  notAllowed: (name: string, environments: string[] | undefined) => string | undefined;
 }
 
 function runtimeOf(a: AgentRow, r: Runtimes): { runtime?: 'acp' | 'codex'; acp?: AcpAgentInfo; fallback?: string } {
   if (a.runtime === 'codex') {
     if (!r.codex) return { fallback: 'Codex is not on this machine' };
-    const why = r.notAllowed('Codex', r.codex.environments);
-    return why ? { fallback: why } : { runtime: 'codex' };
+    return { runtime: 'codex' };
   }
   if (a.runtime === 'acp' && a.acp_agent) {
     const acp = r.agents.find((x) => x.name === a.acp_agent);
     if (!acp) return { fallback: `${a.acp_agent} is not on this machine` };
-    const why = r.notAllowed(acp.name, acp.environments);
-    return why ? { fallback: why } : { runtime: 'acp', acp };
+    return { runtime: 'acp', acp };
   }
   return {};
 }
@@ -90,13 +86,10 @@ export function NewRoom({
   // The providers its worker allows, in each agent's model menu.
   const workerId = app.workspaces.get(projectId)?.find((w) => w.id === ws)?.worker_id;
   const providers = app.providersFor(workerId);
-  // Codex and the ACP agents of that worker, as a new session's Agent chip offers them (SPEC
-  // 0.283: one the folder's environment may not run is offered disabled, with why).
-  const env = app.newSessionEnvironment(draft);
+  // Codex and the ACP agents of that worker, as a new session's Agent chip offers them.
   const runtimes: Runtimes = {
     codex: app.codexFor(workerId),
     agents: app.acpAgentsFor(workerId),
-    notAllowed: (name, environments) => app.agentNotAllowed(workerId, name, environments, env),
   };
   const runs = agents.map((a) => runtimeOf(a, runtimes));
   // An agent's provider that this workspace's worker does not allow is neither shown nor sent,
@@ -318,11 +311,9 @@ function AgentChips({
 }
 
 /** An agent's runtime: Claude Code, Codex or an ACP agent of the workspace's worker, as a new
- *  session's Agent chip offers them: one the folder's environment may not run is disabled, its
- *  title saying why. */
+ *  session's Agent chip offers them. */
 function RuntimeField({ row, runtimes, onChange }: { row: AgentRow; runtimes: Runtimes; onChange: (patch: Pick<AgentRow, 'runtime' | 'acp_agent'>) => void }) {
   const value = row.runtime === 'codex' ? 'codex' : row.runtime === 'acp' && row.acp_agent ? `acp:${row.acp_agent}` : '';
-  const codexWhy = runtimes.codex && runtimes.notAllowed('Codex', runtimes.codex.environments);
   return (
     <label class="field">
       <span class="field-label">Agent</span>
@@ -339,18 +330,15 @@ function RuntimeField({ row, runtimes, onChange }: { row: AgentRow; runtimes: Ru
       >
         <option value="">Claude Code</option>
         {runtimes.codex && (
-          <option value="codex" disabled={!!codexWhy} title={codexWhy || "OpenAI's Codex on this machine, signed in there"}>
+          <option value="codex" title="OpenAI's Codex on this machine, signed in there">
             Codex{runtimes.codex.signed_in === false ? ' (not signed in)' : ''}
           </option>
         )}
-        {runtimes.agents.map((x) => {
-          const why = runtimes.notAllowed(x.name, x.environments);
-          return (
-            <option key={x.name} value={`acp:${x.name}`} disabled={!!why} title={why || "An agent of this machine's worker.toml, signed in on the machine"}>
-              {x.name} (ACP{x.version ? ` ${x.version}` : ''})
-            </option>
-          );
-        })}
+        {runtimes.agents.map((x) => (
+          <option key={x.name} value={`acp:${x.name}`} title="An agent of this machine's worker.toml, signed in on the machine">
+            {x.name} (ACP{x.version ? ` ${x.version}` : ''})
+          </option>
+        ))}
       </select>
     </label>
   );

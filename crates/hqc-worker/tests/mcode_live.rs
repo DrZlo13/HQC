@@ -78,7 +78,6 @@ async fn live_mcode_turn_asks_and_answers_over_acp() {
         command: node.into(),
         args: vec![cli, "acp".into()],
         env: EnvVars::default(),
-        environments: vec!["default".into()],
         modes: AcpModes {
             ask: Some("default".into()),
             auto: Some("auto".into()),

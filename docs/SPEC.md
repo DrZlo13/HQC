@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.337, 2026-12-07. Status: the architecture agreed after six reviews and a survey of
+Version 0.338, 2026-12-07. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -251,9 +251,9 @@ and the two differ.
 
 ### Worker
 `owner_id`, `name`, `os`, `token_hash`, `status` (online/offline), `last_seen`,
-`protocol_version`, `boot_id` (from the last `hello`, §5.2), `capabilities` (`claude_code: {version, sessions_registry?, moves?, login?}`, `codex?: {version, signed_in, models[], environments}` (since 0.266, §8.6), `acp_agents[{name,
-version, environments, load_session, resume, image, config?}]` (since 0.266) — the result of each agent's `initialize`
-when the worker starts; `config` (since 0.281) is not the worker's: the hub keeps there what the
+`protocol_version`, `boot_id` (from the last `hello`, §5.2), `capabilities` (`claude_code: {version, sessions_registry?, moves?, login?}`, `codex?: {version, signed_in, models[]}` (since 0.266, §8.6), `acp_agents[{name,
+version, load_session, resume, image, config?}]` (since 0.266) — the result of each agent's `initialize`
+when the worker starts (the `environments` a worker before 0.338 sends in either are ignored); `config` (since 0.281) is not the worker's: the hub keeps there what the
 agent offered for its model and thinking level in its last session on this worker
 (`session.state.agent_options` without `current`, §5.4), and a later `hello` that does not name
 it keeps it), `local_models[]`, `allowed_roots[]`,
@@ -2211,11 +2211,10 @@ the rest is marked "later"):
   never with `provider_id` (`400`), its `runtime_session_id` empty until the agent reports its
   own; `runtime: "codex"` (since 0.266, §8.6) makes a Codex session on a worker whose `hello`
   names `codex` (else `422 codex_unavailable`), never with `provider_id` or `acp_agent`;
-  `acp_agent` without `runtime: "acp"`, or another runtime, is `400`. Since 0.283 one whose
-  `environments` in `hello.capabilities` leave out the workspace's `environment` is `422
-  acp_agent_not_allowed_here` (Codex: `422 codex_not_allowed_here`), "<agent> is not allowed in
-  the environment <env> on <worker>", before the session is made; a new worktree's is not known
-  then. The worker checks again that the folder's environment may run the agent (§14).
+  `acp_agent` without `runtime: "acp"`, or another runtime, is `400`. Since 0.338 a configured
+  agent runs in every folder: the hub no longer refuses one by the folder's environment (`422
+  acp_agent_not_allowed_here` and `codex_not_allowed_here`, 0.283 to 0.337, are gone); a worker
+  before 0.338 still refuses the start itself (§14).
   `isolation: "worktree"` (since 0.265, `api.session.worktree.request.json`; another value, or
   `branch`, `base` or `existing_branch` without it: `400`) starts the session in a new
   `ephemeral` worktree (§3 Workspace) of the workspace the request picks, by `hqc_spawn`'s path
@@ -2431,9 +2430,8 @@ the rest is marked "later"):
   Checked as `POST .../sessions` checks a session before anything is stored: the owner's
   project, each model, each provider (the owner's, else `400`; one the workspace's worker
   allows, else `422 provider_not_allowed`), since 0.327 each agent's `runtime` and `acp_agent`
-  (absent: Claude Code; `acp` with an ACP agent or `codex` the workspace's worker named and its
-  environment allows, else `422 acp_agent_unavailable` — whose message lists the agents it has —,
-  `acp_agent_not_allowed_here`, `codex_unavailable` or `codex_not_allowed_here`; a provider
+  (absent: Claude Code; `acp` with an ACP agent or `codex` the workspace's worker named, else
+  `422 acp_agent_unavailable` — whose message lists the agents it has — or `codex_unavailable`; a provider
   with either, or `acp_agent` without `acp`, `400`), the title and each agent's `name` (as a title), the workspace (`workspace_id`, else the project's default;
   ready, on a worker of the owner) and `cwd`. The room is a session with no workspace and no
   worker, `agent.runtime: none`, `room_mode`, titled `title` or "Room N" (N and the slug `room-N`
@@ -3495,14 +3493,9 @@ folder is the hub's to name. The first message then creates the session with `is
 worktree…" under the message (and on Send). A `409 branch_exists` for a branch typed keeps the
 draft and puts "Check out the existing <branch> instead" beside the reason: it switches the
 draft to the existing branch, and the next Send starts there; a branch that exists is never
-reset. Rooms have no worktree. Since 0.283 the Agent chip offers an ACP agent or Codex whose
-`environments` leave out the environment of the chosen folder disabled, its tooltip "<agent> is
-not allowed in the environment <env> on <worker>": the workspace's `environment`, for a new
-worktree that of `<origin>-<branch>` by the worker's `env_bindings` (`GET /api/workers`), since
-0.323 on a worker with `capabilities.worktree_origins` the origin workspace's unless a binding at
-or inside that folder names another, as the worker resolves it (§14). An agent chosen before the workspace or the worktree changed gives way
-to Claude Code, a one-line note under the chips says so, and the first message starts Claude
-Code. The worker still decides. The first message creates the
+reset. Rooms have no worktree. Since 0.338 the Agent chip offers every ACP agent and Codex of
+the workspace's worker in every folder (0.283 to 0.337 it disabled one whose `environments` left
+out the folder's environment). The first message creates the
 session with those choices (`POST /api/projects/{id}/sessions`, no title) and goes in as its
 first input; until the chat is there
 the input sends nothing more ("Starting…") and the chips are off, while what is typed and
@@ -5639,9 +5632,8 @@ prompt | your instructions for this whole conversation]` and above `---`, so a s
 resumes or loads has it in its history and does not get it again, and a session it could not
 continue (`acp_conversation_lost`) gets it with its first prompt anew (§8.2). The feed keeps the
 input as sent, without the role. `hqc_room` is the only way an agent starts an ACP agent or Codex
-(`hqc_spawn` takes `claude_code` only, §7), and the worker's `environments` allow-lists of
-`[acp_agents.<name>]` and `[codex]` (§14) govern it as they govern the owner's sessions: an agent
-can start only what the workspace's environment allows. An ACP agent whose table has no `modes`
+(`hqc_spawn` takes `claude_code` only, §7), any the workspace's worker runs (since 0.338 in every
+folder, §14). An ACP agent whose table has no `modes`
 is never switched (§8.2): a room's agent on it runs in the agent's own default mode while hqc
 shows Ask. An agent's session title is its name in the
 room: `hqc_rename` without `session` from an agent's session is `invalid_args` ("this session's
@@ -5812,9 +5804,8 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   count of agents at work of a room are those of its running agents (§6). "New room…" in the
   session column head's "⋯" opens a window like a new session's (`#/p/<id>/new-room`): chips over the input — one per agent, which
   opens its name (`name`, §6), its agent (since 0.327: Claude Code, Codex and the ACP agents of
-  the workspace's worker, one the folder's environment may not run disabled with why in its
-  title, as the new session's Agent chip offers them; one chosen before the workspace changed
-  gives way to Claude Code, with a note), its model (Claude Code's menu, the models Codex named,
+  the workspace's worker, as the new session's Agent chip offers them; one chosen before the
+  workspace changed that its worker lacks gives way to Claude Code, with a note), its model (Claude Code's menu, the models Codex named,
   or those the ACP agent offered, §8.2) and prompt, "+ Agent", then the mode, the workspace, the
   folder and the permissions — and the first message creates the room (`POST
   /api/projects/{id}/rooms` without a title: "Room N") and goes in as its first message. Search (§15) leaves out an agent's inputs from the room, which the room has: the
@@ -7594,8 +7585,8 @@ Since 0.266 (iteration 10). The adapter starts **a separate ACP process for each
 (ACP v1, JSON-RPC over stdio, one message per line) with the workspace environment (§14). It
 knows no agent by name: everything particular to one is its `[acp_agents.<name>]` table of
 `worker.toml` (§14), and RUNBOOK §2.6.1 ships ready blocks (Antigravity CLI and MiniMax Code now). The messages are
-read as plain JSON, without the Rust crate `agent-client-protocol`. A session is `runtime: acp` with `acp_agent`; the worker runs it only where the agent's
-`environments` hold the folder's environment (`invalid_frame` otherwise). At its own start the worker asks every agent `initialize` in its
+read as plain JSON, without the Rust crate `agent-client-protocol`. A session is `runtime: acp` with `acp_agent`; since 0.338 a configured agent runs in every
+folder (0.283 to 0.337 only where its `environments` held the folder's environment). At its own start the worker asks every agent `initialize` in its
 home folder and names the ones that answered in `hello.capabilities.acp_agents` (§3 Worker); a
 missing binary is in the log, and the agent is not offered.
 
@@ -7838,11 +7829,10 @@ each start reads the current sign-in. JSON-RPC over stdio, one message per line,
 `"jsonrpc"` field, read as plain JSON. The protocol is experimental: the worker speaks the one
 of Codex 0.172.x, checks `codex --version` at its start and offers no Codex for another version;
 `docs/notes/codex-app-server.md` holds the pinned schema's hash and what the adapter uses. A
-session is `runtime: codex`; `[codex]` of `worker.toml` names the binary and the environments
-whose folders may run it. At its start the
+session is `runtime: codex`; `[codex]` of `worker.toml` names the binary, and Codex runs in every
+folder (since 0.338). At its start the
 worker asks a short-lived App Server `account/read` and `model/list` and names Codex in
-`hello.capabilities.codex {version, signed_in, models[{id, name, default, efforts}],
-environments}`; the client's Agent chip offers it and its models.
+`hello.capabilities.codex {version, signed_in, models[{id, name, default, efforts}]}`; the client's Agent chip offers it and its models.
 
 Start: `initialize {clientInfo}`, the `initialized` notification, `account/read`: an account
 that needs OpenAI's sign-in and has none is `system agent_signed_out` (Codex is signed in on the
@@ -9228,15 +9218,16 @@ The worker's local config is the only source of truth for:
   (which names the origin). A binding to an environment the file does not define, or the same
   path bound twice, is a config error;
 - `acp_agents{}` (since 0.266, §8.2) — `[acp_agents.<name>]`: `command` (absolute), `args`,
-  `env` (on top of the environment's), `environments` (the environments whose folders may run it;
-  none: nowhere), `modes = {ask?, auto?, allow_all?}` (the agent's own mode or config-option ids),
+  `env` (on top of the environment's), `modes = {ask?, auto?, allow_all?}` (the agent's own mode or config-option ids),
   `allow_all_args` (start arguments for Allow all, for an agent that needs a flag; with
   `[permissions] allow_all` only), `warning` (one line `hqc-worker env` prints beside the agent
   and the worker logs at start), `steer` (since 0.310: `"off"`, the default, or `"prompt"`: input
   goes into a running turn as another `session/prompt`, for an agent known to take it, §8.2); a
-  name is `[a-z0-9_-]{1,32}`; checked at load;
-- `codex` (since 0.266, §8.6) — `[codex]`: `command` (absolute) and `environments` (whose folders
-  may run it; none: nowhere); checked at load;
+  name is `[a-z0-9_-]{1,32}`; checked at load. A configured agent runs in every folder, in the
+  folder's environment; its `environments` allow-list (0.266 to 0.337) is gone, and a file that
+  still has it loads, the key ignored;
+- `codex` (since 0.266, §8.6) — `[codex]`: `command` (absolute); checked at load; Codex runs in
+  every folder, and an old `environments` key is ignored as for an ACP agent;
 - `allow_foreign_sessions` — gone in 0.337 (§11); a file that still has it loads, the key ignored;
 - `max_sessions` (agent processes at once, default 8) and `insecure_http`
   (`http://` to a non-loopback hub, §5.1);
@@ -9255,6 +9246,13 @@ rules, each with its source. `hqc-worker env add-key <name> <file>` puts a key i
 
 Permission policy `[permissions]` (in effect since 0.14 for all of the worker's Claude Code
 sessions; since 0.56 an environment can extend it with its own `permissions`, below):
+
+Its rules are in Claude Code's terms (`Bash(...)` deny, `unblock` and the like) and bind Claude
+Code only. Codex and an ACP agent are checked against them only on what they ask (§8.2, §8.6),
+which in their auto modes is little and in Allow all nothing: their boundaries are their own
+sandbox and modes and what the environment gives their process (variables, ssh keys, MCP
+servers). On hqc's and the environment's MCP servers a deny still holds for Codex in every mode,
+as `disabled_tools` (§8.6).
 
 ```toml
 [permissions]
@@ -10379,7 +10377,7 @@ is not asked, does not see the question or the answer, and does not work on it.
 10. Google's and OpenAI's agents on the owner's subscriptions (planned since 0.266), by two
    adapters. First the generic ACP adapter (§8.2), which knows no agent by name: each agent is a
    `[acp_agents.<name>]` table of `worker.toml` (`command`, `args`, `env`, the environments that may
-   run it, `modes` for Ask / Auto / Allow all, `allow_all_args`, a `warning` that `hqc-worker env`
+   run it (until 0.338), `modes` for Ask / Auto / Allow all, `allow_all_args`, a `warning` that `hqc-worker env`
    prints), ready blocks in RUNBOOK; a
    session is `runtime: acp` with `acp_agent: <name>`; its first agent is Antigravity CLI (`agy
    acp`; Gemini CLI no longer serves Google accounts since 2026-06-18), at the owner's risk under
@@ -10667,6 +10665,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.337 → 0.338 (cut: the per-agent `environments` allow-list)
+The owner picks the agent in the client and listed every environment for it anyway, forgetting
+new ones, so the list was friction, not a boundary: what bounds an agent is what its environment
+gives the process. §14: `[codex]` and `[acp_agents.<name>]` lose `environments`; a configured
+agent runs in every folder, and a `worker.toml` that still has the key loads, the key ignored. A
+block without the key or with `environments = []` ran nowhere and now runs everywhere: an agent
+parked that way is to be removed or commented out.
+§8.2, §8.6: the worker no longer refuses a start by the folder's environment (`invalid_frame`).
+§3 Worker, §5.4: `hello.capabilities.codex` and `acp_agents[]` drop `environments` (a hub ignores
+them from an older worker). §6, §7.1.1: `POST .../sessions` and `.../rooms` drop `422
+acp_agent_not_allowed_here` and `codex_not_allowed_here`; the client no longer offers such an
+agent disabled nor falls back to Claude Code for it (0.283). §14 `[permissions]` says plainly that
+its rules bind Claude Code only; Codex and ACP agents are bounded by their own sandbox and modes
+and their environment, Codex still taking a deny on MCP tools as `disabled_tools`. Upgrade in
+either order: an older worker still refuses an agent outside its list at the start.
+
 ### 0.336 → 0.337 (one owner per hub: restricted sessions, foreign sessions and the planned grants cut)
 The owner runs every session in `auto` on a hub of their own, and another person runs another
 hub, so what told one person from another on a hub is cut. §2.1, §11: a hub has one owner, the

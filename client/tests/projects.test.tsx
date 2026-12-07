@@ -8,7 +8,7 @@ import { Window } from 'happy-dom';
 // @ts-expect-error plain JS module without types
 import { startMock } from '../mock/server.mjs';
 import { Api } from '../src/api';
-import { AppState, environmentFor, worktreeEnvironment } from '../src/app';
+import { AppState } from '../src/app';
 import { App } from '../src/ui/App';
 import { HubSocket } from '../src/ws';
 
@@ -896,81 +896,6 @@ it('starts a Codex session with a model of its account from the agent chip (SPEC
   await until('Codex in the header', () => $('.chat .btn-model-pill')?.textContent === 'Codex · gpt-5.6-sol');
   await app.api.archive(s.id);
   await until('archived', () => app.sessions.get(s.id)?.archived);
-});
-
-it("offers no agent the folder's environment may not run, and falls back to Claude Code (SPEC 0.283)", async () => {
-  const worker = app.workspaces.get(app.me!.personal_project_id)![0].worker_id;
-  const p = await app.createProject('Boards');
-  const home = await app.api.createWorkspace({ project_id: p.id, worker_id: worker, path: '/Users/home-mac/work/boards', create: true });
-  const infra = await app.api.createWorkspace({ project_id: p.id, worker_id: worker, path: '/Users/home-mac/work/kicad/relay-board', create: true });
-  expect([home.environment, infra.environment]).toEqual(['default', 'infra']);
-  await app.loadWorkspaces(p.id);
-  await app.loadWorkers();
-  location.hash = `#/p/${p.id}/new`;
-  await until('new session window', () => app.newSession?.projectId === p.id && $('.chat-new .btn-chip-agent'));
-  // In `default` agy runs: picked there.
-  app.setNewSession({ workspace_id: home.id });
-  await settle();
-  $<HTMLButtonElement>('.btn-chip-agent')!.click();
-  const agy = (await until('agy', () => $$('.ctx-menu .btn-agent-acp').find((b) => b.textContent?.includes('agy')))) as HTMLButtonElement;
-  expect(agy.disabled).toBe(false);
-  agy.click();
-  await settle();
-  expect($('.btn-chip-agent')!.textContent).toBe('Agent: agy');
-  expect($('.new-chip-note')).toBeNull();
-
-  // Another workspace, in `infra`: Claude Code with a note; agy and Codex disabled, with why.
-  app.setNewSession({ workspace_id: infra.id });
-  await settle();
-  expect($('.btn-chip-agent')!.textContent).toBe('Agent: Claude Code');
-  expect($('.new-chip-note')!.textContent).toBe('agy is not allowed in the environment infra on home-mac: the session starts with Claude Code.');
-  expect($('.chat-new .btn-chip-model')!.textContent).toBe('Model: default');
-  $<HTMLButtonElement>('.btn-chip-agent')!.click();
-  const acp = await until('the menu', () => $<HTMLButtonElement>('.ctx-menu .btn-agent-acp'));
-  const codex = $<HTMLButtonElement>('.ctx-menu .btn-agent-codex')!;
-  expect([acp.disabled, codex.disabled]).toEqual([true, true]);
-  expect(acp.title).toBe('agy is not allowed in the environment infra on home-mac');
-  expect(codex.title).toBe('Codex is not allowed in the environment infra on home-mac');
-  expect($('.ctx-menu .btn-agent-claude')!.getAttribute('aria-checked')).toBe('true');
-  $<HTMLButtonElement>('.btn-chip-agent')!.click();
-  await settle();
-
-  // Sent: a Claude Code session, without the agent and its model.
-  type('.chat-new .composer-input', 'Hello from infra');
-  await settle();
-  submit('.chat-new form.composer');
-  await until('chat', () => location.hash.startsWith('#/s/') && $('.chat:not(.chat-new) textarea'));
-  const s = await app.api.session(location.hash.split('/')[2]);
-  expect(s.runtime).toBe('claude_code');
-  expect(s.acp_agent).toBeUndefined();
-  expect(s.model).toBeUndefined();
-  expect(s.workspace_id).toBe(infra.id);
-  await app.api.archive(s.id);
-  await until('archived', () => app.sessions.get(s.id)?.archived);
-
-  // The hub refuses one sent anyway.
-  await expect(app.api.createSession(p.id, undefined, { workspace_id: infra.id, cwd: '', acp_agent: 'agy' })).rejects.toMatchObject({ code: 'acp_agent_not_allowed_here' });
-});
-
-it("resolves a folder's environment as the worker does: the longest binding containing it (SPEC §14)", () => {
-  const b = [
-    { path: '/w', environment: 'outer' },
-    { path: '/w/infra', environment: 'infra' },
-    { path: '/w/repo', environment: 'repo' },
-  ];
-  expect(environmentFor(b, '/elsewhere')).toBe('default');
-  expect(environmentFor(b, '/w')).toBe('outer');
-  expect(environmentFor(b, '/w/infra/tool/')).toBe('infra');
-  expect(environmentFor(b, '/w/infrastructure')).toBe('outer');
-  // A new worktree of /w/repo is its sibling, /w/repo-<branch>: outside the binding of /w/repo.
-  expect(environmentFor(b, '/w/repo-hqc-session-N')).toBe('outer');
-  expect(environmentFor([], '/w')).toBe('default');
-  // SPEC 0.323: the worker gives it its origin's environment instead, unless a binding at or
-  // inside the worktree's folder names one.
-  expect(worktreeEnvironment(b, '/w/repo-hqc-session-N', 'repo')).toBe('repo');
-  b.push({ path: '/w/repo-own', environment: 'own' });
-  expect(worktreeEnvironment(b, '/w/repo-own', 'repo')).toBe('own');
-  expect(worktreeEnvironment(b, '/w/repo-own-x', 'repo')).toBe('repo');
 });
 
 it('orders the project bar by name or by hand, and keeps the order in the hub', async () => {

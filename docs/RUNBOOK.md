@@ -1342,9 +1342,14 @@ The worker runs other agents than Claude Code through the generic ACP adapter (S
 agent that speaks the Agent Client Protocol v1 over stdio, declared in `worker.toml`. hqc has no
 code for any one agent: a block below is all it knows of one. Install the agent and sign it in
 **on the machine** (hqc does not sign these agents in), add its block, restart the worker
-(SIGUSR1), and check `hqc-worker env`: the agent is listed with its environments and its
-`warning`. At its start the worker asks each agent `initialize`; one that does not answer is not
-offered (the log says why). In the client the new session window then has an "Agent" chip.
+(SIGUSR1), and check `hqc-worker env`: the agent is listed with its `warning`. It runs in every
+folder, in that folder's environment (an old `environments` line is ignored). At its start the
+worker asks each agent `initialize`; one that does not answer is not offered (the log says why).
+In the client the new session window then has an "Agent" chip.
+
+Upgrading to SPEC 0.338: a block with no `environments` key, or with `environments = []`, used to
+run nowhere; it now runs in every folder with that folder's environment (variables, ssh keys, MCP
+servers). If you parked an agent that way, remove its block or comment it out.
 
 What hqc controls and what it does not:
 
@@ -1375,7 +1380,6 @@ headless Linux box the keyring needs a D-Bus session (`export $(dbus-launch)`). 
 [acp_agents.agy]
 command = "/usr/local/bin/agy"          # absolute: `command -v agy`
 args = ["acp"]
-environments = ["default"]              # the environments whose folders may run it
 modes = { ask = "default", auto = "auto", ask_also = ["plan"] }   # agy's modes for Ask and Auto; `plan` (read-only) counts as Ask too
 allow_all_args = ["--dangerously-skip-permissions"]   # Allow all, only with [permissions] allow_all
 steer = "prompt"                        # what you send during a turn goes into it (see below)
@@ -1415,7 +1419,6 @@ account of its desktop app), then:
 [acp_agents.mcode]
 command = "/usr/local/bin/node"            # absolute: `command -v node`
 args = ["/opt/minimax-code/releases/0.8.2/node_modules/@minimax-ai/code/cli.js", "acp"]
-environments = ["default"]
 mode_option = "permissionMode"             # the config option that carries the mode (the whole process)
 modes = { ask = "default", auto = "auto", allow_all = "bypassPermissions" }
 ```
@@ -1443,7 +1446,6 @@ prints a link and a code to open on any device), or sign in elsewhere and copy `
 ```toml
 [codex]
 command = "/opt/homebrew/bin/codex"     # absolute: `command -v codex`
-environments = ["default"]              # the environments whose folders may run it
 ```
 
 Restart the worker (SIGUSR1); its log says "Codex available" with the version and the number of

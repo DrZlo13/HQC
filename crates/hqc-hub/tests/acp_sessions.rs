@@ -17,9 +17,9 @@ async fn setup(hub: &TestHub) -> (FakeWorker, String, String) {
         .await
         .expect("worker connect");
     let capabilities = json!({"claude_code": {"version": "2.1.307"},
-        "codex": {"version": "0.172.0", "signed_in": true, "models": [], "environments": ["default"]},
+        "codex": {"version": "0.172.0", "signed_in": true, "models": []},
         "acp_agents": [
-        {"name": "agy", "version": "1.5.18", "environments": ["default"],
+        {"name": "agy", "version": "1.5.18",
          "load_session": true, "resume": true, "image": true}]});
     w.hello_with(
         WS_PATH,
@@ -147,11 +147,11 @@ async fn a_codex_session_on_a_worker_that_named_codex() {
     hub.finish().await;
 }
 
-/// SPEC 0.283: an agent whose `environments` leave out the workspace's environment, as the
-/// worker's `env_bindings` give it, is refused before the session is made; a worktree's is
-/// left to the worker, which knows its folder.
+/// SPEC 0.338: a configured agent runs in every folder. The `environments` an older worker
+/// still sends with an agent are ignored: a session in a folder of an environment they leave out
+/// is made, and such a worker refuses the start itself.
 #[tokio::test]
-async fn an_agent_not_allowed_in_the_workspaces_environment_is_refused() {
+async fn an_agents_old_environments_list_is_ignored() {
     let hub = TestHub::start().await;
     let (_, token) = hub.enroll("home-mac").await;
     let mut w = FakeWorker::connect(&hub, &token).await.unwrap();
@@ -169,31 +169,13 @@ async fn an_agent_not_allowed_in_the_workspaces_environment_is_refused() {
     let (s, ws) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
     assert_eq!(s, 201, "{ws}");
     assert_eq!(ws["environment"], "infra", "{ws}");
-    for (body, code, message) in [
-        (
-            json!({"workspace_id": ws["id"], "runtime": "acp", "acp_agent": "agy"}),
-            "acp_agent_not_allowed_here",
-            "agy is not allowed in the environment infra on home-mac",
-        ),
-        (
-            json!({"workspace_id": ws["id"], "runtime": "codex"}),
-            "codex_not_allowed_here",
-            "Codex is not allowed in the environment infra on home-mac",
-        ),
+    for body in [
+        json!({"workspace_id": ws["id"], "runtime": "acp", "acp_agent": "agy"}),
+        json!({"workspace_id": ws["id"], "runtime": "codex"}),
     ] {
         let (s, v) = create(&hub, &pid, body.clone()).await;
-        assert_eq!((s, v["error"].as_str()), (422, Some(code)), "{body} -> {v}");
-        assert_eq!(v["message"], message, "{v}");
+        assert_eq!(s, 201, "{body} -> {v}");
     }
-    let (n,): (i64,) =
-        sqlx::query_as("SELECT count(*) FROM sessions WHERE runtime IN ('acp', 'codex')")
-            .fetch_one(&hub.app.db)
-            .await
-            .unwrap();
-    assert_eq!(n, 0);
-    // Claude Code runs there.
-    let (s, v) = create(&hub, &pid, json!({"workspace_id": ws["id"]})).await;
-    assert_eq!(s, 201, "{v}");
     hub.finish().await;
 }
 
@@ -293,7 +275,7 @@ async fn agy_worker(hub: &TestHub, token: &str, version: &str) -> FakeWorker {
         .expect("worker connect");
     let capabilities = json!({"claude_code": {"version": "2.1.307"},
         "acp_agents": [
-        {"name": "agy", "version": version, "environments": ["default"],
+        {"name": "agy", "version": version,
          "load_session": true, "resume": true, "image": true}]});
     w.hello_with(
         WS_PATH,

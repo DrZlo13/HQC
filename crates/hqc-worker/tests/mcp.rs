@@ -2512,7 +2512,7 @@ async fn an_approvers_session_asks_the_owner_for_a_script_call() {
 async fn a_script_of_a_codex_agent_is_refused() {
     let mut setup = Setup::new("auto");
     setup.runtime = Some("codex");
-    setup.env_extra = "[codex]\ncommand = \"/bin/true\"\nenvironments = [\"mcp\"]\n".into();
+    setup.env_extra = "[codex]\ncommand = \"/bin/true\"\n".into();
     let (env, _hub, w, mut c, _sid, _a) = script_world(setup).await;
     let out = script_call(&env, "fake", "ping", "{}").await.unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -2757,7 +2757,7 @@ async fn a_stale_token_from_inside_an_acp_agent_is_its_sessions() {
     let adapters = FakeAdapters::new();
     adapters.support(hqc_proto::frame::Runtime::Acp);
     let config = hqc_worker::config::Config::parse(&format!(
-        "{}[acp_agents.agy]\ncommand = \"/nonexistent/agy\"\nenvironments = [\"default\"]\n",
+        "{}[acp_agents.agy]\ncommand = \"/nonexistent/agy\"\n",
         env.config_toml(&hub.url())
     ))
     .unwrap();

@@ -56,6 +56,27 @@ export const FINISH_BOUND_MS = 12_000;
  *  dictation rather than lose the words. */
 export const PENDING_MAX_SECONDS = 5;
 
+/** How long the audio context may take to resume and load the worklet once the microphone is
+ *  open. */
+export const AUDIO_START_BOUND_MS = 5_000;
+
+/** Whether the microphone is already allowed to this page; `false` where the browser would ask,
+ *  or cannot tell (no Permissions API, or no `microphone` in it). */
+async function micAllowed(): Promise<boolean> {
+  try {
+    return (await navigator.permissions.query({ name: 'microphone' as PermissionName })).state === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+/** `p`, or an error named `reason` after `ms`. */
+function bounded<T>(p: Promise<T>, ms: number, reason: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(reason)), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
 /** Whether this browser can capture the microphone and run an audio worklet. */
 export function canDictate(): boolean {
   return (
@@ -95,24 +116,27 @@ export class Dictation {
 
   /** Starts listening. The audio context is made in the press, as Safari wants it, but held
    *  suspended until the microphone is open: a context running while the microphone wakes makes
-   *  the start slower. The hub's socket opens alongside the microphone, and the audio heard
-   *  before it is open waits in `pending`. */
+   *  the start slower. Where the microphone is already allowed the hub's socket opens alongside
+   *  it, and the audio heard before it is open waits in `pending`; where the browser asks first,
+   *  the socket opens after the answer, so the hub's idle bound does not run out while the
+   *  owner reads the prompt. */
   async start(): Promise<void> {
     this.set('starting');
     try {
       const ctx = (this.ctx = new AudioContext());
       void ctx.suspend().catch(() => {});
-      const socket = (this.socket = new WebSocket(voiceSocketUrl()));
-      socket.binaryType = 'arraybuffer';
-      socket.onopen = () => this.opened();
-      socket.onmessage = (e) => this.heard(e.data);
-      socket.onerror = () => this.fail(this.pending ? 'the hub did not open the voice connection' : 'the voice connection broke');
-      socket.onclose = () => this.end();
-      const stream = (this.stream = await navigator.mediaDevices.getUserMedia({
+      const asked = navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-      }));
+      });
+      void micAllowed().then((yes) => {
+        if (yes && !this.over && !this.socket) this.connect();
+      });
+      const stream = (this.stream = await asked);
       if (this.over) return this.release();
-      await Promise.all([ctx.resume(), ctx.audioWorklet.addModule(workletUrl)]);
+      if (!this.socket) this.connect();
+      // Out of the press a browser may leave `resume` pending for good: bounded, so a start
+      // that hangs does not hold the microphone.
+      await bounded(Promise.all([ctx.resume(), ctx.audioWorklet.addModule(workletUrl)]), AUDIO_START_BOUND_MS, 'the audio did not start');
       if (this.over) return this.release();
       const node = (this.node = new AudioWorkletNode(ctx, 'voice-capture', {
         channelCount: 1,
@@ -131,9 +155,23 @@ export class Dictation {
     }
   }
 
+  private connect(): void {
+    const socket = (this.socket = new WebSocket(voiceSocketUrl()));
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = () => this.opened();
+    socket.onmessage = (e) => this.heard(e.data);
+    socket.onerror = () => this.fail(this.pending ? 'the hub did not open the voice connection' : 'the voice connection broke');
+    socket.onclose = () => this.end();
+  }
+
   /** The speech has ended: what the worklet holds goes to the hub, then the stop; the dictation
    *  ends with the hub's `done`. */
   stop(): void {
+    // Before the microphone is open a stop is a cancel: nothing was heard yet.
+    if (this.state === 'starting') {
+      this.release();
+      return this.set('idle');
+    }
     if (this.state !== 'recording') return;
     this.set('finishing');
     // The hub answers `done` within its own wait; a hub that does not is given up on.
@@ -209,6 +247,7 @@ export class Dictation {
 
   private release(): void {
     this.over = true;
+    this.pending = null;
     clearTimeout(this.finishTimer);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.node?.disconnect();

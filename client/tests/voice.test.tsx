@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { parseMe } from '../src/proto';
 import { Composer } from '../src/ui/Chat';
 import { Resampler, pcm16le } from '../src/voice-dsp';
-import { FINISH_BOUND_MS, PENDING_MAX_SECONDS, Transcript, insertSaid, voiceSocketUrl } from '../src/voice';
+import { AUDIO_START_BOUND_MS, FINISH_BOUND_MS, PENDING_MAX_SECONDS, Transcript, insertSaid, voiceSocketUrl } from '../src/voice';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 
@@ -148,7 +148,9 @@ class FakeContext {
     log.push('context');
   }
   suspend = async () => void log.push('suspend');
-  resume = async () => void log.push('resume');
+  /** Whether `resume` never settles, as out of a press in some browsers. */
+  static hangResume = false;
+  resume = () => (FakeContext.hangResume ? new Promise<void>(() => {}) : Promise.resolve(void log.push('resume')));
   close = async () => void log.push('close');
   createGain = () => ({ gain: { value: 1 }, connect: (n: unknown) => n });
   createMediaStreamSource = () => ({ connect: (n: unknown) => n, disconnect() {} });
@@ -156,14 +158,26 @@ class FakeContext {
 
 let root: HTMLElement;
 let tracksStopped = 0;
+/** The microphone permission the page sees; `'throws'` as where the browser has no `microphone`
+ *  in the Permissions API. */
+let micPermission: PermissionState | 'throws' = 'granted';
+const permissions = {
+  query: async () => {
+    if (micPermission === 'throws') throw new TypeError('microphone is not a permission name');
+    return { state: micPermission };
+  },
+};
 const fakeStream = () => ({ getTracks: () => [{ stop: () => void tracksStopped++ }] });
 beforeEach(() => {
   tracksStopped = 0;
   log = [];
+  micPermission = 'granted';
+  FakeContext.hangResume = false;
   FakeSocket.autoOpen = true;
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal('AudioWorkletNode', FakeNode);
   vi.stubGlobal('navigator', {
+    permissions,
     mediaDevices: {
       getUserMedia: vi.fn(async () => {
         log.push('microphone');
@@ -364,6 +378,7 @@ describe('a fast start', () => {
   const holdMic = () => {
     const mic = {} as { open: () => void; deny: () => void };
     vi.stubGlobal('navigator', {
+      permissions,
       mediaDevices: {
         getUserMedia: () => {
           log.push('microphone asked');
@@ -387,11 +402,11 @@ describe('a fast start', () => {
   const say = (n: number) => FakeNode.last.port.onmessage!({ data: pcm(n) });
   const bytes = (sent: unknown[]) => sent.map((m) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m));
 
-  it('makes the context suspended and opens the socket before the microphone, and resumes the context after it', async () => {
+  it('makes the context suspended, and with the microphone allowed opens the socket while it wakes; resumes the context after it', async () => {
     FakeSocket.autoOpen = false;
     const m = holdMic();
     await press();
-    expect(log).toEqual(['context', 'suspend', 'socket', 'microphone asked']);
+    expect(log).toEqual(['context', 'suspend', 'microphone asked', 'socket']);
     expect(mic()!.getAttribute('aria-pressed')).toBe('false');
     await act(async () => m.open());
     await settle();
@@ -399,6 +414,78 @@ describe('a fast start', () => {
     // Recording before the socket is open.
     expect(FakeSocket.last.readyState).toBe(0);
     expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  for (const permission of ['prompt', 'throws'] as const) {
+    it(`opens the socket only after the microphone where the browser asks first (${permission})`, async () => {
+      micPermission = permission;
+      const m = holdMic();
+      const notices = await press();
+      // However long the owner reads the prompt, no socket waits on the hub's idle bound.
+      await settle();
+      expect(log).toEqual(['context', 'suspend', 'microphone asked']);
+      await act(async () => m.open());
+      await settle();
+      expect(log.slice(3)).toEqual(['socket', 'resume']);
+      expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+      expect(notices).toEqual([]);
+      say(1);
+      expect(bytes(FakeSocket.last.sent)).toEqual([[1, 1]]);
+    });
+  }
+
+  it('fails when the hub closes the socket before the microphone is open, and releases the microphone after', async () => {
+    const m = holdMic();
+    const notices = await press();
+    expect(FakeSocket.last.readyState).toBe(1);
+    await act(async () => FakeSocket.last.onclose?.());
+    expect(notices).toEqual(['Voice input failed: the voice connection closed']);
+    expect(log.at(-1)).toBe('close');
+    expect(mic()!.disabled).toBe(false);
+    expect(mic()!.getAttribute('aria-busy')).toBe('false');
+    await act(async () => m.open());
+    await settle();
+    expect(tracksStopped).toBe(1);
+    expect(log).not.toContain('resume');
+  });
+
+  it('fails and releases the microphone when the context does not resume in time', async () => {
+    FakeContext.hangResume = true;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const notices: string[] = [];
+    try {
+      mount(<Composer onSend={() => {}} voice={{ sample_rate: 16000 }} onNotice={(m) => notices.push(m)} />);
+      await act(async () => mic()!.click());
+      await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+      expect(mic()!.getAttribute('aria-busy')).toBe('true');
+      await act(async () => void (await vi.advanceTimersByTimeAsync(AUDIO_START_BOUND_MS - 1)));
+      expect(notices).toEqual([]);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2)));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(notices).toEqual(['Voice input failed: the audio did not start']);
+    expect(tracksStopped).toBe(1);
+    expect(FakeSocket.last.readyState).toBe(3);
+    expect(mic()!.getAttribute('aria-busy')).toBe('false');
+    expect(field().readOnly).toBe(false);
+  });
+
+  it('cancels on a press while the microphone opens: everything released, idle, nothing said', async () => {
+    const m = holdMic();
+    const notices = await press();
+    expect(mic()!.getAttribute('aria-label')).toBe('Cancel dictation');
+    expect(mic()!.disabled).toBe(false);
+    await act(async () => mic()!.click());
+    expect(FakeSocket.last.readyState).toBe(3);
+    expect(log.at(-1)).toBe('close');
+    expect(mic()!.getAttribute('aria-label')).toBe('Dictate');
+    expect(field().readOnly).toBe(false);
+    await act(async () => m.open());
+    await settle();
+    expect(tracksStopped).toBe(1);
+    expect(log).not.toContain('resume');
+    expect(notices).toEqual([]);
   });
 
   it('holds the audio heard before the socket opens and sends it first, in order', async () => {

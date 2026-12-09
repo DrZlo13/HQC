@@ -1687,11 +1687,13 @@ MCP calls (worker → hub → worker):
     `workspace_path`. `error`: `outside_roots`, `too_large`, `no_space`, `copy_exists`
     (`details.path`: a copy of `<uuid>.jsonl` anywhere under `projects/`, or one that appeared
     there meanwhile; the worker leaves it as it is), `transfer_mismatch` (size or sha256). It
-    downloads the parts (`GET /worker/transfers/{transfer_id}/parts/{n}`, tried again as above)
-    into `.<uuid>.jsonl.hqc-part` beside the target, which neither Claude Code nor the mirror
-    reads; writes the mirror's row for the target with the offset at its end; then puts the file
-    in place by a hard link, never over a file. Any failure removes both. The same frame after a
-    lost answer gets the same answer. Leftover `*.hqc-part` files go at the worker's start.
+    downloads the parts (`GET /worker/transfers/{transfer_id}/parts/{n}`, tried again as above,
+    also when nothing of the part comes for 60 s; a drop stops the download at once) into
+    `.<uuid>.<transfer_id>.jsonl.hqc-part` beside the target, a file of its own for each transfer,
+    which neither Claude Code nor the mirror reads; writes the mirror's row for the target with
+    the offset at its end; then puts the file in place by a hard link, never over a file. Any
+    failure removes both. The same frame after a lost answer gets the same answer. Leftover
+    `*.hqc-part` files go at the worker's start.
   - `session.drop_transcript` {request_id, transfer_id, runtime_session_id} → `result
     {request_id, dropped {}}`: deletes what the worker handed over or took in under
     `transfer_id`. On the old worker that is the file, with `<uuid>/` and the mirror's row, only

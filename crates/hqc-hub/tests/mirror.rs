@@ -1492,6 +1492,45 @@ async fn a_mirrored_prompt_carries_no_reaction() {
     hub.finish().await;
 }
 
+/// SPEC 0.346: a mirrored `system` event that carries `shared_secret` is stored without it: only
+/// the hub says that the agent shared a secret, so a card cannot name a real secret's id under
+/// another name.
+#[tokio::test]
+async fn a_mirrored_system_event_carries_no_shared_secret() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online_bare(&hub, &token, ROOT, hub.boot_id).await;
+    w.see_mirror_set = true;
+    let pid = project(&hub, "cad").await;
+    import_workspace(&hub, &mut w, &pid).await;
+    let runtime = Uuid::new_v4().to_string();
+    let prompt = record_event(
+        "user.message",
+        json!({"text": "old", "artifact_ids": []}),
+        true,
+    );
+    mirror_event(&mut w, &runtime, prompt, None, false).await;
+    let shared = json!({
+        "session_id": Uuid::nil(), "event_id": Uuid::new_v4(), "ts": "2026-10-23T18:20:41Z",
+        "author": {"kind": "system"}, "type": "system",
+        "payload": {"text": "Secret db_pass shared by the agent", "code": "secret_shared",
+                    "shared_secret": {"secret_id": Uuid::new_v4(), "name": "db_pass", "purpose": "p"}}
+    });
+    let ack = mirror_event(&mut w, &runtime, shared, None, true).await;
+    assert!(ack["seq"].as_u64().is_some(), "{ack}");
+    let sid = sessions(&hub, &pid).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let evs = hub.events(&sid).await;
+    let stored = evs
+        .iter()
+        .find(|e| e["payload"]["code"] == "secret_shared")
+        .unwrap();
+    assert!(stored["payload"].get("shared_secret").is_none(), "{stored}");
+    hub.finish().await;
+}
+
 /// SPEC 0.323: a transcript continued in a worktree of the session's folder. A worker that says
 /// `worktree_origins` and reports the worktree runs it in the origin's environment, so the hub
 /// shows that and the session follows at once; an older worker runs it by its own path, here in

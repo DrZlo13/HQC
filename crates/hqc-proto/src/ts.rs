@@ -49,6 +49,7 @@ macro_rules! types {
         v.visit::<crate::event::EventKind>();
         v.visit::<crate::event::Event>();
         v.visit::<crate::event::GoalStatus>();
+        v.visit::<crate::event::SharedSecret>();
         v.visit::<crate::event::ApproverRef>();
         v.visit::<crate::event::HandoverWhy>();
         v.visit::<crate::event::PeerApproval>();
@@ -222,6 +223,7 @@ macro_rules! types {
         v.visit::<crate::frame::SecretPut>();
         v.visit::<crate::frame::SecretPutResult>();
         v.visit::<crate::frame::SecretOutcome>();
+        v.visit::<crate::api::SharedSecretValue>();
         v.visit::<crate::frame::WorkspaceKeysRequest>();
         v.visit::<crate::frame::WorkspaceKeysResult>();
         v.visit::<crate::frame::WorkspaceKey>();

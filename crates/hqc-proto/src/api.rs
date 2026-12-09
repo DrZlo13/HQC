@@ -1137,6 +1137,14 @@ impl std::fmt::Debug for SecretRequest {
 /// never the value. The client puts `note` into the message being written.
 pub type SecretGiven = crate::frame::SecretOutcome;
 
+/// The answer to `POST /api/sessions/{id}/secrets/{secret_id}/value` (since SPEC 0.346): the
+/// secret the agent shared, for the owner's clipboard. `Debug` shows its length only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SharedSecretValue {
+    pub value: crate::frame::SecretValue,
+}
+
 /// `GET /api/workspaces/{id}/keys` (since SPEC 0.147): the ssh keys its worker keeps for it.
 pub type WorkspaceKeyList = crate::frame::WorkspaceKeysResult;
 
@@ -2070,6 +2078,9 @@ mod tests {
         assert!(sv.value.is_none() && sv.vault.as_deref() == Some("home-wifi"));
         let g: SecretGiven = roundtrip(include_str!("../examples/wire/api.secret.json"));
         assert!(g.note.contains("$HQC_SECRETS/WIFI_PASS") && !g.remembered);
+        let sv: SharedSecretValue =
+            roundtrip(include_str!("../examples/wire/api.secret.value.json"));
+        assert!(!format!("{sv:?}").contains("q7Jb"));
         roundtrip::<WorkspaceKeyList>(include_str!("../examples/wire/api.workspace.keys.json"));
         let a: Artifact = roundtrip(include_str!("../examples/wire/api.artifact.json"));
         assert_eq!(a.kind, crate::event::ArtifactKind::Image);

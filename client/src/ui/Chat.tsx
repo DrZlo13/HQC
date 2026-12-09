@@ -326,6 +326,7 @@ export function Chat({
           app.dropRequest({ session_id: sessionId, request_id: requestId });
         }
       : undefined,
+    sharedSecret: !system ? (secretId) => app.api.sharedSecretValue(sessionId, secretId) : undefined,
     fork: !system && info?.workspace_id && (!info.runtime || info.runtime === 'claude_code')
       ? (e) =>
           void app.forkSession(sessionId, e.event_id, e.payload.text).then(

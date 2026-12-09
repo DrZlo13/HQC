@@ -1351,6 +1351,7 @@ impl ClaudeCodeAdapter {
                     compaction: None,
                     model: None,
                     goal: None,
+                    shared_secret: None,
                 },
             );
             let _ = self.events.send(AdapterEvent::Event(ev)).await;
@@ -1373,6 +1374,7 @@ impl ClaudeCodeAdapter {
                     compaction: None,
                     model: None,
                     goal: None,
+                    shared_secret: None,
                 },
             );
             let _ = self.events.send(AdapterEvent::Event(ev)).await;
@@ -1398,6 +1400,7 @@ impl ClaudeCodeAdapter {
                     compaction: None,
                     model: None,
                     goal: None,
+                    shared_secret: None,
                 },
             );
             let _ = self.events.send(AdapterEvent::Event(ev)).await;

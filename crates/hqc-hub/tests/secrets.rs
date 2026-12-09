@@ -762,6 +762,204 @@ async fn hqc_ssh_keygen_and_the_kept_keys() {
     hub.finish().await;
 }
 
+/// SPEC §7: `hqc_share_secret` has the worker read the agent's file; the value is kept in the
+/// hub's memory under the id of the card and is in no event, row or answer to the agent; the
+/// owner's `POST …/value` gives it, for that session only.
+#[tokio::test]
+async fn hqc_share_secret_keeps_the_value_for_the_owners_copy() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, token, ws) = session(&hub, true).await;
+    let id = w
+        .send(
+            "mcp.call",
+            json!({"request_id": "sh-1", "session_token": token, "tool": "hqc_share_secret",
+                   "args": {"name": "db_pass", "purpose": "the password of the new database user"}}),
+        )
+        .await;
+    let f = next_of(&mut w, "secret.put").await;
+    assert_eq!(f["payload"]["kind"], "share");
+    assert_eq!(f["payload"]["name"], "db_pass");
+    assert!(f["payload"].get("value").is_none(), "{f}");
+    w.reply(
+        &f["id"],
+        "result",
+        json!({"request_id": f["payload"]["request_id"], "secret": {
+            "note": "The user got a card with a Copy button for the secret db_pass; its value was not shown to you.",
+            "value": VALUE}}),
+    )
+    .await;
+    // The agent's answer names the secret and has no value.
+    let r = next_of(&mut w, "mcp.result").await;
+    assert_eq!(r["id"], id.as_str());
+    assert_eq!(r["payload"]["result"]["name"], "db_pass", "{r}");
+    assert!(!r.to_string().contains(VALUE), "{r}");
+    // The feed has the card's line with its id, not the value.
+    let evs = hub
+        .wait_events(&sid, "the line", |e| {
+            e.iter().any(|e| e["payload"]["code"] == "secret_shared")
+        })
+        .await;
+    let line = evs
+        .iter()
+        .find(|e| e["payload"]["code"] == "secret_shared")
+        .unwrap();
+    assert_eq!(
+        line["payload"]["text"],
+        "Secret db_pass shared by the agent"
+    );
+    let shared = &line["payload"]["shared_secret"];
+    assert_eq!(shared["name"], "db_pass");
+    assert_eq!(shared["purpose"], "the password of the new database user");
+    assert!(!serde_json::to_string(&evs).unwrap().contains(VALUE));
+    stored_nowhere(&hub).await;
+    // The owner's Copy gets the value.
+    let secret_id = shared["secret_id"].as_str().unwrap();
+    let url = format!("/api/sessions/{sid}/secrets/{secret_id}/value");
+    let (s, v) = hub.post(&url, json!({})).await;
+    assert_eq!((s, &v["value"]), (200, &json!(VALUE)), "{v}");
+    // Another session of the owner, and an id the hub never gave, find nothing.
+    let pid = hub.personal_project().await;
+    let (s, v) = hub
+        .post(
+            &format!("/api/projects/{pid}/sessions"),
+            json!({"title": "other", "workspace_id": ws}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let other = v["id"].as_str().unwrap();
+    let (s, v) = hub
+        .post(
+            &format!("/api/sessions/{other}/secrets/{secret_id}/value"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 404, "{v}");
+    assert!(!v.to_string().contains(VALUE), "{v}");
+    let (s, _) = hub
+        .post(
+            &format!("/api/sessions/{sid}/secrets/{}/value", Uuid::now_v7()),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 404);
+    hub.finish().await;
+}
+
+/// A refusal of the worker, a worker that gave no value, a bad name or purpose and a worker
+/// that takes no secrets are the agent's error, and nothing is kept or written.
+#[tokio::test]
+async fn hqc_share_secret_failures_are_the_agents_error() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, token, _) = session(&hub, true).await;
+    let call = |n: u32, args: Value| {
+        json!({"request_id": format!("sh-{n}"), "session_token": token,
+               "tool": "hqc_share_secret", "args": args})
+    };
+    // No such file: the worker's reason comes back to the agent.
+    w.send(
+        "mcp.call",
+        call(1, json!({"name": "db_pass", "purpose": "p"})),
+    )
+    .await;
+    let f = next_of(&mut w, "secret.put").await;
+    w.reply(
+        &f["id"],
+        "error",
+        json!({"code": "invalid_frame", "retryable": false, "message": "there is no file $HQC_SECRETS/db_pass: write the value there first"}),
+    )
+    .await;
+    let r = next_of(&mut w, "mcp.result").await;
+    assert!(
+        r["payload"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("write the value there first"),
+        "{r}"
+    );
+    // A result without a value is an internal error, not a card.
+    w.send(
+        "mcp.call",
+        call(2, json!({"name": "db_pass", "purpose": "p"})),
+    )
+    .await;
+    let f = next_of(&mut w, "secret.put").await;
+    w.reply(
+        &f["id"],
+        "result",
+        json!({"request_id": f["payload"]["request_id"], "secret": {"note": "n"}}),
+    )
+    .await;
+    let r = next_of(&mut w, "mcp.result").await;
+    assert_eq!(r["payload"]["error"]["code"], "internal", "{r}");
+    // A bad name or purpose never reaches the worker.
+    for args in [
+        json!({"name": "../x", "purpose": "p"}),
+        json!({"name": "x", "purpose": ""}),
+        json!({"name": "x", "purpose": "a\nb"}),
+        json!({"name": "x", "purpose": "p".repeat(301)}),
+    ] {
+        w.send("mcp.call", call(3, args.clone())).await;
+        let r = next_of(&mut w, "mcp.result").await;
+        assert_eq!(
+            r["payload"]["error"]["code"], "invalid_args",
+            "{args} -> {r}"
+        );
+    }
+    let evs = hub.events(&sid).await;
+    assert!(
+        !evs.iter().any(|e| e["payload"]["code"] == "secret_shared"),
+        "{evs:?}"
+    );
+    // The kind is not for `hqc_secret` nor for the owner's give.
+    let (s, v) = hub
+        .post(
+            &format!("/api/sessions/{sid}/secrets"),
+            json!({"kind": "share", "name": "x", "value": "v"}),
+        )
+        .await;
+    assert_eq!(s, 400, "{v}");
+    hub.finish().await;
+    // A worker without session_secrets takes none.
+    let hub = TestHub::start().await;
+    let (mut w, _, token, _) = session(&hub, false).await;
+    w.send(
+        "mcp.call",
+        json!({"request_id": "sh-9", "session_token": token, "tool": "hqc_share_secret",
+               "args": {"name": "x", "purpose": "p"}}),
+    )
+    .await;
+    let r = next_of(&mut w, "mcp.result").await;
+    assert_eq!(r["payload"]["error"]["code"], "unavailable", "{r}");
+    hub.finish().await;
+}
+
+/// Only the hub says that the agent shared a secret: `shared_secret` in a worker's own `system`
+/// event is dropped, and the line is kept without it.
+#[tokio::test]
+async fn a_workers_shared_secret_is_dropped() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, _, _) = session(&hub, true).await;
+    let a = w
+        .event(json!({
+            "session_id": sid,
+            "event_id": Uuid::now_v7(),
+            "ts": "2026-10-22T10:00:05Z",
+            "author": {"kind": "system"},
+            "type": "system",
+            "payload": {"text": "Secret db_pass shared by the agent", "code": "secret_shared",
+                        "shared_secret": {"secret_id": Uuid::now_v7(), "name": "db_pass", "purpose": "p"}},
+        }))
+        .await;
+    assert!(a["seq"].is_u64(), "{a}");
+    let evs = hub.events(&sid).await;
+    let ev = evs
+        .iter()
+        .find(|e| e["payload"]["code"] == "secret_shared")
+        .unwrap();
+    assert!(ev["payload"].get("shared_secret").is_none(), "{ev}");
+    hub.finish().await;
+}
+
 /// SPEC §10.1: `hqc_secret` whose call's id an open request of another kind holds is refused at
 /// once, not left waiting for an answer that cannot reach it.
 #[tokio::test]

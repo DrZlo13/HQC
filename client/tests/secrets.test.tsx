@@ -566,3 +566,157 @@ describe('the workspace’s ssh keys', () => {
     expect($('.ws-keys-off')!.textContent).toContain('the worker is offline');
   });
 });
+
+// SPEC 0.346: the card of a secret the agent made with `hqc_share_secret`. The value is
+// fetched at the click and goes to the clipboard; the event, the DOM and the storage never hold it.
+describe('a secret the agent shares', () => {
+  const VALUE = 'q7Jb2mVx0sT1lKcE4uHq9Zp8';
+  let writeText: ReturnType<typeof vi.fn>;
+  let written: Promise<string>[];
+  afterEach(() => {
+    delete (window as { ClipboardItem?: unknown }).ClipboardItem;
+    Object.defineProperty(window.navigator, 'clipboard', { value: undefined, configurable: true });
+  });
+
+  /** A clipboard that has `write` of `ClipboardItem`s (what Safari and Chromium give) or only
+   *  `writeText`. Its `write` fails with its own `DOMException`, as a browser's does, when the
+   *  item's data fails or when `refuse` (a write the browser does not allow). */
+  function clipboard(withItems: boolean, refuse = false) {
+    writeText = vi.fn(async () => {});
+    written = [];
+    const clip: Record<string, unknown> = { writeText };
+    if (withItems) {
+      class FakeItem {
+        constructor(readonly data: Record<string, Promise<Blob>>) {}
+      }
+      (window as unknown as { ClipboardItem: unknown }).ClipboardItem = FakeItem;
+      clip.write = vi.fn(async (items: FakeItem[]) => {
+        for (const it of items) {
+          const text = it.data['text/plain'].then((b) => b.text());
+          // A failed request rejects it too; the test reads it only where the request succeeds.
+          text.catch(() => {});
+          written.push(text);
+        }
+        try {
+          await Promise.all(items.map((it) => it.data['text/plain']));
+        } catch {
+          throw new DOMException('Write rejected', 'NotAllowedError');
+        }
+        if (refuse) throw new DOMException('Write rejected', 'NotAllowedError');
+      });
+    }
+    Object.defineProperty(window.navigator, 'clipboard', { value: clip, configurable: true });
+    return clip;
+  }
+
+  function show(over: Partial<ChatActions> = {}) {
+    const t = new Timeline();
+    t.apply(ev('event.system.secret_shared', 1));
+    const actions: ChatActions = {
+      timeline: t,
+      thinking: 'separate',
+      approve: vi.fn(async () => {}),
+      answer: vi.fn(async () => {}),
+      resend: vi.fn(),
+      discard: vi.fn(),
+      openArtifact: vi.fn(),
+      sharedSecret: vi.fn(async () => VALUE),
+      ...over,
+    };
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    act(() => render(<ChatItems items={t.items()} actions={actions} />, root));
+    return actions;
+  }
+
+  it('shows its name and purpose, and nothing that is the value', () => {
+    show();
+    const card = $('section[aria-label="Shared secret"]')!;
+    expect(card.textContent).toContain('The agent shares a secret: db_pass');
+    expect(card.textContent).toContain('the password of the new database user');
+    expect(buttonByText('Copy')).toBeDefined();
+    expect(root.textContent).not.toContain(VALUE);
+  });
+
+  it('writes the clipboard with the promise of the value, from the click', async () => {
+    const clip = clipboard(true);
+    let answer!: (v: string) => void;
+    const actions = show({ sharedSecret: vi.fn(() => new Promise<string>((r) => (answer = r))) });
+    act(() => buttonByText('Copy')!.click());
+    // Within the click, before the hub answers: Safari keeps the click's permission only so.
+    expect(clip.write).toHaveBeenCalledTimes(1);
+    expect(actions.sharedSecret).toHaveBeenCalledWith('0199f3a2-7c10-7000-8000-000000000134');
+    await act(async () => answer(VALUE));
+    await flush();
+    expect(await written[0]).toBe(VALUE);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(buttonByText('Copied')).toBeDefined();
+    expect(root.textContent).not.toContain(VALUE);
+    nowhere(VALUE);
+  });
+
+  it('copies the text the old way when the browser refuses the write', async () => {
+    const clip = clipboard(true, true);
+    show();
+    await act(async () => buttonByText('Copy')!.click());
+    await flush();
+    expect(clip.write).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith(VALUE);
+    expect(buttonByText('Copied')).toBeDefined();
+  });
+
+  it('copies the text where the browser has no ClipboardItem', async () => {
+    clipboard(false);
+    show();
+    await act(async () => buttonByText('Copy')!.click());
+    await flush();
+    expect(writeText).toHaveBeenCalledWith(VALUE);
+    expect(buttonByText('Copied')).toBeDefined();
+  });
+
+  it('says so when the hub no longer holds it', async () => {
+    for (const withItems of [true, false]) {
+      clipboard(withItems);
+      show({
+        sharedSecret: vi.fn(async () => {
+          throw new ApiError(404, 'not found');
+        }),
+      });
+      await act(async () => buttonByText('Copy')!.click());
+      await flush();
+      expect($('.secret-shared')!.textContent, `items ${withItems}`).toContain('Not on the hub for this chat: the hub restarted, or this chat is a copy');
+      expect(writeText).not.toHaveBeenCalled();
+      render(null, root);
+    }
+  });
+
+  it('shows another error as it is', async () => {
+    clipboard(false);
+    show({ sharedSecret: vi.fn(async () => { throw new ApiError(500, 'hub is down'); }) });
+    await act(async () => buttonByText('Copy')!.click());
+    await flush();
+    expect($('.secret-shared')!.textContent).toContain('hub is down');
+  });
+
+  it('has no Copy where the session cannot be read', () => {
+    show({ sharedSecret: undefined });
+    expect(buttonByText('Copy')).toBeUndefined();
+    expect($('.secret-shared')!.textContent).toContain('db_pass');
+  });
+});
+
+describe('the api reads a shared secret', () => {
+  it('posts for the value and keeps nothing', async () => {
+    const calls: [string, string][] = [];
+    const { Api } = await import('../src/api');
+    const api = new Api(
+      '',
+      (async (url: string, init?: RequestInit) => {
+        calls.push([init?.method ?? 'GET', String(url)]);
+        return new Response(JSON.stringify({ value: 'v1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+    );
+    expect(await api.sharedSecretValue('s1', 'x1')).toBe('v1');
+    expect(calls).toEqual([['POST', '/api/sessions/s1/secrets/x1/value']]);
+  });
+});

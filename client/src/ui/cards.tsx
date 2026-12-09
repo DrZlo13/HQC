@@ -99,6 +99,7 @@ import {
 } from './labels';
 import { activityOf, elapsed, stats, Stats } from './LiveSubagents';
 import { CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlain, safeHref, type TextMark } from './Markdown';
+import { SharedSecretCard } from './secrets';
 import { ApproverLink, asker, CallArgs, isSecretRequest, PermissionBlock } from './permission';
 import { QUOTE_LINE, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
@@ -193,6 +194,9 @@ export interface ChatActions {
   /** Gives the secret an agent's `hqc_secret` asks for (SPEC 0.147); absent where it cannot
    *  be given (the session's worker does not take secrets). */
   giveSecret?(requestId: string, f: SecretFields): Promise<void>;
+  /** The value of a secret the agent shared (SPEC 0.346), fetched at the click of its Copy
+   *  button; absent in a worker's service session, which has no agent of the user's. */
+  sharedSecret?(secretId: string): Promise<string>;
   /** The offer of another model under a refusal of the model (SPEC 0.168): absent where the
    *  chat header has no model pill to switch (a room, the service session, an archived one),
    *  and while VS Code holds the session — its message cannot be sent again from here. */
@@ -713,7 +717,7 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
         </Line>
       );
     case 'system':
-      return <SystemLine event={event} now={actions.now} />;
+      return <SystemLine event={event} now={actions.now} actions={actions} />;
     case 'unknown':
       return (
         <details class="card card-unknown">
@@ -747,7 +751,7 @@ function SideQuestion({ event, actions }: { event: EventOf<'side.question'>; act
 
 /** A service line between hairlines; the creation of the session says when; a warning
  *  (a forked transcript, SPEC §9.3) gets an icon. */
-function SystemLine({ event, now }: { event: EventOf<'system'>; now?: () => number }) {
+function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: () => number; actions: ChatActions }) {
   const p = event.payload;
   if (p.code === 'worker_log') return <WorkerLogLine event={event} />;
   // A compaction with the runtime's summary folds it; one without (older events carry the
@@ -763,6 +767,7 @@ function SystemLine({ event, now }: { event: EventOf<'system'>; now?: () => numb
     );
   }
   if (p.code === 'goal' && p.goal) return <GoalLine text={p.text} goal={p.goal} />;
+  if (p.code === 'secret_shared' && p.shared_secret) return <SharedSecretCard secret={p.shared_secret} copy={actions.sharedSecret} />;
   const caption = SYSTEM_CODE_LABELS[p.code];
   const warning = SYSTEM_WARNING_CODES.has(p.code);
   const kind = `system line-system-${p.code}${warning ? ' line-warning' : ''}`;

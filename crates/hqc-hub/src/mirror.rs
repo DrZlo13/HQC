@@ -268,6 +268,14 @@ pub async fn ingest(
             }
         }
     }
+    // Only the hub says that the agent shared a secret (SPEC 0.346).
+    if matches!(m.event.kind, EventKind::System { .. }) {
+        if let Some(p) = payload.as_object_mut() {
+            if p.remove("shared_secret").is_some() {
+                tracing::warn!(session_id = %s.id, "a mirrored system event carried `shared_secret`: dropped");
+            }
+        }
+    }
     let new = NewEvent {
         event_id,
         session_id: s.id,

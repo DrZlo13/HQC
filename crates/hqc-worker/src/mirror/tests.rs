@@ -804,6 +804,7 @@ fn task_notification_is_the_adapters_while_it_runs() {
             compaction: None,
             model: None,
             goal: None,
+            shared_secret: None,
         }
     );
     // `PONG` answers the person's prompt, not the notification.
@@ -1304,6 +1305,7 @@ fn a_compaction_is_one_line_with_its_summary() {
             compaction: None,
             model: None,
             goal: None,
+            shared_secret: None,
         }
     );
 }

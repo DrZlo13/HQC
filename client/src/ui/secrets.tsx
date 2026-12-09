@@ -2,10 +2,13 @@
 // of the composer's "Secret" and of the agent's `hqc_secret` card, and a workspace's
 // remembered keys. A value lives only in the form's state while it is open: never in the
 // draft, the feed or any storage; the agent is told only `note`, the path or the fingerprint.
+// Also the card of a secret the agent made for the user (`hqc_share_secret`), whose value is
+// fetched only at its Copy.
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { SecretFields, SecretGiven, WorkspaceKey } from '../api';
-import type { SecretAsked } from '../proto';
+import { ApiError, type SecretFields, type SecretGiven, type WorkspaceKey } from '../api';
+import type { SecretAsked, SharedSecretNote } from '../proto';
+import { copyText } from '../clipboard';
 import { useAction } from './hooks';
 import { IconKey } from './icons';
 import { Loading } from './Loading';
@@ -358,6 +361,63 @@ export function WorkspaceKeys({
         </ul>
       )}
       {error && <div class="error-text">{error}</div>}
+    </section>
+  );
+}
+
+/** The card of a secret the agent made with `hqc_share_secret` (SPEC 0.346): its name, what it
+ *  is for and a Copy button. The value is fetched at the click and goes to the clipboard; it is
+ *  not kept in state. Where the browser has `ClipboardItem`, the clipboard is written with the
+ *  promise of the value, which keeps the click's permission across the request (Safari). */
+export function SharedSecretCard({ secret, copy }: { secret: SharedSecretNote; copy?: (secretId: string) => Promise<string> }) {
+  const [state, setState] = useState<'idle' | 'copied' | string>('idle');
+  useEffect(() => {
+    if (state !== 'copied') return;
+    const t = setTimeout(() => setState('idle'), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  const onCopy = (e: MouseEvent) => {
+    if (!copy) return;
+    const doc = (e.currentTarget as HTMLElement).ownerDocument;
+    const win = doc.defaultView;
+    const value = copy(secret.secret_id);
+    const copied = () => setState('copied');
+    // The hub keeps the value in memory for the session the agent shared it in: a restart drops
+    // it, and a copy of the session (fork) carries the card but not the value.
+    const failed = (err: Error) =>
+      setState(err instanceof ApiError && err.status === 404 ? 'Not on the hub for this chat: the hub restarted, or this chat is a copy' : err.message);
+    const oldWay = () => value.then((v) => copyText(v, doc)).then(copied, failed);
+    const clipboard = win?.isSecureContext !== false ? win?.navigator.clipboard : undefined;
+    const Item = (win as (Window & { ClipboardItem?: typeof ClipboardItem }) | null)?.ClipboardItem;
+    if (!Item || !clipboard?.write) {
+      oldWay();
+      return;
+    }
+    // A write the browser refused copies the text the old way once the value is there; a failed
+    // request ends in its error there too.
+    clipboard.write([new Item({ 'text/plain': value.then((v) => new Blob([v], { type: 'text/plain' })) })]).then(copied, oldWay);
+  };
+  return (
+    <section class="perm perm-card is-open secret-card secret-shared" aria-label="Shared secret">
+      <div class="perm-head">
+        <span class="perm-icon">
+          <IconKey size={15} />
+        </span>
+        <div class="perm-titles">
+          <div class="perm-title">
+            The agent shares a secret: <span class="mono">{secret.name}</span>
+          </div>
+          <div class="perm-sub secret-purpose">{secret.purpose}</div>
+        </div>
+      </div>
+      {copy && (
+        <div class="perm-actions">
+          <button type="button" class="btn btn-small" onClick={onCopy}>
+            {state === 'copied' ? 'Copied' : 'Copy'}
+          </button>
+          {state !== 'idle' && state !== 'copied' && <span class="error-text">{state}</span>}
+        </div>
+      )}
     </section>
   );
 }

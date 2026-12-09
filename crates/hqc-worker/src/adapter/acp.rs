@@ -383,6 +383,7 @@ impl Shared {
             compaction: None,
             model: None,
             goal: None,
+            shared_secret: None,
         })
     }
 

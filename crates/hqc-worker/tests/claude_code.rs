@@ -781,6 +781,47 @@ async fn secrets_and_keys_reach_the_running_agent() {
         "hunter2-wifi"
     );
 
+    // A secret the agent made: the worker reads its own file and hands the value back for the
+    // owner, without the line breaks a command appends; the note for the agent has no value.
+    std::fs::write(format!("{dir}/MADE_PASS"), "s3cr3t-made\n\r\n").unwrap();
+    let r = ask(&mut c, put("share", "MADE_PASS", json!({}))).await;
+    assert_eq!(r["type"], "result", "{r}");
+    assert_eq!(r["payload"]["secret"]["value"], "s3cr3t-made", "{r}");
+    assert!(
+        !r["payload"]["secret"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("s3cr3t"),
+        "{r}"
+    );
+    // Refused, and the refusal never carries a value: no such file, an empty one, one over the
+    // limit, one that is no UTF-8, a name that is no name, a value or an entry in the frame.
+    std::fs::write(format!("{dir}/EMPTY_FILE"), "\n").unwrap();
+    std::fs::write(format!("{dir}/BIG_FILE"), vec![b'x'; 64 * 1024 + 1]).unwrap();
+    std::fs::write(format!("{dir}/BINARY_FILE"), [0x73, 0xff, 0xfe, 0x73]).unwrap();
+    for (name, extra, why) in [
+        ("NOT_WRITTEN", json!({}), "write the value there first"),
+        ("EMPTY_FILE", json!({}), "is empty"),
+        ("BIG_FILE", json!({}), "at most 64 KiB"),
+        ("BINARY_FILE", json!({}), "is not UTF-8"),
+        ("../x", json!({}), "is not a name"),
+        ("MADE_PASS", json!({"value": "typed"}), "takes no value"),
+        (
+            "MADE_PASS",
+            json!({"vault": "home-wifi"}),
+            "takes no vault entry",
+        ),
+    ] {
+        let r = ask(&mut c, put("share", name, extra.clone())).await;
+        assert_eq!(r["type"], "error", "{name} -> {r}");
+        let msg = r["payload"]["message"].as_str().unwrap();
+        assert!(msg.contains(why), "{name}: {msg}");
+        assert!(
+            !r.to_string().contains("s3cr3t") && !r.to_string().contains("typed"),
+            "{r}"
+        );
+    }
+
     // A secret from Vaultwarden: the worker's `rbw` gives the value, the frame had none.
     let r = ask(
         &mut c,
@@ -1189,6 +1230,26 @@ async fn without_session_secrets_nothing_is_given() {
     };
     assert_eq!(r["type"], "error", "{r}");
     assert!(!r.to_string().contains("topsecret"));
+    // A share is refused as well: there is no file of the agent's to read.
+    c.send(
+        json!({"id": "s-2", "type": "secret.put", "payload": {"request_id": "s-2",
+                  "session_id": sid, "kind": "share", "name": "A"}}),
+    )
+    .await;
+    let r = loop {
+        let f = c.recv().await;
+        if f["id"] == "s-2" {
+            break f;
+        }
+    };
+    assert_eq!(r["type"], "error", "{r}");
+    assert!(
+        r["payload"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("session_secrets"),
+        "{r}"
+    );
     w.stop().await;
 }
 

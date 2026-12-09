@@ -943,6 +943,7 @@ fn local_failed(link: &HubLink, sid: Uuid, server: &str, code: &str, detail: &st
             compaction: None,
             model: None,
             goal: None,
+            shared_secret: None,
         },
     );
     if let Err(e) = link.event(ev) {

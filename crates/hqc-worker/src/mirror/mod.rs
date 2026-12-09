@@ -919,7 +919,7 @@ pub async fn run(
                         // As a poll that panics, with the mirror gone: the export is answered.
                         Err(e) => {
                             tracing::error!("mirror handoff panicked: {e}");
-                            let _ = reply.send(Err(anyhow::anyhow!("the mirror panicked: {e}")));
+                            let _ = reply.send(Err(anyhow::anyhow!("handoff: {e}")));
                             return;
                         }
                     };

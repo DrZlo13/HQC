@@ -1591,7 +1591,7 @@ impl Drop for PartFile {
 /// `PUT /worker/transfers/{transfer_id}/parts/{n}`: the old worker of the move puts up part `n`
 /// of the file, as the body, with its `Content-Length` and the size of the whole file in
 /// `x-hqc-bytes`. `404` unless the worker is the old one of a move that takes parts, also when
-/// the move stops taking them while the part comes ([`not_taken`]). A part that stops for
+/// the move stops taking them while the part comes. A part that stops for
 /// [`crate::config::Timing::move_part_stall`] between two pieces of its body is dropped; a part put
 /// again replaces the first. The first part checks that the disk has room.
 pub async fn put_part(
@@ -1638,8 +1638,29 @@ pub async fn put_part(
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
+    let taken = take_part(&app, &job, &dir, (n, expected), total, body).await;
+    // A part that did not get through for a move that no longer takes parts (it failed, or has
+    // every part) leaves no folder behind: the failed move removed it ([`remove_parts`]), and this
+    // request, past its check before the failure, may have made it again after that. Only an
+    // empty folder goes, so the parts of a move that got them all stay.
+    if taken.is_err() && !job.state().takes_parts {
+        let _ = std::fs::remove_dir(&dir);
+    }
+    taken.map(|()| StatusCode::OK)
+}
+
+/// Part `n`, `expected` bytes long, of a file of `total` bytes, from `body` into `dir`. `404`
+/// when the move stops taking parts while it comes; whatever stops it leaves no file of it.
+async fn take_part(
+    app: &AppState,
+    job: &MoveJob,
+    dir: &Path,
+    (n, expected): (u64, u64),
+    total: u64,
+    body: Body,
+) -> ApiResult<()> {
     if n == 0 {
-        let free = free_bytes(&dir);
+        let free = free_bytes(dir);
         if free < total {
             let why =
                 format!("the hub has {free} bytes free for the {total} bytes of the conversation");
@@ -1654,7 +1675,6 @@ pub async fn put_part(
     let mut f = tokio::fs::File::create(&tmp)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-    // Whatever stops the part from getting through leaves no file of it.
     let mut unfinished = PartFile {
         path: tmp.clone(),
         kept: false,
@@ -1690,9 +1710,9 @@ pub async fn put_part(
             st.takes_parts
         };
         if !taken {
-            return Err(not_taken(&dir, unfinished));
+            return Err(ApiError::NotFound);
         }
-        job.progress(&app);
+        job.progress(app);
     }
     if got != expected {
         return Err(ApiError::BadRequest(format!(
@@ -1705,7 +1725,7 @@ pub async fn put_part(
     drop(f);
     // Looked at once more for a part with no body, which the loop above never looks at.
     if !job.state().takes_parts {
-        return Err(not_taken(&dir, unfinished));
+        return Err(ApiError::NotFound);
     }
     tokio::fs::rename(&tmp, &part)
         .await
@@ -1717,18 +1737,8 @@ pub async fn put_part(
         st.bytes_total = total.saturating_mul(2);
         st.active = Instant::now();
     }
-    job.progress(&app);
-    Ok(StatusCode::OK)
-}
-
-/// A part that came for a move that stopped taking parts (it failed, or has every part) leaves
-/// nothing: its file goes, and the folder of the parts with it when nothing else is in it. A
-/// failed move removes that folder ([`remove_parts`]); a request that passed the check before the
-/// failure may have made the folder again after it.
-fn not_taken(dir: &Path, unfinished: PartFile) -> ApiError {
-    drop(unfinished);
-    let _ = std::fs::remove_dir(dir);
-    ApiError::NotFound
+    job.progress(app);
+    Ok(())
 }
 
 /// `GET /worker/transfers/{transfer_id}/parts/{n}`: the new worker of the move takes part `n`

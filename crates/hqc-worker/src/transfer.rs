@@ -172,9 +172,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Transfers {
     pub fn new(hub_url: &str, token: Secret) -> Self {
-        // No read timeout for a whole part: it is up to 16 MiB on a link of any speed. A part
-        // coming down is given up after [`PART_STALL`] without a byte. The token must not follow
-        // a redirect anywhere else.
+        // No read timeout for a whole part: it is up to 16 MiB on a link of any speed. A try of a
+        // part coming down is given up after [`PART_STALL`] without a byte, and the part fetched
+        // again. The token must not follow a redirect anywhere else.
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
@@ -731,7 +731,11 @@ impl Transfers {
                 Ok(h) => return Ok(h),
                 Err(e) if retry < self.pauses.len() && e.retries() => {
                     tracing::warn!(%transfer, part = n, "part not down, again in {:?}: {e}", self.pauses[retry]);
-                    tokio::time::sleep(self.pauses[retry]).await;
+                    tokio::select! {
+                        biased;
+                        () = stop.cancelled() => return Err(PartError::Stopped.refusal(transfer, n)),
+                        () = tokio::time::sleep(self.pauses[retry]) => {}
+                    }
                     retry += 1;
                 }
                 Err(e) => return Err(e.refusal(transfer, n)),
@@ -1412,7 +1416,7 @@ mod tests {
 
     /// A part whose body stops coming is given up at once when its transfer is dropped, and,
     /// with nothing dropped, after the stall on each try: it does not wait for the OS to end the
-    /// connection.
+    /// connection. A drop during the pause before a retry ends it at once too.
     #[tokio::test]
     async fn a_part_that_stops_coming_does_not_hold_the_import() {
         let dir = tempfile::tempdir().unwrap();
@@ -1468,6 +1472,28 @@ mod tests {
         assert!(e.message.contains("nothing came"), "{}", e.message);
         assert_eq!(error_of(e), (error_code::INTERNAL, true));
         assert_eq!(count.load(Ordering::SeqCst), 5);
+
+        let t = transfers(&url)
+            .with_part_stall(Duration::from_millis(100))
+            .with_pauses(vec![Duration::from_secs(60); 3]);
+        let stop = CancellationToken::new();
+        let dropped = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                stop.cancel();
+            }
+        });
+        let e = tokio::time::timeout(
+            wait,
+            t.get_part(Uuid::new_v4(), 0, &mut file, (0, 10), Sha256::new(), &stop),
+        )
+        .await
+        .expect("a part dropped during the pause before a retry waited for the pause")
+        .unwrap_err();
+        dropped.await.unwrap();
+        assert!(e.message.contains("was dropped"), "{}", e.message);
+        assert_eq!(count.load(Ordering::SeqCst), 6);
     }
 
     /// Only the part files of a transfer are swept: `.<name>.jsonl.hqc-part`.
@@ -1480,7 +1506,7 @@ mod tests {
             folder.join(
                 ".0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.019b0d4e-58a5-7f43-9d3e-2a6c1b7e0f11.jsonl.hqc-part",
             ),
-            // The name a worker gave it before the transfer was in it.
+            // A part file with no transfer in its name: the sweep goes by the end of the name.
             folder.join(".0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.jsonl.hqc-part"),
             folder.join("0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.jsonl"),
             folder.join("0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.jsonl.hqc-part"),

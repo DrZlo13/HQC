@@ -46,10 +46,7 @@ fn place(env: &Env, dir: &Path) -> PathBuf {
 /// The conversation in the place of `cwd`, written in `cwd`.
 fn conversation(env: &Env, cwd: &Path) -> PathBuf {
     let file = place(env, cwd);
-    write(
-        &file,
-        &TRANSCRIPT.replace(FIXTURE_CWD, &cwd.display().to_string()),
-    );
+    write(&file, &TRANSCRIPT.replace(FIXTURE_CWD, &json_path(cwd)));
     file
 }
 
@@ -253,10 +250,13 @@ async fn a_conversation_goes_through_the_hub_in_parts() {
         "the second worker's mirror took the file for a session of its own: {events:?}"
     );
     let file_b = place(&b, &ws_b);
+    // As paths: the test's own joins mix separators on Windows.
     assert_eq!(
-        r["payload"]["imported"]["path"],
-        file_b.display().to_string()
+        Path::new(r["payload"]["imported"]["path"].as_str().unwrap()),
+        file_b
     );
+    // The worker's own spelling, which its mirror keys rows by.
+    let file_b = PathBuf::from(r["payload"]["imported"]["path"].as_str().unwrap());
     assert_eq!(std::fs::read(&file_b).unwrap(), moved);
     let leftovers: Vec<_> = std::fs::read_dir(file_b.parent().unwrap())
         .unwrap()
@@ -410,7 +410,7 @@ async fn the_export_refusals() {
     let file = place(&a, outside.path());
     write(
         &file,
-        &TRANSCRIPT.replace(FIXTURE_CWD, &outside.path().display().to_string()),
+        &TRANSCRIPT.replace(FIXTURE_CWD, &json_path(outside.path())),
     );
     let r = ask(&mut c, "session.export", export(1024)).await;
     assert_eq!(code(&r), ("error", "outside_roots"), "{r}");

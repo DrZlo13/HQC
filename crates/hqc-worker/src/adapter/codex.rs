@@ -1343,9 +1343,9 @@ impl Shared {
         // approver is told the session works in, the card names its `cwd` (SPEC §8.6).
         let real = p["cwd"]
             .as_str()
-            .and_then(|c| std::fs::canonicalize(c).ok());
+            .and_then(|c| crate::sys::canonical(c).ok());
         let same =
-            |dir: &std::path::Path| real.is_some() && std::fs::canonicalize(dir).ok() == real;
+            |dir: &std::path::Path| real.is_some() && crate::sys::canonical(dir).ok() == real;
         let in_workdir = same(&self.workdir);
         let here = in_workdir || same(&self.workspace);
         if let Some(cmd) = &script {

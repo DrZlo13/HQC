@@ -446,6 +446,12 @@ describe('the requests to the hub', () => {
     expect(calls[0].body).toEqual({ approver: 's9' });
   });
 
+  it("a folder typed with a Windows worker's backslashes goes with slashes", async () => {
+    const { api, calls } = fetchOf();
+    for (const cwd of ['\\hello', 'a\\b', '\\', 'a/b', '/abs']) await api.createSession('p1', undefined, { cwd });
+    expect(calls.map((c) => c.body.cwd)).toEqual(['hello', 'a/b', undefined, 'a/b', '/abs']);
+  });
+
   it('patches the approver, and null takes it back', async () => {
     const { api, calls } = fetchOf();
     await api.patchSession('s1', { approver: 's9' });

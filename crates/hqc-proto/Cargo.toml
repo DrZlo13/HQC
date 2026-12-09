@@ -13,6 +13,9 @@ chrono.workspace = true
 # The free space of a disk a moving conversation file goes to (`disk`).
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 # TypeScript declarations of the wire types for the client (`client/src/wire.gen.ts`), written
 # by the `generated_ts` test; derived only in test builds, so the hub and worker never link it.

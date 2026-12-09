@@ -3249,7 +3249,9 @@ mod tests {
     }
 
     /// SPEC 0.323: a worktree's folder keeps its origin's environment unless a binding at or
-    /// inside the folder names one.
+    /// inside the folder names one. POSIX paths, as the hub (on Linux) reads them: Windows takes
+    /// none of them for absolute.
+    #[cfg(unix)]
     #[test]
     fn worktree_environment_lookup() {
         let b = |path: &str, environment: &str| EnvBinding {

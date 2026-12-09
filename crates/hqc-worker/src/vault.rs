@@ -281,7 +281,8 @@ fn pick_field(raw: &[u8], field: &str) -> anyhow::Result<String> {
     }
 }
 
-#[cfg(test)]
+// Unix only: the fake `rbw` is a shell script.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

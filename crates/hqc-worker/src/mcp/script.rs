@@ -12,7 +12,6 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
@@ -121,7 +120,7 @@ fn fail(why: &str) -> i32 {
 
 /// One request to the daemon over a script connection; `Err` is the refusal or the failure.
 fn ask(socket: &Path, server: &str, method: &str, params: Value) -> Result<Value, String> {
-    let stream = UnixStream::connect(socket).map_err(|e| {
+    let stream = super::ipc::connect_blocking(socket).map_err(|e| {
         format!(
             "the worker daemon is not reachable at {}: {e}",
             socket.display()

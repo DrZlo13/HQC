@@ -54,6 +54,7 @@ import { CopyButton, PathHome, markdownText } from './Markdown';
 import { findQuoteAfter, findQuoteSource, openFold, quoteClick, quoteKey as quoteKeyOf, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
 import { ReactionPanel } from './ReactionPanel';
 import { listenForSwipeQuote } from './swipequote';
+import { toEnd } from './scrollend';
 import { feedSelectionText, firstSentences, selectedText, useQuoteSelection, withoutQuoteLines, type QuoteSelection } from './selection';
 import { PermissionBlock, SECRET_GIVEN } from './permission';
 import { MoveSession } from './ProjectSettings';
@@ -480,6 +481,8 @@ export function Chat({
       },
     );
   const scroller = useRef<HTMLDivElement>(null);
+  // The block above the feed that keeps its end at the window's end (`toEnd`).
+  const trim = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   // The button to the bottom: shown while the feed does not follow its bottom (a scroll up or a
   // jump to an event let go of it) and the bottom is more than two screens down; a press goes to
@@ -548,7 +551,7 @@ export function Chat({
       // The button to the bottom was pressed in this scroll and no input up came after it: the
       // scroll may have dropped the position the press set; set it again, with no render.
       const el = scroller.current;
-      if (goingDown.current && stick.current && el) el.scrollTop = el.scrollHeight;
+      if (goingDown.current && stick.current && el) toEnd(el, trim.current);
       goingDown.current = false;
       // A render with nothing held would pull a feed scrolled a little up, still counted at
       // its bottom, back down.
@@ -569,7 +572,7 @@ export function Chat({
     stick.current = true;
     setAway.current(false);
     if (userScrolling()) goingDown.current = true;
-    el.scrollTop = el.scrollHeight;
+    toEnd(el, trim.current);
   };
   // A block opened while the feed follows its bottom (a thinking, a group of calls or one call, a
   // subagent's card, the fold of a line, a request's details) keeps its head on screen: where
@@ -608,7 +611,7 @@ export function Chat({
       }
     }
     if (userScrolling()) heldBack.current = true;
-    else el.scrollTop = el.scrollHeight;
+    else toEnd(el, trim.current);
   };
   // Blocks added above keep what is on screen in place: the distance to the bottom stays.
   const keep = useRef<number | undefined>(undefined);
@@ -1397,6 +1400,7 @@ export function Chat({
             }
           }}
         >
+          <div ref={trim} aria-hidden="true" />
           <div
             class="feed"
             ref={feed}

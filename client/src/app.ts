@@ -712,6 +712,8 @@ export class AppState {
         unread: s.unread,
         last_seq: s.last_seq,
         last_read_seq: s.last_read_seq,
+        // An older hub names no time: the one this client has stays.
+        updated_at: s.updated_at ?? known.updated_at,
         // `archived` is the top state of SPEC §17.1, so the summary carries it.
         archived: s.state === 'archived',
         held_by: s.held_by,

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.338, 2026-12-07. Status: the architecture agreed after six reviews and a survey of
+Version 0.339, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3092,7 +3092,8 @@ asks for a name, makes the project and opens its settings. The order menu (⇅, 
 project) has Custom, Name and Recent (§3 User `project_sort`, `PATCH /api/me`, applied at once
 and put back if the hub refuses): Custom is the hub's order (`PUT /api/me/project_order`), Name
 the shown names, Recent the newest `updated_at` among the project's listed sessions (not
-archived, not a service session) first, the projects without one after them, the newest project
+archived, not a service session; since 0.339 `session.summary` brings it, so the bar follows
+the sessions on an open page) first, the projects without one after them, the newest project
 first; the starred projects first in each. Its "Reorder…" (since 0.64) arranges the user's own
 order whichever is shown: the tiles are dragged (or moved with ↑/↓ when focused) instead of
 opened, ✓ stores the order with `PUT /api/me/project_order` and switches the bar to Custom, ✕
@@ -4459,12 +4460,13 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
   permission_mode?, effective_permission_mode?, subagents?,
   background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, agent_options?,
-  paused_at?}` (the same as in
+  paused_at?, updated_at?}` (the same as in
   the session object; the modes since 0.42, so the header follows a switch the worker confirms,
   `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
   since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
   `agent_options` since 0.281,
-  `paused_at` since 0.160);
+  `paused_at` since 0.160, `updated_at` since 0.339: the client keeps the time it has when a
+  summary has none);
   a summary of a session the client does not have is a session created elsewhere: since 0.230,
   when a `session.summary` names it and the client knows its project (on the bar or archived), it
   fetches that session alone
@@ -10665,6 +10667,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.338 → 0.339 (`updated_at` in `session.summary`: Recent follows the sessions on an open page)
+§6: Recent of the project bar, Recent of the session list and the time of a phone row in Recent
+read a session's `updated_at`, which the client had only from the lists (`GET /api/sessions`);
+`session.summary` did not carry it, so on a page left open, as the macOS app keeps one for days,
+the order stayed as it was when the lists were last loaded, and a project whose session started
+work stayed where its time of days ago put it. The hub now puts `updated_at` in every
+`session.summary` and `summary`, and the client takes it from there; a summary without it, from
+an older hub, leaves the client's time as it was. What else goes by that time follows it too while
+the page is open: the order inside the session list's State groups and its Idle buckets, and the
+project pickers that take the bar's order (Move session, Settings → New session, the search's
+project filter). The stripe of a working project's tile, which WebKit starts over at the slowest
+lap when Recent moves the tile, takes its turn back from where it was. No migration.
 ### 0.337 → 0.338 (cut: the per-agent `environments` allow-list)
 The owner picks the agent in the client and listed every environment for it anyway, forgetting
 new ones, so the list was friction, not a boundary: what bounds an agent is what its environment

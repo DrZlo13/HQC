@@ -1650,6 +1650,8 @@ export interface SessionSummary {
   unread: number;
   last_seq: number;
   last_read_seq: number;
+  /** When the session last changed, as on the session object; absent from an older hub. */
+  updated_at?: string;
   held_by?: HeldBy;
   permission_mode?: PermissionMode;
   effective_permission_mode?: PermissionMode;
@@ -1779,6 +1781,7 @@ export function parseSummary(v: unknown): SessionSummary {
     unread: num(s, 'unread'),
     last_seq: num(s, 'last_seq'),
     last_read_seq: num(s, 'last_read_seq'),
+    updated_at: optStr(s, 'updated_at'),
     held_by: optHeldBy(s),
     permission_mode: optPermissionMode(s, 'permission_mode'),
     effective_permission_mode: optPermissionMode(s, 'effective_permission_mode'),

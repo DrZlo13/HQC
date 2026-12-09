@@ -9,6 +9,7 @@
     "unread": 1,
     "last_seq": 43,
     "last_read_seq": 42,
+    "updated_at": "2026-10-22T10:00:02Z",
     "permission_mode": "auto",
     "effective_permission_mode": "ask",
     "subagents": 2,

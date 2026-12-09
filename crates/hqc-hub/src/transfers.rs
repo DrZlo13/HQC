@@ -673,26 +673,32 @@ pub async fn begin(app: &AppState, s: &SessionRow, r: Request) -> ApiResult<Arc<
     // Paused now, unless it was: its input waits on the hub from here. The turn that runs is
     // cut by the move of the window, not by the move of the agent, whose turn ends itself.
     // Whether a turn runs is read with the pause: the checks above take as long as the workers
-    // answer, and a turn that opened meanwhile is stopped like any other.
-    let paused: Option<(bool, bool)> = sqlx::query_as(
-        "UPDATE sessions SET paused_at = now(), pause_cut_turn = (turn_open AND NOT $2),
-             updated_at = now()
-         WHERE id = $1 AND paused_at IS NULL RETURNING pause_cut_turn, turn_open",
+    // answer, and a turn that opened meanwhile is stopped like any other. Under the row's lock,
+    // which a resume takes before it looks at `moving` (`pause::resume`): a resume either has
+    // ended before this reads the row, or sees this move and is refused, so none clears this
+    // pause, nor the one the session had.
+    let mut tx = app.db.begin().await?;
+    let (was_paused, turn_open): (bool, bool) = sqlx::query_as(
+        "SELECT paused_at IS NOT NULL, turn_open FROM sessions WHERE id = $1 FOR UPDATE",
     )
     .bind(s.id)
-    .bind(r.from_agent)
-    .fetch_optional(&app.db)
-    .await?;
-    let (was_paused, cut_turn, turn_open) = match paused {
-        Some((cut, open)) => (false, cut, open),
-        None => {
-            let open = sqlx::query_scalar("SELECT turn_open FROM sessions WHERE id = $1")
-                .bind(s.id)
-                .fetch_one(&app.db)
-                .await?;
-            (true, false, open)
-        }
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| moves::unavailable("the session was deleted"))?;
+    let cut_turn = if was_paused {
+        false
+    } else {
+        sqlx::query_scalar(
+            "UPDATE sessions SET paused_at = now(), pause_cut_turn = (turn_open AND NOT $2),
+                 updated_at = now()
+             WHERE id = $1 RETURNING pause_cut_turn",
+        )
+        .bind(s.id)
+        .bind(r.from_agent)
+        .fetch_one(&mut *tx)
+        .await?
     };
+    tx.commit().await?;
     let transfer_id = Uuid::now_v7();
     let job = Arc::new(MoveJob {
         session_id: s.id,

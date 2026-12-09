@@ -86,6 +86,13 @@ async fn sessions(hub: &TestHub) -> i64 {
         .unwrap()
 }
 
+async fn workspaces(hub: &TestHub) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM workspaces")
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap()
+}
+
 /// A human's input to `sid`, delivered: the session's turn is a human's.
 async fn human_turn(hub: &TestHub, w: &mut FakeWorker, sid: &str) {
     let (s, v) = hub
@@ -294,6 +301,7 @@ async fn spawn_takes_the_owners_project_and_workspace_only() {
     for bad in [
         json!({"project": "personal", "prompt": "  "}),
         json!({"project": "personal", "prompt": "hi", "runtime": "acp"}),
+        json!({"project": "personal", "prompt": "hi", "runtime": "codex"}),
         json!({"project": "personal", "prompt": "hi", "model": "--danger"}),
         json!({"project": "personal", "prompt": "hi", "cwd": "x"}),
         json!({"project": "personal"}),
@@ -510,5 +518,170 @@ async fn spawn_on_a_provider() {
     if let Some(f) = start_of(before) {
         assert!(f["payload"].get("provider").is_none(), "{f}");
     }
+    hub.finish().await;
+}
+
+/// `hqc_spawn` with `args`: the new session and its `session.start`, which may come before or
+/// after the result; `frames` keeps the other frames for the next call.
+async fn spawned(
+    hub: &TestHub,
+    w: &mut FakeWorker,
+    token: &str,
+    frames: &mut Vec<Value>,
+    args: Value,
+) -> (Value, Value) {
+    let (r, before) = spawn(w, token, args).await;
+    frames.extend(before);
+    let sid = session_at(hub, address(&r).trim_start_matches("personal/")).await;
+    let start = loop {
+        if let Some(i) = frames.iter().position(|f| {
+            f["type"] == "session.start" && f["payload"]["session_id"] == sid.as_str()
+        }) {
+            break frames.remove(i);
+        }
+        frames.push(w.expect("session.start").await);
+    };
+    (hub.session(&sid).await, start)
+}
+
+/// SPEC 0.343: `hqc_spawn` starts a session on Codex or an ACP agent the workspace's worker
+/// offers, as a room's agent; such a session takes only its own model, never the caller's
+/// Claude model, and a runtime with a provider, an unknown runtime or ACP agent fail the call
+/// (with isolation, before a worktree is made). A caller on Codex passes its model to no Claude
+/// Code session.
+#[tokio::test]
+async fn spawn_on_codex_and_an_acp_agent() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let mut w = FakeWorker::connect(&hub, &t).await.expect("worker connect");
+    let capabilities = json!({"claude_code": {"version": "2.1.307"},
+        "codex": {"version": "0.172.0", "signed_in": true, "models": []},
+        "acp_agents": [{"name": "agy", "version": "1.5.22"}]});
+    w.hello_with(
+        WS_PATH,
+        hub.boot_id,
+        json!({"capabilities": capabilities, "providers": ["qwen-local"]}),
+    )
+    .await;
+    let pid = hub.personal_project().await;
+    let (s, v) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, p) = hub
+        .post(
+            "/api/providers",
+            json!({"name": "qwen-local", "label": "Qwen", "base_url": "http://192.168.1.229:8082",
+                   "model": "qwen3.8-27b"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{p}");
+    let (_, ta) = started(&hub, &mut w, "Spawner").await;
+
+    let mut frames = Vec::new();
+    let (s, start) = spawned(
+        &hub,
+        &mut w,
+        &ta,
+        &mut frames,
+        json!({"project": "personal", "runtime": "codex", "prompt": "Flash it."}),
+    )
+    .await;
+    assert_eq!(s["agent"]["runtime"], "codex", "{s}");
+    assert!(s["agent"]["model"].is_null(), "not the caller's model: {s}");
+    assert_eq!(start["payload"]["runtime"], "codex", "{start}");
+    assert!(start["payload"]["model"].is_null(), "{start}");
+
+    let (s, start) = spawned(
+        &hub,
+        &mut w,
+        &ta,
+        &mut frames,
+        json!({"project": "personal", "runtime": "codex", "model": "gpt-6.2-sol",
+               "prompt": "Flash it."}),
+    )
+    .await;
+    assert_eq!(
+        (&s["agent"]["runtime"], &s["agent"]["model"]),
+        (&json!("codex"), &json!("gpt-6.2-sol")),
+        "{s}"
+    );
+    assert_eq!(start["payload"]["model"], "gpt-6.2-sol", "{start}");
+
+    let (s, start) = spawned(
+        &hub,
+        &mut w,
+        &ta,
+        &mut frames,
+        json!({"project": "personal", "runtime": "acp", "acp_agent": "agy",
+               "prompt": "Review it."}),
+    )
+    .await;
+    assert_eq!(
+        (&s["agent"]["runtime"], &s["agent"]["acp_agent"]),
+        (&json!("acp"), &json!("agy")),
+        "{s}"
+    );
+    assert_eq!(start["payload"]["acp_agent"], "agy", "{start}");
+
+    let before = sessions(&hub).await;
+    for bad in [
+        json!({"project": "personal", "prompt": "x", "runtime": "codex", "provider": "qwen-local"}),
+        json!({"project": "personal", "prompt": "x", "runtime": "acp"}),
+        json!({"project": "personal", "prompt": "x", "runtime": "acp", "acp_agent": "nope"}),
+        json!({"project": "personal", "prompt": "x", "runtime": "codex", "acp_agent": "agy"}),
+        json!({"project": "personal", "prompt": "x", "runtime": "gemini"}),
+    ] {
+        let (r, _) = spawn(&mut w, &ta, bad.clone()).await;
+        assert_eq!(code(&r), "invalid_args", "{bad}: {r}");
+    }
+    assert_eq!(sessions(&hub).await, before);
+
+    // With isolation, an ACP agent the worker does not offer fails before a worktree is made.
+    let worktrees = workspaces(&hub).await;
+    let (r, _) = spawn(
+        &mut w,
+        &ta,
+        json!({"project": "personal", "prompt": "x", "runtime": "acp", "acp_agent": "nope",
+               "isolation": "worktree"}),
+    )
+    .await;
+    assert_eq!(code(&r), "invalid_args", "{r}");
+    assert_eq!(workspaces(&hub).await, worktrees);
+
+    // A caller on Codex gives a Claude Code session it starts neither its model nor a provider.
+    let (s, v) = hub
+        .post(
+            &format!("/api/projects/{pid}/sessions"),
+            json!({"title": "Codex spawner", "runtime": "codex", "model": "gpt-6.2-sol"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let cid = v["id"].as_str().unwrap().to_string();
+    let start = loop {
+        if let Some(i) = frames.iter().position(|f| {
+            f["type"] == "session.start" && f["payload"]["session_id"] == cid.as_str()
+        }) {
+            break frames.remove(i);
+        }
+        frames.push(w.expect("session.start").await);
+    };
+    w.reply(&start["id"], "ack", json!({})).await;
+    let tc = start["payload"]["session_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, start) = spawned(
+        &hub,
+        &mut w,
+        &tc,
+        &mut frames,
+        json!({"project": "personal", "prompt": "Read it."}),
+    )
+    .await;
+    assert_eq!(s["agent"]["runtime"], "claude_code", "{s}");
+    assert!(
+        s["agent"]["model"].is_null(),
+        "not the Codex caller's model: {s}"
+    );
+    assert!(start["payload"]["model"].is_null(), "{start}");
     hub.finish().await;
 }

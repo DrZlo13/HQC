@@ -68,6 +68,7 @@ import {
   IconClock,
   IconCross,
   IconFork,
+  IconKey,
   IconList,
   IconQuestion,
   IconQuote,
@@ -98,7 +99,7 @@ import {
 } from './labels';
 import { activityOf, elapsed, stats, Stats } from './LiveSubagents';
 import { CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlain, safeHref, type TextMark } from './Markdown';
-import { ApproverLink, asker, CallArgs, PermissionBlock } from './permission';
+import { ApproverLink, asker, CallArgs, isSecretRequest, PermissionBlock } from './permission';
 import { QUOTE_LINE, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
 import { agentTextMarks, textMarks } from './reactions';
@@ -276,12 +277,17 @@ const mark = (kind: string, icon: ComponentChildren) => (
   </span>
 );
 
+/** A request's mark: the icon its card shows in the other looks, which the Compact feed hides
+ *  from the card's head (styles.css). */
+const permMark = (e: EventOf<'approval.request'>) =>
+  mark('perm', isSecretRequest(e) ? <IconKey size={14} /> : <IconShield size={14} />);
+
 /** The block's mark in the gutter of the one-column feed (the Compact look,
  *  shown by styles.css only there): a grey dot for the agent's text, the state of a run of
  *  tools or of a subagent (a grey dot for one in the background), an arrow for a message
- *  between sessions, a shield for a permission request, a question for the agent's questions,
- *  a clip for a file, a chevron for what folds. The user's messages and the service lines
- *  between hairlines have none and span the feed (`full`). */
+ *  between sessions, a shield for a permission request (a key for a secret), a question for
+ *  the agent's questions, a clip for a file, a chevron for what folds. The user's messages and
+ *  the service lines between hairlines have none and span the feed (`full`). */
 function gutter(b: Block, actions: ChatActions): Gutter {
   const timeline = actions.timeline;
   switch (b.kind) {
@@ -319,7 +325,7 @@ function gutter(b: Block, actions: ChatActions): Gutter {
     case 'reply-from':
       return { mark: mark('relay', <IconArrowIn />) };
     case 'approval':
-      return { mark: mark('perm', <IconShield size={14} />) };
+      return { mark: permMark(b.event) };
     case 'item': {
       const it = b.item;
       if (it.kind === 'pending') return { full: true };
@@ -337,7 +343,7 @@ function gutter(b: Block, actions: ChatActions): Gutter {
         case 'agent.thinking':
           return { mark: mark('fold', <IconChevron size={12} />) };
         case 'approval.request':
-          return { mark: mark('perm', <IconShield size={14} />) };
+          return { mark: permMark(e) };
         case 'clarify.request':
           return { mark: mark('ask', <IconQuestion />) };
         case 'attachment':

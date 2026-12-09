@@ -64,6 +64,11 @@ function useScrolls(box: { current: HTMLElement | null }, dep: unknown): boolean
   return scrolls;
 }
 
+/** The hub's card of an agent's `hqc_secret` (SPEC 0.147): drawn by `SecretCard`, marked with a
+ *  key in the Compact feed's gutter. */
+export const isSecretRequest = (event: EventOf<'approval.request'>) =>
+  event.payload.tool === 'hqc_secret' && !!event.payload.secret;
+
 /** What a request is about: the command or path, the CLI's description, the paths touched, and
  *  the arguments the card shows whole. The arguments come from the request itself (SPEC 0.207),
  *  else from the call right before it. */
@@ -308,7 +313,7 @@ export function PermissionBlock({
   sheet?: boolean;
 }) {
   const [again, setAgain] = useState(false);
-  if (event.payload.tool === 'hqc_secret' && event.payload.secret) return <SecretCard event={event} actions={actions} sheet={sheet} />;
+  if (isSecretRequest(event)) return <SecretCard event={event} actions={actions} sheet={sheet} />;
   const outcome = outcomeText(event, actions);
   if (!outcome) return <PermissionCard event={event} call={call} actions={actions} sheet={sheet} />;
   const v = requestView(event, call);
@@ -899,7 +904,7 @@ function SecretCard({ event, actions, sheet }: { event: EventOf<'approval.reques
           )}
         </div>
       )}
-      {busy && <div class="muted small">Declining…</div>}
+      {busy && <div class="perm-status muted small">Declining…</div>}
       {error && <div class="error-text">{error}</div>}
     </section>
   );

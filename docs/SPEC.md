@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.340, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
+Version 0.341, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -486,7 +486,9 @@ cut at a word boundary to 60 characters with "…". The hub folds the worker's a
 of up to 60 characters. The title is set with `title_source: runtime` and only over `default`
 (checked at write time): a user's or runtime (`ai-title`) title that arrived earlier or while
 the worker was thinking is not overwritten; an `ai-title` that arrives later replaces it by the
-general rule. One `title.request` per session per hub process.
+general rule. One `title.request` per session per hub process. With `HQC_SESSION_TITLES=0` on
+the hub (since 0.341) it sends no `title.request`: the title is the first line of the prompt at
+once, for an owner whose agents name their sessions themselves (`hqc_rename`, §7).
 
 Mirror (§9): `locked_by` — who drives the session: `hqc` — the worker's process (from a takeover
 or the first input until it stops), `vscode` — a foreign holder or writer of the transcript
@@ -7790,16 +7792,27 @@ process's records the adapter's events stand. The CLI's reply to a local slash c
 the command's output, not an error.
 
 The worker runs `title.request` (T24) as a one-shot process — not through the session's adapter
-and not in its process: `claude -p --model claude-haiku-5-5 --max-turns 1 --no-session-persistence
---strict-mcp-config --setting-sources "" --tools "" --system-prompt "<title prompt>"
---output-format json`, with the first message and the first reply on stdin. Binary and
-environment as for the adapter, but without `CLAUDE_CODE_ENTRYPOINT`; the working directory is
+and not in its process: `claude -p --model claude-sonnet-5-5 --max-turns 1 --no-session-persistence
+--strict-mcp-config --setting-sources user --tools "" --settings
+'{"voiceEnabled":false,"disableAllHooks":true}' --system-prompt "<title prompt>"
+--output-format json`, with the first message and the first reply on stdin. Binary as for the
+adapter; environment the worker's own as the adapter filters it (`child_env`, not an
+environment's `env` of §14), without `CLAUDE_CODE_ENTRYPOINT` and with
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`. Since 0.341 it reads the user's settings file as the agents do
+(they run with `user,local`): its `env` and credential helper are how the machine reaches the
+model, a gateway's address among them, and with `--setting-sources ""` (0.25 to 0.340) the title
+run went straight to Anthropic on the machine's own login, which another account or none at all
+may hold. The user's hooks are off for it, and so are the user's `CLAUDE.md` and rules, which the
+same source brings: they override the title prompt (a "write in Russian" there titled an English
+conversation in Russian) and made a run's input 7.7k tokens instead of 1.6k. The
+model is sonnet, not haiku: a gateway may answer haiku with another vendor's model (seen: titles
+in English and with the model's markup in them). The working directory is
 an empty worker folder `$HQC_HOME/titles/<slot>` (not a workspace), created before the start and
 removed afterwards; slot numbers (0 and 1) are reused. Without `--no-session-persistence` the
 transcript would land in the mirror and in the VS Code history; with it the CLI writes neither a
 transcript in `<config>/projects` nor a record in `<config>/sessions`, and the launch folder does
 not appear in `~/.claude.json` (checked in the live run `live_session_title` on 2.1.308, T24;
-the CLI accepts `--setting-sources ""` and `--tools ""`; command line and results:
+2.1.308 accepted `--setting-sources ""` and `--tools ""`; command line and results:
 `docs/notes/claude-control-protocol.md`). From the JSON reply the worker takes `result` (with
 `is_error`: an error), strips quotes, line breaks and a trailing period, and cuts it to 60
 characters. Start timeout 25 s (the process and its group are killed); at most 2 runs at once
@@ -10936,6 +10949,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.340 → 0.341 (the title run goes the agents' way; titles can be turned off)
+A worker whose agents reach the model through a gateway set in the user's Claude Code settings
+made its titles past it, on the machine's own login: on a node logged in to an account without a
+subscription every title failed ("payment is past due") and fell back to the prompt. §8.1: the
+title run reads the user's settings (`--setting-sources user`, hooks off with `disableAllHooks`,
+`CLAUDE.md` off with `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`) and asks `claude-sonnet-5-5` instead of
+`claude-haiku-5-5`. §3 Session: `HQC_SESSION_TITLES=0` on the hub sends no `title.request`, the
+prompt's first line is the title at once. No migration; either side can be upgraded first.
 ### 0.339 → 0.340 (a session moves to another machine)
 A session stayed on the worker it started on: to go on on another machine the owner started a new
 conversation there. §8.1 "Move to another worker": the owner moves a Claude Code session to another

@@ -653,8 +653,13 @@ function AddWorkspace({
         workers={workers}
         value={worker}
         onChange={(id) => {
+          // A path is the old worker's: the picker starts over at the new worker's root.
           setWorker(id);
+          setTyped('');
+          setPath('');
+          auto.current = null;
           setMissing(false);
+          setError(null);
         }}
       />
       <FolderPicker
@@ -1379,7 +1384,17 @@ function CloneRepository({
   if (workers.length === 0) return <NoWorkers cls="add-workspace clone-repository" onDone={onDone} />;
   return (
     <form ref={form} class="add-workspace clone-repository" onSubmit={clone}>
-      <WorkerSelect workers={workers} value={worker} onChange={setWorker} />
+      <WorkerSelect
+        workers={workers}
+        value={worker}
+        onChange={(id) => {
+          // A parent folder is the old worker's: the picker starts over at the new worker's root.
+          setWorker(id);
+          setTyped('');
+          setParent('');
+          setError(null);
+        }}
+      />
       <label class="field">
         <span class="muted small">Repository URL</span>
         <input

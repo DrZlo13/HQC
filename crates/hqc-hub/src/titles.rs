@@ -9,7 +9,8 @@
 //! does not answer within `timing.title_request` (30 s; only logged), the title is the first
 //! line of the first prompt without markdown, cut at a word to [`MAX_TITLE`] characters with
 //! «…». Either way `title_source` becomes `runtime`, and only a `default` title is replaced:
-//! a user's or runtime's title is never overwritten.
+//! a user's or runtime's title is never overwritten. With `HQC_SESSION_TITLES=0` the hub asks no
+//! worker: the title is the first line of the prompt at once.
 
 use hqc_proto::frame::{HubFrame, ResultBody, TitleRequest, MAX_TITLE, MAX_TITLE_INPUT};
 use uuid::Uuid;
@@ -40,11 +41,15 @@ async fn derive(app: &AppState, session_id: Uuid, worker_id: Option<Uuid>) -> an
     let answer = db::first_text(&app.db, session_id, "agent.message")
         .await?
         .unwrap_or_default();
-    let title = match from_worker(app, session_id, worker_id, &prompt, &answer).await {
-        Ok(t) => Some(t),
-        Err(e) => {
-            tracing::info!(%session_id, "no title from the worker, title from the prompt: {e}");
-            None
+    let title = if !app.config.session_titles {
+        None
+    } else {
+        match from_worker(app, session_id, worker_id, &prompt, &answer).await {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::info!(%session_id, "no title from the worker, title from the prompt: {e}");
+                None
+            }
         }
     };
     let Some(title) = title.or_else(|| from_prompt(&prompt)) else {

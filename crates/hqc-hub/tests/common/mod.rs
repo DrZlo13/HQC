@@ -304,6 +304,7 @@ impl TestHub {
             apns_relay_serve: false,
             native_sign_in: true,
             agent_api: false,
+            session_titles: true,
             voice: None,
             client_dir: None,
             timing,

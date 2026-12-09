@@ -24,9 +24,13 @@
 // `#/p/<id>…` the project, else none — when the address, a summary or the open requests change.
 // The page's own `document.title` is always "HQC".
 //
+// A session the user muted (`muted_at` in its summary) gets a banner only for what asks the
+// owner for something, as on the hub (push.rs on_event): its final reply, a post in a room and a
+// `system` line are not posted.
+//
 // For the Dock badge it posts `{badge: n}` to `hqcChrome`: the sessions with `unread > 0`,
-// archived and service ones and a room's agents' sessions aside (a room counts for them), as
-// client/src/favicon.ts picks them for its light dot. The service sessions, the rooms and their
+// archived, muted and service ones and a room's agents' sessions aside (a room counts for them),
+// as client/src/favicon.ts picks them for its light dot. The service sessions, the rooms and their
 // agents come from `GET /api/sessions`, read at load and again for a session the last read did
 // not list.
 enum NotificationScript {
@@ -62,8 +66,9 @@ enum NotificationScript {
           const listed = new Set();
           // Rooms (`room_mode`) and their agents' sessions (`room_id`), from the same call: an
           // agent's final message gets no push, its post in the room does (push.rs on_event).
+          // Each member maps to its room.
           const rooms = new Set();
-          const members = new Set();
+          const members = new Map();
           let sessionsLoad = null;
 
           const clip = (s, n) => {
@@ -128,9 +133,13 @@ enum NotificationScript {
 
           // The events of session `id` the hub sends a push for (push.rs on_event): the requests,
           // the final reply (not of a room's agent), a post in a room and a `system` line about
-          // input that failed. The other unread ones get no push.
+          // input that failed. The other unread ones get no push. A muted session's reply, post
+          // and `system` line get none either.
           const pushed = (e, id) => {
             if (hubBody(e, '') === null) return false;
+            // A room's agent follows the mute of its room, which is the one the owner can set.
+            const silenced = e.type === 'agent.message' || e.type === 'peer.message' || e.type === 'system';
+            if (silenced && (summaries.get(members.get(id) || id) || {}).muted_at) return false;
             if (e.type === 'agent.message') return (e.payload || {}).final === true && !members.has(id);
             if (e.type === 'peer.message') return rooms.has(id);
             return true;
@@ -293,7 +302,7 @@ enum NotificationScript {
           const postBadge = () => {
             let n = 0;
             for (const s of summaries.values()) {
-              if (s.unread > 0 && s.state !== 'archived' && !service.has(s.session_id) && !members.has(s.session_id)) n++;
+              if (s.unread > 0 && !s.muted_at && s.state !== 'archived' && !service.has(s.session_id) && !members.has(s.session_id)) n++;
             }
             if (!chrome || n === lastBadge) return;
             lastBadge = n;
@@ -314,7 +323,7 @@ enum NotificationScript {
                     listed.add(s.id);
                     if (s.system) service.add(s.id);
                     if (s.room_mode) rooms.add(s.id);
-                    if (s.room_id) members.add(s.id);
+                    if (s.room_id) members.set(s.id, s.room_id);
                   }
                 })
                 .catch(() => {})

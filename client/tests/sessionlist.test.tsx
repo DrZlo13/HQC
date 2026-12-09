@@ -238,6 +238,11 @@ function hubApi(order: { mode: ListMode; session_ids: string[]; sections?: Sessi
     createSession: vi.fn(async (_p: string, title: string) => sess('new', title, 'running', at(0))),
     // PUT answers the time it became a favorite, DELETE nothing.
     setSessionFavorite: vi.fn(async (_id: string, on: boolean) => (on ? at(0) : undefined)),
+    // PUT answers the time it was muted, DELETE nothing.
+    setSessionMute: vi.fn(async (_id: string, on: boolean) => (on ? at(0) : undefined)),
+    // The read cursor of the row's "Mark as read", and what "Mark as unread" leaves unread.
+    readCursor: vi.fn(async () => {}),
+    markSessionUnread: vi.fn(async () => ({ last_read_seq: 0, unread: 2 })),
     setProjectFavorite: vi.fn(async (_id: string, on: boolean) => (on ? at(0) : undefined)),
   };
 }
@@ -312,7 +317,7 @@ const menuOf = (title: string, x = 40, y = 120) =>
     rowOf(title).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
   });
 const menuItems = () => [...root.querySelectorAll('.menu .menu-item')].map((b) => b.textContent);
-const SESSION_MENU = ['Open in new tab', 'Add to favorites', 'Rename', 'Move to project…', 'Move to section…', 'Restart session', 'Pause session', 'Archive', 'Delete…'];
+const SESSION_MENU = ['Open in new tab', 'Add to favorites', 'Mark as unread', 'Mute', 'Rename', 'Move to project…', 'Move to section…', 'Restart session', 'Pause session', 'Archive', 'Delete…'];
 /** The column header's "⋯" of a project the user may archive, on a computer. */
 const PROJECT_MENU = ['State', 'Recent', 'Custom', 'Reorder…', 'New section…', 'New room…', 'Project settings…', 'Archive project', 'Delete project…'];
 /** Archives a row from its menu's item. */
@@ -866,7 +871,7 @@ describe('archive from the row (T50)', () => {
     expect(sent.filter((r) => r.url.endsWith('/pause'))).toEqual([{ method: 'POST', url: '/api/sessions/net/pause' }]);
 
     await menuOf('Held build');
-    expect(menuItems()).toEqual(['Open in new tab', 'Add to favorites', 'Rename', 'Move to project…', 'Move to section…', 'Resume session', 'Archive', 'Delete…']);
+    expect(menuItems()).toEqual(['Open in new tab', 'Add to favorites', 'Mark as unread', 'Mute', 'Rename', 'Move to project…', 'Move to section…', 'Resume session', 'Archive', 'Delete…']);
     await click(root.querySelector('.menu .btn-resume'));
     expect(sent.filter((r) => r.url.endsWith('/resume'))).toEqual([{ method: 'POST', url: '/api/sessions/held/resume' }]);
 
@@ -3131,6 +3136,137 @@ describe('the read mark', () => {
     answer.resolve([unread]);
     await asked;
     expect(app.sessions.get('prof')!.unread).toBe(0);
+  });
+});
+
+describe('mute and unread from the row menu (SPEC 0.344)', () => {
+  const READ = sess('prof', 'Collision profiling', 'idle', at(22), { unread: 3, last_seq: 9, last_read_seq: 6 });
+  const rows = (app: AppState, current?: string) => mount(<SessionList app={app} current={current} />);
+  const badge = () => root.querySelector('.session-row .badge');
+
+  it('Mute and Unmute: the row gets a struck-through bell, the next menu says Unmute', async () => {
+    const api = hubApi();
+    await rows(makeApp(LIST, api));
+    await menuOf('Cave scene port');
+    await click(root.querySelector('.menu .btn-mute'));
+    expect(api.setSessionMute).toHaveBeenCalledWith('cave', true);
+    expect(rowOf('Cave scene port').querySelector('.session-muted')).not.toBeNull();
+    expect(rowOf('Network sync').querySelector('.session-muted')).toBeNull();
+    await menuOf('Cave scene port');
+    expect(menuItems()).toContain('Unmute');
+    await click(root.querySelector('.menu .btn-mute'));
+    expect(api.setSessionMute).toHaveBeenLastCalledWith('cave', false);
+    expect(rowOf('Cave scene port').querySelector('.session-muted')).toBeNull();
+  });
+
+  it('a refused mute goes to the notice and changes nothing', async () => {
+    const api = hubApi();
+    api.setSessionMute.mockRejectedValueOnce(new Error('hub unavailable'));
+    await rows(makeApp(LIST, api));
+    await menuOf('Cave scene port');
+    await click(root.querySelector('.menu .btn-mute'));
+    expect(root.querySelector('.notice')!.textContent).toBe('Mute not saved: hub unavailable');
+    expect(rowOf('Cave scene port').querySelector('.session-muted')).toBeNull();
+  });
+
+  it('a muted session\'s unread count is grey and its title not emphasised; another\'s is as before', async () => {
+    const app = makeApp([READ, sess('net', 'Network sync', 'idle', at(1), { unread: 1, last_seq: 4, last_read_seq: 3 })]);
+    app.sessions.set('prof', { ...READ, muted_at: at(1) });
+    await rows(app);
+    const row = (title: string) => rowOf(title).querySelector('.session-row')!;
+    expect(rowOf('Collision profiling').querySelector('.badge')!.classList.contains('badge-muted')).toBe(true);
+    expect(rowOf('Collision profiling').querySelector('.badge')!.textContent).toBe('3');
+    expect(row('Collision profiling').classList.contains('has-unread')).toBe(false);
+    expect(rowOf('Network sync').querySelector('.badge')!.classList.contains('badge-muted')).toBe(false);
+    expect(row('Network sync').classList.contains('has-unread')).toBe(true);
+  });
+
+  it('a muted session is out of the project bar\'s dot, the phone\'s project count and the tab mark', async () => {
+    const muted = { ...READ, muted_at: at(1) };
+    const app = makeApp([muted]);
+    expect(app.projectUnread('p1')).toBe(false);
+    expect(tabMark(app)).toBeUndefined();
+    await mount(<PhoneHome app={app} />);
+    expect(phoneMarks('physics-mp')).toEqual([]);
+    expect(phoneRow('physics-mp').classList.contains('has-unread')).toBe(false);
+    // Muted for another device's summary too; unmuted, it counts again.
+    const open = makeApp([READ]);
+    expect(open.projectUnread('p1')).toBe(true);
+    expect(tabMark(open)).toBe('unread');
+    await mount(<PhoneHome app={open} />);
+    expect(phoneMarks('physics-mp')).toEqual(['unread: 1']);
+  });
+
+  it('the summary of another device brings the mute', async () => {
+    const app = makeApp([READ]);
+    await rows(app);
+    expect(rowOf('Collision profiling').querySelector('.session-muted')).toBeNull();
+    await act(() =>
+      app.mergeSummary([
+        { session_id: 'prof', project_id: 'p1', title: READ.title, state: 'idle', queue_len: 0, unread: 3, last_seq: 9, last_read_seq: 6, muted_at: at(1) },
+      ]),
+    );
+    expect(rowOf('Collision profiling').querySelector('.session-muted')).not.toBeNull();
+    expect(app.projectUnread('p1')).toBe(false);
+  });
+
+  it('Mark as read, only for a session with unread events: the cursor to its last event, the count gone', async () => {
+    const api = hubApi();
+    const app = makeApp([READ, sess('cave', 'Cave scene port', 'idle', at(60))], api);
+    await rows(app);
+    expect(badge()!.textContent).toBe('3');
+    await menuOf('Cave scene port');
+    expect(menuItems()).not.toContain('Mark as read');
+    await click(document.body);
+    await menuOf('Collision profiling');
+    expect(menuItems()).toContain('Mark as read');
+    expect(menuItems()).not.toContain('Mark as unread');
+    await click(root.querySelector('.menu .btn-mark-read'));
+    expect(api.readCursor).toHaveBeenCalledWith('prof', 9);
+    expect(badge()).toBeNull();
+    expect(app.sessions.get('prof')).toMatchObject({ unread: 0, last_read_seq: 9 });
+  });
+
+  it('a refused Mark as read keeps the count and says so', async () => {
+    const api = hubApi();
+    api.readCursor.mockRejectedValueOnce(new Error('hub unavailable'));
+    await rows(makeApp([READ], api));
+    await menuOf('Collision profiling');
+    await click(root.querySelector('.menu .btn-mark-read'));
+    expect(root.querySelector('.notice')!.textContent).toBe('Not marked as read: hub unavailable');
+    expect(badge()!.textContent).toBe('3');
+  });
+
+  it('Mark as unread, only with no unread events and not for the open chat: the count the hub gives shows at once', async () => {
+    const api = hubApi();
+    api.markSessionUnread.mockResolvedValueOnce({ last_read_seq: 0, unread: 2 });
+    const app = makeApp(LIST, api);
+    await rows(app, 'prof');
+    // The open chat is on screen and its next event would read it again: no item there.
+    await menuOf('Collision profiling');
+    expect(menuItems()).not.toContain('Mark as unread');
+    await click(document.body);
+    await menuOf('Cave scene port');
+    expect(menuItems()).toContain('Mark as unread');
+    expect(menuItems()).not.toContain('Mark as read');
+    await click(root.querySelector('.menu .btn-mark-unread'));
+    expect(api.markSessionUnread).toHaveBeenCalledWith('cave');
+    expect(app.sessions.get('cave')).toMatchObject({ unread: 2, last_read_seq: 0 });
+    expect(rowOf('Cave scene port').querySelector('.badge')!.textContent).toBe('2');
+  });
+
+  it('Mark as unread with nothing that counts, or refused, goes to the notice', async () => {
+    const api = hubApi();
+    api.markSessionUnread.mockRejectedValueOnce(new ApiError(409, 'no event counts', 'nothing_unread'));
+    await rows(makeApp(LIST, api));
+    await menuOf('Cave scene port');
+    await click(root.querySelector('.menu .btn-mark-unread'));
+    expect(root.querySelector('.notice')!.textContent).toBe('Nothing to mark unread: no event counts');
+    api.markSessionUnread.mockRejectedValueOnce(new Error('hub unavailable'));
+    await menuOf('Cave scene port');
+    await click(root.querySelector('.menu .btn-mark-unread'));
+    expect(root.querySelector('.notice')!.textContent).toBe('Not marked unread: hub unavailable');
+    expect(badge()).toBeNull();
   });
 });
 

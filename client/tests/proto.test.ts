@@ -13,6 +13,8 @@ import {
   parseEvent,
   parseEventPage,
   parseFavorite,
+  parseMarkedUnread,
+  parseMuted,
   parseFrame,
   parseInputResponse,
   parseMe,
@@ -300,6 +302,14 @@ describe('examples/wire', () => {
     // Favorites: the user's, in the session and its summary; absent is not a favorite.
     expect(s.favorite_at).toBe('2026-10-22T09:30:00Z');
     expect(sys.favorite_at).toBeUndefined();
+    // Mutes: the user's, in the session object and its summary; the replies of the two PUTs.
+    expect(s.muted_at).toBe('2026-10-23T18:05:00Z');
+    expect(sys.muted_at).toBeUndefined();
+    expect(one.type === 'session.summary' && one.session.muted_at).toBe('2026-10-23T18:05:00Z');
+    expect(parseMuted({ muted_at: '2026-12-09T08:00:00Z' })).toBe('2026-12-09T08:00:00Z');
+    expect(() => parseMuted({})).toThrow();
+    expect(parseMarkedUnread({ last_read_seq: 6, unread: 1 })).toEqual({ last_read_seq: 6, unread: 1 });
+    expect(() => parseMarkedUnread({ last_read_seq: 6 })).toThrow();
     expect(one.type === 'session.summary' && one.session.favorite_at).toBe('2026-10-22T09:30:00Z');
     // SPEC 0.160: paused while its turn runs, in the session and its summary; absent: not paused.
     expect(s.paused_at).toBe('2026-10-22T10:00:01Z');

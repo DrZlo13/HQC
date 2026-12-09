@@ -33,7 +33,7 @@ import { HangMarks, LiveCards } from './livecards';
 import { ChatSession, type OutgoingFile } from './session';
 import { storedLook, storedTheme, storedThinking, type DeviceLayout } from './theme';
 import { projectName } from './ui/Appearance';
-import { arrange, bucketOf, moveIntoSection, sectionNameError, sectionOf } from './ui/sessions';
+import { arrange, bucketOf, countsUnread, moveIntoSection, sectionNameError, sectionOf } from './ui/sessions';
 import { HubSocket, hubSocketUrl, type ConnState } from './ws';
 import { KEY_ACTIONS, defaultKey, keepKeys, sameKey, storedKeys, type Key, type KeyAction } from './keys';
 import { keepWebSearch, storedWebSearch, type WebSearch } from './websearch';
@@ -709,6 +709,9 @@ export class AppState {
         this.workspaces.delete(s.project_id);
         void this.refreshSession(s.session_id);
       }
+      // The hub's cursor is behind what this client knows: the session was marked unread
+      // elsewhere, so its chat reports the events as read again when it is opened.
+      if (s.last_read_seq < known.last_read_seq) this.chats.get(s.session_id)?.forgetReported();
       this.sessions.set(s.session_id, {
         ...known,
         project_id: s.project_id,
@@ -736,6 +739,7 @@ export class AppState {
         agent_cwd: s.agent_cwd,
         agent_options: s.agent_options,
         favorite_at: s.favorite_at,
+        muted_at: s.muted_at,
         paused_at: s.paused_at,
         move: s.move,
       });
@@ -1153,6 +1157,25 @@ export class AppState {
     this.edited();
   }
 
+  /** Mutes the session or not; the hub's `session.summary` says the same to the user's other
+   *  clients. */
+  async setSessionMute(id: string, on: boolean): Promise<void> {
+    const muted_at = await this.api.setSessionMute(id, on);
+    const s = this.sessions.get(id);
+    if (s) this.sessions.set(id, { ...s, muted_at });
+    this.edited();
+  }
+
+  /** Marks the session's last unread event unread again and shows the count the hub gives. The
+   *  chat's own record of what it reported as read starts over: opening it reads it again. */
+  async markSessionUnread(id: string): Promise<void> {
+    const { last_read_seq, unread } = await this.api.markSessionUnread(id);
+    const s = this.sessions.get(id);
+    if (s) this.sessions.set(id, { ...s, last_read_seq, unread });
+    this.chats.get(id)?.forgetReported();
+    this.edited();
+  }
+
   /** Archived sessions of the project, the last archived first, without rooms' members: archive
    *  mode (T50). */
   archivedSessions(projectId = this.currentProjectId): SessionInfo[] {
@@ -1410,7 +1433,7 @@ export class AppState {
    *  [`projectWaiting`] counts (no archived or service sessions, no rooms' members). */
   projectUnread(projectId: string): boolean {
     for (const s of this.countedSessions(projectId)) {
-      if (s.unread > 0) return true;
+      if (countsUnread(s)) return true;
     }
     return false;
   }

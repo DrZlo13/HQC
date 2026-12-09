@@ -13,7 +13,9 @@ import {
   parseEventPage,
   parseFavorite,
   parseInputResponse,
+  parseMarkedUnread,
   parseMe,
+  parseMuted,
   parseProject,
   parseProjectList,
   parseSearchPage,
@@ -951,12 +953,28 @@ export class Api {
     return this.favorite(`/api/projects/${enc(id)}/favorite`, on);
   }
 
+  /** The session is muted for the user, or no longer: the time it was muted. */
+  async setSessionMute(id: string, on: boolean): Promise<string | undefined> {
+    return this.marked(`/api/sessions/${enc(id)}/mute`, on, parseMuted);
+  }
+
+  /** The session's last event that counts as unread is unread again; `409 nothing_unread` when
+   *  none counts. The hub's read cursor and the unread count it gives. */
+  async markSessionUnread(id: string): Promise<{ last_read_seq: number; unread: number }> {
+    return parseMarkedUnread(await this.req('PUT', `/api/sessions/${enc(id)}/unread`));
+  }
+
   private async favorite(path: string, on: boolean): Promise<string | undefined> {
+    return this.marked(path, on, parseFavorite);
+  }
+
+  /** `PUT` of a mark (its time comes back, parsed by `parse`) or `DELETE`. */
+  private async marked(path: string, on: boolean, parse: (v: unknown) => string): Promise<string | undefined> {
     if (!on) {
       await this.req('DELETE', path);
       return undefined;
     }
-    return parseFavorite(await this.req('PUT', path));
+    return parse(await this.req('PUT', path));
   }
 
   async artifactUrl(id: string): Promise<string> {

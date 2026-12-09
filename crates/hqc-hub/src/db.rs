@@ -4230,30 +4230,30 @@ pub async fn pending_by_id(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Pending
     .await
 }
 
-// ---------------------------------------------------------------- favorites
+// ------------------------------------------------------- favorites and mutes
 
-/// What a user marks as a favorite: a table `<kind>_favorites (user_id, <kind>_id,
-/// created_at)`.
+/// What a user marks on a session or a project: a table `(user_id, <thing>_id, created_at)`.
 #[derive(Debug, Clone, Copy)]
-pub enum Favorite {
-    Session,
-    Project,
+pub enum Mark {
+    SessionFavorite,
+    ProjectFavorite,
+    SessionMute,
 }
 
-impl Favorite {
+impl Mark {
     fn table_and_column(self) -> (&'static str, &'static str) {
         match self {
-            Favorite::Session => ("session_favorites", "session_id"),
-            Favorite::Project => ("project_favorites", "project_id"),
+            Mark::SessionFavorite => ("session_favorites", "session_id"),
+            Mark::ProjectFavorite => ("project_favorites", "project_id"),
+            Mark::SessionMute => ("session_mutes", "session_id"),
         }
     }
 }
 
-/// Makes `id` one of the user's favorites and returns since when; a repeated call keeps the
-/// first time.
-pub async fn add_favorite(
+/// Marks `id` for the user and returns since when; a repeated call keeps the first time.
+pub async fn add_mark(
     db: &PgPool,
-    kind: Favorite,
+    kind: Mark,
     user: Uuid,
     id: Uuid,
 ) -> sqlx::Result<DateTime<Utc>> {
@@ -4269,13 +4269,8 @@ pub async fn add_favorite(
     .await
 }
 
-/// `id` is no longer the user's favorite; nothing happens if it was not one.
-pub async fn remove_favorite(
-    db: &PgPool,
-    kind: Favorite,
-    user: Uuid,
-    id: Uuid,
-) -> sqlx::Result<()> {
+/// `id` is no longer marked for the user; nothing happens if it was not.
+pub async fn remove_mark(db: &PgPool, kind: Mark, user: Uuid, id: Uuid) -> sqlx::Result<()> {
     let (table, column) = kind.table_and_column();
     sqlx::query(&format!(
         "DELETE FROM {table} WHERE user_id = $1 AND {column} = $2"
@@ -4285,6 +4280,17 @@ pub async fn remove_favorite(
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Whether the user muted the session.
+pub async fn is_muted(db: &PgPool, user: Uuid, session: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM session_mutes WHERE user_id = $1 AND session_id = $2)",
+    )
+    .bind(user)
+    .bind(session)
+    .fetch_one(db)
+    .await
 }
 
 /// Those of `projects` the user made favorites, with since when.

@@ -277,6 +277,28 @@ export const IconStarOff = ({ size = 16 }: { size?: number }) => (
   </Svg>
 );
 
+/** Mute: a bell. */
+export const IconBell = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M5 14V9a5 5 0 0 1 10 0v5l1.5 1.5h-13zM8.5 17.5h3" />
+  </Svg>
+);
+
+/** "Unmute", and a muted session's mark: the bell struck through. */
+export const IconBellOff = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M5 14V9a5 5 0 0 1 10 0v5l1.5 1.5h-13zM8.5 17.5h3" />
+    <path d="M3 17L17 3" />
+  </Svg>
+);
+
+/** "Mark as unread": a filled dot, the mark of unread events. */
+export const IconUnread = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size} fill>
+    <circle cx="10" cy="10" r="4.5" />
+  </Svg>
+);
+
 /** "Open in new tab": a box with an arrow out of its corner. */
 export const IconOpenNew = ({ size = 16 }: { size?: number }) => (
   <Svg size={size}>

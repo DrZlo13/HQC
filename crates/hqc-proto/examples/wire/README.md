@@ -93,6 +93,9 @@ project of `api.projects.json` carry `favorite_at`, the time the requesting user
 `api.session.json` shows `model` in `agent`, and `api.session.request.json` creates a session
 with one.
 
+SPEC 0.344: `api.session.json` and `client.session.summary.json` carry `muted_at`, the time the
+requesting user muted the session (absent: not muted).
+
 SPEC 0.125: `worker.session.state.json` carries `foreground_calls`, the calls the agent runs in
 the foreground now; `api.session.json` and `client.session.summary.json` show them (absent:
 none). `hub.session.background.json` moves one of them to the background.

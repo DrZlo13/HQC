@@ -565,6 +565,12 @@ export class ChatSession {
     return this.api.retry(this.id);
   }
 
+  /** Forgets what was reported as read: the hub's cursor went back, so the next `markRead`
+   *  reports again. */
+  forgetReported(): void {
+    this.reportedRead = 0;
+  }
+
   /** Moves the read cursor to the last seen `seq`; no-op if already there. */
   markRead(): void {
     const seq = this.timeline.lastSeq;

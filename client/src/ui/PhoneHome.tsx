@@ -17,7 +17,7 @@ import { HomeCards } from './LiveCard';
 import { ProjectUndo, RailRun } from './ProjectRail';
 import { RequestsLink } from './requests';
 import { SessionRow, WorkersLine, newProject, roomTip } from './SessionList';
-import { bucketOf, groupSessions } from './sessions';
+import { bucketOf, countsUnread, groupSessions } from './sessions';
 
 const VIEWS: { id: PhoneView; label: string; detail?: string }[] = [
   { id: 'projects', label: 'Projects' },
@@ -42,7 +42,7 @@ function projectCounts(app: AppState): Map<string, Counts> {
     const b = bucketOf(s);
     if (b === 'wait') c.wait++;
     else if (b === 'run') c.run++;
-    if (s.unread > 0) c.unread++;
+    if (countsUnread(s)) c.unread++;
     out.set(s.project_id, c);
   }
   return out;

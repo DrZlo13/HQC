@@ -3184,6 +3184,27 @@ pub async fn read_cursor(
     Ok(Json(json!({ "last_read_seq": seq })))
 }
 
+/// `PUT /api/sessions/{id}/unread`: the session's last unread-counting event is unread again
+/// (SPEC §6); the read cursor goes back, which only this route does. `409 nothing_unread` when
+/// no event counts. Opening the chat reads it again through `PUT .../read_cursor`.
+pub async fn mark_unread(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    session_for(&app, &user, id).await?;
+    let Some((last_read_seq, unread)) = state::mark_unread(&app.db, user.id, id).await? else {
+        return Err(ApiError::Conflict(
+            "nothing_unread",
+            "no event of this session counts as unread".into(),
+        ));
+    };
+    app.session_changed(id);
+    Ok(Json(
+        json!({ "last_read_seq": last_read_seq, "unread": unread }),
+    ))
+}
+
 /// `PUT /api/sessions/{id}/favorite`: the session is one of the user's favorites (SPEC §6).
 /// Reading the session is enough, as for the read cursor; a repeated `PUT` keeps the first
 /// time. The user's clients get a `session.summary` with it.
@@ -3193,7 +3214,7 @@ pub async fn favorite_session(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     session_for(&app, &user, id).await?;
-    let at = db::add_favorite(&app.db, db::Favorite::Session, user.id, id).await?;
+    let at = db::add_mark(&app.db, db::Mark::SessionFavorite, user.id, id).await?;
     app.session_changed(id);
     Ok(Json(json!({ "favorite_at": at })))
 }
@@ -3205,7 +3226,34 @@ pub async fn unfavorite_session(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     session_for(&app, &user, id).await?;
-    db::remove_favorite(&app.db, db::Favorite::Session, user.id, id).await?;
+    db::remove_mark(&app.db, db::Mark::SessionFavorite, user.id, id).await?;
+    app.session_changed(id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/sessions/{id}/mute`: the user muted the session (SPEC §6, §16): its replies are
+/// not pushed and its unread count stays out of the shared counters; requests still come. As
+/// for a favorite: reading the session is enough, a repeated `PUT` keeps the first time, and
+/// the user's clients get a `session.summary` with it.
+pub async fn mute_session(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    session_for(&app, &user, id).await?;
+    let at = db::add_mark(&app.db, db::Mark::SessionMute, user.id, id).await?;
+    app.session_changed(id);
+    Ok(Json(json!({ "muted_at": at })))
+}
+
+/// `DELETE /api/sessions/{id}/mute`: no longer muted, also when it was not.
+pub async fn unmute_session(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    session_for(&app, &user, id).await?;
+    db::remove_mark(&app.db, db::Mark::SessionMute, user.id, id).await?;
     app.session_changed(id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -3218,7 +3266,7 @@ pub async fn favorite_project(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     project_for(&app, &user, id).await?;
-    let at = db::add_favorite(&app.db, db::Favorite::Project, user.id, id).await?;
+    let at = db::add_mark(&app.db, db::Mark::ProjectFavorite, user.id, id).await?;
     Ok(Json(json!({ "favorite_at": at })))
 }
 
@@ -3229,7 +3277,7 @@ pub async fn unfavorite_project(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     project_for(&app, &user, id).await?;
-    db::remove_favorite(&app.db, db::Favorite::Project, user.id, id).await?;
+    db::remove_mark(&app.db, db::Mark::ProjectFavorite, user.id, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

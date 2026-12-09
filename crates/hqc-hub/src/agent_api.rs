@@ -87,6 +87,9 @@ const CHANGES: &[(&str, &str, Class)] = &[
     ("PATCH", "/api/sessions/{id}", Class::Change),
     ("PUT", "/api/sessions/{id}/favorite", Class::Change),
     ("DELETE", "/api/sessions/{id}/favorite", Class::Change),
+    ("PUT", "/api/sessions/{id}/unread", Class::Change),
+    ("PUT", "/api/sessions/{id}/mute", Class::Change),
+    ("DELETE", "/api/sessions/{id}/mute", Class::Change),
     ("PUT", "/api/sessions/{id}/read_cursor", Class::Change),
     ("POST", "/api/sessions/{id}/fork", Class::Change),
     ("POST", "/api/sessions/{id}/takeover", Class::Change),
@@ -766,6 +769,9 @@ mod tests {
         // The web client's buttons.
         for (m, p) in [
             ("PUT", "/api/sessions/x/favorite"),
+            ("PUT", "/api/sessions/x/mute"),
+            ("PUT", "/api/sessions/x/unread"),
+            ("delete", "/api/sessions/x/mute"),
             ("delete", "/api/projects/x/favorite"),
             ("PUT", "/api/projects/x/session_order"),
             ("PUT", "/api/me/project_order"),

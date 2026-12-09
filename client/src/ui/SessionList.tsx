@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { ApiError } from '../api';
 import type { AppState } from '../app';
 import { keyMatches } from '../keys';
 import { goUp, onBack } from '../nav';
@@ -35,6 +36,9 @@ import {
   IconStarOff,
   IconGlobe,
   IconTrash,
+  IconBell,
+  IconBellOff,
+  IconUnread,
 } from './icons';
 import { ROOM_MODE_LABELS, UNPUBLISH_SESSION, agentsLabel, formatWhen, homePath } from './labels';
 import { newSessionWhere } from './NewSession';
@@ -46,6 +50,7 @@ import {
   bucketOf,
   canPause,
   collapsedSections,
+  countsUnread,
   groupSessions,
   isSectionToken,
   keepCollapsed,
@@ -128,6 +133,26 @@ export function prefetchOn(load: () => void) {
  *  notice. */
 function toggleFavorite(app: AppState, s: SessionInfo): void {
   app.setSessionFavorite(s.id, !s.favorite_at).catch((e: Error) => app.setListNotice(`Favorites not saved: ${e.message}`));
+}
+
+/** Mutes the session or not; a refusal goes to the list's notice. */
+function toggleMute(app: AppState, s: SessionInfo): void {
+  app.setSessionMute(s.id, !s.muted_at).catch((e: Error) => app.setListNotice(`Mute not saved: ${e.message}`));
+}
+
+/** Reads the session's events without opening it; a refusal goes to the list's notice. */
+function markRead(app: AppState, s: SessionInfo): void {
+  app.api
+    .readCursor(s.id, s.last_seq)
+    .then(() => app.markRead(s.id, s.last_seq))
+    .catch((e: Error) => app.setListNotice(`Not marked as read: ${e.message}`));
+}
+
+/** Makes the session's last unread event unread again; a refusal goes to the list's notice. */
+function markUnread(app: AppState, s: SessionInfo): void {
+  app.markSessionUnread(s.id).catch((e: Error) =>
+    app.setListNotice(e instanceof ApiError && e.code === 'nothing_unread' ? `Nothing to mark unread: ${e.message}` : `Not marked unread: ${e.message}`),
+  );
 }
 
 /** Restarts the session's agent process; a refusal goes to the list's notice. */
@@ -650,7 +675,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
           x={menu.x}
           y={menu.y}
           label={`Session «${titleOf(menuFor)}»`}
-          items={sessionMenu(app, menuFor, {
+          items={sessionMenu(app, menuFor, menuFor.id === current, {
             onMove: () => app.setMoving({ session: menuFor.id }),
             onAskSection: () => setMenu({ ...menu, step: 'section' }),
             onAskDelete: () => setMenu({ ...menu, step: 'delete' }),
@@ -732,13 +757,15 @@ export function roomTip(app: AppState, s: SessionInfo): string | undefined {
 }
 
 /** A session's menu, the same on a desktop row and a phone row: Open in new tab, favorites,
- *  then Rename, Move to project… (not for a room) and Move to section… (a step of its own), then Restart session (`restartableSession`),
+ *  Mark as read (with unread events) or Mark as unread (with none, and not for the chat open
+ *  now, which is on screen and whose next event would read it again), Mute or Unmute, then Rename, Move to project… (not for a room) and Move to section… (a step of its own), then Restart session (`restartableSession`),
  *  Pause session while the agent works (`canPause`, as in the chat's header) or Resume session for
  *  a paused one, Archive and Delete… (a step of its own). A folder's rules are in the chat's
  *  "More". */
 function sessionMenu(
   app: AppState,
   s: SessionInfo,
+  open: boolean,
   on: { onMove: () => void; onAskSection: () => void; onAskDelete: () => void },
 ): MenuEntry[] {
   return [
@@ -748,6 +775,17 @@ function sessionMenu(
       icon: s.favorite_at ? <IconStarOff /> : <IconStar />,
       cls: 'btn-favorite',
       onSelect: () => toggleFavorite(app, s),
+    },
+    ...(s.unread > 0
+      ? [{ label: 'Mark as read', icon: <IconCheck />, cls: 'btn-mark-read', onSelect: () => markRead(app, s) }]
+      : open
+        ? []
+        : [{ label: 'Mark as unread', icon: <IconUnread />, cls: 'btn-mark-unread', onSelect: () => markUnread(app, s) }]),
+    {
+      label: s.muted_at ? 'Unmute' : 'Mute',
+      icon: s.muted_at ? <IconBellOff /> : <IconBell />,
+      cls: 'btn-mute',
+      onSelect: () => toggleMute(app, s),
     },
     'sep',
     { label: 'Rename', icon: <IconRename />, cls: 'btn-rename', onSelect: () => renameByPrompt(app, s, (m) => app.setListNotice(m)) },
@@ -1205,6 +1243,11 @@ export function SessionRow({
       <span class="session-main">
         <span class="session-top">
           <span class="session-title">{title}</span>
+          {s.muted_at && (
+            <span class="session-muted" title="Muted">
+              <IconBellOff size={13} />
+            </span>
+          )}
           {s.browser && (
             <span class="session-browser" title="The agent has your browser">
               <IconGlobe />
@@ -1214,7 +1257,7 @@ export function SessionRow({
           {compact && agents && <span class="session-ag">{agents}</span>}
           {when && <span class="session-when">{when}</span>}
           {s.unread > 0 && (
-            <span class="badge" aria-label={`unread: ${s.unread}`}>
+            <span class={`badge ${s.muted_at ? 'badge-muted' : ''}`} aria-label={`unread: ${s.unread}`}>
               {s.unread > 99 ? '99+' : s.unread}
             </span>
           )}
@@ -1303,7 +1346,7 @@ export function SessionRow({
       dragged = null;
     },
   };
-  const cls = `session-row ${current ? 'is-current' : ''} ${menuOpen ? 'is-menu' : ''} ${s.unread > 0 ? 'has-unread' : ''} ${s.browser ? 'has-browser' : ''}`;
+  const cls = `session-row ${current ? 'is-current' : ''} ${menuOpen ? 'is-menu' : ''} ${countsUnread(s) ? 'has-unread' : ''} ${s.browser ? 'has-browser' : ''}`;
   return (
     <li class={`session-item ${dragging ? 'is-dragging' : ''}`} {...handlers}>
       {!phone && handle}

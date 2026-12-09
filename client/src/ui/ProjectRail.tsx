@@ -49,19 +49,33 @@ const RUN_LAP_MS = 18_000;
  *  speed changes the lap's duration and puts the turn back where it was, so the stripe goes on
  *  from there instead of jumping. Not the playback rate: WebKit takes an animation whose rate is
  *  not 1 off the compositor, and the page repaints on every frame again. The animation is the
- *  turn of the span's `::before`, hence `subtree`. `quiet` where the row already says how many
- *  sessions run (a phone's project list): no label of its own. */
+ *  turn of the span's `::before`, hence `subtree`. A tile moved in the bar (Recent reorders it as
+ *  its sessions work) gets a new CSS animation in WebKit, from the start of the slowest lap: it
+ *  takes the turn from where the last one was, run on since. `quiet` where the row already says
+ *  how many sessions run (a phone's project list): no label of its own. */
 export function RailRun({ rate, quiet }: { rate: number; quiet?: boolean }) {
   const el = useRef<HTMLSpanElement>(null);
   const k = runSpeed(rate);
-  useEffect(() => {
+  // The turn as last seen: where (0..1), when, and at which lap.
+  const turn = useRef<{ at: number; t: number; lap: number } | null>(null);
+  const known = useRef(new WeakSet<Animation>());
+  useLayoutEffect(() => {
+    const lap = RUN_LAP_MS / k;
+    const now = performance.now();
     for (const a of el.current?.getAnimations({ subtree: true }) ?? []) {
-      const lap = RUN_LAP_MS / k;
-      const at = a.effect?.getComputedTiming().progress ?? 0;
-      a.effect?.updateTiming({ duration: lap });
-      a.currentTime = at * lap;
+      const last = turn.current;
+      const fresh = !known.current.has(a);
+      known.current.add(a);
+      const at = fresh && last ? (last.at + (now - last.t) / last.lap) % 1 : (a.effect?.getComputedTiming().progress ?? 0);
+      // The lap this component set, not the engine's: WebKit gives the duration back rounded to
+      // 0.001 ms, which would look like a new speed on every render.
+      if (fresh || last?.lap !== lap) {
+        a.effect?.updateTiming({ duration: lap });
+        a.currentTime = at * lap;
+      }
+      turn.current = { at, t: now, lap };
     }
-  }, [k]);
+  });
   return <span ref={el} class="rail-run" aria-label={quiet ? undefined : 'working'} aria-hidden={quiet ? true : undefined} />;
 }
 

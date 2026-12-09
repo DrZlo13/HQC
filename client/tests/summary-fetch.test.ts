@@ -134,3 +134,27 @@ it('through the socket, a summary of every session fetches the lists, a session.
   await vi.waitFor(() => expect(api.session).toHaveBeenCalledWith('s3'));
   expect(api.allSessions).toHaveBeenCalledTimes(1);
 });
+
+it('puts a project on top of Recent when a summary brings its session a later time', () => {
+  const { app } = setup(async (id) => info(id));
+  const a = { id: 'pa', name: 'a', slug: 'a', created_at: '2026-01-01T00:00:00Z' } as Project;
+  const b = { id: 'pb', name: 'b', slug: 'b', created_at: '2026-01-01T00:00:00Z' } as Project;
+  app.projects.set('pa', a);
+  app.projects.set('pb', b);
+  app.sessions.set('sa', info('sa', { project_id: 'pa', updated_at: '2026-02-02T00:00:00Z' }));
+  app.sessions.set('sb', info('sb', { project_id: 'pb', updated_at: '2026-02-01T00:00:00Z' }));
+  const order = () => app.sortedProjects('recent').filter((p) => p.id !== 'p1').map((p) => p.id);
+  expect(order()).toEqual(['pa', 'pb']);
+
+  app.mergeSummary([summary('sb', { project_id: 'pb', updated_at: '2026-02-03T00:00:00Z' })]);
+  expect(order()).toEqual(['pb', 'pa']);
+  expect(app.sortedSessions('pb')[0].updated_at).toBe('2026-02-03T00:00:00Z');
+});
+
+it('keeps the session time when a summary names none', () => {
+  const { app } = setup(async (id) => info(id));
+  app.sessions.set('s1', info('s1', { updated_at: '2026-02-02T00:00:00Z' }));
+  app.mergeSummary([summary('s1', { title: 'renamed' })]);
+  expect(app.sessions.get('s1')?.title).toBe('renamed');
+  expect(app.sessions.get('s1')?.updated_at).toBe('2026-02-02T00:00:00Z');
+});

@@ -199,6 +199,7 @@ impl Session {
             unread: self.unread,
             last_seq: self.last_seq,
             last_read_seq: self.last_read_seq,
+            updated_at: Some(self.updated_at),
             held_by: self.held_by.clone(),
             permission_mode: self.permission_mode,
             effective_permission_mode: self.effective_permission_mode,

@@ -284,6 +284,8 @@ describe('examples/wire', () => {
     expect(s.paused_at).toBe('2026-10-22T10:00:01Z');
     expect(sys.paused_at).toBeUndefined();
     expect(one.type === 'session.summary' && one.session.paused_at).toBe('2026-10-22T10:00:01Z');
+    // The session's time in its summary, so the orders by it follow an open page.
+    expect(one.type === 'session.summary' && one.session.updated_at).toBe('2026-10-22T10:00:02Z');
     // The model of `agent`; absent: the runtime's default.
     expect(s.model).toBe('sonnet');
     expect(sys.model).toBeUndefined();

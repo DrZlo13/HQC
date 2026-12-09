@@ -3264,9 +3264,22 @@ async fn a_repeated_state_keeps_the_session_time() {
     w.expect("ack").await;
     assert_eq!(hub.session(&sid).await["updated_at"], before, "a repeat");
 
+    let mut c = FakeClient::connect(&hub).await;
+    c.send(json!({"type": "subscribe_summary"})).await;
+    c.until("summary").await;
     w.send("session.state", state("stopped")).await;
     w.expect("ack").await;
-    assert_ne!(hub.session(&sid).await["updated_at"], before, "a change");
+    let after = hub.session(&sid).await["updated_at"].clone();
+    assert_ne!(after, before, "a change");
+    // The pushed summary names the time the change gave the session; a stopped process is an
+    // idle session there.
+    loop {
+        let u = c.until("session.summary").await;
+        if u["session"]["session_id"] == sid && u["session"]["state"] == "idle" {
+            assert_eq!(u["session"]["updated_at"], after);
+            break;
+        }
+    }
     hub.finish().await;
 }
 

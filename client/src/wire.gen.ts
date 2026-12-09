@@ -2052,6 +2052,7 @@ export type SessionSummary = {
   unread: number,
   last_seq: number,
   last_read_seq: number,
+  updated_at?: string | null,
   held_by?: HeldBy | null,
   permission_mode?: PermissionMode | null,
   effective_permission_mode?: PermissionMode | null,

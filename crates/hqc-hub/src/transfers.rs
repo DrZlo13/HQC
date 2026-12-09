@@ -45,6 +45,7 @@ use chrono::Utc;
 use futures_util::StreamExt;
 use hqc_proto::{
     api::{MoveStep, SessionMove},
+    disk::free_bytes,
     event::{Chain, EventKind},
     frame::{
         transfer_parts, Exported, HubFrame, McpError, ResultBody, TranscriptDrop, TranscriptExport,
@@ -1558,28 +1559,6 @@ fn job_of(app: &AppState, transfer_id: Uuid) -> Option<Arc<MoveJob>> {
         Slot::Job(j) if j.transfer_id == transfer_id => Some(j.clone()),
         _ => None,
     })
-}
-
-/// Free bytes on the disk that holds `path` (its deepest existing ancestor); 0 if unknown.
-fn free_bytes(path: &std::path::Path) -> u64 {
-    use std::os::unix::ffi::OsStrExt;
-    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
-        return 0;
-    };
-    let Ok(c) = std::ffi::CString::new(existing.as_os_str().as_bytes()) else {
-        return 0;
-    };
-    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `c` is a NUL-terminated path and `st` is written whole when the call returns 0.
-    if unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
-        return 0;
-    }
-    // SAFETY: the call succeeded.
-    let st = unsafe { st.assume_init() };
-    #[allow(clippy::unnecessary_cast)]
-    {
-        (st.f_bavail as u64).saturating_mul(st.f_frsize as u64)
-    }
 }
 
 /// How long part `n` of a file of `total` bytes is.

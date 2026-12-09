@@ -1509,7 +1509,6 @@ dependencies = [
  "hqc-proto",
  "hqc-worker",
  "jsonwebtoken",
- "libc",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -1533,6 +1532,7 @@ name = "hqc-proto"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
  "serde",
  "serde_json",
  "ts-rs",

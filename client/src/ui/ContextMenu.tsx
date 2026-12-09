@@ -373,6 +373,10 @@ export function ContextMenu({
     // An item with a submenu shows the pick there beside its label, not a line under it.
     const cls = `menu-item ${it.cls ?? ''} ${it.danger ? 'menu-danger' : ''} ${it.detail && !subItems ? 'has-detail' : ''}`;
     if (it.href) {
+      // Not draggable: a phone's menu opens under the finger of the long press, often with this
+      // link right under it, and a finger that rests there a moment longer makes iOS lift the link
+      // into a drag that takes the touch from the page: the finger's slide then lights and presses
+      // nothing, and the item lit before stays lit.
       return (
         <a
           key={it.label}
@@ -380,6 +384,7 @@ export function ContextMenu({
           class={cls}
           title={it.title}
           href={it.href}
+          draggable={false}
           target={it.newTab ? '_blank' : undefined}
           rel={it.newTab ? 'noopener' : undefined}
           onClick={() => close.current()}

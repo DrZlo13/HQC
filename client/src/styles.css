@@ -3568,8 +3568,8 @@ button.btn-mode-pill.perm-allow-all:hover,
 .msg-bubble > .msg-time {
   margin-left: 12px;
 }
-/* A bubble's note ("Joined the turn", "Instead of the request"): an icon right before the time,
-   in the time's line; its words are the tooltip. */
+/* A bubble's note ("Seen: joined the running turn", an emoji; "Instead of the request", an
+   icon): a mark right before the time, in the time's line; its words are the tooltip. */
 .msg-note {
   display: inline-flex;
   margin-right: 4px;
@@ -3860,6 +3860,12 @@ button.btn-mode-pill.perm-allow-all:hover,
 .msg-seen {
   font-size: 12px;
   line-height: 1;
+}
+/* An emoji is text: on the time's baseline it stands as high as the digits. The -2px of
+   `.msg-note` is for an icon, whose bottom it puts under the baseline; it would set the emoji
+   lower than the digits. */
+.msg-note:has(> .msg-seen) {
+  vertical-align: baseline;
 }
 /* Another session's reaction to a message this one sent it (SPEC 0.311). */
 .rx-line-peer .relay-peer {

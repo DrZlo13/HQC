@@ -1055,7 +1055,8 @@ function MessageTime({ ts, before, children }: { ts: string; before?: ComponentC
   );
 }
 
-/** A bubble's note ("Joined the turn"): an icon with the words as its tooltip and its name. */
+/** A bubble's note ("Seen: joined the running turn"): a mark (an emoji or an icon) with the words
+ *  as its tooltip and its name. */
 interface BubbleNote {
   label: string;
   icon: ComponentChildren;

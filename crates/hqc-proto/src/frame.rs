@@ -1961,7 +1961,7 @@ pub fn resolve_environment<'a>(
     DEFAULT_ENVIRONMENT
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Runtime {
@@ -2208,11 +2208,16 @@ pub struct Provider {
     pub context_tokens: Option<u32>,
 }
 
-/// Usage limits of the worker's account (SPEC §5.4 `worker.limits`): Claude Code's
-/// `rate_limit_event`, its `unifiedWindows`. A window it does not name is absent.
+/// Usage limits of the worker's account on a runtime (SPEC §5.4 `worker.limits`): Claude
+/// Code's `rate_limit_event`, its `unifiedWindows`; Codex's `account/rateLimits/updated`
+/// (since SPEC 0.345). A window it does not name is absent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Limits {
+    /// The runtime whose account these are (since SPEC 0.345): `codex`; absent — Claude Code,
+    /// as from an older worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
     /// The 5-hour window ("Current session" of `/usage`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub five_hour: Option<LimitWindow>,
@@ -3006,6 +3011,10 @@ mod tests {
         (
             "worker.limits",
             include_str!("../examples/wire/worker.worker.limits.json"),
+        ),
+        (
+            "worker.limits",
+            include_str!("../examples/wire/worker.worker.limits.codex.json"),
         ),
         (
             "session.subagent_leftovers",

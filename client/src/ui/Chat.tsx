@@ -220,8 +220,12 @@ export function Chat({
   }, [app, sessionId, fetchCommands]);
   const worker = app.workerName(info?.worker_id);
   // The usage limits of the session's worker account (SPEC §6), for the bar above the input
-  // and the model pill's menu.
-  const loadLimits = async () => (await app.api.workers()).find((w) => w.id === info?.worker_id)?.limits ?? undefined;
+  // and the model pill's menu; a Codex session's are its Codex account's.
+  const codex = info?.runtime === 'codex';
+  const loadLimits = async () => {
+    const w = (await app.api.workers()).find((w) => w.id === info?.worker_id);
+    return (codex ? w?.codex_limits : w?.limits) ?? undefined;
+  };
   // From which share of a window the bar shows: the hub's setting, 70 % from a hub before it and
   // until /api/me is in.
   const limitPercent = app.me?.limit_notice_percent ?? 70;
@@ -1467,10 +1471,15 @@ export function Chat({
       ))}
       {/* A session on a provider does not run on the subscription the limits are of; a hub with
           HQC_LIMIT_NOTICE_PERCENT=0 shows no bar. */}
-      {/* The worker's Claude account: not for a provider, an ACP agent or Codex, which run on
-          other accounts. */}
-      {!system && info?.worker_id && !info.provider && (!info.runtime || info.runtime === 'claude_code') && limitPercent > 0 && (
-        <LimitBar load={loadLimits} refresh={`${info.worker_id} ${state}`} percent={limitPercent} worker={info.worker_id} />
+      {/* The worker's Claude or Codex account: not for a provider or an ACP agent, which run on
+          other accounts. A dismissal is kept per account. */}
+      {!system && info?.worker_id && !info.provider && (!info.runtime || info.runtime === 'claude_code' || codex) && limitPercent > 0 && (
+        <LimitBar
+          load={loadLimits}
+          refresh={`${info.worker_id} ${state}`}
+          percent={limitPercent}
+          worker={codex ? `${info.worker_id}:codex` : info.worker_id}
+        />
       )}
       {/* The list also holds the agent's background commands, which only background_tasks counts. */}
       {/* The wakeups and cron jobs of the agent and the session's schedules wait while it is idle. */}
@@ -1506,10 +1515,15 @@ export function Chat({
           }
           onStop={stopTask}
           asking={asking}
-          history={{
-            load: (taskId, after) => app.api.subagentHistory(sessionId, taskId, after),
-            actions,
-          }}
+          // A subagent's history is read from its Claude Code transcript; a Codex subagent has none.
+          history={
+            codex
+              ? undefined
+              : {
+                  load: (taskId, after) => app.api.subagentHistory(sessionId, taskId, after),
+                  actions,
+                }
+          }
         />
       )}
       {locked && (

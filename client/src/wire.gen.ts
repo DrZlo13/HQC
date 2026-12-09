@@ -1312,6 +1312,7 @@ export type LimitWindow = {
 };
 
 export type Limits = {
+  runtime?: Runtime | null,
   five_hour?: LimitWindow | null,
   seven_day?: LimitWindow | null,
   status?: string | null,

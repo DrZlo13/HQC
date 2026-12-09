@@ -9,6 +9,7 @@ use std::{
 
 use tokio::time::Instant;
 
+use hqc_proto::frame::{Limits, Runtime};
 use serde_json::Value;
 use sqlx::PgPool;
 use tokio::sync::{broadcast, Semaphore};
@@ -26,6 +27,10 @@ use crate::{
 pub struct AppState(Arc<Inner>);
 
 type OwnerLock = Arc<tokio::sync::Mutex<()>>;
+
+/// (Worker, runtime) -> the usage limits of the worker's account on that runtime and when they
+/// came ([`Inner::limits`]).
+type LimitsByRuntime = HashMap<(Uuid, Runtime), (Limits, chrono::DateTime<chrono::Utc>)>;
 
 pub struct Inner {
     pub db: PgPool,
@@ -70,9 +75,10 @@ pub struct Inner {
     /// The moves of sessions to another worker under way or failed, by session
     /// ([`crate::transfers`]); in memory only.
     pub moving: Mutex<HashMap<Uuid, crate::transfers::Slot>>,
-    /// Worker -> the usage limits of its account as it last reported them (`worker.limits`,
-    /// SPEC §5.4), and when; in memory: the next turn on the worker reports them again.
-    pub limits: Mutex<HashMap<Uuid, (hqc_proto::frame::Limits, chrono::DateTime<chrono::Utc>)>>,
+    /// (Worker, runtime) -> the usage limits of the worker's account on that runtime as it last
+    /// reported them (`worker.limits`, SPEC §5.4), and when; in memory: the next turn on the
+    /// worker reports them again.
+    pub limits: Mutex<LimitsByRuntime>,
     /// `(what, owner)` -> a lock held while a cap is counted and the row it counts is
     /// written ([`AppState::owner_lock`]); `("room", room)` -> a room's ([`crate::rooms::lock`]).
     owner_locks: Mutex<HashMap<(&'static str, Uuid), OwnerLock>>,

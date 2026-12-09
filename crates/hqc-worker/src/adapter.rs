@@ -108,7 +108,8 @@ pub enum AdapterEvent {
     /// answer to `set_model`, its `model`): the session's model from now on.
     ModelKept(String),
     /// The usage limits of the account the runtime runs on (Claude Code: `rate_limit_event`,
-    /// SPEC §8.1); sent as `worker.limits`, the account being the worker's.
+    /// SPEC §8.1; Codex: `account/rateLimits/updated`, with `runtime: codex`, SPEC §8.6); sent
+    /// as `worker.limits`, the account being the worker's.
     Limits(hqc_proto::frame::Limits),
     /// The file a background task that ended wrote its output to (Claude Code: `output_file`
     /// of its `task_notification`, SPEC §8.1), right after its `system task_notification`: the

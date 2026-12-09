@@ -454,6 +454,31 @@ fn note(events: &[Value]) -> &Value {
     notes[0]
 }
 
+/// The transfer of the move that has begun, once the hub has asked the old worker for the file.
+async fn transfer_of(hub: &TestHub, f: &mut Fleet) -> String {
+    f.pump(hub, async {
+        loop {
+            let job = hub
+                .app
+                .moving
+                .lock()
+                .unwrap()
+                .values()
+                .find_map(|s| match s {
+                    hqc_hub::transfers::Slot::Job(j) => Some(j.clone()),
+                    _ => None,
+                });
+            if let Some(j) = job {
+                // Let the hub reach the export step.
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                return j.transfer_id.to_string();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+}
+
 /// The directory of the hub's parts of every move.
 fn transfers_dir(hub: &TestHub) -> std::path::PathBuf {
     hub.app.config.artifacts.dir.join("transfers")
@@ -977,29 +1002,7 @@ async fn the_route_of_parts_takes_only_what_a_move_expects() {
     let mut f = fleet(&hub, |s| s.export = Mode::Silent).await;
     let (st, v) = f.start(&hub, DEST).await;
     assert_eq!(st, 202, "{v}");
-    // The export has been asked for: the transfer is the hub's.
-    let tid = f
-        .pump(&hub, async {
-            loop {
-                let job = hub
-                    .app
-                    .moving
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .find_map(|s| match s {
-                        hqc_hub::transfers::Slot::Job(j) => Some(j.clone()),
-                        _ => None,
-                    });
-                if let Some(j) = job {
-                    // Let the hub reach the export step.
-                    tokio::time::sleep(Duration::from_millis(700)).await;
-                    return j.transfer_id.to_string();
-                }
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
-        })
-        .await;
+    let tid = transfer_of(&hub, &mut f).await;
     let url = |n: u64| format!("{}/worker/transfers/{tid}/parts/{n}", hub.base);
     let put = |n: u64, total: u64, body: Vec<u8>, token: &str| {
         hub.http
@@ -1115,6 +1118,59 @@ async fn the_route_of_parts_takes_only_what_a_move_expects() {
         std::fs::read(transfers_dir(&hub).join(&tid).join("0")).unwrap(),
         vec![2; 10]
     );
+    hub.finish().await;
+}
+
+/// A part that is coming when its move fails is refused at its next piece, and the folder of the
+/// parts that the failure removed is not left made again.
+#[tokio::test]
+async fn a_part_coming_as_the_move_fails_is_refused_at_its_next_piece() {
+    let hub = TestHub::start().await;
+    let mut f = fleet(&hub, |s| s.export = Mode::Silent).await;
+    let (st, v) = f.start(&hub, DEST).await;
+    assert_eq!(st, 202, "{v}");
+    let tid = transfer_of(&hub, &mut f).await;
+    let dir = transfers_dir(&hub).join(&tid);
+    // Part 0 of a 1000-byte file comes a byte every 200 ms, quicker than the part's stall, for
+    // as long as the hub reads it.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+    let body = reqwest::Body::wrap_stream(futures_util::stream::unfold(rx, |mut rx| async {
+        rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx))
+    }));
+    tokio::spawn(async move {
+        while tx.send(vec![1]).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let put = tokio::spawn(
+        hub.http
+            .put(format!("{}/worker/transfers/{tid}/parts/0", hub.base))
+            .bearer_auth(f.ta.clone())
+            .header("x-hqc-bytes", "1000")
+            .body(body)
+            .send(),
+    );
+    let began = tokio::time::timeout(Duration::from_secs(10), async {
+        while !dir.join("0.part").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(began.is_ok(), "the hub did not begin the part");
+    // The old worker goes: the move fails and removes the parts.
+    let Fleet { a, b: _b, sid, .. } = f;
+    a.close().await;
+    let v = hub
+        .wait_session(&sid, "the move failed", |v| v["move"]["step"] == "failed")
+        .await;
+    assert_eq!(v["move"]["step"], "failed", "{v}");
+    let answer = tokio::time::timeout(Duration::from_secs(20), put)
+        .await
+        .expect("the part was not refused while it came")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.status(), 404);
+    assert!(!dir.exists(), "{dir:?}");
     hub.finish().await;
 }
 

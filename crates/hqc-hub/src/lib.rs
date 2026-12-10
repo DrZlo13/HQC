@@ -209,6 +209,11 @@ pub fn router(app: AppState) -> Router {
             "/api/sessions/{id}/favorite",
             put(api::favorite_session).delete(api::unfavorite_session),
         )
+        .route("/api/sessions/{id}/unread", put(api::mark_unread))
+        .route(
+            "/api/sessions/{id}/mute",
+            put(api::mute_session).delete(api::unmute_session),
+        )
         .route("/api/workers", get(api::workers))
         .route("/api/workers/{id}/claude", get(claude_login::status))
         .route("/api/workers/{id}/claude/login", post(claude_login::login))

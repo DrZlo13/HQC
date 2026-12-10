@@ -4,6 +4,7 @@
 
 import type { AppState } from './app';
 import { STATUS } from './theme';
+import { countsUnread } from './ui/sessions';
 
 const MARK = '/hqc-mark-small.svg';
 
@@ -13,7 +14,7 @@ export function tabMark(app: AppState): TabMark {
   let unread = false;
   for (const s of app.countedSessions()) {
     if (s.state === 'waiting' || s.state === 'error') return 'waiting';
-    if (s.unread > 0) unread = true;
+    if (countsUnread(s)) unread = true;
   }
   return unread ? 'unread' : undefined;
 }

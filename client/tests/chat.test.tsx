@@ -4504,6 +4504,50 @@ describe('read cursor', () => {
   });
 });
 
+describe('read cursor after Mark as unread', () => {
+  it('a chat that reported its events as read reports again once the hub took the cursor back', async () => {
+    const { api, app } = setup('idle');
+    await mount(app);
+    const chat = app.chat('s1');
+    chat.markRead();
+    expect(api.readCursor).toHaveBeenCalledTimes(1);
+    // Nothing new to report while the hub's cursor is where the chat left it.
+    chat.markRead();
+    expect(api.readCursor).toHaveBeenCalledTimes(1);
+    Object.assign(api, { markSessionUnread: vi.fn(async () => ({ last_read_seq: 6, unread: 1 })) });
+    await app.markSessionUnread('s1');
+    expect(app.sessions.get('s1')).toMatchObject({ unread: 1, last_read_seq: 6 });
+    chat.markRead();
+    expect(api.readCursor).toHaveBeenCalledTimes(2);
+    expect(api.readCursor).toHaveBeenLastCalledWith('s1', 7);
+  });
+
+  it('a summary that brings the cursor back, from another client, makes the open chat report again', async () => {
+    const { api, app } = setup('idle');
+    await mount(app);
+    const chat = app.chat('s1');
+    chat.markRead();
+    expect(api.readCursor).toHaveBeenCalledTimes(1);
+    const s = app.sessions.get('s1')!;
+    await act(async () =>
+      app.mergeSummary([
+        {
+          session_id: 's1',
+          project_id: 'p1',
+          title: s.title,
+          state: 'idle',
+          queue_len: 0,
+          unread: 1,
+          last_seq: s.last_seq,
+          last_read_seq: s.last_read_seq - 1,
+        },
+      ]),
+    );
+    chat.markRead();
+    expect(api.readCursor).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('folded, the thinking written during a text stands under the text (SPEC 0.295)', () => {
   it('a text begun after the thinking rebuilds the feed: the thinking leaves its run for one under the text', async () => {
     const history = [

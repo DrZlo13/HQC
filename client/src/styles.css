@@ -10277,6 +10277,18 @@ button.ps-look {
   display: inline-flex;
   color: var(--browser);
 }
+/* A muted session: a struck-through bell after its title, and its unread count in grey, as
+   it is not in the shared counts. */
+.session-muted {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+.badge.badge-muted,
+.phone-home .session-row .badge.badge-muted {
+  background: var(--muted);
+  color: var(--bg);
+}
 .rail-item.has-browser .rail-project {
   outline: 2px dashed var(--browser);
   outline-offset: 2px;

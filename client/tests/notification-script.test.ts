@@ -1,7 +1,9 @@
 // The page script of the macOS app's notifications (macos/Sources/HQC/NotificationScript.swift)
 // run against a fake page: which events it posts as cards and which it leaves out. SPEC 0.300: a
 // session whose permission requests go to an approver is quiet about them, the owner gets the
-// request when it is handed to him and a note when an approver stopped the session.
+// request when it is handed to him and a note when an approver stopped the session. A session the
+// user muted posts only what asks for something and is not in the Dock badge; one marked unread
+// again (its unread count up, its last seq the same) posts nothing.
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -13,6 +15,7 @@ const SWIFT = readFileSync(join(import.meta.dirname, '../../macos/Sources/HQC/No
 const SOURCE = SWIFT.slice(SWIFT.indexOf('static let source = """') + 'static let source = """'.length).split('\n        """')[0].replace(/\\\\/g, '\\');
 
 const S1 = '0199f3a2-7c10-7000-8000-000000000001';
+const ROOM = '0199f3a2-7c10-7000-8000-000000000009';
 const REVIEWER = { session_id: '0199f3a2-7c10-7000-8000-000000000002', address: 'ops/approver' };
 const OPTIONS = [
   { id: 'allow', label: 'Allow once', canonical: 'once' },
@@ -23,8 +26,10 @@ type Posted = Record<string, unknown>;
 type Ev = Record<string, unknown>;
 
 /** The script on a fake page: `events` are what `GET /api/sessions/<id>/events` gives. */
-function page(events: Ev[], room = false) {
+/** `inRoom`: the session is an agent of a room, whose mute the owner sets, not the agent's. */
+function page(events: Ev[], room = false, muted = false, inRoom?: { muted: boolean }) {
   const posted: Posted[] = [];
+  const badges: number[] = [];
   const handler = { postMessage: (m: Posted) => posted.push(m) };
   const listeners: ((m: { data: unknown }) => void)[] = [];
   class Native {
@@ -41,12 +46,13 @@ function page(events: Ev[], room = false) {
     console,
     fetch: async (url: string) => {
       if (url.startsWith('/api/sessions/')) return json({ events });
+      if (url.startsWith('/api/sessions') && inRoom) return json({ sessions: [{ id: S1, room_id: ROOM }, { id: ROOM, room_mode: 'council' }] });
       if (url.startsWith('/api/sessions')) return json({ sessions: [{ id: S1, ...(room ? { room_mode: 'council' } : {}) }] });
       return json({ projects: [{ id: 'p1', name: 'Ops', color: 'blue', is_personal: false }] });
     },
     addEventListener: () => {},
     WebSocket: Native,
-    webkit: { messageHandlers: { hqcNotify: handler, hqcChrome: { postMessage: () => {} } } },
+    webkit: { messageHandlers: { hqcNotify: handler, hqcChrome: { postMessage: (m: Posted) => 'badge' in m && badges.push(m.badge as number) } } },
   };
   sandbox.window = sandbox;
   vm.runInNewContext(SOURCE, sandbox);
@@ -62,13 +68,27 @@ function page(events: Ev[], room = false) {
     unread,
     last_seq,
     last_read_seq: 0,
+    ...(muted ? { muted_at: '2026-12-09T08:00:00Z' } : {}),
+  });
+  const roomSummary = () => ({
+    session_id: ROOM,
+    project_id: 'p1',
+    title: 'Council',
+    state: 'idle',
+    queue_len: 0,
+    unread: 0,
+    last_seq: 1,
+    last_read_seq: 1,
+    ...(inRoom?.muted ? { muted_at: '2026-12-09T08:00:00Z' } : {}),
   });
   return {
-    // The baseline, then the session's unread count and last seq grow: the script reads the events.
-    async run() {
-      send({ type: 'summary', sessions: [summary(0, 3)] });
+    badges,
+    // The baseline, then the session's unread count and last seq change (by default both grow):
+    // the script reads the events.
+    async run(next: [number, number] = [1, 9]) {
+      send({ type: 'summary', sessions: [summary(0, 3), ...(inRoom ? [roomSummary()] : [])] });
       await tick();
-      send({ type: 'session.summary', session: summary(1, 9) });
+      send({ type: 'session.summary', session: summary(...next) });
       await tick();
       return posted.filter((m) => 'session_id' in m);
     },
@@ -167,5 +187,47 @@ describe('the notification script of the macOS app', () => {
       event(7, 'approval.response', { request_id: 'req-3', option_id: 'deny', by: 'approver', approver: REVIEWER, message: 'No' }, { author: { kind: 'system' } }),
     ]).run();
     expect(posted).toEqual([]);
+  });
+
+  it('posts a muted session\'s request, not its reply, its room post or its system line', async () => {
+    expect(await page([request(5)], false, true).run()).toHaveLength(1);
+    expect(await page([event(6, 'agent.message', { text: 'Done', final: true })], false, true).run()).toEqual([]);
+    const post = event(5, 'peer.message', { from_session_id: S1, text: 'Hello', mode: 'send' });
+    expect(await page([post], true, true).run()).toEqual([]);
+    expect(await page([event(7, 'system', { code: 'input_rejected', text: 'Not sent' })], false, true).run()).toEqual([]);
+    const handed = await page(
+      [event(6, 'approval.handover', { request_id: 'req-2', why: 'declined', approver: REVIEWER, request: { tool: 'Bash', description: 'ls', options: OPTIONS } }, { author: { kind: 'system' } })],
+      false,
+      true,
+    ).run();
+    expect(handed).toHaveLength(1);
+    const stopped = await page(
+      [event(6, 'approval.response', { request_id: 'req-2', option_id: 'deny', by: 'approver', approver: REVIEWER, stopped: true }, { author: { kind: 'system' } })],
+      false,
+      true,
+    ).run();
+    expect(stopped).toHaveLength(1);
+  });
+
+  it('leaves a muted session out of the Dock badge', async () => {
+    const open = page([event(6, 'agent.message', { text: 'Done', final: true })]);
+    await open.run();
+    expect(open.badges.at(-1)).toBe(1);
+    const muted = page([event(6, 'agent.message', { text: 'Done', final: true })], false, true);
+    await muted.run();
+    expect(muted.badges.length).toBeGreaterThan(0);
+    expect(Math.max(...muted.badges)).toBe(0);
+  });
+
+  it('posts nothing for a session marked unread again: the unread count up, the last seq the same', async () => {
+    const open = page([event(3, 'agent.message', { text: 'Done', final: true })]);
+    expect(await open.run([1, 3])).toEqual([]);
+    expect(open.badges.at(-1)).toBe(1);
+  });
+
+  it('a room agent\'s system line follows the mute of its room: not posted muted, posted otherwise', async () => {
+    const rejected = [event(7, 'system', { code: 'input_rejected', text: 'Not sent' })];
+    expect(await page(rejected, false, false, { muted: true }).run()).toEqual([]);
+    expect(await page(rejected, false, false, { muted: false }).run()).toHaveLength(1);
   });
 });

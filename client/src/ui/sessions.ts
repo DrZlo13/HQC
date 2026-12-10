@@ -77,6 +77,13 @@ export function atWorkAfterTurn(s: Pick<SessionInfo, 'state' | 'subagents' | 'ba
   return s.state === 'idle' && ((s.subagents ?? 0) > 0 || (s.background_tasks ?? 0) > 0);
 }
 
+/** Whether the session's unread events count in the shared marks (the project bar's dot, the
+ *  phone's project counts, the tab's icon): a muted session's do not. Its own row still shows
+ *  them. */
+export function countsUnread(s: SessionInfo): boolean {
+  return s.unread > 0 && !s.muted_at;
+}
+
 export function bucketOf(s: SessionInfo): Bucket {
   if (s.state === 'waiting' || s.state === 'error') return 'wait';
   if (s.state === 'running' || s.state === 'queued') return 'run';

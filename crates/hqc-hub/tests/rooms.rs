@@ -2253,6 +2253,104 @@ async fn the_post_pushes_and_the_agents_answer_does_not() {
     hub.finish().await;
 }
 
+/// SPEC §16: the owner mutes a room, not its agents' sessions, and the room's mute is the one
+/// that counts: its agents' posts and the lines about their failed starts push nothing, while the
+/// same in an unmuted room does.
+#[tokio::test]
+async fn a_muted_room_and_its_agents_push_nothing() {
+    let hub = TestHub::start().await;
+    let (s, _) = hub
+        .post(
+            "/api/push/subscribe",
+            json!({"endpoint": "https://fcm.googleapis.com/fcm/send/sub-1", "expirationTime": null,
+                   "keys": {"p256dh": "k", "auth": "a"}}),
+        )
+        .await;
+    assert_eq!(s, 201);
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let sent = |hub: &TestHub| hub.push.sent.lock().unwrap().len();
+    let settle = || tokio::time::sleep(Duration::from_millis(400));
+
+    // An agent that cannot start: its failure is a line in its own session, pushed here.
+    let (open, _) = room(
+        &hub,
+        json!({"mode": "conversation", "agents": [{"model": "haiku"}]}),
+    )
+    .await;
+    say(&hub, &open, "Which store?").await;
+    for _ in 0..3 {
+        let f = w.expect("session.start").await;
+        w.reply(
+            &f["id"],
+            "error",
+            json!({"code": "agent_start_failed", "message": "claude: command not found",
+                   "retryable": true}),
+        )
+        .await;
+    }
+    hub.wait_events(id(&open), "room_stopped", |e| {
+        !lines(e, "room_stopped").is_empty()
+    })
+    .await;
+    settle().await;
+    let unmuted = sent(&hub);
+    assert!(
+        unmuted >= 1,
+        "the failed start of an unmuted room's agent pushes"
+    );
+
+    // The same in a muted room: nothing more.
+    let (muted, _) = room(
+        &hub,
+        json!({"mode": "conversation", "agents": [{"model": "haiku"}]}),
+    )
+    .await;
+    let (s, _) = hub
+        .put(&format!("/api/sessions/{}/mute", id(&muted)), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    say(&hub, &muted, "Which store?").await;
+    for _ in 0..3 {
+        let f = w.expect("session.start").await;
+        w.reply(
+            &f["id"],
+            "error",
+            json!({"code": "agent_start_failed", "message": "claude: command not found",
+                   "retryable": true}),
+        )
+        .await;
+    }
+    hub.wait_events(id(&muted), "room_stopped", |e| {
+        !lines(e, "room_stopped").is_empty()
+    })
+    .await;
+    settle().await;
+    assert_eq!(sent(&hub), unmuted, "a muted room's agent's line is quiet");
+
+    // A muted council's agent posts its answer in the room: no push either.
+    let (council, members) = room(
+        &hub,
+        json!({"mode": "council", "agents": [{"model": "opus"}]}),
+    )
+    .await;
+    let (s, _) = hub
+        .put(&format!("/api/sessions/{}/mute", id(&council)), json!({}))
+        .await;
+    assert_eq!(s, 200);
+    say(&hub, &council, "Which store?").await;
+    let (_, inputs) = starts_and_inputs(&mut w, 1).await;
+    ack_input(&mut w, &inputs[0]).await;
+    answer(&mut w, &members[0], &inputs[0], "Postgres.").await;
+    assert!(
+        posts(&hub.events(id(&council)).await).len() == 1,
+        "the agent posted"
+    );
+    settle().await;
+    assert_eq!(sent(&hub), unmuted, "a muted room's post is quiet");
+    hub.finish().await;
+}
+
 /// SPEC §7.1.1: an archived conversation keeps its agents' posts and wakes nobody with them;
 /// unarchived, the owner's message wakes the first agent and its post the next one again.
 #[tokio::test]

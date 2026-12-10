@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.343, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
+Version 0.344, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -563,6 +563,13 @@ user starred; two tables, a row goes with its user, session or project (hub migr
 `0033`). Favorites are the user's own: another user's star on the same object is never shown,
 and starring does not touch the session's `updated_at`. The session object, `session.summary`
 and the project object carry `favorite_at?` (the row's `created_at`) for the requesting user.
+
+### SessionMute
+Since 0.344: `user_id`, `session_id`, `created_at` — a session the user muted; one table
+`session_mutes` (hub migration `0078`), a row goes with its user or session, as a favorite does.
+Mutes are the user's own and muting does not touch the session's `updated_at`. The session
+object and `session.summary` carry `muted_at?` (the row's `created_at`) for the requesting user.
+What a mute changes: §16 (the pushes), §6 (the row, the shared unread marks).
 
 ### Artifact
 `owner_id`, `session_id` (the first session whose input carried the artifact; null until then),
@@ -2919,6 +2926,18 @@ the rest is marked "later"):
   group (Reorder still lists every session), so a project whose sessions are all starred shows
   the block, not "No sessions yet". The starred projects come first on the project bar in each
   of its orders (§3 User `project_sort`), with a star on the tile's corner.
+- `PUT/DELETE /api/sessions/{id}/mute` (since 0.344, §3 SessionMute): for whoever may read the
+  session, as `favorite`; `PUT` → `200 {muted_at}` (again: the same time), `DELETE` → `204` (also
+  when it was not muted); the user's clients get a `session.summary` with `muted_at?` (§16 says
+  what a muted session still pushes). `PUT /api/sessions/{id}/unread` (since 0.344): the
+  session's last event that counts as unread (the rule below) is unread again — the user's read
+  cursor goes to that event's `seq` less one, backwards when it was further, which no other route
+  does (`read_cursor` only advances), and stays where it is when it was behind (an earlier event
+  is still unread, and stays so); `200 {last_read_seq, unread}`, `409 nothing_unread` and nothing
+  written when no event counts; a `session.summary` follows. Opening the chat reports its last
+  `seq` as read through `read_cursor` as before: a client whose summary brings a `last_read_seq`
+  below the one it knew forgets what its chat reported as read, so the chat reports again there,
+  on any of the user's clients.
 - `GET /api/workers` → `{workers[]}`: workers that are not revoked; `?include_revoked=1` adds
   the revoked ones (the "Settings" screen). The worker object is `{id, name, os, status: online
   | offline | revoked, revoked_at?, last_seen?, system_session_id, limits, ...}` (§3 Worker);
@@ -3068,7 +3087,8 @@ agent's thinking (below), and "Task list" (§3 User `task_tools`, since 0.329) i
 under it, "Claude Code agents keep a task list (shown above the input and in the feed). Takes
 effect when an agent starts or restarts.", saved with `PATCH /api/me`. Since 0.73 the tab's icon keeps
 two of the project bar's marks across all projects: an amber dot while a session waits, else a
-light one while one has unread events. Since 0.64 a project opened on a desktop opens the
+light one while one has unread events (since 0.344 a muted session's unread events are not
+among them, nor in the bar's dot and the phone's project counts below). Since 0.64 a project opened on a desktop opens the
 session last open in it on this device (kept in the browser's storage; none, archived or
 deleted: the empty main column); a phone's project screen stays its session list. Since 0.78 a
 message typed into a session and not sent stays its draft on this device (the browser's storage,
@@ -3241,7 +3261,9 @@ waiting, red error, the project color pulsing while it works, an empty ring idle
 is open in VS Code and not working there, (since 0.206) the pause sign, muted and titled
 "Paused", for a paused session that neither works nor waits (one still ending its turn keeps its
 pulsing dot) —
-then the title, "Draft", the unread count, and in Spacious the state line under the title (the
+then the title, a muted session's small struck-through bell (since 0.344), "Draft", the unread
+count (a muted session's grey, and its title is not emphasised for unread events), and in
+Spacious the state line under the title (the
 state, "N queued", "N agents"); Compact puts the row on one line, "N agents" after the title and
 the state in the dot alone (faded while the worker is offline). A desktop row has no time (its
 group says how old it is) and no `worker · path`; a phone row shows its time in Recent. On a
@@ -3250,7 +3272,10 @@ star (they stay 300 ms after the mouse leaves the row or them, for the way betwe
 card or tooltip: Archive archives the row as its menu's Archive does; the star, filled on a
 favorite, adds the session to the favorites or takes it out as its menu's item does. A right
 click on a row (the menu key; on a phone a long press or a right click) opens its menu: Open in
-new tab, Add to (Remove from) favorites, Rename, Move to project… (not for a room), Restart
+new tab, Add to (Remove from) favorites, (since 0.344) Mark as read while it has unread events
+(`read_cursor` to its last event, no navigation) or Mark as unread when it has none and is not
+the chat open now (it is on screen, and its next event would read it again), and Mute or Unmute, Rename, Move
+to project… (not for a room), Restart
 session (not for an archived, a service, a VS Code-driven or a paused session, a room or one whose
 worker is offline), (since 0.160) Pause session while the agent works, as in the chat's header
 (below), or Resume session for a paused one, Archive, and Delete…, which asks in a second step of
@@ -4336,7 +4361,7 @@ until it is closed there.
 `system: true`: the worker's service session (§10.2): input, `stop`, `retry`, `takeover`,
 `archive` and `DELETE` give `409 system_session`, `PATCH auto_approve: true` gives `403`.
 `state`, `queue_len` (§17.1), `last_read_seq` and `unread` are computed for the requesting
-user.
+user, as are `favorite_at?` and (since 0.344) `muted_at?`: when the user muted it (§3 SessionMute).
 `commands` (since 0.28, T27) — the session's slash commands as the worker last reported them
 (`session.state.commands`, §5.4), absent until a process of the session has reported a list. It
 is not in `session.summary`: the client fetches the session object when it opens an idle chat
@@ -4551,6 +4576,10 @@ client's frames stay text. The client asks when its browser has `DecompressionSt
 `'deflate-raw'`; a text message on such a connection is a frame as it is. The macOS app's page
 script, which reads the page's own `/api/ws` frames for its notifications, its Dock badge and its
 window bar (`macos/`), inflates a compressed socket's messages on a stream of its own the same way.
+That script posts no banner for a session whose summary has `muted_at` except for what the hub
+still pushes for one (§16), a room's agent by its room's summary, and leaves it out of the Dock
+badge; a summary whose `unread` grew
+with its `last_seq` the same (`PUT .../unread`, §6) posts nothing, as it never did.
 - client → hub: `{type: subscribe, session_id, after_seq?}`, `{type: unsubscribe,
   session_id}`, `{type: subscribe_summary}`, `{type: ping}`;
 - hub → client: `{type: event, event}`: the event as stored (§3), `agent.delta` and (since
@@ -4583,7 +4612,7 @@ window bar (`macos/`), inflates a compressed socket's messages on a stream of it
   `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
   since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
   `agent_options` since 0.281,
-  `paused_at` since 0.160, `updated_at` since 0.339: the client keeps the time it has when a
+  `muted_at` since 0.344, `paused_at` since 0.160, `updated_at` since 0.339: the client keeps the time it has when a
   summary has none; `move` since 0.340; a summary without `move` after one with it ends the move
   the client follows, and the client fetches the session object, whose worker and folder may have
   changed);
@@ -5406,7 +5435,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
     takeover|background|retry`, `POST /api/sessions/{id}/tasks/{task}/stop`, `POST
     /api/sessions/{id}/inputs/{event}/now`, `PATCH /api/sessions/{id}` with no field
     but `title`, `model` and `provider_id`, `PUT /api/sessions/{id}/read_cursor`, `PUT` and
-    `DELETE /api/sessions/{id}/favorite`;
+    `DELETE /api/sessions/{id}/favorite`, `PUT` and `DELETE /api/sessions/{id}/mute`, `PUT
+    /api/sessions/{id}/unread`;
   - projects and the lists: `POST /api/projects`, `PATCH /api/projects/{id}`, `POST
     /api/projects/{id}/archive|unarchive`, `PUT` and `DELETE /api/projects/{id}/favorite`, `PUT
     /api/projects/{id}/session_order` (the order and the sections of the list, §6), `PUT
@@ -10054,7 +10084,13 @@ given to an approver, the hub's input to it and the final reply of the turn that
 (`approval_turn`) push nothing and are not unread; an `approval.handover` pushes as the request
 would (its `tag`), and so does an approver's deny that stopped a turn (`stopped`): "<approver>
 stopped <session>: <tool> …", for a subagent's call "<approver> denied <tool> of subagent
-"<task>" in <session>". A Telegram bridge is
+"<task>" in <session>". Since 0.344 a session the user muted
+(§3 SessionMute) pushes, by Web Push and APNs, only what asks the owner for something: the
+requests, an `approval.handover`, an approver's stop; its final reply, a post in a room and a
+`system` line about undelivered input push nothing; a room's agent, which has no row to mute,
+follows its room's mute. A request still comes, as the owner chose;
+the unread count of a muted session is kept, shown in grey in its row and left out of the shared
+marks (§6), and the macOS app's banners and Dock badge follow the same rule. A Telegram bridge is
 optional, via `hermes send`. Since 0.172 (§7.1.1) the final `agent.message` of a room's agent
 pushes nothing; the agent's post in the room, a `peer.message` there, pushes with the room's
 `session_id`, so the click opens the room, the room's title and the body "<agent's title>:
@@ -10977,6 +11013,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.343 → 0.344 (mute a session, mark as read and as unread from its row)
+The owner could not quiet a session or clear its unread mark without opening the chat. §3
+SessionMute, hub migration `0078_session_mutes`: `PUT/DELETE /api/sessions/{id}/mute`, `muted_at?`
+in the session object and `session.summary`. A muted session's final reply, room post and
+`system` line are not pushed (Web Push, APNs, the macOS app's banners), nor the `system` lines of
+a muted room's agents; its requests, handovers and an approver's stop still are (§16, the owner's
+choice). Its unread count is grey in its row
+and its title not emphasised, and it is out of the project bar's dot, the phone's project count,
+the tab's icon and the Dock badge. §6: the row's menu has Mark as read (`read_cursor` to its last
+event), Mark as unread (`PUT /api/sessions/{id}/unread`: the read cursor goes back to just before
+the last event that counts as unread, never forward; `409 nothing_unread`; not for the open chat)
+and Mute or Unmute, next to the favorites item; the three routes are changes an agent's `hqc_api`
+makes by the session's mode (§7 `hqc_api`). A client whose summary brings a read cursor behind the
+one it knew forgets what its chat reported as read, so opening the chat on any of the user's
+clients reads it again.
 ### 0.342 → 0.343 (`hqc_spawn` on Codex and ACP agents)
 An agent asked to start a session on Codex passed a Codex model to `hqc_spawn`, which took
 `claude_code` only: the session started Claude Code with that model, the API answered 404 to the

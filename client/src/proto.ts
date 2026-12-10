@@ -1707,6 +1707,8 @@ export interface SessionSummary {
   agent_options?: AgentOption[];
   /** When the user made it a favorite; absent: not one. */
   favorite_at?: string;
+  /** When the user muted it; absent: not muted. */
+  muted_at?: string;
   /** When it was paused, then when the hub stopped its agent for the pause; absent: not paused. */
   paused_at?: string;
   /** The move to another machine under way or failed; absent: none. */
@@ -1828,6 +1830,7 @@ export function parseSummary(v: unknown): SessionSummary {
     agent_cwd: optStr(s, 'agent_cwd'),
     agent_options: optAgentOptions(s, 'agent_options'),
     favorite_at: optStr(s, 'favorite_at'),
+    muted_at: optStr(s, 'muted_at'),
     paused_at: optStr(s, 'paused_at'),
     move: optMove(s),
   };
@@ -2052,6 +2055,8 @@ export interface SessionInfo {
   agent_config?: Record<string, string>;
   /** When the user made it a favorite (favorites are per user); absent: not one. */
   favorite_at?: string;
+  /** When the user muted it (mutes are per user); absent: not muted. */
+  muted_at?: string;
   /** When it was paused (SPEC §17.3), then, once the hub itself stopped its agent for the
    *  pause, when it did; absent: not paused. */
   paused_at?: string;
@@ -2359,6 +2364,7 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     agent_cwd: optStr(o, 'agent_cwd'),
     agent_options: optAgentOptions(o, 'agent_options'),
     favorite_at: optStr(o, 'favorite_at'),
+    muted_at: optStr(o, 'muted_at'),
     paused_at: optStr(o, 'paused_at'),
     model: optStr(agent, 'model'),
     agent_config: optStrMap(agent, 'agent_config'),
@@ -2555,6 +2561,17 @@ export function parseProject(v: unknown): Project {
 /** `{favorite_at}` of `PUT /api/sessions/{id}/favorite` and `PUT /api/projects/{id}/favorite`. */
 export function parseFavorite(v: unknown): string {
   return str(obj(v, 'favorite'), 'favorite_at');
+}
+
+/** `{muted_at}` of `PUT /api/sessions/{id}/mute`. */
+export function parseMuted(v: unknown): string {
+  return str(obj(v, 'mute'), 'muted_at');
+}
+
+/** `{last_read_seq, unread}` of `PUT /api/sessions/{id}/unread`. */
+export function parseMarkedUnread(v: unknown): { last_read_seq: number; unread: number } {
+  const o = obj(v, 'unread');
+  return { last_read_seq: num(o, 'last_read_seq'), unread: num(o, 'unread') };
 }
 
 /** `{projects: [...]}` of `GET /api/projects` (`?archived=1`: the archived ones). */

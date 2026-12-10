@@ -205,6 +205,13 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
         _ => None,
     };
     let approval_like = request_id.is_some();
+    // A muted session pushes only what asks the owner for something (SPEC §16): the kinds that
+    // got a body above and are not a request, a handover or an approver's stop are replies,
+    // posts and failures.
+    let silenced_by_mute = matches!(
+        kind,
+        EventKind::AgentMessage { .. } | EventKind::PeerMessage { .. } | EventKind::System { .. }
+    );
     if s.system && approval_like && s.worker_id.is_some_and(|w| !worker_push_due(app, w)) {
         tracing::debug!(session_id = %s.id, "worker request: push skipped, one was sent less than 10 s ago");
         return;
@@ -215,7 +222,18 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
     let row = row.clone();
     let session_owner = s.owner_id;
     let session_id = s.id;
+    // The owner mutes a room, not its agents' sessions: an agent's line follows its room's mute.
+    let mute_target = s.room_id.unwrap_or(s.id);
     tokio::spawn(async move {
+        if silenced_by_mute {
+            match db::is_muted(&app.db, session_owner, mute_target).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::error!(%session_id, error = %e, "push: is the session or its room muted")
+                }
+            }
+        }
         // A request of a session other sessions wait on (`hqc_ask`, SPEC §7.1) is answered
         // where the user waits: the click opens the top of the chain (SPEC §16).
         let waiting = if approval_like {

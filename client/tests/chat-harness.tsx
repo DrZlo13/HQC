@@ -99,6 +99,8 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     // POST /api/sessions/{id}/inputs/{event_id}/withdraw and /now.
     withdrawInput: vi.fn(async () => {}),
     inputNow: vi.fn(async () => true),
+    // PUT /api/sessions/{id}/visit.
+    visitSession: vi.fn(async () => '2026-03-01T00:00:00Z'),
     // POST /api/sessions/{id}/stop, /pause, /resume, /restart.
     stop: vi.fn(async () => {}),
     pauseSession: vi.fn(async () => {}),
@@ -150,6 +152,7 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     last_seq: 7,
     last_read_seq: 7,
     archived: false,
+    created_at: '2026-10-24T19:47:00Z',
     updated_at: '2026-10-24T19:47:00Z',
     system: false,
     held_by: opts.held_by,

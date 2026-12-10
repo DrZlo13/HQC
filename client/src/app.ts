@@ -33,7 +33,7 @@ import { HangMarks, LiveCards } from './livecards';
 import { ChatSession, type OutgoingFile } from './session';
 import { storedLook, storedTheme, storedThinking, type DeviceLayout } from './theme';
 import { projectName } from './ui/Appearance';
-import { arrange, bucketOf, countsUnread, moveIntoSection, sectionNameError, sectionOf } from './ui/sessions';
+import { arrange, bucketOf, bySeen, countsUnread, moveIntoSection, sectionNameError, sectionOf } from './ui/sessions';
 import { HubSocket, hubSocketUrl, type ConnState } from './ws';
 import { KEY_ACTIONS, defaultKey, keepKeys, sameKey, storedKeys, type Key, type KeyAction } from './keys';
 import { keepWebSearch, storedWebSearch, type WebSearch } from './websearch';
@@ -123,6 +123,14 @@ export interface AnswerDraft {
   /** A permission card's folder rules as edited, while their form is open. */
   patterns?: string[];
 }
+
+/** The later of two times, as the hub writes them: chrono keeps a varying number of fraction
+ *  digits, so they are compared as dates. */
+function laterTime(a: string | undefined, b: string | undefined): string | undefined {
+  if (a === undefined || b === undefined) return a ?? b;
+  return Date.parse(b) > Date.parse(a) ? b : a;
+}
+
 /** A promise with its resolver at hand. */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -740,6 +748,8 @@ export class AppState {
         agent_options: s.agent_options,
         favorite_at: s.favorite_at,
         muted_at: s.muted_at,
+        // Only the later: a summary built before a visit may arrive after it.
+        visited_at: laterTime(s.visited_at, known.visited_at),
         paused_at: s.paused_at,
         move: s.move,
       });
@@ -821,23 +831,23 @@ export class AppState {
   /** The user's favorite projects first, then the others, each in the bar's order (`sort`, the
    *  user's by default, SPEC §3 User): Custom — the hub's (the person's own order from Reorder,
    *  else the personal one first, it is the oldest); Name — by the shown name; Recent — the
-   *  newest activity of the project's sessions as the session list counts them
-   *  (`sortedSessions`) first, the projects without one after them, the newest project first. */
+   *  project whose listed sessions were visited last first (`visited_at`: the user opened a
+   *  chat or wrote to it; an agent's events do not count), the projects without a visit after
+   *  them, the newest project first. */
   sortedProjects(sort: ProjectSort = this.projectSort()): Project[] {
     const all = [...this.projects.values()];
     if (sort === 'name') {
       all.sort((a, b) => projectName(a).localeCompare(projectName(b), undefined, { numeric: true, sensitivity: 'accent' }));
     } else if (sort === 'recent') {
-      const last = new Map<string, string>();
+      const last = new Map<string, number>();
       for (const s of this.sessions.values()) {
-        const t = last.get(s.project_id);
-        if (this.listed(s) && (t === undefined || s.updated_at.localeCompare(t) > 0)) last.set(s.project_id, s.updated_at);
+        if (this.listed(s) && s.visited_at) last.set(s.project_id, Math.max(last.get(s.project_id) ?? 0, Date.parse(s.visited_at)));
       }
       all.sort((a, b) => {
-        // '' (no session) goes after any time.
-        const x = last.get(a.id) ?? '';
-        const y = last.get(b.id) ?? '';
-        return y.localeCompare(x) || (x || y ? 0 : b.created_at.localeCompare(a.created_at));
+        // 0 (no visit) goes after any time.
+        const x = last.get(a.id) ?? 0;
+        const y = last.get(b.id) ?? 0;
+        return y - x || (x || y ? 0 : b.created_at.localeCompare(a.created_at));
       });
     }
     return [...all.filter((p) => p.favorite_at), ...all.filter((p) => !p.favorite_at)];
@@ -1077,13 +1087,13 @@ export class AppState {
     this.changed();
   }
 
-  /** Sessions of the project (the current one by default), newest activity first, without
-   *  archived ones, the one waiting to be archived and the workers' service sessions
-   *  (listed apart, SPEC §10.2). */
+  /** Sessions of the project (the current one by default), the last opened or written to by the
+   *  user first (`seenAt`), without archived ones, the one waiting to be archived and the
+   *  workers' service sessions (listed apart, SPEC §10.2). */
   sortedSessions(projectId = this.currentProjectId): SessionInfo[] {
     return [...this.sessions.values()]
       .filter((s) => s.project_id === projectId && this.listed(s))
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.last_seq - a.last_seq)
+      .sort(bySeen)
       .map((s) => this.shown(s));
   }
 
@@ -1164,6 +1174,21 @@ export class AppState {
     const s = this.sessions.get(id);
     if (s) this.sessions.set(id, { ...s, muted_at });
     this.edited();
+  }
+
+  /** The user opened the session's chat: the hub keeps the time, and the project bar's Recent
+   *  puts the session's project on top. A failure is dropped: the next visit says it again. */
+  async visitSession(id: string): Promise<void> {
+    let visited_at: string;
+    try {
+      visited_at = await this.api.visitSession(id);
+    } catch {
+      return;
+    }
+    const s = this.sessions.get(id);
+    if (!s) return;
+    this.sessions.set(id, { ...s, visited_at: laterTime(visited_at, s.visited_at) });
+    this.changed();
   }
 
   /** Marks the session's last unread event unread again and shows the count the hub gives. The
@@ -2038,12 +2063,13 @@ export class AppState {
 
   /** A session as the hub sent it over HTTP, unless it was read here further than the hub
    *  knew when it answered: a request sent just before the read cursor moved may arrive after
-   *  the summary that followed the move, and its unread count would stay. */
+   *  the summary that followed the move, and its unread count would stay. The same for a visit:
+   *  the later time stays. */
   private keepRead(s: SessionInfo): SessionInfo {
     const known = this.sessions.get(s.id);
-    return known && known.last_read_seq > s.last_read_seq
-      ? { ...s, unread: known.unread, last_read_seq: known.last_read_seq }
-      : s;
+    if (!known) return s;
+    const kept = { ...s, visited_at: laterTime(s.visited_at, known.visited_at) };
+    return known.last_read_seq > s.last_read_seq ? { ...kept, unread: known.unread, last_read_seq: known.last_read_seq } : kept;
   }
 }
 

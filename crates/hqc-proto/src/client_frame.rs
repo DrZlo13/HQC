@@ -182,6 +182,9 @@ pub struct SessionSummary {
     /// As in the session object: the user's, so a mute follows other devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted_at: Option<DateTime<Utc>>,
+    /// As in the session object: the user's, so Recent follows visits made on other devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visited_at: Option<DateTime<Utc>>,
     /// As in the session object (SPEC 0.160): the session's menu offers Resume, and its line says
     /// "Pausing after this turn" while the turn runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]

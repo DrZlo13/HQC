@@ -29,6 +29,7 @@ import { FeedBlocks } from '../src/ui/cards';
 import { firstSentences } from '../src/ui/selection';
 import { LiveSubagents } from '../src/ui/LiveSubagents';
 import { WEB_SEARCHES } from '../src/websearch';
+import { takeSelfReloadMark } from '../src/version';
 import { renderChat, setupChat, type ChatSetupOptions } from './chat-harness';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
@@ -2882,6 +2883,56 @@ describe('composer', () => {
       expect(document.activeElement === area).toBe(!phone);
       render(null, root);
     }
+  });
+});
+
+// Opening a chat is a visit to the session, which the project bar's Recent follows.
+describe('visiting', () => {
+  it('tells the hub once when the chat opens', async () => {
+    const { app, api } = setup('idle');
+    await mount(app);
+    expect(api.visitSession).toHaveBeenCalledTimes(1);
+    expect(api.visitSession).toHaveBeenCalledWith('s1');
+    expect(app.sessions.get('s1')?.visited_at).toBe('2026-03-01T00:00:00Z');
+  });
+
+  const shown = (v: 'visible' | 'hidden') => Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+  afterEach(() => shown('visible'));
+
+  it("does not take the page's own reload onto a new build for a visit, and the next open is one", async () => {
+    // The page reloaded itself while this chat was open: its address names it.
+    takeSelfReloadMark({
+      sessionStorage: { getItem: () => '1', removeItem: () => {} },
+      location: { hash: '#/s/s1' },
+    } as unknown as Window);
+    const { app, api } = setup('idle');
+    await mount(app);
+    expect(api.visitSession).not.toHaveBeenCalled();
+    render(null, root);
+    await mount(app);
+    expect(api.visitSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('visits a chat opened in a hidden page when the page comes on screen, once', async () => {
+    shown('hidden');
+    const { app, api } = setup('idle');
+    await mount(app);
+    expect(api.visitSession).not.toHaveBeenCalled();
+    shown('visible');
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+    expect(api.visitSession).toHaveBeenCalledTimes(1);
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+    expect(api.visitSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not visit a chat closed before its hidden page came on screen', async () => {
+    shown('hidden');
+    const { app, api } = setup('idle');
+    await mount(app);
+    await act(async () => void render(null, root));
+    shown('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(api.visitSession).not.toHaveBeenCalled();
   });
 });
 

@@ -43,5 +43,6 @@
   "activity": {"kind": "retrying", "attempt": 3, "max_retries": 10, "retry_delay_ms": 8000, "error_status": 529},
   "favorite_at": "2026-10-22T09:30:00Z",
   "muted_at": "2026-10-23T18:05:00Z",
+  "visited_at": "2026-10-24T08:15:00Z",
   "paused_at": "2026-10-22T10:00:01Z"
 }

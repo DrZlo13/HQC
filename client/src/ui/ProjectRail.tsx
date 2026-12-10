@@ -7,7 +7,7 @@ import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { useSubscription } from './hooks';
 import { IconArchive, IconCheck, IconCross, IconPlus, IconReorder, IconSearch, IconSettings, IconStar } from './icons';
 import { SESSION_DRAG, draggedSession, dropSession, newProject, prefetchOn, projectMenu } from './SessionList';
-import { moveTo, reopenedSession } from './sessions';
+import { moveTo, reopenedSession, stepOrder } from './sessions';
 
 /** A tile and the gap under it: how far a drag moves a project by one place. */
 const TILE_STEP = 54;
@@ -49,9 +49,10 @@ const RUN_LAP_MS = 18_000;
  *  speed changes the lap's duration and puts the turn back where it was, so the stripe goes on
  *  from there instead of jumping. Not the playback rate: WebKit takes an animation whose rate is
  *  not 1 off the compositor, and the page repaints on every frame again. The animation is the
- *  turn of the span's `::before`, hence `subtree`. A tile moved in the bar (Recent reorders it as
- *  its sessions work) gets a new CSS animation in WebKit, from the start of the slowest lap: it
- *  takes the turn from where the last one was, run on since. `quiet` where the row already says
+ *  turn of the span's `::before`, hence `subtree`. A tile moved in the bar (Recent reorders it
+ *  when the user opens or writes to one of its sessions, on any of their clients) gets a new
+ *  CSS animation in WebKit, from the start of the slowest lap: it takes the turn from where the
+ *  last one was, run on since. `quiet` where the row already says
  *  how many sessions run (a phone's project list): no label of its own. */
 export function RailRun({ rate, quiet }: { rate: number; quiet?: boolean }) {
   const el = useRef<HTMLSpanElement>(null);
@@ -263,6 +264,9 @@ export function ProjectRail({ app }: { app: AppState }) {
   // press reads the tiles of the latest render; a key a field or a menu has taken is theirs.
   const stepTiles = useRef<{ ids: string[]; current: string | null }>({ ids: [], current: null });
   stepTiles.current = { ids: order ? [] : projects.map((p) => p.id), current };
+  // What the last step stepped through and opened: a project opens its last session, which moves
+  // the project in Recent, so the next press steps on through the same order (`stepOrder`).
+  const stepped = useRef<{ links: string[]; to: string } | null>(null);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return;
@@ -270,8 +274,11 @@ export function ProjectRail({ app }: { app: AppState }) {
       if (!step) return;
       e.preventDefault();
       const { ids, current: now } = stepTiles.current;
-      const at = now ? ids.indexOf(now) : -1;
-      const to = at < 0 ? undefined : ids[at + step];
+      const here = now && ids.includes(now) ? now : undefined;
+      const order = stepOrder(stepped.current, ids, here);
+      const at = here === undefined ? -1 : order.indexOf(here);
+      const to = at < 0 ? undefined : order[at + step];
+      stepped.current = to ? { links: order, to } : null;
       if (to) location.hash = `#/p/${to}`;
     };
     addEventListener('keydown', key);

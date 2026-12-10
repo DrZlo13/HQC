@@ -6,7 +6,7 @@ import { listenForNavigation, registerServiceWorker } from './push';
 import { listenForTaps } from './taps';
 import { applyTheme, storedTheme } from './theme';
 import { App } from './ui/App';
-import { watchClientVersion } from './version';
+import { takeSelfReloadMark, watchClientVersion } from './version';
 import './styles.css';
 
 declare global {
@@ -18,6 +18,8 @@ declare global {
 
 // The base last applied on this device (Warm without one) until /api/me answers (T49); App
 // recomputes it with the user's theme and project.
+// Whether this load is the page's own reload onto a new build, before the app moves the address.
+takeSelfReloadMark(window);
 applyTheme(document.documentElement, 'teal', storedTheme());
 const app = createApp();
 // What a desktop wrapper's global shortcut calls: a new session in the project picked in Settings.

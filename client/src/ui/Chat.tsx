@@ -11,7 +11,7 @@ import { onBack } from '../nav';
 import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand, type VoiceInput } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
 import { duringText, type Timeline } from '../timeline';
-import { holdReload } from '../version';
+import { holdReload, openedBySelfReload } from '../version';
 import { Dictation, canDictate, insertSaid, type VoiceState } from '../voice';
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
 import { ArtifactViewer, type ViewedArtifact } from './attachments';
@@ -165,6 +165,24 @@ export function Chat({
     void chat.open().then(() => setLoaded(true));
     return () => chat.close();
   }, [chat]);
+  // Opening a chat is a visit: the project bar's Recent follows it. Not the page's own reload
+  // onto a new build, and not a chat opened in a page nobody looks at: that waits for the page
+  // to come on screen.
+  useEffect(() => {
+    if (openedBySelfReload(sessionId)) return;
+    const visit = () => void app.visitSession(sessionId);
+    if (document.visibilityState === 'visible') {
+      visit();
+      return;
+    }
+    const shown = () => {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', shown);
+      visit();
+    };
+    document.addEventListener('visibilitychange', shown);
+    return () => document.removeEventListener('visibilitychange', shown);
+  }, [app, sessionId]);
   useSubscription((fn) => chat.timeline.onChange(fn), [chat]);
   useSubscription((fn) => app.onChange(fn), [app]);
 

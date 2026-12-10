@@ -24,6 +24,35 @@ const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'input', 'wheel', 'touchstart
 /** Inputs that take no text: what they hold is a choice, not typed text. */
 const NO_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']);
 
+/** Set right before the page reloads itself onto a new build, read once by the next page. */
+const SELF_RELOAD_KEY = 'hqc.selfReload';
+
+/** The chat the page reloaded itself into (the one its `location.hash` names), until it has
+ *  opened; null when the page was not reloaded by itself, its address names no chat, or the chat
+ *  has opened. An address with no chat opens none by itself after the reload: a desktop's
+ *  project address with a last session was replaced by that session's address already, and a
+ *  phone's home or project list waits for a tap, which is the person's. */
+let selfReloadedInto: string | null = null;
+
+/** Takes the mark a self reload left (a page load calls this once). */
+export function takeSelfReloadMark(win: Window): void {
+  try {
+    if (win.sessionStorage.getItem(SELF_RELOAD_KEY) === null) return;
+    win.sessionStorage.removeItem(SELF_RELOAD_KEY);
+    selfReloadedInto = /^#\/s\/([^/?]+)/.exec(win.location.hash)?.[1] ?? null;
+  } catch {
+    // No storage: no mark, and the chat visits as any other.
+  }
+}
+
+/** Whether opening chat `sessionId` is the page's own reload, not the person's act: true once,
+ *  for the chat the page reloaded into. */
+export function openedBySelfReload(sessionId: string): boolean {
+  if (selfReloadedInto === null || selfReloadedInto !== sessionId) return false;
+  selfReloadedInto = null;
+  return true;
+}
+
 let holds = 0;
 
 /** Keeps the page from reloading until the returned function is called: for what a reload would
@@ -113,6 +142,11 @@ export function watchClientVersion(
       // No storage, no guard against reloading for one build twice: behind a stale cache that
       // would reload on every open socket, so such a page stays as it is.
       return;
+    }
+    try {
+      storage().setItem(SELF_RELOAD_KEY, '1');
+    } catch {
+      // Not marked: the reloaded page's chat visits.
     }
     win.location.reload();
   };

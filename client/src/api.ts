@@ -19,6 +19,7 @@ import {
   parseProject,
   parseProjectList,
   parseSearchPage,
+  parseVisited,
   parseScheduleList,
   parseSchedule,
   parseSessionInfo,
@@ -958,6 +959,11 @@ export class Api {
   /** The session is muted for the user, or no longer: the time it was muted. */
   async setSessionMute(id: string, on: boolean): Promise<string | undefined> {
     return this.marked(`/api/sessions/${enc(id)}/mute`, on, parseMuted);
+  }
+
+  /** The user opened the session's chat: the time the hub keeps for it. */
+  async visitSession(id: string): Promise<string> {
+    return parseVisited(await this.req('PUT', `/api/sessions/${enc(id)}/visit`));
   }
 
   /** The session's last event that counts as unread is unread again; `409 nothing_unread` when

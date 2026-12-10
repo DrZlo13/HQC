@@ -49,6 +49,7 @@ const SESSION: SessionInfo = {
   last_seq: 1,
   last_read_seq: 1,
   archived: false,
+  created_at: at(0),
   updated_at: at(0),
   system: false,
 };

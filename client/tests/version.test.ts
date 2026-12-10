@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Window as HappyWindow } from 'happy-dom';
-import { CLIENT_VERSION, holdReload, watchClientVersion, type WatchDeps } from '../src/version';
+import { CLIENT_VERSION, holdReload, openedBySelfReload, takeSelfReloadMark, watchClientVersion, type WatchDeps } from '../src/version';
 import type { ConnState } from '../src/ws';
 
 describe('the page reloads onto the build the hub serves', () => {
@@ -87,6 +87,19 @@ describe('the page reloads onto the build the hub serves', () => {
     remote = json(other);
     await open();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks its own reload, so the page it loads knows the reload was not the person opening a chat', async () => {
+    remote = json(other);
+    await open();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(store!.get('hqc.selfReload')).toBe('1');
+  });
+
+  it('marks nothing when the page does not reload', async () => {
+    await open();
+    expect(reload).not.toHaveBeenCalled();
+    expect(store!.has('hqc.selfReload')).toBe(false);
   });
 
   it('reloads for another SPEC version too', async () => {
@@ -345,5 +358,39 @@ describe('the page reloads onto the build the hub serves', () => {
     win.document.dispatchEvent(new win.Event('visibilitychange'));
     await flush();
     expect(fetches).toBe(before);
+  });
+});
+
+describe('the mark of a page that reloaded itself', () => {
+  const page = (mark: string | null, hash: string) => {
+    const removed: string[] = [];
+    return {
+      win: {
+        sessionStorage: { getItem: () => mark, removeItem: (k: string) => void removed.push(k) },
+        location: { hash },
+      } as unknown as Window,
+      removed,
+    };
+  };
+
+  it('is taken once, and the chat the page reloaded into is the one that does not count as a visit', () => {
+    const { win, removed } = page('1', '#/s/abc');
+    takeSelfReloadMark(win);
+    expect(removed).toEqual(['hqc.selfReload']);
+    expect(openedBySelfReload('other')).toBe(false);
+    expect(openedBySelfReload('abc')).toBe(true);
+    expect(openedBySelfReload('abc')).toBe(false);
+  });
+
+  it('is no chat when the address names none: the next chat opens on a tap', () => {
+    takeSelfReloadMark(page('1', '').win);
+    expect(openedBySelfReload('first')).toBe(false);
+    takeSelfReloadMark(page('1', '#/p/proj').win);
+    expect(openedBySelfReload('first')).toBe(false);
+  });
+
+  it('is nothing when the page was not reloaded by itself', () => {
+    takeSelfReloadMark(page(null, '#/s/abc').win);
+    expect(openedBySelfReload('abc')).toBe(false);
   });
 });

@@ -14,7 +14,7 @@ export const LIST_MODES: { id: ListMode; label: string }[] = [
   { id: 'custom', label: 'Custom' },
 ];
 
-/** `list` (newest activity first) in the order of `placed`, as the hub orders it: ids not in
+/** `list` (last seen first, as `bySeen`) in the order of `placed`, as the hub orders it: ids not in
  *  `list` dropped, sessions missing from `placed` (one created since) first. */
 export function arrange(list: SessionInfo[], placed: string[]): SessionInfo[] {
   const at = new Map(placed.map((id, i) => [id, i]));
@@ -181,8 +181,33 @@ export interface SessionGroup {
   items: SessionInfo[];
 }
 
-/** How long ago a session was last active, as the list's groups say it (a row has no time):
- *  today, yesterday, the five days before them, earlier in this month, before it. */
+/** The links (or ids) a key press steps through. Opening a row or tile moves it to the top of a
+ *  list that follows visits, so after a step the list `kept` of that step is stepped on while
+ *  `current` is still the one it opened: the rows that are gone from `fresh` are skipped. In
+ *  any other case (a click elsewhere, the open one gone) the fresh order. */
+export function stepOrder(kept: { links: string[]; to: string } | null, fresh: string[], current: string | undefined): string[] {
+  if (!kept || current === undefined || current !== kept.to) return fresh;
+  const live = new Set(fresh);
+  const order = kept.links.filter((l) => live.has(l));
+  return order.includes(current) ? order : fresh;
+}
+
+/** When the user last opened the session or wrote to it, else when it was made: the time the
+ *  list orders by. An agent's events do not move it; a session an agent started and the user
+ *  never opened stands where it appeared. */
+export function seenAt(s: Pick<SessionInfo, 'visited_at' | 'created_at'>): string {
+  return s.visited_at ?? s.created_at;
+}
+
+/** Newest `seenAt` first, the later `last_seq` first among equal times. Times are compared as
+ *  dates: the hub writes a varying number of fraction digits. */
+export function bySeen(a: SessionInfo, b: SessionInfo): number {
+  return Date.parse(seenAt(b)) - Date.parse(seenAt(a)) || b.last_seq - a.last_seq;
+}
+
+/** How long ago the user last opened a session or wrote to it (`seenAt`), as the list's groups
+ *  say it (a row has no time): today, yesterday, the five days before them, earlier in this
+ *  month, before it. */
 export type Recency = 'today' | 'yesterday' | 'week' | 'month' | 'earlier';
 
 export const RECENCY: { id: Recency; label: string }[] = [
@@ -207,7 +232,7 @@ export function recencyOf(ts: string, now: number): Recency {
  *  Custom the order of `placed`. In State the idle sessions go by recency ("Idle · Today"…);
  *  no group is ever collapsed. */
 export function groupSessions(list: SessionInfo[], mode: ListMode, now: number, placed: string[] = []): SessionGroup[] {
-  const sorted = [...list].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.last_seq - a.last_seq);
+  const sorted = [...list].sort(bySeen);
   if (mode === 'custom') {
     return sorted.length ? [{ id: 'custom', label: 'Custom order', plain: true, items: arrange(sorted, placed) }] : [];
   }
@@ -215,7 +240,7 @@ export function groupSessions(list: SessionInfo[], mode: ListMode, now: number, 
     RECENCY.map((r) => ({
       id: `${id}${r.id}`,
       label: `${label}${r.label}`,
-      items: items.filter((s) => recencyOf(s.updated_at, now) === r.id),
+      items: items.filter((s) => recencyOf(seenAt(s), now) === r.id),
     }));
   const groups: SessionGroup[] =
     mode === 'state'

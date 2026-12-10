@@ -540,6 +540,7 @@ describe('the home screen', () => {
     last_seq: 1,
     last_read_seq: 1,
     archived: false,
+    created_at: '2026-12-02T10:00:00Z',
     updated_at: '2026-12-02T10:00:00Z',
     system: false,
   });

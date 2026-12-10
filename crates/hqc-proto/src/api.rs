@@ -120,6 +120,11 @@ pub struct Session {
     /// — not muted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted_at: Option<DateTime<Utc>>,
+    /// When the requesting user last opened the session's chat or sent it a message
+    /// (`PUT .../visit`, the input route); per user. The project bar's Recent follows it.
+    /// Absent — never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visited_at: Option<DateTime<Utc>>,
     /// When the session was paused (`POST .../pause`, since SPEC 0.160), then, once the hub
     /// itself stops the agent for the pause (at once, or at the end of the turn that ran), when
     /// it did; a process that ends another way keeps the time of the pause (SPEC §17.3).
@@ -256,6 +261,7 @@ impl Session {
             agent_options: self.agent_options.clone(),
             favorite_at: self.favorite_at,
             muted_at: self.muted_at,
+            visited_at: self.visited_at,
             paused_at: self.paused_at,
             // Named always, `null` for none: a client that has an approver learns it is gone.
             approver: Some(self.approver.clone()),
@@ -1892,6 +1898,8 @@ mod tests {
         assert!(s.favorite_at.is_some() && held.favorite_at.is_none());
         assert_eq!(summary.muted_at, s.muted_at);
         assert!(s.muted_at.is_some() && held.muted_at.is_none());
+        assert_eq!(summary.visited_at, s.visited_at);
+        assert!(s.visited_at.is_some() && held.visited_at.is_none());
         roundtrip::<EventPage>(include_str!("../examples/wire/api.events.json"));
         let h: SubagentHistoryPage =
             roundtrip(include_str!("../examples/wire/api.subagent_history.json"));

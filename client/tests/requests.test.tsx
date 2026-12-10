@@ -55,6 +55,7 @@ function info(id: string, title: string, more: Partial<SessionInfo> = {}): Sessi
     last_seq: 2,
     last_read_seq: 2,
     archived: false,
+    created_at: '2026-10-25T10:00:00Z',
     updated_at: '2026-10-25T10:00:00Z',
     system: false,
     ...more,

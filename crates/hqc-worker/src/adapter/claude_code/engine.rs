@@ -4153,6 +4153,7 @@ fn limits(info: &Value) -> Option<hqc_proto::frame::Limits> {
         })
     };
     let l = hqc_proto::frame::Limits {
+        runtime: None,
         five_hour: window("five_hour"),
         seven_day: window("seven_day"),
         status: info["status"].as_str().map(text),

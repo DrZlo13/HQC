@@ -654,7 +654,12 @@ async fn handle_text(
         }
         WorkerFrame::WorkerLimits(l) => {
             let now = app.clock.now();
-            app.limits.lock().unwrap().insert(conn.worker_id, (l, now));
+            // Without a runtime: Claude Code's, as from a worker before SPEC 0.345.
+            let runtime = l.runtime.unwrap_or(hqc_proto::frame::Runtime::ClaudeCode);
+            app.limits
+                .lock()
+                .unwrap()
+                .insert((conn.worker_id, runtime), (l, now));
             conn.reply(&id, HubFrame::Ack(Ack::default()));
             Ok(())
         }

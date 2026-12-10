@@ -186,8 +186,9 @@ export type WireChecks = [
   Ok<Fields<A.EnvBinding, W.EnvBinding>>,
   Ok<Fields<A.ClaudeAuthStatus, W.ClaudeAuthStatus>>,
   Ok<Fields<A.ClaudeLoginDone, W.ClaudeLoginDone>>,
-  // `reported_at` is the hub's, in its worker list (not in hqc-proto).
-  Ok<Fields<A.WorkerLimits, W.Limits, never, 'reported_at'>>,
+  // `reported_at` is the hub's, in its worker list (not in hqc-proto); the hub lists each
+  // runtime's under its own key, without `runtime`.
+  Ok<Fields<A.WorkerLimits, W.Limits, 'runtime', 'reported_at'>>,
   // `worker_id` is added by the hub's REST answer (the worker that probed).
   Ok<Fields<A.ProviderProbe, W.ProviderProbe, never, 'worker_id'>>,
 ];

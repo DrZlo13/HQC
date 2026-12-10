@@ -32,7 +32,9 @@ Messages carry no `"jsonrpc"` field.
   prompt, an agent's role in a room); `turn/start
   {threadId, input: [{type: "text", text, text_elements: []}], approvalPolicy?,
   approvalsReviewer?, sandboxPolicy?, model?}`; `turn/steer {threadId,
-  expectedTurnId, input}`; `turn/interrupt {threadId, turnId}`.
+  expectedTurnId, input}`; `turn/interrupt {threadId, turnId}`; `account/rateLimits/read` (no
+  params; `{rateLimits, rateLimitsByLimitId?}`, the whole state) while a reached limit is known
+  and an update no longer names it.
 - `approvalPolicy`: `on-request` (Ask, Auto) or `never` (Allow all); `sandbox`: `read-only`,
   `workspace-write`, `danger-full-access`; `sandboxPolicy` on a turn: `{type: "readOnly"}`,
   `{type: "workspaceWrite"}`, `{type: "dangerFullAccess"}`, sent only when the mode changed.
@@ -56,10 +58,25 @@ Messages carry no `"jsonrpc"` field.
 - Notifications read: `turn/started`, `turn/completed` (`turn.status`: `completed`,
   `interrupted`, `failed` with `error.message` and `error.codexErrorInfo`, `unauthorized` read
   as signed out), `item/started` and `item/completed` (`commandExecution`, `fileChange`,
-  `mcpToolCall`, `webSearch`, `reasoning`), `item/agentMessage/delta`,
-  `item/reasoning/summaryTextDelta`, `turn/plan/updated`, `thread/tokenUsage/updated` (`last`,
-  `total`, `modelContextWindow`), `thread/name/updated`, `serverRequest/resolved`. A
-  notification of another `threadId` (a subagent's) is not the session's.
+  `mcpToolCall`, `reasoning`; `webSearch`, which `item/started` sends empty and `item/completed`
+  with `query`, `action {type: search {query, queries} | openPage {url} | findInPage {url,
+  pattern} | other}` and `results[{title, url, …}]`; `contextCompaction {id}`;
+  `subAgentActivity {id, kind: started | interacted | interrupted | completed, agentThreadId,
+  agentPath, model?}`), `item/agentMessage/delta`, `item/reasoning/summaryTextDelta`,
+  `turn/plan/updated`, `thread/tokenUsage/updated` (`last`, `total`, `modelContextWindow`),
+  `thread/name/updated`, `serverRequest/resolved`; `error {error {message, codexErrorInfo},
+  willRetry}` (a retry's message is "Reconnecting... n/m", `codexErrorInfo.
+  responseStreamDisconnected.httpStatusCode`), `warning {threadId?, message}`, `guardianWarning
+  {threadId, message}`, `configWarning` and `deprecationNotice {summary, details}` (logged),
+  `model/rerouted {fromModel, toModel, reason}`; `account/rateLimits/updated {rateLimits
+  {limitId, primary, secondary: {usedPercent, windowDurationMins, resetsAt}, rateLimitReachedType}}`
+  (no `threadId`; values an update leaves out keep what an earlier one said).
+- A subagent's thread (`agentThreadId` of `subAgentActivity started`; App Server 0.172 sends no
+  `thread/started` for it) sends its `turn/started`, `item/*`, `thread/tokenUsage/updated`,
+  `turn/completed` (with its `items` and its last `agentMessage`) and its server requests on the
+  same connection with its `threadId`; `turn/interrupt {threadId, turnId}` with its thread and
+  turn stops it alone (answered `{}`, its `turn/completed` `interrupted` at once; a command it ran
+  goes on to its end). A notification of any other `threadId` is not the session's.
 - Server requests answered: `item/commandExecution/requestApproval` and
   `item/fileChange/requestApproval` (`decision`: `accept`, `acceptForSession`, `decline`,
   `cancel`), `item/tool/requestUserInput` (`answers.<id>.answers[]`),
@@ -77,7 +94,6 @@ Messages carry no `"jsonrpc"` field.
 
 ## Not used yet
 
-`account/rateLimits/*` (the plan's 5-hour and weekly windows: `worker.limits` is the account of
-the worker's Claude Code, and a second account needs a field of its own), `thread/fork`,
-`review/start`, `account/login/start` with `chatgptDeviceCode` (signing in from hqc), the
-subagents' threads.
+`thread/fork`, `review/start`, `account/login/start` with
+`chatgptDeviceCode` (signing in from hqc), `collabAgentToolCall` (`wait` on a subagent), a
+subagent's task (encrypted in `subAgentActivity`) and its history (`thread/read`).

@@ -171,3 +171,7 @@ partial update, a `null` deletes its key) and `event.card.state.full.json` (ever
 error tail) are transport only, no `seq`. `hub.card.press.json` and `hub.card.stop.json` go to the
 worker, answered with `ack`. `client.cards.json` lists the live cards, `client.card.state.json` is
 one card's values changing; `api.card.press.request.json` is `POST /api/cards/{id}/press`.
+
+SPEC 0.345: `worker.worker.limits.codex.json` — the usage limits of the worker's Codex account
+(`runtime: codex`, a window Codex did not report is absent); without `runtime` they are Claude
+Code's.

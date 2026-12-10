@@ -698,6 +698,41 @@ describe('model', () => {
     expect($('.limit-notice')).toBeNull();
   });
 
+  it("shows a Codex session the bar of the worker's Codex account, dismissed apart from Claude's (SPEC 0.345)", async () => {
+    localStorage.clear();
+    const soon = Math.floor(Date.now() / 1000) + 2 * 3600;
+    const workers = vi.fn(async () => [
+      {
+        id: 'wk1',
+        name: 'drzlo-mac',
+        limits: { five_hour: { utilization: 0.91, resets_at: soon }, reported_at: '' },
+        codex_limits: { seven_day: { utilization: 0.76, resets_at: soon + 86400 }, reported_at: '' },
+      },
+    ]);
+    const codex = setup('idle', { runtime: 'codex' });
+    (codex.api as any).workers = workers;
+    await mount(codex.app);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+    expect($('.limit-notice')!.textContent).toMatch(/^You've used 76% of your weekly limit/);
+    await act(async () => $('.limit-notice-close')!.click());
+    expect($('.limit-notice')).toBeNull();
+    // A Claude Code session on the same worker: its own account's bar, not dismissed.
+    render(null, root);
+    const claude = setup('idle');
+    (claude.api as any).workers = workers;
+    await mount(claude.app);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+    expect($('.limit-notice')!.textContent).toMatch(/^You've used 91% of your 5-hour limit/);
+    // Its dismissal leaves the Codex bar's.
+    await act(async () => $('.limit-notice-close')!.click());
+    render(null, root);
+    const again = setup('idle', { runtime: 'codex' });
+    (again.api as any).workers = workers;
+    await mount(again.app);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+    expect($('.limit-notice')).toBeNull();
+  });
+
   it('shows no limit bar on a hub with HQC_LIMIT_NOTICE_PERCENT=0, not even a hit limit (SPEC 0.190)', async () => {
     const { app, api } = setup('idle');
     const soon = Math.floor(Date.now() / 1000) + 2 * 3600;
@@ -2095,6 +2130,16 @@ describe('live subagents', () => {
       'Subagent: Fix schematic power nets in import: Running Verify the final sample runs are byte-identical',
       'Subagent: Reply with number',
     ]);
+  });
+
+  it("gives a Codex subagent's line no history to open", async () => {
+    const { api, app } = setup('running', { runtime: 'codex', subagents: 1, history: HISTORY.slice(0, 3) });
+    await mount(app);
+    const subagent = { task_id: 'th-child', description: 'brain', duration_ms: 1000, call_id: 'call_1', stoppable: true };
+    await act(async () => subscriber!.onEvent(live((e) => (e.payload.agents = [subagent]))));
+    expect(rows()).toHaveLength(1);
+    expect(root.querySelector('button.live-agents-opens')).toBeNull();
+    expect(api.subagentHistory).not.toHaveBeenCalled();
   });
 
   // Since 0.181: what the subagent has done, under its line, as the feed draws it.

@@ -22,6 +22,16 @@
 //!   tool call Codex asks to approve (`mcpServer/elicitation/request` marked
 //!   `codex_approval_kind: mcp_tool_call`) goes through the worker's rules, else a card; a
 //!   server's own form or link is a `clarify.request` with `server`.
+//! - The feed: a command, a file change and a web search are calls with JSON arguments as the
+//!   client reads Claude Code's (a web search once Codex filled it, at its end, with its
+//!   results); a compaction is the `Compacting` activity, then `system context_compacted`; a
+//!   retried request is the `Retrying` activity; a warning in a turn is `system
+//!   runtime_notice`, a rerouted model `system model_fallback`; the account's usage limits go
+//!   as `worker.limits` with `runtime: codex`.
+//! - Subagents: a child thread Codex starts (`subAgentActivity`) is an `Agent` call launched in
+//!   the background, a row of `subagents.live` fed by the child thread's own notifications on
+//!   the same connection, and its end a `system task_notification`; its requests name it; its
+//!   ■ is `turn/interrupt` of its turn.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -32,18 +42,20 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use async_trait::async_trait;
 use hqc_proto::event::{
-    AgentTask, ApprovalCanonical, ApprovalOption, Author, CancelReason, ClarifyAction,
-    ClarifyAnswer, ClarifyQuestion, EventKind, SessionState, TaskStatus,
+    AgentTask, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason, ClarifyAction,
+    ClarifyAnswer, ClarifyQuestion, ContextCompacted, EventKind, LiveKind, LiveSubagent,
+    RequestSubagent, SessionState, TaskStatus, TaskUsage,
 };
-use hqc_proto::frame::{PermissionMode, Runtime, SessionInput};
+use hqc_proto::frame::{Activity, LimitWindow, Limits, PermissionMode, Runtime, SessionInput};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
 use super::acp::{AGENT_SIGNED_OUT, CONVERSATION_LOST, POLICY_DENIED};
 use super::claude_code::engine::{
-    content, form_fields, preview, text, Fields, ELICITATION_LIMIT, ELICITATION_UNSUPPORTED,
-    PREVIEW_LIMIT, SERVER_NAME_LIMIT,
+    content, form_fields, preview, text, Fields, CONTEXT_COMPACTED, CONTEXT_COMPACTED_TEXT,
+    ELICITATION_LIMIT, ELICITATION_UNSUPPORTED, MODEL_FALLBACK, PREVIEW_LIMIT, RUNTIME_NOTICE,
+    SERVER_NAME_LIMIT, TASK_NOTIFICATION,
 };
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
@@ -295,6 +307,8 @@ enum AskedKind {
 struct Asked {
     rpc_id: Value,
     kind: AskedKind,
+    /// The subagent's thread that asks; `None`: the session's own thread.
+    thread: Option<String>,
 }
 
 struct Turn {
@@ -306,8 +320,41 @@ struct Turn {
     text: String,
     thinking: String,
     tools: HashMap<String, std::time::Instant>,
-    /// The changes of each file-change item, for its approval card.
-    changes: HashMap<String, Value>,
+    /// The model Codex rerouted the turn to (`model/rerouted`): its usage names it.
+    model: Option<String>,
+}
+
+/// A subagent of the session's thread (SPEC §8.6): a thread Codex started for it, whose
+/// notifications come on the same connection.
+struct Child {
+    /// Its thread: the task of its row and of its end.
+    thread: String,
+    /// The `subAgentActivity` item that started it (Codex's spawn call): its `Agent` call.
+    call_id: String,
+    /// The last segment of its `agentPath`, at most 200 bytes.
+    name: String,
+    /// Its row is shown: from its start, or a turn of its own after its end, to that end.
+    running: bool,
+    since: std::time::Instant,
+    /// Its turn (`turn/started` of its thread): what its ■ interrupts.
+    turn: Option<String>,
+    /// What it does now: its latest tool item.
+    activity: Option<String>,
+    /// Its thread's tokens so far.
+    total_tokens: Option<u64>,
+    tool_uses: u64,
+    /// Its latest agent message while its row is shown: the text of its end, empty after it.
+    text: String,
+}
+
+impl Child {
+    /// A turn of its own after its end: a new row.
+    fn restart(&mut self) {
+        self.running = true;
+        self.since = std::time::Instant::now();
+        self.activity = None;
+        self.tool_uses = 0;
+    }
 }
 
 struct Shared {
@@ -327,6 +374,20 @@ struct Shared {
     sent_mode: Option<PermissionMode>,
     model: Option<String>,
     sent_model: Option<String>,
+    /// What the agent waits on that its output does not show, as last sent.
+    activity: Option<Activity>,
+    /// A compaction under way: the context's tokens before it, and after it once Codex counted
+    /// the compacted history.
+    compaction: Option<(Option<u64>, Option<u64>)>,
+    /// The account's usage limits as Codex reported them so far.
+    limits: Limits,
+    /// An update left a reached limit unnamed: `account/rateLimits/read` is to be asked.
+    read_limits: bool,
+    /// The subagents of the session's thread, in the order they started.
+    children: Vec<Child>,
+    /// The changes of each file-change item under way, of the session's thread and of its
+    /// subagents', for its approval card: a subagent's card may come after the session's turn.
+    changes: HashMap<String, Value>,
 }
 
 impl Shared {
@@ -394,10 +455,14 @@ impl Shared {
         }
     }
 
+    /// A call, timed from its item's start: now, or the `item/started` of a web search, whose
+    /// call goes at its end.
     fn tool_call(&mut self, id: &str, tool: String, args: String, out: &mut Vec<AdapterEvent>) {
         self.flush_text(out);
         if let Some(t) = self.turn.as_mut() {
-            t.tools.insert(id.to_string(), std::time::Instant::now());
+            t.tools
+                .entry(id.to_string())
+                .or_insert_with(std::time::Instant::now);
         }
         out.push(self.event(EventKind::ToolCall {
             call_id: id.to_string(),
@@ -440,12 +505,41 @@ impl Shared {
 
     fn notification(&mut self, method: &str, p: &Value) -> Vec<AdapterEvent> {
         let mut out = Vec::new();
-        if p["threadId"]
-            .as_str()
-            .is_some_and(|t| Some(t) != self.thread.as_deref())
-        {
-            // A subagent's thread, or another one the process holds: not this session's.
+        if method == "serverRequest/resolved" {
+            // Codex settled a request itself (an interrupt, its reviewer), of this thread or of
+            // a subagent's: the card goes.
+            let rid = &p["requestId"];
+            let ids: Vec<String> = self
+                .asked
+                .iter()
+                .filter(|(_, a)| &a.rpc_id == rid)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for request_id in ids {
+                if let Some(a) = self.asked.remove(&request_id) {
+                    out.push(self.cancel_event(request_id, &a, CancelReason::Withdrawn));
+                }
+            }
             return out;
+        }
+        if let Some(t) = p["threadId"]
+            .as_str()
+            .filter(|t| Some(*t) != self.thread.as_deref())
+        {
+            self.child_notification(t, method, p, &mut out);
+            return out;
+        }
+        if matches!(self.activity, Some(Activity::Retrying(_)))
+            && matches!(
+                method,
+                "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/started"
+                    | "item/completed"
+            )
+        {
+            // The retried request answered.
+            self.set_activity(None, &mut out);
         }
         match method {
             "turn/started" => {
@@ -499,7 +593,13 @@ impl Shared {
                     .collect();
                 out.push(self.event(EventKind::Tasks { items }));
             }
-            "thread/tokenUsage/updated" => self.usage = p["tokenUsage"].clone(),
+            "thread/tokenUsage/updated" => {
+                self.usage = p["tokenUsage"].clone();
+                // During a compaction Codex counts the compacted history, before the item ends.
+                if let Some((_, post)) = self.compaction.as_mut() {
+                    *post = self.usage["last"]["totalTokens"].as_u64();
+                }
+            }
             "thread/name/updated" => {
                 if let Some(t) = p["threadName"].as_str() {
                     let t = preview(t.lines().next().unwrap_or("").trim(), 200);
@@ -508,25 +608,127 @@ impl Shared {
                     }
                 }
             }
-            "serverRequest/resolved" => {
-                // Codex settled a request itself (an interrupt, its reviewer): the card goes.
-                let rid = &p["requestId"];
-                let ids: Vec<String> = self
-                    .asked
-                    .iter()
-                    .filter(|(_, a)| &a.rpc_id == rid)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for request_id in ids {
-                    if let Some(a) = self.asked.remove(&request_id) {
-                        out.push(self.cancel_event(request_id, &a, CancelReason::Withdrawn));
+            "turn/completed" => out.extend(self.end_turn(&p["turn"])),
+            "account/rateLimits/updated" => {
+                if let Some(l) = self.rate_limits(&p["rateLimits"]) {
+                    out.push(AdapterEvent::Limits(l));
+                }
+            }
+            "error" => {
+                // A request Codex retries ("Reconnecting... 2/5"); an error it does not retry is
+                // followed by a failed `turn/completed`, which says it.
+                match (p["willRetry"] == true)
+                    .then(|| codex_retry(&p["error"]))
+                    .flatten()
+                {
+                    Some(r) => self.set_activity(Some(Activity::Retrying(r)), &mut out),
+                    None => {
+                        tracing::info!(session_id = %self.session_id, will_retry = %p["willRetry"], "Codex error: {}", preview(p["error"]["message"].as_str().unwrap_or(""), 500))
                     }
                 }
             }
-            "turn/completed" => out.extend(self.end_turn(&p["turn"])),
+            "warning" | "guardianWarning" => {
+                let msg = p["message"].as_str().unwrap_or("").trim();
+                if self.turn.is_some() && !msg.is_empty() {
+                    self.flush_text(&mut out);
+                    out.push(self.system(RUNTIME_NOTICE, text(msg)));
+                } else {
+                    tracing::info!(session_id = %self.session_id, method, "Codex: {}", preview(msg, 500));
+                }
+            }
+            // Sent at each start and settings change: the worker's log only.
+            "configWarning" | "deprecationNotice" => {
+                tracing::info!(session_id = %self.session_id, method, details = %preview(p["details"].as_str().unwrap_or(""), 500), "Codex: {}", preview(p["summary"].as_str().unwrap_or(""), 500))
+            }
+            "model/rerouted" => {
+                let to = p["toModel"].as_str().unwrap_or("").to_string();
+                self.flush_text(&mut out);
+                out.push(self.system(
+                    MODEL_FALLBACK,
+                    text(&format!(
+                        "{} → {to}: {}",
+                        p["fromModel"].as_str().unwrap_or(""),
+                        p["reason"].as_str().unwrap_or("")
+                    )),
+                ));
+                if let Some(t) = self.turn.as_mut() {
+                    t.model = Some(to);
+                }
+            }
             _ => {}
         }
         out
+    }
+
+    /// Sends the activity when it changed.
+    fn set_activity(&mut self, a: Option<Activity>, out: &mut Vec<AdapterEvent>) {
+        if self.activity != a {
+            self.activity = a.clone();
+            out.push(AdapterEvent::Activity(a));
+        }
+    }
+
+    /// `account/rateLimits/updated` (SPEC §8.6): Codex's `codex` limit merged into what it said
+    /// before, as Codex asks of an update that may leave values out: a window by its length (5
+    /// hours, 7 days; another length, or a window without a reset time, is left out) with its
+    /// `usedPercent` as the used share; a limit an update says is reached is `rejected`, named
+    /// by Codex's type, and resets with its fullest window used up. `None` while no window and
+    /// no limit is known.
+    fn rate_limits(&mut self, r: &Value) -> Option<Limits> {
+        if r["limitId"].as_str().is_some_and(|id| id != "codex") {
+            return None;
+        }
+        // An update that no longer names the reached limit does not say it is gone (an absent
+        // value keeps the old one): only a full read does.
+        if self.limits.status.is_some() && r["rateLimitReachedType"].as_str().is_none() {
+            self.read_limits = true;
+        }
+        for w in [&r["primary"], &r["secondary"]] {
+            let (Some(mins), Some(used), Some(resets_at)) = (
+                w["windowDurationMins"].as_i64(),
+                w["usedPercent"].as_f64(),
+                w["resetsAt"].as_i64(),
+            ) else {
+                continue;
+            };
+            let window = Some(LimitWindow {
+                utilization: used / 100.0,
+                resets_at,
+            });
+            match mins {
+                300 => self.limits.five_hour = window,
+                10080 => self.limits.seven_day = window,
+                _ => {}
+            }
+        }
+        if let Some(kind) = r["rateLimitReachedType"].as_str() {
+            let l = &mut self.limits;
+            let full = [&l.five_hour, &l.seven_day]
+                .into_iter()
+                .flatten()
+                .filter(|w| w.utilization >= 1.0)
+                .max_by(|a, b| a.utilization.total_cmp(&b.utilization))
+                .map(|w| w.resets_at);
+            l.status = Some("rejected".into());
+            l.rate_limit_type = Some(text(kind));
+            l.resets_at = full;
+        }
+        let l = &self.limits;
+        (l.five_hour.is_some() || l.seven_day.is_some() || l.status.is_some()).then(|| l.clone())
+    }
+
+    /// The answer of `account/rateLimits/read`: Codex's whole state of the account's limits,
+    /// which replaces what its updates merged; sent also when it is empty, so that a reached
+    /// limit goes.
+    fn read_rate_limits(&mut self, r: &Value) -> Limits {
+        self.limits = no_limits();
+        let codex = &r["rateLimitsByLimitId"]["codex"];
+        self.rate_limits(if codex.is_object() {
+            codex
+        } else {
+            &r["rateLimits"]
+        });
+        self.limits.clone()
     }
 
     fn item_started(&mut self, item: &Value, out: &mut Vec<AdapterEvent>) {
@@ -537,17 +739,18 @@ impl Shared {
             Some("commandExecution") => {
                 // Codex runs each command as `/bin/zsh -lc '<script>'`: the card shows the
                 // script, or the whole line when it is not such a wrapper.
-                let cmd = item["command"].as_str().unwrap_or("");
-                let script = crate::permissions::shell_script(cmd, &self.workspace)
-                    .unwrap_or_else(|| cmd.to_string());
-                self.tool_call(id, "Bash".into(), script, out)
+                let script = self.script(item);
+                self.tool_call(
+                    id,
+                    "Bash".into(),
+                    json!({ "command": script }).to_string(),
+                    out,
+                )
             }
             Some("fileChange") => {
-                if let Some(t) = self.turn.as_mut() {
-                    t.changes.insert(id.to_string(), item["changes"].clone());
-                }
-                let paths = change_paths(&item["changes"]);
-                self.tool_call(id, "Edit".into(), paths, out)
+                self.changes.insert(id.to_string(), item["changes"].clone());
+                let args = change_args(&item["changes"]);
+                self.tool_call(id, "Edit".into(), args.to_string(), out)
             }
             Some("mcpToolCall") => {
                 let tool = format!(
@@ -559,11 +762,27 @@ impl Shared {
                 self.tool_call(id, tool, args, out)
             }
             Some("webSearch") => {
-                let q = item["query"].as_str().unwrap_or("").to_string();
-                self.tool_call(id, "WebSearch".into(), q, out)
+                // Codex fills the item only at its end: the call goes then, timed from now.
+                self.flush_text(out);
+                if let Some(t) = self.turn.as_mut() {
+                    t.tools.insert(id.to_string(), std::time::Instant::now());
+                }
+            }
+            Some("contextCompaction") => {
+                self.flush_text(out);
+                // The context's tokens before it: Codex's last count.
+                self.compaction = Some((self.usage["last"]["totalTokens"].as_u64(), None));
+                self.set_activity(Some(Activity::Compacting), out);
             }
             _ => {}
         }
+    }
+
+    /// A command item's script: Codex runs each command as `/bin/zsh -lc '<script>'`; the whole
+    /// line when it is not such a wrapper.
+    fn script(&self, item: &Value) -> String {
+        let cmd = item["command"].as_str().unwrap_or("");
+        crate::permissions::shell_script(cmd, &self.workspace).unwrap_or_else(|| cmd.to_string())
     }
 
     fn item_completed(&mut self, item: &Value, out: &mut Vec<AdapterEvent>) {
@@ -586,24 +805,8 @@ impl Shared {
                 out.push(self.tool_result(item, error, text));
             }
             Some("fileChange") => {
-                let text = item["changes"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "{}\n{}",
-                            c["path"].as_str().unwrap_or(""),
-                            c["diff"].as_str().unwrap_or("")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if let Some(t) = self.turn.as_mut() {
-                    t.changes.remove(id);
-                }
-                out.push(self.tool_result(item, failed, text));
+                self.changes.remove(id);
+                out.push(self.tool_result(item, failed, change_diffs(&item["changes"])));
             }
             Some("mcpToolCall") => {
                 let text = match item["error"]["message"].as_str() {
@@ -620,15 +823,329 @@ impl Shared {
                 let error = failed || !item["error"].is_null();
                 out.push(self.tool_result(item, error, text));
             }
-            Some("webSearch") => out.push(self.tool_result(item, false, String::new())),
+            Some("webSearch") => {
+                self.tool_call(
+                    id,
+                    "WebSearch".into(),
+                    web_search_args(item).to_string(),
+                    out,
+                );
+                out.push(self.tool_result(item, false, web_search_results(&item["results"])));
+            }
+            Some("contextCompaction") => {
+                self.set_activity(None, out);
+                let (pre, post) = self.compaction.take().unwrap_or_default();
+                out.push(self.event(EventKind::System {
+                    level: None,
+                    text: CONTEXT_COMPACTED_TEXT.into(),
+                    code: CONTEXT_COMPACTED.into(),
+                    call_id: None,
+                    status: None,
+                    task_id: None,
+                    from_session_id: None,
+                    usage: None,
+                    fork: None,
+                    compaction: pre.map(|pre_tokens| ContextCompacted {
+                        trigger: "auto".into(),
+                        pre_tokens,
+                        post_tokens: post,
+                    }),
+                    model: None,
+                    goal: None,
+                }));
+            }
+            Some("subAgentActivity") => self.sub_agent_activity(item, out),
             _ => {}
         }
+    }
+
+    /// A `subAgentActivity` item of the session's thread (SPEC §8.6): `started` is an `Agent`
+    /// call launched in the background, and the subagent's row; `interrupted` ends it as
+    /// stopped, `completed` as completed unless its own `turn/completed` ended it already.
+    /// `interacted` changes nothing: Codex sends it for a message that waits in the subagent's
+    /// mailbox without a turn too; a turn it starts comes as its own `turn/started`.
+    fn sub_agent_activity(&mut self, item: &Value, out: &mut Vec<AdapterEvent>) {
+        let Some(thread) = item["agentThreadId"].as_str() else {
+            return;
+        };
+        let known = self.children.iter().position(|c| c.thread == thread);
+        match (item["kind"].as_str(), known) {
+            (Some("started"), None) => {
+                let id = item["id"].as_str().unwrap_or(thread);
+                let path = item["agentPath"].as_str().unwrap_or("");
+                // Its row's and its card's name, as the Claude Code adapter bounds a subagent's.
+                let name = preview(
+                    path.rsplit('/')
+                        .find(|s| !s.is_empty())
+                        .unwrap_or("subagent"),
+                    200,
+                );
+                let mut args = json!({"description": name, "agent_path": text(path),
+                    "run_in_background": true});
+                if let Some(m) = item["model"].as_str() {
+                    args["model"] = json!(m);
+                }
+                self.tool_call(id, "Agent".into(), args.to_string(), out);
+                // As Claude Code answers a background `Agent` call: the client draws the launch.
+                out.push(self.tool_result(
+                    item,
+                    false,
+                    format!("Async agent launched successfully.\nagentId: {thread}"),
+                ));
+                self.children.push(Child {
+                    thread: thread.to_string(),
+                    call_id: id.to_string(),
+                    name,
+                    running: true,
+                    since: std::time::Instant::now(),
+                    turn: None,
+                    activity: None,
+                    total_tokens: None,
+                    tool_uses: 0,
+                    text: String::new(),
+                });
+                self.children_events(out);
+            }
+            (Some("interrupted"), Some(i)) => self.end_child(i, "stopped", None, out),
+            (Some("completed"), Some(i)) => {
+                // `subagent-completed-<its turn>`: the end of an earlier turn of its thread does
+                // not end a row of a later one.
+                let c = &self.children[i];
+                let turn = item["id"]
+                    .as_str()
+                    .and_then(|id| id.strip_prefix("subagent-completed-"));
+                if turn.is_none() || c.turn.is_none() || turn == c.turn.as_deref() {
+                    self.end_child(i, "completed", None, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A notification of another thread: a subagent's feeds its row and ends it; any other
+    /// thread's is not this session's.
+    fn child_notification(
+        &mut self,
+        thread: &str,
+        method: &str,
+        p: &Value,
+        out: &mut Vec<AdapterEvent>,
+    ) {
+        // A file change's changes, for the card of its request, from its start to its end, of
+        // any thread: a subagent's item can start before the session's `started` item makes the
+        // subagent known.
+        let item = &p["item"];
+        if let (Some("fileChange"), Some(id)) = (item["type"].as_str(), item["id"].as_str()) {
+            match method {
+                "item/started" => {
+                    self.changes.insert(id.to_string(), item["changes"].clone());
+                }
+                "item/completed" => {
+                    self.changes.remove(id);
+                }
+                _ => {}
+            }
+        }
+        let Some(i) = self.children.iter().position(|c| c.thread == thread) else {
+            return;
+        };
+        self.child_turn(p);
+        match method {
+            "turn/started" => {
+                let c = &mut self.children[i];
+                c.turn = p["turn"]["id"].as_str().map(str::to_owned);
+                if !c.running {
+                    c.restart();
+                    self.children_events(out);
+                }
+            }
+            "item/started" => {
+                let Some(activity) = self.child_activity(item) else {
+                    return;
+                };
+                let c = &mut self.children[i];
+                if c.running {
+                    c.activity = Some(activity);
+                    c.tool_uses += 1;
+                    self.children_events(out);
+                }
+            }
+            "item/completed" if item["type"] == "agentMessage" => {
+                let c = &mut self.children[i];
+                // A message after its end is of the ended turn: no end reads it.
+                if let Some(t) = item["text"]
+                    .as_str()
+                    .filter(|t| c.running && !t.trim().is_empty())
+                {
+                    c.text = t.to_string();
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                let c = &mut self.children[i];
+                if let Some(n) = p["tokenUsage"]["total"]["totalTokens"].as_u64() {
+                    c.total_tokens = Some(n);
+                }
+                if c.running {
+                    self.children_events(out);
+                }
+            }
+            "turn/completed" => {
+                let t = &p["turn"];
+                let c = &self.children[i];
+                // The end of a turn before the one its row is of.
+                if c.turn.is_some() && c.turn.as_deref() != t["id"].as_str() {
+                    return;
+                }
+                let status = match t["status"].as_str() {
+                    Some("interrupted") => "stopped",
+                    Some("failed") => "failed",
+                    _ => "completed",
+                };
+                // Its final answer, else its last message; a failed turn's error.
+                let answer = t["items"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .find(|it| it["type"] == "agentMessage")
+                    .and_then(|it| it["text"].as_str());
+                let text = match (status, t["error"]["message"].as_str(), answer) {
+                    ("failed", Some(e), _) => Some(e.to_string()),
+                    (_, _, Some(a)) if !a.trim().is_empty() => Some(a.to_string()),
+                    _ => None,
+                };
+                self.end_child(i, status, text, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// The turn of the subagent whose notification or request `p` is, from its `turnId`, while
+    /// its turn is not known: its `turn/started` can come before the session's `started` item
+    /// made it known, and is then not seen.
+    fn child_turn(&mut self, p: &Value) {
+        let (Some(thread), Some(turn)) = (p["threadId"].as_str(), p["turnId"].as_str()) else {
+            return;
+        };
+        if let Some(c) = self
+            .children
+            .iter_mut()
+            .find(|c| c.thread == thread && c.turn.is_none())
+        {
+            c.turn = Some(turn.to_string());
+        }
+    }
+
+    /// What a subagent's item that started says it does, for its row: a tool's; none for the
+    /// rest.
+    fn child_activity(&self, item: &Value) -> Option<String> {
+        let what = match item["type"].as_str()? {
+            "commandExecution" => {
+                let script = self.script(item);
+                format!("Running {}", script.lines().next().unwrap_or(""))
+            }
+            "fileChange" => format!(
+                "Editing {}",
+                change_args(&item["changes"])["file_path"]
+                    .as_str()
+                    .unwrap_or("")
+            ),
+            "mcpToolCall" => format!(
+                "mcp__{}__{}",
+                item["server"].as_str().unwrap_or(""),
+                item["tool"].as_str().unwrap_or("")
+            ),
+            "webSearch" => "Searching the web".into(),
+            _ => return None,
+        };
+        Some(preview(&what, 200))
+    }
+
+    /// Subagent `i` ended: its `system task_notification`, as the Claude Code adapter's
+    /// (SPEC §8.1), with `report` as its text, else its last message, then the rows without it.
+    /// The message is not kept past the end.
+    fn end_child(
+        &mut self,
+        i: usize,
+        status: &str,
+        report: Option<String>,
+        out: &mut Vec<AdapterEvent>,
+    ) {
+        let c = &mut self.children[i];
+        if !c.running {
+            return;
+        }
+        c.running = false;
+        let last = std::mem::take(&mut c.text);
+        let report = report.unwrap_or(last);
+        let usage = c.total_tokens.map(|total_tokens| TaskUsage {
+            total_tokens,
+            tool_uses: c.tool_uses,
+            duration_ms: c.since.elapsed().as_millis() as u64,
+        });
+        let (call_id, task_id) = (c.call_id.clone(), c.thread.clone());
+        out.push(self.event(EventKind::System {
+            level: None,
+            text: text(&report),
+            code: TASK_NOTIFICATION.into(),
+            call_id: Some(call_id),
+            status: Some(status.into()),
+            task_id: Some(task_id),
+            from_session_id: None,
+            usage,
+            fork: None,
+            compaction: None,
+            model: None,
+            goal: None,
+        }));
+        self.children_events(out);
+    }
+
+    /// How many subagents work, and their rows.
+    fn children_events(&self, out: &mut Vec<AdapterEvent>) {
+        let rows: Vec<LiveSubagent> = self
+            .children
+            .iter()
+            .filter(|c| c.running)
+            .map(|c| LiveSubagent {
+                task_id: c.thread.clone(),
+                description: c.name.clone(),
+                activity: c.activity.clone(),
+                total_tokens: c.total_tokens,
+                tool_uses: Some(c.tool_uses),
+                duration_ms: c.since.elapsed().as_millis() as u64,
+                call_id: Some(c.call_id.clone()),
+                kind: Some(LiveKind::Agent),
+                stoppable: true,
+                due_in_ms: None,
+                retry: None,
+            })
+            .collect();
+        out.push(AdapterEvent::Subagents(rows.len() as u32));
+        out.push(AdapterEvent::LiveSubagents(rows));
+    }
+
+    /// The subagent a request of thread `p["threadId"]` comes from: its thread and how its card
+    /// names it; `None` for the session's own thread.
+    fn requester(&self, p: &Value) -> Option<(String, RequestSubagent)> {
+        let thread = p["threadId"].as_str()?;
+        let c = self.children.iter().find(|c| c.thread == thread)?;
+        Some((
+            c.thread.clone(),
+            RequestSubagent {
+                task_id: c.thread.clone(),
+                description: c.name.clone(),
+            },
+        ))
     }
 
     /// `turn/completed`: the final message, usage, `status idle`, the end.
     fn end_turn(&mut self, t: &Value) -> Vec<AdapterEvent> {
         let mut out = Vec::new();
         self.flush_thinking(&mut out);
+        self.compaction = None;
+        self.set_activity(None, &mut out);
         let Some(turn) = self.turn.take() else {
             return out;
         };
@@ -696,14 +1213,18 @@ impl Shared {
                     cost_tokens: None,
                     session_cost_usd: None,
                     session_tokens: n(&self.usage["total"], "totalTokens"),
-                    model: self.sent_model.clone(),
+                    model: turn.model.clone().or_else(|| self.sent_model.clone()),
                     context_tokens: n(last, "totalTokens"),
                     context_limit: self.usage["modelContextWindow"].as_u64(),
                     cache_ttl_s: None,
                 }),
             );
         }
-        out.extend(self.cancel_asked(CancelReason::Stopped).1);
+        // A subagent's requests stay: it may go on after the turn.
+        out.extend(
+            self.cancel_asked(CancelReason::Stopped, |a| a.thread.is_none())
+                .1,
+        );
         out.push(self.event(EventKind::Status {
             state: SessionState::Idle,
             detail: None,
@@ -727,9 +1248,17 @@ impl Shared {
         }
     }
 
-    /// The open requests closed: Codex's ids with the answer each takes, and the events.
-    fn cancel_asked(&mut self, reason: CancelReason) -> (Vec<(Value, Value)>, Vec<AdapterEvent>) {
-        let asked = std::mem::take(&mut self.asked);
+    /// The open requests `which` picks closed: Codex's ids with the answer each takes, and the
+    /// events.
+    fn cancel_asked(
+        &mut self,
+        reason: CancelReason,
+        which: impl Fn(&Asked) -> bool,
+    ) -> (Vec<(Value, Value)>, Vec<AdapterEvent>) {
+        let (asked, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.asked)
+            .into_iter()
+            .partition(|(_, a)| which(a));
+        self.asked = kept;
         let mut answers = Vec::new();
         let mut out = Vec::new();
         for (request_id, a) in asked {
@@ -804,19 +1333,20 @@ impl Shared {
         if self.turn_mode() == PermissionMode::Auto && checked {
             return (Some(json!({"decision": "accept"})), out);
         }
+        // Where the command runs, resolved (a symlink or `..` inside the workspace leads out of
+        // it): only in the workspace or the session's folder an allow rule accepts it, the rules
+        // being read against the workspace, and anywhere but the session's folder, the folder the
+        // approver is told the session works in, the card names its `cwd` (SPEC §8.6).
+        let real = p["cwd"]
+            .as_str()
+            .and_then(|c| std::fs::canonicalize(c).ok());
+        let same =
+            |dir: &std::path::Path| real.is_some() && std::fs::canonicalize(dir).ok() == real;
+        let in_workdir = same(&self.workdir);
+        let here = in_workdir || same(&self.workspace);
         if let Some(cmd) = &script {
             let input = json!({ "command": cmd });
-            // Allowed by a rule only when it runs in the session's own folder, resolved
-            // (a symlink or `..` inside the workspace leads out of it), and the rules are read
-            // against that folder: any other `cwd`, or one that does not resolve, is a card
-            // (SPEC §8.6).
-            let here = p["cwd"].as_str().is_some_and(|c| {
-                let real = std::fs::canonicalize(c).ok();
-                let same = |dir: &std::path::Path| {
-                    real.is_some() && std::fs::canonicalize(dir).ok() == real
-                };
-                same(&self.workspace) || same(&self.workdir)
-            });
+            // Any other `cwd`, or one that does not resolve, is a card.
             let allowed = here
                 && (self.policy.allowed_by("Bash", &input).is_some()
                     || self.folder_rules.as_ref().is_some_and(|f| {
@@ -828,44 +1358,67 @@ impl Shared {
                 return (Some(json!({"decision": "accept"})), out);
             }
         }
-        let (tool, description, args) = match &command {
-            Some(c) => (
-                "Bash".to_string(),
-                p["reason"].as_str().unwrap_or("Run a command").to_string(),
-                c.clone(),
-            ),
-            None if method == "item/fileChange/requestApproval" => {
-                let changes = self
-                    .turn
-                    .as_ref()
-                    .and_then(|t| p["itemId"].as_str().and_then(|i| t.changes.get(i)))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let diffs = changes
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "{}\n{}",
-                            c["path"].as_str().unwrap_or(""),
-                            c["diff"].as_str().unwrap_or("")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (
-                    "Edit".to_string(),
-                    p["reason"].as_str().unwrap_or("Change files").to_string(),
-                    diffs,
-                )
-            }
-            None => (
-                "Bash".to_string(),
-                p["reason"].as_str().unwrap_or("Run a command").to_string(),
-                String::new(),
-            ),
+        // The arguments as JSON, the way the request card and the hub's approver read a call's,
+        // with what decides what the call does: a command's `cwd` outside the session's folder
+        // and the network access it asks for, each changed file's kind and the root a file
+        // change asks to write under. What hqc cannot put so is a bare string, which the hub reads
+        // as cut arguments and hands to the owner, never to its approver: input to a running
+        // command or a managed checkpoint (a `kind` other than `command`) as `<kind>: <command>`
+        // (prefixed, so that no input reads as JSON), a request with neither a command nor a host,
+        // a file change whose changes were not seen.
+        let reason = |default: &str| p["reason"].as_str().unwrap_or(default).to_string();
+        // A managed-network prompt: the host and protocol the call asks to reach.
+        let network = p["networkApprovalContext"]
+            .is_object()
+            .then(|| p["networkApprovalContext"].clone());
+        let (tool, description, args) = if method == "item/fileChange/requestApproval" {
+            let changes = p["itemId"]
+                .as_str()
+                .and_then(|i| self.changes.get(i))
+                .filter(|c| c.as_array().is_some_and(|a| !a.is_empty()));
+            // Writes under this root for the rest of the session, not only these files.
+            let root = p["grantRoot"].as_str().filter(|r| !r.is_empty());
+            let args = match (changes, root) {
+                (Some(changes), _) => {
+                    let mut args = change_args(changes);
+                    args["diff"] = json!(change_diffs(changes));
+                    if let Some(root) = root {
+                        args["grant_root"] = json!(root);
+                    }
+                    args.to_string()
+                }
+                (None, Some(root)) => {
+                    format!("changes not known; writes under {root} for the rest of the session")
+                }
+                (None, None) => "changes not known".to_string(),
+            };
+            ("Edit".to_string(), reason("Change files"), args)
+        } else {
+            let kind = p["kind"].as_str().filter(|k| *k != "command");
+            let what = if command.is_none() && network.is_some() {
+                "Reach a host over the network"
+            } else {
+                "Run a command"
+            };
+            let args = match (&command, kind) {
+                (Some(c), None) => {
+                    let mut args = json!({ "command": script.as_deref().unwrap_or(c) });
+                    if !in_workdir && !p["cwd"].is_null() {
+                        args["cwd"] = p["cwd"].clone();
+                    }
+                    if let Some(network) = network {
+                        args["network"] = network;
+                    }
+                    args.to_string()
+                }
+                (Some(c), Some(kind)) => format!("{kind}: {c}"),
+                // A network approval comes without a command: the host is all it asks for.
+                (None, _) => match network {
+                    Some(network) => json!({ "network": network }).to_string(),
+                    None => "command not known".to_string(),
+                },
+            };
+            ("Bash".to_string(), reason(what), args)
         };
         let request_id = Uuid::now_v7().to_string();
         let opt = |id: &str, label: &str, canonical| ApprovalOption {
@@ -874,6 +1427,7 @@ impl Shared {
             canonical,
             grant: None,
         };
+        let (thread, subagent) = self.requester(p).unzip();
         out.push(self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
             tool,
@@ -896,7 +1450,7 @@ impl Shared {
             reason: None,
             display_name: None,
             human_only: false,
-            subagent: None,
+            subagent,
             approver_mode: false,
             ask_rule: false,
             safety_check: false,
@@ -908,6 +1462,7 @@ impl Shared {
             Asked {
                 rpc_id,
                 kind: AskedKind::Approval,
+                thread,
             },
         );
         (None, out)
@@ -944,19 +1499,21 @@ impl Shared {
             })
             .collect();
         let request_id = Uuid::now_v7().to_string();
+        let (thread, subagent) = self.requester(p).unzip();
         let ev = self.event(EventKind::ClarifyRequest {
             request_id: request_id.clone(),
             questions,
             server: None,
             message: None,
             url: None,
-            subagent: None,
+            subagent,
         });
         self.asked.insert(
             request_id,
             Asked {
                 rpc_id,
                 kind: AskedKind::Input,
+                thread,
             },
         );
         vec![ev]
@@ -1013,6 +1570,7 @@ impl Shared {
             return cancelled(self, "that hqc cannot show");
         };
         let request_id = Uuid::now_v7().to_string();
+        let (thread, subagent) = self.requester(p).unzip();
         let kind = EventKind::ClarifyRequest {
             request_id: request_id.clone(),
             questions,
@@ -1030,7 +1588,7 @@ impl Shared {
                     }
                 }),
             url,
-            subagent: None,
+            subagent,
         };
         if serde_json::to_vec(&kind).map_or(0, |v| v.len()) > ELICITATION_LIMIT {
             return cancelled(self, "too large for hqc to show");
@@ -1041,6 +1599,7 @@ impl Shared {
             Asked {
                 rpc_id,
                 kind: AskedKind::Elicitation { fields, link },
+                thread,
             },
         );
         (None, vec![ev])
@@ -1100,6 +1659,7 @@ impl Shared {
         options.push(opt("decline", "Deny", ApprovalCanonical::Deny));
         let params = &meta["tool_params"];
         let request_id = Uuid::now_v7().to_string();
+        let (thread, subagent) = self.requester(p).unzip();
         let ev = self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
             tool,
@@ -1116,7 +1676,7 @@ impl Shared {
             reason: None,
             display_name: None,
             human_only: false,
-            subagent: None,
+            subagent,
             approver_mode: false,
             ask_rule: false,
             safety_check: false,
@@ -1128,6 +1688,7 @@ impl Shared {
             Asked {
                 rpc_id,
                 kind: AskedKind::McpApproval,
+                thread,
             },
         );
         (None, vec![ev])
@@ -1156,19 +1717,145 @@ fn elicitation_answer(
     }
 }
 
-fn change_paths(changes: &Value) -> String {
-    changes
+/// A file change's arguments, as the feed and the request card read an Edit's: the first changed
+/// file as `file_path`, every one in `paths` when there are several.
+fn change_args(changes: &Value) -> Value {
+    let paths: Vec<&str> = changes
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .filter_map(|c| c["path"].as_str())
+        .collect();
+    let mut args = json!({ "file_path": paths.first().copied().unwrap_or("") });
+    if paths.len() > 1 {
+        args["paths"] = json!(paths);
+    }
+    args
+}
+
+/// A file change's diffs as text, each file's under a line naming what it does to the file:
+/// `Add <path>`, `Delete <path>`, `Update <path>`, `Update <path>, moved to <move_path>`.
+fn change_diffs(changes: &Value) -> String {
+    changes
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|c| {
+            let path = c["path"].as_str().unwrap_or("");
+            let kind = &c["kind"];
+            let head = match kind["type"].as_str() {
+                Some("add") => format!("Add {path}"),
+                Some("delete") => format!("Delete {path}"),
+                Some("update") => match kind["move_path"].as_str().filter(|m| !m.is_empty()) {
+                    Some(to) => format!("Update {path}, moved to {to}"),
+                    None => format!("Update {path}"),
+                },
+                _ => path.to_string(),
+            };
+            format!("{head}\n{}", c["diff"].as_str().unwrap_or(""))
+        })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join("\n")
+}
+
+/// A finished `webSearch` item's arguments, as the feed reads a call's (SPEC §8.6): an opened
+/// page's `url`; a search's `query`, with its `queries` when there are several; else the item's
+/// `query`, which for a find in a page is Codex's own "'<pattern>' in <url>".
+fn web_search_args(item: &Value) -> Value {
+    let a = &item["action"];
+    let filled = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let query = filled(&item["query"]);
+    match a["type"].as_str() {
+        Some("openPage") => match filled(&a["url"]).or(query) {
+            Some(url) => json!({ "url": url }),
+            None => json!({}),
+        },
+        Some("search") => {
+            let queries: Vec<&str> = a["queries"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let mut v = json!({ "query": filled(&a["query"]).or(query).unwrap_or_default() });
+            if queries.len() > 1 {
+                v["queries"] = json!(queries);
+            }
+            v
+        }
+        _ => match query {
+            Some(q) => json!({ "query": q }),
+            None => json!({}),
+        },
+    }
+}
+
+/// A finished `webSearch` item's result: how many results, then each as "title — url" (a title
+/// or a URL alone when it has only that), a title on one line; "No results" without any.
+fn web_search_results(results: &Value) -> String {
+    let list = results.as_array().map(Vec::as_slice).unwrap_or_default();
+    if list.is_empty() {
+        return "No results".into();
+    }
+    let mut out = format!(
+        "{} result{}",
+        list.len(),
+        if list.len() == 1 { "" } else { "s" }
+    );
+    for r in list {
+        let title = r["title"]
+            .as_str()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|t| !t.is_empty());
+        let url = r["url"].as_str().filter(|u| !u.is_empty());
+        let line = match (title, url) {
+            (Some(t), Some(u)) => format!("{t} — {u}"),
+            (Some(t), None) => t,
+            (None, Some(u)) => u.to_string(),
+            (None, None) => continue,
+        };
+        out.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
+/// A request Codex retries, from its `error`: "Reconnecting... 2/5" (its own text) and the HTTP
+/// status of the stream that broke; `None` without the count.
+fn codex_retry(error: &Value) -> Option<ApiRetry> {
+    let (attempt, max) = error["message"]
+        .as_str()?
+        .split_whitespace()
+        .next_back()?
+        .split_once('/')?;
+    Some(ApiRetry {
+        attempt: attempt.parse().ok()?,
+        max_retries: max.parse().ok()?,
+        retry_delay_ms: 0,
+        error_status: error["codexErrorInfo"]["responseStreamDisconnected"]["httpStatusCode"]
+            .as_u64()
+            .and_then(|s| u16::try_from(s).ok()),
+    })
+}
+
+/// Codex's limits before it reported any.
+fn no_limits() -> Limits {
+    Limits {
+        runtime: Some(Runtime::Codex),
+        five_hour: None,
+        seven_day: None,
+        status: None,
+        rate_limit_type: None,
+        resets_at: None,
+    }
 }
 
 struct SessionHandler {
     shared: Arc<Mutex<Shared>>,
+    rpc: Arc<Rpc>,
 }
 
 impl SessionHandler {
@@ -1183,6 +1870,7 @@ impl SessionHandler {
 #[async_trait]
 impl Handler for SessionHandler {
     async fn request(&self, rpc: &Arc<Rpc>, id: Value, method: &str, params: Value) {
+        self.shared.lock().unwrap().child_turn(&params);
         match method {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let (answer, events) =
@@ -1214,8 +1902,28 @@ impl Handler for SessionHandler {
     }
 
     async fn notification(&self, method: &str, params: Value) {
-        let events = self.shared.lock().unwrap().notification(method, &params);
+        let (events, read_limits) = {
+            let mut s = self.shared.lock().unwrap();
+            let events = s.notification(method, &params);
+            (events, std::mem::take(&mut s.read_limits))
+        };
         self.send(events).await;
+        if read_limits {
+            // Its answer comes through this reader: it is awaited apart.
+            let (rpc, shared) = (self.rpc.clone(), self.shared.clone());
+            tokio::spawn(async move {
+                match rpc.request("account/rateLimits/read", Value::Null).await {
+                    Ok(r) => {
+                        let (limits, sink) = {
+                            let mut s = shared.lock().unwrap();
+                            (s.read_rate_limits(&r), s.events.clone())
+                        };
+                        let _ = sink.send(AdapterEvent::Limits(limits)).await;
+                    }
+                    Err(e) => tracing::info!("account/rateLimits/read: {e}"),
+                }
+            });
+        }
     }
 }
 
@@ -1308,12 +2016,19 @@ impl CodexAdapter {
             sent_mode: None,
             model: spec.model.clone(),
             sent_model: None,
+            activity: None,
+            compaction: None,
+            limits: no_limits(),
+            read_limits: false,
+            children: Vec::new(),
+            changes: HashMap::new(),
         }));
         let reader = tokio::spawn(read_loop(
             spawned.stdout,
             rpc.clone(),
             Arc::new(SessionHandler {
                 shared: shared.clone(),
+                rpc: rpc.clone(),
             }),
         ));
         if let Some(stderr) = spawned.stderr {
@@ -1343,7 +2058,11 @@ impl CodexAdapter {
                 let st = exit.await;
                 gone.store(true, Ordering::SeqCst);
                 rpc.close();
-                let cancels = shared.lock().unwrap().cancel_asked(CancelReason::Stopped).1;
+                let cancels = shared
+                    .lock()
+                    .unwrap()
+                    .cancel_asked(CancelReason::Stopped, |_| true)
+                    .1;
                 for e in cancels {
                     let _ = events.send(e).await;
                 }
@@ -1602,7 +2321,7 @@ impl Adapter for CodexAdapter {
                 text: String::new(),
                 thinking: String::new(),
                 tools: HashMap::new(),
-                changes: HashMap::new(),
+                model: None,
             });
             (params, sending)
         };
@@ -1707,7 +2426,8 @@ impl Adapter for CodexAdapter {
         };
         let (thread, turn, answers, cancels) = {
             let mut s = run.shared.lock().unwrap();
-            let (answers, cancels) = s.cancel_asked(CancelReason::Stopped);
+            // A subagent's requests stay: Stop ends the session's turn.
+            let (answers, cancels) = s.cancel_asked(CancelReason::Stopped, |a| a.thread.is_none());
             (
                 s.thread.clone(),
                 s.turn.as_ref().and_then(|t| t.id.clone()),
@@ -1749,6 +2469,43 @@ impl Adapter for CodexAdapter {
                 });
             }
         }
+        Ok(())
+    }
+
+    /// A subagent's ■ (SPEC §8.6): its open requests are answered `cancel`, as [`Self::stop`]
+    /// answers the session's, then `turn/interrupt` of its turn; its `turn/completed`
+    /// (`interrupted`) ends its row as stopped.
+    async fn stop_task(&mut self, task_id: &str) -> anyhow::Result<()> {
+        let Some(run) = &self.run else {
+            return Ok(());
+        };
+        let (turn, answers, cancels) = {
+            let mut s = run.shared.lock().unwrap();
+            let Some(c) = s.children.iter().find(|c| c.thread == task_id && c.running) else {
+                return Ok(());
+            };
+            let turn = c
+                .turn
+                .clone()
+                .context("the subagent's turn is not known yet")?;
+            let (answers, cancels) = s.cancel_asked(CancelReason::Stopped, |a| {
+                a.thread.as_deref() == Some(task_id)
+            });
+            (turn, answers, cancels)
+        };
+        tracing::info!(session_id = %self.session_id, ?task_id, "stopping a subagent");
+        for (id, a) in answers {
+            run.rpc.respond(id, a).await;
+        }
+        for e in cancels {
+            let _ = self.events.send(e).await;
+        }
+        self.timed(
+            "turn/interrupt",
+            json!({"threadId": task_id, "turnId": turn}),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("turn/interrupt: {e}"))?;
         Ok(())
     }
 

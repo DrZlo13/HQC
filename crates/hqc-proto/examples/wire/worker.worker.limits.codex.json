@@ -1,0 +1,11 @@
+{
+  "id": "w-41",
+  "type": "worker.limits",
+  "payload": {
+    "runtime": "codex",
+    "seven_day": {
+      "utilization": 0.35,
+      "resets_at": 1796918200
+    }
+  }
+}

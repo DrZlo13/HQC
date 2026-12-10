@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.344, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
+Version 0.345, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1388,7 +1388,8 @@ MCP calls (worker → hub → worker):
   (moved, not moved, refused) is only in the worker's log.
 - `session.stop_task` {session_id, task_id} → `ack` (since 0.161) — stop the agent's task
   `task_id` alone: the turn and the other tasks go on (Claude Code: the `stop_task` control
-  request, §8.1). The client sends a `stoppable` row of the session's `subagents.live` (§4).
+  request, §8.1; Codex, since 0.345: `turn/interrupt` of the subagent's turn, §8.6). The client
+  sends a `stoppable` row of the session's `subagents.live` (§4).
   Like `session.kill` it is acked also when no agent runs; what the runtime answers (stopped,
   refused) is only in the worker's log, and the task's end comes as any end of it.
 - `session.withdraw` {request_id, session_id, event_id} → `result {request_id, withdrawn}`
@@ -1977,15 +1978,18 @@ MCP calls (worker → hub → worker):
   the CLI, so the server's instructions reach the agent's context; `tools/list` the server's
   tools (cached the same way, all pages); `tools/call` goes to the server in the MCP session of
   this session and server (below). The relay answers `ping` itself.
-- `worker.limits` {five_hour?, seven_day?, status?, rate_limit_type?, resets_at?} → `ack {}`
-  (since 0.81) — the usage limits of the account the worker's agents run on, each window
+- `worker.limits` {runtime?, five_hour?, seven_day?, status?, rate_limit_type?, resets_at?} →
+  `ack {}` (since 0.81) — the usage limits of the account the worker's agents run on, each window
   `{utilization (0..1), resets_at (Unix seconds)}`: the 5-hour window ("Current session" of
   Claude Code's `/usage`) and the 7-day window of all models; since 0.179 the limit the account
   is nearest to: `status` (`allowed`, `allowed_warning`, `rejected`), which limit it is
   (`rate_limit_type`: `five_hour`, `seven_day`, `seven_day_opus`, …) and when it resets
   (`resets_at`). Sent whenever the runtime reports them (Claude Code: every
-  `rate_limit_event`, §8.1). The hub keeps the latest per worker in memory, with when it came,
-  and shows it in `GET /api/workers`; after a hub restart there is none until the next turn.
+  `rate_limit_event`, §8.1; Codex: `account/rateLimits/updated`, §8.6). Since 0.345 `runtime`
+  names whose account they are: `codex` for the worker's Codex account; absent — Claude Code's,
+  as from an older worker. The hub keeps the latest per worker and runtime in memory, with when
+  it came, and shows it in `GET /api/workers`; after a hub restart there is none until the next
+  turn.
 - `session.subagent_leftovers` {session_id, subagent, ended_s, commands[{task_id, description,
   running_s}]} → `ack {}` (since 0.203) — a subagent of the session's agent ended a while ago and
   commands it started still run (Claude Code: §8.1): `subagent` is its task, `ended_s` how many
@@ -2943,8 +2947,10 @@ the rest is marked "later"):
   | offline | revoked, revoked_at?, last_seen?, system_session_id, limits, ...}` (§3 Worker);
   `limits` (since 0.81) — `{five_hour?, seven_day?, status?, rate_limit_type?, resets_at?,
   reported_at}` of the latest `worker.limits` (§5.4; the three since 0.179), `null` while there
-  is none. The menu of the chat header's model pill shows them for the session's worker under its
-  items: a bar, the share used and when it resets. Since 0.179 the chat also reads them when it opens and
+  is none; `codex_limits` (since 0.345) — the same of the latest `worker.limits` with `runtime:
+  codex` (§5.4), the worker's Codex account. The menu of the chat header's model pill shows
+  them for the session's worker under its items: a bar, the share used and when it resets.
+  Since 0.179 the chat also reads them when it opens and
   whenever the session's state changes, and shows a bar above the input, worded as the VS Code
   tab words it; unlike the tab, which shows the share only once the status is `allowed_warning`,
   at 70 % of either window (since 0.190 `limit_notice_percent` of `/api/me`, the hub's
@@ -2955,10 +2961,12 @@ the rest is marked "later"):
   nothing for a limit or a window whose reset time has passed (the hub
   keeps the last report, and a new one comes with the next turn), nor in a session on a provider
   (its model does not run on the subscription the limits are of), nor (since 0.284) in a session
-  of an ACP agent or Codex (another account). Since 0.284 the bar of a share (not of a hit limit)
-  has a × that hides it on that device until the window's next step: the share, then every 5 %
+  of an ACP agent (another account); a Codex session's bar (since 0.345) reads `codex_limits`.
+  Since 0.284 the bar of a share (not of a hit limit) has a × that hides it on that device until
+  the window's next step: the share, then every 5 %
   above it, then 98 % and 99 %; another window, a reset or a hit limit shows it again (the device
-  keeps the window, its reset and the step dismissed, per worker).
+  keeps the window, its reset and the step dismissed, per worker, since 0.345 per worker and
+  account).
   `GET /api/workers/enroll/{code}` → `{name, os, created_at, country?, replaceable?}`
   (`EnrollInfo`; `country` is `CF-IPCountry` of the `enroll` request, absent with
   `HQC_CLIENT_IP_HEADER`, §5.1; `replaceable`: §5.1, workers
@@ -8210,17 +8218,70 @@ Turns: `turn/start` per input (`ack` once sent); `turn/completed` ends it: `comp
 one if text was written), `failed` → a runtime message with Codex's error (`unauthorized`:
 `agent_signed_out`). Items: `item/agentMessage/delta` → `agent.delta`, reasoning summaries →
 thinking, `commandExecution` → `tool.call` `Bash` and its output, `fileChange` → `Edit` and its
-diffs, `mcpToolCall` → `mcp__<server>__<tool>`, `webSearch`; a `Bash` call's `args_preview` is
-the script of Codex's `/bin/zsh -lc '<script>'` wrapper (since 0.297; the whole line when it is not
-such a wrapper, `permissions::shell_script`), and a result's `duration_ms` is the completed item's
-`durationMs`, else the time since `item/started`; `turn/plan/updated` → `tasks`;
-`thread/tokenUsage/updated` → `usage` (the last response's tokens, the context and the model's
-window, the thread's total); `thread/name/updated` → the runtime title. A notification of
-another thread (a subagent's) is not the session's. An input written during a turn goes in by
+diffs (each under a line naming the file's kind, as on its card below), `mcpToolCall` →
+`mcp__<server>__<tool>`, `webSearch` → `WebSearch`. A call's `args_preview` is JSON, as the client
+reads Claude Code's (since 0.345; before, a bare string, and the feed line
+showed only the tool's name): a `Bash` call's `{"command"}` holds the script of Codex's
+`/bin/zsh -lc '<script>'` wrapper (since 0.297; the whole line when it is not such a wrapper,
+`permissions::shell_script`), an `Edit` call's `{"file_path"}` the first path it changes, with
+`"paths"` all of them when there are several. Codex starts a web search empty and fills it at its
+end, so (since 0.345) its call goes at its `item/completed`, with its result: `{"query"}` of a
+search (`"queries"` too when it ran several), `{"url"}` of an opened page, else Codex's own `query`
+(a find in a page: `'<pattern>' in <url>`); the result "N results" and a line "title — url" per
+result, or "No results". A result's `duration_ms` is the completed item's `durationMs`, else the
+time since `item/started`; `turn/plan/updated` → `tasks`; `thread/tokenUsage/updated` → `usage` (the
+last response's tokens, the context and the model's window, the thread's total);
+`thread/name/updated` → the runtime title. Since 0.345, as Claude Code's (§8.1): a
+`contextCompaction` item is the `compacting` activity from its start, then at its end
+`system context_compacted` "Context compacted" with
+`compaction {trigger: auto, pre_tokens, post_tokens}` (Codex's last count before it and its count of
+the compacted history, which comes before the item ends; Codex sends no summary); an `error` Codex
+retries ("Reconnecting... 2/5") is the `retrying` activity with
+`{attempt, max_retries, retry_delay_ms: 0, error_status}` (the HTTP status of the stream that
+broke), until the next delta, item or the turn's end, while one without a count and one it does not
+retry (a failed `turn/completed` follows) are only logged; a `warning` or a `guardianWarning` is a
+`system runtime_notice` line during a turn and only logged outside one, a `configWarning` and a
+`deprecationNotice` (sent at each start) only logged; `model/rerouted` is `system model_fallback`
+"<from> → <to>: <reason>", and the turn's `usage` names the model it went to. An input written during a turn goes in by
 `turn/steer` with the running turn's id (`InputAccepted` with `joined`); a refused steer (the
 turn ended, a review or compaction runs) leaves it queued. Stop is `turn/interrupt`. A
 `turn/steer` or `turn/interrupt` not answered in 10 s ends the process (T3 Code's wedged
 App Server); the next input starts it again.
+
+Limits (since 0.345): `account/rateLimits/updated` (no thread; Codex sends it with its token
+counts) of the `codex` limit goes as `worker.limits` with `runtime: codex` (§5.4). An update may
+leave values out, which, as Codex asks, keeps what an earlier one said: the worker merges them. A
+window goes by its `windowDurationMins`: 300 → `five_hour`, 10080 → `seven_day` (another length,
+or a window without `resetsAt`, is left out), `usedPercent` / 100 as its `utilization` (more than
+1 when Codex says more than 100). A `rateLimitReachedType` makes `status` `rejected`, with that
+type as `rate_limit_type` and the reset of the fullest window used up as `resets_at`. An update
+without it while `status` is `rejected` does not clear it (an absent value keeps the old one): the
+worker reads `account/rateLimits/read` and sends its whole answer in place of what it merged, so
+`rejected` goes once Codex's own state no longer names a reached limit.
+
+Subagents (since 0.345): Codex 0.172 runs a subagent as a thread of its own on the same App Server,
+and the connection gets that thread's notifications and requests too (they carry its
+`threadId`); the session's thread gets `subAgentActivity` items for it (and `collabAgentToolCall`
+for a `wait`, not shown). `started` (its `id` is
+Codex's spawn call) is an `Agent` call with `{"description": the last segment of agentPath,
+"agent_path", "run_in_background": true, "model"?}` and the result "Async agent launched
+successfully.\nagentId: <thread>", as Claude Code answers a background one, and the subagent's
+row in `subagents.live` (`task_id` its thread, `kind: agent`, `stoppable`) with
+`session.state.subagents`: what it does from its thread's tool items (`Running <the script's
+first line>`, `Editing <path>`, `mcp__<server>__<tool>`, `Searching the web`), how many, its
+thread's tokens and how long it runs. Its thread's `turn/completed` ends it: `system
+task_notification` (§8.1) with the `call_id` of its `Agent` call, `task_id` its thread, `status`
+`completed`, `failed` (its error as the text) or `stopped` (`interrupted`), its last agent
+message as the text and `usage {total_tokens, tool_uses, duration_ms}` once its tokens are known.
+`subAgentActivity` `completed` (id `subagent-completed-<its turn>`) is the same end, as a fallback,
+`interrupted` an end as `stopped`, and a turn of its thread after its end a new row. Its thread's
+text is not the session's. A request of its thread is a card naming it
+(`subagent`, §4), which stays open past the session's turn and its Stop. Its ■
+(`session.stop_task`, §5.3) answers its open requests `cancel` and sends `turn/interrupt` with its
+thread and its turn (from its thread's `turn/started`, or, when that came before `started`, from the
+`turnId` of its thread's next notification or request); Codex ends that turn `interrupted`, the
+row ends as `stopped`, and the session's turn goes on. A command it was running Codex lets run to
+its end.
 
 Approvals: `item/commandExecution/requestApproval` carries the command as Codex's argv
 shell-quoted (`/bin/zsh -lc 'cargo test && git push'`); `command` is optional (a network approval
@@ -8237,7 +8298,23 @@ hqc's folder rules accept a command without one only when its `cwd`, resolved, i
 workspace's root (a symlink or `..` out of it, an unresolvable `cwd` or none: a card); otherwise, and for
 `item/fileChange/requestApproval` (the item's diffs on the card), a card with Codex's decisions:
 Allow (`accept`), Allow for this session (`acceptForSession`), Deny (`decline`), Deny and stop
-(`cancel`). `item/tool/requestUserInput` → `clarify.request`.
+(`cancel`). The card's `args_preview` is JSON, as a call's (since 0.345; before, a bare string, which
+the card showed as Codex's reason alone and the hub's approver read as cut arguments, §7.2), with
+what decides what the call does: a command's `{"command"}` with the script and `"cwd"` when it is
+not the session's folder (resolved, as above; the workspace's root is not the session's folder when
+the session works in a folder inside it; a request without a `cwd` has none) and `"network"`
+`{host, protocol}` when Codex asks for network access (`networkApprovalContext`; a network approval
+without a command is `{"network"}` alone), a file change's
+`{"file_path", "paths"?, "diff", "grant_root"?}` with each file's diff under a line naming its kind:
+`Add <path>`, `Delete <path>`, `Update <path>` or `Update <path>, moved to <path>`, and the root
+Codex asks to write under for the rest of the session (`grantRoot`). What JSON cannot say goes as a
+bare string, which the hub reads as cut arguments, so the request goes to the owner, not to an
+approver: a command of another `kind` than `command` (`writeStdin`, input to a running command;
+`humanCommand`) as `<kind>: <command>`, a request with neither a command nor a host as "command not
+known", a file change whose changes the worker did not see (no `item/started` of its item) as
+"changes not known", with "; writes under <root> for the rest of the session" when it has a
+`grantRoot`.
+`item/tool/requestUserInput` → `clarify.request`.
 
 MCP requests (since 0.286; before, every one was declined, so in Ask and Auto every tool call of
 hqc's own servers failed with "user rejected MCP tool call"): Codex asks to approve an MCP tool
@@ -8254,13 +8331,14 @@ questions read from `requestedSchema` as for Claude Code (§8.1, #105), answered
 typed `content`, `decline` or `cancel`; a link (`mode: url`) shows its `url` and is answered
 without `content`; any other form, one the card cannot ask or one too large is answered `cancel`
 with `system elicitation_unsupported`.
-Open requests are cancelled at the end of a turn, at Stop and when the process ends; one Codex
-settles itself (`serverRequest/resolved`) loses its card.
+Open requests are cancelled at the end of a turn, at Stop and when the process ends, a
+subagent's (since 0.345) at its ■ and when the process ends; one Codex settles itself
+(`serverRequest/resolved`) loses its card.
 
-Not used yet: the account's rate limits (`account/rateLimits/*`: `worker.limits` is the worker's
-Claude Code account), sign-in from hqc (`chatgptDeviceCode`), `thread/fork`, the subagents'
-threads, side questions, quiet input, moves to another worker (§8.1; a move within the worker
-is above), the mirror and providers.
+Not used yet: sign-in from hqc (`chatgptDeviceCode`), `thread/fork`, a subagent's task (Codex
+sends it encrypted), its history (`hqc_read` with `subagent`, the panel of its row), Codex's
+`collabAgentToolCall` (`wait` on a subagent shows nothing), side questions, quiet input, moves
+to another worker (§8.1; a move within the worker is above), the mirror and providers.
 
 ## 9. Mirror and import of Claude Code sessions
 
@@ -11013,6 +11091,31 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.344 → 0.345 (Codex in the feed: web search, compaction, errors, limits, subagents)
+The chat of a Codex session showed a web search with empty arguments and no result, and nothing of a
+compaction, a retried request, a warning, the account's limits or a subagent. §8.6: a call's
+`args_preview` is JSON as the client reads Claude Code's (`Bash` `{"command"}`, `Edit`
+`{"file_path", "paths"?}`); a web search is one `WebSearch` call at its end with its query and
+results; a compaction is the `compacting` activity and `system context_compacted`; a retried request
+is the `retrying` activity, a warning `system runtime_notice`, a rerouted model `system
+model_fallback`; a subagent is an `Agent` call launched in the background, a row of `subagents.live`
+fed by its thread's notifications, its end a `system task_notification`, its requests name it and
+outlive the turn, and its ■ interrupts its turn (§5.3); its row opens no history panel (the
+history is read from a Claude Code transcript). An approval card's `args_preview` is JSON too, so
+the card shows the command and the hub's approver no longer hands every Codex request to the owner
+as cut; so that it decides what the call does, a command's card carries its `cwd` when it is not
+the session's folder and the host it asks to reach (a network approval without a command, the
+host alone), a file change's diff names each file's kind (Add, Delete, Update, moved to) and its
+card the root it asks to write under, and a command of another `kind` (`writeStdin`,
+`humanCommand`), a request with neither a command nor a host and a file change whose changes are
+not known (with the root it asks for) go as a bare string, read as cut, to the owner. §5.4:
+`worker.limits` gains `runtime` (absent: Claude Code); Codex's limits go with `runtime: codex`.
+§6: `GET /api/workers` lists them as `codex_limits`, apart from `limits`, and a Codex session's
+bar reads them, dismissed per account;
+a reached Codex limit goes when an update no longer names it and `account/rateLimits/read` says
+so.
+Upgrade the hub first: an older hub keeps one record per worker, which Codex's limits would replace;
+an older worker sends no `runtime`, read as Claude Code's.
 ### 0.343 → 0.344 (mute a session, mark as read and as unread from its row)
 The owner could not quiet a session or clear its unread mark without opening the chat. §3
 SessionMute, hub migration `0078_session_mutes`: `PUT/DELETE /api/sessions/{id}/mute`, `muted_at?`

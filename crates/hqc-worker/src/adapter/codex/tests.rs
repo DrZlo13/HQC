@@ -1,17 +1,24 @@
 //! The Codex adapter against a fake App Server over in-memory pipes (schema of Codex 0.172.0).
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hqc_proto::event::{ApprovalCanonical, EventKind};
-use hqc_proto::frame::{PermissionMode, Runtime, SessionInput};
+use hqc_proto::event::{
+    ApiRetry, ApprovalCanonical, ContextCompacted, EventKind, LiveKind, LiveSubagent,
+    RequestSubagent, SessionState, TaskUsage,
+};
+use hqc_proto::frame::{Activity, LimitWindow, Limits, PermissionMode, Runtime, SessionInput};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use super::*;
+use crate::adapter::claude_code::engine::{
+    CONTEXT_COMPACTED, CONTEXT_COMPACTED_TEXT, MODEL_FALLBACK, RUNTIME_NOTICE, TASK_NOTIFICATION,
+};
 use crate::adapter::claude_code::process::{ExitInfo, Spawned};
 
 #[derive(Clone, Default)]
@@ -54,6 +61,8 @@ impl Spawner for FakeCodex {
         tokio::spawn(async move {
             let mut lines = BufReader::new(agent_in).lines();
             let mut turns = 0;
+            // Frames a `play` turn sends once its server request of that id is answered.
+            let mut on_answer: HashMap<String, Vec<Value>> = HashMap::new();
             let play = async {
                 while let Ok(Some(line)) = lines.next_line().await {
                     let v: Value = serde_json::from_str(&line).unwrap();
@@ -77,6 +86,12 @@ impl Spawner for FakeCodex {
                                     "account": {"type": "chatgpt", "email": "a@b", "planType": "plus"}})
                             };
                             send(&mut out, reply(account)).await
+                        }
+                        Some("account/rateLimits/read") => {
+                            // The whole state: the reached limit is gone.
+                            let w = |used: i64, mins: i64, resets: i64| json!({"usedPercent": used, "windowDurationMins": mins, "resetsAt": resets});
+                            send(&mut out, reply(json!({"rateLimits": {"limitId": "codex", "primary": w(20, 300, 1796950000),
+                                "secondary": w(40, 10080, 1796918200), "rateLimitReachedType": null}, "rateLimitsByLimitId": null}))).await
                         }
                         Some("thread/start") => {
                             send(&mut out, reply(json!({"thread": {"id": "th1"}}))).await
@@ -137,6 +152,18 @@ impl Spawner for FakeCodex {
                                 send(&mut out, json!({"id": 900, "method": "item/fileChange/requestApproval",
                                     "params": {"threadId": "th1", "turnId": tid, "itemId": "f1", "startedAtMs": 1,
                                         "reason": "write outside the workspace", "grantRoot": "/etc"}})).await;
+                            } else if let Some(script) = text.strip_prefix("play ") {
+                                // `play {"frames": [...], "on_answer": {"<id>": [...]}}`: these
+                                // frames now, those once request <id> is answered.
+                                let script: Value = serde_json::from_str(script).unwrap();
+                                for f in script["frames"].as_array().unwrap() {
+                                    send(&mut out, f.clone()).await;
+                                }
+                                if let Some(m) = script["on_answer"].as_object() {
+                                    for (id, frames) in m {
+                                        on_answer.insert(id.clone(), frames.as_array().unwrap().clone());
+                                    }
+                                }
                             } else if text == "wait" {
                                 // Runs until interrupted.
                             } else {
@@ -162,11 +189,16 @@ impl Spawner for FakeCodex {
                         }
                         Some("turn/interrupt") => {
                             send(&mut out, reply(json!({}))).await;
-                            let tid = v["params"]["turnId"].clone();
-                            send(&mut out, note("turn/completed", json!({"threadId": "th1", "turn": {"id": tid, "items": [], "status": "interrupted"}}))).await;
+                            let (thread, tid) = (v["params"]["threadId"].clone(), v["params"]["turnId"].clone());
+                            send(&mut out, note("turn/completed", json!({"threadId": thread, "turn": {"id": tid, "items": [], "status": "interrupted"}}))).await;
                         }
                         None if id == json!(901) || id == json!(902) => {
                             send(&mut out, note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}}))).await;
+                        }
+                        None if on_answer.contains_key(&id.to_string()) => {
+                            for f in on_answer.remove(&id.to_string()).unwrap() {
+                                send(&mut out, f).await;
+                            }
                         }
                         None if id == json!(900) => {
                             let ok = v["result"]["decision"] != "decline";
@@ -482,7 +514,10 @@ async fn a_denied_command_is_declined_and_another_is_asked() {
     else {
         panic!("no card")
     };
-    assert_eq!(args_preview.as_deref(), Some("cargo build"));
+    assert_eq!(
+        args_preview.as_deref(),
+        Some(r#"{"command":"cargo build"}"#)
+    );
     assert_eq!(
         options
             .iter()
@@ -526,7 +561,7 @@ async fn a_command_card_shows_the_script_and_codexs_duration() {
     .await;
     assert!(kinds(&seen).iter().any(|k| matches!(
         k,
-        EventKind::ToolCall { tool, args_preview, .. } if tool == "Bash" && args_preview == "cargo test"
+        EventKind::ToolCall { tool, args_preview, .. } if tool == "Bash" && args_preview == r#"{"command":"cargo test"}"#
     )));
     let Some(EventKind::ApprovalRequest { request_id, .. }) =
         kinds(&seen).into_iter().last().cloned()
@@ -1117,4 +1152,981 @@ async fn in_auto_what_the_deny_rules_cannot_check_is_a_card() {
             "{cmd}"
         );
     }
+}
+
+/// A `play` turn's input: these frames at the turn's start, those once request `<id>` is
+/// answered.
+fn play(frames: Value, on_answer: Value) -> SessionInput {
+    input(&format!(
+        "play {}",
+        json!({"frames": frames, "on_answer": on_answer})
+    ))
+}
+
+fn calls_of<'a>(k: &[&'a EventKind], id: &str) -> Vec<(&'a str, Value)> {
+    k.iter()
+        .filter_map(|k| match k {
+            EventKind::ToolCall {
+                call_id,
+                tool,
+                args_preview,
+                ..
+            } if call_id == id => Some((
+                tool.as_str(),
+                serde_json::from_str(args_preview).unwrap_or(Value::Null),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn result_of<'a>(k: &[&'a EventKind], id: &str) -> Option<&'a str> {
+    k.iter().find_map(|k| match k {
+        EventKind::ToolResult {
+            call_id,
+            result_preview,
+            ..
+        } if call_id == id => Some(result_preview.as_str()),
+        _ => None,
+    })
+}
+
+fn systems<'a>(k: &[&'a EventKind], which: &str) -> Vec<&'a str> {
+    k.iter()
+        .filter_map(|k| match k {
+            EventKind::System { code, text, .. } if code == which => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_change_card_has_its_files_and_diffs_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    // Each file's diff names what the change does to it,
+    // so the hub's approver does not read a deletion or a move as an edit.
+    let args = card_args(
+        &s,
+        play(
+            json!([
+                note("item/started", json!({"threadId": "th1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "status": "inProgress",
+                    "changes": [{"path": "src/a.rs", "kind": {"type": "update", "move_path": null}, "diff": "-x\n+y"},
+                        {"path": "src/b.rs", "kind": {"type": "add"}, "diff": "+z"},
+                        {"path": "src/c.rs", "kind": {"type": "delete"}, "diff": "-old"},
+                        {"path": "src/d.rs", "kind": {"type": "update", "move_path": "src/e.rs"}, "diff": "-p\n+q"}]}})),
+                json!({"id": 900, "method": "item/fileChange/requestApproval",
+                    "params": {"threadId": "th1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1, "reason": "write"}}),
+            ]),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&args).unwrap(),
+        json!({"file_path": "src/a.rs", "paths": ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"],
+            "diff": "Update src/a.rs\n-x\n+y\nAdd src/b.rs\n+z\nDelete src/c.rs\n-old\nUpdate src/d.rs, moved to src/e.rs\n-p\n+q"})
+    );
+}
+
+/// The `args_preview` of the first card the turn of `inp` raises, in a fresh adapter.
+async fn card_args(s: &StartSpec, inp: SessionInput) -> String {
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, s).await;
+    ad.input(&inp).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    let Some(EventKind::ApprovalRequest { args_preview, .. }) =
+        kinds(&seen).into_iter().last().cloned()
+    else {
+        panic!("no card")
+    };
+    ad.kill().await.unwrap();
+    args_preview.unwrap()
+}
+
+/// A command's card names its `cwd` when it runs outside
+/// the session's folder, where the approver would otherwise read it as run inside.
+#[tokio::test]
+async fn a_command_card_names_a_cwd_outside_the_sessions_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    let args = card_args(&s, input("runat /elsewhere cargo build")).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&args).unwrap(),
+        json!({"command": "cargo build", "cwd": "/elsewhere"})
+    );
+}
+
+/// ... and not when it runs in the session's folder, nor when Codex names no `cwd`.
+#[tokio::test]
+async fn a_command_card_in_the_sessions_folder_has_no_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    let root = s.workdir.display().to_string();
+    for inp in [
+        format!("runat {root} cargo build"),
+        "run cargo build".into(),
+    ] {
+        let args = card_args(&s, input(&inp)).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&args).unwrap(),
+            json!({"command": "cargo build"}),
+            "{inp}"
+        );
+    }
+}
+
+/// Input to a running command is not a command the
+/// approver can read: its card's arguments are not JSON (the hub reads them as cut and asks the
+/// owner), also for an input that is JSON itself.
+#[tokio::test]
+async fn a_cards_input_to_a_running_command_is_not_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    let root = s.workdir.display().to_string();
+    let args = card_args(
+        &s,
+        play(
+            json!([{"id": 900, "method": "item/commandExecution/requestApproval",
+                "params": {"threadId": "th1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1,
+                    "command": "1\n", "cwd": root, "kind": "writeStdin"}}]),
+            json!({}),
+        ),
+    )
+    .await;
+    assert!(serde_json::from_str::<Value>(&args).is_err(), "{args}");
+    assert_eq!(args, "writeStdin: 1\n");
+}
+
+/// A card names the host a command asks to reach and the root a file change asks to write
+/// under for the rest of the session: both widen what the call does beyond its command or diff.
+#[tokio::test]
+async fn a_cards_network_access_and_write_root_are_in_its_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    let root = s.workdir.display().to_string();
+    let net = card_args(
+        &s,
+        play(
+            json!([{"id": 900, "method": "item/commandExecution/requestApproval",
+                "params": {"threadId": "th1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1,
+                    "command": "curl https://example.com", "cwd": root,
+                    "networkApprovalContext": {"host": "example.com", "protocol": "https"}}}]),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&net).unwrap(),
+        json!({"command": "curl https://example.com",
+            "network": {"host": "example.com", "protocol": "https"}})
+    );
+    let write = card_args(
+        &s,
+        play(
+            json!([
+                note("item/started", json!({"threadId": "th1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "status": "inProgress",
+                    "changes": [{"path": "src/a.rs", "kind": {"type": "add"}, "diff": "+z"}]}})),
+                json!({"id": 900, "method": "item/fileChange/requestApproval",
+                    "params": {"threadId": "th1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1, "grantRoot": "/etc"}}),
+            ]),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&write).unwrap(),
+        json!({"file_path": "src/a.rs", "diff": "Add src/a.rs\n+z", "grant_root": "/etc"})
+    );
+}
+
+/// A network approval comes without a command: its card's arguments are the host and protocol
+/// it asks to reach, not "command not known".
+#[tokio::test]
+async fn a_network_approval_without_a_command_names_its_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    let args = card_args(&s, input("net")).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&args).unwrap(),
+        json!({"network": {"host": "example.com", "protocol": "https"}})
+    );
+}
+
+/// A command in the workspace's root while the session works in a folder inside it names that
+/// `cwd`: the approver is told the session works in its own folder.
+#[tokio::test]
+async fn a_command_card_in_the_workspace_root_names_its_cwd_for_a_nested_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec(dir.path());
+    let sub = s.workspace.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    s.workdir = sub;
+    let root = s.workspace.display().to_string();
+    let args = card_args(&s, input(&format!("runat {root} cargo build"))).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&args).unwrap(),
+        json!({"command": "cargo build", "cwd": root})
+    );
+}
+
+/// A file change whose changes the worker did not see
+/// (none started, or none in it) has arguments that are neither JSON nor empty, which the hub
+/// reads as cut: the owner decides it, not the approver on an empty diff.
+#[tokio::test]
+async fn a_file_change_card_without_its_changes_is_not_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    let empty = play(
+        json!([
+            note("item/started", json!({"threadId": "th1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "status": "inProgress", "changes": []}})),
+            {"id": 900, "method": "item/fileChange/requestApproval",
+                "params": {"threadId": "th1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}},
+        ]),
+        json!({}),
+    );
+    // The root it asks to write under stays on the card the owner answers.
+    for (inp, want) in [
+        (
+            input("patch"),
+            "changes not known; writes under /etc for the rest of the session",
+        ),
+        (empty, "changes not known"),
+    ] {
+        let args = card_args(&s, inp).await;
+        assert!(serde_json::from_str::<Value>(&args).is_err(), "{args}");
+        assert_eq!(args, want);
+    }
+}
+
+/// A subagent's file change that starts before the
+/// session's `started` item makes the subagent known still gives its card its files.
+#[tokio::test]
+async fn a_subagents_file_change_started_before_it_is_known_is_on_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&play(
+        json!([
+            kid("item/started", json!({"turnId": "kt1", "item": {"type": "fileChange", "id": "kf1", "status": "inProgress",
+                "changes": [{"path": "src/c.rs", "kind": {"type": "update"}, "diff": "-a\n+b"}]}})),
+            agent_item("item/completed", "call_sp1", "started"),
+            {"id": 903, "method": "item/fileChange/requestApproval",
+                "params": {"threadId": "kid", "turnId": "kt1", "itemId": "kf1", "startedAtMs": 1, "reason": "write"}},
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    let Some(EventKind::ApprovalRequest {
+        args_preview,
+        subagent,
+        ..
+    }) = kinds(&seen).into_iter().last().cloned()
+    else {
+        panic!("no card")
+    };
+    assert_eq!(subagent.map(|s| s.task_id), Some("kid".to_string()));
+    assert_eq!(
+        serde_json::from_str::<Value>(args_preview.as_deref().unwrap()).unwrap(),
+        json!({"file_path": "src/c.rs", "diff": "Update src/c.rs\n-a\n+b"})
+    );
+    ad.kill().await.unwrap();
+}
+
+/// A subagent's name from its `agentPath` is bounded and
+/// has no NUL, on its call and its row, as the Claude Code adapter's.
+#[tokio::test]
+async fn a_subagents_name_is_bounded_and_has_no_nul() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let name = format!("a\u{0}{}", "é".repeat(299));
+    ad.input(&play(
+        json!([note("item/completed", json!({"threadId": "th1", "turnId": "u1", "item": {"type": "subAgentActivity",
+            "id": "call_sp1", "kind": "started", "agentThreadId": "kid", "agentPath": format!("/root/{name}")}}))]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(
+        &mut rx,
+        |e| matches!(e, AdapterEvent::LiveSubagents(r) if !r.is_empty()),
+    )
+    .await;
+    let k = kinds(&seen);
+    let (_, args) = calls_of(&k, "call_sp1").pop().expect("the Agent call");
+    let Some(AdapterEvent::LiveSubagents(rows)) = seen.last() else {
+        panic!("no row")
+    };
+    for d in [
+        args["description"].as_str().unwrap(),
+        rows[0].description.as_str(),
+    ] {
+        assert!(d.len() <= 200, "{} bytes", d.len());
+        assert!(!d.contains('\0'), "{d:?}");
+        assert!(d.starts_with("a\u{FFFD}é"), "{d:?}");
+    }
+    assert!(!args["agent_path"].as_str().unwrap().contains('\0'));
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_web_search_is_one_call_with_its_query_and_results_and_a_change_names_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let ws = |id: &str, query: &str, action: Value, results: Value| json!({"type": "webSearch", "id": id, "query": query, "action": action, "results": results});
+    let item = |method: &str, item: Value| {
+        note(
+            method,
+            json!({"threadId": "th1", "turnId": "u1", "item": item}),
+        )
+    };
+    ad.input(&play(
+        json!([
+            // Codex starts a search empty and fills it at its end.
+            item("item/started", ws("ws1", "", Value::Null, Value::Null)),
+            item("item/completed", ws("ws1", "tokio select", json!({"type": "search", "query": "tokio select", "queries": ["tokio select", "tokio::select! docs"]}),
+                json!([{"type": "web", "title": "Tokio\n  select", "url": "https://tokio.rs/select"}, {"type": "web", "title": "", "url": "https://docs.rs/tokio"}, {"type": "web"}]))),
+            item("item/started", ws("ws2", "", Value::Null, Value::Null)),
+            item("item/completed", ws("ws2", "'select!' in https://tokio.rs", json!({"type": "findInPage", "url": "https://tokio.rs", "pattern": "select!"}), Value::Null)),
+            item("item/started", ws("ws3", "", Value::Null, Value::Null)),
+            item("item/completed", ws("ws3", "https://tokio.rs/a", json!({"type": "openPage", "url": "https://tokio.rs/a"}), json!([{"title": "A page", "url": null}]))),
+            item("item/started", json!({"type": "fileChange", "id": "f1", "status": "inProgress",
+                "changes": [{"path": "src/a.rs", "kind": {"type": "update"}, "diff": ""}, {"path": "src/b.rs", "kind": {"type": "add"}, "diff": ""}]})),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let k = kinds(&seen);
+    assert_eq!(
+        calls_of(&k, "ws1"),
+        vec![(
+            "WebSearch",
+            json!({"query": "tokio select", "queries": ["tokio select", "tokio::select! docs"]})
+        )]
+    );
+    assert_eq!(
+        result_of(&k, "ws1"),
+        Some("3 results\nTokio select — https://tokio.rs/select\nhttps://docs.rs/tokio")
+    );
+    assert_eq!(
+        calls_of(&k, "ws2"),
+        vec![(
+            "WebSearch",
+            json!({"query": "'select!' in https://tokio.rs"})
+        )]
+    );
+    assert_eq!(result_of(&k, "ws2"), Some("No results"));
+    assert_eq!(
+        calls_of(&k, "ws3"),
+        vec![("WebSearch", json!({"url": "https://tokio.rs/a"}))]
+    );
+    assert_eq!(result_of(&k, "ws3"), Some("1 result\nA page"));
+    assert_eq!(
+        calls_of(&k, "f1"),
+        vec![(
+            "Edit",
+            json!({"file_path": "src/a.rs", "paths": ["src/a.rs", "src/b.rs"]})
+        )]
+    );
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_compaction_is_the_compacting_activity_then_its_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let usage = |last: u64| {
+        note(
+            "thread/tokenUsage/updated",
+            json!({"threadId": "th1", "turnId": "u1", "tokenUsage": {"modelContextWindow": 400000,
+            "last": {"inputTokens": last, "outputTokens": 0, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": last},
+            "total": {"inputTokens": last, "outputTokens": 0, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": last}}}),
+        )
+    };
+    let item = |method: &str| {
+        note(
+            method,
+            json!({"threadId": "th1", "turnId": "u1", "item": {"type": "contextCompaction", "id": "cc1"}}),
+        )
+    };
+    ad.input(&play(
+        json!([
+            usage(120000),
+            item("item/started"),
+            // Codex counts the compacted history before the item ends.
+            usage(9000),
+            item("item/completed"),
+            note(
+                "turn/completed",
+                json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})
+            ),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let order: Vec<String> = seen
+        .iter()
+        .filter_map(|e| match e {
+            AdapterEvent::Activity(a) => Some(format!("{a:?}")),
+            AdapterEvent::Event(ev) => match &ev.kind {
+                EventKind::System {
+                    code,
+                    text,
+                    compaction,
+                    ..
+                } if code == CONTEXT_COMPACTED => Some(format!("{text} {compaction:?}")),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            format!("{:?}", Some(Activity::Compacting)),
+            format!("{:?}", None::<Activity>),
+            format!(
+                "{CONTEXT_COMPACTED_TEXT} {:?}",
+                Some(ContextCompacted {
+                    trigger: "auto".into(),
+                    pre_tokens: 120000,
+                    post_tokens: Some(9000)
+                })
+            ),
+        ]
+    );
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_retry_is_an_activity_a_warning_a_line_and_a_rerouted_model_names_the_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let error = |message: &str, will_retry: bool| {
+        note(
+            "error",
+            json!({"threadId": "th1", "turnId": "u1", "willRetry": will_retry,
+            "error": {"message": message, "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 502}}, "additionalDetails": null}}),
+        )
+    };
+    ad.input(&play(
+        json!([
+            // No count: the worker's log only.
+            error("Reconnecting... waiting for network", true),
+            error("Reconnecting... 2/5", true),
+            note("item/agentMessage/delta", json!({"threadId": "th1", "turnId": "u1", "itemId": "m1", "delta": "Back"})),
+            note("warning", json!({"threadId": "th1", "message": "Repository snapshot took long"})),
+            note("guardianWarning", json!({"threadId": "th1", "message": "Guardian flagged the command"})),
+            note("configWarning", json!({"summary": "Unknown key", "details": "x.y"})),
+            note("deprecationNotice", json!({"summary": "Old flag", "details": "use z"})),
+            note("model/rerouted", json!({"threadId": "th1", "turnId": "u1", "fromModel": "gpt-5.6", "toModel": "gpt-5.5", "reason": "highRiskCyberActivity"})),
+            // Not retried: the failed turn says it.
+            error("boom", false),
+            note("thread/tokenUsage/updated", json!({"threadId": "th1", "turnId": "u1", "tokenUsage": {"modelContextWindow": 400000,
+                "last": {"inputTokens": 10, "outputTokens": 1, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 11},
+                "total": {"inputTokens": 10, "outputTokens": 1, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 11}}})),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let activities: Vec<&Option<Activity>> = seen
+        .iter()
+        .filter_map(|e| match e {
+            AdapterEvent::Activity(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        activities,
+        vec![
+            &Some(Activity::Retrying(ApiRetry {
+                attempt: 2,
+                max_retries: 5,
+                retry_delay_ms: 0,
+                error_status: Some(502)
+            })),
+            &None
+        ]
+    );
+    // The answer that came after the retry ends it, before the warnings that follow.
+    let cleared = seen
+        .iter()
+        .position(|e| matches!(e, AdapterEvent::Activity(None)))
+        .unwrap();
+    let warned = seen
+        .iter()
+        .position(|e| {
+            matches!(e, AdapterEvent::Event(ev) if matches!(&ev.kind, EventKind::System { code, .. } if code == RUNTIME_NOTICE))
+        })
+        .unwrap();
+    assert!(cleared < warned, "{seen:#?}");
+    let k = kinds(&seen);
+    assert_eq!(
+        systems(&k, RUNTIME_NOTICE),
+        vec![
+            "Repository snapshot took long",
+            "Guardian flagged the command"
+        ]
+    );
+    assert_eq!(
+        systems(&k, MODEL_FALLBACK),
+        vec!["gpt-5.6 → gpt-5.5: highRiskCyberActivity"]
+    );
+    assert!(
+        !k.iter().any(|k| matches!(k, EventKind::System { text, .. }
+            if text.contains("Unknown key") || text.contains("Old flag") || text.contains("boom"))),
+        "{k:#?}"
+    );
+    assert!(k.iter().any(|k| matches!(
+        k,
+        EventKind::Usage { model: Some(m), .. } if m == "gpt-5.5"
+    )));
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn codexs_usage_limits_are_merged_and_go_as_codexs() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let limits = |r: Value| note("account/rateLimits/updated", json!({ "rateLimits": r }));
+    let window = |used: i64, mins: i64, resets: i64| json!({"usedPercent": used, "windowDurationMins": mins, "resetsAt": resets});
+    ad.input(&play(
+        json!([
+            limits(json!({"limitId": "codex", "primary": window(35, 10080, 1796918200), "secondary": null})),
+            // A partial update: the 7-day window stays.
+            limits(json!({"limitId": "codex", "primary": window(12, 300, 1796900000)})),
+            // Another limit, a window of another length, a window without its reset: left out.
+            limits(json!({"limitId": "codex_other", "primary": window(99, 300, 1)})),
+            limits(json!({"limitId": "codex", "primary": window(50, 60, 1), "secondary": {"usedPercent": 70, "windowDurationMins": 300}})),
+            limits(json!({"limitId": "codex", "primary": window(100, 300, 1796900000), "rateLimitReachedType": "rate_limit_reached"})),
+            // An update that no longer names it: merged, and the whole state is read.
+            limits(json!({"limitId": "codex", "primary": window(5, 300, 1796950000)})),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let mut seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    seen.extend(until(&mut rx, |e| matches!(e, AdapterEvent::Limits(l) if l.status.is_none() && l.seven_day.as_ref().is_some_and(|w| w.utilization == 0.4))).await);
+    assert_eq!(fake.calls("account/rateLimits/read").len(), 1);
+    let got: Vec<&Limits> = seen
+        .iter()
+        .filter_map(|e| match e {
+            AdapterEvent::Limits(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    let w = |utilization: f64, resets_at: i64| {
+        Some(LimitWindow {
+            utilization,
+            resets_at,
+        })
+    };
+    let l = |five_hour, seven_day, rejected: bool| Limits {
+        runtime: Some(Runtime::Codex),
+        five_hour,
+        seven_day,
+        status: rejected.then(|| "rejected".to_string()),
+        rate_limit_type: rejected.then(|| "rate_limit_reached".to_string()),
+        resets_at: rejected.then_some(1796900000),
+    };
+    assert_eq!(
+        got,
+        vec![
+            &l(None, w(0.35, 1796918200), false),
+            &l(w(0.12, 1796900000), w(0.35, 1796918200), false),
+            &l(w(0.12, 1796900000), w(0.35, 1796918200), false),
+            &l(w(1.0, 1796900000), w(0.35, 1796918200), true),
+            &l(w(0.05, 1796950000), w(0.35, 1796918200), true),
+            &l(w(0.2, 1796950000), w(0.4, 1796918200), false),
+        ]
+    );
+    ad.kill().await.unwrap();
+}
+
+fn agent_item(method: &str, id: &str, kind: &str) -> Value {
+    note(
+        method,
+        json!({"threadId": "th1", "turnId": "u1", "item": {"type": "subAgentActivity", "id": id, "kind": kind,
+        "agentThreadId": "kid", "agentPath": "/root/worker", "model": if kind == "started" { json!("gpt-5.6") } else { Value::Null }}}),
+    )
+}
+
+fn kid(method: &str, params: Value) -> Value {
+    let mut p = params;
+    p["threadId"] = json!("kid");
+    note(method, p)
+}
+
+fn ends(seen: &[AdapterEvent]) -> Vec<(String, String, Option<TaskUsage>)> {
+    kinds(seen)
+        .into_iter()
+        .filter_map(|k| match k {
+            EventKind::System {
+                code,
+                text,
+                call_id,
+                status,
+                task_id,
+                usage,
+                ..
+            } if code == TASK_NOTIFICATION => {
+                assert_eq!(call_id.as_deref(), Some("call_sp1"));
+                assert_eq!(task_id.as_deref(), Some("kid"));
+                Some((status.clone().unwrap(), text.clone(), *usage))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn counts(seen: &[AdapterEvent]) -> Vec<u32> {
+    seen.iter()
+        .filter_map(|e| match e {
+            AdapterEvent::Subagents(n) => Some(*n),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_subagent_is_a_background_call_a_row_with_its_work_and_one_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&play(
+        json!([
+            agent_item("item/started", "call_sp1", "started"),
+            agent_item("item/completed", "call_sp1", "started"),
+            kid("turn/started", json!({"turn": {"id": "kt1", "items": [], "status": "inProgress"}})),
+            kid("item/started", json!({"turnId": "kt1", "item": {"type": "commandExecution", "id": "kc1", "command": "/bin/zsh -lc 'sleep 1\necho x'", "commandActions": [], "cwd": "/w", "status": "inProgress"}})),
+            kid("item/agentMessage/delta", json!({"turnId": "kt1", "itemId": "km1", "delta": "NOT MINE"})),
+            kid("thread/tokenUsage/updated", json!({"turnId": "kt1", "tokenUsage": {"modelContextWindow": 400000,
+                "last": {"inputTokens": 3000, "outputTokens": 0, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 3000},
+                "total": {"inputTokens": 3000, "outputTokens": 0, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 3000}}})),
+            {"id": 903, "method": "item/commandExecution/requestApproval",
+                "params": {"threadId": "kid", "turnId": "kt1", "itemId": "kc2", "startedAtMs": 1, "command": "cargo build"}},
+        ]),
+        json!({"903": [
+            kid("item/completed", json!({"turnId": "kt1", "item": {"type": "agentMessage", "id": "km1", "text": "Working on it"}})),
+            kid("turn/completed", json!({"turn": {"id": "kt1", "status": "completed", "items": [{"type": "agentMessage", "id": "km2", "text": "DONE: 42"}]}})),
+            // The parent's own word of the end: the same end.
+            agent_item("item/started", "subagent-completed-kt1", "completed"),
+            agent_item("item/completed", "subagent-completed-kt1", "completed"),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    let k = kinds(&seen);
+    assert_eq!(
+        calls_of(&k, "call_sp1"),
+        vec![(
+            "Agent",
+            json!({"description": "worker", "agent_path": "/root/worker", "run_in_background": true, "model": "gpt-5.6"})
+        )]
+    );
+    assert_eq!(
+        result_of(&k, "call_sp1"),
+        Some("Async agent launched successfully.\nagentId: kid")
+    );
+    let rows: Vec<&Vec<LiveSubagent>> = seen
+        .iter()
+        .filter_map(|e| match e {
+            AdapterEvent::LiveSubagents(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let last = rows.last().unwrap();
+    assert_eq!(last.len(), 1);
+    let row = &last[0];
+    assert_eq!(
+        (
+            row.task_id.as_str(),
+            row.description.as_str(),
+            row.activity.as_deref(),
+            row.total_tokens,
+            row.tool_uses,
+            row.call_id.as_deref(),
+            row.kind,
+            row.stoppable
+        ),
+        (
+            "kid",
+            "worker",
+            Some("Running sleep 1"),
+            Some(3000),
+            Some(1),
+            Some("call_sp1"),
+            Some(LiveKind::Agent),
+            true
+        )
+    );
+    assert_eq!(counts(&seen).last(), Some(&1));
+    assert!(!k
+        .iter()
+        .any(|k| matches!(k, EventKind::AgentMessage { text, .. } if text.contains("NOT MINE"))));
+    let Some(EventKind::ApprovalRequest {
+        request_id,
+        subagent,
+        ..
+    }) = k.last().cloned().cloned()
+    else {
+        panic!("no card")
+    };
+    assert_eq!(
+        subagent,
+        Some(RequestSubagent {
+            task_id: "kid".into(),
+            description: "worker".into()
+        })
+    );
+    ad.answer_approval(&request_id, "accept", None)
+        .await
+        .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert_eq!(answer_to(&fake, 903)["decision"], "accept");
+    let ended = ends(&seen);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    let (status, text, usage) = &ended[0];
+    assert_eq!((status.as_str(), text.as_str()), ("completed", "DONE: 42"));
+    let usage = usage.unwrap();
+    assert_eq!((usage.total_tokens, usage.tool_uses), (3000, 1));
+    assert_eq!(counts(&seen).last(), Some(&0));
+    assert!(!kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::AgentMessage { text, .. } if text.contains("DONE"))));
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_subagent_outlives_the_turn_with_its_request_and_its_stop_interrupts_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&play(
+        json!([
+            agent_item("item/completed", "call_sp1", "started"),
+            kid("turn/started", json!({"turn": {"id": "kt1", "items": [], "status": "inProgress"}})),
+            {"id": 903, "method": "item/commandExecution/requestApproval",
+                "params": {"threadId": "kid", "turnId": "kt1", "itemId": "kc2", "startedAtMs": 1, "command": "cargo build"}},
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let mut seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    // The session's Stop is not the subagent's.
+    ad.stop().await.unwrap();
+    ad.stop_task("kid").await.unwrap();
+    seen.extend(until(&mut rx, |e| matches!(e, AdapterEvent::Subagents(0))).await);
+    let k = kinds(&seen);
+    let card = k
+        .iter()
+        .position(|k| {
+            matches!(
+                k,
+                EventKind::ApprovalRequest {
+                    subagent: Some(_),
+                    ..
+                }
+            )
+        })
+        .expect("the subagent's card");
+    let cancel = k
+        .iter()
+        .position(|k| matches!(k, EventKind::ApprovalCancel { .. }))
+        .expect("its cancel at its stop");
+    let turn_end = k
+        .iter()
+        .position(|k| {
+            matches!(
+                k,
+                EventKind::Status {
+                    state: SessionState::Idle,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(card < turn_end && turn_end < cancel, "{k:#?}");
+    assert_eq!(answer_to(&fake, 903)["decision"], "cancel");
+    let interrupt = fake.calls("turn/interrupt");
+    assert_eq!(interrupt.len(), 1, "{interrupt:?}");
+    assert_eq!(
+        interrupt[0]["params"],
+        json!({"threadId": "kid", "turnId": "kt1"})
+    );
+    let ended = ends(&seen);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].0, "stopped");
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_subagent_working_again_is_a_new_row_and_its_interruption_stops_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&play(
+        json!([
+            agent_item("item/completed", "call_sp1", "started"),
+            kid("turn/started", json!({"turn": {"id": "kt1", "items": [], "status": "inProgress"}})),
+            kid("turn/completed", json!({"turn": {"id": "kt1", "status": "completed", "items": [{"type": "agentMessage", "id": "km1", "text": "first"}]}})),
+            // Codex sent it a message: a turn of its own.
+            agent_item("item/completed", "call_sp9", "interacted"),
+            kid("turn/started", json!({"turn": {"id": "kt2", "items": [], "status": "inProgress"}})),
+            // The parent's word of the first end comes late: not this turn's.
+            agent_item("item/completed", "subagent-completed-kt1", "completed"),
+            kid("item/completed", json!({"turnId": "kt2", "item": {"type": "agentMessage", "id": "km2", "text": "half way"}})),
+            agent_item("item/completed", "call_sp10", "interrupted"),
+            kid("turn/completed", json!({"turn": {"id": "kt2", "status": "interrupted", "items": []}})),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let ended: Vec<(String, String)> = ends(&seen).into_iter().map(|(s, t, _)| (s, t)).collect();
+    assert_eq!(
+        ended,
+        vec![
+            ("completed".to_string(), "first".to_string()),
+            ("stopped".to_string(), "half way".to_string())
+        ]
+    );
+    assert_eq!(counts(&seen), vec![1, 0, 1, 0]);
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_message_left_in_an_ended_subagents_mailbox_is_no_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&play(
+        json!([
+            agent_item("item/completed", "call_sp1", "started"),
+            kid("turn/started", json!({"turn": {"id": "kt1", "items": [], "status": "inProgress"}})),
+            kid("turn/completed", json!({"turn": {"id": "kt1", "status": "completed", "items": [{"type": "agentMessage", "id": "km1", "text": "first"}]}})),
+            // `send_message`: the message waits in its mailbox, no turn follows.
+            agent_item("item/completed", "call_sp9", "interacted"),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert_eq!(counts(&seen), vec![1, 0]);
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_subagents_turn_started_before_its_item_is_taken_from_its_next_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&play(
+        json!([
+            // As recorded: the child's turn starts a millisecond before the parent's item.
+            kid("turn/started", json!({"turn": {"id": "kt1", "items": [], "status": "inProgress"}})),
+            agent_item("item/completed", "call_sp1", "started"),
+            kid("item/started", json!({"turnId": "kt1", "item": {"type": "commandExecution", "id": "kc1", "command": "sleep 60", "commandActions": [], "cwd": "/w", "status": "inProgress"}})),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let mut seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    ad.stop_task("kid").await.unwrap();
+    seen.extend(until(&mut rx, |e| matches!(e, AdapterEvent::Subagents(0))).await);
+    assert_eq!(
+        fake.calls("turn/interrupt")[0]["params"],
+        json!({"threadId": "kid", "turnId": "kt1"})
+    );
+    let ended = ends(&seen);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].0, "stopped");
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_subagents_file_change_card_has_its_files_after_the_sessions_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    ad.input(&play(
+        json!([
+            agent_item("item/completed", "call_sp1", "started"),
+            kid("turn/started", json!({"turn": {"id": "kt1", "items": [], "status": "inProgress"}})),
+            kid("item/started", json!({"turnId": "kt1", "item": {"type": "fileChange", "id": "kf1", "status": "inProgress",
+                "changes": [{"path": "src/c.rs", "kind": {"type": "update"}, "diff": "-a\n+b"}]}})),
+            note("turn/completed", json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})),
+            {"id": 903, "method": "item/fileChange/requestApproval",
+                "params": {"threadId": "kid", "turnId": "kt1", "itemId": "kf1", "startedAtMs": 1, "reason": "write"}},
+        ]),
+        json!({}),
+    ))
+    .await
+    .unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    let Some(EventKind::ApprovalRequest {
+        args_preview,
+        subagent,
+        ..
+    }) = kinds(&seen).into_iter().last().cloned()
+    else {
+        panic!("no card")
+    };
+    assert_eq!(subagent.map(|s| s.task_id), Some("kid".to_string()));
+    assert_eq!(
+        serde_json::from_str::<Value>(args_preview.as_deref().unwrap()).unwrap(),
+        json!({"file_path": "src/c.rs", "diff": "Update src/c.rs\n-a\n+b"})
+    );
+    ad.kill().await.unwrap();
 }

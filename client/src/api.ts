@@ -273,6 +273,8 @@ export interface WorkerInfo {
   /** The usage limits of the worker's account as it last reported them (SPEC §6); absent
    *  until a turn has run there since the hub started. */
   limits?: WorkerLimits | null;
+  /** The same of its Codex account (since SPEC 0.345). */
+  codex_limits?: WorkerLimits | null;
   /** `session_secrets = true` in its `worker.toml` (SPEC 0.147): it takes secrets and ssh
    *  keys for its owner's sessions. */
   session_secrets?: boolean;

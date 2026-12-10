@@ -133,8 +133,11 @@ async fn a_message_of_the_user_moves_its_input_time_and_an_event_of_the_agent_do
         )
         .await;
     assert_eq!(s, 201, "{v}");
-    // The summary the stored message brings has the time already.
-    let line = summary_until(&mut c, &sid, |l| l["last_seq"].as_i64() >= Some(1)).await;
+    let seq = v["event"]["seq"].as_i64();
+    assert!(seq.is_some(), "{v}");
+    // The summary the stored message brings has the time already. Seq 1 is the session's
+    // `session_created`: a summary built before the message carries it too.
+    let line = summary_until(&mut c, &sid, |l| l["last_seq"].as_i64() >= seq).await;
     let first = at(&line).expect("a message sets the input time");
     assert_eq!(at(&hub.session(&sid).await), Some(first));
     assert!(hub.session(&other).await.get("input_at").is_none());
@@ -168,16 +171,20 @@ async fn a_message_of_the_user_moves_its_input_time_and_an_event_of_the_agent_do
         .is_some()
     {}
 
-    // An event of the agent moves `updated_at`, not the input time.
-    let updated = hub.session(&sid).await["updated_at"].clone();
+    // An event of the agent moves `updated_at`, not the input time. Summaries built before the
+    // second message may still wait in the socket with the first time, so the one awaited is the
+    // first that carries the agent's event.
+    let before = hub.session(&sid).await;
+    let last_seq = before["last_seq"].as_i64().unwrap();
     w.event(agent_event(
         &sid,
         "agent.message",
         json!({"text": "done", "final": true}),
     ))
     .await;
-    let line = summary_until(&mut c, &sid, |l| l["updated_at"] != updated).await;
-    assert_eq!(at(&line), Some(second));
+    let line = summary_until(&mut c, &sid, |l| l["last_seq"].as_i64() > Some(last_seq)).await;
+    assert_ne!(line["updated_at"], before["updated_at"], "{line}");
+    assert_eq!(at(&line), Some(second), "{line}");
     assert_eq!(at(&hub.session(&sid).await), Some(second));
     hub.finish().await;
 }

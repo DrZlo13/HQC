@@ -3372,8 +3372,8 @@ button.btn-mode-pill.perm-allow-all:hover,
 /* The Compact look (applyLook): the feed as the VS Code tab draws it.
    Every item but the user's plates and the service lines has a 22 px gutter with its mark
    (`.feed-mark`, cards.tsx): a grey dot for the agent's text, the state of a run of tools, an
-   arrow, a shield, a question, a clip, a chevron; the marks the items carry themselves go. On a
-   computer the text is 13.5/1.45 and the items 12 px apart. */
+   arrow, a shield (a key for a secret), a question, a clip, a chevron; the marks the items carry
+   themselves go. On a computer the text is 13.5/1.45 and the items 12 px apart. */
 :root.feed-column .chat:not(.chat-phone) {
   --feed-line: 19.6px;
 }
@@ -3431,7 +3431,8 @@ button.btn-mode-pill.perm-allow-all:hover,
 :root.feed-column .feed-block > .tool-group > .tool-group-head > :is(.mark, .pulse-dot),
 :root.feed-column .feed-block > .tool-group:is(.tool-thoughts, .tasks-block) > .tool-group-head > .chevron,
 :root.feed-column .feed-block > :is(.thinking, .line-fold) > summary > .icon,
-:root.feed-column .feed-block > .relay > .relay-head > .relay-arrow {
+:root.feed-column .feed-block > .relay > .relay-head > .relay-arrow,
+:root.feed-column .feed-block > .perm-card > .perm-head > .perm-icon {
   display: none;
 }
 .feed-dot,
@@ -5198,6 +5199,15 @@ a.relay-peer {
 }
 .perm-grants code {
   overflow-wrap: anywhere;
+}
+/* The buttons leave the bottom inset to "Reply with text instead" under them; a card without it
+   (a worker's or the hub's request) ends on them, inset as its head is. */
+.perm > .perm-actions:last-child {
+  padding-bottom: 14px;
+}
+/* An answer that failed: the card's last line, inset as its other lines. */
+.perm > .error-text {
+  margin: 6px 16px 14px;
 }
 
 .perm-more {

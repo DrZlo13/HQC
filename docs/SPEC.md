@@ -1639,7 +1639,8 @@ MCP calls (worker → hub → worker):
   reads the file `$HQC_SECRETS/<name>` of the running process, drops its trailing line breaks
   (`\n`, `\r`), and answers with it as `value`, for the owner and not for the agent: the hub
   keeps it in memory, §6; the frame has no `value` and no `vault`, and a missing, empty, over
-  64 KiB or non-UTF-8 file is refused with a reason that has no content). `name` is a key name of §14 (letters, digits, `_`, `-`
+  64 KiB or non-UTF-8 file, or a value with a C0 control character other than `\n` and `\t`, is
+  refused with a reason that has no content). `name` is a key name of §14 (letters, digits, `_`, `-`
   and `.`, 1 to 64, not starting with `.` or `-`); `value` is at most 64 KiB. `vault` (since
   0.216) stands for `value` of a `secret` or an `ssh_key`, one of the two exactly: the exact name
   or the id of a Vaultwarden (Bitwarden) entry, one line of 1 to 200 characters, which the worker
@@ -5253,7 +5254,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   id, the name and `purpose` (one line of 1 to 300 characters), the client a card with a Copy
   button that fetches the value (§6). The result is `{name, note}`: the value is never in an
   event, a row, a log line or the answer to the agent. No card of the owner's to answer: the agent
-  shows the owner what it made, it gains nothing. A name that is no key name (§14), a bad
+  shows the owner what it made, it gains nothing but what the owner pastes unseen, so a value with
+  a C0 control character other than `\n` and `\t` is refused (an escape sequence would act in a
+  terminal: `\e[201~` ends a bracketed paste and runs the rest). A name that is no key name (§14), a bad
   `purpose` and a worker without `session_secrets` are refused. Listed only as `hqc_secret` is;
   `INSTRUCTIONS` (§7.2) name the tool.
 - `hqc_decide(session, request_id, decision, message?, note?)` (since 0.300, §10.1) — with
@@ -11128,7 +11131,8 @@ without a hub each of these would have to be done peer-to-peer.
 The first half of secrets (the owner gives the agent one, §14) had no other direction: an agent
 that generated a password had to print it into the conversation or offer a file to download. §7:
 `hqc_share_secret(name, purpose)`, listed with the other secret tools. §5.3: `secret.put` kind
-`share`, `SecretOutcome.value`. §4: `system secret_shared`. §6: `POST
+`share`, `SecretOutcome.value`; a value with a C0 control character other than `\n` and `\t` is
+refused, since the owner pastes it unseen. §4: `system secret_shared`. §6: `POST
 /api/sessions/{id}/secrets/{secret_id}/value` answers `{value}` to the session's owner, `404` for
 another session's id and for an id the hub no longer holds (a restart; the hub keeps the value in
 memory only); a `POST`, since a `GET` is open to agents through `hqc_api` (§7), where this route

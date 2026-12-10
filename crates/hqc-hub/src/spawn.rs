@@ -4,8 +4,9 @@
 //! - The session is created by the path of `POST /api/projects/{id}/sessions`
 //!   ([`api::new_session`]): a project of the caller's owner (slug or id), a workspace of
 //!   that project (id, label or path; the project's `default_workspace_id` when absent) on a
-//!   worker of the owner; runtime `claude_code` only until iteration 5; `model` absent is the
-//!   calling session's model.
+//!   worker of the owner; runtime `claude_code` (absent), `acp` with `acp_agent` or `codex`,
+//!   checked as for a room's agent; `model` absent is the calling session's model when both
+//!   run on Claude Code, else the runtime's default.
 //! - `prompt` is a `peer.message` (`mode: send`) from the calling session into the input
 //!   queue of the new one, so it starts its first turn and the new agent knows whom to
 //!   answer with `hqc_send`. The chain of the caller's turn goes on (`hops` + 1).
@@ -83,7 +84,9 @@ fn err(code: &str, message: impl Into<String>) -> McpError {
 struct SpawnArgs {
     project: String,
     workspace: Option<String>,
+    /// `claude_code` (the default), `acp` with `acp_agent`, or `codex` (SPEC 0.343).
     runtime: Option<String>,
+    acp_agent: Option<String>,
     model: Option<String>,
     /// A provider of the owner by name (SPEC 0.144).
     provider: Option<String>,
@@ -96,7 +99,8 @@ struct SpawnArgs {
     base: Option<String>,
 }
 
-/// `hqc_spawn(project, workspace?, runtime?, model?, provider?, prompt, isolation?, branch?)`:
+/// `hqc_spawn(project, workspace?, runtime?, acp_agent?, model?, provider?, prompt, isolation?,
+/// branch?)`:
 /// `{address, worktree?: {path, branch}}`.
 pub async fn spawn(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Answer, McpError> {
     let a: SpawnArgs = args(c.args.clone())?;
@@ -212,8 +216,12 @@ async fn create(
         limits(app, caller.owner_id, chain_id, 1).await?;
         peers::admit(app, caller, chain).await?;
     }
-    let (model, provider_id, inherited) =
-        model_of(app, caller, a.model.as_deref(), a.provider.as_deref()).await?;
+    let runtime = runtime_of(a.runtime.as_deref(), a.provider.is_some())?;
+    let (model, provider_id, inherited) = match runtime {
+        None => model_of(app, caller, a.model.as_deref(), a.provider.as_deref()).await?,
+        // An agent on another runtime takes only what the call names for it.
+        Some(_) => (a.model.clone(), None, false),
+    };
     let req = CreateSessionRequest {
         workspace_id,
         model,
@@ -221,6 +229,8 @@ async fn create(
         // Never `auto`, whatever the caller runs in or the worker's default (T38): the owner
         // switches a spawned session to auto by hand.
         permission_mode: Some(PermissionMode::Ask),
+        runtime,
+        acp_agent: a.acp_agent.clone(),
         ..CreateSessionRequest::default()
     };
     let spawn = db::Spawn {
@@ -255,10 +265,10 @@ async fn create(
     Ok(s)
 }
 
-/// The model and provider of a new agent: the caller's model, or its provider, unless the call
-/// names one (SPEC 0.144); and whether they are the caller's. Inherited, not asked for: a
-/// workspace whose machine does not allow the provider runs the new agent on the runtime's own
-/// endpoint instead of failing the call.
+/// The model and provider of a new Claude Code agent: the caller's model, or its provider, unless
+/// the call names one (SPEC 0.144) or the caller runs on another runtime; and whether they are
+/// the caller's. Inherited, not asked for: a workspace whose machine does not allow the provider
+/// runs the new agent on the runtime's own endpoint instead of failing the call.
 async fn model_of(
     app: &AppState,
     caller: &SessionRow,
@@ -285,11 +295,14 @@ async fn model_of(
                 })?;
             (None, Some(p.id), false)
         }
-        (None, None) => (
+        // A caller on Codex or an ACP agent has a model of its runtime, which Claude Code
+        // does not run: the new agent takes Claude Code's default then.
+        (None, None) if caller.runtime == "claude_code" => (
             caller.model.clone(),
             caller.provider_id,
             caller.provider_id.is_some(),
         ),
+        (None, None) => (None, None, false),
     })
 }
 
@@ -299,13 +312,31 @@ async fn project(
     caller: &SessionRow,
     a: &SpawnArgs,
 ) -> Result<db::ProjectRow, McpError> {
-    if let Some(r) = a.runtime.as_deref().filter(|r| *r != "claude_code") {
+    runtime_of(a.runtime.as_deref(), a.provider.is_some())?;
+    project_row(app, caller, &a.project).await
+}
+
+/// The runtime a spawned session or a room's agent names: `None` for Claude Code (absent or
+/// `claude_code`), `acp` or `codex` otherwise; a model provider goes with Claude Code only.
+fn runtime_of(runtime: Option<&str>, provider: bool) -> Result<Option<Runtime>, McpError> {
+    let runtime = match runtime {
+        None | Some("claude_code") => None,
+        Some("acp") => Some(Runtime::Acp),
+        Some("codex") => Some(Runtime::Codex),
+        Some(r) => {
+            return Err(err(
+                error_code::INVALID_ARGS,
+                format!("runtime {r} is not known; claude_code, acp or codex"),
+            ))
+        }
+    };
+    if runtime.is_some() && provider {
         return Err(err(
             error_code::INVALID_ARGS,
-            format!("runtime {r} is not available; only claude_code"),
+            "a model provider is for claude_code agents only",
         ));
     }
-    project_row(app, caller, &a.project).await
+    Ok(runtime)
 }
 
 /// The owner's project `name` (slug or id).
@@ -399,27 +430,10 @@ async fn create_room(
     let mut agents = Vec::new();
     let mut inherited = false;
     for x in &a.agents {
-        let runtime = match x.runtime.as_deref() {
-            None | Some("claude_code") => None,
-            Some("acp") => Some(Runtime::Acp),
-            Some("codex") => Some(Runtime::Codex),
-            Some(r) => {
-                return Err(err(
-                    error_code::INVALID_ARGS,
-                    format!("runtime {r} is not known; claude_code, acp or codex"),
-                ))
-            }
-        };
-        // The caller's model and provider are Claude Code's: an agent on another runtime
-        // takes only what the call names for it.
+        let runtime = runtime_of(x.runtime.as_deref(), x.provider.is_some())?;
+        // An agent on another runtime takes only what the call names for it.
         let (model, provider_id, inherits) = match runtime {
             None => model_of(app, caller, x.model.as_deref(), x.provider.as_deref()).await?,
-            Some(_) if x.provider.is_some() => {
-                return Err(err(
-                    error_code::INVALID_ARGS,
-                    "a model provider is for claude_code agents only",
-                ))
-            }
             Some(_) => (x.model.clone(), None, false),
         };
         inherited |= inherits;
@@ -521,6 +535,14 @@ async fn worktree(
         Some(w) if w.owner_id == caller.owner_id && w.revoked_at.is_none() => w,
         _ => return Err(err(error_code::INVALID_ARGS, "unknown worker")),
     };
+    // A runtime or ACP agent the worker does not offer fails before the worktree is made, which
+    // would otherwise be left with its branch and no session.
+    let runtime = CreateSessionRequest {
+        runtime: runtime_of(a.runtime.as_deref(), a.provider.is_some())?,
+        acp_agent: a.acp_agent.clone(),
+        ..CreateSessionRequest::default()
+    };
+    api::check_runtime(&worker, &runtime).map_err(api_error)?;
     // Held until the worktree is stored: the next spawn of the owner counts it.
     let _lock = app.owner_lock("spawn", caller.owner_id).await;
     if db::workspace(&app.db, id)

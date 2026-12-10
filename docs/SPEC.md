@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.342, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
+Version 0.343, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4859,7 +4859,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   from 0.43 under the cap of its chain, T39). `project` — a slug or an id
   of the owner's project; `workspace` — an id, a label or a path of a workspace of that
   project (else `not_found`), absent — the project's `default_workspace_id` (none:
-  `invalid_args`, §13.4); `runtime` — `claude_code` only until iteration 10 (else
+  `invalid_args`, §13.4); `runtime` — `claude_code` only until 0.343 (else
   `invalid_args`); `model` absent — the calling session's model (a cheap spawner does not
   start an expensive agent by default), present — checked as in §6. `prompt` (not blank)
   becomes a `peer.message` with `mode: send` from the calling session in the new session's
@@ -4903,6 +4903,18 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   instead of the origin's `HEAD` (§5.3; a worker without `worktree_base` is `unavailable`).
   Since 0.280 a session spawned into the caller's own project goes into the caller's section
   of the owner's session list, when the caller is in one (§6 `session_order`).
+  Since 0.343 `hqc_spawn(project, workspace?, runtime?, acp_agent?, model?, provider?, prompt,
+  isolation?, branch?, base?)`: `runtime` `claude_code` (absent), `acp` with `acp_agent` or
+  `codex`, checked as for an agent of `hqc_room` (another value, or `provider` with `acp` or
+  `codex`: `invalid_args`; a runtime or ACP agent the workspace's worker does not offer:
+  `invalid_args` with the API's reason, §6; with `isolation` before the worktree is made). A
+  session on `acp` or `codex` takes only its own `model`, absent — the runtime's default, never
+  the caller's model or provider. A caller on `acp` or `codex` passes neither its model nor a
+  provider to a Claude Code session it starts without `model` and `provider`: that session takes
+  Claude Code's default (the caller's model is its own runtime's), and so does an agent of
+  `hqc_room`. Its first input is the same `peer.message`; a session on an ACP agent whose table
+  has no `modes` runs in the agent's own default mode while hqc shows Ask, as a room's agent does
+  (§7.1.1, §8.2).
   `POST /api/projects/{id}/sessions` with `isolation: "worktree"` (§6) makes the owner's own
   session in such a worktree by the same code.
   Since 0.176 the description also says what to do once the user chose "New session" for a task
@@ -4916,11 +4928,13 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `hqc_spawn`; `mode` `conversation` (absent) or `council`; `agents` (at least one) each
   `{name?, model?, provider?, prompt?, runtime?, acp_agent?}`, `prompt` its system prompt (as `system_prompt` of the
   API), `model` and `provider` as for `hqc_spawn` (both: `invalid_args`; neither: the caller's
-  model and provider, a workspace whose machine does not allow that provider runs them on the
-  runtime's own endpoint); since 0.327 `runtime` `claude_code` (absent), `acp` with `acp_agent`
-  or `codex`, checked as the API checks it (another value, or `provider` with `acp` or `codex`:
-  `invalid_args`; the only way an agent starts either, §7.1.1), and an agent on `acp` or `codex` takes only its own `model`, never the
-  caller's model or provider, which are Claude Code's; the agents' sessions run in `ask`, as a spawned session does. The
+  model and provider, since 0.343 only from a caller on Claude Code, else Claude Code's default;
+  a workspace whose machine does not allow that provider runs them on the runtime's own
+  endpoint); since 0.327 `runtime` `claude_code` (absent), `acp` with `acp_agent` or `codex`,
+  checked as the API checks it (another value, or `provider` with `acp` or `codex`:
+  `invalid_args`; since 0.343 `hqc_spawn` starts either as well, §7.1.1), and an agent on `acp`
+  or `codex` takes only its own `model`, never the caller's model or provider; the agents'
+  sessions run in `ask`, as a spawned session does. The
   room records the caller as `spawned_by`; each of its agents counts as a spawned session in
   the caller's chain in the limits (§20), the room itself does not, and a call over a limit
   creates nothing. `message` (not blank) is the room's first message: a `peer.message` from the
@@ -5779,11 +5793,11 @@ of the first `session/prompt` of an agent session `session/new` made, under the 
 prompt | your instructions for this whole conversation]` and above `---`, so a session the agent
 resumes or loads has it in its history and does not get it again, and a session it could not
 continue (`acp_conversation_lost`) gets it with its first prompt anew (§8.2). The feed keeps the
-input as sent, without the role. `hqc_room` is the only way an agent starts an ACP agent or Codex
-(`hqc_spawn` takes `claude_code` only, §7), any the workspace's worker runs (since 0.338 in every
-folder, §14). An ACP agent whose table has no `modes`
-is never switched (§8.2): a room's agent on it runs in the agent's own default mode while hqc
-shows Ask. An agent's session title is its name in the
+input as sent, without the role. An agent starts an ACP agent or Codex with `hqc_room` or (since
+0.343) `hqc_spawn` (§7), any the workspace's worker runs (since 0.338 in every folder, §14). An
+ACP agent whose table has no `modes` is never switched (§8.2): a room's agent or a session
+`hqc_spawn` started on it runs in the agent's own default mode while hqc shows Ask. An agent's
+session title is its name in the
 room: `hqc_rename` without `session` from an agent's session is `invalid_args` ("this session's
 title is its name in its room: it is not renamed"), since the requirement of §7.2 has every agent
 rename its own session. `POST /archive` archives the room alone, and `POST /unarchive` takes it
@@ -6485,13 +6499,14 @@ a check of the CLI first would be a second ask); `hqc_ssh_keygen` (no card: it m
 answer is the decision itself). Left to the CLI's check: `hqc_card` (a script that outlives the
 turn: the classifier judges its command as it would a Bash call's), `hqc_api` (it changes what
 the owner's buttons change), `hqc_spawn` and `hqc_room` (agents in another folder or on another
-machine, a room's also with a system prompt of the caller's and on an ACP or Codex runtime; one
-pre-allowed would be the other's way past the classifier).
+machine, either also on an ACP or Codex runtime, a room's also with a system prompt of the
+caller's; one pre-allowed would be the other's way past the classifier).
 In `auto` the classifier judges these; in the ask mode the engine answers the CLI's
 `can_use_tool` for them with allow (only for hqc's server, by the exact name, and not where
 only a person may answer), since the hub asks the owner or the approver for `hqc_card` and an
 `hqc_api` change itself and the agents `hqc_spawn` and `hqc_room` start run in the ask mode
-(§7.1; the hub asks for neither): one ask per call, none lost; in `allow_all` the CLI runs them. An allow rule `mcp__hqc` of the worker's
+(§7.1; an ACP agent without `modes` in its own default mode, §7.1.1; the hub asks for
+neither): one ask per call, none lost; in `allow_all` the CLI runs them. An allow rule `mcp__hqc` of the worker's
 `[permissions]` or a settings file pre-allows all four again. Checked live on 2.1.336 with
 claude-haiku-5-5 and a stub MCP server, `--max-turns 2`: in `auto` a call not in
 `--allowedTools` took the classifier (about 1 s of `permissionDecisionMs` against 3 ms when
@@ -10962,6 +10977,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.342 → 0.343 (`hqc_spawn` on Codex and ACP agents)
+An agent asked to start a session on Codex passed a Codex model to `hqc_spawn`, which took
+`claude_code` only: the session started Claude Code with that model, the API answered 404 to the
+first turn and the session stayed idle with the task undone. Rooms took `runtime` since 0.327,
+`hqc_spawn` was never extended. §7: `hqc_spawn` takes `runtime` (`claude_code`, `acp` with
+`acp_agent`, `codex`) and `acp_agent`, checked by the same code as a room's agent and by the API
+(a worker without that runtime or ACP agent: `invalid_args` with its reason; with `isolation`
+before the worktree is made, so none is left without a session); a session on `acp` or `codex`
+takes only its own `model`, the runtime's default when absent, never the caller's model or
+provider. The same failure the other way round: a caller on Codex or an ACP agent gave its own
+model to a Claude Code session it started without `model`; such a session, and such an agent of
+`hqc_room`, now takes Claude Code's default. §7.1.1 no longer calls `hqc_room` the only way an
+agent starts them; §7.1.1 and §8.1 name a spawned session next to a room's agent. The tool's
+schema and description name the runtimes. The hub takes `runtime` and `acp_agent` from any
+worker, but an agent is offered them only by an upgraded worker: `tools/list` is the worker's
+build (§7.2), so upgrade the hub, then the workers.
 ### 0.341 → 0.342 (a Codex session moves)
 A session on Codex was refused every move with `409 unavailable` ("only a Claude Code session
 can move"), while the client offered "Move to project…" for it. A Codex thread is not tied to a

@@ -1563,7 +1563,7 @@ pub(crate) async fn session_place<'b>(
 /// agent the worker named in `hello`, or Codex when the worker named it, without a model
 /// provider. A configured agent runs in every folder (SPEC 0.338); the `environments` an older
 /// worker still sends with an agent are ignored, and such a worker refuses the start itself.
-fn check_runtime(worker: &db::WorkerRow, b: &CreateSessionRequest) -> ApiResult<()> {
+pub(crate) fn check_runtime(worker: &db::WorkerRow, b: &CreateSessionRequest) -> ApiResult<()> {
     use hqc_proto::frame::Runtime;
     match (b.runtime, b.acp_agent.as_deref()) {
         (None | Some(Runtime::ClaudeCode), None) => Ok(()),

@@ -564,8 +564,11 @@ pub const TOOLS: &[Tool] = &[
             turn; it can answer you with hqc_send. Returns the new session's address at once \
             and does not wait for its work. The session runs in a workspace of `project` (the \
             project's default workspace when `workspace` is absent) on that workspace's \
-            machine, with your model, or your model provider if you run on one, unless \
-            `model` or `provider` is given. With `isolation: \"worktree\"` \
+            machine, with your model, or your model provider if you run on one (when you run \
+            on Claude Code; otherwise Claude Code's default), unless \
+            `model` or `provider` is given; with `runtime` codex or acp (an ACP agent of that \
+            machine, `acp_agent`) it takes only its own `model`, the runtime's default when \
+            absent. With `isolation: \"worktree\"` \
             the new session works in a git worktree of that workspace of its own, on a new \
             branch (hqc/<session-slug> unless `branch` is given), so it does not edit the \
             checkout you work in; the call then waits until the worktree is made and also \
@@ -589,9 +592,10 @@ pub const TOOLS: &[Tool] = &[
                     },
                     "runtime": {
                         "type": "string",
-                        "enum": ["claude_code"],
-                        "description": "The agent's runtime; claude_code is the only one so far."
+                        "enum": ["claude_code", "acp", "codex"],
+                        "description": "The agent's runtime: claude_code (the default), acp (an ACP agent, with acp_agent) or codex; the workspace's machine must offer it."
                     },
+                    "acp_agent": {"type": "string", "description": "With runtime acp: the ACP agent's name on the workspace's machine, e.g. agy."},
                     "model": {"type": "string", "description": "The new agent's model."},
                     "provider": {
                         "type": "string",
@@ -631,10 +635,11 @@ pub const TOOLS: &[Tool] = &[
             so do not poll the room; write to it again with hqc_send. The agents run \
             in a workspace of `project` (the project's default workspace when `workspace` is \
             absent) on that workspace's machine, in the ask mode, each with your model, or \
-            your model provider if you run on one, unless its `model` or `provider` is given; \
+            your model provider if you run on one (when you run on Claude Code; otherwise \
+            Claude Code's default), unless its `model` or `provider` is given; \
             an agent with `runtime` acp (an ACP agent of that machine, `acp_agent`) or codex \
-            takes only its own `model`, and only what the machine allows in the workspace's \
-            folder runs (the only way to start ACP agents or Codex). Each agent counts as a session you spawned. An agent's \
+            takes only its own `model`, and only what the machine offers runs. Each agent \
+            counts as a session you spawned. An agent's \
             `name` titles its session; its `prompt` is its role, added to its system prompt.",
         input_schema: || {
             json!({

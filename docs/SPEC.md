@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.341, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
+Version 0.342, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -497,15 +497,15 @@ or the first input until it stops), `vscode` — a foreign holder or writer of t
 title from `ai-title` (`title_source: runtime`) or "Session N", `locked_by` per §9.1. It is
 looked up by the pair (`worker_id`, `runtime_session_id`).
 
-Move (since 0.75): a Claude Code session continues in another folder of its worker, usually in
-another project, as the same conversation (`POST /api/sessions/{id}/move`, §6; the agent itself
-with `hqc_move`, §7, since 0.76). Its `project_id`, `workspace_id`, `cwd` (`.`) and possibly
-`slug` change, so its address `<project-slug>/<session-slug>` (§7) changes too; the old
-project's saved list order forgets it (a move to another folder of the same project keeps its
-place there). Its `runtime_session_id` stays: the worker moves the transcript to the new folder
-(§8.1). Since 0.340 also to another worker of the owner (another machine): then `worker_id`
-changes too, and only the transcript goes there, through the hub (§8.1 "Move to another
-worker").
+Move (since 0.75): a Claude Code or (since 0.342) Codex session continues in another folder of
+its worker, usually in another project, as the same conversation (`POST /api/sessions/{id}/move`,
+§6; the agent itself with `hqc_move`, §7, since 0.76). Its `project_id`, `workspace_id`, `cwd`
+(`.`) and possibly `slug` change, so its address `<project-slug>/<session-slug>` (§7) changes
+too; the old project's saved list order forgets it (a move to another folder of the same project
+keeps its place there). Its `runtime_session_id` stays: for Claude Code the worker moves the
+transcript to the new folder (§8.1), a Codex thread is resumed there (§8.6). Since 0.340 a Claude
+Code session also moves to another worker of the owner (another machine): then `worker_id`
+changes too, and only the transcript goes there, through the hub (§8.1 "Move to another worker").
 
 ### Agent (embedded in Session)
 `runtime` (claude_code / acp / codex (since 0.266, §8.6) / bare / none; `none` — only for the worker's service session
@@ -1789,10 +1789,10 @@ MCP calls (worker → hub → worker):
   Code live sessions registry and reports holders (§9.3); `moves: true` (since 0.75) — the worker
   moves a moved session's transcript (§8.1), reported only when Claude Code's config folder
   (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) exists at the worker's start, where the transcripts
-  are; the hub moves only sessions of such a worker (§6). `transfers: true` (since 0.340), on the
-  same condition — the worker hands over and takes in transcripts for a move to another worker
-  (§5.3, §8.1); the hub moves a session across workers only between two such workers.
-  `vault: true` (since 0.216) — its
+  are; the hub moves a Claude Code session only on such a worker (§6). `transfers: true` (since
+  0.340), on the same condition — the worker hands over and takes in transcripts for a move to
+  another worker (§5.3, §8.1); the hub moves a session across workers only between two such
+  workers. `vault: true` (since 0.216) — its
   `worker.toml` has both `session_secrets` and `vault` (§14): `secret.put` may name a Vaultwarden
   entry instead of the value (§5.3); the hub keeps it with the rest of `capabilities`.
   `vault_fields: true` (since 0.243), sent with `vault` — the worker reads a field of the entry
@@ -2746,12 +2746,14 @@ the rest is marked "later"):
   second `session_moved`; the workspace's `mirror.set` and the `session.start` of a running agent
   go out again, as the first call may have ended between the move and them (the client went
   away, a database error). `409 archived`: an
-  archived session, as for `/takeover`. `409 unavailable`: not a Claude Code session, the
+  archived session, as for `/takeover`. `409 unavailable`: neither a Claude Code nor a Codex
+  session (since 0.342; a Codex thread is not tied to a folder, and the worker's
+  `thread/resume` gives it the new folder, §8.6), the
   service session, no workspace, driven from VS Code (`locked_by: vscode`), held open by a live
   process outside hqc (`held_by`, §9.3), a session whose subagents still run (`subagents`, §5.4;
   a foreground one too, as the hub sees only the count: a background one would keep the agent in
   its old folder), a worker that is not the session owner's (as for `POST /api/workspaces`), or
-  a worker that does not report
+  for a Claude Code session a worker that does not report
   `capabilities.claude_code.moves` (§5.4). These refusals are checked before `fs.stat` and again
   after it, on the session read anew: it may change meanwhile. Since 0.340 a session in a move to
   another worker is `409 moving` here, as for `/pause`, `/resume`, `/restart`, `/fork` and
@@ -5088,8 +5090,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   project's workspace while
   `project` names another; `invalid_args` with the text `workspace_conflict` for a folder
   inside or around another workspace; `not_found` for an unknown project; `unavailable` for a
-  session that may not move (the endpoint's `409`s: not Claude Code, no workspace, VS Code or a
-  live holder, a subagent still running, a worker without `claude_code.moves`, archived), for a
+  session that may not move (the endpoint's `409`s: neither Claude Code nor Codex, no
+  workspace, VS Code or a live holder, a subagent still running, a Claude Code session on a
+  worker without `claude_code.moves`, archived), for a
   workspace that is not ready, for a session not run by hqc, and while
   another move of the session waits for the owner; `limit_exceeded` when the call's chain is at
   its limit, before anything moves. A move that
@@ -5573,6 +5576,8 @@ The reply to an ask:
   idle timeout to stdio MCP servers (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`): a call with no reply
   and no progress notifications is cut off after 1800 s even with a large `MCP_TOOL_TIMEOUT`, so
   the hqc MCP server sends progress while waiting on `hqc_ask` (§7.2; checked on 2.1.307);
+  Codex (since 0.342) — `tool_timeout_sec` of hqc's server in the thread's `config.mcp_servers`
+  (§8.6), `ask_timeout_s + 60`; without it Codex cuts a call at 300 s (checked on 0.172.0);
   Hermes — `mcp.tool_call` in the profile config (300 s by default, checked in the source); other
   ACP agents — per their documentation **[verify]**.
 - Open `ask`s are stored in `PendingRequest`; after the sending worker restarts, the
@@ -8119,8 +8124,11 @@ worker asks a short-lived App Server `account/read` and `model/list` and names C
 
 Start: `initialize {clientInfo}`, the `initialized` notification, `account/read`: an account
 that needs OpenAI's sign-in and has none is `system agent_signed_out` (Codex is signed in on the
-machine, `codex login --device-auth`). Then `thread/resume {threadId, excludeTurns: true}` of the
-session's `runtime_session_id`, or, when there is none or Codex answers with another thread,
+machine, `codex login --device-auth`). Then `thread/resume {threadId, cwd, excludeTurns: true}`
+of the session's `runtime_session_id`, `cwd` being the session's folder: a Codex thread is not
+tied to a folder (its rollout is under `~/.codex/sessions`, by date), so a moved session (§6)
+goes on in its new folder, its `workspace-write` sandbox there too. When the session has no
+`runtime_session_id` or Codex answers with another thread,
 `thread/start` (`system acp_conversation_lost` in the second case); a new thread's id becomes
 the `runtime_session_id`. Both carry the mode's `approvalPolicy`, `approvalsReviewer` and
 `sandbox`, the model, since 0.327 the session's `system_prompt` (a room's agent, §7.1.1) as
@@ -8130,7 +8138,9 @@ deny rules name as a whole (`mcp__srv`) is left out, the tools they name (`mcp__
 the server's `disabled_tools`, so a deny holds in every mode; `hqc` (allowed in every mode: Codex has no
 classifier to give `hqc_card` and the like to, since 0.333, §8.1) and a server its allow rules name as a whole
 get `default_tools_approval_mode = "approve"`, the tools they name `tools.<tool>.approval_mode =
-"approve"`: Codex runs those without asking anyone. The session token is
+"approve"`: Codex runs those without asking anyone. `hqc` gets `tool_timeout_sec =
+ask_timeout_s + 60` (since 0.342, §7.1): its calls that wait for the owner or another session
+outlast Codex's own 300 s. The session token is
 in no config: the App Server's own environment holds `HQC_SESSION_TOKEN`, each server's entry
 names it in `env_vars`, and the thread's `shell_environment_policy.exclude = ["HQC_*"]` keeps it
 from the model's commands (Codex's default excludes `*TOKEN*` too) **[verify that the partial
@@ -8204,7 +8214,8 @@ settles itself (`serverRequest/resolved`) loses its card.
 
 Not used yet: the account's rate limits (`account/rateLimits/*`: `worker.limits` is the worker's
 Claude Code account), sign-in from hqc (`chatgptDeviceCode`), `thread/fork`, the subagents'
-threads, side questions, quiet input, moves, the mirror and providers.
+threads, side questions, quiet input, moves to another worker (§8.1; a move within the worker
+is above), the mirror and providers.
 
 ## 9. Mirror and import of Claude Code sessions
 
@@ -8427,7 +8438,7 @@ record is stored: into that workspace's project, `cwd` the transcript's folder (
 back to "not started" and `system session_moved` (§4) in its feed, as after a move (§6). A
 session hqc runs (`locked_by: hqc`) does not move: a copied transcript is written from outside
 (VS Code, by hand); nor does one any move refuses (§7): archived, a service session, a runtime
-other than Claude Code, a subagent running. The record is stored either way. A record the
+other than Claude Code or Codex, a subagent running. The record is stored either way. A record the
 session already has does not move it:
 a copy read from its start brings all of the old file's records again. Nor does one older than
 the session's newest event that is not `system` (most `system` events are the hub's own, with
@@ -10951,6 +10962,25 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.341 → 0.342 (a Codex session moves)
+A session on Codex was refused every move with `409 unavailable` ("only a Claude Code session
+can move"), while the client offered "Move to project…" for it. A Codex thread is not tied to a
+folder (its rollout is under `~/.codex/sessions`, by date), and the worker already resumes it
+with the session's folder as `thread/resume`'s `cwd` (since the Codex adapter, iteration 10): a
+moved session needs nothing more than the new `session.start` the move sends. Checked on Codex
+0.172.0: a thread resumed in another folder ran its commands there, went on with its
+conversation, and its `workspace-write` sandbox let it write in the new folder and not in the
+old one. §3 Session, §6, §7: `POST .../move` and `hqc_move` move a Codex session too (§9.2
+lists the same refusals); the worker's `claude_code.moves` (§5.4) is required only of a Claude
+Code session; an ACP session still does not move, and a move to another worker (§8.1 "Move to
+another worker") still takes only a Claude Code session. §8.6: `thread/resume` names its `cwd`.
+
+§7.1, §8.6: the worker gives hqc's server in a Codex thread `tool_timeout_sec = ask_timeout_s +
+60`, as §7.1 already promised for every runtime. Codex cut every MCP call at 300 s, so an
+`hqc_ask`, `hqc_secret` or `hqc_publish` of a Codex agent, and now its `hqc_move` into a new
+folder, failed after five minutes, before the answer it waited for (the owner's or the other
+session's) could come. A worker before 0.342
+still moves a Codex session; only its long waits stay cut at 300 s.
 ### 0.340 → 0.341 (the title run goes the agents' way; titles can be turned off)
 A worker whose agents reach the model through a gateway set in the user's Claude Code settings
 made its titles past it, on the machine's own login: on a node logged in to an account without a

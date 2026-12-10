@@ -1543,6 +1543,13 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec, policy: &Policy) -> Va
             if name == HQC_SERVER || rules.allow.contains(&None) {
                 server["default_tools_approval_mode"] = json!("approve");
             }
+            // hqc's calls that wait for the owner or another session (`hqc_ask`, `hqc_move`,
+            // `hqc_secret`…) wait up to `ask_timeout_s` (SPEC §7.1); Codex's own limit, 300 s,
+            // would cut them first.
+            if name == HQC_SERVER {
+                server["tool_timeout_sec"] =
+                    json!(super::claude_code::mcp_tool_timeout_ms(spec.ask_timeout_s) / 1000);
+            }
             // The hub gave this session its API (SPEC 0.314): the `hqc` server lists `hqc_api`.
             // Not a secret, so it may sit in the thread's config.
             if name == HQC_SERVER && spec.agent_api {

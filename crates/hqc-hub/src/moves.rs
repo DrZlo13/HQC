@@ -2,10 +2,11 @@
 //! §6, §7): `POST /api/sessions/{id}/move` and the agent's `hqc_move` ([`tool`]) go through
 //! [`move_session`].
 //!
-//! - Only a Claude Code session with a workspace, not archived, neither driven from VS Code
-//!   (`locked_by: vscode`) nor held open by a live process outside hqc (`held_by`, SPEC
-//!   §9.3), with no subagent running (`subagents`, a foreground one too), whose worker is
-//!   its owner's, online and reports `claude_code.moves` (SPEC §5.4); otherwise `409`.
+//! - Only a Claude Code or Codex session with a workspace, not archived, neither driven from
+//!   VS Code (`locked_by: vscode`) nor held open by a live process outside hqc (`held_by`,
+//!   SPEC §9.3), with no subagent running (`subagents`, a foreground one too), whose worker is
+//!   its owner's and online and, for Claude Code, reports `claude_code.moves` (SPEC §5.4);
+//!   otherwise `409`.
 //!   Checked again on the row read anew under the owner's lock: it may change during the
 //!   worker's round-trip.
 //! - The worker checks the folder with `fs.stat` (`create`: it makes a missing one), with the
@@ -874,8 +875,8 @@ fn ready(w: &db::WorkspaceRow) -> ApiResult<()> {
 }
 
 /// What refuses any move of session `s`, a move of this module and one after its transcript
-/// alike (SPEC §7, §9.2): archived, not a Claude Code session, a subagent running; `409`
-/// (`archived`, `unavailable`).
+/// alike (SPEC §7, §9.2): archived, neither a Claude Code nor a Codex session, a subagent
+/// running; `409` (`archived`, `unavailable`).
 pub fn may_move(s: &SessionRow) -> ApiResult<()> {
     may_move_across(s)?;
     // A background subagent outlives the turn: the agent, and its input with it, would wait in
@@ -896,8 +897,8 @@ pub(crate) fn may_move_across(s: &SessionRow) -> ApiResult<()> {
             "the session is archived".into(),
         ));
     }
-    if s.system || s.runtime != "claude_code" {
-        return Err(unavailable("only a Claude Code session can move"));
+    if s.system || !matches!(s.runtime.as_str(), "claude_code" | "codex") {
+        return Err(unavailable("only a Claude Code or Codex session can move"));
     }
     Ok(())
 }
@@ -927,7 +928,10 @@ async fn movable(app: &AppState, s: &SessionRow) -> ApiResult<db::WorkerRow> {
             "the worker is offline".into(),
         ));
     }
-    if worker.capabilities["claude_code"]["moves"] != true {
+    // Claude Code keeps a transcript by its folder, and the worker must find it under the new
+    // one; Codex keeps a thread wherever the folder is, and the worker's `thread/resume` gives
+    // it the new folder (SPEC §8.6).
+    if s.runtime == "claude_code" && worker.capabilities["claude_code"]["moves"] != true {
         return Err(unavailable(
             "the session's worker cannot move a session; update it",
         ));

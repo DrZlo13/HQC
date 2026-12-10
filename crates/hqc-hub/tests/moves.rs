@@ -517,6 +517,53 @@ async fn an_old_worker_does_not_move() {
     hub.finish().await;
 }
 
+/// A Codex session moves on a worker that does not report `claude_code.moves`: its thread is
+/// not kept by folder, and the new `session.start` resumes it in the new one. An ACP session
+/// still does not move.
+#[tokio::test]
+async fn a_codex_session_moves() {
+    let hub = TestHub::start().await;
+    let codex = json!({"capabilities": {
+        "codex": {"version": "0.172.0", "signed_in": true, "models": []},
+        "acp_agents": [],
+    }});
+    let (mut w, sid, _) = session(&hub, codex, "running").await;
+    let runtime = |r: &'static str| {
+        sqlx::query("UPDATE sessions SET runtime = $2 WHERE id = $1::uuid")
+            .bind(sid.clone())
+            .bind(r)
+            .execute(&hub.app.db)
+    };
+    runtime("acp").await.unwrap();
+    let (s, v) = move_to(&hub, &mut w, &sid, json!({"path": "/w/foo"})).await;
+    assert_eq!((s, v["error"].as_str()), (409, Some("unavailable")), "{v}");
+    assert!(moved_events(&hub.events(&sid).await).is_empty());
+
+    runtime("codex").await.unwrap();
+    let (s, v) = move_to(&hub, &mut w, &sid, json!({"path": "/w/foo"})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["cwd"], ".");
+    let start = w.expect("session.start").await;
+    let sp = &start["payload"];
+    assert_eq!(
+        (
+            &sp["runtime"],
+            &sp["workspace_path"],
+            &sp["cwd"],
+            &sp["mode"]
+        ),
+        (
+            &json!("codex"),
+            &json!("/w/foo"),
+            &json!("."),
+            &json!("resume")
+        )
+    );
+    w.reply(&start["id"], "ack", json!({})).await;
+    assert_eq!(moved_events(&hub.events(&sid).await).len(), 1);
+    hub.finish().await;
+}
+
 /// A stopped agent is not woken: nothing is queued and no `session.start` goes out; its next
 /// input starts it in the new folder.
 #[tokio::test]

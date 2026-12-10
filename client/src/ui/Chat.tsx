@@ -2779,6 +2779,22 @@ export function Composer({
       el.setSelectionRange(el.value.length, el.value.length);
       el.scrollTop = el.scrollHeight;
     }
+    if (dictation.current && dictated.current.end !== null) {
+      // The words being said stay in sight as they come: the field scrolls so that their end is
+      // its last line, also when they go in before other text. A value set by script (Preact puts
+      // each new text in) does not scroll the field to the caret the way typing does, so a field
+      // at its full height would stay where it was while the words go on below it. Where their
+      // end's line is: the field's own scroll height with only the text up to it in it, for that
+      // moment. The caret goes to the end of the text with it, as it does with each value Preact
+      // sets; the field is read-only until the dictation ends (`done`, an error, a cancel), which
+      // puts the caret after the words.
+      const value = el.value;
+      const end = Math.min(dictated.current.end, value.length);
+      if (end < value.length) el.value = value.slice(0, end);
+      const bottom = el.scrollHeight;
+      if (end < value.length) el.value = value;
+      el.scrollTop = bottom - el.clientHeight;
+    }
   }, [text, shape, rowWidth, compactShown]);
   const attach = (
     <button

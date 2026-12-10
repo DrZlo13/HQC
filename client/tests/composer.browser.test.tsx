@@ -1,16 +1,34 @@
 // A phone's composer, measured in a real browser, Chromium and WebKit (the iPhone's Safari), with
 // the real styles: the field's font, the composer's height empty, with one line and with more,
 // the shape (a row of buttons, a column of them beside two lines and more) that never flips back
-// while typing or erasing, and where the buttons stand (`npm run test:browser`; happy-dom has no
-// layout).
+// while typing or erasing, where the buttons stand, and that the words being dictated stay in
+// sight once the field is at its full height (`npm run test:browser`; happy-dom has no layout).
 
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { Composer } from '../src/ui/Chat';
 import { applyTheme } from '../src/theme';
+import type { DictationOptions } from '../src/voice';
 import '../src/styles.css';
+
+// The dictation the microphone starts: a stand-in that keeps what the composer gave it, so the
+// test hands the composer the words as the hub's recognizer would, without a microphone or a hub.
+const dictation = vi.hoisted(() => ({ last: null as DictationOptions | null }));
+vi.mock('../src/voice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/voice')>()),
+  Dictation: class {
+    constructor(opts: DictationOptions) {
+      dictation.last = opts;
+    }
+    async start() {
+      dictation.last!.onState('recording');
+    }
+    stop() {}
+    abort() {}
+  },
+}));
 
 let host: HTMLElement | undefined;
 
@@ -288,6 +306,49 @@ for (const width of [390, 375])
       await open(width);
       await type(`${PROSE} ${PROSE} ${PROSE}`);
       expect(area().getBoundingClientRect().height).toBe(200);
+    });
+
+    it('keeps the words being dictated in sight once the field stops at 200 px, at the end of the text', async () => {
+      await open(width, { voice: true });
+      await act(async () => q('.btn-mic').click());
+      const words = `${PROSE} ${PROSE} ${PROSE}`;
+      for (let n = 40; n < words.length + 40; n += 40) {
+        await act(async () => dictation.last!.onText(words.slice(0, n)));
+        const f = area();
+        if (f.getBoundingClientRect().height < 200) continue;
+        expect(f.scrollHeight - f.scrollTop - f.clientHeight, `scrolled to the last line at ${n} letters`).toBeLessThanOrEqual(1);
+      }
+      expect(area().scrollHeight, 'the text is longer than the field').toBeGreaterThan(area().clientHeight * 1.5);
+    });
+
+    it('keeps the end of the words being dictated as the field\'s last line when they go in before other text', async () => {
+      await open(width, { voice: true });
+      // The caret after a line break: the words go in with no space before them.
+      const before = `${PROSE} ${PROSE} ${PROSE}\n`;
+      await type(`${before}${PROSE} ${PROSE} ${PROSE}`);
+      area().setSelectionRange(before.length, before.length);
+      await act(async () => q('.btn-mic').click());
+      const f = area();
+      const line = parseFloat(getComputedStyle(f).lineHeight);
+      // Where the words' end is: a hidden copy of the field, of its size, holding the text up to it.
+      const copy = f.cloneNode() as HTMLTextAreaElement;
+      Object.assign(copy.style, { position: 'absolute', visibility: 'hidden' });
+      f.parentElement!.appendChild(copy);
+      const words = PROSE.split(' ');
+      let last = 0;
+      for (let k = 6; k <= words.length; k += 6) {
+        const said = words.slice(0, k).join(' ');
+        await act(async () => dictation.last!.onText(said));
+        Object.assign(copy.style, { width: getComputedStyle(f).width, height: getComputedStyle(f).height });
+        copy.value = f.value.slice(0, before.length + said.length);
+        const want = Math.max(0, copy.scrollHeight - f.clientHeight);
+        expect(Math.abs(f.scrollTop - want), `the end of ${k} words is the last line`).toBeLessThanOrEqual(line / 2);
+        expect(f.scrollTop, `scrolled on with ${k} words`).toBeGreaterThanOrEqual(last);
+        last = f.scrollTop;
+      }
+      // Below the field's first screen and well above the end of the text.
+      expect(f.scrollTop, 'scrolled down to the words').toBeGreaterThan(line);
+      expect(f.scrollHeight - f.scrollTop - f.clientHeight, 'not down to the end of the text').toBeGreaterThan(3 * line);
     });
 
     it('keeps the hidden copy of the field out of sight and the page from scrolling sideways', async () => {

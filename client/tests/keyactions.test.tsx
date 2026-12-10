@@ -60,12 +60,8 @@ function hubApi() {
   };
 }
 
-/** Each visit the hub confirms is later than the one before. */
-let visits = 0;
-const visited = async () => new Date(NOW + ++visits * 1000).toISOString();
-
 function makeApp(list = LIST) {
-  const api = { ...hubApi(), visitSession: vi.fn(visited), eventsBefore: vi.fn(async () => ({ events: [], invalid: [], maxSeq: 0, count: 0 })), readCursor: vi.fn(async () => {}) };
+  const api = { ...hubApi(), eventsBefore: vi.fn(async () => ({ events: [], invalid: [], maxSeq: 0, count: 0 })), readCursor: vi.fn(async () => {}) };
   const socket = { onState: () => () => {}, subscribe: vi.fn(() => () => {}) } as unknown as HubSocket;
   const app = new AppState(api as unknown as Api, socket);
   app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false };
@@ -309,52 +305,25 @@ describe('the keys of the actions', () => {
     expect(location.hash).toBe('#/s/stones');
   });
 
-  it('Next session goes on down the order of the first press while each opened chat moves its row up', async () => {
-    const idle = ['a', 'b', 'c', 'd'].map((id, i) => sess(id, id, 'idle', at(10), { visited_at: at(4 - i) }));
+  it('Opening a session from the list leaves the list in its order: only an input moves a row', async () => {
+    const idle = ['a', 'b', 'c', 'd'].map((id, i) => sess(id, id, 'idle', at(10), { input_at: at(4 - i) }));
     const app = makeApp(idle);
     await open(app, '#/s/d');
-    // The latest visit first: d, c, b, a. Each chat that opens is visited and goes to the top.
-    expect(hrefs('aside.sidebar a.session-row')).toEqual(['#/s/d', '#/s/c', '#/s/b', '#/s/a']);
-    expect(await press(NEXT_SESSION)).toBe(true);
-    expect(location.hash).toBe('#/s/c');
-    expect(hrefs('aside.sidebar a.session-row')[0]).toBe('#/s/c');
-    expect(await press(NEXT_SESSION)).toBe(true);
-    expect(location.hash).toBe('#/s/b');
+    const rows = () => hrefs('aside.sidebar a.session-row');
+    // The latest input first: d, c, b, a.
+    expect(rows()).toEqual(['#/s/d', '#/s/c', '#/s/b', '#/s/a']);
+    // A click on a row opens its chat.
+    await go('#/s/b');
+    await settle();
+    expect(rows()).toEqual(['#/s/d', '#/s/c', '#/s/b', '#/s/a']);
     expect(await press(NEXT_SESSION)).toBe(true);
     expect(location.hash).toBe('#/s/a');
-    // Back up through the same order.
-    expect(await press(PREVIOUS_SESSION)).toBe(true);
-    expect(location.hash).toBe('#/s/b');
+    await settle();
+    expect(rows()).toEqual(['#/s/d', '#/s/c', '#/s/b', '#/s/a']);
   });
 
-  it('Next session steps from the fresh order once the open one is not the one the last press opened', async () => {
-    const idle = ['a', 'b', 'c', 'd'].map((id, i) => sess(id, id, 'idle', at(10), { visited_at: at(4 - i) }));
-    const app = makeApp(idle);
-    await open(app, '#/s/d');
-    expect(await press(NEXT_SESSION)).toBe(true);
-    expect(location.hash).toBe('#/s/c');
-    // A click elsewhere; the list now has a on top: a, c, d, b.
-    await go('#/s/a');
-    expect(hrefs('aside.sidebar a.session-row')).toEqual(['#/s/a', '#/s/c', '#/s/d', '#/s/b']);
-    expect(await press(NEXT_SESSION)).toBe(true);
-    expect(location.hash).toBe('#/s/c');
-  });
-
-  it('Next session skips a session that is gone from the list since the last press', async () => {
-    const idle = ['a', 'b', 'c', 'd'].map((id, i) => sess(id, id, 'idle', at(10), { visited_at: at(4 - i) }));
-    const app = makeApp(idle);
-    await open(app, '#/s/d');
-    expect(await press(NEXT_SESSION)).toBe(true);
-    expect(location.hash).toBe('#/s/c');
-    await act(async () => {
-      app.mergeSummary([{ session_id: 'b', project_id: 'p1', title: 'b', state: 'archived', queue_len: 0, unread: 0, last_seq: 1, last_read_seq: 1 }]);
-    });
-    expect(await press(NEXT_SESSION)).toBe(true);
-    expect(location.hash).toBe('#/s/a');
-  });
-
-  it('Next project goes on down the order of the first press in Recent while each opened project moves up', async () => {
-    const list = [1, 2, 3, 4].map((n) => sess(`s${n}`, `s${n}`, 'idle', at(10), { project_id: `p${n}`, visited_at: at(10 - n) }));
+  it('A click on a project in Recent opens its last session and leaves the bar in its order', async () => {
+    const list = [1, 2, 3, 4].map((n) => sess(`s${n}`, `s${n}`, 'idle', at(10), { project_id: `p${n}`, input_at: at(10 - n) }));
     list.reverse();
     const app = makeApp(list);
     app.me = { ...app.me!, project_sort: 'recent' };
@@ -362,17 +331,17 @@ describe('the keys of the actions', () => {
     localStorage.setItem('hqc.lastSession', JSON.stringify({ p1: 's1', p2: 's2', p3: 's3', p4: 's4' }));
     await open(app, '#/p/p4');
     const tiles = () => hrefs('.rail-project');
-    // The latest visit first: p4 (visited latest), p3, p2, p1, then the one never visited.
-    expect(tiles()).toEqual(['#/p/p4', '#/p/p3', '#/p/p2', '#/p/p1', '#/p/p0']);
-    expect(await press(NEXT_PROJECT)).toBe(true);
+    // The latest input first: p4, p3, p2, p1, then the one never written to.
+    const bar = ['#/p/p4', '#/p/p3', '#/p/p2', '#/p/p1', '#/p/p0'];
+    expect(tiles()).toEqual(bar);
+    await go('#/p/p2');
     await settle();
-    expect(location.hash).toBe('#/s/s3');
-    await settle();
-    expect(tiles()[0]).toBe('#/p/p3');
-    expect(await press(NEXT_PROJECT)).toBe(true);
     expect(location.hash).toBe('#/s/s2');
+    expect(tiles()).toEqual(bar);
     expect(await press(NEXT_PROJECT)).toBe(true);
+    await settle();
     expect(location.hash).toBe('#/s/s1');
+    expect(tiles()).toEqual(bar);
   });
 
   it('Previous and next project: the tiles of the bar, from the current one; the ends, no current project, Reorder', async () => {

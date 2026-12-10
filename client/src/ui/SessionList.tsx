@@ -52,6 +52,7 @@ import {
   collapsedSections,
   countsUnread,
   groupSessions,
+  inputAt,
   isSectionToken,
   keepCollapsed,
   moveSectionBy,
@@ -63,8 +64,6 @@ import {
   runningLabel,
   sectionMark,
   sectionOf,
-  seenAt,
-  stepOrder,
   splitSections,
   subLabel,
   titleOf,
@@ -313,9 +312,6 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
   // this list; where the list is not shown it does nothing. The press reads the rows of the
   // latest render; a key a field or a menu has taken is theirs.
   const stepRows = useRef<{ links: string[]; at: number }>({ links: [], at: -1 });
-  // What the last step stepped through and opened: opening a session moves its row, so the next
-  // press steps on through the same order (`stepOrder`).
-  const stepped = useRef<{ links: string[]; to: string } | null>(null);
   {
     const links = reorder
       ? []
@@ -343,11 +339,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
       const step = keyMatches(app.keyFor('previousSession'), e) ? -1 : keyMatches(app.keyFor('nextSession'), e) ? 1 : 0;
       if (!step) return;
       e.preventDefault();
-      const here = at >= 0 ? links[at] : undefined;
-      const order = stepOrder(stepped.current, links, here);
-      const i = here === undefined ? -1 : order.indexOf(here);
-      const to = order[i < 0 ? (step < 0 ? order.length - 1 : 0) : i + step];
-      stepped.current = to ? { links: order, to } : null;
+      const to = links[at < 0 ? (step < 0 ? links.length - 1 : 0) : at + step];
       if (to) location.hash = to;
     };
     addEventListener('keydown', key);
@@ -502,7 +494,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
       draft={app.draft(s.id) !== ''}
       phone={phone}
       // A desktop row has no time: its group says how old it is.
-      when={phone && mode === 'recent' && !reorder ? formatWhen(seenAt(s), now) : undefined}
+      when={phone && mode === 'recent' && !reorder ? formatWhen(inputAt(s), now) : undefined}
       compact={app.lookName() === 'compact'}
       grip={reorder ? grip(s.id) : undefined}
       dragging={dragId === s.id}

@@ -2465,8 +2465,8 @@ pub async fn input(
     crate::artifacts::attach_to_session(&app.db, user.id, id, &b.artifact_ids).await?;
     // A failed turn shows `error` until the next input (SPEC §17.1).
     db::clear_turn_error(&app.db, id).await?;
-    // Writing to a session is a visit; before the event, so the summary it brings has the time.
-    db::set_visit(&app.db, user.id, id).await?;
+    // The user's input time (SPEC §6); before the event, so the summary it brings has the time.
+    db::note_input(&app.db, user.id, id).await?;
     // A room has no agent to deliver to: its agents get the message (SPEC §7.1.1).
     let delivery = if s.room_mode.is_some() {
         None
@@ -3246,20 +3246,6 @@ pub async fn mute_session(
     let at = db::add_mark(&app.db, db::Mark::SessionMute, user.id, id).await?;
     app.session_changed(id);
     Ok(Json(json!({ "muted_at": at })))
-}
-
-/// `PUT /api/sessions/{id}/visit`: the user opened the session's chat (SPEC §6). Reading the
-/// session is enough; every call moves the time, which the project bar's Recent follows, and
-/// the user's clients get a `session.summary` with it.
-pub async fn visit_session(
-    State(app): State<AppState>,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Json<Value>> {
-    session_for(&app, &user, id).await?;
-    let at = db::set_visit(&app.db, user.id, id).await?;
-    app.session_changed(id);
-    Ok(Json(json!({ "visited_at": at })))
 }
 
 /// `DELETE /api/sessions/{id}/mute`: no longer muted, also when it was not.

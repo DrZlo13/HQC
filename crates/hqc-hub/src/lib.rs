@@ -214,7 +214,6 @@ pub fn router(app: AppState) -> Router {
             put(api::favorite_session).delete(api::unfavorite_session),
         )
         .route("/api/sessions/{id}/unread", put(api::mark_unread))
-        .route("/api/sessions/{id}/visit", put(api::visit_session))
         .route(
             "/api/sessions/{id}/mute",
             put(api::mute_session).delete(api::unmute_session),

@@ -180,29 +180,29 @@ describe('list logic', () => {
     expect(recencyOf('not a date', nov3)).toBe('earlier');
   });
 
-  it('orders by when the user last opened or wrote to a session, not by its events', () => {
-    // `updated_at` runs ahead of the visit for a, and a was visited before b; c was never
-    // visited and stands by when it was made.
-    const a = sess('a', 'a', 'idle', at(30), { updated_at: at(0.1), visited_at: at(2) });
-    const b = sess('b', 'b', 'idle', at(30), { updated_at: at(20), visited_at: at(1) });
+  it('orders by when the user last wrote to a session, not by its events', () => {
+    // `updated_at` runs ahead of the input for a, and a was written to before b; c was never
+    // written to and stands by when it was made.
+    const a = sess('a', 'a', 'idle', at(30), { updated_at: at(0.1), input_at: at(2) });
+    const b = sess('b', 'b', 'idle', at(30), { updated_at: at(20), input_at: at(1) });
     const c = sess('c', 'c', 'idle', at(3), { updated_at: at(0.2) });
     const ids = (list: SessionInfo[], mode: 'state' | 'recent') =>
       groupSessions(list, mode, NOW).map((g) => [g.label, g.items.map((s) => s.id)]);
     expect(ids([a, b, c], 'recent')).toEqual([['Today', ['b', 'a', 'c']]]);
     expect(ids([a, b, c], 'state')).toEqual([['Idle · Today', ['b', 'a', 'c']]]);
-    // An agent's event moves `updated_at` and leaves the place; a visit moves it up.
+    // An agent's event moves `updated_at` and leaves the place; an input moves it up.
     const busy = { ...b, updated_at: at(0.01), state: 'running' as const };
     expect(ids([a, busy, c], 'state')).toEqual([['Running', ['b']], ['Idle · Today', ['a', 'c']]]);
     expect(ids([{ ...c, updated_at: at(0.01) }, a, b], 'recent')).toEqual([['Today', ['b', 'a', 'c']]]);
-    expect(ids([{ ...c, visited_at: at(0.01) }, a, b], 'recent')).toEqual([['Today', ['c', 'b', 'a']]]);
-    // The bucket comes from the visit: opened a week ago, it is no longer Today.
-    expect(ids([{ ...a, visited_at: at(24 * 8) }], 'recent')).toEqual([['This month', ['a']]]);
+    expect(ids([{ ...c, input_at: at(0.01) }, a, b], 'recent')).toEqual([['Today', ['c', 'b', 'a']]]);
+    // The bucket comes from the input: written to a week ago, it is no longer Today.
+    expect(ids([{ ...a, input_at: at(24 * 8) }], 'recent')).toEqual([['This month', ['a']]]);
   });
 
   it('compares the times as dates, not as text, and breaks a tie by last_seq', () => {
-    const x = sess('x', 'x', 'idle', at(5), { visited_at: '2026-10-24T10:00:00.5Z', last_seq: 1 });
-    const y = sess('y', 'y', 'idle', at(5), { visited_at: '2026-10-24T10:00:00.25Z', last_seq: 9 });
-    const z = sess('z', 'z', 'idle', at(5), { visited_at: '2026-10-24T10:00:00.250000Z', last_seq: 12 });
+    const x = sess('x', 'x', 'idle', at(5), { input_at: '2026-10-24T10:00:00.5Z', last_seq: 1 });
+    const y = sess('y', 'y', 'idle', at(5), { input_at: '2026-10-24T10:00:00.25Z', last_seq: 9 });
+    const z = sess('z', 'z', 'idle', at(5), { input_at: '2026-10-24T10:00:00.250000Z', last_seq: 12 });
     expect(groupSessions([z, y, x], 'recent', NOW)[0].items.map((s) => s.id)).toEqual(['x', 'z', 'y']);
   });
 
@@ -1661,7 +1661,7 @@ describe("the project bar's order", () => {
     ...more,
   });
   /** The hub's order: Personal, physics-mp, kiln, Boards (a favorite), board10, board9, Arduino
-   *  (a favorite). Listed sessions, each last visited when it was last updated: physics-mp's
+   *  (a favorite). Listed sessions, each last written to when it was last updated: physics-mp's
    *  newest 0.01 h ago, kiln's 5 h, Personal's 10 h, Arduino's 30 h; board10 has only an archived one, board9 only a service one, Boards
    *  none. */
   function sortApp(sort: ProjectSort) {
@@ -1678,7 +1678,7 @@ describe("the project bar's order", () => {
         sess('old', 'Old', 'archived', at(0), { project_id: 'p4' }),
         sess('svc9', 'wk9', 'idle', at(0), { project_id: 'p5', system: true }),
         sess('blink', 'Blink', 'idle', at(30), { project_id: 'p6' }),
-      ].map((s) => ({ ...s, visited_at: s.updated_at })),
+      ].map((s) => ({ ...s, input_at: s.updated_at })),
       api as unknown as ReturnType<typeof hubApi>,
     );
     app.me = { ...app.me!, project_sort: sort };
@@ -1704,7 +1704,7 @@ describe("the project bar's order", () => {
     // By the shown name, whatever its case, a number in it by its value.
     await mount(<ProjectRail app={sortApp('name').app} />);
     expect(bar()).toEqual(['Arduino', 'Boards', 'board9', 'board10', 'kiln', 'Personal', 'physics-mp']);
-    // The most recently visited listed session first; archived and service ones do not count; a project without
+    // The most recently written to listed session first; archived and service ones do not count; a project without
     // one after those with one, the newest project first.
     const { app } = sortApp('recent');
     await mount(<ProjectRail app={app} />);
@@ -2491,8 +2491,8 @@ describe('loading a chat ahead', () => {
     expect(rowOf('Network sync').querySelector('.badge')!.textContent).toBe('1');
   });
 
-  it("a phone's row in Recent shows when the user last opened the session, not its last event", async () => {
-    const app = makeApp([sess('a', 'a', 'idle', at(30), { updated_at: at(0.01), visited_at: at(3) })]);
+  it("a phone's row in Recent shows when the user last wrote to the session, not its last event", async () => {
+    const app = makeApp([sess('a', 'a', 'idle', at(30), { updated_at: at(0.01), input_at: at(3) })]);
     await app.setListMode('p1', 'recent');
     await mount(<SessionList app={app} phone />);
     expect(root.querySelector('.session-when')!.textContent).toBe(formatWhen(at(3), NOW));

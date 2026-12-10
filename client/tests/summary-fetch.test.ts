@@ -135,21 +135,19 @@ it('through the socket, a summary of every session fetches the lists, a session.
   expect(api.allSessions).toHaveBeenCalledTimes(1);
 });
 
-/** Three projects: `pa` visited later than `pb`, `pc` with a session an agent started and the
- *  user never opened, newer than every visit; and the order Recent gives them. */
-function recent(visit: (id: string) => Promise<string> = async () => '') {
+/** Three projects: `pa` written to later than `pb`, `pc` with a session an agent started and the
+ *  user never wrote to, newer than every input; and the order Recent gives them. */
+function recent() {
   const { app, api } = setup(async (id) => info(id));
-  const visitSession = vi.fn(visit);
-  (api as Record<string, unknown>).visitSession = visitSession;
   app.projects.set('pa', { id: 'pa', name: 'a', slug: 'a', created_at: '2026-01-01T00:00:00Z' } as Project);
   app.projects.set('pb', { id: 'pb', name: 'b', slug: 'b', created_at: '2026-01-01T00:00:00Z' } as Project);
-  app.sessions.set('sa', info('sa', { project_id: 'pa', updated_at: '2026-02-01T00:00:00Z', visited_at: '2026-02-02T00:00:00Z' }));
-  app.sessions.set('sb', info('sb', { project_id: 'pb', updated_at: '2026-02-01T00:00:00Z', visited_at: '2026-02-01T00:00:00Z' }));
+  app.sessions.set('sa', info('sa', { project_id: 'pa', updated_at: '2026-02-01T00:00:00Z', input_at: '2026-02-02T00:00:00Z' }));
+  app.sessions.set('sb', info('sb', { project_id: 'pb', updated_at: '2026-02-01T00:00:00Z', input_at: '2026-02-01T00:00:00Z' }));
   app.projects.set('pc', { id: 'pc', name: 'c', slug: 'c', created_at: '2026-01-01T00:00:00Z' } as Project);
   app.sessions.set('sc', info('sc', { project_id: 'pc', created_at: '2026-03-01T00:00:00Z', updated_at: '2026-03-02T00:00:00Z' }));
   const order = () => app.sortedProjects('recent').filter((p) => p.id !== 'p1').map((p) => p.id);
   expect(order()).toEqual(['pa', 'pb', 'pc']);
-  return { app, api, visitSession, order };
+  return { app, api, order };
 }
 
 it('leaves Recent as it was when a summary brings a session a later updated_at', () => {
@@ -159,72 +157,56 @@ it('leaves Recent as it was when a summary brings a session a later updated_at',
   expect(app.sortedSessions('pb')[0].updated_at).toBe('2026-02-09T00:00:00Z');
 });
 
-it('puts a project on top of Recent when a summary brings its session a later visit, and not back for an older one', () => {
+it('puts a project on top of Recent when a summary brings its session a later input, and not back for an older one', () => {
   const { app, order } = recent();
-  app.mergeSummary([summary('sb', { project_id: 'pb', visited_at: '2026-02-03T00:00:00Z' })]);
+  app.mergeSummary([summary('sb', { project_id: 'pb', input_at: '2026-02-03T00:00:00Z' })]);
   expect(order()).toEqual(['pb', 'pa', 'pc']);
   // Older than what is known, or none.
-  app.mergeSummary([summary('sb', { project_id: 'pb', visited_at: '2026-02-01T00:00:00Z' })]);
+  app.mergeSummary([summary('sb', { project_id: 'pb', input_at: '2026-02-01T00:00:00Z' })]);
   app.mergeSummary([summary('sb', { project_id: 'pb' })]);
   expect(order()).toEqual(['pb', 'pa', 'pc']);
-  expect(app.sessions.get('sb')?.visited_at).toBe('2026-02-03T00:00:00Z');
+  expect(app.sessions.get('sb')?.input_at).toBe('2026-02-03T00:00:00Z');
 });
 
-it('compares visits as times, not as text: a later fraction of a second wins', () => {
+it('compares inputs as times, not as text: a later fraction of a second wins', () => {
   const { app, order } = recent();
-  app.mergeSummary([summary('sa', { project_id: 'pa', visited_at: '2026-02-03T00:00:00Z' })]);
+  app.mergeSummary([summary('sa', { project_id: 'pa', input_at: '2026-02-03T00:00:00Z' })]);
   expect(order()).toEqual(['pa', 'pb', 'pc']);
-  app.mergeSummary([summary('sb', { project_id: 'pb', visited_at: '2026-02-03T00:00:00Z' })]);
+  app.mergeSummary([summary('sb', { project_id: 'pb', input_at: '2026-02-03T00:00:00Z' })]);
   // As text 'Z' is after '.', so the known time would stay; as times 0.1 s later is later.
-  app.mergeSummary([summary('sb', { project_id: 'pb', visited_at: '2026-02-03T00:00:00.1Z' })]);
-  expect(app.sessions.get('sb')?.visited_at).toBe('2026-02-03T00:00:00.1Z');
+  app.mergeSummary([summary('sb', { project_id: 'pb', input_at: '2026-02-03T00:00:00.1Z' })]);
+  expect(app.sessions.get('sb')?.input_at).toBe('2026-02-03T00:00:00.1Z');
   expect(order()).toEqual(['pb', 'pa', 'pc']);
 });
 
-it('leaves a session nobody opened out of Recent, however new it is', () => {
+it('leaves a session nobody wrote to out of Recent, however new it is', () => {
   const { app, order } = recent();
   app.mergeSummary([summary('sc', { project_id: 'pc', updated_at: '2026-04-01T00:00:00Z' })]);
   expect(order()).toEqual(['pa', 'pb', 'pc']);
-  app.mergeSummary([summary('sc', { project_id: 'pc', visited_at: '2026-02-04T00:00:00Z' })]);
+  app.mergeSummary([summary('sc', { project_id: 'pc', input_at: '2026-02-04T00:00:00Z' })]);
   expect(order()).toEqual(['pc', 'pa', 'pb']);
 });
 
-it('does not move a project back when a session read again answers with an older visit', async () => {
+it('does not move a project back when a session read again answers with an older input', async () => {
   const { app, api, order } = recent();
-  (api as Record<string, unknown>).session = vi.fn(async () => info('sb', { project_id: 'pb', visited_at: '2026-02-01T00:00:00Z' }));
-  app.mergeSummary([summary('sb', { project_id: 'pb', visited_at: '2026-02-03T00:00:00Z' })]);
+  (api as Record<string, unknown>).session = vi.fn(async () => info('sb', { project_id: 'pb', input_at: '2026-02-01T00:00:00Z' }));
+  app.mergeSummary([summary('sb', { project_id: 'pb', input_at: '2026-02-03T00:00:00Z' })]);
   await app.refreshSession('sb');
   expect(order()).toEqual(['pb', 'pa', 'pc']);
 });
 
-it('puts a project on top of Recent when the visit the hub confirmed comes back', async () => {
-  const { app, visitSession, order } = recent(async () => '2026-02-05T00:00:00Z');
-  await app.visitSession('sb');
-  expect(visitSession).toHaveBeenCalledWith('sb');
-  expect(order()).toEqual(['pb', 'pa', 'pc']);
-  expect(app.sessions.get('sb')?.visited_at).toBe('2026-02-05T00:00:00Z');
-});
-
-it('drops a visit the hub refused', async () => {
-  const { app, order } = recent(async () => {
-    throw new Error('offline');
-  });
-  await app.visitSession('sb');
-  expect(order()).toEqual(['pa', 'pb', 'pc']);
-});
-
-it('lists the sessions of a project by their visit, then by when they were made, whatever their events', () => {
+it('lists the sessions of a project by their last input, then by when they were made, whatever their events', () => {
   const { app } = setup(async (id) => info(id));
   app.sessions.set('s1', info('s1', { created_at: '2026-02-01T00:00:00Z', updated_at: '2026-02-09T00:00:00Z' }));
   app.sessions.set('s2', info('s2', { created_at: '2026-02-02T00:00:00Z', updated_at: '2026-02-02T00:00:00Z' }));
-  app.sessions.set('s3', info('s3', { created_at: '2026-01-01T00:00:00Z', visited_at: '2026-02-03T00:00:00Z' }));
+  app.sessions.set('s3', info('s3', { created_at: '2026-01-01T00:00:00Z', input_at: '2026-02-03T00:00:00Z' }));
   const ids = () => app.sortedSessions('p1').map((s) => s.id);
   expect(ids()).toEqual(['s3', 's2', 's1']);
   // Events move `updated_at` and leave the place.
   app.mergeSummary([summary('s1', { updated_at: '2026-02-20T00:00:00Z' })]);
   expect(ids()).toEqual(['s3', 's2', 's1']);
-  // A visit moves the session up.
-  app.mergeSummary([summary('s1', { visited_at: '2026-02-04T00:00:00Z' })]);
+  // An input moves the session up.
+  app.mergeSummary([summary('s1', { input_at: '2026-02-04T00:00:00Z' })]);
   expect(ids()).toEqual(['s1', 's3', 's2']);
 });
 

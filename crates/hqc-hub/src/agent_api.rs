@@ -799,8 +799,6 @@ mod tests {
         }
         for bad in [
             ("POST", "/api/sessions/x/input"),
-            // The owner's own order of the project bar: an agent does not move it.
-            ("PUT", "/api/sessions/x/visit"),
             ("POST", "/api/sessions/x/side_question"),
             ("POST", "/api/sessions/x/requests/y"),
             ("POST", "/api/sessions/x/secrets"),

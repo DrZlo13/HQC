@@ -89,8 +89,8 @@ struct Aggregates {
     favorite_at: Option<DateTime<Utc>>,
     /// The user's (`session_mutes`).
     muted_at: Option<DateTime<Utc>>,
-    /// The user's (`session_visits`).
-    visited_at: Option<DateTime<Utc>>,
+    /// The user's (`session_inputs`).
+    input_at: Option<DateTime<Utc>>,
     /// The label of the session's provider (SPEC 0.144).
     provider_label: Option<String>,
     /// The address and the title of the session's approver (SPEC 0.300), none for a deleted one.
@@ -187,7 +187,7 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
                 WHERE sp.id = s.spawned_by) AS spawned_by_address,
             f.created_at AS favorite_at,
             m.created_at AS muted_at,
-            v.at AS visited_at,
+            v.at AS input_at,
             (SELECT pr.label FROM providers pr WHERE pr.id = s.provider_id) AS provider_label,
             (SELECT p.slug || '/' || ap.slug FROM sessions ap JOIN projects p ON p.id = ap.project_id
                 WHERE ap.id = s.approver_id) AS approver_address,
@@ -197,7 +197,7 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
          LEFT JOIN read_cursors r ON r.session_id = s.id AND r.user_id = $1
          LEFT JOIN session_favorites f ON f.session_id = s.id AND f.user_id = $1
          LEFT JOIN session_mutes m ON m.session_id = s.id AND m.user_id = $1
-         LEFT JOIN session_visits v ON v.session_id = s.id AND v.user_id = $1
+         LEFT JOIN session_inputs v ON v.session_id = s.id AND v.user_id = $1
          WHERE s.id = ANY($2)"
     ))
     .bind(user)
@@ -207,7 +207,7 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
 }
 
 /// The session objects (SPEC §6) of the given rows for `user` (unread, favorite_at, muted_at and
-/// visited_at are per user), in the order given, as a list gives them: without `command_info`,
+/// input_at are per user), in the order given, as a list gives them: without `command_info`,
 /// which only the answer about one session carries ([`view`]).
 pub async fn views(
     app: &AppState,
@@ -317,7 +317,7 @@ async fn build(
                 ),
                 favorite_at: a.favorite_at,
                 muted_at: a.muted_at,
-                visited_at: a.visited_at,
+                input_at: a.input_at,
                 paused_at: s.paused_at,
                 room_mode: s.room_mode.as_deref().and_then(RoomMode::parse),
                 room_id: s.room_id,

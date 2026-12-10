@@ -195,6 +195,9 @@ pub struct SessionSummary {
     /// As in the session object (SPEC 0.300), named by the hub always, `0` too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approver_for: Option<u32>,
+    /// As in the session object: the move to another worker under way or failed.
+    #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<crate::api::SessionMove>,
 }
 
 #[cfg(test)]

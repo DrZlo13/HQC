@@ -10500,7 +10500,7 @@ fn the_replay_of_a_task_list_result_of_a_record_of_several_changes_nothing() {
             "toolUseResult": {"tasks": []}})),
     ]
     .join("\n");
-    let list = super::engine::resurrected_tasks(&transcript);
+    let list = super::engine::resurrected_tasks(&transcript, true);
     assert_eq!(list.len(), 1);
 }
 
@@ -10612,13 +10612,21 @@ fn tasks_transcript() -> String {
     .join("\n")
 }
 
+/// A task file of session `session` in the CLI's config folder: its list is there, so a resume
+/// replays the `TaskCreate` calls of the transcript.
+fn write_task_file(config: &std::path::Path, session: &Uuid) {
+    let dir = super::paths::tasks_dir(config, session);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("1.json"), "{}").unwrap();
+}
+
 /// A resumed process starts with the task list its transcript makes, as the CLI does: a live
 /// `TaskUpdate` then sends the whole list, the three tasks with their states. Seeding sends no
 /// event (the hub has the latest one).
 #[test]
 fn a_resumed_core_has_the_tasks_of_its_transcript() {
     use TaskStatus::*;
-    let seeded = super::engine::resurrected_tasks(&tasks_transcript());
+    let seeded = super::engine::resurrected_tasks(&tasks_transcript(), true);
     let mut core = Core::new(Uuid::now_v7()).with_resumed_tasks(seeded);
     assert!(core.resumed_live().is_empty(), "no event for the seed");
     let lists = task_update(
@@ -10674,6 +10682,25 @@ async fn task_lists_after_input(
     lists
 }
 
+/// Without the CLI's task files only the `TodoWrite` list is replayed: the CLI takes that one from
+/// the transcript, and the `TaskCreate` one it keeps in files a moved transcript does not have.
+#[test]
+fn a_replay_without_task_files_keeps_the_todo_list_only() {
+    let todos = json!({"todos": [{"content": "Todo", "status": "pending", "activeForm": "Doing"}]});
+    let transcript = [
+        json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "w1", "name": "TodoWrite", "input": todos}]}}),
+        json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]}}),
+    ]
+    .map(|v| v.to_string())
+    .join("\n");
+    let text = format!("{transcript}\n{}", tasks_transcript());
+    // The `TodoWrite` list is one task; with the task files the three of `TaskCreate` follow it.
+    assert_eq!(super::engine::resurrected_tasks(&text, false).len(), 1);
+    assert_eq!(super::engine::resurrected_tasks(&text, true).len(), 4);
+}
+
 /// The same through the adapter: a `--resume` of a transcript starts its process with its tasks,
 /// which a `TaskUpdate` the process makes then completes into the whole list; a fork of one (a
 /// copy cut at the fork point) starts with none, as the CLI's, which keeps the list per session
@@ -10713,6 +10740,7 @@ async fn a_resume_keeps_the_tasks_of_the_transcript_and_a_fork_starts_without() 
     let t = super::paths::transcript_path(config.path(), &s.workdir, &runtime);
     std::fs::create_dir_all(t.parent().unwrap()).unwrap();
     std::fs::write(&t, &transcript).unwrap();
+    write_task_file(config.path(), &runtime);
     let (tx, mut rx) = mpsc::channel(64);
     let mut a = factory.create(&s, tx);
     a.resume(&s).await.unwrap();
@@ -10757,6 +10785,45 @@ async fn a_resume_keeps_the_tasks_of_the_transcript_and_a_fork_starts_without() 
     a.kill().await.unwrap();
 }
 
+/// A transcript that came to this machine without the CLI's task files (a move from another
+/// machine) is resumed with no `TaskCreate` list: an update of one of its tasks finds none.
+#[tokio::test]
+async fn a_resume_without_task_files_starts_with_no_task_list() {
+    let stream = [
+        tool_call(
+            "toolu_l1",
+            "TaskUpdate",
+            json!({"taskId": "3", "status": "completed"}),
+            None,
+        ),
+        tool_done_text(
+            "toolu_l1",
+            false,
+            "Updated task #3 status",
+            json!({"success": true}),
+        ),
+    ]
+    .join("\n");
+    let work = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let claude = ScriptedClaude::new(&stream);
+    let factory = ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone()));
+    let runtime = Uuid::new_v4();
+    let mut s = spec(Uuid::now_v7(), work.path(), runtime);
+    s.has_history = true;
+    let t = super::paths::transcript_path(config.path(), &s.workdir, &runtime);
+    std::fs::create_dir_all(t.parent().unwrap()).unwrap();
+    std::fs::write(&t, tasks_transcript()).unwrap();
+    // A folder without a task file does not count either.
+    std::fs::create_dir_all(super::paths::tasks_dir(config.path(), &runtime)).unwrap();
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut a = factory.create(&s, tx);
+    a.resume(&s).await.unwrap();
+    let lists = task_lists_after_input(&mut a, &mut rx, s.session_id).await;
+    assert!(lists.is_empty(), "{lists:?}");
+    a.kill().await.unwrap();
+}
+
 /// A copy made by a fork has the source's records up to the cut in its own transcript, with their
 /// uuids, and the CLI's list of the copy only the tasks made after the fork (numbered from #1
 /// again). On the copy's second start (its transcript exists, `fork` is still sent) the replay
@@ -10792,15 +10859,18 @@ async fn a_copys_resume_replays_only_what_follows_its_cut() {
         )
     };
     let own_only = vec![vec![task("Fresh", Completed, Some("Doing Fresh"))]];
-    assert_eq!(shown(super::resumed_tasks(&text, Some(&fork))), own_only);
+    assert_eq!(
+        shown(super::resumed_tasks(&text, Some(&fork), true)),
+        own_only
+    );
     // A cut that is not in the transcript: all of it, as a plain resume.
     let lost = hqc_proto::frame::ForkFrom {
         runtime_session_id: fork.runtime_session_id.clone(),
         at_event_ids: vec![Uuid::new_v4()],
     };
-    let all = shown(super::resumed_tasks(&text, None));
+    let all = shown(super::resumed_tasks(&text, None, true));
     assert_ne!(all, own_only);
-    assert_eq!(shown(super::resumed_tasks(&text, Some(&lost))), all);
+    assert_eq!(shown(super::resumed_tasks(&text, Some(&lost), true)), all);
 }
 
 /// The same through the adapter, which is what passes the fork on: a copy's second start (its
@@ -10851,6 +10921,7 @@ async fn a_copys_second_start_resumes_with_its_own_tasks_only() {
     let t = super::paths::transcript_path(config.path(), &s.workdir, &copy);
     std::fs::create_dir_all(t.parent().unwrap()).unwrap();
     std::fs::write(&t, &text).unwrap();
+    write_task_file(config.path(), &copy);
     let (tx, mut rx) = mpsc::channel(64);
     let mut a = factory.create(&s, tx);
     a.resume(&s).await.unwrap();

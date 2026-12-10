@@ -2354,7 +2354,7 @@ function MoreMenu({
           )}
           {onRetry && item('btn-retry', 'Retry', onRetry)}
           {schedules && item('btn-schedules', 'Schedules', onSchedules, 'Messages scheduled into this session')}
-          {move && item('btn-move', 'Move to project…', onMove, 'Continue this session in another folder and project on its worker')}
+          {move && item('btn-move', 'Move to project…', onMove, 'Continue this session in another folder and project, on this machine or another')}
           {rules && (
             <a role="menuitem" class="menu-item btn-folder-rules" href={rules.href} title={`Rules for ${rules.path}`} onClick={() => setOpen(false)}>
               Folder rules

@@ -106,8 +106,14 @@ async fn kick_inner(
         }
         StartState::Starting => {}
         StartState::Started => {
-            // The note of a resume goes ahead of the inputs typed during the pause (SPEC §17.3).
-            pending.sort_by_key(|p| p.payload.get("resume") != Some(&Value::Bool(true)));
+            // The note of a move to another worker goes first, then the note of a resume, ahead of
+            // the inputs typed during the pause or the move (SPEC §17.3).
+            pending.sort_by_key(|p| {
+                (
+                    p.payload.get("moved").is_none(),
+                    p.payload.get("resume") != Some(&Value::Bool(true)),
+                )
+            });
             // Requests whose input was taken back because their approver's worker cannot take
             // them: handed to the owner once the connection's lock is let go.
             let mut unavailable = Vec::new();
@@ -168,15 +174,17 @@ async fn kick_inner(
                 // Code agent quietly (SPEC 0.303, 0.306); other runtimes cannot write quietly, so
                 // for them it is a message. Another session's reaction (SPEC 0.311) is never
                 // queued: it waits in the send buffer.
-                frame.quiet = s.runtime == "claude_code" && is_quiet_reaction(&p.payload);
+                frame.quiet = s.runtime == "claude_code"
+                    && (is_quiet_reaction(&p.payload) || is_quiet_move_note(&p.payload));
                 // The buffer of messages of other sessions goes with the next other input, not over
                 // the hub's request to an approver, which no text of theirs may stand in front of,
                 // and not over a quiet one, which starts no turn to read them in. Nor over a slash
                 // command, which text in front of it would turn into a plain message (no
                 // compaction, the whole context written to the cache): the buffer waits for the
-                // next input.
+                // next input. Nor over the note of a move to another worker, which goes first.
                 if frame.approval.is_none()
                     && !frame.quiet
+                    && p.payload.get("moved").is_none()
                     && !frame.text.trim_start().starts_with('/')
                 {
                     let prefix = crate::peers::take_prefix(app, session_id, p.event_id).await?;
@@ -241,6 +249,12 @@ async fn kick_inner(
 /// it from the owner's list when it stored the input (SPEC 0.306).
 fn is_quiet_reaction(payload: &Value) -> bool {
     payload.pointer("/reaction/quiet") == Some(&Value::Bool(true))
+}
+
+/// The input is the note of a move to another worker that does not wake the agent: it goes into
+/// the history of a Claude Code agent quietly, without a turn ([`crate::transfers`]).
+fn is_quiet_move_note(payload: &Value) -> bool {
+    payload.pointer("/moved/wake") == Some(&Value::Bool(false))
 }
 
 /// The message is another session's reaction (`peer.message` of mode `reaction`, SPEC 0.311),
@@ -448,6 +462,7 @@ pub async fn on_start_ok(
         st.sessions.entry(session_id).or_default().start = StartState::Started;
     }
     db::reset_start_failures(&app.db, session_id).await?;
+    crate::transfers::started(app, conn.worker_id, session_id);
     // Answers the worker has not acknowledged go first, then pending input (SPEC §5.2).
     for p in db::undelivered_results(&app.db, conn.worker_id).await? {
         if p.session_id == session_id {
@@ -603,6 +618,7 @@ async fn fail_pending(app: &AppState, session_id: Uuid, reason: &str) -> anyhow:
     for row in &rows {
         notify_delivery(app, row);
     }
+    crate::transfers::start_failed(app, session_id, reason);
     if let Some(s) = db::session(&app.db, session_id).await? {
         events::system(
             app,

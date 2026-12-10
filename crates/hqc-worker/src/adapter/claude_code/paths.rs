@@ -79,6 +79,20 @@ pub fn subagents_dir(config_dir: &Path, workdir: &Path, session: &Uuid) -> PathB
         .join("subagents")
 }
 
+/// The folder where the CLI keeps the task list of session `session` (`TaskCreate`): a `<n>.json`
+/// file per task. It is not in the transcript, so a transcript copied to another machine comes
+/// without it.
+pub fn tasks_dir(config_dir: &Path, session: &Uuid) -> PathBuf {
+    config_dir.join("tasks").join(session.to_string())
+}
+
+/// The CLI has a task file of session `session`.
+pub fn has_task_files(config_dir: &Path, session: &Uuid) -> bool {
+    std::fs::read_dir(tasks_dir(config_dir, session)).is_ok_and(|mut entries| {
+        entries.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "json")))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,14 @@
+{
+  "id": "h-61",
+  "type": "result",
+  "payload": {
+    "request_id": "h-61",
+    "transcript_size": {
+      "path": "/home/claude/.claude/projects/-home-claude-work-hqc/0199f3a2-7c10-7000-8000-0000000000aa.jsonl",
+      "transcript_bytes": 757498474,
+      "folder_bytes": 1996285952,
+      "held": false,
+      "free_bytes": 52428800000
+    }
+  }
+}

@@ -218,6 +218,8 @@ function hubApi(order: { mode: ListMode; session_ids: string[]; sections?: Sessi
   let next = 1;
   return {
     workspaces: async () => [],
+    // The Move session window reads the owner's machines.
+    workers: async () => [],
     archivedProjects: vi.fn(async (): Promise<Project[]> => []),
     search: async () => ({ results: [] }),
     sessionOrder: vi.fn(async () => ({ ...order, sections })),

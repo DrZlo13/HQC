@@ -255,6 +255,7 @@ async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
     if let Some(d) = hqc_worker::adapter::claude_code::paths::default_config_dir() {
         capabilities::with_sessions_registry(&mut capabilities, &d.join("sessions"));
         capabilities::with_moves(&mut capabilities, &d);
+        capabilities::with_transfers(&mut capabilities, &d);
     }
     // SPEC §8.2: the ACP agents of worker.toml that answer `initialize`, probed in the
     // worker's home folder (no session is made).

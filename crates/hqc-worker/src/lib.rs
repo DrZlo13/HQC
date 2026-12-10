@@ -32,6 +32,7 @@ pub mod ssh;
 pub mod supervisor;
 pub mod title;
 pub mod token;
+pub mod transfer;
 pub mod vault;
 pub mod worker_log;
 pub mod workspaces;
@@ -274,6 +275,11 @@ impl Worker {
         let mirror_stop = CancellationToken::new();
         let mut mirror_task = None;
         if let Some(m) = self.mirror {
+            // What a transfer that was cut short left (a part of a conversation file).
+            let removed = transfer::sweep_parts(&m.projects_dir);
+            if removed > 0 {
+                tracing::info!(removed, "part files of an unfinished transfer removed");
+            }
             let store = Arc::new(mirror::store::Store::open(&m.state_dir)?);
             let (cmds, cmd_rx) = mpsc::unbounded_channel();
             let mut core =

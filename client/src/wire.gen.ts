@@ -349,6 +349,12 @@ export type DirEntry = {
   path: string,
 };
 
+export type Dropped = Record<symbol, never>;
+
+export type DroppedResult = {
+  dropped: Dropped,
+};
+
 export type EnrollConfirmRequest = {
   code: string,
   name?: string | null,
@@ -977,6 +983,19 @@ export type EventPage = {
   last_seq: number,
 };
 
+export type Exported = {
+  bytes: number,
+  sha256: string,
+  title?: string | null,
+  custom_title?: string | null,
+  last_prompt?: string | null,
+  task_list?: boolean,
+};
+
+export type ExportedResult = {
+  exported: Exported,
+};
+
 export type FeedThinking = "separate" | "folded";
 
 export type ForkFrom = {
@@ -1215,11 +1234,31 @@ export type HubFrame = {
   "type": "provider.probe",
   "payload": ProviderProbeRequest,
 } | {
+  "type": "session.transcript_size",
+  "payload": TranscriptSizeRequest,
+} | {
+  "type": "session.export",
+  "payload": TranscriptExport,
+} | {
+  "type": "session.import",
+  "payload": TranscriptImport,
+} | {
+  "type": "session.drop_transcript",
+  "payload": TranscriptDrop,
+} | {
   "type": "ack",
   "payload": Ack,
 } | {
   "type": "error",
   "payload": WireError,
+};
+
+export type Imported = {
+  path: string,
+};
+
+export type ImportedResult = {
+  imported: Imported,
 };
 
 export type InputApproval = {
@@ -1471,6 +1510,8 @@ export type ModelProvider = {
   created_at: string,
   updated_at: string,
 };
+
+export type MoveStep = "waiting" | "copying" | "starting" | "failed";
 
 export type OpenRequest = {
   session_id: string,
@@ -1738,14 +1779,14 @@ export type RequestList = {
 
 export type RequestResult = {
   request_id: string,
-} & (FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult);
+} & (FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult);
 
 export type RequestSubagent = {
   task_id: string,
   description: string,
 };
 
-export type ResultBody = FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult;
+export type ResultBody = FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult;
 
 export type RoomAgent = {
   name?: string | null,
@@ -1961,6 +2002,7 @@ export type Session = {
   room_id?: string | null,
   approver?: ApproverInfo | null,
   approver_for?: number,
+  move?: SessionMove | null,
 };
 
 export type SessionCleanup = {
@@ -1991,6 +2033,17 @@ export type SessionInput = {
 
 export type SessionList = {
   sessions: Array<Session>,
+};
+
+export type SessionMove = {
+  to_worker_id: string,
+  to_worker: string,
+  path: string,
+  step: MoveStep,
+  bytes_done?: number | null,
+  bytes_total?: number | null,
+  error?: string | null,
+  failed_at?: MoveStep | null,
 };
 
 export type SessionOrder = {
@@ -2067,6 +2120,7 @@ export type SessionSummary = {
   paused_at?: string | null,
   approver?: ApproverInfo,
   approver_for?: number | null,
+  move?: SessionMove | null,
 };
 
 export type SideExchange = {
@@ -2175,6 +2229,51 @@ export type TitleResult = {
 };
 
 export type TitleSource = "default" | "runtime" | "user";
+
+export type TranscriptDrop = {
+  request_id: string,
+  transfer_id: string,
+  runtime_session_id: string,
+};
+
+export type TranscriptExport = {
+  session_id: string,
+  request_id: string,
+  transfer_id: string,
+  runtime_session_id: string,
+  part_bytes: number,
+};
+
+export type TranscriptImport = {
+  session_id: string,
+  request_id: string,
+  transfer_id: string,
+  runtime_session_id: string,
+  workspace_path: string,
+  bytes: number,
+  sha256: string,
+  part_bytes: number,
+  title?: string | null,
+  custom_title?: string | null,
+  last_prompt?: string | null,
+};
+
+export type TranscriptSize = {
+  path?: string | null,
+  transcript_bytes: number,
+  folder_bytes: number,
+  held: boolean,
+  free_bytes: number,
+};
+
+export type TranscriptSizeRequest = {
+  request_id: string,
+  runtime_session_id: string,
+};
+
+export type TranscriptSizeResult = {
+  transcript_size: TranscriptSize,
+};
 
 export type Unpushed = {
   branch: string,

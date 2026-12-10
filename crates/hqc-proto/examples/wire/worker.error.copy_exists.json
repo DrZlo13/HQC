@@ -1,0 +1,10 @@
+{
+  "id": "h-63",
+  "type": "error",
+  "payload": {
+    "code": "copy_exists",
+    "message": "a copy of this conversation is already at /srv/.claude/projects/-srv-work-other/0199f3a2-7c10-7000-8000-0000000000aa.jsonl",
+    "retryable": false,
+    "details": { "path": "/srv/.claude/projects/-srv-work-other/0199f3a2-7c10-7000-8000-0000000000aa.jsonl" }
+  }
+}

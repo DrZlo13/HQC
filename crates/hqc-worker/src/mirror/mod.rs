@@ -75,7 +75,7 @@ use chrono::{DateTime, Utc};
 use hqc_claude_jsonl::{parse_line, Link, Record};
 use hqc_proto::event::{Author, Event, EventKind, SessionForked, SESSION_FORKED};
 use hqc_proto::frame::{Candidate, CandidatesResult, HeldBy, MirrorEvent, MIRROR_RECENT_S};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -242,6 +242,48 @@ impl Mirror {
                 ..FileRow::default()
             },
         )
+    }
+
+    /// Reads the conversation file at `path` to its end, as a poll does (the records go to `out`),
+    /// and puts its row at the end: what is written to the file after this is a conversation
+    /// continued elsewhere, which the mirror shows as it shows any, not the part that goes to
+    /// another worker. The row; `cwd` fills in a row that has none.
+    pub fn handoff(
+        &mut self,
+        path: &Path,
+        runtime: Uuid,
+        cwd: &str,
+        now: Instant,
+        wall: SystemTime,
+        out: &mut Vec<Output>,
+    ) -> anyhow::Result<FileRow> {
+        self.scan(path, runtime, now, wall, out)?;
+        let size = std::fs::metadata(path)?.len();
+        let mut row = self.row(path)?;
+        row.offset = size;
+        row.cwd.get_or_insert_with(|| cwd.to_string());
+        self.save(path, row.clone())?;
+        self.trees.remove(path);
+        self.skipping.remove(path);
+        Ok(row)
+    }
+
+    /// Writes `row` for `path` after dropping what this process kept for that path before (an
+    /// earlier file's row, how far it was searched): the row is read from the store next.
+    pub fn adopt(&mut self, path: &Path, row: FileRow) -> anyhow::Result<()> {
+        self.forget(path)?;
+        self.store.put(path, &row)
+    }
+
+    /// Drops everything kept of the conversation file at `path`: its row, here and on disk.
+    pub fn forget(&mut self, path: &Path) -> anyhow::Result<()> {
+        self.store.remove(path)?;
+        self.files.remove(path);
+        self.trees.remove(path);
+        self.skipping.remove(path);
+        self.searched.remove(path);
+        self.boundaries.remove(path);
+        Ok(())
     }
 
     /// One pass over the registry of live sessions and every transcript.
@@ -800,6 +842,26 @@ pub enum MirrorCmd {
     },
     /// `error mirror_quota` on a record of this transcript ([`Mirror::defer`]).
     Defer { runtime_session_id: Uuid },
+    /// The conversation file at `path` is about to go to another worker ([`Mirror::handoff`]):
+    /// answered with its row once what it holds is out and the row stands at its end.
+    Handoff {
+        path: PathBuf,
+        runtime_session_id: Uuid,
+        /// The folder of the session, for a row that has none yet.
+        cwd: String,
+        reply: oneshot::Sender<anyhow::Result<FileRow>>,
+    },
+    /// A conversation file is to be put at `path`: its row is written first ([`Mirror::adopt`]).
+    Adopt {
+        path: PathBuf,
+        row: FileRow,
+        reply: oneshot::Sender<anyhow::Result<()>>,
+    },
+    /// The conversation file at `path` is gone, or never came ([`Mirror::forget`]).
+    Forget {
+        path: PathBuf,
+        reply: oneshot::Sender<anyhow::Result<()>>,
+    },
 }
 
 /// What the supervisor needs of the mirror: its commands and, for candidates, the state.
@@ -838,6 +900,42 @@ pub async fn run(
                     }
                     continue;
                 }
+                Some(MirrorCmd::Handoff { path, runtime_session_id, cwd, reply }) => {
+                    let r = tokio::task::spawn_blocking(move || {
+                        let mut out = Vec::new();
+                        let row = mirror.handoff(
+                            &path,
+                            runtime_session_id,
+                            &cwd,
+                            Instant::now(),
+                            SystemTime::now(),
+                            &mut out,
+                        );
+                        (mirror, row, out)
+                    })
+                    .await;
+                    let (back, row, out) = match r {
+                        Ok(v) => v,
+                        // As a poll that panics, with the mirror gone: the export is answered.
+                        Err(e) => {
+                            tracing::error!("mirror handoff panicked: {e}");
+                            let _ = reply.send(Err(anyhow::anyhow!("handoff: {e}")));
+                            return;
+                        }
+                    };
+                    mirror = back;
+                    emit(out, &link, &supervisor).await;
+                    let _ = reply.send(row);
+                    continue;
+                }
+                Some(MirrorCmd::Adopt { path, row, reply }) => {
+                    let _ = reply.send(mirror.adopt(&path, row));
+                    continue;
+                }
+                Some(MirrorCmd::Forget { path, reply }) => {
+                    let _ = reply.send(mirror.forget(&path));
+                    continue;
+                }
                 None => break,
             },
             _ = tick.tick() => {}
@@ -855,34 +953,39 @@ pub async fn run(
                 return;
             }
         };
-        for o in out {
-            match o {
-                Output::Event(e) => {
-                    if let Err(err) = link.mirror_event(*e) {
-                        tracing::error!("outbox write failed, mirrored event lost: {err:#}");
-                    }
+        emit(out, &link, &supervisor).await;
+    }
+}
+
+/// Events go to the outbox; foreign writers and holders to the supervisor, holders to the hub too.
+async fn emit(out: Vec<Output>, link: &HubLink, supervisor: &mpsc::Sender<Inbound>) {
+    for o in out {
+        match o {
+            Output::Event(e) => {
+                if let Err(err) = link.mirror_event(*e) {
+                    tracing::error!("outbox write failed, mirrored event lost: {err:#}");
                 }
-                Output::ForeignWriter { runtime_session_id } => {
-                    let _ = supervisor
-                        .send(Inbound::ForeignWriter { runtime_session_id })
-                        .await;
+            }
+            Output::ForeignWriter { runtime_session_id } => {
+                let _ = supervisor
+                    .send(Inbound::ForeignWriter { runtime_session_id })
+                    .await;
+            }
+            Output::Holder {
+                runtime_session_id,
+                held_by,
+            } => {
+                // To the hub behind the events of earlier polls, which carry the
+                // holder they saw; to the supervisor to release a session it runs.
+                if let Err(err) = link.holder_report(runtime_session_id, held_by.clone()) {
+                    tracing::error!("outbox write failed, holder report lost: {err:#}");
                 }
-                Output::Holder {
-                    runtime_session_id,
-                    held_by,
-                } => {
-                    // To the hub behind the events of earlier polls, which carry the
-                    // holder they saw; to the supervisor to release a session it runs.
-                    if let Err(err) = link.holder_report(runtime_session_id, held_by.clone()) {
-                        tracing::error!("outbox write failed, holder report lost: {err:#}");
-                    }
-                    let _ = supervisor
-                        .send(Inbound::Holder {
-                            runtime_session_id,
-                            held_by,
-                        })
-                        .await;
-                }
+                let _ = supervisor
+                    .send(Inbound::Holder {
+                        runtime_session_id,
+                        held_by,
+                    })
+                    .await;
             }
         }
     }

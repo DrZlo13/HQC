@@ -1284,6 +1284,37 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     optStr(p, 'path');
   },
   'workspace.list_candidates': (p) => void str(p, 'request_id'),
+  // A session's conversation moving to another machine: what is there to carry, the read of the
+  // file for the hub, the write of the file from the hub, the deletion of the old copy.
+  'session.transcript_size': (p) => {
+    str(p, 'request_id');
+    str(p, 'runtime_session_id');
+  },
+  'session.export': (p) => {
+    str(p, 'session_id');
+    str(p, 'request_id');
+    str(p, 'transfer_id');
+    str(p, 'runtime_session_id');
+    num(p, 'part_bytes');
+  },
+  'session.import': (p) => {
+    str(p, 'session_id');
+    str(p, 'request_id');
+    str(p, 'transfer_id');
+    str(p, 'runtime_session_id');
+    str(p, 'workspace_path');
+    num(p, 'bytes');
+    str(p, 'sha256');
+    num(p, 'part_bytes');
+    optStr(p, 'title');
+    optStr(p, 'custom_title');
+    optStr(p, 'last_prompt');
+  },
+  'session.drop_transcript': (p) => {
+    str(p, 'request_id');
+    str(p, 'transfer_id');
+    str(p, 'runtime_session_id');
+  },
   'mirror.set': (p) => {
     str(p, 'workspace_path');
     bool(p, 'enabled');
@@ -1678,6 +1709,8 @@ export interface SessionSummary {
   favorite_at?: string;
   /** When it was paused, then when the hub stopped its agent for the pause; absent: not paused. */
   paused_at?: string;
+  /** The move to another machine under way or failed; absent: none. */
+  move?: SessionMove;
 }
 
 /** A session waiting on another through an open `hqc_ask`, directly or along a chain. */
@@ -1796,6 +1829,27 @@ export function parseSummary(v: unknown): SessionSummary {
     agent_options: optAgentOptions(s, 'agent_options'),
     favorite_at: optStr(s, 'favorite_at'),
     paused_at: optStr(s, 'paused_at'),
+    move: optMove(s),
+  };
+}
+
+/** `move` of a session or its summary. A step this build does not know reads as no move: the
+ *  window then shows the session as it was before. */
+export function optMove(o: Obj): SessionMove | undefined {
+  if (!present(o, 'move')) return undefined;
+  const m = obj(o.move, 'move');
+  const step = str(m, 'step');
+  if (!(MOVE_STEPS as readonly string[]).includes(step)) return undefined;
+  const at = optStr(m, 'failed_at');
+  return {
+    to_worker_id: str(m, 'to_worker_id'),
+    to_worker: str(m, 'to_worker'),
+    path: str(m, 'path'),
+    step: step as MoveStep,
+    bytes_done: optNum(m, 'bytes_done'),
+    bytes_total: optNum(m, 'bytes_total'),
+    error: optStr(m, 'error'),
+    failed_at: at !== undefined && (MOVE_STEPS as readonly string[]).includes(at) ? (at as MoveStep) : undefined,
   };
 }
 
@@ -1908,6 +1962,28 @@ export interface VoiceInput {
   sample_rate: number;
 }
 
+export const MOVE_STEPS = ['waiting', 'copying', 'starting', 'failed'] as const;
+export type MoveStep = (typeof MOVE_STEPS)[number];
+
+/** A move of the session to another machine, as the session object says it (`move`): from the
+ *  hub's start of the move until it ends. A move that went through leaves no `move`, and the
+ *  session's `worker_id` is the machine it moved to. */
+export interface SessionMove {
+  to_worker_id: Uuid;
+  /** The machine's name. */
+  to_worker: string;
+  path: string;
+  step: MoveStep;
+  bytes_done?: number;
+  /** Twice the size of the conversation: it is copied to the hub and from the hub. */
+  bytes_total?: number;
+  /** Why it failed (`step: 'failed'`). */
+  error?: string;
+  /** The step that failed, with `step: 'failed'`; a failure at `starting` leaves the session on
+   *  the new machine with its agent not started. */
+  failed_at?: MoveStep;
+}
+
 /** The fields of the hub's session object (SPEC §6) the client uses. */
 export interface SessionInfo {
   id: Uuid;
@@ -1995,6 +2071,8 @@ export interface SessionInfo {
   room_mode?: RoomMode;
   /** Only on a room's member session: the room. */
   room_id?: Uuid;
+  /** The move to another machine under way or failed; absent: none. */
+  move?: SessionMove;
 }
 
 /** A session's approver as the session object names it (SPEC 0.300). */
@@ -2290,6 +2368,7 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     browser: optBool(agent, 'browser') || undefined,
     room_mode: oneOf(o, 'room_mode', ROOM_MODES),
     room_id: optStr(o, 'room_id'),
+    move: optMove(o),
   };
 }
 
@@ -2670,6 +2749,19 @@ export function parseWorkspaceList(v: unknown): Workspace[] {
 export interface DirEntry {
   name: string;
   path: string;
+}
+
+/** What a move of the session to another machine carries and what it leaves (`GET
+ *  /api/sessions/{id}/move/size`): the conversation moves, the folder of the subagents' histories
+ *  and saved outputs is deleted on the old machine. */
+export interface MoveSize {
+  transcript_bytes: number;
+  folder_bytes: number;
+}
+
+export function parseMoveSize(v: unknown): MoveSize {
+  const o = obj(v, 'move size');
+  return { transcript_bytes: num(o, 'transcript_bytes'), folder_bytes: num(o, 'folder_bytes') };
 }
 
 export function parseDirList(v: unknown): DirEntry[] {

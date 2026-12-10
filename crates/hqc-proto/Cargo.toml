@@ -10,6 +10,8 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+# The free space of a disk a moving conversation file goes to (`disk`).
+libc = "0.2"
 
 [dev-dependencies]
 # TypeScript declarations of the wire types for the client (`client/src/wire.gen.ts`), written

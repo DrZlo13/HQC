@@ -454,6 +454,31 @@ fn note(events: &[Value]) -> &Value {
     notes[0]
 }
 
+/// The transfer of the move that has begun, once the hub has asked the old worker for the file.
+async fn transfer_of(hub: &TestHub, f: &mut Fleet) -> String {
+    f.pump(hub, async {
+        loop {
+            let job = hub
+                .app
+                .moving
+                .lock()
+                .unwrap()
+                .values()
+                .find_map(|s| match s {
+                    hqc_hub::transfers::Slot::Job(j) => Some(j.clone()),
+                    _ => None,
+                });
+            if let Some(j) = job {
+                // Let the hub reach the export step.
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                return j.transfer_id.to_string();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+}
+
 /// The directory of the hub's parts of every move.
 fn transfers_dir(hub: &TestHub) -> std::path::PathBuf {
     hub.app.config.artifacts.dir.join("transfers")
@@ -977,29 +1002,7 @@ async fn the_route_of_parts_takes_only_what_a_move_expects() {
     let mut f = fleet(&hub, |s| s.export = Mode::Silent).await;
     let (st, v) = f.start(&hub, DEST).await;
     assert_eq!(st, 202, "{v}");
-    // The export has been asked for: the transfer is the hub's.
-    let tid = f
-        .pump(&hub, async {
-            loop {
-                let job = hub
-                    .app
-                    .moving
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .find_map(|s| match s {
-                        hqc_hub::transfers::Slot::Job(j) => Some(j.clone()),
-                        _ => None,
-                    });
-                if let Some(j) = job {
-                    // Let the hub reach the export step.
-                    tokio::time::sleep(Duration::from_millis(700)).await;
-                    return j.transfer_id.to_string();
-                }
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
-        })
-        .await;
+    let tid = transfer_of(&hub, &mut f).await;
     let url = |n: u64| format!("{}/worker/transfers/{tid}/parts/{n}", hub.base);
     let put = |n: u64, total: u64, body: Vec<u8>, token: &str| {
         hub.http
@@ -1115,6 +1118,59 @@ async fn the_route_of_parts_takes_only_what_a_move_expects() {
         std::fs::read(transfers_dir(&hub).join(&tid).join("0")).unwrap(),
         vec![2; 10]
     );
+    hub.finish().await;
+}
+
+/// A part that is coming when its move fails is refused at its next piece, and the folder of the
+/// parts that the failure removed is not left made again.
+#[tokio::test]
+async fn a_part_coming_as_the_move_fails_is_refused_at_its_next_piece() {
+    let hub = TestHub::start().await;
+    let mut f = fleet(&hub, |s| s.export = Mode::Silent).await;
+    let (st, v) = f.start(&hub, DEST).await;
+    assert_eq!(st, 202, "{v}");
+    let tid = transfer_of(&hub, &mut f).await;
+    let dir = transfers_dir(&hub).join(&tid);
+    // Part 0 of a 1000-byte file comes a byte every 200 ms, quicker than the part's stall, for
+    // as long as the hub reads it.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+    let body = reqwest::Body::wrap_stream(futures_util::stream::unfold(rx, |mut rx| async {
+        rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx))
+    }));
+    tokio::spawn(async move {
+        while tx.send(vec![1]).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let put = tokio::spawn(
+        hub.http
+            .put(format!("{}/worker/transfers/{tid}/parts/0", hub.base))
+            .bearer_auth(f.ta.clone())
+            .header("x-hqc-bytes", "1000")
+            .body(body)
+            .send(),
+    );
+    let began = tokio::time::timeout(Duration::from_secs(10), async {
+        while !dir.join("0.part").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(began.is_ok(), "the hub did not begin the part");
+    // The old worker goes: the move fails and removes the parts.
+    let Fleet { a, b: _b, sid, .. } = f;
+    a.close().await;
+    let v = hub
+        .wait_session(&sid, "the move failed", |v| v["move"]["step"] == "failed")
+        .await;
+    assert_eq!(v["move"]["step"], "failed", "{v}");
+    let answer = tokio::time::timeout(Duration::from_secs(20), put)
+        .await
+        .expect("the part was not refused while it came")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.status(), 404);
+    assert!(!dir.exists(), "{dir:?}");
     hub.finish().await;
 }
 
@@ -1491,6 +1547,170 @@ async fn a_paused_session_stays_paused_after_the_move() {
         note(&hub.events(&sid).await)["payload"]["moved"]["wake"],
         false
     );
+    hub.finish().await;
+}
+
+/// The server process of transaction `tx`.
+async fn backend(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
+/// How many server processes wait behind process `pid`, or behind one that waits on it.
+async fn behind(db: &sqlx::PgPool, pid: i32) -> i64 {
+    sqlx::query_scalar(
+        "WITH w AS (SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))
+         SELECT count(*) FROM pg_stat_activity a
+         WHERE $1 = ANY(pg_blocking_pids(a.pid))
+            OR EXISTS (SELECT 1 FROM w WHERE w.pid = ANY(pg_blocking_pids(a.pid)))",
+    )
+    .bind(pid)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// A resume that comes just as a move begins does not undo the move's pause: whichever of the two
+/// takes the session's row first, the resume that finds the move under way is refused, and the
+/// session, paused before, stays paused through the move.
+#[tokio::test]
+async fn a_resume_as_a_move_begins_leaves_the_session_paused() {
+    let hub = TestHub::start().await;
+    let mut f = fleet(&hub, |_| {}).await;
+    let sid = f.sid.clone();
+    let id: Uuid = sid.parse().unwrap();
+    let (st, v) = f
+        .pump(
+            &hub,
+            hub.post(&format!("/api/sessions/{sid}/pause"), json!({})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let b = f.worker_b(&hub).await;
+    // The test holds the session's row, so both requests get to it and wait: the resume first.
+    let db = hub.app.db.clone();
+    let mut held = db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let pid = backend(&mut held).await;
+    let (resume_path, move_path) = (
+        format!("/api/sessions/{sid}/resume"),
+        format!("/api/sessions/{sid}/move"),
+    );
+    let resume = hub.post(&resume_path, json!({}));
+    let begin = hub.post(&move_path, json!({"path": DEST, "worker_id": b}));
+    let ((rs, rv), (ms, mv)) = f
+        .pump(&hub, async {
+            tokio::pin!(resume, begin);
+            let tick = Duration::from_millis(20);
+            loop {
+                tokio::select! {
+                    r = &mut resume => panic!("the resume did not wait for the row: {r:?}"),
+                    () = tokio::time::sleep(tick) => if behind(&db, pid).await >= 1 { break; }
+                }
+            }
+            // The move has taken its place and waits for the row too; a move that paused without
+            // waiting for it has answered.
+            let mut began = None;
+            loop {
+                tokio::select! {
+                    r = &mut begin, if began.is_none() => began = Some(r),
+                    () = tokio::time::sleep(tick) => {
+                        if began.is_some() || behind(&db, pid).await >= 2 {
+                            break;
+                        }
+                    }
+                }
+            }
+            held.commit().await.unwrap();
+            let resumed = resume.await;
+            let began = match began {
+                Some(r) => r,
+                None => begin.await,
+            };
+            (resumed, began)
+        })
+        .await;
+    assert_eq!(ms, 202, "{mv}");
+    assert_eq!(
+        (rs, rv["error"].as_str()),
+        (409, Some("moving")),
+        "the resume: {rv}"
+    );
+    let v = f.drive_to_end(&hub).await;
+    f.pump(&hub, tokio::time::sleep(Duration::from_millis(700)))
+        .await;
+    assert!(!v["paused_at"].is_null(), "{v}");
+    assert_eq!(v["worker_id"], f.b.as_ref().unwrap().worker_id.as_str());
+    assert!(f.s.got('b', "session.start").is_empty(), "{:?}", f.s.log);
+    assert!(f.s.got('b', "session.input").is_empty());
+    hub.finish().await;
+}
+
+/// A move that begins while a resume holds the session's row waits for the resume: the pause the
+/// resume clears, the move takes again, and the session's input waits on the hub while it goes on.
+#[tokio::test]
+async fn a_move_that_begins_during_a_resume_pauses_the_session_again() {
+    let hub = TestHub::start().await;
+    let mut f = fleet(&hub, |_| {}).await;
+    let sid = f.sid.clone();
+    let id: Uuid = sid.parse().unwrap();
+    let (st, v) = f
+        .pump(
+            &hub,
+            hub.post(&format!("/api/sessions/{sid}/pause"), json!({})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let b = f.worker_b(&hub).await;
+    // What a resume writes under the row's lock, not committed yet.
+    let db = hub.app.db.clone();
+    let mut resuming = db.begin().await.unwrap();
+    sqlx::query("UPDATE sessions SET paused_at = NULL, pause_cut_turn = false WHERE id = $1")
+        .bind(id)
+        .execute(&mut *resuming)
+        .await
+        .unwrap();
+    let pid = backend(&mut resuming).await;
+    let move_path = format!("/api/sessions/{sid}/move");
+    let begin = hub.post(&move_path, json!({"path": DEST, "worker_id": b}));
+    let (ms, mv) = f
+        .pump(&hub, async {
+            tokio::pin!(begin);
+            let tick = Duration::from_millis(20);
+            // The move waits for the row; one that does not has answered on the old pause.
+            let mut began = None;
+            loop {
+                tokio::select! {
+                    r = &mut begin, if began.is_none() => began = Some(r),
+                    () = tokio::time::sleep(tick) => {
+                        if began.is_some() || behind(&db, pid).await >= 1 {
+                            break;
+                        }
+                    }
+                }
+            }
+            resuming.commit().await.unwrap();
+            match began {
+                Some(r) => r,
+                None => begin.await,
+            }
+        })
+        .await;
+    assert_eq!(ms, 202, "{mv}");
+    let paused: bool =
+        sqlx::query_scalar("SELECT paused_at IS NOT NULL FROM sessions WHERE id = $1")
+            .bind(id)
+            .fetch_one(&hub.app.db)
+            .await
+            .unwrap();
+    assert!(paused, "the move goes on with the session's input not held");
+    f.drive_to_end(&hub).await;
     hub.finish().await;
 }
 

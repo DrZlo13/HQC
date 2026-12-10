@@ -181,7 +181,10 @@ impl ProcessSecrets {
     }
 
     /// The secret `name` the agent wrote itself into its file, without the trailing line
-    /// breaks a command appends (as `"$(cat …)"` drops them). The error never carries the value.
+    /// breaks a command appends (as `"$(cat …)"` drops them). A value with a C0 control
+    /// character other than `\n` or `\t` is refused: the owner pastes it unseen, and
+    /// an escape sequence in it acts in a terminal (`\e[201~` ends a bracketed paste and runs
+    /// the rest). The error never carries the value.
     pub fn read(&self, name: &str) -> anyhow::Result<String> {
         check_name(name)?;
         let path = self.dir.join(name);
@@ -198,10 +201,16 @@ impl ProcessSecrets {
             std::fs::read(&path).with_context(|| format!("reading ${SECRETS_ENV}/{name}"))?;
         let text = String::from_utf8(bytes)
             .map_err(|_| anyhow::anyhow!("${SECRETS_ENV}/{name} is not UTF-8 text"))?;
-        match text.trim_end_matches(['\n', '\r']) {
+        let value = match text.trim_end_matches(['\n', '\r']) {
             "" => bail!("${SECRETS_ENV}/{name} is empty"),
-            v => Ok(v.to_string()),
+            v => v,
+        };
+        if value.chars().any(|c| c < ' ' && c != '\n' && c != '\t') {
+            bail!(
+                "${SECRETS_ENV}/{name} has a control character other than a newline (\\n) or a tab"
+            );
         }
+        Ok(value.to_string())
     }
 
     /// Add `key` to the process's ssh-agent, from a 0600 file in the process's folder that is
@@ -389,6 +398,18 @@ mod tests {
         std::fs::create_dir(p.dir().join("d")).unwrap();
         assert!(msg("d").contains("at most 64 KiB"));
         assert!(msg("../x").contains("is not a name"));
+        std::fs::write(p.dir().join("tab"), "a\tb\nc\n").unwrap();
+        assert_eq!(p.read("tab").unwrap(), "a\tb\nc");
+        for (name, value) in [
+            ("esc", "pw\x1b[201~tail\n"),
+            ("cr", "pw\r\ntail"),
+            ("nul", "pw\0tail"),
+        ] {
+            std::fs::write(p.dir().join(name), value).unwrap();
+            let m = msg(name);
+            assert!(m.contains("control character"), "{name}: {m}");
+            assert!(!m.contains("pw") && !m.contains("tail"), "{name}: {m}");
+        }
     }
 
     #[test]

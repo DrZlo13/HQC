@@ -13902,3 +13902,157 @@ fn runtime_checked_hqc_tool_asks_once() {
         1
     );
 }
+
+/// A `thinking` block with the block kind `kind` in its signature.
+fn thinking_block(text: &str, kind: &str) -> Value {
+    json!({"type": "thinking", "thinking": text,
+        "signature": super::engine::test_signature(kind)})
+}
+
+fn assistant_blocks(message_id: &str, blocks: Vec<Value>) -> String {
+    json!({"type": "assistant", "message": {"id": message_id, "model": "claude-haiku-5-5",
+        "role": "assistant", "content": blocks},
+        "parent_tool_use_id": null, "session_id": CLI_SESSION, "uuid": Uuid::new_v4()})
+    .to_string()
+}
+
+/// A thinking block the API tagged `narration` is the agent's text between two calls: it is
+/// held and sent as `agent.message` (`final: false` when a call or a result follows), in its
+/// place among the blocks; an ordinary one stays `agent.thinking`.
+#[test]
+fn a_narration_block_is_the_agents_text() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let tool_use = json!({"type": "tool_use", "id": "toolu_01", "name": "Bash",
+        "input": {"command": "ls", "description": "List"}});
+    let stream = lines_of(&[
+        assistant_blocks(
+            "msg_01",
+            vec![
+                thinking_block("Plan the listing.", "thinking"),
+                thinking_block("Let me look at the folder.", "narration"),
+            ],
+        ),
+        assistant_blocks("msg_01", vec![tool_use]),
+        tool_result("toolu_01"),
+    ]);
+    let evs = emitted(play(&mut core, &stream));
+    assert_eq!(
+        shape(&evs),
+        [
+            "agent.thinking",
+            "agent.message:false",
+            "tool.call",
+            "tool.result"
+        ]
+    );
+    let texts: Vec<&str> = events(&evs)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::AgentMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["Let me look at the folder."]);
+}
+
+/// A narration block that is the turn's last block is the final message, as a text would be.
+#[test]
+fn a_narration_block_before_the_result_is_final() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let stream = lines_of(&[
+        assistant_blocks(
+            "msg_01",
+            vec![thinking_block(
+                "All done, the folder is empty.",
+                "narration",
+            )],
+        ),
+        result("success"),
+    ]);
+    let evs = emitted(play(&mut core, &stream));
+    assert_eq!(shape(&evs)[0], "agent.message:true");
+    assert!(!shape(&evs).contains(&"agent.thinking".to_string()));
+}
+
+/// Which thinking blocks are narration: only a non-empty one whose signature decodes (base64,
+/// protobuf field 2 → 1 → 8, the last occurrence of a field wins) to `narration`; anything
+/// unreadable is an ordinary thinking block.
+#[test]
+fn is_narration_reads_the_block_kind_of_the_signature() {
+    use super::engine::{is_narration, test_field, test_signature};
+    use base64::Engine;
+    let block = |text: &str, signature: &str| json!({"type": "thinking", "thinking": text, "signature": signature});
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let with_kind = |kind: &[u8]| test_field(2, &test_field(1, &test_field(8, kind)));
+
+    assert!(is_narration(&block("Hello.", &test_signature("narration"))));
+    assert!(!is_narration(&block("Hello.", &test_signature("thinking"))));
+    for empty in ["", "  \n"] {
+        assert!(
+            !is_narration(&block(empty, &test_signature("narration"))),
+            "{empty:?}"
+        );
+    }
+    assert!(!is_narration(
+        &json!({"type": "thinking", "thinking": "Hello."})
+    ));
+    assert!(!is_narration(&json!({"type": "text", "text": "Hello.",
+        "signature": test_signature("narration")})));
+
+    // Unreadable signatures: short, empty, not base64, protobuf cut in a varint, a field or
+    // after its length, a wire type of a group.
+    let mut cut = with_kind(b"narration");
+    cut.truncate(cut.len() - 1);
+    for signature in [
+        "s".to_string(),
+        String::new(),
+        "!!not base64!!".to_string(),
+        b64(&[0x12, 0x80]),
+        b64(&cut),
+        b64(&[0x0b]),
+    ] {
+        assert!(!is_narration(&block("Hello.", &signature)), "{signature}");
+    }
+
+    // A signature of the VS Code takeover fixture is an ordinary block's.
+    let fixture =
+        include_str!("../../../../hqc-claude-jsonl/fixtures/vscode-takeover-2.1.308.jsonl");
+    let signature = lines(fixture)
+        .iter()
+        .flat_map(|r| {
+            r["message"]["content"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .find_map(|b| {
+            (b["type"] == "thinking").then(|| b["signature"].as_str().unwrap().to_owned())
+        })
+        .unwrap();
+    assert!(!is_narration(&block("Hello.", &signature)));
+
+    // The last occurrence of the field wins, the others are skipped by their wire type.
+    let twice = [
+        test_field(8, b"thinking"),
+        vec![0x08, 0x01],
+        test_field(8, b"narration"),
+    ]
+    .concat();
+    let nested = |inner: &[u8]| b64(&test_field(2, &test_field(1, inner)));
+    assert!(is_narration(&block("Hello.", &nested(&twice))));
+    let last_thinking = [test_field(8, b"narration"), test_field(8, b"thinking")].concat();
+    assert!(!is_narration(&block("Hello.", &nested(&last_thinking))));
+    let fixed = [
+        vec![0x09],
+        vec![0; 8],
+        vec![0x15],
+        vec![0; 4],
+        test_field(8, b"narration"),
+    ]
+    .concat();
+    assert!(is_narration(&block("Hello.", &nested(&fixed))));
+}

@@ -9,12 +9,13 @@
 //!   token rate ([`Core::take_output_tokens`], [`super::rate`]); after text deltas no
 //!   assistant text took up, a `message_start` or an `assistant` of another `message.id` than
 //!   the one streamed → `agent.delta` with `reset: true` ([`Core::live_text`]);
-//! - `assistant` text → `agent.message`, held until the next element: another assistant
-//!   block or a tool result makes it `final: false`, `result` makes it `final: true`; an
-//!   input written during a turn the CLI started by itself leaves it held; a text that is the
-//!   CLI's [`NO_CONTENT`] gives none;
+//! - `assistant` text, or a `thinking` block the API tagged narration ([`is_narration`]: the
+//!   prose the model wrote to the user between tool calls) → `agent.message`, held until the
+//!   next element: another assistant block or a tool result makes it `final: false`, `result`
+//!   makes it `final: true`; an input written during a turn the CLI started by itself leaves
+//!   it held; a text that is the CLI's [`NO_CONTENT`] gives none;
 //! - `assistant` `tool_use` → `tool.call` ([`args_preview`]: an `Agent` call's `prompt`
-//!   last); non-empty `thinking` → `agent.thinking`;
+//!   last); any other non-empty `thinking` → `agent.thinking`;
 //! - `assistant` text with `model` `<synthetic>` (the CLI's own reply: an API error, "Credit
 //!   balance is too low") → `agent.message` with `runtime: true`, held and flushed as any;
 //!   with `stop_reason` `refusal` (its reply to a model refusal) also `refusal: true`; with
@@ -2401,32 +2402,32 @@ impl Core {
         }
         for (i, block) in blocks(v).iter().enumerate() {
             let id = record_event_id(&uuid, i);
-            match block["type"].as_str() {
-                Some("text") => {
-                    let t = block["text"].as_str().unwrap_or("");
-                    if t.is_empty() || t == NO_CONTENT {
-                        continue;
-                    }
-                    out.extend(self.flush(false));
-                    // A slash command's output, not a reply of the CLI to the model's turn: a
-                    // line of its own, as the mirror draws it from the transcript (SPEC 0.218).
-                    if synthetic && v["local_command_source"].is_string() {
-                        out.push(self.emit_system_as(
-                            Some(id),
-                            COMMAND_OUTPUT,
-                            preview(t, PREVIEW_LIMIT),
-                            None,
-                        ));
-                        continue;
-                    }
-                    if synthetic {
-                        tracing::info!(session_id = %self.session_id, "runtime message");
-                    }
-                    self.held = Some((id, text(t), synthetic, aborted, refusal));
-                    self.held_at = Some(chrono::Utc::now());
-                    // A saved text ends the live thinking too, on the hub and in clients.
-                    (self.live_text, self.live_thinking) = (false, false);
+            if let Some(t) = prose(block) {
+                if t.is_empty() || t == NO_CONTENT {
+                    continue;
                 }
+                out.extend(self.flush(false));
+                // A slash command's output, not a reply of the CLI to the model's turn: a
+                // line of its own, as the mirror draws it from the transcript.
+                if synthetic && v["local_command_source"].is_string() {
+                    out.push(self.emit_system_as(
+                        Some(id),
+                        COMMAND_OUTPUT,
+                        preview(t, PREVIEW_LIMIT),
+                        None,
+                    ));
+                    continue;
+                }
+                if synthetic {
+                    tracing::info!(session_id = %self.session_id, "runtime message");
+                }
+                self.held = Some((id, text(t), synthetic, aborted, refusal));
+                self.held_at = Some(chrono::Utc::now());
+                // A saved text ends the live thinking too, on the hub and in clients.
+                (self.live_text, self.live_thinking) = (false, false);
+                continue;
+            }
+            match block["type"].as_str() {
                 Some("tool_use") => {
                     out.extend(self.flush(false));
                     out.push(self.emit(
@@ -4909,6 +4910,105 @@ fn task_usage(u: &Value) -> Option<TaskUsage> {
         tool_uses: u["tool_uses"].as_u64()?,
         duration_ms: u["duration_ms"].as_u64()?,
     })
+}
+
+/// The prose an `assistant` block gives the user: a `text` block's text, or the text of an
+/// [`is_narration`] block. `None` for any other block.
+pub fn prose(block: &Value) -> Option<&str> {
+    match block["type"].as_str()? {
+        "text" => block["text"].as_str(),
+        "thinking" if is_narration(block) => block["thinking"].as_str(),
+        _ => None,
+    }
+}
+
+/// Whether a `thinking` block is the prose the model wrote to the user between tool calls,
+/// which the API sometimes returns as a thinking block (most often right after the reasoning
+/// block) instead of a `text` block. The API tags it inside the block's `signature`: base64
+/// of a protobuf message whose field 2 holds a message whose field 1 holds a message whose
+/// field 8 is the block kind, `narration` for such a block and `thinking` for an ordinary
+/// one. Claude Code reads the tag the same way. Fail-closed: an empty text, or a signature
+/// that does not decode or lacks the field, makes an ordinary thinking block.
+pub fn is_narration(block: &Value) -> bool {
+    use base64::Engine;
+    if block["type"] != "thinking"
+        || block["thinking"]
+            .as_str()
+            .is_none_or(|t| t.trim().is_empty())
+    {
+        return false;
+    }
+    let Some(signature) = block["signature"].as_str() else {
+        return false;
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(signature) else {
+        return false;
+    };
+    proto_field(&bytes, 2)
+        .and_then(|m| proto_field(m, 1))
+        .and_then(|m| proto_field(m, 8))
+        == Some(b"narration".as_slice())
+}
+
+/// Field `number` of a protobuf message holding `body` (tests).
+#[cfg(test)]
+pub(crate) fn test_field(number: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![number << 3 | 2];
+    let mut len = body.len();
+    while len >= 0x80 {
+        out.push((len & 0x7f) as u8 | 0x80);
+        len >>= 7;
+    }
+    out.push(len as u8);
+    out.extend_from_slice(body);
+    out
+}
+
+/// A `signature` the way the API writes one, carrying `kind` as the block kind (tests).
+#[cfg(test)]
+pub(crate) fn test_signature(kind: &str) -> String {
+    use base64::Engine;
+    let message = test_field(2, &test_field(1, &test_field(8, kind.as_bytes())));
+    base64::engine::general_purpose::STANDARD.encode(message)
+}
+
+/// The last length-delimited field `number` of protobuf message `buf`. `None` when it has
+/// none, or when `buf` is malformed anywhere: a truncated varint or field, a group or an
+/// unknown wire type.
+fn proto_field(buf: &[u8], number: u64) -> Option<&[u8]> {
+    fn varint(buf: &[u8], at: &mut usize) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = *buf.get(*at)?;
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    let (mut at, mut found) = (0, None);
+    while at < buf.len() {
+        let key = varint(buf, &mut at)?;
+        match key & 7 {
+            0 => {
+                varint(buf, &mut at)?;
+            }
+            1 => at = at.checked_add(8).filter(|&end| end <= buf.len())?,
+            2 => {
+                let len = usize::try_from(varint(buf, &mut at)?).ok()?;
+                let end = at.checked_add(len).filter(|&end| end <= buf.len())?;
+                if key >> 3 == number {
+                    found = Some(&buf[at..end]);
+                }
+                at = end;
+            }
+            5 => at = at.checked_add(4).filter(|&end| end <= buf.len())?,
+            _ => return None,
+        }
+    }
+    found
 }
 
 /// Event text: U+0000 (binary tool output) becomes U+FFFD, which the hub can store

@@ -15,13 +15,13 @@
 //! its size, device, inode and time of change, and deletes it later ([`Transfers::drop_copy`])
 //! only if it is still that file.
 //!
-//! The worker that takes it in ([`Transfers::import`]) puts it down as `.<uuid>.jsonl.hqc-part`
-//! beside the place [`transcript_path`] gives (the place the adapter looks at when it starts the
-//! agent; the name does not end in `.jsonl`, so neither the mirror nor Claude Code see it),
-//! checks its size and sha256, has the mirror write the row of the final path first (as the
-//! mirror keeps rows in memory, through its task), and only then links the file into place,
-//! without ever overwriting one. Any copy of that conversation on the machine is refused:
-//! [`error_code::COPY_EXISTS`]. A failure removes the part file and the row.
+//! The worker that takes it in ([`Transfers::import`]) puts it down as
+//! `.<uuid>.<transfer_id>.jsonl.hqc-part` beside the place [`transcript_path`] gives (the place
+//! the adapter looks at when it starts the agent; the name does not end in `.jsonl`, so neither
+//! the mirror nor Claude Code see it), checks its size and sha256, has the mirror write the row
+//! of the final path first (as the mirror keeps rows in memory, through its task), and only then
+//! links the file into place, without ever overwriting one. Any copy of that conversation on the
+//! machine is refused: [`error_code::COPY_EXISTS`]. A failure removes the part file and the row.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use hqc_proto::disk::free_bytes;
 use hqc_proto::frame::{
     error_code, transfer_parts, Dropped, DroppedResult, Exported, ExportedResult, Imported,
     ImportedResult, RequestResult, ResultBody, TranscriptDrop, TranscriptExport, TranscriptImport,
@@ -60,8 +61,13 @@ const RETRY_PAUSES: [Duration; 3] = [
     Duration::from_secs(8),
 ];
 
-/// The end of the name of a part file; the full name is `.<uuid>.jsonl.hqc-part`.
+/// The end of the name of a part file; the full name is `.<uuid>.<transfer_id>.jsonl.hqc-part`,
+/// one per transfer: an import that was dropped but has not stopped yet removes its own file, not
+/// that of the next import of the same conversation.
 const PART_SUFFIX: &str = ".jsonl.hqc-part";
+
+/// A part whose answer, or whose body between two pieces, stops for this long is fetched again.
+const PART_STALL: Duration = Duration::from_secs(60);
 
 /// What a worker needs from its surroundings to serve a transfer frame.
 #[derive(Clone)]
@@ -137,7 +143,7 @@ struct Handed {
 
 /// A file this process took in, or is taking in.
 enum Taken {
-    /// Coming down; cancelled by a drop, which the import notices between chunks.
+    /// Coming down; cancelled by a drop, which stops the import at once.
     Coming { uuid: Uuid, stop: CancellationToken },
     Placed {
         uuid: Uuid,
@@ -152,6 +158,7 @@ pub struct Transfers {
     hub_url: String,
     token: Secret,
     pauses: Vec<Duration>,
+    part_stall: Duration,
     outbox_wait: Duration,
     /// Free bytes on the disk of a path.
     free: fn(&Path) -> u64,
@@ -165,9 +172,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Transfers {
     pub fn new(hub_url: &str, token: Secret) -> Self {
-        // No read timeout: a part is up to 16 MiB on a link of any speed, and the hub is busy
-        // with it all that time; a stuck connection is the OS's to end. The token must not
-        // follow a redirect anywhere else.
+        // No read timeout for a whole part: it is up to 16 MiB on a link of any speed. A try of a
+        // part coming down is given up after [`PART_STALL`] without a byte, and the part fetched
+        // again. The token must not follow a redirect anywhere else.
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
@@ -178,6 +185,7 @@ impl Transfers {
             hub_url: hub_url.trim_end_matches('/').to_string(),
             token,
             pauses: RETRY_PAUSES.to_vec(),
+            part_stall: PART_STALL,
             outbox_wait: OUTBOX_WAIT,
             free: free_bytes,
             handed: Mutex::default(),
@@ -188,6 +196,12 @@ impl Transfers {
     /// Other pauses before the retries of a part than [`RETRY_PAUSES`]; tests.
     pub fn with_pauses(mut self, pauses: Vec<Duration>) -> Self {
         self.pauses = pauses;
+        self
+    }
+
+    /// Another wait for a part that comes down than [`PART_STALL`]; tests.
+    pub fn with_part_stall(mut self, stall: Duration) -> Self {
+        self.part_stall = stall;
         self
     }
 
@@ -504,12 +518,13 @@ impl Transfers {
                 None => {}
             }
         }
-        let (mm, roots, folder, bytes, free) = (
+        let (mm, roots, folder, bytes, free, transfer) = (
             m.clone(),
             env.roots.clone(),
             r.workspace_path.clone(),
             r.bytes,
             self.free,
+            r.transfer_id,
         );
         let (dest, part, real) = blocking(move || {
             let given = Path::new(&folder);
@@ -557,7 +572,7 @@ impl Transfers {
                     format!("{free} bytes are free for a file of {bytes}"),
                 ));
             }
-            let part = parent.join(format!(".{uuid}{PART_SUFFIX}"));
+            let part = parent.join(format!(".{uuid}.{transfer}{PART_SUFFIX}"));
             Ok((dest, part, real))
         })
         .await?;
@@ -716,7 +731,11 @@ impl Transfers {
                 Ok(h) => return Ok(h),
                 Err(e) if retry < self.pauses.len() && e.retries() => {
                     tracing::warn!(%transfer, part = n, "part not down, again in {:?}: {e}", self.pauses[retry]);
-                    tokio::time::sleep(self.pauses[retry]).await;
+                    tokio::select! {
+                        biased;
+                        () = stop.cancelled() => return Err(PartError::Stopped.refusal(transfer, n)),
+                        () = tokio::time::sleep(self.pauses[retry]) => {}
+                    }
                     retry += 1;
                 }
                 Err(e) => return Err(e.refusal(transfer, n)),
@@ -738,12 +757,14 @@ impl Transfers {
         file.seek(SeekFrom::Start(off))
             .await
             .map_err(PartError::Local)?;
-        let mut resp = self
+        let request = self
             .http
             .get(self.part_url(transfer, n))
             .bearer_auth(self.token.expose())
-            .send()
-            .await
+            .send();
+        let mut resp = self
+            .unless_stopped(stop, request)
+            .await?
             .map_err(|e| PartError::Net(format!("{e}")))?;
         if !resp.status().is_success() {
             return Err(PartError::Net(format!(
@@ -758,14 +779,11 @@ impl Transfers {
             )));
         }
         let mut got = 0u64;
-        while let Some(chunk) = resp
-            .chunk()
-            .await
+        while let Some(chunk) = self
+            .unless_stopped(stop, resp.chunk())
+            .await?
             .map_err(|e| PartError::Net(format!("{e}")))?
         {
-            if stop.is_cancelled() {
-                return Err(PartError::Stopped);
-            }
             got += chunk.len() as u64;
             if got > len {
                 return Err(PartError::Wrong(format!("more than {len} bytes")));
@@ -777,6 +795,25 @@ impl Transfers {
             return Err(PartError::Wrong(format!("{got} of {len} bytes")));
         }
         Ok(hasher)
+    }
+
+    /// `fut`, a step of a part coming down, unless the transfer is dropped first or the step
+    /// takes [`Transfers::part_stall`].
+    async fn unless_stopped<T>(
+        &self,
+        stop: &CancellationToken,
+        fut: impl Future<Output = T>,
+    ) -> Result<T, PartError> {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => Err(PartError::Stopped),
+            r = tokio::time::timeout(self.part_stall, fut) => r.map_err(|_| {
+                PartError::Net(format!(
+                    "nothing came from the hub for {} s",
+                    self.part_stall.as_secs_f32()
+                ))
+            }),
+        }
     }
 
     async fn drop_one(&self, env: &Env, r: TranscriptDrop) -> Answer {
@@ -1150,28 +1187,6 @@ fn dir_bytes(dir: &Path) -> u64 {
     total
 }
 
-/// Free bytes on the disk that holds `path` (its deepest existing ancestor); 0 if unknown.
-fn free_bytes(path: &Path) -> u64 {
-    use std::os::unix::ffi::OsStrExt;
-    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
-        return 0;
-    };
-    let Ok(c) = std::ffi::CString::new(existing.as_os_str().as_bytes()) else {
-        return 0;
-    };
-    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `c` is a NUL-terminated path and `st` is written whole when the call returns 0.
-    if unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
-        return 0;
-    }
-    // SAFETY: the call succeeded.
-    let st = unsafe { st.assume_init() };
-    #[allow(clippy::unnecessary_cast)]
-    {
-        (st.f_bavail as u64).saturating_mul(st.f_frsize as u64)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1191,6 +1206,12 @@ mod tests {
         Cut {
             claimed: usize,
             sent: Vec<u8>,
+        },
+        /// Headers for the body, and the body once `gate` is notified; the connection stays open
+        /// till then.
+        Gated {
+            body: Vec<u8>,
+            gate: Arc<tokio::sync::Notify>,
         },
     }
 
@@ -1256,6 +1277,17 @@ mod tests {
                             .into_bytes();
                             o.extend_from_slice(&sent);
                             o
+                        }
+                        Reply::Gated { body, gate } => {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            if s.write_all(head.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            gate.notified().await;
+                            body
                         }
                     };
                     let _ = s.write_all(&out).await;
@@ -1382,23 +1414,110 @@ mod tests {
         assert_eq!(error_of(e), (error_code::TRANSFER_MISMATCH, false));
     }
 
+    /// A part whose body stops coming is given up at once when its transfer is dropped, and,
+    /// with nothing dropped, after the stall on each try: it does not wait for the OS to end the
+    /// connection. A drop during the pause before a retry ends it at once too.
+    #[tokio::test]
+    async fn a_part_that_stops_coming_does_not_hold_the_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let never = Arc::new(tokio::sync::Notify::new());
+        let (url, count, _) = hub({
+            let never = never.clone();
+            move |_| Reply::Gated {
+                body: vec![1; 10],
+                gate: never.clone(),
+            }
+        })
+        .await;
+        let mut file = tokio::fs::File::create(dir.path().join("part"))
+            .await
+            .unwrap();
+        let wait = Duration::from_secs(10);
+
+        let t = transfers(&url);
+        let stop = CancellationToken::new();
+        let dropped = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                stop.cancel();
+            }
+        });
+        let e = tokio::time::timeout(
+            wait,
+            t.get_part(Uuid::new_v4(), 0, &mut file, (0, 10), Sha256::new(), &stop),
+        )
+        .await
+        .expect("a dropped part still waited for its body")
+        .unwrap_err();
+        dropped.await.unwrap();
+        assert!(e.message.contains("was dropped"), "{}", e.message);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+
+        let t = transfers(&url).with_part_stall(Duration::from_millis(200));
+        let e = tokio::time::timeout(
+            wait,
+            t.get_part(
+                Uuid::new_v4(),
+                0,
+                &mut file,
+                (0, 10),
+                Sha256::new(),
+                &CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("a stalled part still waited for its body")
+        .unwrap_err();
+        assert!(e.message.contains("nothing came"), "{}", e.message);
+        assert_eq!(error_of(e), (error_code::INTERNAL, true));
+        assert_eq!(count.load(Ordering::SeqCst), 5);
+
+        let t = transfers(&url)
+            .with_part_stall(Duration::from_millis(100))
+            .with_pauses(vec![Duration::from_secs(60); 3]);
+        let stop = CancellationToken::new();
+        let dropped = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                stop.cancel();
+            }
+        });
+        let e = tokio::time::timeout(
+            wait,
+            t.get_part(Uuid::new_v4(), 0, &mut file, (0, 10), Sha256::new(), &stop),
+        )
+        .await
+        .expect("a part dropped during the pause before a retry waited for the pause")
+        .unwrap_err();
+        dropped.await.unwrap();
+        assert!(e.message.contains("was dropped"), "{}", e.message);
+        assert_eq!(count.load(Ordering::SeqCst), 6);
+    }
+
     /// Only the part files of a transfer are swept: `.<name>.jsonl.hqc-part`.
     #[test]
     fn the_sweep_removes_part_files_only() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("-some-folder");
         std::fs::create_dir_all(&folder).unwrap();
-        let (part, jsonl, other, hidden) = (
+        let (part, older, jsonl, other, hidden) = (
+            folder.join(
+                ".0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.019b0d4e-58a5-7f43-9d3e-2a6c1b7e0f11.jsonl.hqc-part",
+            ),
+            // A part file with no transfer in its name: the sweep goes by the end of the name.
             folder.join(".0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.jsonl.hqc-part"),
             folder.join("0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.jsonl"),
             folder.join("0ac7a6fd-7974-49ec-8a6c-8c8d141d6630.jsonl.hqc-part"),
             folder.join(".keep"),
         );
-        for f in [&part, &jsonl, &other, &hidden] {
+        for f in [&part, &older, &jsonl, &other, &hidden] {
             std::fs::write(f, "x").unwrap();
         }
-        assert_eq!(sweep_parts(dir.path()), 1);
-        assert!(!part.exists() && jsonl.exists() && other.exists() && hidden.exists());
+        assert_eq!(sweep_parts(dir.path()), 2);
+        assert!(!part.exists() && !older.exists());
+        assert!(jsonl.exists() && other.exists() && hidden.exists());
         assert_eq!(sweep_parts(&dir.path().join("none")), 0);
     }
 
@@ -1654,5 +1773,123 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert!(left.is_empty(), "left in the folder: {left:?}");
+    }
+
+    /// Each import of a conversation comes down into a part file of its own: an import that was
+    /// dropped and stops while the next import of the same conversation is coming down removes
+    /// its own file, not the next one's, and the next one is placed.
+    #[tokio::test]
+    async fn a_dropped_import_leaves_the_next_ones_part_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("ws")).unwrap();
+        let projects = dir.path().join("claude/projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let outbox = Arc::new(Outbox::open(&dir.path().join("outbox")).unwrap());
+        let (link, _direct) = HubLink::new(outbox);
+        let (cmds, mut mirror_rx) = tokio::sync::mpsc::unbounded_channel::<MirrorCmd>();
+        let env = Env {
+            link,
+            mirror: Some(MirrorHandle {
+                cmds,
+                store: Arc::new(crate::mirror::store::Store::memory()),
+                projects: projects.clone(),
+                sessions: None,
+                own: Arc::new(OwnRecords::default()),
+            }),
+            roots: vec![root.canonicalize().unwrap()],
+        };
+        // The mirror takes every row it is given and forgets every row it is told to.
+        tokio::spawn(async move {
+            while let Some(c) = mirror_rx.recv().await {
+                match c {
+                    MirrorCmd::Adopt { reply, .. } | MirrorCmd::Forget { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let data = b"{}\n".to_vec();
+        let (never, next) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let (url, count, _) = hub({
+            let (data, never, next) = (data.clone(), never.clone(), next.clone());
+            move |n| Reply::Gated {
+                body: data.clone(),
+                gate: if n == 0 { never.clone() } else { next.clone() },
+            }
+        })
+        .await;
+        let t = Arc::new(transfers(&url));
+        let runtime = Uuid::new_v4();
+        let ws = root.canonicalize().unwrap().join("ws");
+        let start = |transfer_id: Uuid| {
+            let frame = TranscriptImport {
+                session_id: Uuid::now_v7(),
+                request_id: "rq".into(),
+                transfer_id,
+                runtime_session_id: runtime.to_string(),
+                workspace_path: ws.to_string_lossy().into_owned(),
+                bytes: data.len() as u64,
+                sha256: sha(&data),
+                part_bytes: 1024,
+                title: None,
+                custom_title: None,
+                last_prompt: None,
+            };
+            let (t, env) = (t.clone(), env.clone());
+            tokio::spawn(async move { t.take_in(&env, frame).await })
+        };
+        let wait = Duration::from_secs(10);
+        let asked = |n: usize| {
+            let count = count.clone();
+            async move {
+                while count.load(Ordering::SeqCst) < n {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let first_import = start(first);
+        // Each import asks for its part once its part file is there.
+        tokio::time::timeout(wait, asked(1)).await.unwrap();
+        let second_import = start(second);
+        tokio::time::timeout(wait, asked(2)).await.unwrap();
+        t.drop_one(
+            &env,
+            TranscriptDrop {
+                request_id: "d".into(),
+                transfer_id: first,
+                runtime_session_id: runtime.to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        let e = tokio::time::timeout(wait, first_import)
+            .await
+            .expect("the dropped import did not stop")
+            .unwrap()
+            .unwrap_err();
+        assert!(e.message.contains("was dropped"), "{}", e.message);
+        next.notify_one();
+        let placed = tokio::time::timeout(wait, second_import)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("the next import was not placed");
+        let ResultBody::Imported(placed) = placed else {
+            panic!("not an import's answer");
+        };
+        let dest = PathBuf::from(&placed.imported.path);
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        let left: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, vec![dest.file_name().unwrap().to_owned()], "{left:?}");
     }
 }

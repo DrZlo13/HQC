@@ -89,6 +89,7 @@ The hub is configured by environment variables only; it takes a single command-l
 | `HQC_VAPID_PUBLIC` | no | VAPID public key: an uncompressed P-256 point (65 bytes), base64url without `=`. Served by `GET /api/push/vapid`. Without the key pair push is off, and the client says "VAPID keys are not configured on the hub" |
 | `HQC_VAPID_SUBJECT` | no, `mailto:hqc@localhost` | `sub` in the VAPID signature: `mailto:` or `https:`. Set a real address: push services (Apple especially) may reject signatures with a made-up one |
 | `HQC_NATIVE_SIGN_IN` | no | `1`: the sign-in of a native client through the system browser, `/api/native/login` and `/worker/native/token` (§1.10, SPEC §6). Off by default: the exchange hands the app the credential of the front proxy |
+| `HQC_SESSION_TITLES` | no, on | `0`: the hub asks no worker to make up a session's title; a session its agent does not rename gets the first line of its first message (§2.2, SPEC §3 Session) |
 | `HQC_AGENT_API` | no | `1`: an agent calls the hub's own REST API, the one the web client uses, as its session's owner, with the `hqc_api` tool (SPEC §7, §20). Reads at once; changes of the owner's sessions, projects, folders and schedules by the session's permission mode, in Ask with a card; adding a folder, enrolling a worker and the owner's MCP servers always with a card. Off by default |
 | `HQC_APNS_RELAY_URL` | no | a hub that sends Apple push to native clients for this one, e.g. `https://iospush.hqc.one` (§1.10); `https://`, `http://` only to a loopback host. With `HQC_APNS_KEY*` the hub does not start |
 | `HQC_APNS_KEY`, `HQC_APNS_KEY_FILE`, `HQC_APNS_KEY_ID`, `HQC_APNS_TEAM_ID`, `HQC_APNS_TOPIC` | no | the hub's own APNs key (§1.10): the `.p8` PEM (`HQC_APNS_KEY`, `\n` for line breaks) or a file with it, its key id, the team id and the app's bundle id; all or none, otherwise the hub does not start |
@@ -1183,10 +1184,13 @@ behalf of `hqc-worker`.
 
 Session titles (SPEC §3 Session, §8.1, T24) are made up by the worker on the same subscription:
 after the session's first reply the hub sends `title.request`, and the worker runs `claude -p --model
-claude-haiku-5-5 --max-turns 1 --no-session-persistence …` without tools in an empty folder
-`~/.hqc/titles/<0|1>` and then deletes it. This is one short haiku turn per session; it leaves no
-transcript and no trace in the VS Code history. If `claude` is not logged in, the worker log says
-`no session title: …`, and the title is taken from the first line of the prompt.
+claude-sonnet-5-5 --max-turns 1 --no-session-persistence --setting-sources user …` without tools in
+an empty folder `~/.hqc/titles/<0|1>` and then deletes it. This is one short sonnet turn per
+session, reaching the model the way the agents do (the `env` of `~/.claude/settings.json`, a
+gateway included; the user's hooks and `CLAUDE.md` are left out); it leaves no transcript and no
+trace in the VS Code history. If `claude` cannot answer, the worker log says `no session title: …`,
+and the title is taken from the first line of the prompt. `HQC_SESSION_TITLES=0` on the hub turns
+the run off.
 
 ### 2.3 Enrollment (`enroll`)
 

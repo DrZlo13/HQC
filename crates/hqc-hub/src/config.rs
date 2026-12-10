@@ -24,6 +24,9 @@ pub struct Config {
     /// `HQC_AGENT_API=1`: an agent calls the hub's REST API as its session's owner with `hqc_api`
     /// (SPEC 0.314, [`crate::agent_api`]). Off by default.
     pub agent_api: bool,
+    /// `HQC_SESSION_TITLES=0`: no `title.request` to the workers; a session the agent does not
+    /// name is titled by the first line of its prompt ([`crate::titles`]). On by default.
+    pub session_titles: bool,
     /// `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`, `HQC_ASR_MODEL`, `HQC_ASR_KEY`: the speech
     /// recognizer voice input relays audio to (SPEC 0.318, [`crate::voice`]). `None`: voice input is off.
     pub voice: Option<VoiceConfig>,
@@ -678,6 +681,7 @@ impl Config {
         let apns_relay_serve = var("HQC_APNS_RELAY").as_deref() == Some("1");
         let native_sign_in = var("HQC_NATIVE_SIGN_IN").as_deref() == Some("1");
         let agent_api = var("HQC_AGENT_API").as_deref() == Some("1");
+        let session_titles = var("HQC_SESSION_TITLES").as_deref() != Some("0");
         let voice = voice_from(
             var("HQC_ASR_URL").as_deref(),
             var("HQC_ASR_SAMPLE_RATE").as_deref(),
@@ -735,6 +739,7 @@ impl Config {
             apns_relay_serve,
             native_sign_in,
             agent_api,
+            session_titles,
             voice,
             client_dir,
             timing: Timing {

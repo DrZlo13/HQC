@@ -1,16 +1,25 @@
 //! `title.request` (T24, SPEC §3 Session, §8.1): the hub asks for a session title by its first
-//! prompt and first answer; the worker asks Claude Code on its subscription.
+//! prompt and first answer; the worker asks Claude Code the way its agents reach the model.
 //!
 //! One `claude -p` per request, not through the session's adapter or in its process: the
-//! same binary and environment as the adapter (without `CLAUDE_CODE_ENTRYPOINT`), a fixed
-//! command line ([`args`]) with no tools, no MCP servers, no settings files and no
-//! transcript (`--no-session-persistence`: nothing for the mirror or the VS Code history),
-//! the texts on stdin. The working directory is an empty folder of the worker,
+//! same binary as the adapter and the worker's environment ([`child_env`], without
+//! `CLAUDE_CODE_ENTRYPOINT`), a fixed command line ([`args`]) with no tools, no MCP servers, the
+//! user's settings file only, no `CLAUDE.md` and no transcript (`--no-session-persistence`:
+//! nothing for the mirror or the VS Code history), the texts on stdin. The working directory is
+//! an empty folder of the worker,
 //! `$HQC_HOME/titles/<slot>`, created before and removed after the run; the slot numbers are
 //! reused so that Claude Code's per-folder state stays bounded. At most [`MAX_CONCURRENT`]
 //! requests run at once, more are refused at once (the hub falls back to the prompt); a run
 //! is killed after [`TIMEOUT`]. The answer is cleaned ([`clean`]) to one line of at most
 //! [`MAX_TITLE`] characters.
+//!
+//! The user's settings are read as an agent reads them (`--setting-sources user`): their `env`
+//! and credential helper are how this machine reaches the model (a gateway's address, its key),
+//! and a run without them goes straight to Anthropic on the machine's own login. Their hooks are
+//! off (`disableAllHooks`): a hook of the user's is for their sessions, not for this one-shot.
+//! The user's `CLAUDE.md` and rules, which the same source brings, are off too
+//! (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`): they are instructions for the user's work, they would
+//! override the title prompt (its language among them) and add their size to every run.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -27,7 +36,7 @@ use crate::config::Config;
 pub const MAX_CONCURRENT: usize = 2;
 /// The whole `claude -p` run.
 pub const TIMEOUT: Duration = Duration::from_secs(25);
-pub const MODEL: &str = "claude-haiku-5-5";
+pub const MODEL: &str = "claude-sonnet-5-5";
 pub const SYSTEM_PROMPT: &str =
     "Write a short title for this conversation, at most 60 characters, \
     in the language the user writes in. Reply with the title only, without quotes or a \
@@ -44,12 +53,13 @@ pub fn args() -> Vec<String> {
         "--no-session-persistence",
         "--strict-mcp-config",
         "--setting-sources",
-        "",
+        "user",
         "--tools",
         "",
-        // Without it macOS asks for the microphone on behalf of hqc-worker (RUNBOOK §2.2).
+        // Without `voiceEnabled: false` macOS asks for the microphone on behalf of hqc-worker
+        // (RUNBOOK §2.2).
         "--settings",
-        r#"{"voiceEnabled":false}"#,
+        r#"{"voiceEnabled":false,"disableAllHooks":true}"#,
         "--system-prompt",
         SYSTEM_PROMPT,
         "--output-format",
@@ -179,7 +189,8 @@ impl Titler {
     pub async fn title(&self, user_text: &str, agent_text: &str) -> Result<String, TitleError> {
         let slot = self.take_slot()?;
         let mut env = child_env(std::env::vars());
-        env.retain(|(k, _)| k != "CLAUDE_CODE_ENTRYPOINT");
+        env.retain(|(k, _)| k != "CLAUDE_CODE_ENTRYPOINT" && k != "CLAUDE_CODE_DISABLE_CLAUDE_MDS");
+        env.push(("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into()));
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(args())
             .current_dir(&slot.dir)
@@ -255,11 +266,14 @@ mod tests {
     fn command_line() {
         let a = args();
         let pairs = [
-            ("--model", "claude-haiku-5-5"),
+            ("--model", "claude-sonnet-5-5"),
             ("--max-turns", "1"),
-            ("--setting-sources", ""),
+            ("--setting-sources", "user"),
             ("--tools", ""),
-            ("--settings", r#"{"voiceEnabled":false}"#),
+            (
+                "--settings",
+                r#"{"voiceEnabled":false,"disableAllHooks":true}"#,
+            ),
             ("--system-prompt", SYSTEM_PROMPT),
             ("--output-format", "json"),
         ];
@@ -384,7 +398,12 @@ mod tests {
             logs(tmp.path(), "stdin"),
             [input("почини сборку", "готово")]
         );
-        assert!(!logs(tmp.path(), "env")[0].contains("CLAUDE_CODE_ENTRYPOINT="));
+        let env = &logs(tmp.path(), "env")[0];
+        assert!(!env.contains("CLAUDE_CODE_ENTRYPOINT="));
+        assert!(
+            env.lines().any(|l| l == "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"),
+            "{env}"
+        );
         // The folder is gone, the root stays.
         assert!(!root.join("0").exists());
         assert!(root.exists());

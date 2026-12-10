@@ -466,6 +466,29 @@ async fn timeout_and_offline_give_the_prompt_title() {
 }
 
 #[tokio::test]
+async fn titles_turned_off_take_the_prompt_without_asking() {
+    let hub = TestHub::start_config(|c| c.session_titles = false).await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS).await;
+    let sid = answered(
+        &hub,
+        &mut w,
+        "## **Fix** the build\ndetails below",
+        json!({}),
+    )
+    .await;
+    // Without a worker to wait for the title may be set before the default one could be read.
+    let s = hub
+        .wait_session(&sid, "a title", |s| s["title_source"] == "runtime")
+        .await;
+    assert_eq!(s["title"], "Fix the build");
+    w.see_titles = true;
+    w.expect_silence(Duration::from_millis(300)).await;
+    assert!(w.titles.is_empty(), "no title.request: {:?}", w.titles);
+    hub.finish().await;
+}
+
+#[tokio::test]
 async fn user_and_runtime_titles_stay() {
     let hub = TestHub::start_timing(answering()).await;
     let (_, token) = hub.enroll("home-mac").await;

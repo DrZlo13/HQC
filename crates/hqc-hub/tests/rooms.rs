@@ -3218,7 +3218,8 @@ async fn from_caller(hub: &TestHub, s: &Value, caller: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// An agent creates a conversation: the room is its spawn, its agents run in `ask` on the models
+/// An agent creates a conversation: the room is its spawn, its agents run in the caller's mode
+/// (`ask`: its worker has not reported one) on the models
 /// it named, and the first agent, only it, gets the message from the agent.
 #[tokio::test]
 async fn an_agent_creates_a_conversation_room() {

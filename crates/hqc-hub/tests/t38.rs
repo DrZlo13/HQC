@@ -1,7 +1,7 @@
 //! T38 (SPEC §3 Session, §5.3, §5.4, §6, §7): a session's permission mode. Created with a
 //! mode or without one (the worker's default), switched with `PATCH`, reported back by the
-//! worker; `hqc_spawn` never starts a session in `auto` and a peer message does not change
-//! the mode; another owner's worker or session cannot be switched to `auto`.
+//! worker; `hqc_spawn` and `hqc_room` start sessions in the caller's mode, `allow_all` lowered
+//! to `auto` (SPEC 0.349), and a peer message does not change the mode; another owner's worker or session cannot be switched to `auto`.
 
 mod common;
 
@@ -194,7 +194,7 @@ async fn call(w: &mut FakeWorker, token: &str, tool: &str, args: Value) -> (Valu
 }
 
 #[tokio::test]
-async fn spawned_sessions_and_peer_messages_do_not_carry_auto() {
+async fn spawn_has_no_mode_argument_and_peer_messages_do_not_change_the_mode() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
@@ -202,6 +202,13 @@ async fn spawned_sessions_and_peer_messages_do_not_carry_auto() {
         &hub,
         &mut w,
         json!({"title": "Spawner", "permission_mode": "auto"}),
+    )
+    .await;
+    report(&mut w, &a, "auto").await;
+    let (b, _) = started(
+        &hub,
+        &mut w,
+        json!({"title": "Target", "permission_mode": "ask"}),
     )
     .await;
     human_turn(&hub, &mut w, &a).await;
@@ -216,7 +223,38 @@ async fn spawned_sessions_and_peer_messages_do_not_carry_auto() {
     .await;
     assert_eq!(r["error"]["code"], "invalid_args", "{r}");
 
-    // The new session runs in ask, though its spawner runs in auto.
+    // A message from the auto session into an ask one leaves the mode alone.
+    let (r, _) = call(
+        &mut w,
+        &ta,
+        "hqc_send",
+        json!({"session": b, "text": "and the lines too"}),
+    )
+    .await;
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(hub.session(&b).await["permission_mode"], "ask");
+    assert_eq!(hub.session(&a).await["permission_mode"], "auto");
+}
+
+/// SPEC 0.349: a caller that asked for `asked` and whose worker reported `reported` spawns a
+/// session and creates a room of one agent; the modes the hub asks for them.
+async fn spawned_modes(asked: &str, reported: &str) -> (String, String) {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (a, ta) = started(
+        &hub,
+        &mut w,
+        json!({"title": "Caller", "permission_mode": asked}),
+    )
+    .await;
+    report(&mut w, &a, reported).await;
+    hub.wait_session(&a, "reported mode", |v| {
+        v["effective_permission_mode"] == reported
+    })
+    .await;
+    human_turn(&hub, &mut w, &a).await;
+
     let (r, before) = call(
         &mut w,
         &ta,
@@ -230,29 +268,50 @@ async fn spawned_sessions_and_peer_messages_do_not_carry_auto() {
         None => w.expect("session.start").await,
     };
     let b = start["payload"]["session_id"].as_str().unwrap().to_string();
-    assert_eq!(start["payload"]["permission_mode"], "ask");
-    assert_eq!(hub.session(&b).await["permission_mode"], "ask");
+    let spawned = hub.session(&b).await["permission_mode"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(start["payload"]["permission_mode"], spawned.as_str());
     w.reply(&start["id"], "ack", json!({})).await;
-    let input = w.expect("session.input").await;
-    w.reply(
-        &input["id"],
-        "ack",
-        json!({"event_id": input["payload"]["event_id"]}),
-    )
-    .await;
 
-    // A message from the auto session into an ask one leaves the mode alone.
     let (r, _) = call(
         &mut w,
         &ta,
-        "hqc_send",
-        json!({"session": "personal/session-2", "text": "and the lines too"}),
+        "hqc_room",
+        json!({"project": "personal", "title": "Room", "agents": [{"name": "One"}],
+               "message": "Name the project."}),
     )
     .await;
     assert!(r.get("error").is_none(), "{r}");
-    let v = hub.session(&b).await;
-    assert_eq!(v["permission_mode"], "ask");
-    assert_eq!(hub.session(&a).await["permission_mode"], "auto");
+    let room: String = sqlx::query_scalar(
+        "SELECT s.permission_mode FROM sessions s JOIN sessions r ON s.room_id = r.id \
+         WHERE r.title = 'Room'",
+    )
+    .fetch_one(&hub.app.db)
+    .await
+    .unwrap();
+    (spawned, room)
+}
+
+/// SPEC 0.349: a spawned session and a room's agents take the mode the caller runs in,
+/// `allow_all` lowered to `auto`; a caller its worker runs in `ask` (`allow_auto = false`)
+/// spawns in `ask`.
+#[tokio::test]
+async fn spawned_sessions_and_rooms_take_the_callers_mode() {
+    for (asked, reported, want) in [
+        ("auto", "auto", "auto"),
+        ("ask", "ask", "ask"),
+        ("allow_all", "allow_all", "auto"),
+        ("auto", "ask", "ask"),
+    ] {
+        let got = spawned_modes(asked, reported).await;
+        assert_eq!(
+            got,
+            (want.to_string(), want.to_string()),
+            "asked {asked}, reported {reported}"
+        );
+    }
 }
 
 #[tokio::test]

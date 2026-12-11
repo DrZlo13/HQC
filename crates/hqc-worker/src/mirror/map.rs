@@ -9,10 +9,11 @@
 //! - `user` `tool_result` → `tool.result`; of an answered `AskUserQuestion` (`toolUseResult`
 //!   with `questions` and `answers`) also `clarify.request` and `clarify.response`, ids
 //!   [`Event::id_from_claude_part`], which the client draws as the closed question card;
-//! - `assistant` text → `agent.message`, `final` when the record's `stop_reason` is
-//!   `end_turn` (2.1.308 writes it on every block of the turn's last message), `in_reply_to`
-//!   the last prompt of the file;
-//! - `assistant` `tool_use` → `tool.call`, non-empty `thinking` → `agent.thinking`;
+//! - `assistant` text, or a `thinking` block the API tagged narration (`is_narration` of the
+//!   adapter) → `agent.message`, `final` when the record's `stop_reason` is `end_turn` (2.1.308
+//!   writes it on every block of the turn's last message), `in_reply_to` the last prompt of
+//!   the file;
+//! - `assistant` `tool_use` → `tool.call`, any other non-empty `thinking` → `agent.thinking`;
 //! - `assistant` text with `model` `<synthetic>` (the CLI's own reply) → `agent.message`
 //!   with `runtime: true`, and with `stop_reason` `refusal` (its reply to a model refusal)
 //!   also `refusal: true`; none for "No response requested." without `isApiErrorMessage`,
@@ -56,7 +57,7 @@ use hqc_proto::frame::{MAX_SUBAGENT_HISTORY, MAX_SUBAGENT_HISTORY_BYTES};
 use uuid::Uuid;
 
 use crate::adapter::claude_code::engine::{
-    args_preview, goal_event, parse_questions, preview, result_text, text, COMMAND_OUTPUT,
+    args_preview, goal_event, parse_questions, preview, prose, result_text, text, COMMAND_OUTPUT,
     CONTEXT_COMPACTED, CONTEXT_COMPACTED_TEXT, ERROR_TEXT_LIMIT, NO_CONTENT, PREVIEW_LIMIT,
     REFUSAL, SYNTHETIC_MODEL, TASK_NOTIFICATION, TURN_INTERRUPTED, TURN_INTERRUPTED_TEXT,
 };
@@ -614,9 +615,8 @@ fn assistant(m: &Message, in_reply_to: Option<Uuid>) -> Vec<Event> {
     let refusal = synthetic && m.stop_reason() == Some(REFUSAL);
     let mut out = Vec::new();
     for (i, b) in m.blocks().iter().enumerate() {
-        let kind = match b["type"].as_str() {
-            Some("text") => {
-                let t = b["text"].as_str().unwrap_or("");
+        let kind = match (prose(b), b["type"].as_str()) {
+            (Some(t), _) => {
                 if t.is_empty() || t == NO_CONTENT {
                     continue;
                 }
@@ -637,12 +637,12 @@ fn assistant(m: &Message, in_reply_to: Option<Uuid>) -> Vec<Event> {
                     approval_turn: false,
                 }
             }
-            Some("tool_use") => EventKind::ToolCall {
+            (None, Some("tool_use")) => EventKind::ToolCall {
                 call_id: b["id"].as_str().unwrap_or("").into(),
                 tool: b["name"].as_str().unwrap_or("").into(),
                 args_preview: args_preview(b["name"].as_str().unwrap_or(""), &b["input"]),
             },
-            Some("thinking") => {
+            (None, Some("thinking")) => {
                 let t = b["thinking"].as_str().unwrap_or("");
                 if t.is_empty() {
                     continue;
@@ -1388,6 +1388,27 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["result:true"]
         );
+    }
+
+    /// A thinking block the API tagged narration is the agent's text, an ordinary one stays
+    /// thinking; the tag is in the block's signature.
+    #[test]
+    fn a_narration_block_maps_to_an_agent_message() {
+        let record = |kind: &str| {
+            let line = serde_json::json!({"parentUuid": null, "isSidechain": false,
+                "type": "assistant", "uuid": Uuid::new_v4(),
+                "timestamp": "2026-11-13T10:00:00.000Z",
+                "message": {"role": "assistant", "content": [{"type": "thinking",
+                    "thinking": "Let me look.",
+                    "signature": crate::adapter::claude_code::engine::test_signature(kind)}]}});
+            let rec = hqc_claude_jsonl::parse_line(&line.to_string()).unwrap();
+            record_events(&rec, None)
+                .iter()
+                .map(label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(record("narration"), ["agent:Let me look.:false"]);
+        assert_eq!(record("thinking"), ["thinking"]);
     }
 
     #[test]

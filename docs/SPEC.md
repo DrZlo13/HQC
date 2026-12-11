@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.346, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
+Version 0.347, 2026-12-10. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -750,7 +750,7 @@ the client renders only them. The "source" column is the component that produces
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind` and `stoppable`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
 | `schedules.live` | `schedules[{schedule_id, message, due_in_ms, cron?, at?, timezone}]` | hub (since 0.169); transport only, not written to the database: the session's enabled schedules (§16) that have a next run, the whole list each time, the next one first, empty when none. `due_in_ms` is the milliseconds until the next run when the list was sent, by the hub's clock, 0 when due; `cron` is the pattern of a recurring schedule and `at` the time of a one-off, `timezone` the zone of the schedule. A worker sending one is refused (`error invalid_frame`, §5.2) |
-| `agent.message` | `text`, `final`, `in_reply_to?` (event_id of the input that started the turn), `runtime?` (since 0.69: `true` for a reply the runtime wrote itself instead of the model — an API error, "Credit balance is too low"; absent when false), `interrupted?` (since 0.161: `true` for a reply an interrupt cut off before the runtime finished it — Stop, "No" to a permission request, §8.1; absent when false; the client shows it muted with " · interrupted" after its time), `refusal?` (since 0.168: `true` for the runtime's reply to a model refusal, Claude Code's with `stop_reason: "refusal"`; absent when false) | adapter. `final: true` — end of the turn; `final: false` — text between tool calls. A `runtime` message is held and ended like any other text (§8.1), so it is the turn's final message when it ends the turn; the client shows it as a service line, not as the agent's text. Under a `refusal` one, while no message of the user stands after it in the feed, the session is not archived and VS Code does not hold it (`locked_vscode`, whose chat has no input), a small "Switch model" opens a model menu: the families, each with its versions in a submenu, "Another model…" and the providers the session's worker allows (§6), the session's model checked, without Claude Code's default, which a running agent is not switched to (it takes it at its next start, §5.3 `session.model`). The checked entry itself (an alias, or the version in its family's submenu) only closes the menu; a family checked for one of its versions switches to its alias, and any other choice switches the session as the header's model pill does, and once the hub took it the line says "Switched to <model>. Send the message again." in the button's place, until a `system model_not_switched` after the choice (§8.1) brings the button back. Since 0.54 (T51) the final message that answered an `hqc_ask` carries, from the hub to clients only, `reply_delivered_at` beside `delivered_at` once the asking worker acknowledged the reply (§6, §7.1). Since 0.300 `approval_turn?` (set by the hub): `true` on the final reply of a turn an approver's request input started, no message of the owner having joined it (§10.1): it pushes nothing and is not unread |
+| `agent.message` | `text`, `final`, `in_reply_to?` (event_id of the input that started the turn), `runtime?` (since 0.69: `true` for a reply the runtime wrote itself instead of the model — an API error, "Credit balance is too low"; absent when false), `interrupted?` (since 0.161: `true` for a reply an interrupt cut off before the runtime finished it — Stop, "No" to a permission request, §8.1; absent when false; the client shows it muted with " · interrupted" after its time), `refusal?` (since 0.168: `true` for the runtime's reply to a model refusal, Claude Code's with `stop_reason: "refusal"`; absent when false) | adapter (since 0.347 also from a `thinking` block the API tagged narration, §8.1, `final` decided as for any text). `final: true` — end of the turn; `final: false` — text between tool calls. A `runtime` message is held and ended like any other text (§8.1), so it is the turn's final message when it ends the turn; the client shows it as a service line, not as the agent's text. Under a `refusal` one, while no message of the user stands after it in the feed, the session is not archived and VS Code does not hold it (`locked_vscode`, whose chat has no input), a small "Switch model" opens a model menu: the families, each with its versions in a submenu, "Another model…" and the providers the session's worker allows (§6), the session's model checked, without Claude Code's default, which a running agent is not switched to (it takes it at its next start, §5.3 `session.model`). The checked entry itself (an alias, or the version in its family's submenu) only closes the menu; a family checked for one of its versions switches to its alias, and any other choice switches the session as the header's model pill does, and once the hub took it the line says "Switched to <model>. Send the message again." in the button's place, until a `system model_not_switched` after the choice (§8.1) brings the button back. Since 0.54 (T51) the final message that answered an `hqc_ask` carries, from the hub to clients only, `reply_delivered_at` beside `delivered_at` once the asking worker acknowledged the reply (§6, §7.1). Since 0.300 `approval_turn?` (set by the hub): `true` on the final reply of a turn an approver's request input started, no message of the owner having joined it (§10.1): it pushes nothing and is not unread |
 | `agent.thinking` | `text` | adapter, if the runtime provides it |
 | `tool.call` | `call_id`, `tool`, `args_preview` | adapter |
 | `tool.result` | `call_id`, `result_preview`, `error` (bool), `error_text?` (short error text; since 0.194 an opened call row in the client shows it only when it is not the start of `result_preview`, which the Claude Code adapter cuts from the same text), `duration_ms?`, `artifact_id?` (a diff or a large result, §12; since 0.180 the Claude Code adapter's whole text of a result longer than `result_preview`, its first 2 MiB, kind `text`, §8.1), `artifact_ids[]?` (since 0.180: the result's images, kind `image`, in order; absent when none, §8.1) | adapter |
@@ -6593,7 +6593,15 @@ stream-json and in the transcript under the same `uuid` (checked live on 2.1.312
 The flag is not in `--help` (`choices: summarized, omitted, highlights`); the binaries of
 2.1.233, 2.1.277 and 2.1.312 have it. The worker passes it without a version check, and the CLI
 refuses an option it does not know (`error: unknown option`, 2.1.312), so a CLI that drops the
-flag fails every session start. Checked on 2.1.300: `--resume` continues the same uuid and appends to the same
+flag fails every session start. With summarized thinking the API may return the prose the model
+wrote to the user between tool calls not as a `text` block but as a `thinking` block whose
+`signature` carries the block kind `narration`: the signature is base64 of a protobuf message,
+the kind is its field 2 → 1 → 8 as a UTF-8 string (the last occurrence of a field wins), and an
+ordinary block carries `thinking`; Claude Code and its VS Code tab read the tag the same way, the
+tab drawing such a block as text. The block's text is the server's summary of that prose. Since
+0.347 the adapter treats a non-empty narration block as text: held and sent as `agent.message`
+like any text (below). A signature that does not decode, or an empty text, is ordinary thinking
+(`agent.thinking`). Checked on 2.1.300: `--resume` continues the same uuid and appends to the same
 jsonl file. `--strict-mcp-config` disables MCP servers from `~/.claude.json`
 and the project's `.mcp.json`; they can be allowed only through the environment (§14,
 `allow_local_mcp`: since 0.56 such a session runs without the flag, the hqc server still comes
@@ -6898,11 +6906,13 @@ agent's thinking delta (`content_block_delta` with `delta.type: thinking_delta`)
 `delta.thinking` → `agent.delta` with `thinking: true`, an empty one → nothing: the chunks carry
 text only with `--thinking-display summarized` (above; the 2.1.307 and 2.1.308 fixtures, recorded
 without it, have empty ones), and the finished block still comes as the `assistant` `thinking`
-(`agent.thinking`, above), as long as the chunks joined. The chunks come in bursts, a sentence or a
-paragraph of the summarized thinking at a time, the last right before the block (2.1.312, sonnet
+(`agent.thinking`, above; a narration block, above, is text), as long as the chunks joined. The
+chunks come in bursts, a sentence or a paragraph of the summarized thinking at a time, the last
+right before the block (2.1.312, sonnet
 5.5 on a test install: 45 chunks in three bursts over 3.5 s, 543 characters, and a block of 543);
-`assistant` with text → `agent.message`, where the adapter holds the last text until the
-next stream item: `tool_use` → `final: false`, `result` → `final: true`;
+`assistant` with text (since 0.347 or a narration `thinking` block) → `agent.message`, where the
+adapter holds the last text until the next stream item: `tool_use` → `final: false`, `result` →
+`final: true`;
 `tool_use` → `tool.call` (since 0.135 the `args_preview` of an `Agent` or `Task` call has its
 `prompt` last: the input's keys come sorted, and a prompt cut at 4 KB took `subagent_type` and
 `run_in_background` with it: `subagent_type` in 8158 of the 11437 such calls in the owner's
@@ -8468,7 +8478,8 @@ per §3 Event (`Event::id_from_claude_block`). Mapping: `user` with text → `us
 prompt; `tool_use` → `tool.call` (since 0.135 an `Agent` or `Task` call's `args_preview` with
 its `prompt` last, since 0.155 any call's with its fields from the shortest value to the
 longest, since 0.271 an `Agent` or `Task` call's cut at 64 KiB, as the adapter's, §8.1); non-empty
-`thinking` → `agent.thinking`. Since 0.69:
+`thinking` → `agent.thinking`, since 0.347 one tagged narration (§8.1) → `agent.message` as text.
+Since 0.69:
 `assistant` text with `message.model` `<synthetic>` → `agent.message` with `runtime: true`
 (§8.1), `final` by its `stop_reason` as any other, since 0.168 with `refusal: true` when that is
 `refusal`; since 0.180 an `assistant` text that is
@@ -11129,6 +11140,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.346 → 0.347 (a thinking block tagged narration is the agent's text)
+The agent's messages to the user between two tool calls sometimes showed in the chat as a folded
+"Thinking" line, so the user never saw them. The cause is the API: it returns that prose as a
+`thinking` block whose `signature` carries the block kind `narration`, instead of a `text` block,
+most often right after the reasoning block, sometimes alone, and the adapter and the mirror took
+every thinking block for the model's own reasoning. §4, §8.1, §9.1: the worker reads the kind from
+the signature, as Claude Code does, and a non-empty narration block becomes `agent.message` like a
+`text` block (held, `final` decided as for any text); a signature it cannot read stays ordinary
+thinking. The worker only: protocol, hub and client are unchanged. Events stored before stay as they
+were, as thinking: the event never kept the signature.
+
 ### 0.345 → 0.346 (`hqc_share_secret`: the agent gives the owner a secret it made)
 The first half of secrets (the owner gives the agent one, §14) had no other direction: an agent
 that generated a password had to print it into the conversation or offer a file to download. §7:

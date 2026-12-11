@@ -744,11 +744,32 @@ fn spawn_script(env: &CardEnv, l: &Launch, agent: Option<&Path>) -> anyhow::Resu
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    // SAFETY: only `dup2`, which is async-signal-safe, between the fork and the exec.
+    // Where there is no `pipe2` (macOS), a descriptor is open without close-on-exec for a moment
+    // after its `pipe` or `socket`, in std and here alike: a fork on another thread then
+    // (another card's script, an agent) takes it along. Every one past the script's channel is
+    // made close-on-exec in the child, so another card's pipes never stay open in the script.
+    // (Not closed outright: std reports a failed exec through one of them.)
+    #[cfg(not(target_os = "linux"))]
+    let fd_limit = {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let cur = match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } {
+            0 => lim.rlim_cur,
+            _ => 10240,
+        };
+        cur.min(65536) as libc::c_int
+    };
+    // SAFETY: only `dup2` and `fcntl`, which are async-signal-safe, between the fork and the exec.
     unsafe {
         cmd.pre_exec(move || {
             if libc::dup2(to_script_3, 3) < 0 || libc::dup2(to_script_4, 4) < 0 {
                 return Err(std::io::Error::last_os_error());
+            }
+            #[cfg(not(target_os = "linux"))]
+            for fd in 5..fd_limit {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
             Ok(())
         });

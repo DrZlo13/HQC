@@ -29,7 +29,7 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -45,6 +45,7 @@ use chrono::Utc;
 use futures_util::StreamExt;
 use hqc_proto::{
     api::{MoveStep, SessionMove},
+    disk::free_bytes,
     event::{Chain, EventKind},
     frame::{
         transfer_parts, Exported, HubFrame, McpError, ResultBody, TranscriptDrop, TranscriptExport,
@@ -672,26 +673,32 @@ pub async fn begin(app: &AppState, s: &SessionRow, r: Request) -> ApiResult<Arc<
     // Paused now, unless it was: its input waits on the hub from here. The turn that runs is
     // cut by the move of the window, not by the move of the agent, whose turn ends itself.
     // Whether a turn runs is read with the pause: the checks above take as long as the workers
-    // answer, and a turn that opened meanwhile is stopped like any other.
-    let paused: Option<(bool, bool)> = sqlx::query_as(
-        "UPDATE sessions SET paused_at = now(), pause_cut_turn = (turn_open AND NOT $2),
-             updated_at = now()
-         WHERE id = $1 AND paused_at IS NULL RETURNING pause_cut_turn, turn_open",
+    // answer, and a turn that opened meanwhile is stopped like any other. Under the row's lock,
+    // which a resume takes before it looks at `moving` (`pause::resume`): a resume either has
+    // ended before this reads the row, or sees this move and is refused, so none clears this
+    // pause, nor the one the session had.
+    let mut tx = app.db.begin().await?;
+    let (was_paused, turn_open): (bool, bool) = sqlx::query_as(
+        "SELECT paused_at IS NOT NULL, turn_open FROM sessions WHERE id = $1 FOR UPDATE",
     )
     .bind(s.id)
-    .bind(r.from_agent)
-    .fetch_optional(&app.db)
-    .await?;
-    let (was_paused, cut_turn, turn_open) = match paused {
-        Some((cut, open)) => (false, cut, open),
-        None => {
-            let open = sqlx::query_scalar("SELECT turn_open FROM sessions WHERE id = $1")
-                .bind(s.id)
-                .fetch_one(&app.db)
-                .await?;
-            (true, false, open)
-        }
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| moves::unavailable("the session was deleted"))?;
+    let cut_turn = if was_paused {
+        false
+    } else {
+        sqlx::query_scalar(
+            "UPDATE sessions SET paused_at = now(), pause_cut_turn = (turn_open AND NOT $2),
+                 updated_at = now()
+             WHERE id = $1 RETURNING pause_cut_turn",
+        )
+        .bind(s.id)
+        .bind(r.from_agent)
+        .fetch_one(&mut *tx)
+        .await?
     };
+    tx.commit().await?;
     let transfer_id = Uuid::now_v7();
     let job = Arc::new(MoveJob {
         session_id: s.id,
@@ -1560,28 +1567,6 @@ fn job_of(app: &AppState, transfer_id: Uuid) -> Option<Arc<MoveJob>> {
     })
 }
 
-/// Free bytes on the disk that holds `path` (its deepest existing ancestor); 0 if unknown.
-fn free_bytes(path: &std::path::Path) -> u64 {
-    use std::os::unix::ffi::OsStrExt;
-    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
-        return 0;
-    };
-    let Ok(c) = std::ffi::CString::new(existing.as_os_str().as_bytes()) else {
-        return 0;
-    };
-    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `c` is a NUL-terminated path and `st` is written whole when the call returns 0.
-    if unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
-        return 0;
-    }
-    // SAFETY: the call succeeded.
-    let st = unsafe { st.assume_init() };
-    #[allow(clippy::unnecessary_cast)]
-    {
-        (st.f_bavail as u64).saturating_mul(st.f_frsize as u64)
-    }
-}
-
 /// How long part `n` of a file of `total` bytes is.
 fn part_len(total: u64, n: u64) -> Option<u64> {
     let off = n.checked_mul(TRANSFER_PART_BYTES)?;
@@ -1605,9 +1590,10 @@ impl Drop for PartFile {
 
 /// `PUT /worker/transfers/{transfer_id}/parts/{n}`: the old worker of the move puts up part `n`
 /// of the file, as the body, with its `Content-Length` and the size of the whole file in
-/// `x-hqc-bytes`. `404` unless the worker is the old one of a move that takes parts. A part that
-/// stops for [`crate::config::Timing::move_part_stall`] between two pieces of its body is dropped;
-/// a part put again replaces the first. The first part checks that the disk has room.
+/// `x-hqc-bytes`. `404` unless the worker is the old one of a move that takes parts, also when
+/// the move stops taking them while the part comes. A part that stops for
+/// [`crate::config::Timing::move_part_stall`] between two pieces of its body is dropped; a part put
+/// again replaces the first. The first part checks that the disk has room.
 pub async fn put_part(
     State(app): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -1652,8 +1638,29 @@ pub async fn put_part(
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
+    let taken = take_part(&app, &job, &dir, (n, expected), total, body).await;
+    // A part that did not get through for a move that no longer takes parts (it failed, or has
+    // every part) leaves no folder behind: the failed move removed it ([`remove_parts`]), and this
+    // request, past its check before the failure, may have made it again after that. Only an
+    // empty folder goes, so the parts of a move that got them all stay.
+    if taken.is_err() && !job.state().takes_parts {
+        let _ = std::fs::remove_dir(&dir);
+    }
+    taken.map(|()| StatusCode::OK)
+}
+
+/// Part `n`, `expected` bytes long, of a file of `total` bytes, from `body` into `dir`. `404`
+/// when the move stops taking parts while it comes; whatever stops it leaves no file of it.
+async fn take_part(
+    app: &AppState,
+    job: &MoveJob,
+    dir: &Path,
+    (n, expected): (u64, u64),
+    total: u64,
+    body: Body,
+) -> ApiResult<()> {
     if n == 0 {
-        let free = free_bytes(&dir);
+        let free = free_bytes(dir);
         if free < total {
             let why =
                 format!("the hub has {free} bytes free for the {total} bytes of the conversation");
@@ -1668,7 +1675,6 @@ pub async fn put_part(
     let mut f = tokio::fs::File::create(&tmp)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-    // Whatever stops the part from getting through leaves no file of it.
     let mut unfinished = PartFile {
         path: tmp.clone(),
         kept: false,
@@ -1697,12 +1703,16 @@ pub async fn put_part(
         f.write_all(&chunk)
             .await
             .map_err(|e| ApiError::Internal(e.into()))?;
-        {
+        let taken = {
             let mut st = job.state();
             st.up.insert(n, got);
             st.active = Instant::now();
+            st.takes_parts
+        };
+        if !taken {
+            return Err(ApiError::NotFound);
         }
-        job.progress(&app);
+        job.progress(app);
     }
     if got != expected {
         return Err(ApiError::BadRequest(format!(
@@ -1713,6 +1723,10 @@ pub async fn put_part(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
     drop(f);
+    // Looked at once more for a part with no body, which the loop above never looks at.
+    if !job.state().takes_parts {
+        return Err(ApiError::NotFound);
+    }
     tokio::fs::rename(&tmp, &part)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
@@ -1723,8 +1737,8 @@ pub async fn put_part(
         st.bytes_total = total.saturating_mul(2);
         st.active = Instant::now();
     }
-    job.progress(&app);
-    Ok(StatusCode::OK)
+    job.progress(app);
+    Ok(())
 }
 
 /// `GET /worker/transfers/{transfer_id}/parts/{n}`: the new worker of the move takes part `n`

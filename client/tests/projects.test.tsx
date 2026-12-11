@@ -1009,3 +1009,49 @@ it('takes a session moved elsewhere out of its list and puts its new project on 
   await until('row gone', () => !$$('.session-row').find((r) => r.textContent?.includes('Moved elsewhere')));
   expect(app.projects.get(app.sessions.get(s.id)!.project_id)?.name).toBe('elsewhere');
 });
+
+it('the add and clone forms start the picker over on a worker change', async () => {
+  // A second worker (offline: the mock lists folders on home-mac only).
+  const other = await app.api.enrollConfirm('SWCH-0001');
+  promptAnswer = 'Switches';
+  $<HTMLButtonElement>('button[aria-label="New project"]')!.click();
+  await until('new project settings', () => settingsOf('Switches'));
+  await until('no workspaces yet', () => $('.workspaces .empty-inline'));
+  const names = (form: string) =>
+    $$(`${form} .folder-picker-trow:not(.is-up) .folder-picker-pname`).map((n) => n.textContent);
+  const field = (form: string) => $<HTMLTextAreaElement>(`${form} textarea[name=folder-path]`)!;
+  const pick = (form: string, id: string) => {
+    const sel = $<HTMLSelectElement>(`${form} select[name=worker]`)!;
+    sel.value = id;
+    sel.dispatchEvent(new win.Event('change', { bubbles: true }) as unknown as Event);
+  };
+
+  button('Add a workspace')!.click();
+  await until('listed', () => names('.add-workspace').includes('kicad'));
+  const home = $<HTMLSelectElement>('.add-workspace select[name=worker]')!.value;
+  type('.add-workspace textarea[name=folder-path]', '/Users/home-mac/work/cad/');
+  await until('path', () => $<HTMLInputElement>('.add-workspace input[name=path]')!.value === '/Users/home-mac/work/cad');
+  pick('.add-workspace', other.worker_id);
+  // Nothing of the old worker's stays: the field, the path and the listing are the new worker's.
+  await until('new worker read', () => $('.add-workspace .folder-picker')?.textContent?.includes(`Could not read the folders of ${other.name}`));
+  expect(field('.add-workspace').value).toBe('');
+  expect($<HTMLInputElement>('.add-workspace input[name=path]')!.value).toBe('');
+  expect(names('.add-workspace')).toEqual([]);
+  // Back on the first worker its root opens again.
+  pick('.add-workspace', home);
+  await until('root again', () => field('.add-workspace').value === '/Users/home-mac/work/');
+  await until('listed again', () => names('.add-workspace').includes('kicad'));
+  expect($<HTMLInputElement>('.add-workspace input[name=path]')!.value).toBe('');
+  button('Cancel', '.add-workspace')!.click();
+
+  (await until('clone button', () => button('Clone a repository')))!.click();
+  await until('parent', () => $<HTMLInputElement>('.clone-repository input[name=parent]')?.value === '/Users/home-mac/work');
+  type('.clone-repository textarea[name=folder-path]', '/Users/home-mac/work/hqc/');
+  await until('parent picked', () => $<HTMLInputElement>('.clone-repository input[name=parent]')!.value === '/Users/home-mac/work/hqc');
+  pick('.clone-repository', other.worker_id);
+  await until('new worker read', () => $('.clone-repository .folder-picker')?.textContent?.includes(`Could not read the folders of ${other.name}`));
+  expect(field('.clone-repository').value).toBe('');
+  expect($<HTMLInputElement>('.clone-repository input[name=parent]')!.value).toBe('');
+  button('Cancel', '.clone-repository')!.click();
+  await app.api.revokeWorker(other.worker_id);
+});

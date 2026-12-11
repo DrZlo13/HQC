@@ -670,13 +670,17 @@ async fn the_start_sweeps_part_files() {
     let env = Env::with_mirror();
     let file = conversation(&env, &env.workspace());
     let folder = file.parent().unwrap();
-    let part = folder.join(format!(".{RUNTIME}.jsonl.hqc-part"));
+    let part = folder.join(format!(
+        ".{RUNTIME}.019b0d4e-58a5-7f43-9d3e-2a6c1b7e0f11.jsonl.hqc-part"
+    ));
+    let untransferred = folder.join(format!(".{RUNTIME}.jsonl.hqc-part"));
     let other = folder.join("notes.txt");
     write(&part, "half");
+    write(&untransferred, "half");
     write(&other, "mine");
     let mut hub = FakeHub::start().await;
     let (w, _c) = worker(&env, &mut hub, &FakeAdapters::new()).await;
-    assert!(!part.exists());
+    assert!(!part.exists() && !untransferred.exists());
     assert!(file.is_file() && other.is_file());
     w.stop().await;
 }

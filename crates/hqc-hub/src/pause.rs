@@ -70,6 +70,14 @@ pub async fn resume(
     not_system(&s)?;
     not_room(&s)?;
     driven_from_hqc(&s)?;
+    // A move to another worker takes the session's place in `moving` and then pauses the session
+    // under this row's lock (`transfers::begin`): looked at under the same lock, a move that has
+    // begun is seen here, and one that begins later pauses the session again after this resume.
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     crate::transfers::refuse_if_moving(&app, id)?;
     // Read under the row's lock: the end of a turn may have set the pause's time again just now.
     let resumed: Option<(DateTime<Utc>, bool, bool, DateTime<Utc>)> = sqlx::query_as(
@@ -79,8 +87,9 @@ pub async fn resume(
          WHERE s.id = $1 RETURNING p.paused_at, p.pause_cut_turn, s.turn_open, now()",
     )
     .bind(id)
-    .fetch_optional(&app.db)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     if let Some((paused_at, cut_turn, turn_open, now)) = resumed {
         // Also when the stopped turn has not ended yet: it was cut, and the agent goes on only
         // on an input.

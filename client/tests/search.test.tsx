@@ -30,6 +30,7 @@ const info = (id: string, title: string, more: Partial<SessionInfo> = {}): Sessi
   last_read_seq: 1,
   archived: false,
   // Two days ago: a card says "2 d ago".
+  created_at: new Date(Date.now() - 2 * 86_400_000 - 60_000).toISOString(),
   updated_at: new Date(Date.now() - 2 * 86_400_000 - 60_000).toISOString(),
   system: false,
   ...more,

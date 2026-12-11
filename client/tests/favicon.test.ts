@@ -26,6 +26,7 @@ function session(id: string, state: SessionState, unread = 0, over: Partial<Sess
     last_seq: 1,
     last_read_seq: 1,
     archived: false,
+    created_at: '2026-11-06T20:00:00Z',
     updated_at: '2026-11-06T20:00:00Z',
     system: false,
     ...over,

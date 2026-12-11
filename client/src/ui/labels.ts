@@ -282,7 +282,7 @@ export function formatDay(ts: string, now: number): string {
   return `${shortDate(ts)} ${at}`;
 }
 
-/** When a session was last active, short: "now", "4 min", "16:18", "yesterday", "Oct 21". */
+/** How long ago `ts` was, short: "now", "4 min", "16:18", "yesterday", "Oct 21". */
 export function formatWhen(ts: string, now: number): string {
   const t = Date.parse(ts);
   if (Number.isNaN(t)) return '';

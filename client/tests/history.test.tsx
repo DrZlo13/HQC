@@ -658,6 +658,7 @@ function info(id: string): SessionInfo {
     last_seq: 1,
     last_read_seq: 1,
     archived: false,
+    created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     system: false,
   };

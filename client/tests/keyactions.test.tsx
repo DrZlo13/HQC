@@ -33,6 +33,7 @@ function sess(id: string, title: string, state: SessionState, updated: string, m
     last_seq: 1,
     last_read_seq: 1,
     archived: state === 'archived',
+    created_at: updated,
     updated_at: updated,
     system: false,
     ...more,
@@ -302,6 +303,45 @@ describe('the keys of the actions', () => {
     expect(root.querySelector('.session-row')).toBeNull();
     expect(await press(NEXT_SESSION)).toBe(false);
     expect(location.hash).toBe('#/s/stones');
+  });
+
+  it('Opening a session from the list leaves the list in its order: only an input moves a row', async () => {
+    const idle = ['a', 'b', 'c', 'd'].map((id, i) => sess(id, id, 'idle', at(10), { input_at: at(4 - i) }));
+    const app = makeApp(idle);
+    await open(app, '#/s/d');
+    const rows = () => hrefs('aside.sidebar a.session-row');
+    // The latest input first: d, c, b, a.
+    expect(rows()).toEqual(['#/s/d', '#/s/c', '#/s/b', '#/s/a']);
+    // A click on a row opens its chat.
+    await go('#/s/b');
+    await settle();
+    expect(rows()).toEqual(['#/s/d', '#/s/c', '#/s/b', '#/s/a']);
+    expect(await press(NEXT_SESSION)).toBe(true);
+    expect(location.hash).toBe('#/s/a');
+    await settle();
+    expect(rows()).toEqual(['#/s/d', '#/s/c', '#/s/b', '#/s/a']);
+  });
+
+  it('A click on a project in Recent opens its last session and leaves the bar in its order', async () => {
+    const list = [1, 2, 3, 4].map((n) => sess(`s${n}`, `s${n}`, 'idle', at(10), { project_id: `p${n}`, input_at: at(10 - n) }));
+    list.reverse();
+    const app = makeApp(list);
+    app.me = { ...app.me!, project_sort: 'recent' };
+    for (const n of [2, 3, 4]) app.projects.set(`p${n}`, { id: `p${n}`, name: `proj${n}`, slug: `proj${n}`, description: '', is_personal: false, color: 'coral', quick_messages: [], created_at: at(80 - n) });
+    localStorage.setItem('hqc.lastSession', JSON.stringify({ p1: 's1', p2: 's2', p3: 's3', p4: 's4' }));
+    await open(app, '#/p/p4');
+    const tiles = () => hrefs('.rail-project');
+    // The latest input first: p4, p3, p2, p1, then the one never written to.
+    const bar = ['#/p/p4', '#/p/p3', '#/p/p2', '#/p/p1', '#/p/p0'];
+    expect(tiles()).toEqual(bar);
+    await go('#/p/p2');
+    await settle();
+    expect(location.hash).toBe('#/s/s2');
+    expect(tiles()).toEqual(bar);
+    expect(await press(NEXT_PROJECT)).toBe(true);
+    await settle();
+    expect(location.hash).toBe('#/s/s1');
+    expect(tiles()).toEqual(bar);
   });
 
   it('Previous and next project: the tiles of the bar, from the current one; the ends, no current project, Reorder', async () => {

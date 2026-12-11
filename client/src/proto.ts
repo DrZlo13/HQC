@@ -81,7 +81,7 @@ export type LookName = (typeof LOOK_NAMES)[number];
  *  folded into the run of tool calls it comes in. */
 export const FEED_THINKING_NAMES = ['separate', 'folded'] as const;
 export type FeedThinking = (typeof FEED_THINKING_NAMES)[number];
-/** The project bar's order (SPEC §3 User): the user's own, by name, or by the latest activity. */
+/** The project bar's order (SPEC §3 User): the user's own, by name, or by the user's last input to a session of the project. */
 export const PROJECT_SORT_NAMES = ['custom', 'name', 'recent'] as const;
 export type ProjectSort = (typeof PROJECT_SORT_NAMES)[number];
 /** A project's color (T49); `theme.ts` maps it to its hex value. */
@@ -1722,6 +1722,8 @@ export interface SessionSummary {
   favorite_at?: string;
   /** When the user muted it; absent: not muted. */
   muted_at?: string;
+  /** When the user last wrote to it; absent: never. */
+  input_at?: string;
   /** When it was paused, then when the hub stopped its agent for the pause; absent: not paused. */
   paused_at?: string;
   /** The move to another machine under way or failed; absent: none. */
@@ -1844,6 +1846,7 @@ export function parseSummary(v: unknown): SessionSummary {
     agent_options: optAgentOptions(s, 'agent_options'),
     favorite_at: optStr(s, 'favorite_at'),
     muted_at: optStr(s, 'muted_at'),
+    input_at: optStr(s, 'input_at'),
     paused_at: optStr(s, 'paused_at'),
     move: optMove(s),
   };
@@ -2019,6 +2022,7 @@ export interface SessionInfo {
   /** When it was archived (T50); absent for a live session and one archived before the
    *  hub kept the time. */
   archived_at?: string;
+  created_at: string;
   updated_at: string;
   /** The service session of worker `worker_id` (SPEC §10.2): no input, listed under
    *  "Workers", titled with the worker's name. */
@@ -2070,6 +2074,8 @@ export interface SessionInfo {
   favorite_at?: string;
   /** When the user muted it (mutes are per user); absent: not muted. */
   muted_at?: string;
+  /** When the user last wrote to it (per user); absent: never. */
+  input_at?: string;
   /** When it was paused (SPEC §17.3), then, once the hub itself stopped its agent for the
    *  pause, when it did; absent: not paused. */
   paused_at?: string;
@@ -2354,6 +2360,7 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     last_read_seq: num(o, 'last_read_seq'),
     archived: bool(o, 'archived'),
     archived_at: optStr(o, 'archived_at'),
+    created_at: str(o, 'created_at'),
     updated_at: str(o, 'updated_at'),
     system: optBool(o, 'system') ?? false,
     held_by: optHeldBy(o),
@@ -2378,6 +2385,7 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     agent_options: optAgentOptions(o, 'agent_options'),
     favorite_at: optStr(o, 'favorite_at'),
     muted_at: optStr(o, 'muted_at'),
+    input_at: optStr(o, 'input_at'),
     paused_at: optStr(o, 'paused_at'),
     model: optStr(agent, 'model'),
     agent_config: optStrMap(agent, 'agent_config'),

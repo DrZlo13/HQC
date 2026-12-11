@@ -52,6 +52,7 @@ import {
   collapsedSections,
   countsUnread,
   groupSessions,
+  inputAt,
   isSectionToken,
   keepCollapsed,
   moveSectionBy,
@@ -493,7 +494,7 @@ function LiveList({ app, current, phone, requests }: { app: AppState; current?: 
       draft={app.draft(s.id) !== ''}
       phone={phone}
       // A desktop row has no time: its group says how old it is.
-      when={phone && mode === 'recent' && !reorder ? formatWhen(s.updated_at, now) : undefined}
+      when={phone && mode === 'recent' && !reorder ? formatWhen(inputAt(s), now) : undefined}
       compact={app.lookName() === 'compact'}
       grip={reorder ? grip(s.id) : undefined}
       dragging={dragId === s.id}

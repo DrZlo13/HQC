@@ -150,6 +150,7 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     last_seq: 7,
     last_read_seq: 7,
     archived: false,
+    created_at: '2026-10-24T19:47:00Z',
     updated_at: '2026-10-24T19:47:00Z',
     system: false,
     held_by: opts.held_by,

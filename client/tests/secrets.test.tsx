@@ -99,6 +99,7 @@ describe('the composer’s Secret', () => {
       last_seq: 0,
       last_read_seq: 0,
       archived: false,
+      created_at: '2026-11-15T19:47:00Z',
       updated_at: '2026-11-15T19:47:00Z',
       system: false,
     };

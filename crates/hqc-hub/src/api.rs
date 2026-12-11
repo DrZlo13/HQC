@@ -2465,6 +2465,8 @@ pub async fn input(
     crate::artifacts::attach_to_session(&app.db, user.id, id, &b.artifact_ids).await?;
     // A failed turn shows `error` until the next input (SPEC §17.1).
     db::clear_turn_error(&app.db, id).await?;
+    // The user's input time (SPEC §6); before the event, so the summary it brings has the time.
+    db::note_input(&app.db, user.id, id).await?;
     // A room has no agent to deliver to: its agents get the message (SPEC §7.1.1).
     let delivery = if s.room_mode.is_some() {
         None

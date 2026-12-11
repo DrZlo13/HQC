@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.347, 2026-12-10. Status: the architecture agreed after six reviews and a survey of
+Version 0.348, 2026-12-10. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -200,7 +200,8 @@ it `separate`.
 
 `project_sort` (since 0.114, hub migration `0040_project_sort`) — the order of the project
 bar: `custom` (default; the user's own, `PUT /api/me/project_order`, §6) | `name` (by the shown
-name) | `recent` (by the latest activity of the project's sessions), the favorite projects
+name) | `recent` (by the user's last input to a session of the project, since 0.348: §3
+SessionInput, §6), the favorite projects
 first in each; the same on every device of the user (`PATCH /api/me`). The hub stores it and
 keeps `GET /api/projects` in the user's own order; the client sorts by it, and until
 `/api/me` answers uses the one last shown on this device (`hqc.projectSort`), without it
@@ -570,6 +571,22 @@ Since 0.344: `user_id`, `session_id`, `created_at` — a session the user muted;
 Mutes are the user's own and muting does not touch the session's `updated_at`. The session
 object and `session.summary` carry `muted_at?` (the row's `created_at`) for the requesting user.
 What a mute changes: §16 (the pushes), §6 (the row, the shared unread marks).
+
+### SessionInput
+Since 0.348: `user_id`, `session_id`, `at` — the last time the user sent the session a message;
+one table `session_inputs` (hub migration `0079`), a row goes with its user or session. The hub
+sets `at` to now on the user's message (`POST /api/sessions/{id}/input`, before the message is
+stored, so its `session.summary` carries the new time); nothing else moves it: not opening the
+chat or reading it, not an agent's event, not a message the hub or a schedule writes for the
+user, not an agent's `hqc_api` (the input route is closed to it, §7). The time is the user's own
+and does not touch the session's `updated_at`. The session object and `session.summary` carry
+`input_at?` (the row's `at`) for the requesting user. The project bar's Recent and the session
+list order by it (§6), so neither moves on an agent's reply nor on a click that opens a chat:
+opening does not count, since a click on a project tile opens its last session and would move the
+tile, and a click on a row the row, under the pointer. The migration starts each row at the
+user's last message the input route stored (`payload.human`, since 0.219), not a fork's copy of
+one (`origin_id`); a session written to only before that starts without one. Not the read
+cursor: a client moves it on every event of an open chat.
 
 ### Artifact
 `owner_id`, `session_id` (the first session whose input carried the artifact; null until then),
@@ -1864,8 +1881,9 @@ MCP calls (worker → hub → worker):
   every following `session.state`, the hub applies it by the `title_source` rule (§3 Session),
   folding it to one line of up to 200 characters. `held_by` — the transcript's holder (§9.3): no
   field — the worker has no registry data, `null` — nobody, `{entrypoint, status}` — a live foreign
-  process. The session's `updated_at`, by which the session lists are ordered (§6), does not
-  move on every `session.state` (since 0.145): `process_state`, `runtime_session_id` and
+  process. The session's `updated_at` (by which the session lists were ordered until 0.348; now
+  the user's inputs order them, §3 SessionInput) does not move on every `session.state` (since
+  0.145): `process_state`, `runtime_session_id` and
   `locked_by` move it only when they change what the hub keeps (`locked_by` after §9.3), a new
   `title` or holder as before; the `session.state` the worker sends again for every session
   after `hello` repeats them and keeps it, unless something changed while the worker was away.
@@ -3240,10 +3258,12 @@ its `subagents`) and the rate, "hqc · 3 agents · 120 tokens/s", also beside th
 asks for a name, makes the project and opens its settings. The order menu (⇅, with more than one
 project) has Custom, Name and Recent (§3 User `project_sort`, `PATCH /api/me`, applied at once
 and put back if the hub refuses): Custom is the hub's order (`PUT /api/me/project_order`), Name
-the shown names, Recent the newest `updated_at` among the project's listed sessions (not
-archived, not a service session; since 0.339 `session.summary` brings it, so the bar follows
-the sessions on an open page) first, the projects without one after them, the newest project
-first; the starred projects first in each. Its "Reorder…" (since 0.64) arranges the user's own
+the shown names, Recent the newest `input_at` (since 0.348; before, `updated_at`, which every
+event of a session moves, so the bar reordered on every agent's reply) among the project's listed
+sessions (not archived, not a service session): a project goes to the top when the user writes to
+one of its sessions, on any of the user's clients (`session.summary` brings the time); opening a
+session or clicking the tile does not move it, nor does an agent's work, also not a session an
+agent starts; the projects the user never wrote to after them, the newest project first; the starred projects first in each. Its "Reorder…" (since 0.64) arranges the user's own
 order whichever is shown: the tiles are dragged (or moved with ↑/↓ when focused) instead of
 opened, ✓ stores the order with `PUT /api/me/project_order` and switches the bar to Custom, ✕
 drops it. A right click on a project (or the menu key) opens the project's menu: Open in new tab,
@@ -3287,7 +3307,8 @@ count (a muted session's grey, and its title is not emphasised for unread events
 Spacious the state line under the title (the
 state, "N queued", "N agents"); Compact puts the row on one line, "N agents" after the title and
 the state in the dot alone (faded while the worker is offline). A desktop row has no time (its
-group says how old it is) and no `worker · path`; a phone row shows its time in Recent. On a
+group says how old it is) and no `worker · path`; a phone row shows its time in Recent (the one
+the list orders by, below). On a
 desktop the mouse on a row shows two round buttons past the column's right edge, Archive and a
 star (they stay 300 ms after the mouse leaves the row or them, for the way between them), and no
 card or tooltip: Archive archives the row as its menu's Archive does; the star, filled on a
@@ -3410,9 +3431,13 @@ mouse left both the item and it; on a phone the chevron is a button of its own b
 and unfolds the submenu under it, indented. A click on the item itself picks it.
 
 The session list (since 0.53, T50): State / Recent / Custom of the column head's "⋯" (State groups Needs
-you / Running and then the idle sessions by how long ago they were active, "Idle · Today", "Idle
+you / Running and then the idle sessions by how long ago the user wrote to them, "Idle · Today", "Idle
 · Yesterday", "Idle · Last 7 days", "Idle · This month", "Idle · Earlier"; Recent Today /
-Yesterday / Last 7 days / This month / Earlier; Custom is one list in the saved order; empty
+Yesterday / Last 7 days / This month / Earlier; inside a group the latest first; since 0.348 the
+time is the session's `input_at` (§3 SessionInput), else its `created_at` (a session the user
+never wrote to stands where it appeared), not `updated_at`, which every event moves, so the
+sessions at work no longer change places on every reply, and opening a session leaves its row
+where it is; Custom is one list in the saved order; empty
 groups are left out, none is collapsed; since 0.102 an `idle` session whose subagents still work
 after its turn ended, `subagents` > 0, and since 0.104 one whose background tasks still run,
 `background_tasks` > 0, is under Running, and its row and the chat header say "Running") and its
@@ -4390,7 +4415,8 @@ until it is closed there.
 `system: true`: the worker's service session (§10.2): input, `stop`, `retry`, `takeover`,
 `archive` and `DELETE` give `409 system_session`, `PATCH auto_approve: true` gives `403`.
 `state`, `queue_len` (§17.1), `last_read_seq` and `unread` are computed for the requesting
-user, as are `favorite_at?` and (since 0.344) `muted_at?`: when the user muted it (§3 SessionMute).
+user, as are `favorite_at?`, (since 0.344) `muted_at?`: when the user muted it (§3 SessionMute),
+and (since 0.348) `input_at?`: when the user last sent it a message (§3 SessionInput).
 `commands` (since 0.28, T27) — the session's slash commands as the worker last reported them
 (`session.state.commands`, §5.4), absent until a process of the session has reported a list. It
 is not in `session.summary`: the client fetches the session object when it opens an idle chat
@@ -4636,13 +4662,15 @@ with its `last_seq` the same (`PUT .../unread`, §6) posts nothing, as it never 
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
   permission_mode?, effective_permission_mode?, subagents?,
   background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, agent_options?,
-  paused_at?, updated_at?, move?}` (the same as in
+  paused_at?, updated_at?, input_at?, move?}` (the same as in
   the session object; the modes since 0.42, so the header follows a switch the worker confirms,
   `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
   since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
   `agent_options` since 0.281,
   `muted_at` since 0.344, `paused_at` since 0.160, `updated_at` since 0.339: the client keeps the time it has when a
-  summary has none; `move` since 0.340; a summary without `move` after one with it ends the move
+  summary has none; `input_at` since 0.348: the client keeps the later of the summary's and its
+  own, as it does for an HTTP answer, so a summary or a list built before an input does not move
+  a project back; `move` since 0.340; a summary without `move` after one with it ends the move
   the client follows, and the client fetches the session object, whose worker and folder may have
   changed);
   a summary of a session the client does not have is a session created elsewhere: since 0.230,
@@ -6337,8 +6365,8 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
     a Markdown code span; the hub cuts the text to 2 KiB. Those 300 bytes are shown as they are,
     a token or a password among the arguments included, to everyone who can read the session, as
     the arguments of the agent's own MCP calls are in its call lines. It is not unread, pushes
-    nothing, is not seen by the turn watchdog and does not move the session's `updated_at` (the
-    order of the session lists); the client folds a run of
+    nothing, is not seen by the turn watchdog and does not move the session's `updated_at`; the
+    client folds a run of
     such lines into one line "N script calls", held after a group of the agent's calls it falls
     into rather than splitting it. Before the call goes to the hub, after a card's answer too, the
     process is checked again as at a request.
@@ -11140,6 +11168,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.347 → 0.348 (the lists follow what the user wrote, not the agents' events)
+Since 0.339 every `session.summary` brought `updated_at`, which every event of a session moves, and
+the project bar's Recent and the session list re-sorted on every agent's reply. §3 SessionInput,
+hub migration `0079_session_inputs` (each row starts at the user's last message the input route
+stored): the time the user last wrote to a session (`POST /api/sessions/{id}/input`); `input_at?`
+in the session object and `session.summary`. §6: Recent of the project bar goes by the newest
+`input_at` of the project's sessions (a session never written to does not count, so a project
+where an agent works alone, or starts a session, stays where it is); the session list's groups,
+the order in them and a phone row's time in Recent go by `input_at`, else `created_at`. Opening a
+chat does not count: a click on a project tile opens its last session, which would move the tile,
+and a click on a row the row, under the pointer. The client keeps the later of two `input_at` it
+is given. `updated_at` stays in the summary.
+
 ### 0.346 → 0.347 (a thinking block tagged narration is the agent's text)
 The agent's messages to the user between two tool calls sometimes showed in the chat as a folded
 "Thinking" line, so the user never saw them. The cause is the API: it returns that prose as a

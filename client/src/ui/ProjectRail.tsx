@@ -49,9 +49,10 @@ const RUN_LAP_MS = 18_000;
  *  speed changes the lap's duration and puts the turn back where it was, so the stripe goes on
  *  from there instead of jumping. Not the playback rate: WebKit takes an animation whose rate is
  *  not 1 off the compositor, and the page repaints on every frame again. The animation is the
- *  turn of the span's `::before`, hence `subtree`. A tile moved in the bar (Recent reorders it as
- *  its sessions work) gets a new CSS animation in WebKit, from the start of the slowest lap: it
- *  takes the turn from where the last one was, run on since. `quiet` where the row already says
+ *  turn of the span's `::before`, hence `subtree`. A tile moved in the bar (Recent reorders it
+ *  when the user writes to one of its sessions, on any of their clients) gets a new CSS
+ *  animation in WebKit, from the start of the slowest lap: it takes the turn from where the last
+ *  one was, run on since. `quiet` where the row already says
  *  how many sessions run (a phone's project list): no label of its own. */
 export function RailRun({ rate, quiet }: { rate: number; quiet?: boolean }) {
   const el = useRef<HTMLSpanElement>(null);

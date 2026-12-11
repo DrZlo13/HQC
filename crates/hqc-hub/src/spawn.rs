@@ -16,8 +16,8 @@
 //!   prompt counts as a peer message ([`peers::admit`]). The count and the creation hold the
 //!   owner's lock ([`AppState::owner_lock`]), so parallel calls cannot pass the check
 //!   together.
-//! - The new session runs in `ask` (T38): an agent never starts a session in `auto`, and
-//!   `hqc_spawn` has no argument for the mode.
+//! - The new session runs in the caller's mode, `allow_all` lowered to `auto` (SPEC 0.349,
+//!   [`child_mode`]); `hqc_spawn` has no argument for the mode.
 //! - Once per `request_id` (SPEC §5.2): the session's id and the message's `event_id` are
 //!   derived from the call, so a repeat finds both and answers the same address.
 //! - `isolation: "worktree"` (T47): the session works in an ephemeral worktree of the target
@@ -36,7 +36,7 @@
 //!   agents (the first in a conversation, each in a council). Its limits, its id derived from the
 //!   call and its repeats are `hqc_spawn`'s; the room's agents count as spawns, one each, in the
 //!   limits (their `spawn_chain_id` is the caller's chain), the room itself does not (its
-//!   `spawned_by` is the caller); the agents' sessions are the room's and run in `ask`. An agent's model or provider
+//!   `spawned_by` is the caller); the agents' sessions are the room's and run in the caller's mode as a spawned session does. An agent's model or provider
 //!   is chosen as `hqc_spawn` chooses it.
 
 use std::time::Duration;
@@ -189,6 +189,13 @@ async fn started(
     Ok(result)
 }
 
+/// The mode of a session the caller starts (SPEC 0.349): the one the caller runs in now
+/// ([`peers::session_mode`]), `allow_all` lowered to `auto`. No escalation: the target worker
+/// caps it as any start (`allow_auto = false` runs `ask`).
+fn child_mode(caller: &SessionRow) -> PermissionMode {
+    peers::session_mode(caller).min(PermissionMode::Auto)
+}
+
 /// Checks the arguments and the limits, then creates the session `id` in `chain`; in the
 /// worktree `ws` (T47) the limits were checked when it was made.
 async fn create(
@@ -226,9 +233,7 @@ async fn create(
         workspace_id,
         model,
         provider_id,
-        // Never `auto`, whatever the caller runs in or the worker's default (T38): the owner
-        // switches a spawned session to auto by hand.
-        permission_mode: Some(PermissionMode::Ask),
+        permission_mode: Some(child_mode(caller)),
         runtime,
         acp_agent: a.acp_agent.clone(),
         ..CreateSessionRequest::default()
@@ -451,8 +456,7 @@ async fn create_room(
         mode,
         workspace_id,
         cwd: None,
-        // Never `auto`, as for a spawned session (T38).
-        permission_mode: Some(PermissionMode::Ask),
+        permission_mode: Some(child_mode(caller)),
         agents,
     };
     let spawn = db::Spawn {

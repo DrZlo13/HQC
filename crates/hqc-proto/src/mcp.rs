@@ -637,9 +637,9 @@ pub const TOOLS: &[Tool] = &[
             entries (read the rest with hqc_read), which starts a turn here, \
             so do not poll the room; write to it again with hqc_send. The agents run \
             in a workspace of `project` (the project's default workspace when `workspace` is \
-            absent) on that workspace's machine, in the ask mode, each with your model, or \
-            your model provider if you run on one (when you run on Claude Code; otherwise \
-            Claude Code's default), unless its `model` or `provider` is given; \
+            absent) on that workspace's machine, in your permission mode (Allow all as Auto), each \
+            with your model, or your model provider if you run on one (when you run on \
+            Claude Code; otherwise Claude Code's default), unless its `model` or `provider` is given; \
             an agent with `runtime` acp (an ACP agent of that machine, `acp_agent`) or codex \
             takes only its own `model`, and only what the machine offers runs. Each agent \
             counts as a session you spawned. An agent's \

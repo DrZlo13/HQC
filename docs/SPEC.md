@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.348, 2026-12-10. Status: the architecture agreed after six reviews and a survey of
+Version 0.349, 2026-12-11. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -130,7 +130,8 @@ compromised hub already runs code through it, so neither stops a determined atta
   per session, minute and chain, spawned sessions, schedules and their runs, searches, upload
   bytes. Chains bound loops between agents, and a schedule continues its chain. A turn one
   session starts in another runs in the target's own mode, like any other input (since 0.336);
-  `hqc_spawn` and `hqc_room` start new sessions in `ask` (§7). `allow_subagent_messages` (§8.1, since 0.84) lets an agent reach the account's
+  `hqc_spawn` and `hqc_room` start new sessions in the caller's own mode, `allow_all` lowered to
+  `auto`, and the target worker caps it as any start (since 0.349, §7): no escalation. `allow_subagent_messages` (§8.1, since 0.84) lets an agent reach the account's
   other Claude sessions past these limits.
 - Between sessions of one worker (§14): the processes share the OS user, files and
   environment; the MCP socket takes a session's token only from a descendant of that session's
@@ -4937,10 +4938,17 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   Since 0.37 (T34): `hqc_spawn(project, workspace?, runtime?, model?, prompt)`; the session is
   created by the same path as `POST /api/projects/{id}/sessions` (§6), owned by the calling
   session's owner, in the workspace's folder (`cwd` `.`) on the workspace's worker, titled
-  "Session N" until a title comes (§3), without `auto_approve` and (since 0.42, T38) with
-  `permission_mode: ask`, whatever mode the caller runs in or the worker's default is: an
-  agent never starts a session in `auto` or `allow_all`, and there is no argument for it (an
-  unknown argument is `invalid_args`); the owner may switch it later. A peer message (§7.1) never
+  "Session N" until a title comes (§3), without `auto_approve` and (since 0.349) with
+  `permission_mode` the mode the caller runs in at the time of the call (the lower of the one
+  asked for and the one its worker reported, `ask` until it reported; also in a turn of a
+  schedule or another session's message, which runs in the caller's own mode, §7.1), with
+  `allow_all` lowered to `auto`: a spawn never starts a session without checks, and the target
+  worker caps the mode as any start (`allow_auto = false` runs `ask`, §14; Codex and an ACP agent
+  map it as any start does, and an ACP agent without `modes` runs its own default, §7.1.1).
+  There is no argument for it (an unknown argument is `invalid_args`); the owner may switch it
+  later. From 0.42 (T38) to 0.348 it was always `ask`, which cost a manual switch or a stream of
+  asks per spawned session while it held nothing: an agent in `auto` that starts another in
+  `auto` on the same worker gains nothing it could not do itself. A peer message (§7.1) never
   changes the mode of the session it wakes, and the turn it starts runs in that mode (since 0.336;
   from 0.43 under the cap of its chain, T39). `project` — a slug or an id
   of the owner's project; `workspace` — an id, a label or a path of a workspace of that
@@ -5020,7 +5028,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   checked as the API checks it (another value, or `provider` with `acp` or `codex`:
   `invalid_args`; since 0.343 `hqc_spawn` starts either as well, §7.1.1), and an agent on `acp`
   or `codex` takes only its own `model`, never the caller's model or provider; the agents'
-  sessions run in `ask`, as a spawned session does. The
+  sessions run in the caller's mode, as a spawned session does (`ask` until 0.348). The
   room records the caller as `spawned_by`; each of its agents counts as a spawned session in
   the caller's chain in the limits (§20), the room itself does not, and a call over a limit
   creates nothing. `message` (not blank) is the room's first message: a `peer.message` from the
@@ -5854,7 +5862,8 @@ Chains:
   lowest mode up the chain, and such a turn ran no higher; everyone runs in `auto`, where it held
   nothing, while it cost a mode switch per turn and its own rules for joining a turn. The rails
   against runaway loops and cost are the chain's limits (above, §20), the spawn and schedule
-  limits, new sessions in `ask` (`hqc_spawn`, `hqc_room`, §7) and the approver (§10.1). A chain
+  limits, new sessions in no higher mode than the caller's, `allow_all` lowered to `auto`
+  (`hqc_spawn`, `hqc_room`, §7) and the approver (§10.1). A chain
   stored before 0.336 keeps its `permission_cap` and `capped_by`, which nothing reads.
 - When a limit is exceeded, the tool returns an error (`limit_exceeded`, since 0.35); only a human's turn can continue the
   chain. A deadlock (A waits for B, B waits for A) is resolved by the timeout.
@@ -6605,8 +6614,8 @@ caller's; one pre-allowed would be the other's way past the classifier).
 In `auto` the classifier judges these; in the ask mode the engine answers the CLI's
 `can_use_tool` for them with allow (only for hqc's server, by the exact name, and not where
 only a person may answer), since the hub asks the owner or the approver for `hqc_card` and an
-`hqc_api` change itself and the agents `hqc_spawn` and `hqc_room` start run in the ask mode
-(§7.1; an ACP agent without `modes` in its own default mode, §7.1.1; the hub asks for
+`hqc_api` change itself and the agents `hqc_spawn` and `hqc_room` start from a caller in the
+ask mode run in it too (the caller's mode since 0.349, §7; an ACP agent without `modes` in its own default mode, §7.1.1; the hub asks for
 neither): one ask per call, none lost; in `allow_all` the CLI runs them. An allow rule `mcp__hqc` of the worker's
 `[permissions]` or a settings file pre-allows all four again. Checked live on 2.1.336 with
 claude-haiku-5-5 and a stub MCP server, `--max-turns 2`: in `auto` a call not in
@@ -9016,7 +9025,7 @@ Code's settings files matches and where Claude Code asks in every mode: its own 
 and tools that need a person (§8.1); the rest runs without the classifier, and the worker's
 `deny` still stops a call. The owner switches a session to `auto` or `allow_all` (§6),
 and the worker runs `allow_all` only with `[permissions] allow_all = true` (§14); spawned
-sessions start in `ask` (§7). This is the worker's mode, unlike `auto_approve`, which
+sessions start in the caller's mode, `allow_all` lowered to `auto` (since 0.349, §7). This is the worker's mode, unlike `auto_approve`, which
 the hub applies to requests that do reach it. A turn woken by another agent runs in the
 session's own mode, as any input does (since 0.336; from 0.43 it ran at most in the lowest mode
 up the chain, T39, T40, §7.1). Requests of such a turn go to the worker owner as always and are
@@ -11168,6 +11177,20 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.348 → 0.349 (a spawned session takes the caller's mode)
+Owner's decision, part of the security cleanup (0.333–0.338): everyone runs agents in `auto`, and
+a session `hqc_spawn` or `hqc_room` started always in `ask` (since 0.42, T38) cost a manual switch
+or a stream of asks per spawned session while it held nothing: an agent in `auto` that starts
+another in `auto` on the same worker, in the same environment, gains nothing it could not do
+itself. §7: the new session, and each agent of a room, runs in the mode the caller runs in at the
+time of the call (the lower of the asked and the reported one, `ask` until reported; a turn of a
+schedule or of another session's message runs in the caller's own mode since 0.336), with
+`allow_all` lowered to `auto`. No escalation: the target worker caps it as any start
+(`allow_auto = false` runs `ask`), Codex and ACP agents map it as any start does (an ACP agent
+without `modes` runs its own default, unchanged). An approver still cannot spawn, and
+`hqc_spawn` and `hqc_room` stay with the CLI's check (§8.2). §2.1, §7.1, §10: the rails list
+says so. Hub only: protocol, worker and client are unchanged.
+
 ### 0.347 → 0.348 (the lists follow what the user wrote, not the agents' events)
 Since 0.339 every `session.summary` brought `updated_at`, which every event of a session moves, and
 the project bar's Recent and the session list re-sorted on every agent's reply. §3 SessionInput,

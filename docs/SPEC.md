@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.345, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
+Version 0.346, 2026-12-09. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -813,6 +813,7 @@ the client renders only them. The "source" column is the component that produces
 | `session_forked` | worker (mirror) | a fork in the transcript: the writer continued from an earlier record, and the other line's turns did not get into its context; fields `at_uuid` (the record with two lines), `branch_from` (`vscode` \| `hqc` — who started the new line), `orphaned_turns` (turns in the other line). The client draws it as a line with a warning (§9.3) |
 | `provider_refused` | worker (adapter) | since 0.144: `session.start.provider` names a provider this worker's `worker.toml` does not allow, or allows with another `base_url`; the agent starts on the runtime's own endpoint, and the text says which (§8.1, §14) |
 | `secret_given` | hub | since 0.147: a secret or an ssh key reached the session's agent (`POST /api/sessions/{id}/secrets`, `hqc_ssh_keygen`, §6, §7): the text names it and a key's fingerprint, never the value |
+| `secret_shared` | hub | since 0.346: the agent made a secret and handed it to the owner (`hqc_share_secret`, §7): the text names it, `shared_secret {secret_id, name, purpose}` gives the card its id and what it is for, never the value (§6) |
 | `waiting_for_slot` | worker | since 0.183: the worker already runs `max_sessions` agents, so the session waits for a slot and starts when one of them stops; its inputs wait with it (§8.1) |
 | `agent_signed_out` | worker | since 0.266: an ACP agent answered `session/new` or `session/prompt` with ACP's auth-required error (`-32000`); the agent is signed in on the machine (RUNBOOK §2.6.1), not from hqc (§8.2) |
 | `acp_conversation_lost` | worker | since 0.266: an ACP agent could not continue the session's conversation (`session/resume`/`session/load` failed, or it offers neither) and started a new one (§8.2) |
@@ -1627,14 +1628,19 @@ MCP calls (worker → hub → worker):
   removes them. A worktree folder that is gone already is pruned and `removed: false`. `force`
   changes nothing for a clone.
 - `secret.put` {request_id, session_id, kind, name, value?, vault?, vault_field?, passphrase?, remember?, comment?} →
-  `result {request_id, secret {note, path?, fingerprint?, public_key?, remembered?}}` or `error
+  `result {request_id, secret {note, path?, fingerprint?, public_key?, remembered?, value?}}` or `error
   {invalid_frame}` with the reason (since 0.147, §14) — a secret or an ssh key for the session's
   running agent. `kind`: `secret` (`value` is the secret: the file `$HQC_SECRETS/<name>` of the
   agent's process, replacing one of that name), `ssh_key` (`value` is a private key in OpenSSH
   format, `passphrase` decrypts it and is not kept; it is loaded into the process's ssh-agent,
   and with `remember` kept for the session's workspace) or `ssh_keygen` (the worker makes an
   ed25519 key with `comment`, `hqc <name>` when absent, keeps it for the workspace and loads
-  it; `public_key` is its public half). `name` is a key name of §14 (letters, digits, `_`, `-`
+  it; `public_key` is its public half) or `share` (since 0.346: a secret the agent made; the worker
+  reads the file `$HQC_SECRETS/<name>` of the running process, drops its trailing line breaks
+  (`\n`, `\r`), and answers with it as `value`, for the owner and not for the agent: the hub
+  keeps it in memory, §6; the frame has no `value` and no `vault`, and a missing, empty, over
+  64 KiB or non-UTF-8 file, or a value with a C0 control character other than `\n` and `\t`, is
+  refused with a reason that has no content). `name` is a key name of §14 (letters, digits, `_`, `-`
   and `.`, 1 to 64, not starting with `.` or `-`); `value` is at most 64 KiB. `vault` (since
   0.216) stands for `value` of a `secret` or an `ssh_key`, one of the two exactly: the exact name
   or the id of a Vaultwarden (Bitwarden) entry, one line of 1 to 200 characters, which the worker
@@ -2439,11 +2445,18 @@ the rest is marked "later"):
   name and, for a key, its fingerprint ("Secret WIFI_PASS given", "ssh key pi-lab (SHA256:…)
   given, remembered for this workspace"), and the entry when the worker read it from
   Vaultwarden ("Secret WIFI_PASS given from Vaultwarden entry home-wifi", with a field "…, field
-  username"; an `rbw` that stays locked is `422 secret_refused` too). `request_id` answers the session's open `hqc_secret`
-  (§7): its `name` and `kind` must be the request's (`400`), a closed one is `409
+  username"; an `rbw` that stays locked is `422 secret_refused` too). `kind` is `secret` or
+  `ssh_key` here: `ssh_keygen` and `share` are the agent's tools (§7), `400` otherwise.
+  `request_id` answers the session's open `hqc_secret` (§7): its `name` and `kind` must be the request's (`400`), a closed one is `409
   request_closed`; the request closes with the call's result and the feed gets `approval.response
   {option_id: give}`; a refused give leaves it open. "Decline" is the request's answer with
   `option_id: deny` (`POST /api/sessions/{id}/requests/{request_id}`); no other option is taken.
+  `POST /api/sessions/{id}/secrets/{secret_id}/value` (since 0.346) → `{value}`: the secret the
+  session's agent shared with `hqc_share_secret` (§7), `secret_id` being that of its `system
+  secret_shared`; the session owner's only, `404` for another session's id and for one the hub no
+  longer holds (it keeps the value in memory until it restarts; a copy of the session has the
+  source's card and gets `404` too). A `POST`, so that no `GET`
+  open to agents (§7) returns it; `hqc_api` refuses it.
   `GET /api/workspaces/{id}/keys` ({keys: [{name, fingerprint}]}) and `DELETE
   /api/workspaces/{id}/keys/{name}` (`204`, `404` for a key the workspace has not): the keys the
   workspace's worker keeps for it (`workspace.keys`, `workspace.key_delete`, §5.3); the worker
@@ -3581,7 +3594,15 @@ manager fills it), a key a text area without spelling help, with an optional pas
 "Remember for this workspace". "Give" sends `POST /api/sessions/{id}/secrets`; on success the
 answer's `note` goes on a line of its own into the message being written and the form closes; on
 an error the form keeps what was typed and shows the reason. The value lives only in the form
-while it is open: never in the draft, the feed, `localStorage` or `sessionStorage`. The hub's
+while it is open: never in the draft, the feed, `localStorage` or `sessionStorage`. A secret the
+agent shares (`system secret_shared`, §4) is a card in the feed: "The agent shares a secret:
+<name>", its purpose and Copy. The click fetches the value (§6) and writes it to the clipboard,
+with a `ClipboardItem` of the promise of the request where the browser has one (so the click's
+permission lasts across the request in Safari), else when it arrives; "Copied" for a moment,
+"Not on the hub for this chat: the hub restarted, or this chat is a copy" on `404` (a copy of the
+session, §6 `POST /api/sessions/{id}/fork`, carries the card, the value stays with the source),
+another error as it is. The value is in no state, storage or the history kept on the device (§6).
+The hub's
 `hqc_secret` card (`approval.request` with `tool: hqc_secret` and `secret`) shows "The agent
 asks for a secret / an ssh key: <name>", the agent's purpose and the same fields, with "Give"
 and "Decline"; it is answered once the hub's `approval.response` with `give` or `deny` comes,
@@ -5227,6 +5248,19 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   workspace, a name the workspace has and a worker without `session_secrets` are refused. The
   feed gets `system secret_given` ("ssh key pi-kitchen (SHA256:…) made for this workspace").
   Listed only as `hqc_secret` is.
+- `hqc_share_secret(name, purpose)` (since 0.346) — the agent made a secret (a generated password,
+  a token) and gives it to the owner without it entering the conversation: it writes the value
+  with a command into `$HQC_SECRETS/<name>`, uses it as `"$(cat …)"`, never prints it, then calls
+  this. The worker reads the file (`secret.put {kind: share}`, §5.3) and the hub keeps the value
+  in memory under a new id until it restarts; the feed gets `system secret_shared` (§4) with the
+  id, the name and `purpose` (one line of 1 to 300 characters), the client a card with a Copy
+  button that fetches the value (§6). The result is `{name, note}`: the value is never in an
+  event, a row, a log line or the answer to the agent. No card of the owner's to answer: the agent
+  shows the owner what it made, it gains nothing but what the owner pastes unseen, so a value with
+  a C0 control character other than `\n` and `\t` is refused (an escape sequence would act in a
+  terminal: `\e[201~` ends a bracketed paste and runs the rest). A name that is no key name (§14), a bad
+  `purpose` and a worker without `session_secrets` are refused. Listed only as `hqc_secret` is;
+  `INSTRUCTIONS` (§7.2) name the tool.
 - `hqc_decide(session, request_id, decision, message?, note?)` (since 0.300, §10.1) — with
   `hqc_read` the only hqc tool an approver has (since 0.336: the hub refuses it any other with
   `unavailable`, and its worker starts it without them, §8.1); an
@@ -6533,7 +6567,8 @@ themselves: `hqc_list_sessions`, `hqc_search_history`, `hqc_read` (reads); `hqc_
 and the chain's limits bound loops, §7.1); `hqc_move` (only the owner's folders the worker accepts, undone by moving
 back); `hqc_publish`, `hqc_secret` (the owner answers a card of the hub's or types the secret:
 a check of the CLI first would be a second ask); `hqc_ssh_keygen` (no card: it makes nothing
-`ssh-keygen` could not, and the key stays the workspace's); `hqc_decide` (the approver's
+`ssh-keygen` could not, and the key stays the workspace's); `hqc_share_secret` (no card: it only
+hands the owner what the agent made); `hqc_decide` (the approver's
 answer is the decision itself). Left to the CLI's check: `hqc_card` (a script that outlives the
 turn: the classifier judges its command as it would a Bash call's), `hqc_api` (it changes what
 the owner's buttons change), `hqc_spawn` and `hqc_room` (agents in another folder or on another
@@ -9895,7 +9930,10 @@ and `hqc-worker env` carry key names, never keys.
 Secrets from the chat (since 0.147, iteration 6, `docs/ITERATION-6.md`). `session_secrets = true`
 at the top of `worker.toml` (off by default; the hub cannot turn it on) lets the owner give a
 running agent a secret or an ssh key from the chat (`secret.put`, §5.3, §6) and the agent ask for
-one (`hqc_secret`) or make a key (`hqc_ssh_keygen`, §7), in a session that runs Claude Code. The value goes to the agent's process, not to the
+one (`hqc_secret`), make a key (`hqc_ssh_keygen`, §7) or hand the owner a secret it made
+(`hqc_share_secret`: the worker reads the agent's file `$HQC_SECRETS/<name>` and the value goes to
+the owner's clipboard through the hub's memory, not through the model), in a session that runs
+Claude Code. The value goes to the agent's process, not to the
 model: a secret is the file `$HQC_SECRETS/<name>` (0600) in `$HQC_HOME/secrets/<id>/` (0700),
 made when the process starts and removed when it ends (stop, idle stop, restart, crash; a worker
 that died leaves folders behind, and its next start removes them), so after a restart the agent
@@ -11091,6 +11129,24 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.345 → 0.346 (`hqc_share_secret`: the agent gives the owner a secret it made)
+The first half of secrets (the owner gives the agent one, §14) had no other direction: an agent
+that generated a password had to print it into the conversation or offer a file to download. §7:
+`hqc_share_secret(name, purpose)`, listed with the other secret tools. §5.3: `secret.put` kind
+`share`, `SecretOutcome.value`; a value with a C0 control character other than `\n` and `\t` is
+refused, since the owner pastes it unseen. §4: `system secret_shared`. §6: `POST
+/api/sessions/{id}/secrets/{secret_id}/value` answers `{value}` to the session's owner, `404` for
+another session's id and for an id the hub no longer holds (a restart; the hub keeps the value in
+memory only); a `POST`, since a `GET` is open to agents through `hqc_api` (§7), where this route
+is refused as the other secret routes are. The client draws the card with Copy: it writes the
+clipboard with a `ClipboardItem` of the promise of the request where the browser has one (the
+click's permission survives the request in Safari), else copies the text when the value arrives;
+the value is not kept in state, storage or the history on the device; on `404` the card says the
+hub restarted or the chat is a copy. The last sentence of `INSTRUCTIONS` (§7.2) names the tool, in
+shorter words to stay within Claude Code's 4096 units; the hub drops `shared_secret` from a
+worker's own or mirrored `system` event. Upgrade: the hub first: a newer worker lists the
+tool, which an older hub does not know; an older worker does not list it.
+
 ### 0.344 → 0.345 (Codex in the feed: web search, compaction, errors, limits, subagents)
 The chat of a Codex session showed a web search with empty arguments and no result, and nothing of a
 compaction, a retried request, a warning, the account's limits or a subagent. §8.6: a call's

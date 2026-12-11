@@ -415,6 +415,7 @@ impl Shared {
             compaction: None,
             model: None,
             goal: None,
+            shared_secret: None,
         })
     }
 
@@ -852,6 +853,7 @@ impl Shared {
                     }),
                     model: None,
                     goal: None,
+                    shared_secret: None,
                 }));
             }
             Some("subAgentActivity") => self.sub_agent_activity(item, out),
@@ -1098,6 +1100,7 @@ impl Shared {
             compaction: None,
             model: None,
             goal: None,
+            shared_secret: None,
         }));
         self.children_events(out);
     }

@@ -22,6 +22,11 @@
 //!   session's workspace and loads it; the agent gets the public half. No card: the agent gets
 //!   nothing it could not make with `ssh-keygen`, and the private half stays out of the
 //!   workspace.
+//! - `hqc_share_secret(name, purpose)` ([`share`]): the agent made a secret and wrote it to
+//!   `$HQC_SECRETS/<name>`; the worker reads it and the hub keeps it in memory ([`Shared`]),
+//!   telling the feed only its name and purpose (`system secret_shared`). The owner's card
+//!   fetches the value with `POST /api/sessions/{id}/secrets/{secret_id}/value`
+//!   ([`shared_value`]); the agent never gets it back.
 //! - `GET /api/workspaces/{id}/keys`, `DELETE /api/workspaces/{id}/keys/{name}`: the keys the
 //!   worker keeps for a workspace ([`keys`], [`delete_key`]).
 
@@ -33,7 +38,7 @@ use axum::{
     Json,
 };
 use hqc_proto::{
-    api::{SecretGiven, SecretRequest, WorkspaceKeyList},
+    api::{SecretGiven, SecretRequest, SharedSecretValue, WorkspaceKeyList},
     frame::{
         check_vault_entry, check_vault_field, shown_line, HubFrame, McpCall, McpError, McpResult,
         ResultBody, SecretKind, SecretOutcome, SecretPut, SecretValue, WorkspaceKeyDelete,
@@ -61,6 +66,8 @@ use crate::{
 pub const KIND: &str = "secret";
 /// `system.code` of a secret or key given (SPEC §4).
 pub const GIVEN: &str = "secret_given";
+/// `system.code` of a secret the agent shared with the owner (SPEC §4).
+pub const SHARED: &str = "secret_shared";
 /// The option id the owner's give writes into `approval.response` (not among the card's
 /// options: "Give" is the `POST`, not an answer).
 pub const GIVE: &str = "give";
@@ -68,6 +75,13 @@ pub const GIVE: &str = "give";
 const PUT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest `purpose` of `hqc_secret`, in characters.
 const MAX_PURPOSE: usize = 300;
+
+/// A secret an agent shared, held until the hub restarts. `Debug` shows the value's length only.
+#[derive(Debug)]
+pub struct Shared {
+    session_id: Uuid,
+    value: SecretValue,
+}
 
 /// A name as the worker takes it (`ssh_keys` names): letters, digits, `_`, `-`, `.`, 1 to 64,
 /// not starting with `.` or `-`.
@@ -191,6 +205,7 @@ fn given_text(
         }
         SecretKind::SshKey => format!("ssh key {name} ({fp}) given{from}"),
         SecretKind::SshKeygen => format!("ssh key {name} ({fp}) made for this workspace"),
+        SecretKind::Share => format!("Secret {name} shared by the agent"),
     }
 }
 
@@ -215,9 +230,10 @@ pub async fn give(
             "the session is archived".into(),
         ));
     }
-    if b.kind == SecretKind::SshKeygen {
+    if matches!(b.kind, SecretKind::SshKeygen | SecretKind::Share) {
         return Err(ApiError::BadRequest(
-            "kind is secret or ssh_key; the agent makes a key with hqc_ssh_keygen".into(),
+            "kind is secret or ssh_key; ssh_keygen and share are the agent's tools (hqc_ssh_keygen, hqc_share_secret)"
+                .into(),
         ));
     }
     if !valid_name(&b.name) {
@@ -400,10 +416,10 @@ struct SecretArgs {
 pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Answer, McpError> {
     let a: SecretArgs = args(c.args.clone())?;
     let kind = a.kind.unwrap_or(SecretKind::Secret);
-    if kind == SecretKind::SshKeygen {
+    if matches!(kind, SecretKind::SshKeygen | SecretKind::Share) {
         return Err(McpError::new(
             error_code::INVALID_ARGS,
-            "kind is secret or ssh_key; make a key with hqc_ssh_keygen",
+            "kind is secret or ssh_key; make a key with hqc_ssh_keygen, give the user a secret with hqc_share_secret",
         ));
     }
     if !valid_name(&a.name) {
@@ -594,6 +610,98 @@ pub async fn keygen(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<
             "note": o.note,
         })))
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareArgs {
+    name: String,
+    purpose: String,
+}
+
+/// `hqc_share_secret(name, purpose)` (SPEC §7): `{name, note}`. The worker reads
+/// `$HQC_SECRETS/<name>` of the running agent; the value stays in [`AppState::shared_secrets`]
+/// under the id of the card in the feed and goes nowhere else: not into an event, a log line,
+/// an error or the answer to the agent. Off the connection's loop, like [`keygen`].
+pub async fn share(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Answer, McpError> {
+    let a: ShareArgs = args(c.args.clone())?;
+    if !valid_name(&a.name) {
+        return Err(McpError::new(
+            error_code::INVALID_ARGS,
+            "name is 1 to 64 letters, digits, '_', '-' and '.', not starting with '.' or '-'",
+        ));
+    }
+    let purpose = a.purpose.trim().to_string();
+    if purpose.is_empty() || purpose.chars().count() > MAX_PURPOSE || !shown_line(&purpose) {
+        return Err(McpError::new(
+            error_code::INVALID_ARGS,
+            format!("purpose is one line of 1 to {MAX_PURPOSE} characters"),
+        ));
+    }
+    let worker = secrets_worker(app, caller)
+        .await
+        .map_err(|m| McpError::new(error_code::UNAVAILABLE, m))?;
+    let (app, caller) = (app.clone(), caller.clone());
+    Ok(Answer::Wait(Box::pin(async move {
+        let name = a.name;
+        let o = put(&app, worker.id, |request_id| SecretPut {
+            request_id,
+            session_id: caller.id,
+            kind: SecretKind::Share,
+            name: name.clone(),
+            value: None::<SecretValue>,
+            vault: None,
+            vault_field: None,
+            passphrase: None,
+            remember: false,
+            comment: None,
+        })
+        .await?;
+        let value = o
+            .value
+            .clone()
+            .ok_or_else(|| internal("the worker gave no value for secret.put share"))?;
+        let secret_id = Uuid::now_v7();
+        app.shared_secrets.lock().unwrap().insert(
+            secret_id,
+            Shared {
+                session_id: caller.id,
+                value,
+            },
+        );
+        tracing::info!(session_id = %caller.id, %name, "secret shared with the owner");
+        events::system_with(
+            &app,
+            &caller,
+            json!({
+                "text": given_text(SecretKind::Share, &name, None, &o),
+                "code": SHARED,
+                "shared_secret": {"secret_id": secret_id, "name": name, "purpose": purpose},
+            }),
+        )
+        .await
+        .map_err(internal)?;
+        Ok(Some(json!({"name": name, "note": o.note})))
+    })))
+}
+
+/// `POST /api/sessions/{id}/secrets/{secret_id}/value` (SPEC §6): the value of a secret the
+/// session's agent shared, for the owner's Copy; `404` for another session's id and for one the
+/// hub no longer holds (it restarted). A `POST`, so that no `GET` an agent may call through
+/// `hqc_api` returns it.
+pub async fn shared_value(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path((id, secret_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<SharedSecretValue>> {
+    let s = api::session_for(&app, &user, id).await?;
+    let held = app.shared_secrets.lock().unwrap();
+    match held.get(&secret_id) {
+        Some(h) if h.session_id == s.id => Ok(Json(SharedSecretValue {
+            value: h.value.clone(),
+        })),
+        _ => Err(ApiError::NotFound),
+    }
 }
 
 /// The workspace's worker, online; the hub asks it for the keys it keeps.

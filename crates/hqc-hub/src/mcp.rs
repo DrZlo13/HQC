@@ -135,6 +135,10 @@ pub const REGISTRY: &[HubTool] = &[
         run: |app, caller, c| Box::pin(crate::secrets::keygen(app, caller, c)),
     },
     HubTool {
+        name: hqc_proto::mcp::SHARE_SECRET,
+        run: |app, caller, c| Box::pin(crate::secrets::share(app, caller, c)),
+    },
+    HubTool {
         name: hqc_proto::mcp::PUBLISH,
         run: |app, caller, c| Box::pin(crate::publish::tool(app, caller, c)),
     },

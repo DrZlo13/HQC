@@ -288,6 +288,13 @@ describe('examples/wire', () => {
       condition: 'c',
       state: 'unknown',
     });
+    // SPEC 0.346: a secret the agent shared, named and with its purpose, never its value.
+    const shared = parseEvent(load('event.system.secret_shared.json'));
+    expect(shared.type === 'system' && shared.payload.shared_secret).toEqual({
+      secret_id: '0199f3a2-7c10-7000-8000-000000000134',
+      name: 'db_pass',
+      purpose: 'the password of the new database user',
+    });
     const retraction = parseEvent(load('event.retraction.json'));
     expect(retraction.type === 'retraction' && retraction.payload.event_ids).toEqual([
       '0199f3a2-7c10-7000-8000-000000000113',
@@ -623,6 +630,7 @@ const API_EXAMPLES: Record<string, ApiUse> = {
   'api.secret.json': 'inline',
   'api.secret.request.json': 'sent',
   'api.secret.request.key.json': 'sent',
+  'api.secret.value.json': 'inline',
   'api.session.archived.json': parseSessionInfo,
   'api.session.json': parseSessionInfo,
   'api.session.move.failed.json': parseSessionInfo,

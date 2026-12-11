@@ -802,6 +802,8 @@ mod tests {
             ("POST", "/api/sessions/x/side_question"),
             ("POST", "/api/sessions/x/requests/y"),
             ("POST", "/api/sessions/x/secrets"),
+            // The value of a secret an agent shared: a `GET` would be open to agents.
+            ("POST", "/api/sessions/x/secrets/y/value"),
             ("POST", "/api/projects/x/sessions"),
             ("POST", "/api/projects/x/rooms"),
             ("POST", "/api/schedules"),

@@ -7789,6 +7789,7 @@ fn a_refused_model_switch_is_a_line_and_the_kept_model() {
             compaction: None,
             model: Some("claude-opus-5-5".into()),
             goal: None,
+            shared_secret: None,
         }
     );
 }

@@ -1013,6 +1013,10 @@ pub enum EventKind {
         /// Only with [`GOAL`] (since SPEC 0.218): the goal and how it stands.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<GoalStatus>,
+        /// Only with `secret_shared` (since SPEC 0.346): the secret the agent made for the
+        /// owner's Copy; never its value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared_secret: Option<SharedSecret>,
     },
     /// Events of the session the runtime took back (since SPEC 0.179; Claude Code: the
     /// answer of a model that refused, replaced by another model's): clients do not show
@@ -1229,6 +1233,17 @@ pub struct GoalStatus {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+}
+
+/// A secret the agent made and handed to the owner with `hqc_share_secret` (SPEC §4, since
+/// 0.346). The value is not in the event: the hub keeps it in memory and gives it to the
+/// owner's `POST /api/sessions/{id}/secrets/{secret_id}/value`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SharedSecret {
+    pub secret_id: Uuid,
+    pub name: String,
+    pub purpose: String,
 }
 
 /// Extra payload of `system session_forked` (SPEC §4, §9.3).
@@ -2341,7 +2356,8 @@ mod tests {
                 fork: None,
                 compaction: None,
                 model: None,
-                goal: None
+                goal: None,
+                shared_secret: None
             }
         );
     }
@@ -2362,6 +2378,38 @@ mod tests {
         let plain: Event =
             serde_json::from_str(include_str!("../examples/wire/event.system.json")).unwrap();
         assert!(matches!(plain.kind, EventKind::System { model: None, .. }));
+    }
+
+    /// SPEC §4 (0.346): `system secret_shared` names the secret and its purpose, and has no value.
+    #[test]
+    fn a_shared_secret_line_names_it_without_its_value() {
+        let src = include_str!("../examples/wire/event.system.secret_shared.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::System {
+            code,
+            shared_secret,
+            ..
+        } = &e.kind
+        else {
+            panic!("not system: {:?}", e.kind);
+        };
+        assert_eq!(code, "secret_shared");
+        let s = shared_secret.as_ref().unwrap();
+        assert_eq!(
+            (s.name.as_str(), s.purpose.as_str()),
+            ("db_pass", "the password of the new database user")
+        );
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+        let plain: Event =
+            serde_json::from_str(include_str!("../examples/wire/event.system.json")).unwrap();
+        assert!(matches!(
+            plain.kind,
+            EventKind::System {
+                shared_secret: None,
+                ..
+            }
+        ));
     }
 
     /// SPEC §4 (0.218): `system goal` carries the goal as a nested object, whose empty fields

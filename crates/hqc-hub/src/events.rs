@@ -207,6 +207,14 @@ pub async fn ingest_worker_event(
             }
         }
     }
+    // Only the hub says that the agent shared a secret (SPEC 0.346).
+    if matches!(ev.kind, EventKind::System { .. }) {
+        if let Some(p) = payload.as_object_mut() {
+            if p.remove("shared_secret").is_some() {
+                tracing::warn!(session_id = %s.id, "a worker's system event carried `shared_secret`: dropped");
+            }
+        }
+    }
     // Whether a final reply answers a turn of an approver is the hub's to say (SPEC 0.300).
     if let EventKind::AgentMessage {
         r#final: true,

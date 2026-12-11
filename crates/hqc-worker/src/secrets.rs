@@ -180,6 +180,39 @@ impl ProcessSecrets {
         Ok(format!("${SECRETS_ENV}/{name}"))
     }
 
+    /// The secret `name` the agent wrote itself into its file, without the trailing line
+    /// breaks a command appends (as `"$(cat …)"` drops them). A value with a C0 control
+    /// character other than `\n` or `\t` is refused: the owner pastes it unseen, and
+    /// an escape sequence in it acts in a terminal (`\e[201~` ends a bracketed paste and runs
+    /// the rest). The error never carries the value.
+    pub fn read(&self, name: &str) -> anyhow::Result<String> {
+        check_name(name)?;
+        let path = self.dir.join(name);
+        let meta = std::fs::metadata(&path).map_err(|_| {
+            anyhow::anyhow!("there is no file ${SECRETS_ENV}/{name}: write the value there first")
+        })?;
+        if !meta.is_file() || meta.len() > hqc_proto::frame::MAX_SECRET as u64 {
+            bail!(
+                "${SECRETS_ENV}/{name} is not a file of at most {} KiB",
+                hqc_proto::frame::MAX_SECRET / 1024
+            );
+        }
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("reading ${SECRETS_ENV}/{name}"))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!("${SECRETS_ENV}/{name} is not UTF-8 text"))?;
+        let value = match text.trim_end_matches(['\n', '\r']) {
+            "" => bail!("${SECRETS_ENV}/{name} is empty"),
+            v => v,
+        };
+        if value.chars().any(|c| c < ' ' && c != '\n' && c != '\t') {
+            bail!(
+                "${SECRETS_ENV}/{name} has a control character other than a newline (\\n) or a tab"
+            );
+        }
+        Ok(value.to_string())
+    }
+
     /// Add `key` to the process's ssh-agent, from a 0600 file in the process's folder that is
     /// removed at once.
     pub async fn add_key(&self, key: &PrivateKey) -> anyhow::Result<()> {
@@ -342,6 +375,41 @@ mod tests {
     fn mode(p: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_secret_the_agent_wrote_is_read_without_its_trailing_line_breaks() {
+        let (_d, s) = stores();
+        let p = s.process(PathBuf::from("/nonexistent.sock")).unwrap();
+        std::fs::write(p.dir().join("a"), "line one\nline two\r\n\n").unwrap();
+        assert_eq!(p.read("a").unwrap(), "line one\nline two");
+        std::fs::write(p.dir().join("sp"), " x \n").unwrap();
+        assert_eq!(p.read("sp").unwrap(), " x ");
+        let msg = |name: &str| p.read(name).unwrap_err().to_string();
+        assert!(msg("missing").contains("write the value there first"));
+        std::fs::write(p.dir().join("e"), "\r\n").unwrap();
+        assert!(msg("e").contains("is empty"));
+        std::fs::write(p.dir().join("big"), vec![b'x'; 64 * 1024 + 1]).unwrap();
+        assert!(msg("big").contains("at most 64 KiB"));
+        std::fs::write(p.dir().join("ok"), vec![b'x'; 64 * 1024]).unwrap();
+        assert_eq!(p.read("ok").unwrap().len(), 64 * 1024);
+        std::fs::write(p.dir().join("bin"), [b'a', 0xff]).unwrap();
+        assert!(msg("bin").contains("is not UTF-8"));
+        std::fs::create_dir(p.dir().join("d")).unwrap();
+        assert!(msg("d").contains("at most 64 KiB"));
+        assert!(msg("../x").contains("is not a name"));
+        std::fs::write(p.dir().join("tab"), "a\tb\nc\n").unwrap();
+        assert_eq!(p.read("tab").unwrap(), "a\tb\nc");
+        for (name, value) in [
+            ("esc", "pw\x1b[201~tail\n"),
+            ("cr", "pw\r\ntail"),
+            ("nul", "pw\0tail"),
+        ] {
+            std::fs::write(p.dir().join(name), value).unwrap();
+            let m = msg(name);
+            assert!(m.contains("control character"), "{name}: {m}");
+            assert!(!m.contains("pw") && !m.contains("tail"), "{name}: {m}");
+        }
     }
 
     #[test]

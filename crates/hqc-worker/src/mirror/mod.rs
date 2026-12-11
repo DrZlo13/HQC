@@ -393,6 +393,7 @@ impl Mirror {
                 compaction: None,
                 model: None,
                 goal: None,
+                shared_secret: None,
             },
             chain: None,
             client_op_id: None,

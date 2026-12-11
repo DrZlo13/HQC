@@ -96,6 +96,7 @@ export type WireChecks = [
   Ok<Fields<P.AgentTask, W.AgentTask>>,
   Ok<Fields<P.TaskUsage, W.TaskUsage>>,
   Ok<Fields<P.GoalNote, W.GoalStatus>>,
+  Ok<Fields<P.SharedSecretNote, W.SharedSecret>>,
   Ok<Fields<P.HeldBy, W.HeldBy>>,
   Ok<Fields<P.SessionSummary, W.SessionSummary>>,
   Ok<Fields<P.WaitingSession, W.WaitingSession>>,

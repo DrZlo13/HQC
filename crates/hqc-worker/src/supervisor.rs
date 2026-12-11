@@ -122,8 +122,9 @@ use hqc_proto::frame::{
     error_code, Ack, ClaudeAuthResult, ClaudeLoginDoneResult, ClaudeLoginResult, Envelope, HeldBy,
     HubFrame, InputNowResult, InputWithdrawnResult, LockedBy, LongRuns, PermissionMode,
     ProcessState, RequestResult, ResultBody, Runtime, SecretOutcome, SecretPut, SecretPutResult,
-    SessionInput, StartMode, SubagentHistoryResult, SubagentLeftovers, TitleRequest, TitleResult,
-    WireError, WorkerFrame, WorkspaceKeyDeleteResult, WorkspaceKeysResult, MAX_SUBAGENT_TASK,
+    SecretValue, SessionInput, StartMode, SubagentHistoryResult, SubagentLeftovers, TitleRequest,
+    TitleResult, WireError, WorkerFrame, WorkspaceKeyDeleteResult, WorkspaceKeysResult,
+    MAX_SUBAGENT_TASK,
 };
 
 /// Why `secret.put` and the workspace keys are refused on a worker without them (SPEC 0.147).
@@ -2013,7 +2014,12 @@ impl Session {
             Cmd::Secret { id, put } => {
                 let frame = match self.put_secret(&put).await {
                     Ok(secret) => {
-                        tracing::info!(session_id = %self.id, kind = ?put.kind, name = %put.name, remembered = secret.remembered, "secret given to the agent");
+                        let what = if put.kind == hqc_proto::frame::SecretKind::Share {
+                            "secret shared with the owner"
+                        } else {
+                            "secret given to the agent"
+                        };
+                        tracing::info!(session_id = %self.id, kind = ?put.kind, name = %put.name, remembered = secret.remembered, "{what}");
                         WorkerFrame::Result(RequestResult {
                             request_id: put.request_id.clone(),
                             body: ResultBody::Secret(SecretPutResult { secret }),
@@ -2188,6 +2194,9 @@ impl Session {
                 if put.kind == SecretKind::SshKeygen {
                     anyhow::bail!("ssh_keygen takes no vault entry");
                 }
+                if put.kind == SecretKind::Share {
+                    anyhow::bail!("share takes no vault entry");
+                }
                 if put.value.is_some() {
                     anyhow::bail!("give the value or the vault entry, not both");
                 }
@@ -2211,7 +2220,10 @@ impl Session {
                 )
             }
         };
-        if put.vault.is_none() && put.value.is_none() && put.kind != SecretKind::SshKeygen {
+        if put.vault.is_none()
+            && put.value.is_none()
+            && !matches!(put.kind, SecretKind::SshKeygen | SecretKind::Share)
+        {
             anyhow::bail!("give the value or a vault entry");
         }
         let value = || -> anyhow::Result<&str> {
@@ -2248,6 +2260,7 @@ impl Session {
                     fingerprint: None,
                     public_key: None,
                     remembered: false,
+                    value: None,
                 })
             }
             SecretKind::SshKey => {
@@ -2283,6 +2296,26 @@ impl Session {
                     fingerprint: Some(fp),
                     public_key: None,
                     remembered: put.remember,
+                    value: None,
+                })
+            }
+            SecretKind::Share => {
+                if put.value.is_some() {
+                    anyhow::bail!("share reads the agent's own file: it takes no value");
+                }
+                if put.remember {
+                    anyhow::bail!("share keeps nothing for the workspace");
+                }
+                let value = proc.read(name)?;
+                Ok(SecretOutcome {
+                    note: format!(
+                        "The user got a card with a Copy button for the secret {name}; its value was not shown to you."
+                    ),
+                    path: None,
+                    fingerprint: None,
+                    public_key: None,
+                    remembered: false,
+                    value: Some(SecretValue(value)),
                 })
             }
             SecretKind::SshKeygen => {
@@ -2309,6 +2342,7 @@ impl Session {
                     fingerprint: Some(fp),
                     public_key: Some(crate::secrets::public_line(&key)?),
                     remembered: true,
+                    value: None,
                 })
             }
         }
@@ -3941,6 +3975,7 @@ impl Session {
                 compaction: None,
                 model: None,
                 goal: None,
+                shared_secret: None,
             },
         );
         if let Err(e) = self.link.event(ev) {

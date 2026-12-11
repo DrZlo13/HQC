@@ -643,6 +643,7 @@ export type Event = {
     usage?: TaskUsage | null,
     model?: string | null,
     goal?: GoalStatus | null,
+    shared_secret?: SharedSecret | null,
   },
 } | {
   "type": "retraction",
@@ -913,6 +914,7 @@ export type EventKind = {
     usage?: TaskUsage | null,
     model?: string | null,
     goal?: GoalStatus | null,
+    shared_secret?: SharedSecret | null,
   },
 } | {
   "type": "retraction",
@@ -1877,7 +1879,7 @@ export type SecretAsk = {
   reads_vault?: boolean,
 };
 
-export type SecretKind = "secret" | "ssh_key" | "ssh_keygen";
+export type SecretKind = "secret" | "ssh_key" | "ssh_keygen" | "share";
 
 export type SecretOutcome = {
   note: string,
@@ -1885,6 +1887,7 @@ export type SecretOutcome = {
   fingerprint?: string | null,
   public_key?: string | null,
   remembered?: boolean,
+  value?: SecretValue | null,
 };
 
 export type SecretPut = {
@@ -2124,6 +2127,16 @@ export type SessionSummary = {
   approver?: ApproverInfo,
   approver_for?: number | null,
   move?: SessionMove | null,
+};
+
+export type SharedSecret = {
+  secret_id: string,
+  name: string,
+  purpose: string,
+};
+
+export type SharedSecretValue = {
+  value: SecretValue,
 };
 
 export type SideExchange = {

@@ -1137,6 +1137,16 @@ export class Api {
     return r as SecretGiven;
   }
 
+  /** The value of a secret the session's agent shared with `hqc_share_secret` (SPEC 0.346), for
+   *  the clipboard: a `404` when the hub no longer holds it. Never kept by the client. */
+  async sharedSecretValue(sessionId: string, secretId: string): Promise<string> {
+    const r = (await this.req('POST', `/api/sessions/${enc(sessionId)}/secrets/${enc(secretId)}/value`)) as {
+      value?: unknown;
+    } | null;
+    if (typeof r?.value !== 'string') throw new ApiError(500, 'secret: expected a value');
+    return r.value;
+  }
+
   /** The ssh keys the worker keeps for a workspace (SPEC 0.147). */
   async workspaceKeys(id: string): Promise<WorkspaceKey[]> {
     const data = (await this.req('GET', `/api/workspaces/${enc(id)}/keys`)) as { keys?: unknown };

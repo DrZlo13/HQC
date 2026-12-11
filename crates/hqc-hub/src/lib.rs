@@ -198,6 +198,10 @@ pub fn router(app: AppState) -> Router {
             post(api::answer_request),
         )
         .route("/api/sessions/{id}/secrets", post(secrets::give))
+        .route(
+            "/api/sessions/{id}/secrets/{secret_id}/value",
+            post(secrets::shared_value),
+        )
         .route("/api/workspaces/{id}/keys", get(secrets::keys))
         .route(
             "/api/workspaces/{id}/keys/{name}",

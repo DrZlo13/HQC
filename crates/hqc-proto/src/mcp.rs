@@ -52,9 +52,12 @@ pub const REACT: &str = "hqc_react";
 /// ([`SECRET_TOOLS`]).
 pub const SECRET: &str = "hqc_secret";
 pub const SSH_KEYGEN: &str = "hqc_ssh_keygen";
+/// Since SPEC 0.346: a secret the agent made, handed to the owner on a card with Copy
+/// ([`SECRET_TOOLS`]).
+pub const SHARE_SECRET: &str = "hqc_share_secret";
 /// The tools the hqc MCP server lists only with `HQC_SECRET_TOOLS=1` in its environment
 /// (SPEC §7, since 0.147).
-pub const SECRET_TOOLS: &[&str] = &[SECRET, SSH_KEYGEN];
+pub const SECRET_TOOLS: &[&str] = &[SECRET, SSH_KEYGEN, SHARE_SECRET];
 /// Since SPEC 0.333: the tools a runtime's own check sees instead of running them unasked
 /// (Claude Code's classifier in `auto`, SPEC §8.1): `hqc_card` starts a script that outlives the
 /// turn, `hqc_api` changes what the owner's buttons change, `hqc_spawn` and `hqc_room` start
@@ -116,9 +119,9 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     messages: hqc_schedule; moving this session to another folder or project, only when the user \
     asks: hqc_move; publishing a page or a file at a public link, only when the user asks, then \
     give the link in your answer: hqc_publish; a live card a script updates: hqc_card; the hub's \
-    API, not a browser: hqc_api; where this machine allows it, a password or an ssh key from the \
-    user without it entering the conversation: hqc_secret, and an ssh key of your own for a \
-    device you set up: hqc_ssh_keygen.";
+    API, not a browser: hqc_api; where allowed, hqc_secret asks the user for a password or an \
+    ssh key, hqc_ssh_keygen makes an ssh key for a device you set up, hqc_share_secret gives \
+    the user a secret you made: none enters the conversation.";
 
 /// What [`instructions`] adds after the sentence on the owner's reactions while the owner lets
 /// agents react (SPEC 0.311). It names no emoji: the owner edits the list, and the tool's
@@ -840,6 +843,33 @@ pub const TOOLS: &[Tool] = &[
                     }
                 },
                 "required": ["name"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: SHARE_SECRET,
+        description: "Give the user a secret you made (a generated password, a token, a key) \
+            without it entering the conversation: write the value with a command into the file \
+            \"$HQC_SECRETS/<name>\", for example `openssl rand -base64 24 > \
+            \"$HQC_SECRETS/db_pass\"`, use it as \"$(cat \"$HQC_SECRETS/<name>\")\" and never \
+            print it, then call this. The user gets a card in the chat with `name`, `purpose` \
+            and a Copy button; the value goes from the file to the clipboard and is not shown to \
+            you. Returns `{name, note}`. Trailing line breaks of the file are dropped.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The file's name in $HQC_SECRETS: letters, digits, '_', '-' and '.', as db_pass."
+                    },
+                    "purpose": {
+                        "type": "string",
+                        "description": "One line for the user: what it is for (\"the password of the new database user\")."
+                    }
+                },
+                "required": ["name", "purpose"],
                 "additionalProperties": false
             })
         },

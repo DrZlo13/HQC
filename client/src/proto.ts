@@ -639,6 +639,14 @@ export interface SystemNote {
   usage?: TaskUsage;
   /** For `code: goal` (SPEC 0.218): the goal of the session and where its check stands. */
   goal?: GoalNote;
+  /** For `code: secret_shared` (SPEC 0.346): a secret the agent made for the owner's Copy;
+   *  the value is not in the event. */
+  shared_secret?: SharedSecretNote;
+}
+export interface SharedSecretNote {
+  secret_id: Uuid;
+  name: string;
+  purpose: string;
 }
 /** Where a `/goal` stands (SPEC 0.218): set; checked and not met yet (the agent goes on); met;
  *  given up (`failed`); cleared. */
@@ -1036,6 +1044,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     model: optStr(p, 'model'),
     usage: present(p, 'usage') ? parseTaskUsage(obj(p.usage, 'usage')) : undefined,
     goal: present(p, 'goal') ? parseGoal(obj(p.goal, 'goal')) : undefined,
+    shared_secret: present(p, 'shared_secret') ? parseSharedSecret(obj(p.shared_secret, 'shared_secret')) : undefined,
   }),
   retraction: (p) => ({ event_ids: strArr(p, 'event_ids') }),
   'side.question': (p) => ({ text: str(p, 'text'), during_text: optBool(p, 'during_text') }),
@@ -1155,6 +1164,10 @@ function parseGoal(g: Obj): GoalNote {
   };
 }
 
+function parseSharedSecret(s: Obj): SharedSecretNote {
+  return { secret_id: str(s, 'secret_id'), name: str(s, 'name'), purpose: str(s, 'purpose') };
+}
+
 function parseTaskUsage(u: Obj): TaskUsage {
   return { total_tokens: num(u, 'total_tokens'), tool_uses: num(u, 'tool_uses'), duration_ms: num(u, 'duration_ms') };
 }
@@ -1223,7 +1236,7 @@ export interface Frame<T extends string = string, P = Obj> {
   payload: P;
 }
 
-const SECRET_PUT_KINDS = ['secret', 'ssh_key', 'ssh_keygen'] as const;
+const SECRET_PUT_KINDS = ['secret', 'ssh_key', 'ssh_keygen', 'share'] as const;
 
 const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
   hello: (p) => {
@@ -1414,9 +1427,9 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     str(p, 'session_id');
     const kind = strictEnum(p, 'kind', SECRET_PUT_KINDS);
     str(p, 'name');
-    if (kind === 'ssh_keygen') {
+    if (kind === 'ssh_keygen' || kind === 'share') {
       if (present(p, 'value') || present(p, 'vault') || present(p, 'vault_field'))
-        throw new ProtoError('secret.put: ssh_keygen takes no value');
+        throw new ProtoError(`secret.put: ${kind} takes no value`);
     } else if (present(p, 'vault')) {
       if (present(p, 'value')) throw new ProtoError('secret.put: a value or a vault entry, not both');
       str(p, 'vault');

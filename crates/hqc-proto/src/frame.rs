@@ -1566,6 +1566,9 @@ pub enum SecretKind {
     SshKey,
     /// A new ed25519 key the worker makes, remembered for the workspace and loaded.
     SshKeygen,
+    /// A secret the agent made: the worker reads `$HQC_SECRETS/<name>` of the running process
+    /// and gives it back in [`SecretOutcome::value`], for the owner and not for the agent.
+    Share,
 }
 
 /// Longest secret value or private key `secret.put` takes, in bytes.
@@ -1613,7 +1616,7 @@ fn check_vault_line(what: &str, s: &str) -> Result<(), String> {
 /// remember?, comment?}` -> `result` [`SecretPutResult`] or `error` (since SPEC 0.147, §5.3). `request_id` equals the
 /// frame `id`. The worker takes it only with `session_secrets`, for a session whose agent runs
 /// now; `value` is the secret (`secret`) or the
-/// private key (`ssh_key`), absent for `ssh_keygen`; instead of `value`, `vault` names the
+/// private key (`ssh_key`), absent for `ssh_keygen` and `share`; instead of `value`, `vault` names the
 /// Vaultwarden (Bitwarden) entry that holds it, which the worker reads itself with `rbw` (only
 /// with `vault` on in its `worker.toml`): exactly one of the two for `secret` and `ssh_key`;
 /// `vault_field`, only with `vault`, names the field of that entry to give instead of its
@@ -1666,6 +1669,10 @@ pub struct SecretOutcome {
     /// The key is kept for the workspace.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remembered: bool,
+    /// `share`: the secret the agent wrote, for the owner's Copy; the hub keeps it in memory
+    /// only and never tells the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<SecretValue>,
 }
 
 /// `workspace.keys {request_id, path}` -> `result` [`WorkspaceKeysResult`] (since SPEC 0.147).
@@ -2812,6 +2819,10 @@ mod tests {
         ),
         (
             "secret.put",
+            include_str!("../examples/wire/hub.secret.put.share.json"),
+        ),
+        (
+            "secret.put",
             include_str!("../examples/wire/hub.secret.put.keygen.json"),
         ),
         (
@@ -2923,6 +2934,10 @@ mod tests {
         (
             "result",
             include_str!("../examples/wire/worker.result.secret.keygen.json"),
+        ),
+        (
+            "result",
+            include_str!("../examples/wire/worker.result.secret.share.json"),
         ),
         (
             "result",
@@ -3623,6 +3638,10 @@ mod tests {
             (
                 include_str!("../examples/wire/hub.secret.put.keygen.json"),
                 include_str!("../examples/wire/worker.result.secret.keygen.json"),
+            ),
+            (
+                include_str!("../examples/wire/hub.secret.put.share.json"),
+                include_str!("../examples/wire/worker.result.secret.share.json"),
             ),
             (
                 include_str!("../examples/wire/hub.workspace.keys.json"),

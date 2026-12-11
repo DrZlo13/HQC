@@ -2095,6 +2095,7 @@ impl Core {
                 compaction: None,
                 model: kept.clone(),
                 goal: None,
+                shared_secret: None,
             })];
             out.extend(kept.map(|m| Action::Emit(AdapterEvent::ModelKept(m))));
             return out;
@@ -3901,6 +3902,7 @@ impl Core {
                 compaction: None,
                 model: None,
                 goal: None,
+                shared_secret: None,
             },
         ))));
         if let Some(path) = v["output_file"].as_str().filter(|p| !p.is_empty()) {
@@ -4071,6 +4073,7 @@ impl Core {
                 compaction,
                 model: None,
                 goal: None,
+                shared_secret: None,
             },
         );
         if let Some(id) = event_id {
@@ -4122,6 +4125,7 @@ impl Core {
                 compaction: None,
                 model: Some(kept.clone()),
                 goal: None,
+                shared_secret: None,
             }),
             Action::Emit(AdapterEvent::ModelKept(kept)),
         ]
@@ -4961,6 +4965,7 @@ pub fn goal_event(session_id: Uuid, g: &GoalRecord) -> Event {
                 duration_ms: g.duration_ms,
                 tokens: g.tokens,
             }),
+            shared_secret: None,
         },
     );
     e.event_id = Event::id_from_claude_record(&g.uuid);

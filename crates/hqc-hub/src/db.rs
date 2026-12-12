@@ -4293,8 +4293,8 @@ pub async fn is_muted(db: &PgPool, user: Uuid, session: Uuid) -> sqlx::Result<bo
     .await
 }
 
-/// The user sends the session an input now: the time is kept and returned, a repeated call
-/// moves it (unlike a mark, which keeps its first time).
+/// The user sends the session an input now, or the session was just made (SPEC §6): the time is
+/// kept and returned, a repeated call moves it (unlike a mark, which keeps its first time).
 pub async fn note_input(db: &PgPool, user: Uuid, session: Uuid) -> sqlx::Result<DateTime<Utc>> {
     sqlx::query_scalar(
         "INSERT INTO session_inputs (user_id, session_id) VALUES ($1, $2)

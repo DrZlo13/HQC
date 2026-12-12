@@ -181,9 +181,9 @@ export interface SessionGroup {
   items: SessionInfo[];
 }
 
-/** When the user last wrote to the session, else when it was made: the time the list orders by.
- *  Opening its chat and an agent's events do not move it; a session the user never wrote to
- *  stands where it appeared. */
+/** `input_at` (the user's last message, else the session's making, by the user or an agent),
+ *  else `created_at`: the time the list orders by. Opening its chat and an agent's events do not
+ *  move it. */
 export function inputAt(s: Pick<SessionInfo, 'input_at' | 'created_at'>): string {
   return s.input_at ?? s.created_at;
 }
@@ -194,9 +194,9 @@ export function byInput(a: SessionInfo, b: SessionInfo): number {
   return Date.parse(inputAt(b)) - Date.parse(inputAt(a)) || b.last_seq - a.last_seq;
 }
 
-/** How long ago the user last wrote to a session (`inputAt`), as the list's groups say it (a row
- *  has no time): today, yesterday, the five days before them, earlier in this month, before
- *  it. */
+/** How long ago the user last wrote to a session or it was made (`inputAt`), as the list's groups
+ *  say it (a row has no time): today, yesterday, the five days before them, earlier in this
+ *  month, before it. */
 export type Recency = 'today' | 'yesterday' | 'week' | 'month' | 'earlier';
 
 export const RECENCY: { id: Recency; label: string }[] = [

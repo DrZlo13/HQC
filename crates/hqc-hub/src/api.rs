@@ -1686,6 +1686,9 @@ async fn insert_session(
         }
         _ => {}
     }
+    // A new session counts as the owner's input (SPEC §6), whoever asked for it: the summary its
+    // `session_created` brings has the time.
+    db::note_input(&app.db, owner, id).await?;
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     events::system(app, &s, "session_created", "Session created").await?;
     Ok(id)
@@ -1809,6 +1812,8 @@ pub async fn new_room(
         }
     }
     let id = db::create_room(&app.db, project.id, owner, title.as_deref(), b.mode, spawn).await?;
+    // A new room counts as the owner's input (SPEC §6), as a new session does.
+    db::note_input(&app.db, owner, id).await?;
     let room = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     events::system(app, &room, "session_created", "Room created").await?;
     for (mut req, system_prompt) in agents {

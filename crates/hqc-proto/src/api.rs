@@ -120,9 +120,11 @@ pub struct Session {
     /// — not muted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted_at: Option<DateTime<Utc>>,
-    /// When the requesting user last sent the session a message through the input route; per
-    /// user. Opening the chat does not move it. The project bar's Recent and the session list
-    /// follow it. Absent — never.
+    /// When the requesting user last sent the session a message through the input route, else
+    /// when the session was made (created, spawned, a room or a fork); per user. Opening the chat
+    /// does not move it. The project bar's Recent and the session list follow it. Absent —
+    /// neither (a session the mirror imported, a worker's service session, one made before the
+    /// hub kept this time and never written to).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_at: Option<DateTime<Utc>>,
     /// When the session was paused (`POST .../pause`, since SPEC 0.160), then, once the hub

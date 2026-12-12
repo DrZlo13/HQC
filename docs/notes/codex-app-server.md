@@ -1,14 +1,16 @@
 # Codex App Server: the protocol hqc speaks (SPEC §8.6)
 
 The worker's Codex adapter (`crates/hqc-worker/src/adapter/codex.rs`) speaks the JSON-RPC
-protocol of `codex app-server` of **Codex 0.172.x** (`SUPPORTED` in the adapter). The protocol is
+protocol of `codex app-server` of **Codex 0.177.x** (`SUPPORTED` in the adapter). The protocol is
 experimental and changes between releases, so the worker refuses another version at its start
 (`hqc-worker` logs it, and `hello` names no `codex`).
 
-The schema of that version is the one published in the Codex repository at the tag
-`rust-v0.172.0`, `codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json`
-(sha256 `0acee8c04a62c5f78c81d89afae41384833043a1908dee07efb22e4de69df46c`). The same file comes
-out of the installed binary:
+The schema of that version is `codex_app_server_protocol.v2.schemas.json` as Codex 0.177.3
+generates it (sha256 `07815987d36dbce253fcbc4d09a1cc1e375c724be0ebd4a7eb42df714cd2d890`), the
+same as the file published in the Codex repository at the tag `rust-v0.177.3`,
+`codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json`.
+The pinned 0.172.0's was `0acee8c04a62c5f78c81d89afae41384833043a1908dee07efb22e4de69df46c`.
+Generate it from the installed binary:
 
 ```sh
 codex app-server generate-json-schema --out /tmp/codex-schema
@@ -18,6 +20,19 @@ shasum -a 256 /tmp/codex-schema/codex_app_server_protocol.v2.schemas.json
 To move to a new Codex version: generate the schema of it, diff it against the one of the
 pinned version for the methods and fields below, adjust the adapter and its fake App Server in
 `adapter/codex/tests.rs`, run the live check (T83), then move `SUPPORTED` and the hash here.
+
+0.172 → 0.177 (SPEC 0.350): nothing the adapter uses changed. New and ignored: `Turn.clientTurnId`, the
+`thread/sample/textDelta` notification, `threadId?` on `account/rateLimits/read`,
+`imageGeneration.imageMetadata`, `promptWellbeingResults` in an agent message's moderation, new
+`PlanType` values; `Model.serviceTiers` (`priority` on the installed models) stays unread. `model/list`
+efforts are free strings (`ReasoningEffort`, as before): the new `persistent` (gpt-6.3-astra) is
+passed through to `hello` like the others. `ApprovalsReviewer`'s default became `auto_review` for
+eligible sessions, which the adapter's explicit `user` overrides. `-c` of `codex app-server` is
+deprecated (the adapter passes `config` in `thread/start`). Checked live on 0.177.3 with a bare
+client: `initialize`, `account/read`, `model/list`, `account/rateLimits/read`, `thread/start`
+(read-only), `turn/start`, a declined `item/commandExecution/requestApproval`,
+`serverRequest/resolved`, `thread/tokenUsage/updated`, `account/rateLimits/updated`,
+`turn/completed`.
 
 ## What the adapter uses
 

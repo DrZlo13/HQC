@@ -492,7 +492,7 @@ describe("the thinking being written (SPEC §6)", () => {
     expect(root.querySelector(".thinking")).toBeNull();
     // Opened, it shows the thinking as its row; the mark is not a pulse for a stored thinking.
     act(() => first.click());
-    expect(root.querySelector(".tool-group-body details.thinking summary")!.textContent).toBe("Thinking · Planning the move.");
+    expect(root.querySelector(".tool-group-body .thinking-text")!.textContent).toContain("Planning the move.");
     expect(first.querySelector(".pulse-dot")).toBeNull();
     // A call joins: the same head element, the usual text, the group still open.
     t.applyAll([call(2, "c1", "Bash", { command: "ls" }), result(3, "c1")]);
@@ -502,6 +502,46 @@ describe("the thinking being written (SPEC §6)", () => {
     expect(first.textContent).not.toContain("Thinking");
     expect(first.getAttribute("aria-expanded")).toBe("true");
     expect(root.querySelectorAll(".tool-group-body details.thinking")).toHaveLength(1);
+  });
+
+  it("folded: a run of thinking only opens straight into each thought's text, a run with calls keeps its folded rows", () => {
+    const t = new Timeline();
+    t.apply(stored(1, "Planning the move."));
+    t.apply(stored(2, "Checking the plan."));
+    const { draw } = show(t, { thinking: "folded" });
+    act(() => root.querySelector<HTMLButtonElement>(".tool-group-head")!.click());
+    expect([...root.querySelectorAll(".tool-group-body details.thinking")].map((d) => (d as HTMLDetailsElement).open)).toEqual([true, true]);
+    expect([...root.querySelectorAll(".tool-group-body .thinking-text")].map((x) => x.textContent!.trim())).toEqual([
+      "Planning the move.",
+      "Checking the plan.",
+    ]);
+    // Each takes reactions as its own message: its text under an element that says whose it is.
+    expect([...root.querySelectorAll(".tool-group-body [data-rx-text]")].map((x) => x.getAttribute("data-rx-text"))).toEqual(["1", "2"]);
+    // A call joins: the text the user reads stays, in the same details, now under its line.
+    const first = root.querySelector<HTMLDetailsElement>(".tool-group-body details.thinking")!;
+    t.applyAll([call(3, "c1", "Bash", { command: "ls" }), result(4, "c1")]);
+    draw();
+    expect(root.querySelector(".tool-group-body details.thinking")).toBe(first);
+    expect(first.open).toBe(true);
+    expect(first.classList.contains("thinking-bare")).toBe(false);
+    expect(first.querySelector(".thinking-text")!.textContent).toContain("Planning the move.");
+  });
+
+  it("folded: a thought drawn closed in a run with a call keeps its line when a request takes the call", () => {
+    const t = new Timeline();
+    t.applyAll([stored(1, "Starting a sampler."), call(2, "c1", "Bash", { command: "cp a b" })]);
+    const { draw } = show(t, { thinking: "folded" });
+    act(() => root.querySelector<HTMLButtonElement>(".tool-group-head")!.click());
+    t.apply(request(3));
+    draw();
+    const thought = root.querySelector<HTMLDetailsElement>(".tool-group-body details.thinking")!;
+    // Bare now, but drawn closed: its line is what shows it, so the rule that hides the line
+    // applies to an open one only.
+    expect(thought.classList.contains("thinking-bare")).toBe(true);
+    expect(thought.open).toBe(false);
+    const css = readFileSync(join(__dirname, "../src/styles.css"), "utf8");
+    expect(css).toMatch(/\.thinking-bare\[open\] > summary \{\s*display: none;/);
+    expect(css).not.toMatch(/\.thinking-bare > summary/);
   });
 
   it("folded: a run of the thinking being written pulses, and stops when it is stored", () => {
@@ -3137,7 +3177,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     expect(bash.kind === "tools" && bash.rows.length).toBe(1);
     expect(ag.kind === "subagent" && [ag.call.seq, ag.result?.seq]).toEqual([3, 6]);
     expect(read.kind === "tools" && read.rows.length).toBe(1);
-    expect(end.kind === "subagent-end" && [end.call.seq, end.end.seq]).toEqual([3, 6]);
+    expect(end.kind === "subagent-end" && [end.call?.seq, end.end.seq]).toEqual([3, 6]);
     expect(tk.kind === "subagent" && tk.result).toBeUndefined();
   });
 
@@ -3435,7 +3475,7 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     // After a restart the CLI reports a subagent cut off by it without its call.
     t.apply(notification(124, undefined, "failed", "b11", "Agent \"Check the board\" failed"));
     const blocks = buildFeed(t.items(), t, "separate");
-    expect(blocks.map((b) => (b.kind === "subagent-end" ? [b.kind, b.call.payload.call_id, b.end.seq] : b.kind))).toEqual([
+    expect(blocks.map((b) => (b.kind === "subagent-end" ? [b.kind, b.call?.payload.call_id, b.end.seq] : b.kind))).toEqual([
       "subagent",
       "subagent",
       ["subagent-end", "ag", 61],
@@ -3614,7 +3654,137 @@ describe("a subagent's card (SPEC §6, since 0.135)", () => {
     );
     show(t);
     expect(root.querySelector(".subagent-end")).toBeNull();
-    expect(root.querySelectorAll("details.line-system-task_notification")).toHaveLength(2);
+    expect(root.querySelectorAll(".line-system-task_notification")).toHaveLength(2);
+  });
+
+  describe("a SendMessage that resumed a stopped subagent", () => {
+    const SEND = { to: "a2f248b", summary: "Re-run the checks", message: "Please **re-run** the checks." };
+    const RESUMED = '{"success":true,"message":"Resuming agent a2f248b","resumedAgentId":"a2f248bcd2616e12c"}';
+    const QUEUED = '{"success":true,"message":"Message queued for delivery to a2f248b"}';
+
+    it("is a subagent card, as a message queued to a running one or sent inline is not", () => {
+      const t = new Timeline();
+      t.apply(call(1, "sm", "SendMessage", SEND));
+      t.apply(answer(2, "sm", RESUMED));
+      t.apply(call(3, "rv", "SendMessage", SEND));
+      t.apply(answer(4, "rv", '{"success":true,"revivedAgentId":"a2f248bcd2616e12c"}'));
+      t.apply(call(5, "q", "SendMessage", SEND));
+      t.apply(answer(6, "q", QUEUED));
+      t.apply(call(7, "in", "SendMessage", SEND));
+      t.apply(answer(8, "in", "plain text answer"));
+      const blocks = buildFeed(t.items(), t, "separate");
+      expect(blocks.map((b) => b.kind)).toEqual(["subagent", "subagent", "tools"]);
+      const [first] = blocks;
+      expect(first.kind === "subagent" && [first.call.seq, first.result?.seq]).toEqual([1, 2]);
+      const group = blocks[2];
+      expect(group.kind === "tools" && group.rows.length).toBe(2);
+      // Its result stands on its card: no row of its own.
+      expect(state(t, "sm")).toEqual({ state: "background" });
+    });
+
+    it("is drawn as 'Agent resumed:' with the message's summary, no type and no chip, and opens the message as Markdown", () => {
+      const t = new Timeline();
+      t.apply(call(1, "sm", "SendMessage", SEND));
+      t.apply(answer(2, "sm", RESUMED));
+      show(t);
+      const card = root.querySelector(".subagent")!;
+      expect(card.querySelector(".subagent-label")!.textContent).toBe("Agent resumed:");
+      expect(onPhone(card.querySelector(".subagent-label")!)).toBe("Agent:");
+      expect(card.querySelector(".subagent-task")!.textContent).toBe(SEND.summary);
+      expect(card.querySelector(".subagent-type")).toBeNull();
+      expect(card.querySelector(".subagent-chip")).toBeNull();
+      expect(card.querySelector(".subagent-state")!.textContent).toBe("In background");
+      act(() => card.querySelector<HTMLButtonElement>(".subagent-head")!.click());
+      expect(card.querySelector(".subagent-prompt strong")!.textContent).toBe("re-run");
+      // The arguments' line of an Agent call (the `to` of the message among them) is not drawn.
+      expect(card.querySelector(".subagent-args")).toBeNull();
+    });
+
+    it("runs while its row is listed, and ends with the notification of its call: a card at the call, wherever the launch is", () => {
+      const t = new Timeline();
+      t.apply(call(1, "sm", "SendMessage", SEND));
+      t.apply(answer(2, "sm", RESUMED));
+      t.apply(live([{ task_id: "a2f248bcd2616e12c", description: "Fix", duration_ms: 1000, call_id: "sm" }]));
+      expect(state(t, "sm")?.state).toBe("running");
+      t.apply(live([]));
+      t.apply(notification(61, "sm", "completed", "a2f248bcd2616e12c", "All checks pass."));
+      const blocks = buildFeed(t.items(), t, "separate");
+      expect(blocks.map((b) => b.kind)).toEqual(["subagent", "subagent-end"]);
+      const end = blocks[1];
+      expect(end.kind === "subagent-end" && [end.call?.seq, end.end.seq, end.first]).toEqual([1, 61, true]);
+      expect(state(t, "sm")).toEqual({ state: "done", ms: 60_000 });
+      show(t);
+      const card = root.querySelector(".subagent-end")!;
+      expect(card.querySelector(".subagent-label")!.textContent).toBe("Agent finished:");
+      expect(card.querySelector(".subagent-task")!.textContent).toBe(SEND.summary);
+      expect(card.querySelector(".subagent-end-peek")!.textContent).toBe("All checks pass.");
+      expect(root.querySelector(".line-system-task_notification")).toBeNull();
+    });
+
+    it("a subagent's notification whose call is not loaded is an end card with no task, one with no usage a task line", () => {
+      const t = new Timeline();
+      const usage = { total_tokens: 1000, tool_uses: 3, duration_ms: 90_000 };
+      t.apply(
+        ev("event.system", (e) => {
+          e.seq = 5;
+          e.ts = at(5);
+          e.payload = { text: "Report body.", code: "task_notification", call_id: "gone", status: "completed", task_id: "a1", usage };
+        }),
+      );
+      t.apply(notification(6, "other", "completed", "b1", "Background command done"));
+      const blocks = buildFeed(t.items(), t, "separate");
+      expect(blocks.map((b) => b.kind)).toEqual(["subagent-end", "task"]);
+      show(t);
+      const card = root.querySelector(".subagent-end")!;
+      expect(card.querySelector(".subagent-label")!.textContent).toBe("Agent finished:");
+      expect(card.querySelector(".subagent-task")).toBeNull();
+      expect(card.querySelector(".subagent-stats")!.textContent).toBe("1.0k tokens · 3 tools · 1m 30s");
+      expect(card.querySelector(".subagent-end-peek")!.textContent).toBe("Report body.");
+    });
+
+    it("a notification with only the agent's id ends the latest start of that agent before it, not the launch it resumed", () => {
+      const t = new Timeline();
+      t.apply(call(1, "ag", "Agent", { ...AGENT, run_in_background: true }));
+      t.apply(answer(2, "ag", "Async agent launched successfully.\nagentId: a2f248bcd2616e12c"));
+      t.apply(notification(10, "ag", "completed", "a2f248bcd2616e12c", "First run."));
+      t.apply(call(20, "sm", "SendMessage", SEND));
+      t.apply(answer(21, "sm", RESUMED));
+      // After a restart the CLI reports the resumed agent stopped, without the call's id.
+      t.apply(notification(50, undefined, "stopped", "a2f248bcd2616e12c", "Cut off."));
+      const blocks = buildFeed(t.items(), t, "separate");
+      expect(blocks.map((b) => b.kind)).toEqual(["subagent", "subagent-end", "subagent", "subagent-end"]);
+      const [, first, , second] = blocks;
+      expect(first.kind === "subagent-end" && [first.call?.payload.call_id, first.end.seq]).toEqual(["ag", 10]);
+      expect(second.kind === "subagent-end" && [second.call?.payload.call_id, second.end.seq]).toEqual(["sm", 50]);
+      expect(state(t, "sm")).toEqual({ state: "stopped", ms: 30_000 });
+      expect(state(t, "ag")).toEqual({ state: "done", ms: 9_000 });
+      show(t);
+      const cards = [...root.querySelectorAll(".subagent-end")];
+      expect(cards.map((c) => c.querySelector(".subagent-task")!.textContent)).toEqual([AGENT.description, SEND.summary]);
+      expect(cards[1].querySelector(".subagent-state")!.textContent).toBe("stopped");
+    });
+
+    it("the notification of a message that was only queued stays a Background task line", () => {
+      const t = new Timeline();
+      t.apply(call(1, "q", "SendMessage", SEND));
+      t.apply(answer(2, "q", QUEUED));
+      // Its run's end carries `usage` as a subagent's does, yet its call is loaded and no subagent's.
+      t.apply(
+        ev("event.system", (e) => {
+          e.seq = 61;
+          e.ts = at(61);
+          e.payload = {
+            text: "Done.",
+            code: "task_notification",
+            call_id: "q",
+            status: "completed",
+            task_id: "a2f248bcd2616e12c",
+            usage: { total_tokens: 1000, tool_uses: 3, duration_ms: 9000 },
+          };
+        }),
+      );
+      expect(buildFeed(t.items(), t, "separate").map((b) => b.kind)).toEqual(["tools", "task"]);
+    });
   });
 
   it("script calls that follow each other fold into one line, one alone is a plain line", () => {
@@ -4638,9 +4808,116 @@ describe("the feed like the Claude Code tab", () => {
     expect(root.querySelector(".msg-agent")).toBeNull();
   });
 
+  it("a task's text of one line is shown whole, wrapping, on a plain line with no fold when there is no output file", () => {
+    const text = 'Background command "Wait for the long build to finish and then print the whole log" completed (exit code 0)';
+    const t = new Timeline();
+    t.apply(system(1, "task_notification", text));
+    show(t);
+    expect(root.querySelector("details.line-system-task_notification")).toBeNull();
+    const line = root.querySelector(".line-system-task_notification")!;
+    expect(line.querySelector(".fold-label")!.textContent).toBe("Background task ·");
+    expect(line.querySelector(".fold-peek")!.textContent).toBe(text);
+    // Whole: the class that lets it wrap (styles.css), not the cut one.
+    expect(line.querySelector(".fold-peek-whole")).not.toBeNull();
+    expect(line.querySelector(".fold-text")).toBeNull();
+    // Its gutter mark is no fold's chevron.
+    expect(root.querySelector(".feed-mark-fold")).toBeNull();
+  });
+
+  it("a task's text of one line with an output file folds, and open shows the file without the text again", () => {
+    const t = new Timeline();
+    t.apply(
+      ev("event.system", (e) => {
+        e.seq = 1;
+        e.payload = { text: 'Background command "x" completed (exit code 0)', code: "task_notification", task_id: "b1" };
+      }),
+    );
+    t.apply(
+      ev("event.attachment", (e) => {
+        e.seq = 2;
+        e.payload = { artifact_id: "a-b1", kind: "text", name: "b1.output" };
+      }),
+    );
+    show(t);
+    const fold = root.querySelector("details.line-system-task_notification")!;
+    expect(fold.querySelector("summary .fold-peek")!.textContent).toBe('Background command "x" completed (exit code 0)');
+    expect(fold.querySelector(".fold-text")).toBeNull();
+    expect(fold.querySelectorAll(".attachment")).toHaveLength(1);
+    expect(root.querySelector(".feed-mark-fold")).not.toBeNull();
+  });
+
+  describe("the output file of a task", () => {
+    const withOutput = (size: number, body: string | Error) => {
+      const t = new Timeline();
+      t.apply(
+        ev("event.system", (e) => {
+          e.seq = 1;
+          e.payload = { text: "Background command done", code: "task_notification", task_id: "b1" };
+        }),
+      );
+      t.apply(
+        ev("event.attachment", (e) => {
+          e.seq = 2;
+          e.payload = { artifact_id: "a-b1", kind: "text", name: "b1.output" };
+        }),
+      );
+      const text = vi.fn(async () => {
+        if (body instanceof Error) throw body;
+        return body;
+      });
+      const artifacts = {
+        meta: vi.fn(async () => ({ id: "a-b1", name: "b1.output", kind: "text", size })),
+        text,
+      } as unknown as ChatActions["artifacts"];
+      return { t, text, artifacts };
+    };
+    const shown = async (t: Timeline, artifacts: ChatActions["artifacts"]) => {
+      show(t, { artifacts });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    it("is shown as raw text, titled Output, when it is 4 KB or less", async () => {
+      const { t, text, artifacts } = withOutput(35, "Background command done\n$ make\n");
+      await shown(t, artifacts);
+      const fold = root.querySelector("details.line-system-task_notification")!;
+      expect(fold.querySelector(".md-code .md-code-lang")!.textContent).toBe("Output");
+      expect(fold.querySelector(".md-code pre")!.textContent).toBe("Background command done\n$ make\n");
+      expect(fold.querySelector(".md-code .btn-copy")).not.toBeNull();
+      expect(fold.querySelector(".card-attachment")).toBeNull();
+      expect(text).toHaveBeenCalledTimes(1);
+    });
+
+    it("stays the attachment's card, its text not loaded, when it is larger", async () => {
+      const { t, text, artifacts } = withOutput(4 * 1024 + 1, "x");
+      await shown(t, artifacts);
+      const fold = root.querySelector("details.line-system-task_notification")!;
+      expect(fold.querySelector(".md-code")).toBeNull();
+      expect(fold.querySelector(".card-attachment .attachment-name")!.textContent).toBe("b1.output");
+      expect(text).not.toHaveBeenCalled();
+    });
+
+    it("says it failed to load", async () => {
+      const { t, artifacts } = withOutput(35, new Error("HTTP 500"));
+      await shown(t, artifacts);
+      expect(root.querySelector("details.line-system-task_notification .error-text")!.textContent).toBe(
+        "Output failed to load: HTTP 500",
+      );
+    });
+  });
+
   it("says how a task ended and what it spent", () => {
     const t = new Timeline();
-    t.apply(ev("event.system.task_notification", withSeq(1)));
+    // A failed notification with `usage` whose call is loaded and is no subagent's (a workflow).
+    t.apply(call(50, "wf", "Workflow", { name: "build" }));
+    t.apply(
+      ev("event.system.task_notification", (e) => {
+        e.seq = 1;
+        e.payload.call_id = "wf";
+        e.payload.status = "failed";
+      }),
+    );
     t.apply(
       ev("event.system.task_notification", (e) => {
         e.seq = 2;
@@ -4654,10 +4931,11 @@ describe("the feed like the Claude Code tab", () => {
         e.seq = 3;
         e.event_id = "0199f3a2-7c10-7000-8000-0000000001d3";
         e.payload.status = "completed";
+        delete e.payload.usage;
       }),
     );
     show(t);
-    const folds = [...root.querySelectorAll("details.line-system-task_notification")];
+    const folds = [...root.querySelectorAll(".line-system-task_notification")];
     expect(folds.map((f) => f.querySelector(".fold-label")!.textContent)).toEqual([
       "Background task failed ·",
       "Background task stopped ·",
@@ -4666,7 +4944,7 @@ describe("the feed like the Claude Code tab", () => {
     expect(folds.map((f) => f.querySelector(".fold-stats")?.textContent ?? null)).toEqual([
       "· 155.3k tokens · 188 tools · 4m 13s",
       null,
-      "· 155.3k tokens · 188 tools · 4m 13s",
+      null,
     ]);
     // A phone: the token count without the word, and the run time (SPEC 0.205).
     expect(onPhone(folds[0].querySelector(".fold-stats")!)).toBe("· 155.3k · 4m 13s");

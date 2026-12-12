@@ -4051,8 +4051,10 @@ button.btn-mode-pill.perm-allow-all:hover,
 }
 
 /* A folded line (a background task's notification, a compaction's summary): its label, and for
-   a task its text on one line; open, the text as Markdown. */
-.line-fold summary {
+   a task its text on one line; open, the text as Markdown. A task's line that has nothing to open
+   (`.line-fold-plain`) is the same row, not clickable. */
+.line-fold summary,
+.line-fold-plain {
   list-style: none;
   display: flex;
   align-items: center;
@@ -4060,6 +4062,8 @@ button.btn-mode-pill.perm-allow-all:hover,
   min-width: 0;
   font-size: 13px;
   color: var(--muted);
+}
+.line-fold summary {
   cursor: pointer;
 }
 .line-fold summary::-webkit-details-marker {
@@ -4101,8 +4105,19 @@ button.btn-mode-pill.perm-allow-all:hover,
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+/* A task's text of one line, whole: it wraps, and the label and the stats stay at its first line. */
+.fold-peek-whole {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.line-fold summary:has(> .fold-peek-whole),
+.line-fold-plain:has(> .fold-peek-whole) {
+  align-items: baseline;
+}
 /* The output file in a task's fold: under the text above it, at the text's indent. */
-.fold-text + .attachment {
+.line-fold > .attachment {
   margin: 10px 0 0 18px;
 }
 
@@ -4506,6 +4521,11 @@ button.btn-mode-pill.perm-allow-all:hover,
 }
 .thinking[open] summary > .icon {
   transform: rotate(90deg);
+}
+/* A row of a run of thinking only: opened with its run, so its line would only repeat the run's.
+   Only while open: a row that became bare after it was drawn closed keeps its line. */
+.thinking-bare[open] > summary {
+  display: none;
 }
 
 /* ---- cards ---- */

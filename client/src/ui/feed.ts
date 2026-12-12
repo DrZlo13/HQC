@@ -45,15 +45,17 @@ export type Block =
    *  between them. */
   | { kind: 'tasks'; key: string; rows: TaskCallRow[] }
   | { kind: 'approval'; key: string; event: EventOf<'approval.request'>; call?: EventOf<'tool.call'> }
-  /** A subagent: a call of `Agent` (`Task` in older Claude Code) and its result. */
+  /** A subagent: a call of `Agent` (`Task` in older Claude Code) and its result, or a
+   *  `SendMessage` that resumed a stopped one in the background. */
   | { kind: 'subagent'; key: string; call: EventOf<'tool.call'>; result?: EventOf<'tool.result'> }
   /** Where a subagent ended: its `task_notification`, or the result of one that ran in the
    *  foreground (`subagentEnd`); `first`: the call's first end, the only one that shows the run
-   *  time (a later one, a SendMessage that continued the subagent, would count from the call). */
+   *  time (a later one, a SendMessage that continued the subagent, would count from the call).
+   *  `call`: absent for a notification of a subagent whose call is not loaded (an older page). */
   | {
       kind: 'subagent-end';
       key: string;
-      call: EventOf<'tool.call'>;
+      call?: EventOf<'tool.call'>;
       end: EventOf<'system'> | EventOf<'tool.result'>;
       first: boolean;
     }
@@ -159,22 +161,18 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
     group = null;
   };
   const rel = relays(items, timeline);
-  // The `Agent` calls of background launches by the `agentId` their results name.
+  // The latest start of each subagent so far, by its `agentId`: the `Agent` call of a background
+  // launch, or the `SendMessage` that resumed it, as their results name it. A notification of the
+  // agent without a call id belongs to the start before it.
   const launches = new Map<string, EventOf<'tool.call'>>();
-  for (const it of items) {
-    if (it.kind !== 'event' || it.event.type !== 'tool.result') continue;
-    const call = timeline.callFor(it.event.payload.call_id);
-    const agentId = launchedAgent(it.event);
-    if (call && subagentTool(call.payload.tool) && agentId) launches.set(agentId, call);
-  }
   // The calls whose subagent has an end card already.
   const ended = new Set<string>();
   // The task lines, by the name of the output file the worker uploads for them.
   const tasks = new Map<string, Extract<Block, { kind: 'task' }>>();
-  const end = (key: string, call: EventOf<'tool.call'>, e: EventOf<'system'> | EventOf<'tool.result'>) => {
+  const end = (key: string, call: EventOf<'tool.call'> | undefined, e: EventOf<'system'> | EventOf<'tool.result'>) => {
     close();
-    out.push({ kind: 'subagent-end', key, call, end: e, first: !ended.has(call.payload.call_id) });
-    ended.add(call.payload.call_id);
+    out.push({ kind: 'subagent-end', key, call, end: e, first: !call || !ended.has(call.payload.call_id) });
+    if (call) ended.add(call.payload.call_id);
   };
   const turnEnd = timeline.lastTurnEnd();
   // A request's card; it takes the call it is for out of the run of calls before it.
@@ -213,6 +211,11 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
       continue;
     }
     const e = it.event;
+    if (e.type === 'tool.result') {
+      const call = timeline.callFor(e.payload.call_id);
+      const agentId = call && startedAgent(call, e);
+      if (call && agentId) launches.set(agentId, call);
+    }
     if (hidden(e) || rel.inside.has(e.seq!) || rel.folded.has(e.seq!)) continue;
     switch (e.type) {
       case 'tool.call':
@@ -222,10 +225,13 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
           out.push({ kind: 'sent', key: it.key, call: e, result: timeline.resultFor(e.payload.call_id) });
           continue;
         }
-        if (e.type === 'tool.call' && subagentTool(e.payload.tool)) {
-          close();
-          out.push({ kind: 'subagent', key: it.key, call: e, result: timeline.resultFor(e.payload.call_id) });
-          continue;
+        if (e.type === 'tool.call') {
+          const result = timeline.resultFor(e.payload.call_id);
+          if (subagentCall(e, result)) {
+            close();
+            out.push({ kind: 'subagent', key: it.key, call: e, result });
+            continue;
+          }
         }
         if (e.type === 'tool.result') {
           const call = timeline.callFor(e.payload.call_id);
@@ -361,7 +367,18 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
         if (p.code !== 'task_notification') break;
         const byCall = p.call_id === undefined ? undefined : timeline.callFor(p.call_id);
         const call =
-          byCall && subagentTool(byCall.payload.tool) ? byCall : p.task_id === undefined ? undefined : launches.get(p.task_id);
+          byCall && subagentCall(byCall, timeline.resultFor(byCall.payload.call_id))
+            ? byCall
+            : p.task_id === undefined
+              ? undefined
+              : launches.get(p.task_id);
+        // A subagent's notification carries `usage` (Claude Code 2.1.325: a failed dynamic workflow's
+        // too, never a command's), so one that has it and whose call is not loaded at all (it is on
+        // an older page) is taken for a subagent's end.
+        if (!call && byCall === undefined && p.usage && SUBAGENT_ENDS.has(p.status ?? '')) {
+          end(it.key, undefined, e);
+          continue;
+        }
         if (!call || !SUBAGENT_ENDS.has(p.status ?? '')) {
           close();
           const line: Extract<Block, { kind: 'task' }> = { kind: 'task', key: it.key, event: e, files: [] };
@@ -442,9 +459,45 @@ export function artifactPage(tool: string, r: EventOf<'tool.result'>['payload'] 
   return at.length === 1 ? at[0][1] : undefined;
 }
 
+/** Whether a background task's text is one line, which its line shows whole. */
+export function taskOneLine(text: string): boolean {
+  return !text.trim().includes('\n');
+}
+
+/** Whether a background task's line folds: its text runs over several lines, or the worker
+ *  uploaded its output file. One line of text with no file is just that line. */
+export function taskFolds(text: string, files: readonly unknown[]): boolean {
+  return files.length > 0 || !taskOneLine(text);
+}
+
 /** `Agent` (`Task` in older Claude Code): the tool that starts a subagent. */
 export function subagentTool(tool: string): boolean {
   return tool === 'Agent' || tool === 'Task';
+}
+
+/** The id of the stopped subagent that a `SendMessage` resumed in the background, which its
+ *  result names (`resumedAgentId`, else `revivedAgentId`). A message queued to a running
+ *  subagent, or answered inline, names none. */
+export function resumedAgent(result: EventOf<'tool.result'> | undefined): string | undefined {
+  const read = result && !result.payload.error ? cutJson(result.payload.result_preview) : undefined;
+  if (!read || !isRecord(read.value)) return undefined;
+  const { resumedAgentId, revivedAgentId } = read.value;
+  const id = typeof resumedAgentId === 'string' ? resumedAgentId : revivedAgentId;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+/** Whether `call` starts a subagent run: an `Agent` call, or a `SendMessage` whose `result`
+ *  says it resumed one. */
+export function subagentCall(call: EventOf<'tool.call'>, result: EventOf<'tool.result'> | undefined): boolean {
+  return subagentTool(call.payload.tool) || (call.payload.tool === 'SendMessage' && resumedAgent(result) !== undefined);
+}
+
+/** What a subagent call is for, as its cards show it: an `Agent` call's `description`, a resuming
+ *  `SendMessage`'s `summary`; empty when it has none. */
+export function subagentTask(call: EventOf<'tool.call'>): string {
+  const args = callArgs(call.payload.args_preview);
+  const task = subagentTool(call.payload.tool) ? args.description : args.summary;
+  return typeof task === 'string' ? task : '';
 }
 
 /** Where a subagent is: `running` (`live`: its row above the input, when the runtime lists
@@ -466,14 +519,15 @@ const SUBAGENT_ENDS = new Map<string, SubagentState['state']>([
 
 /** The state of the subagent of `call`: running while `subagents.live` lists it; else as the
  *  first `system task_notification` of the call says it ended (one of the call by its
- *  `call_id`, else one with the `task_id` that the result of a background launch names as
- *  `agentId`: after a restart the CLI reports the subagent without the call; a later one, a
- *  SendMessage that continued the subagent, is not its end), after the call for as long as
- *  between them; else by its result: the CLI's answer for a subagent the user
- *  stopped ("[Request interrupted…") is stopped, another error failed, `run_in_background`
- *  or the CLI's answer for a subagent sent or moved to the background ("Async agent
- *  launched…") is in the background, any other is done, after the call for as long as between
- *  them (else the result's `duration_ms`); running without one. */
+ *  `call_id`, else the first after the call with the `task_id` that the result of a background
+ *  launch or of a resuming SendMessage names as `agentId`: after a restart the CLI reports the
+ *  subagent without the call; a later one, a SendMessage that continued the subagent, is not its
+ *  end), after the call for as long as between them; else by its result: the CLI's answer for a
+ *  subagent the user stopped ("[Request interrupted…") is stopped, another error failed,
+ *  `run_in_background` or the CLI's answer for a subagent sent or moved to the background
+ *  ("Async agent launched…") is in the background, as is the result of a SendMessage that resumed
+ *  one, any other is done, after the call for as long as between them (else the result's
+ *  `duration_ms`); running without one. */
 export function subagentState(
   call: EventOf<'tool.call'>,
   result: EventOf<'tool.result'> | undefined,
@@ -482,13 +536,17 @@ export function subagentState(
   const id = call.payload.call_id;
   const live = timeline.liveAgents.find((a) => a.call_id === id);
   if (live) return { state: 'running', live };
-  const end = timeline.taskEnd(id, launchedAgent(result));
+  const end = timeline.taskEnd(id, startedAgent(call, result), call.seq);
   const ended = end && SUBAGENT_ENDS.get(end.payload.status ?? '');
   if (end && ended) return { state: ended, ms: between(call.ts, end.ts) };
   if (!result) return { state: 'running' };
   const r = result.payload;
   if (r.error) return { state: interrupted(r) ? 'stopped' : 'failed' };
-  if (callArgs(call.payload.args_preview).run_in_background === true || r.result_preview.startsWith(LAUNCHED))
+  if (
+    !subagentTool(call.payload.tool) ||
+    callArgs(call.payload.args_preview).run_in_background === true ||
+    r.result_preview.startsWith(LAUNCHED)
+  )
     return { state: 'background' };
   return { state: 'done', ms: between(call.ts, result.ts) ?? r.duration_ms };
 }
@@ -500,6 +558,13 @@ const LAUNCHED = 'Async agent launched';
  *  Markdown on the end card); a background launch's result only says it was launched. */
 export function foregroundEnd(call: EventOf<'tool.call'>, result: EventOf<'tool.result'>): boolean {
   return subagentTool(call.payload.tool) && !result.payload.result_preview.startsWith(LAUNCHED);
+}
+
+/** The agent that the result of a start call names: an `Agent` call's background launch
+ *  (`launchedAgent`), a `SendMessage`'s resumed agent (`resumedAgent`); none for any other call. */
+function startedAgent(call: EventOf<'tool.call'>, result: EventOf<'tool.result'> | undefined): string | undefined {
+  if (subagentTool(call.payload.tool)) return launchedAgent(result);
+  return call.payload.tool === 'SendMessage' ? resumedAgent(result) : undefined;
 }
 
 /** The `agentId` that the result of a background launch names. Only a launch's: the CLI names
@@ -524,14 +589,14 @@ function interrupted(r: EventOf<'tool.result'>['payload']): boolean {
 }
 
 /** How a subagent ended at `end`: by its notification's `status`, or by its result (an error
- *  that says the request was interrupted is stopped, another failed, else done); `ms`: from
- *  the call to the end; `text`: the notification's text, or the result's (an error's
+ *  that says the request was interrupted is stopped, another failed, else done); `ms`: from the
+ *  call to the end, else (no call loaded) the run time the notification's `usage` says; `text`: the notification's text, or the result's (an error's
  *  `error_text`). */
 export function subagentEnd(
-  call: EventOf<'tool.call'>,
+  call: EventOf<'tool.call'> | undefined,
   end: EventOf<'system'> | EventOf<'tool.result'>,
 ): { state: 'done' | 'failed' | 'stopped'; ms?: number; text: string } {
-  const ms = between(call.ts, end.ts);
+  const ms = call ? between(call.ts, end.ts) : end.type === 'system' ? end.payload.usage?.duration_ms : undefined;
   if (end.type === 'system') {
     const state = SUBAGENT_ENDS.get(end.payload.status ?? '');
     return { state: state === 'failed' || state === 'stopped' ? state : 'done', ms, text: end.payload.text };

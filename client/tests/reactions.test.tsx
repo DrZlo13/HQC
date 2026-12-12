@@ -437,6 +437,8 @@ describe('in the chat', () => {
   describe('on a thinking and on a subagent\'s report', () => {
     const THINK = 'Weighing the glaze against the second firing.';
     const REPORT = 'The report says the kiln held its temperature.';
+    // A task's line shows a text of one line whole, with no open text to react on.
+    const TASK_REPORT = `${REPORT}\n\nThe second firing is next.`;
     const call = (seq: number, callId: string, tool: string, args: object) =>
       ev('event.tool.call', seq, (e) => (e.payload = { call_id: callId, tool, args_preview: JSON.stringify(args) }));
     const result = (seq: number, callId: string, text: string) =>
@@ -504,6 +506,19 @@ describe('in the chat', () => {
       expect($('.tool-group-body .thinking-text .rx-tint')!.textContent).toBe('glaze');
     });
 
+    it('takes a piece of a thinking inside a folded run of thinking only, which opens straight into its text', async () => {
+      geometry();
+      const { app, api } = setup({ history: asked });
+      Object.assign(app, { thinkingName: () => 'folded' });
+      await mount(app);
+      await act(async () => void $('.tool-group-head')!.click());
+      await select(textNode(THINK, '.tool-group-body .thinking-text'), 13, 18);
+      expect(panel()).not.toBeNull();
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ seq: 3, quote: 'glaze' });
+      expect($('.tool-group-body .thinking-text .rx-tint')!.textContent).toBe('glaze');
+    });
+
     it('takes a piece of the open text of the end card of a background subagent, and of a foreground one by its result', async () => {
       geometry();
       for (const [history, seq] of [
@@ -526,7 +541,7 @@ describe('in the chat', () => {
 
     it('takes a piece of the open text of a background task\'s line whose subagent call is not loaded', async () => {
       geometry();
-      const { app, api } = setup({ history: [said(1, 'Go'), note(2, REPORT)] });
+      const { app, api } = setup({ history: [said(1, 'Go'), note(2, TASK_REPORT)] });
       await mount(app);
       expect($('details.line-system-task_notification[data-rx-seq]')).not.toBeNull();
       // Closed: the text is in the DOM, off the screen, and takes no reaction.
@@ -598,9 +613,22 @@ describe('in the chat', () => {
         expect(range.startContainer.parentElement!.closest('.thinking-text'), 'in the thinking').not.toBeNull();
       });
 
+      it('opens a folded run of thinking only to the quote in the thought', async () => {
+        const set = highlights();
+        const { app } = setup({ history: [...asked, react(3, 'glaze', quoteKey('Weighing the ').length, 10)] });
+        Object.assign(app, { thinkingName: () => 'folded' });
+        await mount(app);
+        expect($('.tool-group-body')).toBeNull();
+        await act(async () => void $('.rx-frag')!.click());
+        expect($('.tool-group-body .thinking[open]'), 'run and thinking opened').not.toBeNull();
+        const range = set['quote-jump'][0];
+        expect(range.toString()).toBe('glaze');
+        expect(range.startContainer.parentElement!.closest('.thinking-text'), 'in the thinking').not.toBeNull();
+      });
+
       it('opens a task line and a thinking of its own', async () => {
         const set = highlights();
-        const { app } = setup({ history: [said(1, 'Go'), note(2, REPORT), ev('event.agent.thinking', 3, (e) => (e.payload.text = THINK)), react(2, 'report', quoteKey('The ').length), react(3, 'glaze', quoteKey('Weighing the ').length, 10)] });
+        const { app } = setup({ history: [said(1, 'Go'), note(2, TASK_REPORT), ev('event.agent.thinking', 3, (e) => (e.payload.text = THINK)), react(2, 'report', quoteKey('The ').length), react(3, 'glaze', quoteKey('Weighing the ').length, 10)] });
         await mount(app);
         const frags = [...root.querySelectorAll<HTMLElement>('.rx-frag')];
         await act(async () => void frags[0].click());

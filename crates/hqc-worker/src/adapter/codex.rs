@@ -65,9 +65,9 @@ use crate::config::{CodexConfig, Config, StartSpec};
 use crate::permissions::Policy;
 
 /// The Codex versions this worker speaks the App Server protocol of: `[from, to)`.
-pub const SUPPORTED: ((u32, u32, u32), (u32, u32, u32)) = ((0, 172, 0), (0, 173, 0));
+pub const SUPPORTED: ((u32, u32, u32), (u32, u32, u32)) = ((0, 177, 0), (0, 178, 0));
 
-/// Whether `version` (`0.172.0`) is one [`SUPPORTED`].
+/// Whether `version` (`0.177.0`) is one [`SUPPORTED`].
 pub fn supported(version: &str) -> bool {
     let n: Vec<u32> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
     let v = (

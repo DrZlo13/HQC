@@ -1,4 +1,4 @@
-//! The Codex adapter against a fake App Server over in-memory pipes (schema of Codex 0.172.0).
+//! The Codex adapter against a fake App Server over in-memory pipes (schema of Codex 0.177.3).
 
 use std::collections::HashMap;
 use std::io;
@@ -114,8 +114,8 @@ impl Spawner for FakeCodex {
                                 .as_str()
                                 .unwrap_or("")
                                 .to_string();
-                            send(&mut out, reply(json!({"turn": {"id": tid, "items": [], "status": "inProgress"}}))).await;
-                            send(&mut out, note("turn/started", json!({"threadId": "th1", "turn": {"id": tid, "items": [], "status": "inProgress"}}))).await;
+                            send(&mut out, reply(json!({"turn": {"id": tid, "clientTurnId": null, "rootTurnId": tid, "items": [], "itemsView": "notLoaded", "status": "inProgress"}}))).await;
+                            send(&mut out, note("turn/started", json!({"threadId": "th1", "turn": {"id": tid, "clientTurnId": null, "rootTurnId": tid, "items": [], "itemsView": "notLoaded", "status": "inProgress"}}))).await;
                             if let Some(rest) = text.strip_prefix("runat ") {
                                 // `runat <cwd> <command>`: an approval with that `cwd`.
                                 let (cwd, cmd) = rest.split_once(' ').unwrap();
@@ -358,10 +358,34 @@ async fn started(
 
 #[test]
 fn only_the_pinned_versions_are_spoken() {
-    assert!(supported("0.172.0"));
-    assert!(supported("0.172.3"));
-    assert!(!supported("0.171.9"));
-    assert!(!supported("0.173.0"));
+    assert!(supported("0.177.0"));
+    assert!(supported("0.177.3"));
+    assert!(!supported("0.176.9"));
+    assert!(!supported("0.172.0"));
+    assert!(!supported("0.178.0"));
+}
+
+/// `model/list` of 0.177.3: efforts are free strings (`persistent` is new) and pass through as
+/// they come; `serviceTiers` and the rest are not read.
+#[test]
+fn the_model_list_passes_any_effort_through() {
+    let models = json!({"data": [
+        {"id": "gpt-6.3-astra", "model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra",
+         "isDefault": true, "hidden": false, "defaultReasoningEffort": "medium",
+         "defaultServiceTier": null, "serviceTiers": [{"id": "priority"}],
+         "supportedReasoningEfforts": [
+            {"reasoningEffort": "high", "description": "h"},
+            {"reasoningEffort": "persistent", "description": "p"}]},
+        {"id": "old", "model": "old", "displayName": "Old", "isDefault": false, "hidden": true,
+         "supportedReasoningEfforts": []}
+    ]});
+    assert_eq!(
+        model_list(&models),
+        vec![
+            json!({"id": "gpt-6.3-astra", "name": "GPT-6.3-Astra", "default": true,
+                    "efforts": ["high", "persistent"]})
+        ]
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.349, 2026-12-11. Status: the architecture agreed after six reviews and a survey of
+Version 0.350, 2026-12-12. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -8250,7 +8250,7 @@ session** in its working folder with the workspace environment (§14): a process
 session's environment, ssh-agent and MCP check (§7.2), a wedged one stalls one session only, and
 each start reads the current sign-in. JSON-RPC over stdio, one message per line, without a
 `"jsonrpc"` field, read as plain JSON. The protocol is experimental: the worker speaks the one
-of Codex 0.172.x, checks `codex --version` at its start and offers no Codex for another version;
+of Codex 0.177.x (since 0.350; 0.172.x before), checks `codex --version` at its start and offers no Codex for another version;
 `docs/notes/codex-app-server.md` holds the pinned schema's hash and what the adapter uses. A
 session is `runtime: codex`; `[codex]` of `worker.toml` names the binary, and Codex runs in every
 folder (since 0.338). At its start the
@@ -8341,7 +8341,7 @@ without it while `status` is `rejected` does not clear it (an absent value keeps
 worker reads `account/rateLimits/read` and sends its whole answer in place of what it merged, so
 `rejected` goes once Codex's own state no longer names a reached limit.
 
-Subagents (since 0.345): Codex 0.172 runs a subagent as a thread of its own on the same App Server,
+Subagents (since 0.345): Codex (seen on 0.172) runs a subagent as a thread of its own on the same App Server,
 and the connection gets that thread's notifications and requests too (they carry its
 `threadId`); the session's thread gets `subAgentActivity` items for it (and `collabAgentToolCall`
 for a `wait`, not shown). `started` (its `id` is
@@ -11177,6 +11177,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.349 → 0.350 (Codex 0.177.x)
+Codex updates itself, and the installed one moved to 0.177.3: the worker, pinned to 0.172.x,
+would offer no Codex after its next restart. §8.6: the worker speaks the App Server of Codex
+0.177.x (`SUPPORTED` `[0.177.0, 0.178.0)`). The schema diff against 0.172.0 touches nothing the
+adapter uses (`docs/notes/codex-app-server.md` lists what is new and ignored, and the new hash);
+the new reasoning effort `persistent` passes through `hello`'s model list like any other, and
+service tiers stay unused. Checked live on 0.177.3 with a bare App Server client (a thread, a turn,
+a declined command approval, usage, limits); the adapter's own live run (T83) is still open. Worker
+only: protocol, hub and client are unchanged.
+
 ### 0.348 → 0.349 (a spawned session takes the caller's mode)
 Owner's decision, part of the security cleanup (0.333–0.338): everyone runs agents in `auto`, and
 a session `hqc_spawn` or `hqc_room` started always in `ask` (since 0.42, T38) cost a manual switch

@@ -1441,8 +1441,8 @@ machine as above; the next message starts it again.
 ### 2.6.2 Codex
 
 OpenAI's Codex runs as `codex app-server`, one process per session (SPEC §8.6), on the owner's
-ChatGPT plan. The worker speaks the App Server of **Codex 0.172.x** only: install exactly that
-version (`npm i -g @openai/codex@0.172` or the release binary), and sign in **on the machine**:
+ChatGPT plan. The worker speaks the App Server of **Codex 0.177.x** only: install exactly that
+version (`npm i -g @openai/codex@0.177` or the release binary), and sign in **on the machine**:
 `codex login --device-auth` (device codes must be enabled in ChatGPT's security settings; it
 prints a link and a code to open on any device), or sign in elsewhere and copy `~/.codex/auth.json`
 (treat it like a password). Then:

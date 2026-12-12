@@ -1560,6 +1560,7 @@ export type PatchProject = {
 
 export type PatchSchedule = {
   enabled?: boolean | null,
+  message?: string | null,
 };
 
 export type PatchWorkspace = {

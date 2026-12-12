@@ -134,6 +134,19 @@ fn check_cron(cron: &Cron, tz: Tz, now: DateTime<Utc>) -> Result<DateTime<Utc>, 
     Ok(first)
 }
 
+/// The checks of a schedule's text, on create and on change.
+fn check_message(message: &str) -> Result<(), Refused> {
+    if message.trim().is_empty() {
+        return Err(Refused::Invalid("message is empty".into()));
+    }
+    if message.len() > MAX_MESSAGE {
+        return Err(Refused::Invalid(format!(
+            "message is longer than {MAX_MESSAGE} bytes"
+        )));
+    }
+    Ok(())
+}
+
 /// What a new schedule asks for, before the checks.
 struct NewSchedule {
     session_id: Uuid,
@@ -189,14 +202,7 @@ async fn create(
     if let Some(row) = row(app, id).await? {
         return Ok(row);
     }
-    if n.message.trim().is_empty() {
-        return Err(Refused::Invalid("message is empty".into()));
-    }
-    if n.message.len() > MAX_MESSAGE {
-        return Err(Refused::Invalid(format!(
-            "message is longer than {MAX_MESSAGE} bytes"
-        )));
-    }
+    check_message(&n.message)?;
     let tz = parse_tz(&n.timezone).map_err(Refused::Invalid)?;
     let now = app.clock.now();
     let next_run = match (&n.cron, n.at) {
@@ -524,8 +530,9 @@ pub async fn create_api(
     Ok((StatusCode::CREATED, Json(r.to_api())))
 }
 
-/// `PATCH /api/schedules/{id}` {enabled?}: pause or resume. A `cron` resumed runs next
-/// after now: the runs it missed while paused are not sent.
+/// `PATCH /api/schedules/{id}` {enabled?, message?}: pause, resume, or replace the text
+/// (`400` for a text that `create` would refuse; nothing is written then). A `cron` resumed
+/// runs next after now: the runs it missed while paused are not sent.
 pub async fn patch(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -533,7 +540,18 @@ pub async fn patch(
     Json(b): Json<PatchSchedule>,
 ) -> ApiResult<Json<Schedule>> {
     let r = own_schedule(&app, &user, id).await?;
-    if let Some(enabled) = b.enabled.filter(|e| *e != r.enabled) {
+    let enabled = b.enabled.filter(|e| *e != r.enabled);
+    let message = b.message.filter(|m| *m != r.message);
+    if let Some(m) = &message {
+        check_message(m).map_err(Refused::api)?;
+    }
+    if enabled.is_none() && message.is_none() {
+        return Ok(Json(r.to_api()));
+    }
+    // One transaction, so a run the cron loop sends in between never sees a resumed schedule
+    // with its old text.
+    let mut tx = app.db.begin().await?;
+    if let Some(enabled) = enabled {
         let next_run = match (&r.cron, enabled) {
             (Some(_), true) => r.next_after(app.clock.now()),
             _ => r.next_run,
@@ -545,11 +563,20 @@ pub async fn patch(
         .bind(id)
         .bind(enabled)
         .bind(next_run)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
         tracing::info!(%id, enabled, "schedule changed");
-        changed(&app, r.session_id).await;
     }
+    if let Some(m) = message {
+        sqlx::query("UPDATE scheduled_messages SET message = $2, updated_at = now() WHERE id = $1")
+            .bind(id)
+            .bind(m)
+            .execute(&mut *tx)
+            .await?;
+        tracing::info!(%id, "schedule text changed");
+    }
+    tx.commit().await?;
+    changed(&app, r.session_id).await;
     Ok(Json(own_schedule(&app, &user, id).await?.to_api()))
 }
 

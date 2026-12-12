@@ -6,9 +6,9 @@ experimental and changes between releases, so the worker refuses another version
 (`hqc-worker` logs it, and `hello` names no `codex`).
 
 The schema of that version is `codex_app_server_protocol.v2.schemas.json` as Codex 0.177.3
-generates it (sha256 `07815987d36dbce253fcbc4d09a1cc1e375c724be0ebd4a7eb42df714cd2d890`); the
-Codex repository publishes the same file at the tag `rust-v0.177.3`,
-`codex-rs/app-server-protocol/schema/json/` **[verify that the published file has this hash]**.
+generates it (sha256 `07815987d36dbce253fcbc4d09a1cc1e375c724be0ebd4a7eb42df714cd2d890`), the
+same as the file published in the Codex repository at the tag `rust-v0.177.3`,
+`codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json`.
 The pinned 0.172.0's was `0acee8c04a62c5f78c81d89afae41384833043a1908dee07efb22e4de69df46c`.
 Generate it from the installed binary:
 

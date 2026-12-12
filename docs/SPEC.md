@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.352, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
+Version 0.353, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -201,8 +201,8 @@ it `separate`.
 
 `project_sort` (since 0.114, hub migration `0040_project_sort`) — the order of the project
 bar: `custom` (default; the user's own, `PUT /api/me/project_order`, §6) | `name` (by the shown
-name) | `recent` (by the user's last input to a session of the project, since 0.348: §3
-SessionInput, §6), the favorite projects
+name) | `recent` (by the user's last input to a session of the project, since 0.348, or the newest
+session made in it, since 0.353: §3 SessionInput, §6), the favorite projects
 first in each; the same on every device of the user (`PATCH /api/me`). The hub stores it and
 keeps `GET /api/projects` in the user's own order; the client sorts by it, and until
 `/api/me` answers uses the one last shown on this device (`hqc.projectSort`), without it
@@ -574,15 +574,20 @@ object and `session.summary` carry `muted_at?` (the row's `created_at`) for the 
 What a mute changes: §16 (the pushes), §6 (the row, the shared unread marks).
 
 ### SessionInput
-Since 0.348: `user_id`, `session_id`, `at` — the last time the user sent the session a message;
-one table `session_inputs` (hub migration `0079`), a row goes with its user or session. The hub
-sets `at` to now on the user's message (`POST /api/sessions/{id}/input`, before the message is
-stored, so its `session.summary` carries the new time); nothing else moves it: not opening the
-chat or reading it, not an agent's event, not a message the hub or a schedule writes for the
-user, not an agent's `hqc_api` (the input route is closed to it, §7). The time is the user's own
+Since 0.348: `user_id`, `session_id`, `at` — the last time the user sent the session a message,
+else (since 0.353) the time the session was made; one table `session_inputs` (hub migration
+`0079`), a row goes with its user or session. The hub sets `at` to now on the user's message (`POST
+/api/sessions/{id}/input`, before the message is stored, so its `session.summary` carries the new
+time) and, since 0.353, for its owner, on a new session: one the client makes (`POST
+/api/projects/{id}/sessions`), a room and each of its agents' sessions, a fork, one an agent's
+`hqc_spawn` or `hqc_room` makes; a session the mirror imports or a worker's service session gets
+none. Nothing else moves it: not opening the chat or reading it, not an agent's event, not a
+message the hub or a schedule writes for the user, not an agent's `hqc_api` other than its fork,
+a new session as above (the input route is closed to it, §7). The time is the user's own
 and does not touch the session's `updated_at`. The session object and `session.summary` carry
 `input_at?` (the row's `at`) for the requesting user. The project bar's Recent and the session
-list order by it (§6), so neither moves on an agent's reply nor on a click that opens a chat:
+list order by it (§6), so a new session puts its project on top, and neither moves on an agent's
+reply nor on a click that opens a chat:
 opening does not count, since a click on a project tile opens its last session and would move the
 tile, and a click on a row the row, under the pointer. The migration starts each row at the
 user's last message the input route stored (`payload.human`, since 0.219), not a fork's copy of
@@ -3268,11 +3273,12 @@ and put back if the hub refuses): Custom is the hub's order (`PUT /api/me/projec
 the shown names, Recent the newest `input_at` (since 0.348; before, `updated_at`, which every
 event of a session moves, so the bar reordered on every agent's reply) among the project's listed
 sessions (not archived, not a service session): a project goes to the top when the user writes to
-one of its sessions, on any of the user's clients (`session.summary` brings the time); opening a
-session or clicking the tile does not move it, nor does an agent's work, also not a session an
-agent starts; the projects the user never wrote to after them, the newest project first; the starred projects first in each. Its "Reorder…" (since 0.64) arranges the user's own
-order whichever is shown: the tiles are dragged (or moved with ↑/↓ when focused) instead of
-opened, ✓ stores the order with `PUT /api/me/project_order` and switches the bar to Custom, ✕
+one of its sessions or (since 0.353) a session is made in it, by the user or an agent, on any of
+the user's clients (`session.summary` brings the time); opening a session or clicking the tile
+does not move it, nor does an agent's work; the projects without such a session after them, the
+newest project first; the starred projects first in each. Its "Reorder…" (since 0.64) arranges the
+user's own order whichever is shown: the tiles are dragged (or moved with ↑/↓ when focused)
+instead of opened, ✓ stores the order with `PUT /api/me/project_order` and switches the bar to Custom, ✕
 drops it. A right click on a project (or the menu key) opens the project's menu: Open in new tab,
 Add to (Remove from) favorites, then the end it shares with "⋯" in the session column's head
 (below): Project settings…, Archive project (Restore for an archived one) and Delete project…,
@@ -3441,8 +3447,9 @@ The session list (since 0.53, T50): State / Recent / Custom of the column head's
 you / Running and then the idle sessions by how long ago the user wrote to them, "Idle · Today", "Idle
 · Yesterday", "Idle · Last 7 days", "Idle · This month", "Idle · Earlier"; Recent Today /
 Yesterday / Last 7 days / This month / Earlier; inside a group the latest first; since 0.348 the
-time is the session's `input_at` (§3 SessionInput), else its `created_at` (a session the user
-never wrote to stands where it appeared), not `updated_at`, which every event moves, so the
+time is the session's `input_at` (§3 SessionInput: the user's last message, else, since 0.353,
+its making),
+else its `created_at`, not `updated_at`, which every event moves, so the
 sessions at work no longer change places on every reply, and opening a session leaves its row
 where it is; Custom is one list in the saved order; empty
 groups are left out, none is collapsed; since 0.102 an `idle` session whose subagents still work
@@ -4444,7 +4451,8 @@ until it is closed there.
 `archive` and `DELETE` give `409 system_session`, `PATCH auto_approve: true` gives `403`.
 `state`, `queue_len` (§17.1), `last_read_seq` and `unread` are computed for the requesting
 user, as are `favorite_at?`, (since 0.344) `muted_at?`: when the user muted it (§3 SessionMute),
-and (since 0.348) `input_at?`: when the user last sent it a message (§3 SessionInput).
+and (since 0.348) `input_at?`: when the user last sent it a message, else (since 0.353) when it
+was made (§3 SessionInput).
 `commands` (since 0.28, T27) — the session's slash commands as the worker last reported them
 (`session.state.commands`, §5.4), absent until a process of the session has reported a list. It
 is not in `session.summary`: the client fetches the session object when it opens an idle chat
@@ -11206,6 +11214,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.352 → 0.353 (a new session lifts its project)
+Since 0.348 only the user's own message set `input_at`, so a session an agent made with
+`hqc_spawn` after the user picked "New session" in its question left its project where it was in
+Recent. §3 SessionInput, §6: a new session gets the time for its owner before its
+`session_created` — one the client makes, a room and its agents' sessions, a fork, one an agent's
+`hqc_spawn` or `hqc_room` makes; a session the mirror imports and a worker's service session get
+none. Migration `0079` is unchanged: a session made before 0.353 and never written to stays
+without one.
+
 ### 0.351 → 0.352 (a schedule's text can be changed)
 `PATCH /api/schedules/{id}` took only `enabled`: a body with a new `message` was read as an empty
 change, and the hub answered `200` with the old text, so an agent that fixed a stale step in a

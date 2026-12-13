@@ -10824,8 +10824,13 @@ sent now until that worker is connected (§6).
   what the agent runs, which it keeps in memory only), VS Code does not drive the session (§9.3)
   and the owner has not paused it (a run would wait there, and its wake spends no run of the
   hour meanwhile: it stays kept), no turn is open, `subagents` and
-  `background_tasks` are 0 (§5.4), no input of the session is `pending` (§5.2), and the latest
-  `subagents.live` (§4) has no `wakeup` row; the agent's cron jobs (`cron` rows) do not hold it.
+  `background_tasks` are 0 (§5.4), no input of the session is `pending` (§5.2), none delivered in
+  the last 30 s is without the end of its turn (a `status` `idle` or `error` or a final
+  `agent.message` with its `in_reply_to`, or a turn lost after it was delivered: an `ack` marks
+  its input delivered before it opens the turn, and a step running beside the worker's frames
+  may read the session between the two; an input that joined a running turn or was taken
+  quietly has no turn of its own and does not count), and the latest `subagents.live` (§4) has
+  no `wakeup` row; the agent's cron jobs (`cron` rows) do not hold it.
   The hub looks again after the worker's `status` `idle` or `error`, a lost turn (§17.3, the
   watchdog's too), a `subagents.live` and a `session.state`, and on every pass of the hub cron.
   Arming or disarming a session (`hqc_trigger`, §7) ends its agent's process at its next quiet as
@@ -11401,33 +11406,32 @@ without a hub each of these would have to be done peer-to-peer.
 Owner's request: when something breaks and a monitoring system sends its alert, an agent starts
 on its own with our prompt, whatever system sent it and without access to the alert itself;
 armed, the session shows nothing, and a run is seen working. §3 SessionTrigger, hub migration
-`0080_session_triggers` (also `workers.hub_url`): one per Claude Code session (not a room's
-agent, an approver or a session VS Code drives), its prompt (up to 16 KiB), the memory the runs
-leave each other, an optional `cron`, the hash of its URL's token, the chain of the call that
-armed it. §7 `hqc_trigger` makes an idle armed session (as `hqc_spawn` makes one, without
-starting it) or arms, changes or disarms one and gives the URL once; arming and a new prompt
-move the call's chain on like a send and are refused at its limit, and the runs carry that
+`0080_session_triggers` (also `workers.hub_url` and an index of delivered inputs): one per Claude
+Code session (not a room's agent, an approver or a session VS Code drives), its prompt (up to
+16 KiB), the memory the runs leave each other, an optional `cron`, the hash of its URL's token, the
+chain of the call that armed it. §7 `hqc_trigger` makes an idle armed session (as `hqc_spawn` makes
+one, without starting it) or arms, changes or disarms one and gives the URL once; arming and a new
+prompt move the call's chain on like a send and are refused at its limit, and the runs carry that
 chain, as a schedule's do, so a trigger cannot keep a chain of agents going for ever.
 `hqc_trigger_memory` saves the memory, listed only to an armed session (§5.3
-`session.start.trigger`, §8.1 `HQC_TRIGGER=1`). §16 Trigger runs: `POST /worker/hook/{token}`
-(no sign-in, the body never read, `202` and the rest in a task the hub cron and the worker's
-frames do not wait for; 60 calls a minute per address, `429` over them; 4 lookups at once on
-permits of their own, `503` without one; bad tokens limited per address in a count of their
-own, §20) or the `cron` wakes it; at the
-session's quiet (§17.3: worker connected for 30 s, not driven from VS Code, not paused, no turn,
-subagent, background task, waiting input or armed wakeup) the hub stores `/clear` and the prompt
-with the memory as the owner's inputs with `trigger_id` (§4, §5.3: they never join a turn and
-are not human), else keeps one wake for the next quiet; a run unsaved at its end is reminded
-once, then the feed says so (`system trigger_memory_unsaved`). Runs spend the owner's 60 runs
-per hour of schedules (`system trigger_run_dropped` over them, once an hour); a session that
-became an approver gets none. Arming or disarming ends a running agent's process at its quiet,
-as a pause does, so the next start lists the tool. §5.1: `hello.hub_url`, the start of the URL.
-§6: `trigger` in the session object and `session.summary`; the chat's block above the input has a
-line "Armed: webhook · cron … · next …" whose dot pulses during a run, and a run's messages are
-marked "trigger". Archiving or deleting the session deletes its trigger. §7.2: the instructions
-name `hqc_trigger` and lose "(its output file would overflow your context)"; with the script line
-the sentence on an approval request drops its reason, so that every combination stays within the
-4096 units.
+`session.start.trigger`, §8.1 `HQC_TRIGGER=1`). §16 Trigger runs: `POST /worker/hook/{token}` (no
+sign-in, the body never read, `202` and the rest in a task the hub cron and the worker's frames do
+not wait for; 60 calls a minute per address, `429` over them; 4 lookups at once on permits of their
+own, `503` without one; bad tokens limited per address in a count of their own, §20) or the `cron`
+wakes it; at the session's quiet (§17.3: worker connected for 30 s, not driven from VS Code, not
+paused, no turn, subagent, background task, waiting input, input taken in the last 30 s whose turn
+has not ended, or armed wakeup) the hub stores `/clear` and the prompt with the memory as the
+owner's inputs with `trigger_id` (§4, §5.3: they never join a turn and are not human), else keeps
+one wake for the next quiet; a run unsaved at its end is reminded once, then the feed says so
+(`system trigger_memory_unsaved`). Runs spend the owner's 60 runs per hour of schedules (`system
+trigger_run_dropped` over them, once an hour); a session that became an approver gets none. Arming
+or disarming ends a running agent's process at its quiet, as a pause does, so the next start lists
+the tool. §5.1: `hello.hub_url`, the start of the URL. §6: `trigger` in the session object and
+`session.summary`; the chat's block above the input has a line "Armed: webhook · cron … · next …"
+whose dot pulses during a run, and a run's messages are marked "trigger". Archiving or deleting the
+session deletes its trigger. §7.2: the instructions name `hqc_trigger` and lose "(its output file
+would overflow your context)"; with the script line the sentence on an approval request drops its
+reason, so that every combination stays within the 4096 units.
 
 ### 0.352 → 0.353 (a new session lifts its project)
 Since 0.348 only the user's own message set `input_at`, so a session an agent made with

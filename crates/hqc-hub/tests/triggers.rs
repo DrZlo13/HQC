@@ -1,7 +1,9 @@
 //! SPEC 0.354 (§16, §7 `hqc_trigger`): session triggers on the hub's fake clock. `hqc_trigger`
 //! creates an idle session and its URL; `POST /worker/hook/<token>` and the trigger's `cron`
 //! wake it; a wake while it is not quiet waits and runs once; a run is `/clear` and the prompt
-//! with the memory; a run that saved no memory is reminded once, then the feed says so; a live
+//! with the memory; a run that saved no memory is reminded once, then the feed says so; an input
+//! taken before its turn opens holds the run until its turn ends or is lost after it, and one
+//! that joined a turn does not; a live
 //! wakeup or a background task holds a run, a cron job does not; the runs per hour, archiving,
 //! the limit per address, and the end of an idle process when a session is armed or disarmed;
 //! where arming is refused, a paused session, a session VS Code drives and an approver; the
@@ -612,6 +614,171 @@ async fn a_run_without_memory_is_reminded_once_then_the_feed_says_so() {
     assert_eq!(
         lines[0]["payload"]["text"],
         "The trigger run ended without saving its memory."
+    );
+    hub.finish().await;
+}
+
+/// The `ack` of an input marks it delivered before its turn opens: a step that reads the session
+/// between the two writes finds nothing pending and no turn open, and must not take that for the
+/// end of the run. The run's message delivered with no turn yet: no reminder; the end of its
+/// turn: the reminder.
+#[tokio::test]
+async fn an_input_taken_before_its_turn_opens_holds_the_run() {
+    let hub = TestHub::start().await;
+    let mut w = online(&hub).await;
+    let (_, token) = started(&hub, &mut w, "Ops").await;
+    let (sid, url) = create(
+        &hub,
+        &mut w,
+        &token,
+        json!({"title": "Alerts", "prompt": PROMPT}),
+    )
+    .await;
+    settle(&hub);
+    assert_eq!(ring(&hub, &url).await, 202);
+    ack_start(&mut w, &sid).await;
+    let (clear, message) = run_inputs(&mut w, &sid).await;
+    take(&mut w, &sid, &clear).await;
+    // The first of the ack's two writes, as a step beside it may read it.
+    let eid = message["payload"]["event_id"].clone();
+    sqlx::query(
+        "UPDATE events SET delivery = 'delivered', delivered_at = now() WHERE event_id = $1",
+    )
+    .bind(eid.as_str().unwrap().parse::<Uuid>().unwrap())
+    .execute(&hub.app.db)
+    .await
+    .unwrap();
+    send_state(&mut w, &sid, json!({})).await;
+    until("the step looked at the session", || async {
+        steps_done(&hub)
+    })
+    .await;
+    w.expect_silence(QUIET).await;
+    assert!(running(&hub, &sid).await);
+    send_event(
+        &mut w,
+        agent_event(&sid, "status", json!({"state": "idle", "in_reply_to": eid})),
+    )
+    .await;
+    let reminder = w.expect("session.input").await;
+    assert!(
+        reminder["payload"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("[hqc trigger run · reminder]"),
+        "{reminder}"
+    );
+    hub.finish().await;
+}
+
+/// A lost turn ends the turn of an input taken before it, not of one taken after it: a turn
+/// lost while the run's message still waited does not let a step read between the two writes of
+/// the message's `ack` as quiet; a turn lost after the message was taken ends the run's turn.
+#[tokio::test]
+async fn a_lost_turn_ends_only_the_turn_of_an_input_taken_before_it() {
+    let hub = TestHub::start().await;
+    let mut w = online(&hub).await;
+    let (_, token) = started(&hub, &mut w, "Ops").await;
+    let (sid, url) = create(
+        &hub,
+        &mut w,
+        &token,
+        json!({"title": "Alerts", "prompt": PROMPT}),
+    )
+    .await;
+    settle(&hub);
+    assert_eq!(ring(&hub, &url).await, 202);
+    ack_start(&mut w, &sid).await;
+    let (clear, message) = run_inputs(&mut w, &sid).await;
+    take(&mut w, &sid, &clear).await;
+    let row = hqc_hub::db::session(&hub.app.db, sid.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let lost = || async {
+        hqc_hub::events::system(&hub.app, &row, "turn_lost", "lost")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    // Lost while the message waited, then the first of the message's ack's two writes.
+    lost().await;
+    let eid = message["payload"]["event_id"].clone();
+    sqlx::query(
+        "UPDATE events SET delivery = 'delivered', delivered_at = now() WHERE event_id = $1",
+    )
+    .bind(eid.as_str().unwrap().parse::<Uuid>().unwrap())
+    .execute(&hub.app.db)
+    .await
+    .unwrap();
+    send_state(&mut w, &sid, json!({})).await;
+    until("the step looked at the session", || async {
+        steps_done(&hub)
+    })
+    .await;
+    w.expect_silence(QUIET).await;
+    // Lost after the message was taken: its turn is over.
+    lost().await;
+    send_state(&mut w, &sid, json!({})).await;
+    let reminder = w.expect("session.input").await;
+    assert!(
+        reminder["payload"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("[hqc trigger run · reminder]"),
+        "{reminder}"
+    );
+    hub.finish().await;
+}
+
+/// An input that joined the run's turn has no turn of its own: the end of the run's turn is the
+/// session's quiet, and the reminder comes at once.
+#[tokio::test]
+async fn an_input_that_joined_the_runs_turn_does_not_hold_it() {
+    let hub = TestHub::start().await;
+    let mut w = online(&hub).await;
+    let (_, token) = started(&hub, &mut w, "Ops").await;
+    let (sid, url) = create(
+        &hub,
+        &mut w,
+        &token,
+        json!({"title": "Alerts", "prompt": PROMPT}),
+    )
+    .await;
+    settle(&hub);
+    assert_eq!(ring(&hub, &url).await, 202);
+    ack_start(&mut w, &sid).await;
+    let (clear, message) = run_inputs(&mut w, &sid).await;
+    take(&mut w, &sid, &clear).await;
+    let eid = message["payload"]["event_id"].clone();
+    w.reply(&message["id"], "ack", json!({"event_id": eid}))
+        .await;
+    let (s, r) = hub
+        .post(
+            &format!("/api/sessions/{sid}/input"),
+            json!({"text": "Also look at the disk."}),
+        )
+        .await;
+    assert_eq!(s, 201, "{r}");
+    let joined = w.expect("session.input").await;
+    w.reply(
+        &joined["id"],
+        "ack",
+        json!({"event_id": r["event"]["event_id"], "joined": true}),
+    )
+    .await;
+    send_event(
+        &mut w,
+        agent_event(&sid, "status", json!({"state": "idle", "in_reply_to": eid})),
+    )
+    .await;
+    let reminder = w.expect("session.input").await;
+    assert!(
+        reminder["payload"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("[hqc trigger run · reminder]"),
+        "{reminder}"
     );
     hub.finish().await;
 }

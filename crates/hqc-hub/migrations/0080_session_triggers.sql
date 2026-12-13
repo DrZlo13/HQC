@@ -35,3 +35,7 @@ CREATE INDEX triggers_due ON triggers (next_run) WHERE next_run IS NOT NULL;
 -- The hub's address as the worker reaches it (`hello.hub_url`, SPEC §5.1): the start of the hook
 -- URL of a trigger of its sessions. NULL for a worker that does not send it.
 ALTER TABLE workers ADD COLUMN hub_url text;
+
+-- The inputs a session took lately, which hold a trigger's run until their turns end (SPEC §16,
+-- §17.3): a step looks for them by session and delivery time between turns.
+CREATE INDEX events_delivered ON events (session_id, delivered_at) WHERE delivery = 'delivered';

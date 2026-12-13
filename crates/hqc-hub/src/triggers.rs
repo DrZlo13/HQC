@@ -665,8 +665,16 @@ pub async fn doorbell(
 /// Whether the session is quiet (SPEC §17.3): its worker has been connected for [`SETTLE`] at
 /// least, VS Code does not drive it and the owner has not paused it (a run would wait there, and
 /// must not spend a run of the hour meanwhile), its agent runs no turn, no subagent and no
-/// background task and waits on no wakeup it armed, and no input of the session waits on the
-/// hub. A cron job the agent armed always has a next time: it does not count.
+/// background task and waits on no wakeup it armed, no input of the session waits on the hub, and
+/// none it took in the last 30 s is without the end of its turn. A cron job the agent armed always
+/// has a next time: it does not count.
+///
+/// The last condition is for the `ack` of an input: it marks the input delivered and opens its
+/// turn in two writes, and a step runs beside the worker's frames, so it may read the session
+/// between them, with nothing pending and no turn open. A turn ends with a `status` or a final
+/// `agent.message` in reply to its input, or is lost after the input was taken; an input that
+/// joined a running turn or was taken quietly has no turn of its own, and one older than 30 s
+/// whose turn ended naming no input does not hold the session.
 async fn quiet(app: &AppState, conn: &mut PgConnection, s: &SessionRow) -> sqlx::Result<bool> {
     let settled = s
         .worker_id
@@ -688,7 +696,20 @@ async fn quiet(app: &AppState, conn: &mut PgConnection, s: &SessionRow) -> sqlx:
         return Ok(false);
     }
     let waiting: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = $1 AND delivery = 'pending')",
+        "SELECT EXISTS (SELECT 1 FROM events e WHERE e.session_id = $1
+           AND (e.delivery = 'pending'
+             OR (e.delivery = 'delivered' AND e.delivered_at > now() - interval '30 seconds'
+               AND e.type IN ('user.message', 'peer.message')
+               AND e.payload->>'joined' IS DISTINCT FROM 'true'
+               AND e.payload->>'quiet' IS DISTINCT FROM 'true'
+               AND NOT EXISTS (SELECT 1 FROM events a WHERE a.session_id = e.session_id
+                 AND a.seq > e.seq
+                 AND ((a.type = 'status' AND a.payload->>'state' IN ('idle', 'error')
+                       AND a.payload->>'in_reply_to' = e.event_id::text)
+                   OR (a.type = 'agent.message' AND a.payload->>'final' = 'true'
+                       AND a.payload->>'in_reply_to' = e.event_id::text)
+                   OR (a.type = 'system' AND a.payload->>'code' = 'turn_lost'
+                       AND a.created_at >= e.delivered_at))))))",
     )
     .bind(s.id)
     .fetch_one(conn)

@@ -143,6 +143,9 @@ pub async fn fork(app: &AppState, s: &SessionRow, event_id: Uuid) -> ApiResult<S
         },
     )
     .await?;
+    // A new session counts as the owner's input (SPEC §6): the summaries of its first events
+    // carry the time.
+    db::note_input(&app.db, s.owner_id, id).await?;
     // The copy behaves as its source (SPEC 0.300): its permission requests go to the same approver.
     if let Some(a) = s.approver_id {
         db::set_session_approver(&app.db, id, Some(a)).await?;

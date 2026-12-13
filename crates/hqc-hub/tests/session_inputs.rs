@@ -189,6 +189,103 @@ async fn a_message_of_the_user_moves_its_input_time_and_an_event_of_the_agent_do
     hub.finish().await;
 }
 
+/// A session made for the user counts as an input of theirs, however it is made: in the client,
+/// a room, a fork, an agent's `hqc_spawn`. The session object a creation answers and the
+/// summary of its first event carry the time.
+#[tokio::test]
+async fn a_new_session_has_the_input_time_of_its_making() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let pid = hub.personal_project().await;
+    let mut c = FakeClient::connect(&hub).await;
+    c.send(json!({"type": "subscribe_summary"})).await;
+    c.until("summary").await;
+
+    // Made in the client.
+    let (s, v) = hub
+        .post(
+            &format!("/api/projects/{pid}/sessions"),
+            json!({"title": "Made"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let made = v["id"].as_str().unwrap().to_string();
+    let at_made = at(&v).expect("a new session has the input time");
+    // No notice of the session comes before its `session_created`: the first summary is its.
+    let line = summary_until(&mut c, &made, |_| true).await;
+    assert_eq!(at(&line), Some(at_made), "{line}");
+    let start = ack_start(&mut w, &made).await;
+    let token = start["payload"]["session_token"].as_str().unwrap();
+
+    // Spawned by its agent.
+    let id = w
+        .send(
+            "mcp.call",
+            json!({"request_id": "spawn-1", "session_token": token, "tool": "hqc_spawn",
+                   "args": {"project": "personal", "prompt": "Count the files."}}),
+        )
+        .await;
+    let r = loop {
+        let f = w.recv().await;
+        if f["type"] == "mcp.result" && f["id"] == id.as_str() {
+            break f["payload"].clone();
+        }
+    };
+    assert!(r.get("error").is_none(), "{r}");
+    let address = r["result"]["address"].as_str().expect("spawned");
+    let slug = address.rsplit('/').next().unwrap();
+    let spawned: uuid::Uuid = sqlx::query_scalar("SELECT id FROM sessions WHERE slug = $1")
+        .bind(slug)
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+    let at_spawned = at(&hub.session(&spawned.to_string()).await).expect("a spawned one has it");
+    assert!(at_spawned > at_made);
+
+    // A room, and a fork before the user's message.
+    let (s, room) = hub
+        .post(
+            &format!("/api/projects/{pid}/rooms"),
+            json!({"mode": "conversation", "agents": [{"model": "opus"}, {"model": "sonnet"}]}),
+        )
+        .await;
+    assert_eq!(s, 201, "{room}");
+    assert!(at(&room).is_some(), "{room}");
+    let (s, list) = hub.get(&format!("/api/projects/{pid}/sessions")).await;
+    assert_eq!(s, 200, "{list}");
+    let agents: Vec<&Value> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["room_id"] == room["id"])
+        .collect();
+    assert_eq!(agents.len(), 2, "{list}");
+    for a in agents {
+        assert!(
+            at(a).is_some(),
+            "an agent's session of the room has it: {a}"
+        );
+    }
+    let (s, m) = hub
+        .post(
+            &format!("/api/sessions/{made}/input"),
+            json!({"text": "hello"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{m}");
+    let (s, f) = hub
+        .post(
+            &format!("/api/sessions/{made}/fork"),
+            json!({"event_id": m["event"]["event_id"]}),
+        )
+        .await;
+    assert_eq!(s, 201, "{f}");
+    let at_fork = at(&f).expect("a fork has it");
+    assert!(at_fork > at(&hub.session(&made).await).unwrap());
+    hub.finish().await;
+}
+
 /// Migration 0079 starts each row at the user's last message the input route stored: not a
 /// message of the hub or a schedule written for the user (no `human`), not an agent's event, not
 /// a fork's copy of the source's messages (`origin_id`), not one of a user who is gone.

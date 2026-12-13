@@ -135,8 +135,8 @@ it('through the socket, a summary of every session fetches the lists, a session.
   expect(api.allSessions).toHaveBeenCalledTimes(1);
 });
 
-/** Three projects: `pa` written to later than `pb`, `pc` with a session an agent started and the
- *  user never wrote to, newer than every input; and the order Recent gives them. */
+/** Three projects: `pa` written to later than `pb`, `pc` with a session without an input time (one
+ *  the mirror imported), newer than every input; and the order Recent gives them. */
 function recent() {
   const { app, api } = setup(async (id) => info(id));
   app.projects.set('pa', { id: 'pa', name: 'a', slug: 'a', created_at: '2026-01-01T00:00:00Z' } as Project);
@@ -179,7 +179,7 @@ it('compares inputs as times, not as text: a later fraction of a second wins', (
   expect(order()).toEqual(['pb', 'pa', 'pc']);
 });
 
-it('leaves a session nobody wrote to out of Recent, however new it is', () => {
+it('leaves a session without an input time out of Recent, however new it is', () => {
   const { app, order } = recent();
   app.mergeSummary([summary('sc', { project_id: 'pc', updated_at: '2026-04-01T00:00:00Z' })]);
   expect(order()).toEqual(['pa', 'pb', 'pc']);

@@ -1722,7 +1722,7 @@ export interface SessionSummary {
   favorite_at?: string;
   /** When the user muted it; absent: not muted. */
   muted_at?: string;
-  /** When the user last wrote to it; absent: never. */
+  /** When the user last wrote to it, else when it was made; absent: none. */
   input_at?: string;
   /** When it was paused, then when the hub stopped its agent for the pause; absent: not paused. */
   paused_at?: string;
@@ -2074,7 +2074,7 @@ export interface SessionInfo {
   favorite_at?: string;
   /** When the user muted it (mutes are per user); absent: not muted. */
   muted_at?: string;
-  /** When the user last wrote to it (per user); absent: never. */
+  /** When the user last wrote to it, else when it was made (per user); absent: none. */
   input_at?: string;
   /** When it was paused (SPEC §17.3), then, once the hub itself stopped its agent for the
    *  pause, when it did; absent: not paused. */

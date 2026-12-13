@@ -831,9 +831,9 @@ export class AppState {
   /** The user's favorite projects first, then the others, each in the bar's order (`sort`, the
    *  user's by default, SPEC §3 User): Custom — the hub's (the person's own order from Reorder,
    *  else the personal one first, it is the oldest); Name — by the shown name; Recent — the
-   *  project whose listed sessions the user wrote to last first (`input_at`: opening a chat and
-   *  an agent's events do not count), the projects the user never wrote to after them, the
-   *  newest project first. */
+   *  project with the listed session the user wrote to or that was made last first (`input_at`:
+   *  opening a chat and an agent's events do not count), the projects without such a session
+   *  after them, the newest project first. */
   sortedProjects(sort: ProjectSort = this.projectSort()): Project[] {
     const all = [...this.projects.values()];
     if (sort === 'name') {
@@ -1087,8 +1087,8 @@ export class AppState {
     this.changed();
   }
 
-  /** Sessions of the project (the current one by default), the last written to by the user
-   *  first (`inputAt`), without archived ones, the one waiting to be archived and the
+  /** Sessions of the project (the current one by default), the last written to or made first
+   *  (`inputAt`), without archived ones, the one waiting to be archived and the
    *  workers' service sessions (listed apart, SPEC §10.2). */
   sortedSessions(projectId = this.currentProjectId): SessionInfo[] {
     return [...this.sessions.values()]

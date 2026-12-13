@@ -97,7 +97,7 @@ SPEC 0.344: `api.session.json` and `client.session.summary.json` carry `muted_at
 requesting user muted the session (absent: not muted).
 
 SPEC 0.348: the same two carry `input_at`, the time the requesting user last sent the session a
-message through the input route (absent: never).
+message through the input route, else the time the session was made (absent: none).
 
 SPEC 0.125: `worker.session.state.json` carries `foreground_calls`, the calls the agent runs in
 the foreground now; `api.session.json` and `client.session.summary.json` show them (absent:

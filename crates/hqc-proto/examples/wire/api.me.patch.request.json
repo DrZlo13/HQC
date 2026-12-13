@@ -18,5 +18,6 @@
     {"emoji": "🚧", "meaning": "Blocked, see my message"}
   ],
   "agent_reactions_enabled": false,
-  "task_tools": true
+  "task_tools": true,
+  "dictation_stop_phrase": "end dictation"
 }

@@ -177,14 +177,19 @@ async fn connect(hub: &TestHub) -> Result<Client, tokio_tungstenite::tungstenite
         .map(|(ws, _)| ws)
 }
 
-/// The next text frame; `None` when the socket closed.
+/// The next text frame other than `alive`; `None` when the socket closed.
 async fn frame(ws: &mut Client) -> Option<Value> {
     loop {
         match tokio::time::timeout(WAIT, ws.next())
             .await
             .expect("a frame in time")
         {
-            Some(Ok(Message::Text(t))) => return Some(serde_json::from_str(&t).unwrap()),
+            Some(Ok(Message::Text(t))) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["type"] != "alive" {
+                    return Some(v);
+                }
+            }
             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
             Some(Ok(_)) => {}
         }
@@ -549,8 +554,8 @@ async fn a_recognizer_that_closes_before_stop_is_an_error_then_done() {
     hub.finish().await;
 }
 
-/// After stop the hub waits for the last words, but not for ever: with no `completed`, `done`
-/// comes when `voice_finish` is over.
+/// After stop the hub waits for the last words, but not for ever: with no `completed`, an error
+/// and `done` come when `voice_finish` is over.
 #[tokio::test]
 async fn done_comes_after_the_finish_wait_when_nothing_completes() {
     let mut asr = FakeAsr::start().await;
@@ -567,6 +572,10 @@ async fn done_comes_after_the_finish_wait_when_nothing_completes() {
         json!({"type": "input_audio_buffer.commit"})
     );
     let t = std::time::Instant::now();
+    assert_eq!(
+        frame(&mut c).await.unwrap(),
+        json!({"type": "error", "message": "the speech recognizer did not finish"})
+    );
     assert_eq!(frame(&mut c).await.unwrap(), json!({"type": "done"}));
     assert!(
         t.elapsed() >= Duration::from_millis(300),
@@ -578,8 +587,100 @@ async fn done_comes_after_the_finish_wait_when_nothing_completes() {
     hub.finish().await;
 }
 
-/// A client that stops sending without closing or stopping is cut after `voice_idle`; the
-/// recognizer's connection is closed.
+/// Every recognizer event after stop starts the finish wait again: deltas spaced under
+/// `voice_finish` (400 ms) but longer in total, then the completed, all reach the client, with
+/// `done` and no error.
+#[tokio::test]
+async fn a_recognizer_catching_up_after_stop_is_not_cut() {
+    let mut asr = FakeAsr::start().await;
+    let hub = voice_hub(&asr.url).await;
+    let mut c = connect(&hub).await.unwrap();
+    asr.next().await;
+    c.send(Message::Binary(vec![1, 2].into())).await.unwrap();
+    asr.next().await;
+    c.send(Message::Text(r#"{"type":"stop"}"#.into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        asr.next().await,
+        json!({"type": "input_audio_buffer.commit"})
+    );
+    let t = std::time::Instant::now();
+    asr.say(json!({"type": "input_audio_buffer.committed", "item_id": "i1"}));
+    for part in ["a", "b", "c", "d"] {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        asr.say(json!({"type": "conversation.item.input_audio_transcription.delta", "item_id": "i1", "delta": part}));
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    asr.say(json!({"type": "conversation.item.input_audio_transcription.completed", "item_id": "i1", "transcript": "abcd"}));
+    for part in ["a", "b", "c", "d"] {
+        assert_eq!(
+            frame(&mut c).await.unwrap(),
+            json!({"type": "delta", "item": "i1", "text": part})
+        );
+    }
+    assert_eq!(
+        frame(&mut c).await.unwrap(),
+        json!({"type": "completed", "item": "i1", "text": "abcd"})
+    );
+    assert_eq!(frame(&mut c).await.unwrap(), json!({"type": "done"}));
+    assert!(
+        t.elapsed() >= Duration::from_millis(1_000),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(frame(&mut c).await.is_none());
+    hub.finish().await;
+}
+
+/// While the dictation runs the hub sends `alive` every `voice_alive` (100 ms), before `stop`
+/// and after it.
+#[tokio::test]
+async fn alive_frames_come_while_the_dictation_runs() {
+    let mut asr = FakeAsr::start().await;
+    let hub = voice_hub(&asr.url).await;
+    let mut c = connect(&hub).await.unwrap();
+    asr.next().await;
+    // Each frame is read as it comes: the first `alive` is not at once, but a period after the
+    // start.
+    let t = std::time::Instant::now();
+    for n in 0..2 {
+        let msg = tokio::time::timeout(WAIT, c.next()).await.unwrap();
+        let Some(Ok(Message::Text(text))) = msg else {
+            panic!("expected an alive frame, got {msg:?}")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"type": "alive"})
+        );
+        if n == 0 {
+            assert!(
+                t.elapsed() >= Duration::from_millis(80),
+                "{:?}",
+                t.elapsed()
+            );
+        }
+        // Audio keeps the dictation under `voice_idle` (400 ms).
+        c.send(Message::Binary(vec![1, 2].into())).await.unwrap();
+        asr.next().await;
+    }
+    c.send(Message::Text(r#"{"type":"stop"}"#.into()))
+        .await
+        .unwrap();
+    asr.next().await;
+    let msg = tokio::time::timeout(WAIT, c.next()).await.unwrap();
+    let Some(Ok(Message::Text(text))) = msg else {
+        panic!("expected an alive frame after stop, got {msg:?}")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"type": "alive"})
+    );
+    hub.finish().await;
+}
+
+/// A client that stops sending without closing or stopping is taken as lost after `voice_idle`:
+/// the socket closes with no `error` and no `done`, and the recognizer's connection is closed.
 #[tokio::test]
 async fn a_silent_client_is_cut() {
     let mut asr = FakeAsr::start().await;
@@ -589,16 +690,15 @@ async fn a_silent_client_is_cut() {
     c.send(Message::Binary(vec![1, 2].into())).await.unwrap();
     asr.next().await;
     let t = std::time::Instant::now();
-    assert_eq!(
-        frame(&mut c).await.unwrap(),
-        json!({"type": "error", "message": "no audio came for too long"})
+    assert!(
+        frame(&mut c).await.is_none(),
+        "the socket closes with no error and no done"
     );
     assert!(
         t.elapsed() >= Duration::from_millis(300),
         "{:?}",
         t.elapsed()
     );
-    assert_eq!(frame(&mut c).await.unwrap(), json!({"type": "done"}));
     asr.closed().await;
     hub.finish().await;
 }

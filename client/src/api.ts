@@ -516,6 +516,11 @@ export class Api {
     return parseMe(await this.req('PATCH', '/api/me', { task_tools }));
   }
 
+  /** The phrase that ends a dictation when it is said; empty turns it off (SPEC §3 User). */
+  async setDictationStopPhrase(dictation_stop_phrase: string): Promise<Me> {
+    return parseMe(await this.req('PATCH', '/api/me', { dictation_stop_phrase }));
+  }
+
   async schedules(sessionId: string): Promise<Schedule[]> {
     return parseScheduleList(await this.req('GET', `/api/schedules?session_id=${enc(sessionId)}`));
   }

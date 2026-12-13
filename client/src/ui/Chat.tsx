@@ -12,7 +12,7 @@ import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type M
 import { sideQuestionOf, type OutgoingFile } from '../session';
 import { duringText, type Timeline } from '../timeline';
 import { holdReload } from '../version';
-import { Dictation, canDictate, insertSaid, type VoiceState } from '../voice';
+import { Dictation, STOP_PHRASE_SETTLE_MS, canDictate, cutStopPhrase, findStopPhrase, insertSaid, stopPhraseClosed, type VoiceState } from '../voice';
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
 import { ArtifactViewer, type ViewedArtifact } from './attachments';
 import { LimitBar, Limits } from './limits';
@@ -1602,6 +1602,7 @@ export function Chat({
           }
           giveSecret={!system && app.takesSecrets(info?.worker_id) ? (f) => app.api.giveSecret(sessionId, f) : undefined}
           voice={app.me?.voice_input}
+          dictationStopPhrase={app.me?.dictation_stop_phrase}
           onNotice={setNotice}
           quick={
             project && {
@@ -2490,6 +2491,7 @@ export function Composer({
   quick,
   onCompactSend,
   voice,
+  dictationStopPhrase = '',
   onNotice,
 }: {
   /** What is sent. A promise it returns that is rejected puts the text back into the field (a
@@ -2554,6 +2556,9 @@ export function Composer({
    *  attach, where the browser can capture one. What is said goes into the text at the caret
    *  where the dictation began, and the text is read-only meanwhile. */
   voice?: VoiceInput;
+  /** The phrase that ends a dictation when it is said (`Me.dictation_stop_phrase`); empty: off.
+   *  The dictation stops and what was said before the phrase is sent. */
+  dictationStopPhrase?: string;
   /** Why a dictation failed, for the chat's notice. */
   onNotice?: (message: string) => void;
 }) {
@@ -2609,40 +2614,112 @@ export function Composer({
   // put in so far are; and where the caret goes when the field is editable again. Only the
   // words' range is replaced by the next ones: text that reached the field meanwhile stays.
   const dictated = useRef({ base: '', start: 0, len: 0, end: null as number | null });
+  // What was said so far, whole, and the phrase that ends the dictation, as they were when it
+  // began.
+  const said = useRef('');
+  const stopPhrase = useRef('');
+  // The dictation sends the field when it ends (Send pressed, or the stop phrase said). The ref
+  // is what the callbacks read; the state shows it on Send.
+  const sendMark = useRef(false);
+  const [sendWhenDone, setSendWhenDone] = useState(false);
+  const markSend = (on: boolean) => {
+    sendMark.current = on;
+    setSendWhenDone(on);
+  };
+  const voiceNow = useRef<VoiceState>('idle');
+  // The dictation failed: its end sends nothing, whatever its words hold.
+  const failed = useRef(false);
+  // The wait for the words to stay as they are with the stop phrase at their end.
+  const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** The field's text with the dictation's words replaced by `words` at their range, as an
+   *  update of the text, and records the words' new range in `dictated`. The spaces around the
+   *  words are as the field was when the dictation began. */
+  const putSaid = (words: string) => {
+    const at = dictated.current;
+    const r = insertSaid(at.base, at.start, words);
+    const piece = r.text.slice(at.start, r.text.length - (at.base.length - at.start));
+    const prev = at.len;
+    at.len = piece.length;
+    at.end = r.caret;
+    return (cur: string) => cur.slice(0, at.start) + piece + cur.slice(at.start + prev);
+  };
   const toggleDictation = () => {
     if (dictation.current) return dictation.current.stop();
     if (!voice) return;
     const el = area.current;
     walk.current = null;
     dictated.current = { base: text, start: el ? el.selectionStart : text.length, len: 0, end: null };
+    said.current = '';
+    stopPhrase.current = dictationStopPhrase.trim();
+    failed.current = false;
+    markSend(false);
     const d = (dictation.current = new Dictation({
       sampleRate: voice.sample_rate,
-      onText: (said) => {
-        const at = dictated.current;
-        // The spaces around the words are as the field was when the dictation began.
-        const r = insertSaid(at.base, at.start, said);
-        const piece = r.text.slice(at.start, r.text.length - (at.base.length - at.start));
-        const prev = at.len;
-        at.len = piece.length;
-        at.end = r.caret;
-        setText((cur) => cur.slice(0, at.start) + piece + cur.slice(at.start + prev));
+      onText: (words) => {
+        said.current = words;
+        setText(putSaid(words));
+        // The phrase is looked for in the words only, not in the text that was in the field. A
+        // phrase with a character after it counts at once; one at the very end of the words may
+        // be the start of a longer word, and counts once the words have stayed as they are.
+        clearTimeout(settle.current);
+        if (!stopPhrase.current || sendMark.current) return;
+        const stopNow = () => {
+          markSend(true);
+          if (voiceNow.current === 'recording') d.stop();
+        };
+        if (stopPhraseClosed(words, stopPhrase.current)) stopNow();
+        else if (findStopPhrase(words, stopPhrase.current) >= 0) settle.current = setTimeout(stopNow, STOP_PHRASE_SETTLE_MS);
       },
       onState: (st) => {
+        if (st === 'idle') clearTimeout(settle.current);
         if (st === 'idle' && dictation.current === d) dictation.current = null;
+        voiceNow.current = st;
         setVoiceState(st);
       },
-      onError: (reason) => onNotice?.(`Voice input failed: ${reason}`),
+      onError: (reason) => {
+        clearTimeout(settle.current);
+        failed.current = true;
+        markSend(false);
+        onNotice?.(`Voice input failed: ${reason}`);
+      },
     }));
     void d.start();
   };
-  useEffect(() => () => dictation.current?.abort(), []);
+  useEffect(
+    () => () => {
+      clearTimeout(settle.current);
+      dictation.current?.abort();
+    },
+    [],
+  );
   useEffect(() => {
-    // The dictation ended: the field is editable, the caret after what was said.
-    const end = dictated.current.end;
-    if (voiceState !== 'idle' || end === null) return;
+    if (voiceState !== 'idle') return;
+    const caret = dictated.current.end;
     dictated.current.end = null;
+    // The stop phrase in the final words sends them also when the dictation was stopped by hand
+    // before the phrase at their end had stayed for its second.
+    if (!failed.current && stopPhrase.current && findStopPhrase(said.current, stopPhrase.current) >= 0) sendMark.current = true;
+    if (sendMark.current) {
+      // The dictation ended with `done`: the words stop at the phrase, and the field goes.
+      markSend(false);
+      const cut = stopPhrase.current ? cutStopPhrase(said.current, stopPhrase.current) : said.current;
+      let final = text;
+      if (caret !== null && cut !== said.current) {
+        final = putSaid(cut)(text);
+        dictated.current.end = null;
+      }
+      if (!wait && reading === 0 && (final.trim() !== '' || files.length > 0)) return deliver(final, true);
+      // Nothing to send (the phrase was the first thing said) or a send that is held: the field
+      // keeps what is left.
+      caretToEnd.current = true;
+      setText(final);
+      area.current?.focus();
+      return;
+    }
+    // The dictation ended: the field is editable, the caret after what was said.
+    if (caret === null) return;
     area.current?.focus();
-    area.current?.setSelectionRange(end, end);
+    area.current?.setSelectionRange(caret, caret);
   }, [voiceState]);
   const picker = useRef<HTMLInputElement>(null);
   const [secretOpen, setSecretOpen] = useState(false);
@@ -2651,10 +2728,12 @@ export function Composer({
     setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, '')}\n${note}` : note));
     area.current?.focus();
   };
-  const canSend = !wait && (text.trim() !== '' || files.length > 0) && reading === 0 && voiceState === 'idle';
+  // While the dictation runs Send is on with nothing in the field yet: the words that come count.
+  const dictating = voiceState === 'recording' || voiceState === 'finishing';
+  const canSend = !wait && reading === 0 && !sendWhenDone && (text.trim() !== '' || files.length > 0 || dictating);
   // "Compact and send" shows for a message and not for a `/` command. A boolean of its own, since
   // the layout effects below measure the column it stands in.
-  const compactShown = !!onCompactSend && canSend && !text.trimStart().startsWith('/');
+  const compactShown = !!onCompactSend && canSend && voiceState === 'idle' && !text.trimStart().startsWith('/');
   // The slash command popup (T27): the matches, the highlighted one, and the text Esc closed
   // it at (typing on reopens it).
   const [pick, setPick] = useState(0);
@@ -2716,7 +2795,23 @@ export function Composer({
   /** `pressed`: sent by the Send button, not by Enter. `compact`: by Compact and send. */
   const submit = (pressed = false, compact = false) => {
     if (!canSend) return;
-    const sent = text.trim();
+    const d = dictation.current;
+    if (d) {
+      // Send during a dictation: it stops, and the field goes when it ends with `done`. Before
+      // the microphone is open nothing was heard, and the stop is a cancel: the field goes as it
+      // is.
+      if (voiceState === 'recording' || voiceState === 'finishing') {
+        markSend(true);
+        if (voiceState === 'recording') d.stop();
+        return;
+      }
+      d.stop();
+    }
+    deliver(text, pressed, compact);
+  };
+  /** Sends `all`, the field's text. */
+  const deliver = (all: string, pressed = false, compact = false) => {
+    const sent = all.trim();
     walk.current = null;
     const refused = compact ? onCompactSend?.(sent) : onSend(sent);
     setText('');
@@ -2882,7 +2977,15 @@ export function Composer({
     </button>
   );
   const send = (
-    <button key="send" type="submit" class="btn-send" aria-label="Send" title={wait ?? 'Send'} disabled={!canSend}>
+    <button
+      key="send"
+      type="submit"
+      class="btn-send"
+      aria-label="Send"
+      aria-busy={sendWhenDone}
+      title={sendWhenDone ? 'Sending when dictation ends…' : (wait ?? 'Send')}
+      disabled={!canSend}
+    >
       <IconSend />
     </button>
   );

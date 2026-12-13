@@ -199,6 +199,80 @@ async fn the_project_sort_round_trips_on_the_user() {
     hub.finish().await;
 }
 
+/// The phrase that ends a dictation (SPEC §3 User): off until set, trimmed, cleared by an empty
+/// string, refused over 100 characters (with nothing of its request stored), and left alone by
+/// the other fields.
+#[tokio::test]
+async fn the_dictation_stop_phrase_round_trips_on_the_user() {
+    let hub = TestHub::start().await;
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["dictation_stop_phrase"], "", "off by default: {me}");
+
+    let (s, me) = hub
+        .patch(
+            "/api/me",
+            json!({"dictation_stop_phrase": "  end dictation \n"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["dictation_stop_phrase"], "end dictation", "trimmed");
+    let (s, me) = hub.patch("/api/me", json!({"look": "compact"})).await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["dictation_stop_phrase"], "end dictation");
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["dictation_stop_phrase"], "end dictation", "stored");
+
+    // 100 characters are allowed (Cyrillic ones count as one each), 101 are not.
+    let at_limit = "я".repeat(100);
+    let (s, me) = hub
+        .patch("/api/me", json!({"dictation_stop_phrase": at_limit}))
+        .await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["dictation_stop_phrase"], at_limit.as_str());
+    let (s, body) = hub
+        .patch(
+            "/api/me",
+            json!({"look": "spacious", "dictation_stop_phrase": "x".repeat(101)}),
+        )
+        .await;
+    assert_eq!(s, 400, "{body}");
+    assert!(body.to_string().contains("100 characters"), "{body}");
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["dictation_stop_phrase"], at_limit.as_str());
+    assert_eq!(me["look"], "compact", "a refused request stores nothing");
+
+    // A NUL is stored as the other texts store it, next to another field of the request.
+    let (s, me) = hub
+        .patch(
+            "/api/me",
+            json!({"look": "spacious", "dictation_stop_phrase": "end\u{0}it"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{me}");
+    let want = format!("end{}it", hqc_proto::NUL_REPLACEMENT);
+    assert_eq!(me["dictation_stop_phrase"], want.as_str());
+    assert_eq!(me["look"], "spacious");
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["dictation_stop_phrase"], want.as_str(), "stored");
+
+    // Spaces around the limit are not counted; an empty or blank phrase turns it off.
+    let (s, _) = hub
+        .patch(
+            "/api/me",
+            json!({"dictation_stop_phrase": format!("  {}  ", "x".repeat(100))}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    for off in ["", "   "] {
+        let (s, me) = hub
+            .patch("/api/me", json!({"dictation_stop_phrase": off}))
+            .await;
+        assert_eq!(s, 200, "{me}");
+        assert_eq!(me["dictation_stop_phrase"], "");
+    }
+    hub.finish().await;
+}
+
 /// The user's own quick messages (SPEC §3 User): kept on the user, the whole list replacing the
 /// stored one, refused as a project's list is, and a refused list stores nothing of its request.
 #[tokio::test]

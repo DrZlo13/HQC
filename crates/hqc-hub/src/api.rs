@@ -88,6 +88,7 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         agent_reactions: user.agent_reactions,
         agent_reactions_enabled: user.agent_reactions_enabled,
         task_tools: user.task_tools,
+        dictation_stop_phrase: user.dictation_stop_phrase,
         limit_notice_percent: app.config.limits.limit_notice_percent,
         voice_input: app.config.voice.as_ref().map(|v| api::VoiceInput {
             sample_rate: v.sample_rate,
@@ -104,7 +105,8 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
 /// (SPEC §3 User); the user's reactions, the whole list replacing the stored one, refused as
 /// [`reactions`] says (`400`) (SPEC 0.306); the agent reactions and whether agents may react,
 /// sent to the running agents when they change (SPEC 0.311); whether Claude Code agents get the
-/// task tools, which an agent takes when it next starts.
+/// task tools, which an agent takes when it next starts; the phrase that ends a dictation,
+/// trimmed, refused over 100 characters (`400`).
 pub async fn patch_me(
     State(app): State<AppState>,
     mut user: CurrentUser,
@@ -119,6 +121,14 @@ pub async fn patch_me(
         Some(list) => Some(quick_messages(list)?),
         None => None,
     };
+    let stop_phrase = match &b.dictation_stop_phrase {
+        Some(p) => Some(stop_phrase(p)?),
+        None => None,
+    };
+    let timezone = match &b.timezone {
+        Some(tz) => Some(crate::schedules::parse_tz(tz).map_err(ApiError::BadRequest)?),
+        None => None,
+    };
     let reactions = match &b.reactions {
         Some(list) => Some(reactions(list)?),
         None => None,
@@ -127,8 +137,8 @@ pub async fn patch_me(
         Some(list) => Some(crate::agent_reactions::check_list(list).map_err(ApiError::BadRequest)?),
         None => None,
     };
-    if let Some(tz) = b.timezone {
-        let tz = crate::schedules::parse_tz(&tz).map_err(ApiError::BadRequest)?;
+    // Everything above is checked before the first write: a refused request stores nothing.
+    if let Some(tz) = timezone {
         sqlx::query("UPDATE users SET timezone = $2, updated_at = now() WHERE id = $1")
             .bind(user.id)
             .bind(tz.name())
@@ -227,6 +237,16 @@ pub async fn patch_me(
             .execute(&app.db)
             .await?;
         user.task_tools = on;
+    }
+    if let Some(phrase) = stop_phrase {
+        sqlx::query(
+            "UPDATE users SET dictation_stop_phrase = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(user.id)
+        .bind(&phrase)
+        .execute(&app.db)
+        .await?;
+        user.dictation_stop_phrase = phrase;
     }
     Ok(me(State(app), user).await)
 }
@@ -345,6 +365,7 @@ const MAX_REACTIONS: usize = 20;
 const MAX_REACTION_EMOJI: usize = 16;
 const MAX_REACTION_MEANING: usize = 500;
 const MAX_LABEL: usize = 100;
+const MAX_STOP_PHRASE: usize = 100;
 
 pub(crate) fn project_name(name: &str) -> ApiResult<String> {
     let name = name.trim();
@@ -366,6 +387,18 @@ fn description(d: &str) -> ApiResult<String> {
         )));
     }
     Ok(hqc_proto::replace_nul(d.trim()).into_owned())
+}
+
+/// The phrase that ends a dictation as it is stored (SPEC §3 User): trimmed, at most 100
+/// characters; empty turns it off.
+fn stop_phrase(p: &str) -> ApiResult<String> {
+    let p = p.trim();
+    if p.chars().count() > MAX_STOP_PHRASE {
+        return Err(ApiError::BadRequest(format!(
+            "the phrase that ends dictation is longer than {MAX_STOP_PHRASE} characters"
+        )));
+    }
+    Ok(hqc_proto::replace_nul(p).into_owned())
 }
 
 fn quick_messages(list: &[String]) -> ApiResult<Vec<String>> {

@@ -1938,6 +1938,12 @@ export class AppState {
     this.changed();
   }
 
+  /** The phrase that ends a dictation when it is said; empty turns it off. */
+  async setDictationStopPhrase(phrase: string): Promise<void> {
+    this.me = await this.api.setDictationStopPhrase(phrase);
+    this.changed();
+  }
+
   /** The quick messages a project's composer offers (SPEC §6): the user's own first, then the
    *  project's, a text in both once, at its place in the user's list. */
   quickMessages(project: Project): string[] {

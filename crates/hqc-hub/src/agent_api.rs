@@ -179,7 +179,8 @@ const CHANGES: &[(&str, &str, Class)] = &[
 /// but the title, the model and the provider); a text that reaches agents later in the user's name
 /// or in every agent's tool description (the user's reactions, agent reactions and quick
 /// messages, a project's quick messages, a schedule's text); the switch that gives every
-/// Claude Code agent of the user the task tools (`task_tools`).
+/// Claude Code agent of the user the task tools (`task_tools`); the phrase that ends the
+/// owner's dictation (`dictation_stop_phrase`), which sends what he said.
 fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
     let has_any = |keys: &[&str]| {
         body.and_then(Value::as_object)
@@ -196,6 +197,7 @@ fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
             "agent_reactions_enabled",
             "task_tools",
             "quick_messages",
+            "dictation_stop_phrase",
         ]),
         ("PATCH", "/api/projects/{id}") => has_any(&["quick_messages"]),
         ("PATCH", "/api/schedules/{id}") => has_any(&["message"]),
@@ -871,6 +873,7 @@ mod tests {
             "agent_reactions_enabled",
             "task_tools",
             "quick_messages",
+            "dictation_stop_phrase",
         ] {
             let mut b = json!({"theme": "warm"});
             b[k] = json!([]);

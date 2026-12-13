@@ -393,6 +393,7 @@ export function NewChatWindow({
         onRemove={(i) => setFiles((cur) => cur.filter((_, j) => j !== i))}
         onSend={send}
         voice={app.me?.voice_input}
+        dictationStopPhrase={app.me?.dictation_stop_phrase}
         onNotice={(m) => {
           setNotice(m);
           setWay(null);

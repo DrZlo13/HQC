@@ -5,8 +5,16 @@
 //! Client -> hub: binary messages, PCM16 little-endian mono at `Me::voice_input.sample_rate`;
 //! the text `{"type":"stop"}`, the speech has ended. Hub -> client, text JSON:
 //! `{"type":"delta","item","text"}`, `{"type":"completed","item","text"}` (the whole text of
-//! that item, replacing its deltas), `{"type":"error","message"}` and `{"type":"done"}`, after
-//! which the socket closes.
+//! that item, replacing its deltas), `{"type":"alive"}` (every `Timing::voice_alive` while the
+//! dictation runs, so a quiet recognizer is told from a lost connection), `{"type":"error",
+//! "message"}` and `{"type":"done"}`, after which the socket closes.
+//!
+//! Bounds: a client that sends nothing for `Timing::voice_idle` before `stop` is taken as
+//! lost: the hub closes both sockets without `error` or `done`, and the client, which takes a
+//! close without `done` as a lost connection, opens a new one. After `stop` the hub waits
+//! `Timing::voice_finish` for the recognizer, counted again from each of its events (a
+//! recognizer catching up on a backlog is not cut); when it stays silent that long the client
+//! gets `error` and `done`.
 //!
 //! Hub -> recognizer, in the recognizer's [`Dialect`] (OpenAI's or vLLM's, told by its first
 //! event): `session.update`, one `input_audio_buffer.append` (base64) per client message,
@@ -271,10 +279,16 @@ async fn run(voice: VoiceConfig, timing: Timing, mut client: WebSocket) {
     let mut hearing = Hearing::default();
     let mut stopped = false;
     let mut committed: Option<String> = None;
-    // Until `stop`: the client's silence bound; after it: the wait for the last words.
+    // Until `stop`: the client's silence bound; after it: the wait for the recognizer's next
+    // event.
     let mut deadline = tokio::time::Instant::now() + timing.voice_idle;
-    // Whether the end of the exchange is the client's silence, not the recognizer's doing.
-    let mut client_silent = false;
+    // Whether the end of the exchange is the deadline, not anyone's close or error.
+    let mut timed_out = false;
+    let mut alive = tokio::time::interval_at(
+        tokio::time::Instant::now() + timing.voice_alive,
+        timing.voice_alive,
+    );
+    alive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while live {
         let wait = tokio::time::sleep_until(deadline);
         tokio::select! {
@@ -315,7 +329,11 @@ async fn run(voice: VoiceConfig, timing: Timing, mut client: WebSocket) {
             ev = asr_rx.next() => match ev {
                 Some(Ok(Asr::Text(t))) => {
                     let Ok(ev) = serde_json::from_str::<Value>(&t) else { continue };
-                    match hearing.hear(&ev) {
+                    let heard = hearing.hear(&ev);
+                    if stopped && matches!(heard, Heard::Delta { .. } | Heard::Completed { .. } | Heard::Committed(_)) {
+                        deadline = tokio::time::Instant::now() + timing.voice_finish;
+                    }
+                    match heard {
                         Heard::Delta { item, text } => {
                             if client.send(to_client(json!({"type": "delta", "item": item, "text": text}))).await.is_err() {
                                 break;
@@ -340,20 +358,31 @@ async fn run(voice: VoiceConfig, timing: Timing, mut client: WebSocket) {
                 Some(Ok(Asr::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
+            _ = alive.tick() => {
+                if client.send(to_client(json!({"type": "alive"}))).await.is_err() {
+                    break;
+                }
+            }
             () = wait => {
-                client_silent = !stopped;
+                timed_out = true;
                 break;
             }
         }
     }
-    // The recognizer failed or closed before the client stopped (nothing more will come), or
-    // the client went quiet.
-    if !stopped {
-        let message = if client_silent {
-            "no audio came for too long"
-        } else {
-            "the speech recognizer closed the connection"
-        };
+    if timed_out && !stopped {
+        // The client went quiet: a lost connection. No `done`, so that the client opens a new one.
+        let _ = client.close().await;
+        let _ = asr_tx.close().await;
+        return;
+    }
+    if timed_out {
+        let message = "the speech recognizer did not finish";
+        let _ = client
+            .send(to_client(json!({"type": "error", "message": message})))
+            .await;
+    } else if !stopped {
+        // The recognizer failed or closed before the client stopped (nothing more will come).
+        let message = "the speech recognizer closed the connection";
         let _ = client
             .send(to_client(json!({"type": "error", "message": message})))
             .await;

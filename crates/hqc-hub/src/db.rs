@@ -523,7 +523,8 @@ pub async fn worker_hello(
          UPDATE workers SET protocol_version = $2, capabilities = $3, environments = $4,
             env_bindings = $5, allowed_roots = $6, local_models = $7, boot_id = $8,
             last_seen = now(), machine_hash = COALESCE($9, machine_hash), providers = $10,
-            session_secrets = $11, browser = $12, worktrees = $13, updated_at = now()
+            session_secrets = $11, browser = $12, worktrees = $13, hub_url = $14,
+            updated_at = now()
          WHERE id = $1 AND revoked_at IS NULL
          RETURNING (SELECT boot_id FROM old)",
     )
@@ -540,6 +541,7 @@ pub async fn worker_hello(
     .bind(h.session_secrets)
     .bind(h.browser)
     .bind(serde_json::to_value(valid_worktrees(&h.worktrees)).unwrap_or_default())
+    .bind(h.hub_url.as_deref().map(|u| u.trim_end_matches('/')))
     .fetch_optional(db)
     .await
 }
@@ -1813,7 +1815,10 @@ const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.wo
     s.subagents, s.background_tasks, s.provider_id, s.browser, s.paused_at, \
     s.room_mode, s.room_id, s.approver_id";
 
-pub async fn session(db: &PgPool, id: Uuid) -> sqlx::Result<Option<SessionRow>> {
+pub async fn session<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<SessionRow>> {
     sqlx::query_as(&format!(
         "SELECT {SESSION_COLS} FROM sessions s WHERE s.id = $1"
     ))
@@ -3582,7 +3587,7 @@ pub async fn pending_inputs(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<I
 /// Mark delivered; `None` if it was not pending (already delivered, failed, unknown).
 /// `joined`: the worker took the input into the turn already running (SPEC §17.2). Kept on
 /// the message as `payload.joined`, only on an input that may join (SPEC §17.2): a person's
-/// message (a `user.message` that is not a run of a schedule), a room's input and a `send` or an
+/// message (a `user.message` that is not a run of a schedule or of a trigger), a room's input and a `send` or an
 /// `hqc_ask` of another session (a `peer.message` of mode `send` or `ask`, no schedule). `quiet`: the worker wrote it
 /// into the agent's history without a turn, at a Stop (SPEC 0.231); kept as `payload.quiet` on
 /// any input. A joined or a quiet message gets `payload.joined_after`: the greatest `seq` of the
@@ -3595,8 +3600,9 @@ pub async fn mark_delivered(
     joined: bool,
     quiet: bool,
 ) -> sqlx::Result<Option<EventRow>> {
-    // An input that may join (SPEC §17.2).
-    const MAY_JOIN: &str = "((type = 'user.message' AND payload->'schedule_id' IS NULL)
+    // An input that may join (SPEC §17.2): no run of a schedule or of a trigger.
+    const MAY_JOIN: &str = "((type = 'user.message' AND payload->'schedule_id' IS NULL
+                              AND payload->'trigger_id' IS NULL)
                             OR (type = 'peer.message' AND (payload ? 'room'
                                 OR (payload->>'mode' IN ('send', 'ask') AND payload->'schedule_id' IS NULL))))";
     sqlx::query_as(&format!(
@@ -4035,7 +4041,7 @@ pub async fn approver_changed(db: &PgPool) -> sqlx::Result<Vec<PendingRow>> {
 }
 
 /// Some session that is not archived gives its permission requests to `id` (SPEC 0.300).
-pub async fn is_approver(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+pub async fn is_approver<'e>(db: impl sqlx::PgExecutor<'e>, id: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sessions WHERE approver_id = $1 AND NOT archived)",
     )

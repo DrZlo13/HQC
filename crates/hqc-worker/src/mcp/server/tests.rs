@@ -398,8 +398,12 @@ fn secret_tools_only_where_secrets_are_given() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
-    let off = names(listed_tools(false, None, false, false));
-    let on = names(listed_tools(true, None, false, false));
+    let secrets = Offer {
+        secret_tools: true,
+        ..Offer::default()
+    };
+    let off = names(listed_tools(Offer::default(), None));
+    let on = names(listed_tools(secrets, None));
     for t in hqc_proto::mcp::SECRET_TOOLS {
         assert!(
             !off.iter().any(|n| n == t) && on.iter().any(|n| n == t),
@@ -412,7 +416,7 @@ fn secret_tools_only_where_secrets_are_given() {
     let r = AgentReactions {
         list: hqc_proto::event::default_agent_reactions(),
     };
-    let with = names(listed_tools(false, Some(&r), false, false));
+    let with = names(listed_tools(Offer::default(), Some(&r)));
     assert_eq!(with.len(), off.len() + 1);
     assert!(with.iter().any(|n| n == "hqc_react"));
 }
@@ -425,14 +429,51 @@ fn hqc_api_only_where_the_hub_gave_the_api() {
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect()
     };
-    let off = names(listed_tools(false, None, false, false));
-    let on = names(listed_tools(false, None, true, false));
+    let api = Offer {
+        agent_api: true,
+        ..Offer::default()
+    };
+    let off = names(listed_tools(Offer::default(), None));
+    let on = names(listed_tools(api, None));
     assert!(!off.iter().any(|n| n == hqc_proto::mcp::API));
     assert!(on.iter().any(|n| n == hqc_proto::mcp::API));
     assert_eq!(on.len(), off.len() + 1);
-    assert!(!names(listed_tools(true, None, false, false))
+    let secrets = Offer {
+        secret_tools: true,
+        ..Offer::default()
+    };
+    assert!(!names(listed_tools(secrets, None))
         .iter()
         .any(|n| n == hqc_proto::mcp::API));
+}
+
+/// SPEC 0.354: `hqc_trigger_memory` is listed only with `HQC_TRIGGER=1`, the flag of an armed
+/// session's start; `hqc_trigger`, which arms one, is listed to every session.
+#[test]
+fn hqc_trigger_memory_only_in_an_armed_session() {
+    let names = |offer: Offer| -> Vec<String> {
+        listed_tools(offer, None)
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let off = names(Offer::default());
+    let on = names(Offer {
+        trigger: true,
+        ..Offer::default()
+    });
+    assert!(!off.iter().any(|n| n == hqc_proto::mcp::TRIGGER_MEMORY));
+    assert!(on.iter().any(|n| n == hqc_proto::mcp::TRIGGER_MEMORY));
+    assert_eq!(on.len(), off.len() + 1);
+    assert!(off.iter().any(|n| n == hqc_proto::mcp::TRIGGER));
+    // The flag reaches the server through its environment, as `1`, alone.
+    let vars: Vec<&str> = Offer {
+        trigger: true,
+        ..Offer::default()
+    }
+    .vars()
+    .collect();
+    assert_eq!(vars, [crate::mcp::TRIGGER_ENV]);
 }
 
 /// SPEC 0.321: the `hqc_card` description says how its script reaches the hub's MCP servers only
@@ -440,11 +481,17 @@ fn hqc_api_only_where_the_hub_gave_the_api() {
 #[test]
 fn hqc_card_names_hqc_mcp_only_where_scripts_may_call() {
     let card = |script_mcp: bool| -> String {
-        listed_tools(false, None, false, script_mcp)
-            .iter()
-            .find(|t| t["name"] == hqc_proto::mcp::CARD)
-            .map(|t| t["description"].as_str().unwrap().to_string())
-            .unwrap()
+        listed_tools(
+            Offer {
+                script_mcp,
+                ..Offer::default()
+            },
+            None,
+        )
+        .iter()
+        .find(|t| t["name"] == hqc_proto::mcp::CARD)
+        .map(|t| t["description"].as_str().unwrap().to_string())
+        .unwrap()
     };
     assert!(!card(false).contains("hqc-mcp"));
     let on = card(true);

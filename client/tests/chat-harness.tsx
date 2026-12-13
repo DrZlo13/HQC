@@ -45,6 +45,7 @@ export interface ChatSetupOptions {
   provider?: SessionInfo['provider'];
   runtime?: string;
   acp_agent?: string;
+  trigger?: SessionInfo['trigger'];
 }
 
 /** The app with session s1 in `state`; `onSubscribe` gets the open chat's subscription, what the
@@ -169,6 +170,7 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     model: opts.model,
     paused_at: opts.paused_at,
     room_mode: opts.room_mode,
+    trigger: opts.trigger,
   };
   app.sessions.set('s1', info);
   app.sessions.set('sys', { ...info, id: 'sys', title: 'drzlo-mac', system: true, workspace_id: undefined, held_by: undefined, state: 'idle' });

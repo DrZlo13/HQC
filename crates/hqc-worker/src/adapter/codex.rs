@@ -2237,9 +2237,10 @@ fn mcp_servers(mcp: Option<&McpLaunch>, spec: &StartSpec, policy: &Policy) -> Va
         .unwrap_or_default();
     let config: Value = serde_json::from_str(&mcp.config(
         &spec.session_token,
-        false,
-        spec.agent_api,
-        false,
+        crate::mcp::Offer {
+            agent_api: spec.agent_api,
+            ..crate::mcp::Offer::default()
+        },
         &spec.mcp_servers,
         &local,
     ))

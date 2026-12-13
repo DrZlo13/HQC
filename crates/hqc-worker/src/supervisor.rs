@@ -36,15 +36,16 @@
 //!   turn.
 //! - While a turn runs, the first waiting input that may join goes into it when the runtime
 //!   can take it ([`Adapter::can_inject`]) and the turn's own input is no `hqc_ask`: a
-//!   person's input (no `peer`, no `schedule_id`) that is no slash command, or a `send` or
-//!   `hqc_ask` of another session; it passes the waiting inputs before it that
+//!   person's input (no `peer`, no `schedule_id` or `trigger_id`) that is no slash command, or a
+//!   `send` or `hqc_ask` of another session; it passes the waiting inputs before it that
 //!   are no person's and cannot join, and the quiet ones, which go into the history after the
 //!   turn ([`Session::inject_next`]), as the VS Code tab takes what the user types meanwhile.
 //!   Its acceptance is `ack {event_id, joined: true}`, also when it is resent; so is that of
 //!   an input given as a turn of its own while the runtime ran one it started by itself
-//!   ([`Adapter::runs_own_turn`]) and taken into that one, if it has no `schedule_id` and no
-//!   `peer`, or is a `send` (SPEC 0.251; an `hqc_ask` taken so is acked as a turn, its header
-//!   says to reply with the final message, which answers it by `in_reply_to`); the first
+//!   ([`Adapter::runs_own_turn`]) and taken into that one, if it is no run of the hub's
+//!   ([`SessionInput::is_hub_run`]) and has no `peer`, or is a `send` (SPEC 0.251; an
+//!   `hqc_ask` taken so is acked as a turn, its header says to reply with the final message,
+//!   which answers it by `in_reply_to`); the first
 //!   input the turn carries to the next one becomes that turn (an `hqc_ask` that was written
 //!   into the turn is acked `joined` all the same, SPEC 0.302: its header says to reply with
 //!   `hqc_send`, and the final message of that turn may name another carried input; the
@@ -2767,12 +2768,12 @@ impl Session {
 
     /// Writes the first waiting input that may join into the running turn (SPEC §17.2), as
     /// the VS Code tab does with what the user types meanwhile. May join: a person's input
-    /// (no `peer`, no `schedule_id`) that is no slash command, and a message of another
-    /// session (`peer.mode` `send` or `ask`, no `schedule_id`); an `hqc_ask` that joins is
+    /// (no `peer`, no `schedule_id` or `trigger_id`) that is no slash command, and a message of
+    /// another session (`peer.mode` `send` or `ask`, no `schedule_id`); an `hqc_ask` that joins is
     /// answered by the agent's first `hqc_send` to its sender (SPEC 0.302, [`peer::header`]).
     /// It goes past the waiting inputs in front of it that are no person's and cannot join (a
-    /// schedule run), which keep their places for after the turn; a person's input that cannot
-    /// join (a slash command) stops the search, so a person's own inputs keep their order. A quiet one (the
+    /// run of a schedule, a trigger's message), which keep their places for after the turn; a
+    /// person's input that cannot join (a slash command) stops the search, so a person's own inputs keep their order. A quiet one (the
     /// owner's reaction without a turn, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
     /// the turn, and the inputs behind it still join. The turn takes nothing if its own input
     /// is an `hqc_ask` (its result is the answer to its sender), the runtime asks nothing now
@@ -2795,7 +2796,7 @@ impl Session {
             let input = &q.input;
             // Quiet (a Stop marked it, or an owner's reaction without a turn): goes into the history, not into a
             // turn.
-            if q.quiet || input.schedule_id.is_some() {
+            if q.quiet || input.is_hub_run() {
                 continue;
             }
             match &input.peer {
@@ -2929,7 +2930,7 @@ impl Session {
         let may = |i: &SessionInput| {
             i.peer.is_none()
                 && i.approval.is_none()
-                && i.schedule_id.is_none()
+                && !i.is_hub_run()
                 && !i.text.trim_start().starts_with('/')
         };
         // Not into the turn the owner's Stop is ending: what came after it goes after the quiet
@@ -3199,7 +3200,7 @@ impl Session {
                 {
                     t.accepted = true;
                     // Written as our turn while the runtime ran one of its own, it went into
-                    // that turn: an input with no `schedule_id` and no `peer`, or a `send`, is
+                    // that turn: an input that is no hub run and has no `peer`, or a `send`, is
                     // `joined` (SPEC 0.251), where the runtime took it. An `hqc_ask` taken so
                     // keeps a plain ack: its header says to reply with the final message, which
                     // answers it by `in_reply_to`, and the hub opens its turn as before. One
@@ -3227,7 +3228,7 @@ impl Session {
                     let input = &t.input;
                     let joined = t.joined_ask
                         || (into_running
-                            && input.schedule_id.is_none()
+                            && !input.is_hub_run()
                             && input.peer.as_ref().is_none_or(|p| p.mode == PeerMode::Send));
                     self.link.reply_input(
                         self.id,

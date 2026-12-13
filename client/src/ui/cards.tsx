@@ -1218,6 +1218,7 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
         note={event.payload.joined ? JOINED : undefined}
         time={[
           event.payload.schedule_id && <span class="scheduled"> · scheduled</span>,
+          event.payload.trigger_id && <span class="scheduled"> · trigger</span>,
           d === 'pending' && <span class="delivery"> · {queued ? 'queued' : 'awaiting delivery'}</span>,
           d === 'failed' && <span class="delivery delivery-failed"> · not delivered</span>,
           forking && (

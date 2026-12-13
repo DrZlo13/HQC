@@ -62,6 +62,8 @@ macro_rules! types {
         v.visit::<crate::api::ApproverInfo>();
         v.visit::<crate::api::SessionMove>();
         v.visit::<crate::api::MoveStep>();
+        v.visit::<crate::api::SessionTrigger>();
+        v.visit::<crate::api::TriggerKind>();
         v.visit::<crate::api::Agent>();
         v.visit::<crate::api::ProviderRef>();
         v.visit::<crate::api::ModelProvider>();

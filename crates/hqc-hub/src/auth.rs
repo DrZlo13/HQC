@@ -416,6 +416,16 @@ pub fn new_secret(prefix: &str) -> String {
     )
 }
 
+/// Whether `t` has the shape [`new_secret`] gives with `prefix`: the prefix and 43 base64url
+/// characters. A token of another shape never reaches the database.
+pub fn is_secret(t: &str, prefix: &str) -> bool {
+    t.strip_prefix(prefix).is_some_and(|b| {
+        b.len() == 43
+            && b.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    })
+}
+
 pub fn hash_secret(s: &str) -> String {
     let d = Sha256::digest(s.as_bytes());
     d.iter().map(|b| format!("{b:02x}")).collect()

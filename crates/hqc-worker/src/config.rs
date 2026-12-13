@@ -1156,6 +1156,9 @@ pub struct StartSpec {
     pub skills: Vec<hqc_proto::skills::SkillRef>,
     /// `session.start.agent_api` (SPEC 0.314): the hqc MCP server lists `hqc_api`. The hub decides each call itself; this only lists.
     pub agent_api: bool,
+    /// `session.start.trigger` (SPEC 0.354): the session is armed, and the hqc MCP server lists
+    /// `hqc_trigger_memory`. The hub decides each call itself; this only lists.
+    pub trigger: bool,
     /// `session.start.task_tools` (SPEC 0.329): the owner gives Claude Code agents the task tools;
     /// the worker's own `task_tools` is [`Config::task_tools`].
     pub task_tools: bool,
@@ -1516,6 +1519,7 @@ impl Config {
             local_mcp,
             skills,
             agent_api: s.agent_api,
+            trigger: s.trigger,
             task_tools: s.task_tools,
             agents,
             skill_dir: None,
@@ -1922,6 +1926,17 @@ environment = "lab"
         assert!(c.check_start(&s).unwrap().agent_api);
         s.agent_api = false;
         assert!(!c.check_start(&s).unwrap().agent_api);
+    }
+
+    /// SPEC 0.354: `session.start.trigger` reaches the adapter.
+    #[test]
+    fn the_trigger_flag_reaches_the_adapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cfg(dir.path());
+        let mut s = start(&ws(&c));
+        assert!(!c.check_start(&s).unwrap().trigger);
+        s.trigger = true;
+        assert!(c.check_start(&s).unwrap().trigger);
     }
 
     /// SPEC §8.2, iteration 10: `[acp_agents]` checked at load; a configured agent runs in

@@ -618,6 +618,10 @@ pub enum EventKind {
         /// owner.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schedule_id: Option<Uuid>,
+        /// The hub stored it for this session's trigger (SPEC §16, since 0.354), on behalf of the
+        /// owner: the message of a run or its reminder to save the memory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger_id: Option<Uuid>,
         /// Set by the hub: the agent's text or, since SPEC 0.208, its thinking was being
         /// written when the input came, so clients show it under that text (since SPEC 0.108);
         /// absent when false.
@@ -1858,6 +1862,23 @@ mod tests {
             e.kind,
             EventKind::UserMessage {
                 schedule_id: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+    }
+
+    /// SPEC §16: the message of a trigger's run names the trigger.
+    #[test]
+    fn a_trigger_run_message_roundtrips() {
+        let src = include_str!("../examples/wire/event.user.message.trigger.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            e.kind,
+            EventKind::UserMessage {
+                trigger_id: Some(_),
+                schedule_id: None,
                 ..
             }
         ));

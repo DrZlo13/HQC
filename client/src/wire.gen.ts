@@ -444,6 +444,7 @@ export type Event = {
     text: string,
     artifact_ids: Array<string>,
     schedule_id?: string | null,
+    trigger_id?: string | null,
     during_text?: boolean,
     joined?: boolean,
     quiet?: boolean,
@@ -715,6 +716,7 @@ export type EventKind = {
     text: string,
     artifact_ids: Array<string>,
     schedule_id?: string | null,
+    trigger_id?: string | null,
     during_text?: boolean,
     joined?: boolean,
     quiet?: boolean,
@@ -1059,6 +1061,7 @@ export type Hello = {
   browser?: boolean,
   machine_id?: string | null,
   worktrees?: Array<WorktreeOrigin>,
+  hub_url?: string | null,
 };
 
 export type HubFrame = {
@@ -2010,6 +2013,7 @@ export type Session = {
   approver?: ApproverInfo | null,
   approver_for?: number,
   move?: SessionMove | null,
+  trigger?: SessionTrigger | null,
 };
 
 export type SessionCleanup = {
@@ -2033,6 +2037,7 @@ export type SessionInput = {
   peer_prefix: Array<PeerPrefix>,
   peer?: PeerHeader | null,
   schedule_id?: string | null,
+  trigger_id?: string | null,
   human?: boolean,
   approval?: InputApproval | null,
   quiet?: boolean,
@@ -2097,6 +2102,7 @@ export type SessionStart = {
   skills?: Array<SkillRef>,
   agent_reactions?: AgentReactions | null,
   agent_api?: boolean,
+  trigger?: boolean,
   task_tools?: boolean,
   agents?: Array<SkillRef>,
 };
@@ -2130,6 +2136,15 @@ export type SessionSummary = {
   approver?: ApproverInfo,
   approver_for?: number | null,
   move?: SessionMove | null,
+  trigger?: SessionTrigger | null,
+};
+
+export type SessionTrigger = {
+  kind: TriggerKind,
+  cron?: string | null,
+  timezone?: string | null,
+  next_run?: string | null,
+  running: boolean,
 };
 
 export type SharedSecret = {
@@ -2293,6 +2308,8 @@ export type TranscriptSizeRequest = {
 export type TranscriptSizeResult = {
   transcript_size: TranscriptSize,
 };
+
+export type TriggerKind = "hook";
 
 export type Unpushed = {
   branch: string,

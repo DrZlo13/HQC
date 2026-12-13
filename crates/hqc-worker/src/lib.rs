@@ -154,6 +154,8 @@ impl Worker {
             browser: self.config.browser,
             machine_id: self.machine_id.clone(),
             worktrees: self.config.worktrees.list(),
+            // The start of a trigger's URL (SPEC 0.354): the hub as this worker reaches it.
+            hub_url: Some(self.config.hub_url.clone()),
         }
     }
 

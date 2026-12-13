@@ -124,14 +124,12 @@ fn prefix_block(messages: &[PeerPrefix]) -> String {
 
 /// The input as the runtime gets it: one escaped text with the block and the header,
 /// `peer_prefix` and `peer` consumed. Text of another session in it, in front or as its own,
-/// or a schedule's run, is no longer what the owner typed (`human`, SPEC 0.219): the hub does
+/// or a run of a schedule or a trigger's message, is no longer what the owner typed (`human`, SPEC 0.219): the hub does
 /// not mark such an input, and what it marked in error is not passed on. `joined`: the input is
 /// written into a turn already running, which changes the header of an ask ([`header`]).
 pub fn runtime_input(input: &SessionInput, joined: bool) -> SessionInput {
-    let human = input.human
-        && input.peer.is_none()
-        && input.peer_prefix.is_empty()
-        && input.schedule_id.is_none();
+    let human =
+        input.human && input.peer.is_none() && input.peer_prefix.is_empty() && !input.is_hub_run();
     let mut text = prefix_block(&input.peer_prefix);
     if let Some(p) = &input.peer {
         match &input.approval {
@@ -166,6 +164,7 @@ mod tests {
             peer_prefix: vec![],
             peer: None,
             schedule_id: None,
+            trigger_id: None,
             human: false,
             approval: None,
             quiet: false,
@@ -233,6 +232,9 @@ mod tests {
         let mut run = owner.clone();
         run.schedule_id = Some(Uuid::now_v7());
         assert!(!runtime_input(&run, false).human);
+        let mut trigger = owner.clone();
+        trigger.trigger_id = Some(Uuid::now_v7());
+        assert!(!runtime_input(&trigger, false).human);
     }
 
     #[test]

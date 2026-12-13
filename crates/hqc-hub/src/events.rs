@@ -163,6 +163,8 @@ pub async fn ingest_worker_event(
         // list its stopped agent sends drops the one kept.
         app.worker_activity(s.id);
         app.live_agents_changed(s.id, raw, agents.is_empty());
+        // A wakeup the agent armed holds a trigger's run (SPEC §16).
+        crate::triggers::settle(app, s.id);
         return Ok(dropped);
     }
     if let EventKind::TokensRate { output_per_s } = &ev.kind {
@@ -700,12 +702,15 @@ pub(crate) async fn after_store(
                 room_turn_ended(app, s, source).await?;
                 // A session paused during the turn stops now (SPEC §17.3).
                 crate::pause::stop_if_paused(app, s.id).await?;
+                // The end of a trigger's run, or the quiet a wake waits for (SPEC §16).
+                crate::triggers::settle(app, s.id);
             }
             SessionState::Error => {
                 db::set_turn(&app.db, s.id, false, true).await?;
                 crate::transfers::turn_ended(app, s.id);
                 room_turn_ended(app, s, source).await?;
                 crate::pause::stop_if_paused(app, s.id).await?;
+                crate::triggers::settle(app, s.id);
             }
             // A turn the runtime started by itself, with no input to open it (SPEC §17.1); only
             // while its process runs: the outbox of a restarted worker sends it again after the
@@ -780,6 +785,7 @@ pub async fn turn_timed_out(
     // The speaker of a conversation room: the room stops (SPEC §7.1.1).
     crate::rooms::turn_lost(app, &s, &why).await?;
     crate::pause::stop_if_paused(app, session_id).await?;
+    crate::triggers::settle(app, session_id);
     Ok(())
 }
 
@@ -805,6 +811,7 @@ pub async fn turn_lost(app: &AppState, session_id: Uuid) -> anyhow::Result<()> {
     crate::peers::turn_lost(app, &s).await?;
     // The speaker of a conversation room: the room stops (SPEC §7.1.1).
     crate::rooms::turn_lost(app, &s, "its agent process stopped").await?;
+    crate::triggers::settle(app, session_id);
     Ok(())
 }
 

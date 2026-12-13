@@ -204,6 +204,9 @@ pub struct SessionSummary {
     /// As in the session object: the move to another worker under way or failed.
     #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
     pub r#move: Option<crate::api::SessionMove>,
+    /// As in the session object (SPEC 0.354): the trigger it is armed with; absent — none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<crate::api::SessionTrigger>,
 }
 
 #[cfg(test)]

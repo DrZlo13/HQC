@@ -8,6 +8,8 @@
 // only its description and run time. A timer, a wakeup or a cron job of the agent and a message
 // scheduled by the hub, has "in 12m 34s" instead, counting down to "due"; the line of a scheduled
 // message opens the list of the session's schedules (`schedulesList`) under the last of them.
+// A session armed with a trigger (SPEC §16) has the line "Armed: webhook", its cron and the next
+// time of it, whose dot pulses while a run is under way.
 // The session's live cards (SPEC 0.313, `cards`) stand first, above the rows. The session's goal
 // (`/goal`, SPEC 0.218) is the first row: the condition, the checks so far, and what it expands
 // to. The task list is the next row, "Tasks", a bar of a piece for each task and "3/7" with what
@@ -19,13 +21,13 @@
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SubagentHistory } from '../proto';
+import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SessionTrigger, SubagentHistory } from '../proto';
 import { Timeline, type Item } from '../timeline';
 import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
 import { buildFeed, taskMark } from './feed';
 import { useNow } from './hooks';
 import { IconChevronDown, IconChevronUp, IconStop, IconTarget, IconTrash } from './icons';
-import { count, retryLabel } from './labels';
+import { count, formatDay, retryLabel } from './labels';
 import { Loading } from './Loading';
 import { toEnd } from './scrollend';
 
@@ -148,7 +150,8 @@ function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open
  *  `task_id` and stays disabled until that settles; the row goes when the task ends. `lead`: the
  *  rows that stand before them (the main agent's, cards.tsx `ActivityLine`), each one drawn; the
  *  block shows with only those. `tasks`: the agent's task list (`Timeline.tasks`), a row after
- *  the goal's while a task is not done. */
+ *  the goal's while a task is not done. `trigger`: the session's trigger, a row before the
+ *  schedules' (so that their list stays under the last of those). */
 export function LiveSubagents({
   goal,
   tasks = [],
@@ -157,6 +160,7 @@ export function LiveSubagents({
   receivedAt,
   schedules,
   schedulesAt,
+  trigger,
   onSchedules,
   schedulesList,
   asking,
@@ -172,6 +176,7 @@ export function LiveSubagents({
   receivedAt: number;
   schedules: LiveSchedule[];
   schedulesAt: number;
+  trigger?: SessionTrigger;
   onSchedules: () => void;
   schedulesList?: ComponentChildren;
   asking?: ReadonlyMap<string, string>;
@@ -189,6 +194,7 @@ export function LiveSubagents({
       ...agentRow(a, t - receivedAt, asking),
       history: !!history && (a.kind === undefined || a.kind === 'agent'),
     })),
+    ...(trigger ? [triggerRow(trigger, t)] : []),
     ...schedules.map((s) => scheduleRow(s, t - schedulesAt)),
   ];
   const schedulesOpen = schedulesList !== undefined;
@@ -402,6 +408,20 @@ function scheduleRow(s: LiveSchedule, age: number): Row {
     right: <span class="live-agents-stats">{countdown(s.due_in_ms, age)}</span>,
     timer: true,
     schedule: true,
+  };
+}
+
+/** "Armed: webhook · cron 0 9 * * 1-5 · next today at 09:00": what wakes the session; the dot
+ *  pulses while a run is under way. */
+function triggerRow(tr: SessionTrigger, now: number): Row {
+  const parts = [tr.cron && `cron ${tr.cron}`, tr.next_run && `next ${formatDay(tr.next_run, now)}`];
+  return {
+    key: 'trigger',
+    prefix: 'Armed: ',
+    task: 'webhook',
+    after: parts.map((p) => (p ? ` · ${p}` : '')).join(''),
+    right: null,
+    timer: !tr.running,
   };
 }
 

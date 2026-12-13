@@ -123,6 +123,14 @@ pub const REGISTRY: &[HubTool] = &[
         run: |app, caller, c| Box::pin(crate::schedules::tool(app, caller, c)),
     },
     HubTool {
+        name: hqc_proto::mcp::TRIGGER,
+        run: |app, caller, c| Box::pin(crate::triggers::tool(app, caller, c)),
+    },
+    HubTool {
+        name: hqc_proto::mcp::TRIGGER_MEMORY,
+        run: |app, caller, c| Box::pin(crate::triggers::memory_tool(app, caller, c)),
+    },
+    HubTool {
         name: hqc_proto::mcp::MOVE,
         run: |app, caller, c| Box::pin(crate::moves::tool(app, caller, c)),
     },
@@ -167,11 +175,7 @@ pub const REGISTRY: &[HubTool] = &[
 /// The shape `new_secret("hqcs_")` gives session tokens; anything else never reaches the
 /// database.
 pub(crate) fn is_session_token(t: &str) -> bool {
-    t.strip_prefix("hqcs_").is_some_and(|b| {
-        b.len() == 43
-            && b.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    })
+    crate::auth::is_secret(t, "hqcs_")
 }
 
 fn err(code: &str, message: impl Into<String>) -> McpError {

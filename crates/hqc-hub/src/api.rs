@@ -42,7 +42,7 @@ use crate::{
     requests,
     security::ClientIp,
     state,
-    worker_ws::{RequestError, StartState},
+    worker_ws::RequestError,
 };
 
 /// The worker's service session takes no input and is neither stopped, archived nor
@@ -1495,6 +1495,20 @@ pub async fn new_session(
 ) -> ApiResult<SessionRow> {
     let id = insert_session(app, owner, project, b, spawn, None, number).await?;
     delivery::kick(app, id, true).await;
+    db::session(&app.db, id).await?.ok_or(ApiError::NotFound)
+}
+
+/// [`new_session`] without the start: its agent starts on its first input (SPEC 0.354, the
+/// session `hqc_trigger` creates).
+pub(crate) async fn new_idle_session(
+    app: &AppState,
+    owner: Uuid,
+    project: &db::ProjectRow,
+    b: &CreateSessionRequest,
+    spawn: Option<db::Spawn>,
+    number: Option<i64>,
+) -> ApiResult<SessionRow> {
+    let id = insert_session(app, owner, project, b, spawn, None, number).await?;
     db::session(&app.db, id).await?.ok_or(ApiError::NotFound)
 }
 
@@ -2981,18 +2995,7 @@ pub(crate) async fn restart_agent(app: &AppState, s: &SessionRow) -> bool {
     let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) else {
         return false;
     };
-    {
-        // The kill goes out under the lock, so its `stopped` finds `Started` only if the process
-        // it ends had its start still unanswered at the press; then that `stopped` brings one
-        // more `session.start`, which the worker acks without touching the new process. Inputs
-        // sent to the old process go again after the start's `ack`.
-        let mut st = conn.st.lock().await;
-        conn.send(HubFrame::SessionKill { session_id: s.id });
-        if let Some(sc) = st.sessions.get_mut(&s.id) {
-            sc.start = StartState::NotStarted;
-            sc.inflight.clear();
-        }
-    }
+    conn.kill(s.id).await;
     delivery::kick(app, s.id, true).await;
     true
 }
@@ -3090,7 +3093,8 @@ pub async fn archive(
     Ok(Json(json!(state::view(&app, user.id, s).await?)))
 }
 
-/// SPEC §17.4: kill the process, cancel open requests, fail pending input.
+/// SPEC §17.4: kill the process, cancel open requests, fail pending input, delete the session's
+/// trigger (SPEC §16).
 async fn archive_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     let id = s.id;
     sqlx::query(
@@ -3106,6 +3110,7 @@ async fn archive_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
         send_to_worker(app, s, f);
     }
     crate::cards::session_archived(app, s).await?;
+    crate::triggers::session_archived(app, id).await?;
     requests::cancel_open_of_session(app, id, CancelReason::Archived).await?;
     for row in db::move_inputs(&app.db, id, "pending", "failed").await? {
         delivery::notify_delivery(app, &row);

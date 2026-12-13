@@ -1792,6 +1792,11 @@ pub struct Hello {
     /// as the worker resolves them ([`resolve_environment`]). Absent — none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktrees: Vec<WorktreeOrigin>,
+    /// `hub_url` of `worker.toml` (since SPEC 0.354): the address of the hub as this worker
+    /// reaches it, the start of the hook URL of a trigger of its sessions (SPEC §7
+    /// `hqc_trigger`). Absent from older workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_url: Option<String>,
 }
 
 /// A worktree the worker made (SPEC §5.4, §14, since 0.323): its canonical path and that of
@@ -2177,6 +2182,11 @@ pub struct SessionStart {
     /// hqc MCP server lists `hqc_api`. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_api: bool,
+    /// Since SPEC 0.354: the session is armed by a trigger (SPEC §16): the hqc MCP server lists
+    /// `hqc_trigger_memory`. The hub stops a process started with the other value once it is
+    /// quiet, so that the next start carries the current one. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trigger: bool,
     /// Since SPEC 0.329: the owner gives Claude Code agents the task tools (`users.task_tools`):
     /// the adapter sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the agent it starts, as the worker's
     /// `task_tools` does. Codex and ACP ignore it. Absent when false.
@@ -2451,6 +2461,11 @@ pub struct SessionInput {
     /// waits for the end of a running turn instead of joining it (§17.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_id: Option<Uuid>,
+    /// `trigger_id` of a `user.message` the hub stored for the session's trigger (since SPEC
+    /// 0.354, §16): like a schedule's run, it waits for the end of a running turn instead of
+    /// joining it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_id: Option<Uuid>,
     /// The owner typed `text` in the hub's input route, and nothing of the hub's or of another
     /// session was put in front of it or in its place (since SPEC 0.219): the worker writes
     /// `origin: {kind: "human"}` for such an input only, which Claude Code's strict `isHuman()`
@@ -2474,6 +2489,15 @@ pub struct SessionInput {
     /// Code session; an old worker ignores it and runs a turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+}
+
+impl SessionInput {
+    /// The hub sent it on its own for the owner: a run of a schedule or a message of the
+    /// session's trigger (SPEC §16). Such an input never joins a running turn and is not what
+    /// the owner typed (§17.2).
+    pub fn is_hub_run(&self) -> bool {
+        self.schedule_id.is_some() || self.trigger_id.is_some()
+    }
 }
 
 /// `session.input.approval` (since SPEC 0.300).
@@ -2617,8 +2641,16 @@ mod tests {
             include_str!("../examples/wire/hub.session.start.json"),
         ),
         (
+            "session.start",
+            include_str!("../examples/wire/hub.session.start.trigger.json"),
+        ),
+        (
             "session.input",
             include_str!("../examples/wire/hub.session.input.json"),
+        ),
+        (
+            "session.input",
+            include_str!("../examples/wire/hub.session.input.trigger.json"),
         ),
         (
             "session.input",
@@ -3787,6 +3819,60 @@ mod tests {
         s = serde_json::from_value(v).unwrap();
         assert!(!s.legacy_owner_is_worker_owner);
         assert_eq!(serde_json::to_value(Runtime::None).unwrap(), "none");
+    }
+
+    /// SPEC 0.354: a trigger's message is a hub run like a schedule's, the start of an armed
+    /// session says so, and `hello` names the hub's address; each is absent otherwise.
+    #[test]
+    fn trigger_fields() {
+        let input = |src: &str| -> SessionInput {
+            let f: Envelope<HubFrame> = serde_json::from_str(src).unwrap();
+            let HubFrame::SessionInput(i) = f.body else {
+                panic!("not session.input");
+            };
+            i
+        };
+        let run = input(include_str!(
+            "../examples/wire/hub.session.input.trigger.json"
+        ));
+        assert!(run.trigger_id.is_some() && run.is_hub_run() && !run.human);
+        assert!(input(include_str!(
+            "../examples/wire/hub.session.input.scheduled.json"
+        ))
+        .is_hub_run());
+        assert!(!input(include_str!("../examples/wire/hub.session.input.json")).is_hub_run());
+        let start = |src: &str| -> SessionStart {
+            let f: Envelope<HubFrame> = serde_json::from_str(src).unwrap();
+            let HubFrame::SessionStart(s) = f.body else {
+                panic!("not session.start");
+            };
+            s
+        };
+        assert!(
+            start(include_str!(
+                "../examples/wire/hub.session.start.trigger.json"
+            ))
+            .trigger
+        );
+        let plain = start(include_str!("../examples/wire/hub.session.start.json"));
+        assert!(!plain.trigger);
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("trigger")
+            .is_none());
+        let hello: Envelope<WorkerFrame> =
+            serde_json::from_str(include_str!("../examples/wire/worker.hello.json")).unwrap();
+        let WorkerFrame::Hello(h) = hello.body else {
+            panic!("not hello");
+        };
+        assert_eq!(h.hub_url.as_deref(), Some("https://hub.example.net"));
+        let older: Envelope<WorkerFrame> =
+            serde_json::from_str(include_str!("../examples/wire/worker.hello.machine.json"))
+                .unwrap();
+        assert!(matches!(
+            older.body,
+            WorkerFrame::Hello(Hello { hub_url: None, .. })
+        ));
     }
 
     /// `session.model` says `null` for the runtime's default.

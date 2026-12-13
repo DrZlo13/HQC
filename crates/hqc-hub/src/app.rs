@@ -56,6 +56,8 @@ pub struct Inner {
     pub limiter: RateLimiter,
     /// Token lookups of `/worker/ws` in flight (SPEC §20).
     pub ws_auth: Arc<Semaphore>,
+    /// Calls of trigger URLs in flight (SPEC §20, [`crate::triggers::HOOK_PERMITS`]).
+    pub trigger_hooks: Arc<Semaphore>,
     /// Session -> the last sign of life of its turn: an event from the worker, or the moment
     /// the watchdog first saw the session `running` (SPEC §17.3, [`crate::watchdog`]).
     pub turn_activity: Mutex<HashMap<Uuid, Instant>>,
@@ -112,6 +114,13 @@ pub struct Inner {
     /// Live card -> the values its script last sent, in memory only (SPEC 0.313,
     /// [`crate::cards`]).
     pub cards: Mutex<HashMap<Uuid, crate::cards::Slot>>,
+    /// Sessions armed or disarmed since their agent's process started: it ends at the session's
+    /// next quiet, so that the next start carries `trigger` ([`crate::triggers`]). In memory
+    /// only.
+    pub trigger_restarts: Mutex<std::collections::HashSet<Uuid>>,
+    /// Sessions whose trigger a step looks at now -> another step was asked for meanwhile: one
+    /// step per session at a time ([`crate::triggers::settle`]).
+    pub trigger_steps: Mutex<HashMap<Uuid, bool>>,
 }
 
 /// A session's `agent.delta` text since its last `agent.message` or `status` other than
@@ -236,6 +245,7 @@ impl AppState {
             native_watchers: Mutex::new(HashMap::new()),
             limiter: RateLimiter::default(),
             ws_auth: Arc::new(Semaphore::new(config.limits.ws_auth_concurrency)),
+            trigger_hooks: Arc::new(Semaphore::new(crate::triggers::HOOK_PERMITS)),
             turn_activity: Mutex::new(HashMap::new()),
             worker_pushes: Mutex::new(HashMap::new()),
             titling: Mutex::new(Default::default()),
@@ -256,6 +266,8 @@ impl AppState {
             agent_options: Mutex::default(),
             mcp_upstream: Default::default(),
             cards: Mutex::default(),
+            trigger_restarts: Mutex::default(),
+            trigger_steps: Mutex::default(),
             config,
         }))
     }

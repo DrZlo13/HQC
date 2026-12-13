@@ -30,6 +30,7 @@ import {
   parseMoveSize,
   parseSessionOrder,
   parseSubagentHistory,
+  parseSummary,
   parseVapidKey,
   parseWorkspace,
   parseWorkspaceConflict,
@@ -639,6 +640,7 @@ const API_EXAMPLES: Record<string, ApiUse> = {
   'api.session.room.json': parseSessionInfo,
   'api.session.room.member.json': parseSessionInfo,
   'api.session.system.json': parseSessionInfo,
+  'api.session.trigger.json': parseSessionInfo,
   'api.session.vscode.json': parseSessionInfo,
   'api.session.worktree.request.json': 'sent',
   'api.session_order.json': parseSessionOrder,
@@ -680,6 +682,15 @@ describe('examples/wire api', () => {
     if (typeof use === 'function') it(`parses ${f}`, () => expect(use(load(f))).toBeTruthy());
   }
 
+  it('reads the trigger of a session and of its summary; a kind this build does not know is a hook (SPEC 0.354)', () => {
+    const s = parseSessionInfo(load('api.session.trigger.json'));
+    expect(s.trigger).toEqual({ kind: 'hook', cron: '0 9 * * 1-5', timezone: 'Europe/Berlin', next_run: '2026-12-14T08:00:00Z', running: false });
+    expect(parseSessionInfo(load('api.session.json')).trigger).toBeUndefined();
+    const wire = (load('api.session.trigger.json') as { trigger: Record<string, unknown> }).trigger;
+    const sum = parseSummary({ session_id: 's', project_id: 'p', title: 't', state: 'idle', queue_len: 0, unread: 0, last_seq: 0, last_read_seq: 0, trigger: { ...wire, kind: 'mail', running: true } });
+    expect(sum.trigger).toEqual({ kind: 'hook', cron: '0 9 * * 1-5', timezone: 'Europe/Berlin', next_run: '2026-12-14T08:00:00Z', running: true });
+  });
+
   it('reads the marks the hub writes into a stored input and a log line\'s level', () => {
     const m = parseEvent(load('event.user.message.joined.json'));
     expect(m.type === 'user.message' && [m.payload.joined, m.payload.joined_after, m.payload.human]).toEqual([true, 46, undefined]);
@@ -711,6 +722,9 @@ describe('examples/wire api', () => {
     custom.payload.reaction = { emoji: '🤡', seq: 42, quote: 'q', at: 1, len: 1 };
     const old = parseEvent(custom);
     expect(old.type === 'user.message' && old.payload.reaction).toEqual({ emoji: '🤡', meaning: '', quiet: false, seq: 42, quote: 'q', at: 1, len: 1 });
+    // SPEC 0.354: a run of the session's trigger.
+    const t = parseEvent(load('event.user.message.trigger.json'));
+    expect(t.type === 'user.message' && [t.payload.trigger_id, t.payload.schedule_id]).toEqual(['019b1c2e-5b00-7000-8000-00000000d001', undefined]);
     const p = parseEvent(load('event.peer.message.joined.json'));
     expect(p.type === 'peer.message' && [p.payload.joined, p.payload.joined_after]).toEqual([true, 49]);
     const l = parseEvent(load('event.system.worker_log.json'));

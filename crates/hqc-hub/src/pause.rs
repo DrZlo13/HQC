@@ -9,7 +9,6 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
-use hqc_proto::frame::HubFrame;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -21,7 +20,6 @@ use crate::{
     error::{ApiError, ApiResult},
     events::{self, elapsed, user_author},
     state,
-    worker_ws::StartState,
 };
 
 /// `POST /api/sessions/{id}/pause`: the agent stops now when no turn runs; a running turn is
@@ -125,13 +123,7 @@ pub async fn stop_if_paused(app: &AppState, session_id: Uuid) -> anyhow::Result<
         return Ok(());
     };
     if let Some(conn) = worker.and_then(|w| app.workers.get(w)) {
-        // Under the lock, as a restart sends its kill.
-        let mut st = conn.st.lock().await;
-        conn.send(HubFrame::SessionKill { session_id });
-        if let Some(sc) = st.sessions.get_mut(&session_id) {
-            sc.start = StartState::NotStarted;
-            sc.inflight.clear();
-        }
+        conn.kill(session_id).await;
     }
     app.session_changed(session_id);
     Ok(())

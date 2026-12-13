@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.350, 2026-12-12. Status: the architecture agreed after six reviews and a survey of
+Version 0.351, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -801,7 +801,7 @@ the client renders only them. The "source" column is the component that produces
 | `turn_lost` | hub | the turn was lost: the agent process stopped mid-turn, the worker restarted, or there have been no turn events from the worker for a long time (watchdog, "no events for N s"; §17.3) |
 | `agent_exited` | worker | the agent process exited on its own with an error or mid-turn (§17.3) |
 | `policy_denied` | worker | a tool call was rejected by a `deny` rule from the worker's `[permissions]`, without asking the owner (§8.1, §14); the client shows "Blocked by worker policy" |
-| `task_notification` | worker (adapter; mirror) | since 0.69: a background task of the agent (a shell command, a subagent) finished or stopped; `text` is the runtime's summary of it (§8.1, §9.1). It comes when the task ends, before the answer of the turn the runtime then starts by itself. Since 0.135 `call_id` is the `call_id` of the `tool.call` that started the task, `status` how it ended as the runtime says it (Claude Code: `completed`, `failed`, `stopped`) and `task_id` the runtime's id of the task (Claude Code: a subagent's `agentId`), each absent when the runtime does not say; the card of a subagent's `Agent` call takes its end from it, and a subagent's notification (by `call_id` or by the `agentId` of its background launch, with a `status` that ends it) stands in the feed as the subagent's end card (§6). Since 0.181 `usage` is what the task spent (Claude Code: the notification's `usage`), absent when the runtime does not say, the end card shows it (§6), and the task's output file follows the notification as an `attachment` (§8.1) (adapter only: a mirrored session's notification has neither `usage` nor the attachment). The client folds any other into a "Background task ·" line ("Background task failed ·" for `status` `failed`, "Background task stopped ·" for `stopped`, since 0.181) with the whole text on one line, without its Markdown marks, dimmed in italics like the start of a thinking, cut with an ellipsis where the line ends, and (since 0.181) with `usage` at its right end as `· <tokens> tokens · <n> tools · <run time>`, as the row above the input has it (§6; since 0.205 on a phone `· <tokens> · <run time>`); opened, it shows all of it as Markdown. Since 0.186 the output file the notification is followed by (an `attachment` of kind `text`, named `<task_id>.output` after the notification of that `task_id`) is drawn inside the line, under its text once the line is opened, not as a block of its own; one in a turn that answers a question stays with that turn's attachments in its "Reply to" block (§6), and one whose line is not loaded is a card |
+| `task_notification` | worker (adapter; mirror) | since 0.69: a background task of the agent (a shell command, a subagent) finished or stopped; `text` is the runtime's summary of it (§8.1, §9.1). It comes when the task ends, before the answer of the turn the runtime then starts by itself. Since 0.135 `call_id` is the `call_id` of the `tool.call` that started the task, `status` how it ended as the runtime says it (Claude Code: `completed`, `failed`, `stopped`) and `task_id` the runtime's id of the task (Claude Code: a subagent's `agentId`), each absent when the runtime does not say; the card of a subagent's `Agent` call takes its end from it, and a subagent's notification (by `call_id` — of its `Agent` call or, since 0.351, of the `SendMessage` that resumed it — or by the `agentId` of its background launch, with a `status` that ends it; since 0.351 also one with `usage` whose call is not loaded) stands in the feed as the subagent's end card (§6). Since 0.181 `usage` is what the task spent (Claude Code: the notification's `usage`, which 2.1.325 gives a subagent and a failed dynamic workflow, never a command), absent when the runtime does not say, the end card shows it (§6), and the task's output file follows the notification as an `attachment` (§8.1) (adapter only: a mirrored session's notification has neither `usage` nor the attachment). The client folds any other into a "Background task ·" line ("Background task failed ·" for `status` `failed`, "Background task stopped ·" for `stopped`, since 0.181) with the whole text on one line, without its Markdown marks, dimmed in italics like the start of a thinking, cut with an ellipsis where the line ends, and (since 0.181) with `usage` at its right end as `· <tokens> tokens · <n> tools · <run time>`, as the row above the input has it (§6; since 0.205 on a phone `· <tokens> · <run time>`); opened, it shows all of it as Markdown. Since 0.351 a text of one line is shown whole, wrapping, and is not repeated when the line is opened; without an output file such a line does not fold at all. Since 0.186 the output file the notification is followed by (an `attachment` of kind `text`, named `<task_id>.output` after the notification of that `task_id`) is drawn inside the line, under its text once the line is opened, not as a block of its own; since 0.351 one of 4 KB or less is drawn as its text in a code block titled "Output" (with Copy), a larger one as a card; one in a turn that answers a question stays with that turn's attachments in its "Reply to" block (§6), and one whose line is not loaded is a card |
 | `context_compacted` | worker (adapter; since 0.162 mirror) | since 0.69: the runtime compacted the session's context (`/compact`); since 0.118 `text` is the summary the runtime wrote, "Context compacted" without one (§8.1); since 0.162 the mirror gives the same line from the transcript's `compact_boundary` and its summary (§9.1); the client folds the summary into a "Context compacted" line that opens to all of it as Markdown, and draws one with the fixed text as a divider. Since 0.179 the adapter's carries, when the runtime said, `trigger` (`auto` \| `manual`), `pre_tokens` (the context's tokens before) and `post_tokens` (after; absent when the runtime did not count them) — the mirror's carries none of them —, and the client's line reads "Context compacted · auto · 153k tokens freed", leaving out what is absent |
 | `compaction_failed` | worker (adapter) | since 0.179: a compaction the runtime started failed; `text` is "Compaction failed: " and the runtime's error, "Compaction failed" without one (§8.1) |
 | `transcript_not_saved` | worker (adapter) | since 0.201: the CLI reported `system/session_writes_lost` with the session's transcript among what it could not write (`error_code` `ENOSPC`: "the disk is full", `EDQUOT`: "the disk quota is used up", another or no code: "a write to the worker's disk failed", the code named in the brackets when there is one, the fix "Check the worker's disk"); `text` "Transcript not saved: the disk is full (ENOSPC); resuming this session may miss part of its conversation. Free up space on the worker's disk", the quota's fix being "Free up space or raise the quota on the worker's disk"; the worker is not named, the chat header shows it. The client shows it as any other text line. The CLI sends the frame only when it exits with status 0 (§8.1, `close`), so a process that is killed reports nothing; a frame that lost only the global config is written to the worker's log, with no line (§8.1) |
@@ -3738,7 +3738,10 @@ is a row of the run it comes in and opens one when none is open, so everything b
 agent's texts (or a card, a message, a subagent's card) is one run with its thinking inside, and
 a thinking is never a block of its own: a run of thinking only is a run too, its head the first
 thinking's "Thinking · …" line, which becomes the usual head when a call joins, in the same
-element, so an opened run stays open; a request card that takes the run's only call leaves a run
+element, so an opened run stays open; opened, a run of thinking only shows the text of each of its
+thinkings at once, without the thinking's own "Thinking · …" line to open again (since 0.351;
+before, the run opened to that line), and a call that joins it gives each thinking its line back,
+the texts already shown staying open; a request card that takes the run's only call leaves a run
 with the thinking before it, and no run when it had none. A run whose last row is the thinking
 being written is running (its mark pulses), with calls or without; in the one-column look a stored
 run of thinking only is marked with the chevron of a thinking, not a call's state. In both looks
@@ -3821,9 +3824,10 @@ while what it does now is the call's task itself) and, at the right, the row's `
 <n> tools · <run time>` (since 0.205 on a phone `<tokens> · <run time>`, without the word "tokens"
 and the tool calls), ticking every second as above the input; else
 as the first `system task_notification` of the call says it ended — the first with its `call_id`,
-else, after a background launch whose result names the subagent `agentId: <id>`, the first with that
-`task_id` (after a restart the CLI reports a subagent cut off by it without the call's id; a later
-one, that of a SendMessage which continued the subagent, is no end of the call, though the CLI
+else, after a background launch whose result names the subagent `agentId: <id>` (since 0.351 also
+after a resuming `SendMessage`, below), the first with that `task_id` after the call (after a
+restart the CLI reports a subagent cut off by it without the call's id; a later one, that of a
+SendMessage which continued the subagent, is no end of the call, though the CLI
 describes a later notification of a task as replacing the earlier one, §8.1): `completed` "Done ·
 <run time>", `failed` "Failed", `stopped` "Stopped", the run time from the call to the notification;
 any other `status`, or none, leaves it to the result —; else by the call's result: the CLI's answer
@@ -3842,10 +3846,26 @@ nothing is left; under it
 was cut at 4 KB). A call without a `prompt` opens its arguments and result as a call's row shows
 them, as every call did before 0.271: the arguments as JSON and the CLI's answer to the launch,
 "Async agent launched successfully …" with the subagent's id, or the result the end card shows
-anyway. Its end, a lighter card of the same kind, stands
+anyway. Since 0.351 a `SendMessage` call that resumed a stopped subagent in the background — its
+result, JSON, names the subagent in `resumedAgentId`, else `revivedAgentId` (Claude Code 2.1.325;
+a message queued to a running subagent or answered inline names neither and stays a row of its
+run) — is a start card too, once its result has come: "Agent resumed:" ("Agent:" on a phone), the
+call's `summary` for the task, no type and no chip; its state as above by the call's own
+`call_id` (the CLI names the `SendMessage` call in the subagent's live row and its notification),
+"In background" after the result with no end seen; opened, the `message` sent as Markdown ("The
+message is cut: the rest is not shown." when the preview was cut). Its end, a lighter card of the
+same kind, stands
 where the subagent ended: at a `system task_notification` with `status` `completed`, `failed` or
-`stopped` whose `call_id` is an `Agent` or `Task` call's, or whose `task_id` is the `agentId` of
-such a call's background launch, in place of the notification's "Background task ·" line (a
+`stopped` whose `call_id` is an `Agent` or `Task` call's (since 0.351 also a resuming
+`SendMessage` call's, the task its `summary`), or whose `task_id` is the `agentId` of
+such a call's background launch (since 0.351 of the latest start of that subagent before the
+notification, a background launch or a resuming `SendMessage`: a run cut off by a restart ends
+without the resume's id and is the resume's end, not the launch's), in place of the
+notification's "Background task ·" line; since 0.351 also at such a notification with `usage`
+(§4: a subagent's or a failed dynamic workflow's, never a command's) whose `call_id` names no
+call in the loaded history (the client opens a session with its last 100 events, and a subagent
+resumed earlier ends past them): "Agent finished:" with no task and the run time of its
+`usage`, which becomes the card of its call once the older history with the call is loaded (a
 command's or a Monitor's notification keeps its line; since 0.186 the output file the worker
 uploaded after it (§8.1) is drawn inside that line, under its text once the line is opened,
 not as a card of its own); and at the result of a subagent that ran in
@@ -3853,8 +3873,9 @@ the foreground, any result of the call but a background launch's. Its first line
 (a check, a cross, a square when stopped), "Agent finished:" dimmed (since 0.141; since 0.205
 "Agent:" on a phone), the task, "done", "failed" or "stopped", since 0.181 the notification's
 `usage` as `<tokens> tokens · <n> tools` (§4; since 0.205 on a phone `<tokens>`), and, on the
-call's first end only, the run time from the call to the end (a later one, a SendMessage that
-continued the subagent, would count from the call); its second the end's text, the notification's
+call's first end only, the run time from the call to the end (a later one would count from the
+call; since 0.351 the end of a run a SendMessage resumed is that call's own first end, timed from
+it); its second the end's text, the notification's
 or the result's (an error's `error_text`; a done one's without the CLI's trailer, from the last
 `agentId: <id> (use SendMessage …)` line that the `<usage>` block follows), on one line without its
 Markdown marks; a click on the head opens the whole text as Markdown. In the Compact look the
@@ -11177,6 +11198,25 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.350 → 0.351 (a resumed subagent's cards, one fold for a thinking, a task line without repeats)
+Four places of the feed drew a thing twice or as the wrong thing. (1) A subagent the agent resumed
+with `SendMessage` had no start card, and its end was a "Background task ·" line: the
+notification names the `SendMessage` call, which was not taken for a subagent's, and the launch
+whose `agentId` would match it is often older than the last 100 events the client opens a session
+with. §6: a `SendMessage` whose result names `resumedAgentId` (else `revivedAgentId`) is an
+"Agent resumed:" start card with its `summary` and, opened, its `message`; a notification with its
+`call_id` is that card's end, timed from the resume, as is one with only its `task_id` (a run cut
+off by a restart) — a notification matched by `task_id` belongs to the latest start of the
+subagent before it, not its first launch; and a notification with `usage` whose `call_id` names
+no loaded call is an end card without a task, timed by its `usage` (§4: Claude Code 2.1.325 puts
+`usage` on a subagent's notification and a failed dynamic workflow's, never on a command's).
+(2) Folded look: a run of thinking only opened to the thinking's own "Thinking · …" fold, a second
+click for the same text; it opens to the texts, and a call that joins keeps a text shown open
+(§6). (3) A "Background task ·" line of one line of text opened to the same line again; it is
+shown whole in the head, not repeated, and is no fold without an output file (§4). (4) An output
+file of a few bytes was a card with Open and Download; up to 4 KB it is its text in a code block
+titled "Output" (§4). Client only: no protocol, hub or worker change, no migration.
+
 ### 0.349 → 0.350 (Codex 0.177.x)
 Codex updates itself, and the installed one moved to 0.177.3: the worker, pinned to 0.172.x,
 would offer no Codex after its next restart. §8.6: the worker speaks the App Server of Codex
@@ -11520,8 +11560,9 @@ searches of an owner a minute and of the hub at once, were fixed in the code; th
 stored `agent.thinking`, a `system task_notification` (a background task's end: a subagent's
 report or a command's notice) or the `tool.result` of an `Agent` or `Task` call of the session;
 `POST /input` answers `400` for any other event. The client takes the selection in the open text
-of a thinking, of a subagent's end card and of a "Background task ·" line (which also shows a
-subagent's report whose call is not loaded), with the same panel, text to the agent and mark
+of a thinking, of a subagent's end card and of a "Background task ·" line whose text runs over
+several lines (since 0.351 a text of one line has no open text, and a subagent's report whose call
+is not loaded is an end card, no longer such a line), with the same panel, text to the agent and mark
 (tint and emoji; a thinking, being plain text, is tinted as the owner's own message is); the
 thinking being written, as a message being written, takes none. `at` and `len` count the text of
 that event alone, and a click on the reaction's line looks for the piece in it alone and opens a

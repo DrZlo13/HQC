@@ -6,6 +6,7 @@
 // device (`ArtifactStore`), not from a link. An image and a Markdown text open in a viewer
 // over the chat. An audio file plays in its card from its signed link (SPEC 0.322).
 
+import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { formatSize, MAX_INLINE_TEXT, MAX_OPEN_TEXT, type ArtifactStore } from '../artifacts';
 import { HEIC_NAME } from '../heic';
@@ -41,17 +42,24 @@ const KIND_LABELS: Record<ArtifactKind, string> = {
   unknown: 'attachment',
 };
 
+/** The largest output file of a background task, in bytes, that is drawn as its raw text. */
+export const MAX_RAW_OUTPUT = 4 * 1024;
+
 export function AttachmentView({
   id,
   kind,
   name,
   caption,
+  rawUpTo,
   actions,
 }: {
   id: string;
   kind?: ArtifactKind;
   name?: string;
   caption?: string;
+  /** A text file of up to this many bytes is drawn as its raw text in a code block titled
+   *  "Output", not as a card (the output file of a background task, SPEC §8.1). */
+  rawUpTo?: number;
   actions: AttachmentActions;
 }) {
   const store = actions.artifacts;
@@ -83,9 +91,12 @@ export function AttachmentView({
   let body;
   if (store && k === 'image') body = <ImageView id={id} name={n} store={store} actions={actions} />;
   // The body of a diff is loaded only once its size is known (T22).
-  else if (store && k === 'diff' && !meta && !metaFailed) body = <DiffLoading name={n} />;
+  else if (store && k === 'diff' && !meta && !metaFailed) body = <FileLoading name={n} />;
   else if (store && k === 'diff' && meta && meta.size <= MAX_INLINE_TEXT)
     body = <DiffView id={id} name={n} store={store} actions={actions} />;
+  else if (store && k === 'text' && rawUpTo !== undefined && !meta && !metaFailed) body = <FileLoading name={n} />;
+  else if (store && k === 'text' && rawUpTo !== undefined && meta && meta.size <= rawUpTo)
+    body = <TextBlock id={id} store={store} lang="text" title="Output" label="Output" />;
   else if (store && k === 'html') body = <HtmlView id={id} name={n} meta={meta} store={store} actions={actions} />;
   else if (store && isAudio(k, n, meta))
     body = <FileCard id={id} name={n} kind={k} meta={meta} actions={actions} audio={store} />;
@@ -503,6 +514,31 @@ function ViewerMarkdown({ id, store }: { id: string; store: ArtifactStore }) {
 }
 
 function DiffView({ id, name, store, actions }: { id: string; name: string; store: ArtifactStore; actions: AttachmentActions }) {
+  const download = (
+    <button type="button" class="btn-copy" title="Download" onClick={() => actions.openArtifact(id, true)}>
+      Download
+    </button>
+  );
+  return <TextBlock id={id} store={store} lang="diff" title={name} label="Diff" extra={download} />;
+}
+
+/** An attachment's text in a code block: loaded from `store`, its card while it loads and, when it
+ *  fails, `label` and the error. `extra` goes into the block's bar. */
+function TextBlock({
+  id,
+  store,
+  lang,
+  title,
+  label,
+  extra,
+}: {
+  id: string;
+  store: ArtifactStore;
+  lang: string;
+  title: string;
+  label: string;
+  extra?: ComponentChildren;
+}) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -515,26 +551,23 @@ function DiffView({ id, name, store, actions }: { id: string; name: string; stor
       live = false;
     };
   }, [store, id]);
-  const download = (
-    <button type="button" class="btn-copy" title="Download" onClick={() => actions.openArtifact(id, true)}>
-      Download
-    </button>
-  );
   if (error) {
     return (
       <div class="card card-attachment">
-        <div class="card-title">{name}</div>
-        <div class="error-text">Diff failed to load: {error}</div>
+        <div class="card-title">{title}</div>
+        <div class="error-text">
+          {label} failed to load: {error}
+        </div>
       </div>
     );
   }
-  if (text === null) return <DiffLoading name={name} />;
-  return <CodeBlock code={text} lang="diff" title={name} extra={download} />;
+  if (text === null) return <FileLoading name={title} />;
+  return <CodeBlock code={text} lang={lang} title={title} extra={extra} />;
 }
 
-/** A diff's card while its size or its text is on its way: its name, then "Loading…", as the
+/** A file's card while its size or its text is on its way: its name, then "Loading…", as the
  *  card of a diff that failed to load has its name and the error. */
-function DiffLoading({ name }: { name: string }) {
+function FileLoading({ name }: { name: string }) {
   return (
     <div class="card card-attachment">
       <div class="card-title">{name}</div>

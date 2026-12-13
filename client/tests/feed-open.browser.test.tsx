@@ -84,7 +84,7 @@ const BLOCKS: { name: string; head: string; events: (seq: number, long: boolean)
     name: "a background task's line",
     head: 'details.line-system-task_notification > summary',
     events: (_, long) => [
-      ['system', { code: 'task_notification', text: long ? paragraphs(14, 'Background command "make" completed') : 'Background command "make" completed', task_id: 'b1', status: 'completed' }],
+      ['system', { code: 'task_notification', text: long ? paragraphs(14, 'Background command "make" completed') : 'Background command "make" completed\nexit code 0', task_id: 'b1', status: 'completed' }],
     ],
   },
   {

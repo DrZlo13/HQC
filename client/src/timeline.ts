@@ -90,9 +90,10 @@ export class Timeline {
   private readonly answered = new Map<string, { response: LocalApprovalResponse | ClarifyResponse; at: number }>();
   private readonly results = new Map<string, EventOf<"tool.result">>();
   private readonly calls = new Map<string, EventOf<"tool.call">>();
-  /** The first `system task_notification` by its `call_id`, and by its `task_id`. */
+  /** The first `system task_notification` by its `call_id`; all of them by their `task_id`, in
+   *  the order of `seq`. */
   private readonly endsByCall = new Map<string, EventOf<"system">>();
-  private readonly endsByTask = new Map<string, EventOf<"system">>();
+  private readonly endsByTask = new Map<string, EventOf<"system">[]>();
   /** The `side.answer` with the lowest `seq` of each side question, by the question's `event_id` (SPEC 0.232). */
   private readonly sideAnswers = new Map<string, EventOf<"side.answer">>();
   /** The last `card.ended` of each live card, by `card_id` (SPEC 0.313): the hub's own `lost`
@@ -329,7 +330,12 @@ export class Timeline {
       case "system":
         if (ev.payload.code === "task_notification") {
           earliest(this.endsByCall, ev.payload.call_id, ev);
-          earliest(this.endsByTask, ev.payload.task_id, ev);
+          const task = ev.payload.task_id;
+          if (task !== undefined) {
+            const ends = this.endsByTask.get(task) ?? [];
+            if (!ends.some((x) => x.seq === ev.seq)) insertSorted(ends, ev);
+            this.endsByTask.set(task, ends);
+          }
         }
         break;
       case "side.answer":
@@ -521,10 +527,11 @@ export class Timeline {
   }
 
   /** The first `system task_notification` of the task the call `callId` started: by its
-   *  `call_id`, else by its `task_id` when `taskId` (the runtime's id of the task) is given. A
+   *  `call_id`, else the first by its `task_id` after `after` (the call's `seq`) when `taskId`
+   *  (the runtime's id of the task) is given: one before it ended an earlier run of the task. A
    *  later one, a SendMessage that continued a subagent, is not the end of the call. */
-  taskEnd(callId: string, taskId?: string): EventOf<"system"> | undefined {
-    return this.endsByCall.get(callId) ?? (taskId === undefined ? undefined : this.endsByTask.get(taskId));
+  taskEnd(callId: string, taskId?: string, after = -1): EventOf<"system"> | undefined {
+    return this.endsByCall.get(callId) ?? (taskId === undefined ? undefined : this.endsByTask.get(taskId)?.find((e) => e.seq! > after));
   }
 
   /** The last `tool.call` after the last end of a turn while it has no `tool.result`. */
@@ -1196,6 +1203,13 @@ function lowerBound(seqs: number[], seq: number): number {
 function hasSeqBetween(seqs: number[], from: number, to: number): boolean {
   const i = lowerBound(seqs, from + 1);
   return i < seqs.length && seqs[i] < to;
+}
+
+/** `ev` in `list`, which is in the order of `seq`, at its place. */
+function insertSorted(list: HqcEvent[], ev: HqcEvent): void {
+  let i = list.length;
+  while (i > 0 && list[i - 1].seq! > ev.seq!) i--;
+  list.splice(i, 0, ev);
 }
 
 /** `ev` under `key` in `m` unless an earlier one (by `seq`) is there: an older page may load

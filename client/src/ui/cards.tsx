@@ -15,7 +15,7 @@ import type { Activity, AgentTask, ClarifyAction, ClarifyAnswer, ClarifyQuestion
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
-import { AttachmentView, PendingAttachments, type ViewedArtifact } from './attachments';
+import { AttachmentView, MAX_RAW_OUTPUT, PendingAttachments, type ViewedArtifact } from './attachments';
 import { ContextMenu } from './ContextMenu';
 import { CardBlock, type CardHost } from './LiveCard';
 import {
@@ -40,9 +40,13 @@ import {
   resultLine,
   subagentEnd,
   subagentState,
+  subagentTask,
+  subagentTool,
   taskEffect,
+  taskFolds,
   taskListAfter,
   taskMark,
+  taskOneLine,
   taskParts,
   taskRowParts,
   taskStatusWord,
@@ -50,10 +54,10 @@ import {
   toolKind,
   toolLabel,
   type Block,
+  type CallRow,
   type TaskCallRow,
   type TaskEffect,
   type TaskPart,
-  type ToolRow,
 } from './feed';
 import { useAction, useIsPhone, useNow, useRunUp } from './hooks';
 import {
@@ -319,7 +323,7 @@ function gutter(b: Block, actions: ChatActions): Gutter {
         ? { mark: mark('ok', <IconCheck size={13} />) }
         : { mark: mark('error', <IconCross size={13} />) };
     case 'task':
-      return { mark: mark('fold', <IconChevron size={12} />) };
+      return taskFolds(b.event.payload.text, b.files) ? { mark: mark('fold', <IconChevron size={12} />) } : { full: true };
     case 'script-calls':
       // One call is a plain service line, from two they fold.
       return b.events.length > 1 ? { mark: mark('fold', <IconChevron size={12} />) } : { full: true };
@@ -852,13 +856,15 @@ const TASK_END_LABELS = new Map([
   ['stopped', 'Background task stopped ·'],
 ]);
 
-/** A background task's notification, folded: "Background task ·" ("Background task failed ·",
- *  "… stopped ·" by its `status`) and its whole text on one line, without Markdown marks, cut
- *  where the line ends (a first line alone, often a heading like "### Summary", read as the
- *  whole message), dimmed in italics like the Thinking line's start of its text, then what it
- *  spent, when the runtime says, as the subagents' row above the input has it (on a phone the
- *  token count and the run time); open, the text as Markdown, then the output file the worker
- *  uploaded for the task (SPEC §8.1), a card as any attachment. */
+/** A background task's notification: "Background task ·" ("Background task failed ·",
+ *  "… stopped ·" by its `status`) and its text, without Markdown marks, dimmed in italics like
+ *  the Thinking line's start of its text, then what it spent, when the runtime says, as the
+ *  subagents' row above the input has it (on a phone the token count and the run time). A text of
+ *  one line is shown whole, wrapping, and is a plain line unless the worker uploaded the task's
+ *  output file (SPEC §8.1); then the line folds, and open it shows the file alone. A longer
+ *  text is cut where its first line ends (a first line alone, often a heading like
+ *  "### Summary", read as the whole message); open, it is Markdown, then the file. The file is
+ *  its text as raw text when it is small, else a card as any attachment. */
 function TaskNotification({
   note,
   seq,
@@ -866,7 +872,8 @@ function TaskNotification({
   actions,
 }: {
   note: EventOf<'system'>['payload'];
-  /** The `seq` of the notification's event: its open text takes reactions (SPEC 0.330). */
+  /** The `seq` of the notification's event: its open text takes reactions (SPEC 0.330) when it runs
+   *  over several lines; a text of one line is shown whole, with no open text to react on. */
   seq: number | undefined;
   /** The output file the worker uploaded after the task ended (SPEC §8.1), drawn inside the
    *  open line; empty when none came after it. */
@@ -874,18 +881,32 @@ function TaskNotification({
   actions: ChatActions;
 }) {
   const { text, usage } = note;
+  const folds = taskFolds(text, files);
+  const lone = taskOneLine(text);
   // The feed renders again on every streamed piece; the text is parsed once. A report runs to
   // tens of KB, and its first 2000 characters are wider than any window.
-  const peek = useMemo(() => markdownLine(text.slice(0, 2000)), [text]);
+  const peek = useMemo(() => markdownLine(lone ? text : text.slice(0, 2000)), [text, lone]);
+  const head = (
+    <>
+      <span class="fold-label">{TASK_END_LABELS.get(note.status ?? '') ?? 'Background task ·'}</span>
+      <span class={`fold-peek ${lone ? 'fold-peek-whole' : ''}`}>{peek}</span>
+      {usage && <Stats cls="fold-stats" a={usage} ms={usage.duration_ms} lead="· " />}
+    </>
+  );
+  if (!folds) {
+    return (
+      <div class="line-fold line-fold-plain line-system-task_notification">
+        {head}
+      </div>
+    );
+  }
   return (
-    <details class="line-fold line-system-task_notification" data-rx-seq={reactable(actions, seq)}>
+    <details class="line-fold line-system-task_notification" data-rx-seq={reactable(actions, lone ? undefined : seq)}>
       <summary>
         <IconChevron size={12} />
-        <span class="fold-label">{TASK_END_LABELS.get(note.status ?? '') ?? 'Background task ·'}</span>
-        <span class="fold-peek">{peek}</span>
-        {usage && <Stats cls="fold-stats" a={usage} ms={usage.duration_ms} lead="· " />}
+        {head}
       </summary>
-      <Markdown class="fold-text" text={text} marks={ownMarks(actions, seq)} rxText={seq} />
+      {!lone && <Markdown class="fold-text" text={text} marks={ownMarks(actions, seq)} rxText={seq} />}
       {files.map((f) => (
         <AttachmentView
           key={f.seq}
@@ -893,6 +914,7 @@ function TaskNotification({
           kind={f.payload.kind}
           name={f.payload.name}
           caption={f.payload.caption}
+          rawUpTo={MAX_RAW_OUTPUT}
           actions={actions}
         />
       ))}
@@ -1584,14 +1606,27 @@ function thinkingLine(event: EventOf<'agent.thinking' | 'agent.delta'>): string 
 }
 
 /** The thinking, stored or being written: drawn the same, so nothing moves when it is stored. A
- *  stored one takes reactions on pieces of its open text (SPEC 0.330), as plain text. */
-function Thinking({ event, actions }: { event: EventOf<'agent.thinking' | 'agent.delta'>; actions: ChatActions }) {
+ *  stored one takes reactions on pieces of its open text (SPEC 0.330), as plain text. `bare`: the
+ *  thinking is a row of a run of thinking only, which opens straight into it: it is open from the
+ *  start and its line is hidden (styles.css), and when a call joins the run the line shows and the
+ *  thinking stays open. */
+function Thinking({
+  event,
+  actions,
+  bare,
+}: {
+  event: EventOf<'agent.thinking' | 'agent.delta'>;
+  actions: ChatActions;
+  bare?: boolean;
+}) {
   const copy = <CopyButton text={event.payload.text} icon />;
   const seq = event.type === 'agent.thinking' ? event.seq : undefined;
   const marks = ownMarks(actions, seq);
   const done = new Set<TextMark>();
+  // Whether it starts open is fixed for its life: a flag that flipped back would close it.
+  const [startOpen] = useState(!!bare);
   return (
-    <details class="thinking" data-rx-seq={reactable(actions, seq)}>
+    <details class={`thinking ${bare ? 'thinking-bare' : ''}`} open={startOpen || undefined} data-rx-seq={reactable(actions, seq)}>
       <summary>
         <IconChevron size={12} />
         <span class="thinking-peek">
@@ -1616,7 +1651,8 @@ function Thinking({ event, actions }: { event: EventOf<'agent.thinking' | 'agent
  *  when it is one, else the tools it called, each once, in the order first called; open, a row
  *  per call (T26). Under it, a line with the page each of its `Artifact` calls published. A run
  *  of thinking only (folded, SPEC 0.295) has the first thinking for its head, "Thinking · …", and
- *  the usual head once a call joins: the same element, so an open run stays open. */
+ *  the usual head once a call joins: the same element, so an open run stays open; opened, it shows
+ *  each thinking's text, with no fold of its own to open again. */
 function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   const calls = callRows(block.rows);
@@ -1675,9 +1711,13 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
         </button>
         {open && (
           <div class="tool-group-body">
-            {block.rows.map((r) => (
-              <ToolRowView key={r.key} row={r} actions={actions} />
-            ))}
+            {block.rows.map((r) =>
+              r.kind === 'thinking' ? (
+                <Thinking key={r.key} event={r.event} actions={actions} bare={!calls.length} />
+              ) : (
+                <ToolRowView key={r.key} row={r} actions={actions} />
+              ),
+            )}
           </div>
         )}
       </div>
@@ -1864,8 +1904,7 @@ function StateMark({ state }: { state: 'running' | 'unfinished' | 'error' | 'ok'
 /** One call: `$ command` for Bash, else the tool and its main argument, paths under the
  *  session's folder relative to it, then its result; open, the change of an Edit, a MultiEdit or
  *  a Write (its result only if it failed), else the arguments and the result. */
-function ToolRowView({ row, actions }: { row: ToolRow; actions: ChatActions }) {
-  if (row.kind === 'thinking') return <Thinking event={row.event} actions={actions} />;
+function ToolRowView({ row, actions }: { row: CallRow; actions: ChatActions }) {
   const { call } = row;
   const result = call ? actions.timeline.resultFor(call.payload.call_id) ?? row.result : row.result;
   const r = result?.payload;
@@ -2005,29 +2044,34 @@ function withLinks(text: string): ComponentChildren {
  *  on a phone. */
 const HEAD_FIELDS = new Set(['description', 'prompt', 'subagent_type', 'run_in_background']);
 
-/** A subagent the agent started (its `Agent` call): a card of its own in the project's colour,
+/** A subagent the agent started (its `Agent` call) or resumed (a `SendMessage` whose result
+ *  names the stopped subagent it brought back): a card of its own in the project's colour,
  *  not a row of a tool group, two lines that never wrap, a long text cut. The head: the agent
- *  icon, "Agent started:" ("Agent:" on a phone), the task, the subagent's type (not on a screen
- *  480 px wide or less) and whether it was sent to the background (not on a phone); under it the
- *  subagent's state: running ("Running", or what it does now) with its tokens (on a phone the
- *  count without the word), tool calls (not on a phone) and run time (ticking), in the
- *  background, done with its run time, failed with the error, stopped. The head opens the
- *  subagent's prompt as Markdown, as the end card opens its report, under a muted line of the
- *  call's other arguments (and of what the head leaves out: its type on a screen 480 px wide or
- *  less, its background on a phone); a call without a prompt opens its arguments and result. */
+ *  icon, "Agent started:" ("Agent resumed:", "Agent:" on a phone), the task (a resuming
+ *  message's summary), the subagent's type (not on a screen 480 px wide or less) and whether it
+ *  was sent to the background (not on a phone); under it the subagent's state: running
+ *  ("Running", or what it does now) with its tokens (on a phone the count without the word), tool
+ *  calls (not on a phone) and run time (ticking), in the background, done with its run time,
+ *  failed with the error, stopped. The head opens the subagent's prompt as Markdown, as the end
+ *  card opens its report, under a muted line of the call's other arguments (and of what the head
+ *  leaves out: its type on a screen 480 px wide or less, its background on a phone); a call
+ *  without a prompt opens its arguments and result. A resumed subagent's head has no type and no
+ *  background chip, and it opens the message sent to it as Markdown. */
 function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subagent' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   const { call, result } = block;
   const s = subagentState(call, result, actions.timeline);
   const t = useNow(1000, s.state === 'running', actions.now);
   const args = callArgs(call.payload.args_preview);
+  const resumed = !subagentTool(call.payload.tool);
   const type = typeof args.subagent_type === 'string' ? args.subagent_type : '';
-  const task = typeof args.description === 'string' ? args.description : '';
+  const task = subagentTask(call);
   // The prompt comes last in the preview, so a cut one still gives the other fields whole.
   const read = open ? cutJson(call.payload.args_preview) : undefined;
   const fields = read && isRecord(read.value) ? read.value : undefined;
-  const prompt = typeof fields?.prompt === 'string' ? fields.prompt : undefined;
-  const other = fields
+  const sent = fields?.[resumed ? 'message' : 'prompt'];
+  const prompt = typeof sent === 'string' ? sent : undefined;
+  const other = fields && !resumed
     ? fieldsLine(Object.fromEntries(Object.entries(fields).filter(([k]) => !HEAD_FIELDS.has(k))))
     : '';
   const background = args.run_in_background === true;
@@ -2084,7 +2128,7 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
           <IconAgent />
         </span>
         <span class="subagent-label">
-          Agent<span class="subagent-verb"> started</span>:
+          Agent<span class="subagent-verb"> {resumed ? 'resumed' : 'started'}</span>:
         </span>
         {task && <span class="subagent-task">{task}</span>}
         {type && <span class="subagent-type">{type}</span>}
@@ -2117,7 +2161,7 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
                 {other}
               </div>
             )}
-            <SubagentPrompt text={prompt} cut={read?.cut} />
+            <SubagentPrompt text={prompt} cut={read?.cut} word={resumed ? 'message' : 'prompt'} />
           </>
         ) : (
           <ToolCallBody call={call} result={result} actions={actions} />
@@ -2127,12 +2171,13 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
 }
 
 /** A subagent's prompt as Markdown, in the end card's text style; `cut`: the call's preview ended
- *  inside it. Opened start card and the subagent's history panel show it. */
-export function SubagentPrompt({ text, cut }: { text: string; cut?: boolean }) {
+ *  inside it (`word`: what the text is called in the note that says so). Opened start card and the
+ *  subagent's history panel show it. */
+export function SubagentPrompt({ text, cut, word = 'prompt' }: { text: string; cut?: boolean; word?: string }) {
   return (
     <>
       <Markdown class="subagent-prompt" text={text} />
-      {cut && <div class="subagent-prompt-cut muted">The prompt is cut: the rest is not shown.</div>}
+      {cut && <div class="subagent-prompt-cut muted">The {word} is cut: the rest is not shown.</div>}
     </>
   );
 }
@@ -2143,7 +2188,7 @@ export function SubagentPrompt({ text, cut }: { text: string; cut?: boolean }) {
  *  or "stopped", the tokens and tool calls its notification's `usage` says (since 0.181; on a
  *  phone the token count alone) and, on the call's first end, the run time from the call; under
  *  it the end's text on one line, without Markdown marks; the head opens the whole text as
- *  Markdown. */
+ *  Markdown. An end whose call is not loaded has no task, and its run time is the `usage`'s. */
 function SubagentEndCard({ block, actions }: { block: Extract<Block, { kind: 'subagent-end' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   // Its open text takes reactions (SPEC 0.330).
@@ -2151,8 +2196,7 @@ function SubagentEndCard({ block, actions }: { block: Extract<Block, { kind: 'su
   const e = subagentEnd(block.call, block.end);
   const usage = (block.end.type === 'system' && block.end.payload.usage) || {};
   const ms = block.first ? e.ms : undefined;
-  const args = callArgs(block.call.payload.args_preview);
-  const task = typeof args.description === 'string' ? args.description : '';
+  const task = block.call ? subagentTask(block.call) : '';
   // A report runs to tens of KB; its first 2000 characters are wider than any window.
   const peek = useMemo(() => markdownLine(e.text.slice(0, 2000)), [e.text]);
   return (

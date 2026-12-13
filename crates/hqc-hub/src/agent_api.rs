@@ -178,8 +178,8 @@ const CHANGES: &[(&str, &str, Class)] = &[
 /// permission mode, auto-approval, approver, browser or agent settings (any field of its `PATCH`
 /// but the title, the model and the provider); a text that reaches agents later in the user's name
 /// or in every agent's tool description (the user's reactions, agent reactions and quick
-/// messages, a project's quick messages); the switch that gives every Claude Code agent of the
-/// user the task tools (`task_tools`).
+/// messages, a project's quick messages, a schedule's text); the switch that gives every
+/// Claude Code agent of the user the task tools (`task_tools`).
 fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
     let has_any = |keys: &[&str]| {
         body.and_then(Value::as_object)
@@ -198,6 +198,7 @@ fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
             "quick_messages",
         ]),
         ("PATCH", "/api/projects/{id}") => has_any(&["quick_messages"]),
+        ("PATCH", "/api/schedules/{id}") => has_any(&["message"]),
         _ => false,
     }
 }
@@ -881,6 +882,9 @@ mod tests {
             project(json!({"name": "n", "quick_messages": ["merge it"]})),
             Ok(Class::AlwaysAsk)
         );
+        let schedule = |b: Value| c("PATCH", "/api/schedules/x", b);
+        assert_eq!(schedule(json!({"enabled": false})), Ok(Class::Change));
+        assert_eq!(schedule(json!({"message": "x"})), Ok(Class::AlwaysAsk));
     }
 
     #[test]

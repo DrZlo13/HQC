@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.351, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
+Version 0.352, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -753,6 +753,9 @@ Since 0.44 (T40, migration `0023`): `created_by` — the session whose agent mad
 (`hqc_schedule`), not part of the API object; null for a person's schedule, and once that
 session is deleted (the schedule stays). An approver does not take the runs of another
 session's schedule (§16); until 0.336 the runs were also capped by that session's mode.
+A new text (`PATCH`, since 0.352) keeps the schedule's `chain` and `created_by`: its runs
+carry the chain of whoever made it, not of whoever wrote the text, and through `hqc_api` an
+agent's new text needs the owner's card (§7).
 
 ## 4. Event schema
 
@@ -893,8 +896,9 @@ Rules:
 - `schedules.live` (since 0.169) goes to clients the same way and is not saved either, but the hub
   writes it, from the database (§16): it is sent to a session's subscribers, as the list stands,
   on subscribe unless it is empty, and again whenever a schedule of the session is created (by
-  `hqc_schedule` or the API), paused, resumed, deleted or run; a client that falls behind gets it
-  again, empty or not, with the history it catches up. A worker's `schedules.live` is refused.
+  `hqc_schedule` or the API), paused, resumed, its text changed, deleted or run; a client that
+  falls behind gets it again, empty or not, with the history it catches up. A worker's
+  `schedules.live` is refused.
 - `tokens.rate` (since 0.122) goes to clients in the session object and `session.summary` as
   `output_per_s` (§6), not as an event, and is not saved either. The hub keeps a session's
   latest rate in memory while it is above 0 and drops the rates of a worker's sessions when that
@@ -3100,8 +3104,10 @@ the rest is marked "later"):
   {session_id, cron? | at?, timezone?, message, catch_up?} → `201` and the schedule
   (`api.schedule.request.json`, `api.schedule.json`; the checks of §16 and §20 give `400`, an
   archived session `409 archived`, over the limit `409 schedule_limit`); `PATCH
-  /api/schedules/{id}` {enabled?} → the schedule (pause and resume; a `cron` resumed runs next
-  after now); `DELETE /api/schedules/{id}` → `204`. Another user's schedule or session: `404`.
+  /api/schedules/{id}` {enabled?, message?} → the schedule (pause and resume; a `cron` resumed
+  runs next after now; since 0.352 `message` replaces the text, checked as on create, `400` and
+  nothing stored when it fails, and a field the body does not take is `422`); `DELETE
+  /api/schedules/{id}` → `204`. Another user's schedule or session: `404`.
   The schedule object is `{id, owner_id, session_id, cron?, at?, timezone, message, enabled,
   catch_up, next_run?, last_run?, created_at, updated_at}`. The client lists, pauses, resumes
   and deletes a session's schedules in the block above the input (§6), opened by a "Scheduled:"
@@ -5568,7 +5574,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   turn's chain, §7.1); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
   `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`
-  or `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages` (a text that later
+  or `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages`, and (since 0.352) a
+  `PATCH /api/schedules/{id}` with `message` (a text that later
   goes to agents in the user's name, or into every agent's `hqc_react` description; `task_tools`
   gives every agent of the user the task tools); `POST
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
@@ -10361,8 +10368,9 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
   (several missed runs of a `cron` give one message at most). An `at` runs or is skipped once
   and is then finished (`next_run` null), kept for the list until deleted.
 - A paused (`enabled: false`) or deleted schedule never fires; the hub locks the row while it
-  sends, so a pause or a delete during a run waits for it. Resuming a `cron` skips the runs
-  missed while paused. Deleting the session deletes its schedules. A session that is archived or
+  sends, so a pause, a new text (since 0.352) or a delete during a run waits for it; the run
+  goes with the text it had. Resuming a `cron` skips the runs missed while paused. Deleting
+  the session deletes its schedules. A session that is archived or
   driven from VS Code takes no input (§6, §9.3): its runs are skipped (`next_run` moves on, a
   warn in the hub's log), not queued. Since 0.160 so are the runs of a `cron` while the session is
   paused (§17.3), which would pile up for the resume; a run of an `at` is stored and waits for
@@ -10375,8 +10383,8 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
 - Since 0.169 the hub sends the session's subscribers `schedules.live` (§4, §6): the enabled
   schedules of the session with a `next_run`, ordered by it, `due_in_ms` counted from the hub's
   clock; on subscribe (when not empty) and whenever a schedule of the session is created (the
-  tool and the API), paused, resumed, deleted or run, so a finished `at` and a paused schedule
-  are not in it. It is made from the table each time and kept nowhere.
+  tool and the API), paused, resumed, its text changed, deleted or run, so a finished `at` and a
+  paused schedule are not in it. It is made from the table each time and kept nowhere.
 - The hub's clock is injectable for tests (`AppState::clock`).
 
 ## 17. States and lifecycle
@@ -11198,6 +11206,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.351 → 0.352 (a schedule's text can be changed)
+`PATCH /api/schedules/{id}` took only `enabled`: a body with a new `message` was read as an empty
+change, and the hub answered `200` with the old text, so an agent that fixed a stale step in a
+schedule's text saw "done" and nothing changed. §6: the body is now `{enabled?, message?}`; a new
+text is checked as on create (empty or over 16 KiB: `400`, nothing stored), a field the body does
+not take is refused (`422`) instead of ignored. §3: the schedule keeps its `chain` and
+`created_by`. §16: the change goes to `schedules.live` like any other and waits for a run in
+progress, as a pause does. §7 `hqc_api`: a `PATCH /api/schedules/{id}` with `message` asks the
+owner in every mode, as the other texts that later reach agents in the user's name; `{enabled}`
+alone stays a change that follows the mode. Hub and proto only; the client changes by the
+generated `PatchSchedule` type.
+
 ### 0.350 → 0.351 (a resumed subagent's cards, one fold for a thinking, a task line without repeats)
 Four places of the feed drew a thing twice or as the wrong thing. (1) A subagent the agent resumed
 with `SendMessage` had no start card, and its end was a "Background task ·" line: the

@@ -262,6 +262,54 @@ async fn paused_deleted_and_orphaned_schedules_never_fire() {
 }
 
 #[tokio::test]
+async fn a_patch_changes_the_text_and_refuses_what_it_does_not_take() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (a, _) = started(&hub, &mut w, "Retext").await;
+    hub.app.clock.set(utc("2026-06-01T08:00:00Z"));
+    let (_, v) = hub
+        .post(
+            "/api/schedules",
+            json!({"session_id": a, "cron": "0 10 * * *", "message": "old text"}),
+        )
+        .await;
+    let id = v["id"].as_str().unwrap().to_string();
+    let url = format!("/api/schedules/{id}");
+
+    let (s, v) = hub.patch(&url, json!({"message": "new text"})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["message"], "new text", "{v}");
+    let stored = get_schedule(&hub, &a, &id).await;
+    assert_ne!(stored["updated_at"], stored["created_at"], "{stored}");
+    assert_eq!(stored["message"], "new text");
+
+    // Refused: nothing is written.
+    for body in [
+        json!({"message": "   "}),
+        json!({"message": "x".repeat(schedules::MAX_MESSAGE + 1)}),
+    ] {
+        let (s, v) = hub.patch(&url, body).await;
+        assert_eq!(s, 400, "{v}");
+    }
+    let (s, v) = hub
+        .patch(&url, json!({"enabled": false, "message": "   "}))
+        .await;
+    assert_eq!(s, 400, "{v}");
+    let (s, _) = hub.patch(&url, json!({"cron": "* * * * *"})).await;
+    assert_eq!(s, 422);
+    let stored = get_schedule(&hub, &a, &id).await;
+    assert_eq!(stored["message"], "new text", "{stored}");
+    assert_eq!(stored["enabled"], true, "{stored}");
+
+    assert_eq!(run_at(&hub, "2026-06-01T10:00:00Z").await, 1);
+    let ev = scheduled_inputs(&hub, &a).await;
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0]["payload"]["text"], "new text", "{}", ev[0]);
+    hub.finish().await;
+}
+
+#[tokio::test]
 async fn a_target_that_takes_no_input_skips_the_run() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
@@ -515,8 +563,8 @@ async fn next_live(c: &mut FakeClient) -> Value {
 
 /// SPEC §4, §6, §16: `schedules.live` lists the session's enabled schedules with a next run,
 /// the next one first, to the subscribers of the session: on subscribe (not an empty one) and
-/// whenever one is created (the tool and the API), paused, resumed, deleted or run. It is not
-/// stored.
+/// whenever one is created (the tool and the API), paused, resumed, its text changed, deleted
+/// or run. It is not stored.
 #[tokio::test]
 async fn schedules_live_follows_the_schedules_of_the_session() {
     let hub = TestHub::start().await;
@@ -588,6 +636,17 @@ async fn schedules_live_follows_the_schedules_of_the_session() {
     let got = next_live(&mut c).await;
     assert_eq!(got.as_array().unwrap().len(), 1, "{got}");
     assert_eq!(got[0]["message"], "one");
+
+    // A new text: the list carries it.
+    let (s, _) = hub
+        .patch(
+            &format!("/api/schedules/{}", one["id"].as_str().unwrap()),
+            json!({"message": "one, fixed"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let got = next_live(&mut c).await;
+    assert_eq!(got[0]["message"], "one, fixed", "{got}");
 
     // A run of the one-off: it has no next run, the list is empty.
     assert_eq!(run_at(&hub, "2026-03-01T10:10:04Z").await, 1);

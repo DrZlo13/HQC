@@ -1553,12 +1553,17 @@ pub struct CreateSchedule {
     pub catch_up: bool,
 }
 
-/// `PATCH /api/schedules/{id}`: pause (`enabled: false`) or resume.
+/// `PATCH /api/schedules/{id}`: pause (`enabled: false`), resume, or replace the text; a
+/// field not named here is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
 pub struct PatchSchedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// The new text, checked as on create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// `GET /api/me`, and the reply to `PATCH /api/me`.

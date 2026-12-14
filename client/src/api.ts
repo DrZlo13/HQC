@@ -27,6 +27,7 @@ import {
   parseSessionList,
   parseSessionOrder,
   parseSubagentHistory,
+  parseTriggerUrl,
   parseVapidKey,
   parseWorkspace,
   parseWorkspaceInspection,
@@ -71,6 +72,7 @@ import {
   type SessionOrder,
   type SubagentHistory,
   type Theme,
+  type TriggerUrl,
   type Workspace,
   type WorkspaceInspection,
   type WorkspacePermissions,
@@ -885,6 +887,18 @@ export class Api {
   /** Starts a paused session's agent again; it hears first how long the pause was. */
   async resumeSession(id: string): Promise<void> {
     await this.req('POST', `/api/sessions/${enc(id)}/resume`);
+  }
+
+  /** Disarms the session's trigger (SPEC §16): its URL stops working and its memory goes. `404`
+   *  when the session has none. */
+  async disarmTrigger(id: string): Promise<void> {
+    await this.req('DELETE', `/api/sessions/${enc(id)}/trigger`);
+  }
+
+  /** A new URL for the session's trigger: the old one stops working. `404` when the session has
+   *  no trigger. */
+  async newTriggerUrl(id: string): Promise<TriggerUrl> {
+    return parseTriggerUrl(await this.req('POST', `/api/sessions/${enc(id)}/trigger/url`));
   }
 
   /** Stops the agent's task `taskId` alone, a `stoppable` row of its `subagents.live`. */

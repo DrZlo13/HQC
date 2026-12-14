@@ -773,19 +773,19 @@ agent's new text needs the owner's card (§7).
 Since 0.354 (§16, `hqc_trigger` §7; table `triggers`, hub migration `0080`): what wakes a session
 of the owner from outside. `id` (the `trigger_id` of its runs' inputs), `session_id` (unique: one
 trigger per session; a Claude Code session, not a room's agent, not an approver, not one VS Code
-drives), `owner_id`, `token_hash` (the SHA-256 of the token of its URL: the row keeps only the
-hash; the URL itself is in the `tool.result` of the `hqc_trigger` call that gave it, so it is in
-that session's history, its forks and the owner's history search, until `new_url: true` replaces
-it), `prompt` (the task of every run, at most 16 KiB), `memory` (what the runs leave the next one
-with
-`hqc_trigger_memory`, at most 16 KiB, empty at first), `cron` (5 fields, optional) with
-`timezone` (IANA, the owner's when not given) and `next_run` (UTC, null without a `cron`),
-`run_started_at` (a run is under way since then), `memory_saved` and `reminded` (of the run under
-way), `pending` (`hook` or `cron`: a wake not run yet, the first of several; it runs at the
-session's quiet), `chain` (the chain of the call that armed it or last changed its prompt, moved
-on like a send, which every input of its runs carries, §7.1), `dropped_at` (when the feed last
-said that a wake was dropped over the owner's runs per hour), `created_by` (the session whose
-agent made it), `created_at`, `updated_at`. Archiving
+drives, on a worker that says `capabilities.triggers`, §5.1; an agent arms only a session it made,
+§7 `hqc_trigger`), `owner_id`, `token_hash` (the SHA-256 of the token of its URL: the row keeps
+only the hash; the URL itself is in the `tool.result` of the `hqc_trigger` call that gave it, so
+it is in that session's history, its forks and the owner's history search, until `new_url: true`
+or the owner's "New URL" (§6) replaces it), `prompt` (the task of every run, at most 16 KiB),
+`memory` (what the runs leave the next one with `hqc_trigger_memory`, at most 16 KiB, empty at
+first), `cron` (5 fields, optional) with `timezone` (IANA, the owner's when not given) and
+`next_run` (UTC, null without a `cron`), `run_started_at` (a run is under way since then),
+`memory_saved` and `reminded` (of the run under way), `pending` (`hook` or `cron`: a wake not run
+yet, the first of several; it runs at the session's quiet), `chain` (the chain of the call that
+armed it or last changed its prompt, moved on like a send, which every input of its runs carries,
+§7.1), `dropped_at` (when the feed last said that a wake was dropped over the owner's runs per
+hour), `created_by` (the session whose agent made it), `created_at`, `updated_at`. Archiving
 the session deletes its trigger, and so does deleting it. Not an API object of its own: the
 session object carries `trigger` (§6). `workers.hub_url` (same migration) keeps `hello.hub_url`
 (§5.1), the start of the trigger's URL.
@@ -1906,6 +1906,11 @@ MCP calls (worker → hub → worker):
   reconnected before it took `workspace.create`, which the hub sends again. Every workspace it
   adds on such a worker meanwhile resolves by the list, also a folder of a worktree whose hub
   record was removed without the folder (the worker was not told and still has its record).
+  `triggers: true` (since 0.354) — the worker lists `hqc_trigger_memory` to an armed session
+  (`session.start.trigger`, §5.3) and keeps the `trigger_id` of an input (§5.3), so that a run's
+  inputs never join a running turn. The hub arms no session of a worker without it
+  (`unavailable`, §7 `hqc_trigger`), judging by the capabilities it kept from the worker's last
+  `hello`, also while the worker is offline.
   `environments` (since 0.56, T43) — the environments of the local config (§14) as `{name,
   allow_local_mcp?, mcp_servers?, permissions {unblock?, allow?, deny?, remote_unblock?}}`, without `default` and never with the
   values (or the names) of `env`; `mcp_servers` (since 0.262) the names of its local MCP
@@ -2667,6 +2672,15 @@ the rest is marked "later"):
   of one that is not paused change nothing; archived: `409 archived`, driven from VS Code: `409
   locked_vscode`, service session: `409 system_session`; since 0.172 a room: `409 room` (it has no
   agent; its agents' sessions are paused one by one, §7.1.1)
+- `DELETE /api/sessions/{id}/trigger` → `204` (since 0.354): the owner disarms the session (§16):
+  its `SessionTrigger` is deleted with its memory, its URL answers `404` from then on, and its
+  agent's process ends at its next quiet, as when `hqc_trigger` disarms it (§17.3). A session of
+  another user, or one with no trigger: `404`.
+- `POST /api/sessions/{id}/trigger/url` → `{hook_url, note?}` (since 0.354): the session's trigger
+  gets a new token, and the old URL answers `404` at once. `hook_url` is built as `hqc_trigger`'s
+  `new_url` builds it (§7: the hub's address as the session's worker reaches it, else the path
+  alone with a `note`). `404` as for `DELETE`. An agent has `hqc_trigger` for both and `hqc_api`
+  refuses them (§7).
 - `POST /api/sessions/{id}/background` {call_id} → `{sent}` (since 0.125; `write` level, as
   `/stop`): `session.background` to the worker (§5.3), `sent: false` when the worker is not
   connected; nothing comes back of what the runtime did, the call leaves the session's
@@ -4309,7 +4323,11 @@ schedule waits, the block keeps a line "Scheduled: none waiting", which holds it
 Since 0.354 a session armed with a trigger (`trigger` above) has a line of its own in the block,
 after the subagents, commands and timers of the agent and before the schedules, and the block shows
 for it alone: "Armed: webhook", then ` · cron <pattern>` and ` · next <day> at <time>` when it has a
-cron. Its dot does not pulse while the trigger waits, and pulses while a run is under way.
+cron. Its dot does not pulse while the trigger waits, and pulses while a run is under way. The
+row has two icon buttons, as the goal's row has: "New URL" asks `POST .../trigger/url` and shows
+the answer under the row, with a Copy button (a `hook_url` that is a path is shown with the
+page's address before it), and "Disarm" asks for confirmation, then `DELETE .../trigger`; the row
+goes when the session's update without `trigger` arrives, and a refusal is said under it.
 Since 0.223 the agent's task list (`tasks`, §4, §8.1) is a row of the block, after the goal's
 (below) and ahead of the main agent's, while it has a task that is not completed: "Tasks: 3 of 7
 completed", the completed tasks of all of them, and, when a task is in progress, ` · ` and its
@@ -5279,26 +5297,32 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `tool.result` of this call, so it is in the calling session's history, its forks and the
   owner's history search until `new_url: true` replaces it; the description tells the agent not
   to repeat it in messages or in files others read. With `session` (an address or an id of the
-  owner's session, by the target rules of §7.1, the caller's too) it arms that session the same
-  way (`{session, hook_url, next_run?}`), and a session armed already gets the change instead;
-  `unavailable` only when another call armed it between the two. A change sets the trigger's
-  `prompt`, `cron` (`null` removing it), `timezone`, or with `new_url: true` a new token that ends
-  the old URL (`{session, next_run?}`, with `hook_url` for `new_url`); with `delete: true` alone
-  it disarms the session (`{session, armed: false}`; its memory goes with it). Arming and a new
-  `prompt` move the chain of the call on as a send does and are refused at its limit
-  (`limit_exceeded`, §7.1); the trigger keeps that chain, and every input of its runs carries it,
-  as a schedule's runs carry theirs, so a run that arms or changes a trigger goes on with it.
+  owner's session, by the target rules of §7.1) it arms that session the same way
+  (`{session, hook_url, next_run?}`), but only one the caller made (`spawned_by` is the caller:
+  the session `hqc_trigger` makes without `session` or one `hqc_spawn` made), so that a trigger
+  does not clear a session the owner started or another session made; another session of the owner,
+  and the caller's own, are `unavailable`, saying to arm a session this session made or to make one
+  with `hqc_trigger` without `session`. A session armed already gets the change instead, whoever
+  made it; `unavailable` also when another call armed it between the two. A change sets the
+  trigger's `prompt`, `cron` (`null` removing it), `timezone`, or with `new_url: true` a new token
+  that ends the old URL (`{session, next_run?}`, with `hook_url` for `new_url`); with
+  `delete: true` alone it disarms the session (`{session, armed: false}`; its memory goes with it).
+  Arming and a new `prompt` move the chain of the call on as a send does and are refused at its
+  limit (`limit_exceeded`, §7.1); the trigger keeps that chain, and every input of its runs carries
+  it, as a schedule's runs carry theirs, so a run that arms or changes a trigger goes on with it.
   `title`, `project` and `workspace` with `session`, and `new_url` or `delete` without it, are
   `invalid_args`, as are a blank or longer `prompt`, a bad pattern or zone. A trigger is for a
-  Claude Code session only: a room's agent, a session of another runtime, an approver (§10.1) and
-  a session VS Code drives (§9.3) are `unavailable` to arm or change; disarming is looked at
-  before that and always works. Arming or
+  Claude Code session only: a room's agent, a session of another runtime, an approver (§10.1) and a
+  session VS Code drives (§9.3) are `unavailable` to arm or change; a session whose worker does not
+  say `capabilities.triggers` is `unavailable` to arm (§5.1; for a new session, the worker of the
+  workspace it would be made in, checked before it is made, so that a refusal leaves no session);
+  disarming is looked at before that and always works. Arming or
   disarming a session that has an agent process ends that process at the session's next quiet
   (§17.3), as a pause does, so its next start lists `hqc_trigger_memory` or does not (§5.3); a new
   session has none yet. Once per `request_id` (§5.2): the new session's id and the trigger's are
   `once_id("hqc_trigger", …)`, and a repeat of a call that armed answers with a new token, since
   the URL of the first answer was lost with it. The owner sees the trigger in the session (§6
-  `trigger`), not its URL.
+  `trigger`), not its URL, and disarms it or gives it a new URL with the buttons of its row (§6).
 - `hqc_trigger_memory(text)` (since 0.354) — the memory of the calling session's trigger: what
   the next run needs to know, replaced whole by each call, at most 16 KiB (`invalid_args` over
   it), marked saved for the run under way (§16); the result is `{saved: true}`. Listed only to an
@@ -5733,7 +5757,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   /api/mcp/servers/{id}/sign_in`, `POST /api/mcp/probe`; `PATCH` and `DELETE /api/skills/{id}`;
   `POST /api/providers`, `POST /api/providers/probe`, `PATCH` and `DELETE /api/providers/{id}`.
   Any other route is refused, `unavailable`, naming the method and path: what has a tool of its
-  own (`/input` and `/side_question`, a new session, room or schedule), the answer to a request,
+  own (`/input` and `/side_question`, a new session, room or schedule, a trigger's disarming and
+  new URL), the answer to a request,
   a secret, and a live card's button (`POST /api/cards/{id}/press`: its script cannot tell an
   agent's press from the user's). The owner's card is a
   PendingRequest `api` (§3) and the hub's `approval.request` (`tool: hqc_api`, `METHOD path` as
@@ -10585,7 +10610,12 @@ Since 0.354 (`crates/hqc-hub/src/triggers.rs`): a session armed with a `SessionT
   no one would answer the question), an empty line, the prompt, and, when the earlier runs saved one, an empty line,
   `Memory from the earlier runs:` and the memory, and last, after an empty line, `Before you
   finish, save what the next run needs with hqc_trigger_memory; each call replaces the memory
-  whole.` Like a run of a schedule neither joins a running turn (§17.2). The session's turn error
+  whole.` The prompt and the memory are stored as given, but a memory may echo what an earlier
+  run read from outside, so they enter the message escaped: what reads as `[hqc room`, `[hqc
+  approval`, `[hqc peer` or `[hqc trigger run` (any ASCII case, any whitespace between the words,
+  §7.1) becomes `[hqc-room-text`, `[hqc-approval-text`, `[hqc-peer-text` or `[hqc-trigger-text`,
+  so that the header is there once and nothing in them passes for a mark of the hub's. Like a run
+  of a schedule neither joins a running turn (§17.2). The session's turn error
   is cleared, as an input of the user's clears it.
 - The run is under way (`trigger.running`, §6) from then until the session is quiet again. At
   that quiet, a run that saved no memory (`hqc_trigger_memory`, §7, called in the run: a save
@@ -10598,6 +10628,9 @@ Since 0.354 (`crates/hqc-hub/src/triggers.rs`): a session armed with a `SessionT
   next one.
 - Quiet is looked at again after every event that may bring it (§17.3) and on every pass of the
   hub cron, which also finds a run or a kept wake whose session became quiet with no event.
+- The owner revokes a URL that leaked: the "Armed:" row's buttons (§6) call `DELETE
+  /api/sessions/{id}/trigger`, which disarms the session, and `POST /api/sessions/{id}/trigger/url`,
+  which makes a new token and ends the old URL. Neither is on the agent API's list (§7 `hqc_api`).
 
 ## 17. States and lifecycle
 
@@ -11357,7 +11390,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `hqc_schedule` from an agent (§7.1, §16) | moves the chain on like a send; refused at the chain's limits | `error limit_exceeded` |
   | runs of scheduled messages (§16) | 60 per owner and hour (since 0.354 together with the runs of triggers) | the run is skipped, warn in the hub's log |
   | runs of triggers (§16, since 0.354) | the same 60 per owner and hour as the runs of schedules, spent together; a wake while the session is paused or driven from VS Code spends none (it waits) | the wake starts no run and is not kept: `system trigger_run_dropped` and a warn in the hub's log, at most once per trigger and hour |
-  | triggers (§3, since 0.354) | one per session, a Claude Code session that is no room's agent, no approver and not driven from VS Code; disarming is never refused | `hqc_trigger`: `error unavailable` |
+  | triggers (§3, since 0.354) | one per session, a Claude Code session that is no room's agent, no approver and not driven from VS Code, that the arming agent made, on a worker that says `capabilities.triggers` (§5.1); disarming is never refused | `hqc_trigger`: `error unavailable` |
   | a trigger's runs in a session that became an approver (§16, since 0.354) | none | the wake is dropped, a debug line in the hub's log |
   | `hqc_trigger` arming or a new `prompt` (§7.1, §7, since 0.354) | moves the chain on like a send; refused at the chain's limits | `error limit_exceeded`, nothing is armed, changed or created |
   | a new session of `hqc_trigger` (§7, since 0.354) | counts in both spawn limits as one of `hqc_spawn` | `error limit_exceeded`, nothing is created |
@@ -11523,6 +11556,14 @@ whose dot pulses during a run, and a run's messages are marked "trigger". Archiv
 session deletes its trigger. §7.2: the instructions name `hqc_trigger` and lose "(its output file
 would overflow your context)"; with the script line the sentence on an approval request drops its
 reason, so that every combination stays within the 4096 units.
+The maintainer's review of the change: §6 `DELETE /api/sessions/{id}/trigger` and `POST
+/api/sessions/{id}/trigger/url` let the owner disarm a trigger or replace the URL of one that
+leaked, with two buttons on the "Armed:" row, and `hqc_api` refuses both (they are
+`hqc_trigger`'s); §7 `hqc_trigger` arms only a session the caller made (`spawned_by`), so that a
+wake does not `/clear` a session its owner works in; §16 the prompt and the memory enter a run's
+message escaped, a memory being what an earlier run may have read from outside; §5.1
+`capabilities.triggers`: a session of a worker without it (older than 0.354, which lacks
+`hqc_trigger_memory` and the input's `trigger_id`) is not armed, and a new session is not made.
 
 ### 0.352 → 0.353 (a new session lifts its project)
 Since 0.348 only the user's own message set `input_at`, so a session an agent made with

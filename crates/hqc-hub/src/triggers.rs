@@ -19,7 +19,8 @@
 //!   so once per [`schedules::RUN_WINDOW`]. An approver gets no run: its wakes are dropped.
 //! - A run is two inputs of the owner: `/clear`, then the prompt under the header `[hqc trigger
 //!   run · <hook|cron> · <time>]` with the memory the earlier runs saved with
-//!   `hqc_trigger_memory` ([`memory_tool`]). Both carry `trigger_id`, so neither joins a running
+//!   `hqc_trigger_memory` ([`memory_tool`]); the prompt and the memory enter it escaped
+//!   ([`escaped`]). Both carry `trigger_id`, so neither joins a running
 //!   turn, and the chain of the call that armed the trigger or last changed its prompt, as a
 //!   schedule's runs carry theirs (SPEC §7.1): a run that arms or changes a trigger goes on with
 //!   that chain.
@@ -31,12 +32,20 @@
 //! - `session.start.trigger` lists `hqc_trigger_memory` to the agent ([`armed`]): arming or
 //!   disarming a session ends its agent's process at its next quiet, so that the next start
 //!   carries the flag ([`restart_at_quiet`]).
+//! - Only a session the calling session made can be armed: the one `hqc_trigger` makes without
+//!   `session`, or one made with `hqc_spawn`; and only on a worker that says
+//!   `capabilities.triggers` in its `hello`, which has `hqc_trigger_memory` and the `trigger_id`
+//!   of an input.
+//! - The owner disarms a trigger or replaces its URL with `DELETE /api/sessions/{id}/trigger` and
+//!   `POST /api/sessions/{id}/trigger/url` ([`revoke`], [`new_url`]), as the tool does
+//!   ([`disarm`], [`new_token`]).
 //! - Archiving the session deletes its trigger ([`session_archived`]); deleting it does by
 //!   `ON DELETE CASCADE`.
 
 use axum::{
     extract::{Path, State},
     http::StatusCode,
+    Json,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use hqc_proto::{
@@ -51,7 +60,7 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
-    auth::{self, hash_secret},
+    auth::{self, hash_secret, CurrentUser},
     db::{self, SessionRow},
     delivery,
     error::{ApiError, ApiResult},
@@ -79,8 +88,9 @@ pub const HOOK_CALLS_PER_MIN: usize = 60;
 /// Calls of trigger URLs looked up at once (`AppState::trigger_hooks`); without a permit, `503`.
 /// Their own, so that calls to a URL never take the permits the workers sign in with.
 pub const HOOK_PERMITS: usize = 4;
-/// How the inputs of a run begin.
+/// How the inputs of a run begin, and what it makes of it in a text ([`escaped`]).
 const HEADER: &str = "[hqc trigger run";
+const HEADER_ESCAPED: &str = "[hqc-trigger-text";
 /// The line under a run's header. The hqc instructions tell an agent to rename its session on a
 /// new piece of work and to offer an unrelated task its own session; a run is neither, and no one
 /// is there to answer the offer.
@@ -195,8 +205,9 @@ struct TriggerArgs {
 
 /// `hqc_trigger(session?, title?, prompt?, project?, workspace?, cron?, timezone?, new_url?,
 /// delete?)` (SPEC §7). Without `session`: a new session ([`crate::spawn::create_idle`]) armed
-/// with `prompt`, `{session, hook_url, next_run?}`. With it: that session armed the same way, its
-/// trigger changed (`{session, next_run?}`, and `hook_url` with `new_url`), or disarmed
+/// with `prompt`, `{session, hook_url, next_run?}`. With it: that session, if the caller made it
+/// ([`made_by`]) and its worker runs triggers ([`can_run`]), armed the same way, its trigger
+/// changed (`{session, next_run?}`, and `hook_url` with `new_url`), or disarmed
 /// (`{session, armed: false}`). Once per `request_id`: the new session's id and the trigger's are
 /// derived from the call, and a repeat of a call that armed answers a new URL, as the first answer
 /// was lost with the old one. Arming and a new prompt move the call's chain on as a send does
@@ -290,23 +301,15 @@ async fn change(
         if a.prompt.is_some() || a.cron.is_some() || a.timezone.is_some() || a.new_url {
             return Err(invalid("delete goes alone"));
         }
-        let deleted = sqlx::query("DELETE FROM triggers WHERE session_id = $1")
-            .bind(s.id)
-            .execute(&app.db)
-            .await
-            .map_err(internal)?
-            .rows_affected();
-        if deleted > 0 {
-            tracing::info!(session_id = %s.id, "session disarmed");
-            app.session_changed(s.id);
-            restart_at_quiet(app, s.id);
-        }
+        disarm(app, s.id).await.map_err(internal)?;
         return Ok(json!({"session": to, "armed": false}));
     }
     armable(app, &s, &to).await?;
     let t = row(&app.db, s.id).await.map_err(internal)?;
     // Not armed, or armed by this very call (a repeat): armed now.
     let Some(t) = t.filter(|t| t.id != id) else {
+        made_by(caller, &s, &to)?;
+        can_run(app, s.worker_id).await?;
         let prompt = prompt_of(a.prompt.as_deref())?;
         let when = when(
             app,
@@ -366,7 +369,7 @@ async fn change(
     .await
     .map_err(internal)?;
     let token = match a.new_url {
-        true => Some(new_token(app, s.id).await?),
+        true => Some(rotated(app, s.id).await?),
         false => None,
     };
     tracing::info!(session_id = %s.id, new_url = a.new_url, "trigger changed");
@@ -398,6 +401,42 @@ async fn armable(app: &AppState, s: &SessionRow, to: &str) -> Result<(), McpErro
         )));
     }
     Ok(())
+}
+
+/// An agent arms only a session it made, so that a trigger does not clear a session the owner
+/// started or another session made: `hqc_trigger` without `session` makes one, `hqc_spawn`
+/// another.
+fn made_by(caller: &SessionRow, s: &SessionRow, to: &str) -> Result<(), McpError> {
+    match s.spawned_by == Some(caller.id) {
+        true => Ok(()),
+        false => Err(unavailable(format!(
+            "{to} was not made by this session: arm a session this session made, or make one \
+             with hqc_trigger without `session`"
+        ))),
+    }
+}
+
+/// Whether the worker of a session that would be armed runs triggers: it says
+/// `capabilities.triggers` in its `hello`, which the hub keeps for a worker that is offline too.
+/// An older worker lacks `hqc_trigger_memory` and the `trigger_id` of an input, so its runs
+/// would end unsaved and the text of a run could join a running turn.
+pub(crate) async fn can_run(app: &AppState, worker: Option<Uuid>) -> Result<(), McpError> {
+    let capabilities: Option<Value> = match worker {
+        Some(w) => sqlx::query_scalar("SELECT capabilities FROM workers WHERE id = $1")
+            .bind(w)
+            .fetch_optional(&app.db)
+            .await
+            .map_err(internal)?,
+        None => None,
+    };
+    match (worker, capabilities) {
+        (_, Some(c)) if c["triggers"] == true => Ok(()),
+        (None, _) => Err(unavailable("the session has no worker to run its trigger")),
+        _ => Err(unavailable(
+            "the worker of the session does not run triggers (it is older than SPEC 0.354): \
+             update it",
+        )),
+    }
 }
 
 /// The prompt as stored: given, not blank, at most as long as a schedule's message.
@@ -503,7 +542,7 @@ async fn arm(
     }
     match row(&app.db, s.id).await.map_err(internal)? {
         Some(t) if t.id == new.id => {
-            let token = new_token(app, s.id).await?;
+            let token = rotated(app, s.id).await?;
             Ok((answer(app, s, to, Some(&token), t.next_run).await?, false))
         }
         _ => Err(unavailable(format!(
@@ -512,21 +551,75 @@ async fn arm(
     }
 }
 
-/// A new token for the trigger of `session_id`: the old URL stops working.
-async fn new_token(app: &AppState, session_id: Uuid) -> Result<String, McpError> {
+/// A new token for the trigger of `session_id`: the old URL stops working. `None`: it has no
+/// trigger.
+async fn new_token(app: &AppState, session_id: Uuid) -> sqlx::Result<Option<String>> {
     let token = auth::new_secret(TOKEN_PREFIX);
-    sqlx::query("UPDATE triggers SET token_hash = $2, updated_at = now() WHERE session_id = $1")
-        .bind(session_id)
-        .bind(hash_secret(&token))
-        .execute(&app.db)
+    let replaced = sqlx::query(
+        "UPDATE triggers SET token_hash = $2, updated_at = now() WHERE session_id = $1",
+    )
+    .bind(session_id)
+    .bind(hash_secret(&token))
+    .execute(&app.db)
+    .await?
+    .rows_affected();
+    Ok((replaced > 0).then_some(token))
+}
+
+/// [`new_token`] for a call that looked at the trigger a moment ago.
+async fn rotated(app: &AppState, session_id: Uuid) -> Result<String, McpError> {
+    new_token(app, session_id)
         .await
-        .map_err(internal)?;
-    Ok(token)
+        .map_err(internal)?
+        .ok_or_else(|| unavailable("the session was disarmed meanwhile"))
+}
+
+/// Deletes the trigger of `session_id`; whether it had one. The session's agent, which started
+/// with it, ends at its next quiet ([`restart_at_quiet`]).
+async fn disarm(app: &AppState, session_id: Uuid) -> sqlx::Result<bool> {
+    let deleted = sqlx::query("DELETE FROM triggers WHERE session_id = $1")
+        .bind(session_id)
+        .execute(&app.db)
+        .await?
+        .rows_affected()
+        > 0;
+    if deleted {
+        tracing::info!(%session_id, "session disarmed");
+        app.session_changed(session_id);
+        restart_at_quiet(app, session_id);
+    }
+    Ok(deleted)
+}
+
+/// Puts the URL of `token` in `v` as `hook_url`. It starts with the hub's address as the
+/// session's worker reaches it (`hello.hub_url`); a worker that does not say it gets the path
+/// alone, with a `note`.
+async fn put_url(app: &AppState, s: &SessionRow, v: &mut Value, token: &str) -> sqlx::Result<()> {
+    let base: Option<Option<String>> = match s.worker_id {
+        Some(w) => {
+            sqlx::query_scalar("SELECT hub_url FROM workers WHERE id = $1")
+                .bind(w)
+                .fetch_optional(&app.db)
+                .await?
+        }
+        None => None,
+    };
+    let path = format!("{HOOK_PATH}{token}");
+    match base.flatten() {
+        Some(base) => v["hook_url"] = json!(format!("{base}{path}")),
+        None => {
+            v["hook_url"] = json!(path);
+            v["note"] = json!(
+                "the session's worker is older and does not tell the hub's address: \
+                 hook_url is the path on the hub's address"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The answer about the trigger of `s` (`to`): its URL when the call made `token`, and the next
-/// time of its `cron`. The URL starts with the hub's address as the session's worker reaches it
-/// (`hello.hub_url`); a worker that does not say it gets the path alone, with a note.
+/// time of its `cron`.
 async fn answer(
     app: &AppState,
     s: &SessionRow,
@@ -536,30 +629,42 @@ async fn answer(
 ) -> Result<Value, McpError> {
     let mut v = json!({ "session": to });
     if let Some(token) = token {
-        let base: Option<Option<String>> = match s.worker_id {
-            Some(w) => sqlx::query_scalar("SELECT hub_url FROM workers WHERE id = $1")
-                .bind(w)
-                .fetch_optional(&app.db)
-                .await
-                .map_err(internal)?,
-            None => None,
-        };
-        let path = format!("{HOOK_PATH}{token}");
-        match base.flatten() {
-            Some(base) => v["hook_url"] = json!(format!("{base}{path}")),
-            None => {
-                v["hook_url"] = json!(path);
-                v["note"] = json!(
-                    "the session's worker is older and does not tell the hub's address: \
-                     hook_url is the path on the hub's address"
-                );
-            }
-        }
+        put_url(app, s, &mut v, token).await.map_err(internal)?;
     }
     if let Some(t) = next_run {
         v["next_run"] = json!(t);
     }
     Ok(v)
+}
+
+/// `DELETE /api/sessions/{id}/trigger` (SPEC §6): the owner disarms the session; `204`, `404` for
+/// a session that is not theirs or has no trigger. Its URL stops working at once.
+pub async fn revoke(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let s = crate::api::session_for(&app, &user, id).await?;
+    match disarm(&app, s.id).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(ApiError::NotFound),
+    }
+}
+
+/// `POST /api/sessions/{id}/trigger/url` (SPEC §6): the owner gives the trigger a new URL, which
+/// is answered (`{hook_url, note?}`, as the tool's); the old one stops working at once. `404` as
+/// for [`revoke`].
+pub async fn new_url(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let s = crate::api::session_for(&app, &user, id).await?;
+    let token = new_token(&app, s.id).await?.ok_or(ApiError::NotFound)?;
+    tracing::info!(session_id = %s.id, "trigger has a new url");
+    let mut v = json!({});
+    put_url(&app, &s, &mut v, &token).await?;
+    Ok(Json(v))
 }
 
 // ---------------------------------------------------------------- hqc_trigger_memory
@@ -909,21 +1014,32 @@ async fn input(app: &AppState, s: &SessionRow, t: &TriggerRow, text: String) -> 
 }
 
 /// The message of a run (SPEC §16): the header, which also keeps a prompt that starts with `/`
-/// from running as a command, the prompt, the memory and what to do with it.
+/// from running as a command, the prompt, the memory and what to do with it. The prompt and the
+/// memory are stored as given, but a memory may echo what a run read from outside, so they enter
+/// the message escaped ([`escaped`]).
 fn run_text(t: &TriggerRow, wake: Wake, now: DateTime<Utc>) -> String {
     let mut text = format!(
         "{HEADER} · {} · {}]\n{NOTE}\n\n{}",
         wake.as_str(),
         now.to_rfc3339_opts(SecondsFormat::Secs, true),
-        t.prompt
+        escaped(&t.prompt)
     );
     if !t.memory.is_empty() {
         text.push_str("\n\nMemory from the earlier runs:\n");
-        text.push_str(&t.memory);
+        text.push_str(&escaped(&t.memory));
     }
     text.push_str("\n\n");
     text.push_str(SAVE);
     text
+}
+
+/// `text` of a trigger's prompt or memory as the message of a run carries it: what reads as a
+/// mark of the hub's (a room's, an approval request's, a peer's, a run's own header) cannot pass
+/// for one.
+fn escaped(text: &str) -> String {
+    use hqc_proto::lookalike::{escape, PEER_ESCAPED, PEER_MARK};
+    let text = escape(&crate::rooms::escape(text), PEER_MARK, PEER_ESCAPED);
+    escape(&text, HEADER, HEADER_ESCAPED)
 }
 
 /// Looks at the trigger of `session_id` after an event that may have made the session quiet: the

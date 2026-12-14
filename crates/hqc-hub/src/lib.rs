@@ -192,6 +192,11 @@ pub fn router(app: AppState) -> Router {
             get(api::subagent_history),
         )
         .route("/api/sessions/{id}/retry", post(api::retry))
+        .route(
+            "/api/sessions/{id}/trigger",
+            axum::routing::delete(triggers::revoke),
+        )
+        .route("/api/sessions/{id}/trigger/url", post(triggers::new_url))
         .route("/api/sessions/{id}/archive", post(api::archive))
         .route("/api/sessions/{id}/unarchive", post(api::unarchive))
         .route(

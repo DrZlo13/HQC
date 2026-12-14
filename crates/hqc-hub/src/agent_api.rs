@@ -8,8 +8,8 @@
 //! - The path is `/api/` and segments of a few characters, a query may follow ([`check`]).
 //!   Every GET but a few is a read and runs at once. A change is on a list, by method and route:
 //!   what the user does with the web client's buttons. Refused, naming the method and path:
-//!   what has a tool of its own (a message in the user's name, a new session, room or
-//!   schedule), the answer to a request, a secret and a live card's button.
+//!   what has a tool of its own (a message in the user's name, a new session, room, schedule or
+//!   trigger), the answer to a request, a secret and a live card's button.
 //! - A change follows the session's mode as `hqc_card` does ([`crate::peers::asks_owner`]):
 //!   in `ask`, and in a session with an approver, the owner is asked (a request of kind
 //!   [`KIND`], one at a time per session); in `auto` and `allow_all` it runs at once. Some
@@ -73,9 +73,9 @@ enum Class {
 
 /// The changes an agent may make, by method and route (`{id}` is one segment), and how each is
 /// run: what the user does with the web client's buttons. Any other route that is not a read is
-/// refused: a message in the user's name, a new session, room or schedule have tools of their
-/// own, the answer to a request and a secret are the user's. A body or a query can make a listed
-/// change ask in every mode ([`raised`]).
+/// refused: a message in the user's name, a new session, room, schedule or trigger have tools of
+/// their own, the answer to a request and a secret are the user's. A body or a query can make a
+/// listed change ask in every mode ([`raised`]).
 const CHANGES: &[(&str, &str, Class)] = &[
     // Sessions.
     ("POST", "/api/sessions/{id}/archive", Class::Change),
@@ -303,7 +303,7 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
         .find(|(m, p, _)| *m == method && matches(p, &segs))
     else {
         return Err(unavailable(format!(
-            "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room or schedule have their own tools; answering a request, a secret and a live card's button are the user's)"
+            "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room, schedule or trigger have their own tools; answering a request, a secret and a live card's button are the user's)"
         )));
     };
     // A move to another machine goes with `hqc_move` and `worker`: only that call carries the
@@ -810,6 +810,9 @@ mod tests {
             ("POST", "/api/projects/x/sessions"),
             ("POST", "/api/projects/x/rooms"),
             ("POST", "/api/schedules"),
+            // Disarming and a new URL of a trigger are `hqc_trigger`'s.
+            ("DELETE", "/api/sessions/x/trigger"),
+            ("POST", "/api/sessions/x/trigger/url"),
             ("PUT", "/api/me"),
             ("POST", "/api/sessions/x/archive/y"),
             ("GET2", "/api/me"),

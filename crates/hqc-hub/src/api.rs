@@ -1421,7 +1421,7 @@ fn check_title(t: &str) -> ApiResult<()> {
 /// The workspace of a new session (SPEC §6, §13.4): the one asked for; with only
 /// `worker_id`, the project's workspace on that worker (the default one if it is there,
 /// else the oldest); otherwise the project's `default_workspace_id`.
-async fn session_workspace(
+pub(crate) async fn session_workspace(
     app: &AppState,
     project: &db::ProjectRow,
     b: &CreateSessionRequest,

@@ -753,8 +753,9 @@ pub const TOOLS: &[Tool] = &[
             creates a new session titled `title` in `project` (this session's project when \
             absent; its default workspace unless `workspace` is given), with your model and in \
             your permission mode (Allow all as Auto), without starting it, and returns \
-            `{session, hook_url}`. With `session` (an address or an id) it arms that session and \
-            returns its `hook_url`, or changes its trigger: `prompt`, `cron` (null removes it), \
+            `{session, hook_url}`. With `session` (an address or an id) it arms that session, only \
+            one this session made with hqc_trigger or hqc_spawn, and returns its `hook_url`, or \
+            changes its trigger: `prompt`, `cron` (null removes it), \
             `timezone`, `new_url: true` (a new `hook_url`; the old one stops working), `delete: \
             true` (disarms it; its memory goes). `cron`: 5 fields (minute hour day-of-month month \
             day-of-week), at most every 5 minutes, in `timezone` (IANA; your owner's zone when \
@@ -768,7 +769,7 @@ pub const TOOLS: &[Tool] = &[
                 "properties": {
                     "session": {
                         "type": "string",
-                        "description": "The session to arm or whose trigger to change: <project-slug>/<session-slug> or its id. Absent: a new session."
+                        "description": "The session to arm (one this session made) or whose trigger to change: <project-slug>/<session-slug> or its id. Absent: a new session."
                     },
                     "title": {
                         "type": "string",

@@ -2044,6 +2044,14 @@ export interface SessionTrigger {
   running: boolean;
 }
 
+/** `{hook_url, note?}` of `POST /api/sessions/{id}/trigger/url`: the trigger's new URL. A hub
+ *  that does not know its own address, because the worker is older, answers the path alone, with
+ *  `note`. */
+export interface TriggerUrl {
+  hook_url: string;
+  note?: string;
+}
+
 /** The fields of the hub's session object (SPEC §6) the client uses. */
 export interface SessionInfo {
   id: Uuid;
@@ -2638,6 +2646,12 @@ export function parseMuted(v: unknown): string {
 export function parseMarkedUnread(v: unknown): { last_read_seq: number; unread: number } {
   const o = obj(v, 'unread');
   return { last_read_seq: num(o, 'last_read_seq'), unread: num(o, 'unread') };
+}
+
+/** `{hook_url, note?}` of `POST /api/sessions/{id}/trigger/url`. */
+export function parseTriggerUrl(v: unknown): TriggerUrl {
+  const o = obj(v, 'trigger url');
+  return { hook_url: str(o, 'hook_url'), note: optStr(o, 'note') };
 }
 
 /** `{projects: [...]}` of `GET /api/projects` (`?archived=1`: the archived ones). */

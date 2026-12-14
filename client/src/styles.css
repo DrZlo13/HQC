@@ -5937,6 +5937,19 @@ a.relay-peer {
 .live-goal-detail .live-goal-reason {
   color: var(--muted);
 }
+/* The new URL of the "Armed:" row under it, as wide as the row's text, cut anywhere. */
+.live-trigger-url {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px 20px;
+  color: var(--text2);
+  font-size: 12.5px;
+}
+.live-trigger-url code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 :root.feed-column .chat:not(.chat-phone) .live-goal-icon {
   margin-left: 6px;
 }

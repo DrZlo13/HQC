@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.354, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
+Version 0.355, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -173,7 +173,7 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
 `look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`,
-`agent_reactions`, `agent_reactions_enabled`, `task_tools`.
+`agent_reactions`, `agent_reactions_enabled`, `task_tools`, `dictation_stop_phrase`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -250,6 +250,13 @@ list": the user's Claude Code agents get the task tools (§14 the task list tool
 in `session.start` (§5.3) when it starts an agent, so it applies to an agent when that agent next
 starts, resumes or restarts, and one that runs is not changed. `PATCH /api/me`, the same on every
 device (§6).
+
+`dictation_stop_phrase` (since 0.355, hub migration `0081_user_dictation_stop_phrase`, empty by
+default) — "Phrase that ends dictation": the words that, said during a dictation, stop it and send
+what came before them (§6 voice input); empty: off. The hub trims it, and one over 100 characters
+is `400` with nothing of the request stored. `PATCH /api/me`, the same on every device (§6); it
+decides which of the owner's dictated words reach an agent and when, so the hub's `hqc_api` asks
+the owner for it in every mode (§7).
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -2162,16 +2169,16 @@ the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
   thinking, project_sort, new_session_project_id, quick_messages, reactions, agent_reactions,
-  agent_reactions_enabled, task_tools, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
+  agent_reactions_enabled, task_tools, dictation_stop_phrase, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
   since 0.318, `{sample_rate}`, present only when the hub has `HQC_ASR_URL`, voice input below;
   `limit_notice_percent` since 0.190: the hub's
   `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
   since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
   one is saved, the defaults, §3 User; `agent_reactions` and `agent_reactions_enabled` since 0.311,
   the same way, `[]` and `true` from a hub before it; `task_tools` since 0.329, `false` from a hub
-  before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
+  before it; `dictation_stop_phrase` since 0.355, `""` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
   project_sort?, new_session_project_id?, quick_messages?, reactions?, agent_reactions?,
-  agent_reactions_enabled?, task_tools?} (since 0.38, `api.me.patch.request.json`; an unknown
+  agent_reactions_enabled?, task_tools?, dictation_stop_phrase?} (since 0.38, `api.me.patch.request.json`; an unknown
   zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
   0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
@@ -2180,7 +2187,8 @@ the rest is marked "later"):
   stored one, refused by the rules of §3 User `reactions` with `400`, nothing stored;
   `agent_reactions` since 0.311 the same by the rules of §3 User `agent_reactions`; a change of it
   or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3;
-  `task_tools` since 0.329 is stored for the next start of an agent and sent to none) →
+  `task_tools` since 0.329 is stored for the next start of an agent and sent to none;
+  `dictation_stop_phrase` since 0.355: trimmed, over 100 characters `400`, nothing stored) →
   the same object;
   later keys; `PUT /api/me/project_order` {project_ids} (since 0.64,
   `api.project_order.request.json`) → `{projects[]}` in that order: the user's own order of the
@@ -3185,7 +3193,10 @@ with each project's full name on the bar, a line per session. Apart from the loo
 "Thinking" (§3 User `thinking`, applied once the hub has stored it) picks how the feed draws the
 agent's thinking (below), and "Task list" (§3 User `task_tools`, since 0.329) is a switch, "Give agents a task list", with a line
 under it, "Claude Code agents keep a task list (shown above the input and in the feed). Takes
-effect when an agent starts or restarts.", saved with `PATCH /api/me`. Since 0.73 the tab's icon keeps
+effect when an agent starts or restarts.", saved with `PATCH /api/me`. Where the hub has voice input, "Dictation" (since 0.355, §3 User
+`dictation_stop_phrase`) is a text field, "Phrase that ends dictation", up to 100 characters, with
+the line "Say it to stop dictating and send what came before it; empty: off." under it, saved
+(trimmed) when the field loses the focus or on Enter, an error of the hub under it. Since 0.73 the tab's icon keeps
 two of the project bar's marks across all projects: an amber dot while a session waits, else a
 light one while one has unread events (since 0.344 a muted session's unread events are not
 among them, nor in the bar's dot and the phone's project counts below). Since 0.64 a project opened on a desktop opens the
@@ -4819,9 +4830,12 @@ the key is not logged, not in `/api/me`, not in any frame or error text of the h
 sends binary messages of PCM16 little-endian mono at `voice_input.sample_rate`, the client makes
 them ~100 ms long, and the text `{"type":"stop"}` when the speech has ended; the hub answers with
 text JSON frames `{type: delta, item, text}` (words of an item being said), `{type: completed,
-item, text}` (the whole text of that item, replacing its deltas), `{type: error, message}` and,
-last, `{type: done}`, after which both sides close. Nothing is sent to the agent: the client puts
-the words into the message field, which the owner edits and sends himself. The button (in the chat
+item, text}` (the whole text of that item, replacing its deltas), `{type: alive}` (since 0.355:
+every 5 s while the dictation runs, before `stop` and after it, so that a recognizer that is
+quiet is told from a connection that is lost), `{type: error, message}` and, last, `{type:
+done}`, after which both sides close. The hub sends nothing to the agent: the client puts
+the words into the message field, which the owner edits and sends with Send, or which the client
+sends itself at `done` after Send during the dictation or after the stop phrase (below). The button (in the chat
 and in the new-session window, where the browser has `getUserMedia` and an audio worklet) stands
 after attach, on a phone in the row and in the column under attach (above); a press starts the
 dictation, the button turns into a red dot, "Stop dictation", and a press on it sends `stop`;
@@ -4832,12 +4846,48 @@ microphone is already `granted`, `/api/voice` opens alongside the microphone; wh
 asks first, or cannot tell, it opens once the microphone is, so the hub's idle bound (below) does
 not run while the owner reads the prompt. With the microphone open the context resumes (at most
 5 s, with the worklet loaded, or the dictation fails) and the button is the red dot, the socket
-open or not; before that a press on the button cancels the dictation. Audio heard before the
-socket is open, and a `stop` sent then, wait in the client and go first, in order, when it
-opens; more than 5 s of it waiting, the socket failing, or its closing before `stop` fails the
-dictation, and a microphone that opens after that, or after a cancel, is released at once. From the press to
-`done` the field is read-only, Send is off and no key acts on the field (Enter does not send,
-ArrowUp does not recall a message, Tab takes no command), so a message cannot leave half said.
+open or not; before that a press on the button cancels the dictation. The client keeps every
+audio message of the dictation, in order, until it ends (since 0.355; PCM16 at 24 kHz is about
+2.9 MB a minute), and each socket it opens, the first too, is given all of it from the first
+message when it opens, then the `stop` if the speech has ended, then the live messages and the
+`stop` as they come, so audio heard before the socket is open waits however long that takes. A
+socket that closes or errors before `done`, or from which nothing came for 15 s since it was made
+or since its last frame (a connect that hangs too; the hub's `alive` comes every 5 s), is taken
+as lost, whether the dictation is starting, recording or finishing: the client drops it and opens
+a new one after 500 ms, then 1 s, 2 s, 4 s and 5 s at the longest after each loss, the 500 ms
+again once a frame comes. The recognizer transcribes the audio again from the start, so each
+socket has its own text; the text shown when a socket was lost is the least that is shown, and
+the field takes the new socket's text once it is at least as long. When a socket is lost and
+nothing came from the hub for 60 s, counted from the first connect and again after each frame,
+the dictation fails ("the hub could not be reached"), and a microphone that opens after that, or
+after a cancel, is released at once. An `error` frame fails it at once, and a `done` before
+`stop` does too. From the press to
+`done` the field is read-only and no key acts on it (Enter does not send, ArrowUp does not recall a
+message, Tab takes no command), so a message cannot leave half said; while the microphone is open
+and while the dictation finishes Send is on also with nothing in the field yet (the words that come
+count), before the microphone is open it is on only for text or files in the field, and "Compact
+and send" is off. A press of Send (since
+0.355) in the recording stops the dictation as the microphone's press does and marks that the field
+goes when it ends; while the dictation finishes it only marks it; before the microphone is open
+nothing was heard, so the press cancels the dictation and sends the field as it is at once. With
+the mark set Send is off and busy (`aria-busy`, "Sending when dictation ends…"), and when the hub's
+`done` comes the field is sent as Send sends it, with the final words. A dictation that fails
+clears the mark: nothing is sent, the words stay in the field and the notice shows. The owner's
+phrase that ends dictation (`Me.dictation_stop_phrase`, §3 User, since 0.355) does the same
+without a press: each time the dictated words change, the client looks for the phrase in them
+only, not in the text that was in the field before, by whole words (letters and digits of any
+script), whatever their case, the punctuation and the spaces between them ("говорить закончил"
+is in "…, Говорить закончил." and not in "заговорить закончили"); on the first match it stops the
+dictation and marks the send. A match followed by a character that is not a letter or a digit
+counts at once; one at the very end of the words may be the start of a longer word still being
+said ("закончил", then "и"), and counts once the words have stayed as they are for 1 s. A
+dictation that ends with `done`, not failing, is sent as well when its final words hold the phrase
+(stopped by hand within that second). At `done` the dictated words are cut at the first occurrence of the
+phrase in their final text: the phrase and all after it go, and so do the spaces, the `, ; : - – —`,
+the `« „ ( [ {` and a straight `"` whose quotes before it are unpaired, before it (a recognizer may
+quote it: `…: "Говорить закончил".`); a `.`, `?`, `!` and a closing quote stay; the rest of the field, before and after the words, stays; when
+the final text no longer has the phrase it is sent as it is, and when nothing is left to send the
+field keeps what is left.
 The words go in at the caret of the press and replace only their own range as they grow, so a
 text that reached the field meanwhile stays; at `done` the caret is after them. An `error` frame
 is a notice in the chat, "Voice input failed: …". The hub speaks to the
@@ -4872,16 +4922,20 @@ the recognizer (or in `HQC_ASR_MODEL`):
   (vLLM), and OpenAI's `conversation.item.input_audio_transcription.failed` (the audio of an item
   could not be transcribed), whose message is its `error.message`: every one reaches the client
   as an `error` frame, an answer to `session.update` too. Other events are ignored;
-- after `stop` the hub waits for the end above or for the recognizer to close, at most 10 s, then
-  sends `done`. The client closing its socket closes the recognizer's connection, and so does a
+- after `stop` the hub waits for the end above or for the recognizer to close, and for no event
+  of the recognizer (a `delta`, a `completed` that is not the end, a `committed`) for 30 s: each
+  such event starts the 30 s again, so a recognizer catching up on a backlog is not cut. When the
+  30 s pass, the client gets `{type: error, message: "the speech recognizer did not finish"}`,
+  then `done`. The client closing its socket closes the recognizer's connection, and so does a
   failed send to it. The hub waits 5 s for the recognizer to accept the connection and show its
   first event; one that cannot be reached, refuses the handshake (the frame names its HTTP status,
   a wrong key's 401 for one), answers an error, or does not answer in time, and one that closes
   before `stop`, is an `error` frame, then `done`, and the socket closes, so `done`
-  is always the last frame. A client that sends nothing for 10 s before `stop` is ended the same
-  way (`error`, `done`). The three times are the hub's `Timing` (`voice_connect`, `voice_idle`,
-  `voice_finish`), not settings. The client bounds its own wait: with no `done` 12 s after it sent
-  `stop`, it fails the dictation, closes the socket and makes the field editable. A recognizer
+  is always the last frame. A client that sends nothing for 60 s before `stop` is taken as lost:
+  the hub closes its socket and the recognizer's with no `error` and no `done`, and the client,
+  which takes a close without `done` as a lost connection, opens a new one. The times are the
+  hub's `Timing` (`voice_connect` 5 s, `voice_idle` 60 s, `voice_finish` 30 s, `voice_alive`
+  5 s), not settings. A recognizer
   with server-side voice detection may complete items on its own while the client speaks: they
   come as `completed` all the same.
 - covered: a GigaAM recognizer kept outside hqc that speaks the OpenAI naming (a
@@ -5691,11 +5745,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   machine goes with `hqc_move` and `worker`, the only call whose note to the agent carries the
   turn's chain, §7.1); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
-  `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`
-  or `quick_messages`, and a `PATCH /api/projects/{id}` with `quick_messages`, and (since 0.352) a
-  `PATCH /api/schedules/{id}` with `message` (a text that later
-  goes to agents in the user's name, or into every agent's `hqc_react` description; `task_tools`
-  gives every agent of the user the task tools); `POST
+  `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`,
+  `quick_messages` or (since 0.355) `dictation_stop_phrase`, and a `PATCH /api/projects/{id}` with
+  `quick_messages`, and (since 0.352) a `PATCH /api/schedules/{id}` with `message` (a text that
+  later goes to agents in the user's name, or into every agent's `hqc_react` description;
+  `task_tools` gives every agent of the user the task tools; the stop phrase decides which of the
+  owner's dictated words are sent and when); `POST
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
   `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
   `DELETE /api/mcp/servers/{id}` (a `PATCH` may change `url`), `POST` and `DELETE
@@ -11435,6 +11490,42 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.354 → 0.355 (dictation survives a lost connection; Send during a dictation; a stop phrase)
+Owner's request: a stall of the laptop's uplink for about 10 s in the middle of a dictation
+made the hub, which had got no audio for `voice_idle` (10 s), send `error` and `done`, and the
+dictation was lost; "so that the dictation does not get lost". §6, voice input. Hub: `Timing`
+`voice_idle` 10 s → 60 s, `voice_finish` 10 s → 30 s, new `voice_alive` 5 s: the hub sends
+`{type: alive}` every `voice_alive` before `stop` and after it; after `stop` each `delta`, each
+`completed` that is not the end and each `committed` of the recognizer starts the finish wait
+again; when it passes, the client gets `error` ("the speech recognizer did not finish"), then
+`done` (before, only `done`, and the tail was lost silently); a client silent for `voice_idle`
+before `stop` gets its socket and the recognizer's closed with no `error` and no `done`. Client:
+it keeps every audio message of the dictation; each socket, the first too, is given all of it from
+the start (then the `stop` if the speech has ended) when it opens; a socket that closes, errors, or
+is quiet for 15 s (from its making, from its last frame) is replaced after 500 ms, doubling to 5 s,
+back to 500 ms at a frame, in `starting`, `recording` and `finishing`; each socket has its own
+text and the text shown at a loss is the least shown after it; with a lost socket and no frame
+from the hub for 60 s the dictation fails ("the hub could not be reached"). Gone: the client's
+holding of at most 5 s of audio for a socket that does not open (it failed the dictation) and its
+12 s wait for `done` after `stop`. An `error` frame still ends the dictation at once.
+
+Owner's request: "press the dictation button, say anything, press Send, and let it arrive, wait
+for the recognition to end and send itself", and "a phrase in the settings that ends the
+dictation and sends the text before it". §6 voice input: Send is on while the microphone is open
+and while the dictation finishes, also with an empty field; a press
+stops it (while it finishes it only marks, before the microphone is open it cancels and sends at
+once) and the field goes with the final words at `done`, nothing goes when the dictation fails;
+Send is busy meanwhile ("Sending when dictation ends…"); "Compact and send" stays off while
+dictating. §3 User `dictation_stop_phrase` (hub migration `0081_user_dictation_stop_phrase`;
+`Me`, `PATCH /api/me`, trimmed, up to 100 characters else `400`, empty: off) and a field "Phrase
+that ends dictation" in Settings where the hub has voice input; said during a dictation as whole
+words, whatever the case and punctuation, in the dictated words only, it stops the dictation and
+marks the send (at once with a character after it, after 1 s of unchanged words at their very
+end), a dictation ending with `done` whose final words hold it is sent too, and at `done` the
+words are cut at the phrase (it and all after it, and the spaces, `, ; : - – —`, `« „ ( [ {` and an
+unpaired straight `"` before it, go);
+`hqc_api` asks the owner for a change of it in every mode (§7).
+
 ### 0.353 → 0.354 (session triggers: something outside wakes a session)
 Owner's request: when something breaks and a monitoring system sends its alert, an agent starts
 on its own with our prompt, whatever system sent it and without access to the alert itself;

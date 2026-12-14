@@ -1644,6 +1644,10 @@ pub struct Me {
     /// The user's Claude Code agents get the task tools (SPEC §3 User); false from hubs before it.
     #[serde(default)]
     pub task_tools: bool,
+    /// The phrase that ends a dictation when it is said (SPEC §3 User); empty: off, and from
+    /// hubs before it.
+    #[serde(default)]
+    pub dictation_stop_phrase: String,
     /// The share of a usage window, in percent, from which the chat shows the limit bar above
     /// the input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, `0` no bar; 70 from hubs before it.
     #[serde(default = "default_limit_notice_percent")]
@@ -1710,6 +1714,10 @@ pub struct PatchMe {
     /// Give the user's Claude Code agents the task tools; an agent takes it when it next starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_tools: Option<bool>,
+    /// The phrase that ends a dictation when it is said, trimmed by the hub; empty turns it off;
+    /// longer than 100 characters `400`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation_stop_phrase: Option<String>,
 }
 
 /// `POST /api/workers/enroll/confirm`; case and the dash of `code` do not matter.
@@ -2329,6 +2337,12 @@ mod tests {
             "absent from older hubs: off"
         );
         assert_eq!(m.task_tools, Some(true));
+        assert_eq!(me.dictation_stop_phrase, "end dictation");
+        assert!(
+            old.dictation_stop_phrase.is_empty(),
+            "absent from older hubs: off"
+        );
+        assert_eq!(m.dictation_stop_phrase.as_deref(), Some("end dictation"));
         assert_eq!(me.limit_notice_percent, 90);
         assert_eq!(
             me.voice_input,

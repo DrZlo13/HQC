@@ -136,6 +136,18 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
   const [lookError, setLookError] = useState<string | null>(null);
   const [thinkingError, setThinkingError] = useState<string | null>(null);
   const [taskToolsError, setTaskToolsError] = useState<string | null>(null);
+  const [stopPhraseError, setStopPhraseError] = useState<string | null>(null);
+  // What is typed in the stop phrase field and not saved yet.
+  const [stopPhraseDraft, setStopPhraseDraft] = useState<string | null>(null);
+  const saveStopPhrase = () => {
+    if (stopPhraseDraft === null) return;
+    if (stopPhraseDraft.trim() === app.me?.dictation_stop_phrase) return setStopPhraseDraft(null);
+    setStopPhraseError(null);
+    app
+      .setDictationStopPhrase(stopPhraseDraft.trim())
+      .then(() => setStopPhraseDraft(null))
+      .catch((err: Error) => setStopPhraseError(err.message));
+  };
   const [agentReactError, setAgentReactError] = useState<string | null>(null);
   const sameEmoji = clashingEmoji(app.me?.reactions ?? [], app.me?.agent_reactions ?? []);
   const [workers, setWorkers] = useState<WorkerInfo[] | null>(null);
@@ -344,6 +356,26 @@ export function Settings({ app, back = '#/', phone }: { app: AppState; back?: st
           an agent starts or restarts.
         </p>
         {taskToolsError && <div class="error-text">{taskToolsError}</div>}
+
+        {app.me?.voice_input && (
+          <>
+            <h2>Dictation</h2>
+            <input
+              class="input settings-stop-phrase"
+              type="text"
+              name="dictation-stop-phrase"
+              aria-label="Phrase that ends dictation"
+              placeholder="Phrase that ends dictation"
+              maxLength={100}
+              value={stopPhraseDraft ?? app.me.dictation_stop_phrase}
+              onInput={(e) => setStopPhraseDraft((e.target as HTMLInputElement).value)}
+              onKeyDown={(e) => e.key === 'Enter' && saveStopPhrase()}
+              onBlur={saveStopPhrase}
+            />
+            <p class="muted">Say it to stop dictating and send what came before it; empty: off.</p>
+            {stopPhraseError && <div class="error-text">{stopPhraseError}</div>}
+          </>
+        )}
 
         <h2>New session</h2>
         <select

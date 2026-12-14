@@ -472,10 +472,13 @@ pub struct Timing {
     /// connection and show its first event (`session.created`).
     pub voice_connect: Duration,
     /// Voice input: a dictation whose client sent nothing for this long, and has not
-    /// stopped, is ended.
+    /// stopped, is taken as lost: both sockets close without `done`.
     pub voice_idle: Duration,
-    /// Voice input: how long after `stop` the hub waits for the last words.
+    /// Voice input: how long after `stop` the hub waits for the recognizer's next event (the
+    /// last words); each event starts the wait again.
     pub voice_finish: Duration,
+    /// Voice input: how often the hub sends the client `alive` while the dictation runs.
+    pub voice_alive: Duration,
     /// A move to another worker ends when nothing came for this long from the worker that has
     /// a request of the move open (`session.export`, `session.import`).
     pub move_stall: Duration,
@@ -502,8 +505,9 @@ impl Default for Timing {
             turn_watchdog: Some(Duration::from_secs(DEFAULT_TURN_WATCHDOG_S)),
             title_request: Duration::from_secs(30),
             voice_connect: Duration::from_secs(5),
-            voice_idle: Duration::from_secs(10),
-            voice_finish: Duration::from_secs(10),
+            voice_idle: Duration::from_secs(60),
+            voice_finish: Duration::from_secs(30),
+            voice_alive: Duration::from_secs(5),
             move_stall: Duration::from_secs(300),
             move_part_stall: Duration::from_secs(60),
             move_start_wait: Duration::from_secs(60),

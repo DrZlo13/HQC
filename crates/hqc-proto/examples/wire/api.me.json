@@ -26,6 +26,7 @@
   ],
   "agent_reactions_enabled": true,
   "task_tools": true,
+  "dictation_stop_phrase": "end dictation",
   "limit_notice_percent": 90,
   "voice_input": {"sample_rate": 24000}
 }

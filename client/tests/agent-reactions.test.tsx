@@ -192,6 +192,7 @@ describe('Settings', () => {
     ],
     agent_reactions_enabled: true,
     task_tools: false,
+    dictation_stop_phrase: '',
   };
   const socket = { onState: () => {}, onRequests: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 
@@ -309,6 +310,35 @@ describe('Settings', () => {
     await act(() => box.click());
     await until('sent', () => sent.some((s) => s.body?.task_tools === true));
     await until('stored', () => app.me?.task_tools === true);
+  });
+
+  it('"Phrase that ends dictation" is there only with voice input, and goes to the hub on Enter or blur, trimmed', async () => {
+    const without = open(ME);
+    await without.draw();
+    expect($('input[name=dictation-stop-phrase]')).toBeNull();
+
+    const { app, sent, draw } = open({ ...ME, voice_input: { sample_rate: 16000 } });
+    await draw();
+    const field = $<HTMLInputElement>('input[name=dictation-stop-phrase]')!;
+    expect(field.value).toBe('');
+    expect(field.maxLength).toBe(100);
+    expect(field.nextElementSibling!.textContent).toBe('Say it to stop dictating and send what came before it; empty: off.');
+    // Typing sends nothing; Enter does.
+    await type('dictation-stop-phrase', ' говорить закончил ');
+    expect(sent).toEqual([]);
+    await act(() => void field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await until('sent', () => sent.some((s) => s.body?.dictation_stop_phrase !== undefined));
+    expect(sent.at(-1)!.body).toEqual({ dictation_stop_phrase: 'говорить закончил' });
+    await until('stored', () => app.me?.dictation_stop_phrase === 'говорить закончил');
+    // Blur with nothing changed sends nothing.
+    const n = sent.length;
+    await act(() => void field.dispatchEvent(new FocusEvent('blur')));
+    expect(sent).toHaveLength(n);
+    // Blur saves what was typed; empty turns it off.
+    await type('dictation-stop-phrase', '');
+    await act(() => void field.dispatchEvent(new FocusEvent('blur')));
+    await until('cleared', () => app.me?.dictation_stop_phrase === '');
+    expect(sent.at(-1)!.body).toEqual({ dictation_stop_phrase: '' });
   });
 
   it('warns, without refusing, of an emoji both lists give other meanings', async () => {

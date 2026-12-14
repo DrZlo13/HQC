@@ -322,6 +322,8 @@ pub struct CurrentUser {
     pub agent_reactions_enabled: bool,
     /// The user's Claude Code agents get the task tools (SPEC §3 User).
     pub task_tools: bool,
+    /// The phrase that ends a dictation when said (SPEC §3 User); empty: off.
+    pub dictation_stop_phrase: String,
 }
 
 /// Set by the hub alone on the request of an agent's `hqc_api` call (SPEC 0.314): the call
@@ -353,6 +355,7 @@ impl CurrentUser {
                 .map_or_else(hqc_proto::event::default_agent_reactions, |r| r.0),
             agent_reactions_enabled: u.agent_reactions_enabled,
             task_tools: u.task_tools,
+            dictation_stop_phrase: u.dictation_stop_phrase,
             personal_project_id: u.personal_project_id.ok_or_else(|| {
                 ApiError::Internal(anyhow::anyhow!("user without personal project"))
             })?,

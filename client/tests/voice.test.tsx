@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // Voice input (SPEC 0.318): the resampler and the PCM16 bytes, the words assembled into the
 // field, the microphone button only where the hub has a recognizer and the browser a microphone,
-// and one dictation from the press to `done` with a fake microphone and a fake hub.
+// and one dictation from the press to `done` with a fake microphone and a fake hub, also over
+// connections that break, go quiet or never open.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, type VNode } from 'preact';
@@ -11,7 +12,7 @@ import { join } from 'node:path';
 import { parseMe } from '../src/proto';
 import { Composer } from '../src/ui/Chat';
 import { Resampler, pcm16le } from '../src/voice-dsp';
-import { AUDIO_START_BOUND_MS, FINISH_BOUND_MS, PENDING_MAX_SECONDS, Transcript, insertSaid, voiceSocketUrl } from '../src/voice';
+import { AUDIO_START_BOUND_MS, GIVE_UP_MS, QUIET_MS, RECONNECT_FIRST_MS, RECONNECT_LONGEST_MS, Transcript, STOP_PHRASE_SETTLE_MS, cutStopPhrase, findStopPhrase, insertSaid, stopPhraseClosed, voiceSocketUrl } from '../src/voice';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 
@@ -61,6 +62,62 @@ describe('the text', () => {
     expect(insertSaid('abc', 3, '')).toEqual({ text: 'abc', caret: 3 });
   });
 
+  it('finds the stop phrase as whole words, whatever the case, the punctuation and the spaces', () => {
+    expect(findStopPhrase('Привет, Говорить закончил.', 'говорить закончил')).toBe(8);
+    expect(findStopPhrase('привет, говорить   закончил', 'ГОВОРИТЬ ЗАКОНЧИЛ')).toBe(8);
+    expect(findStopPhrase('Stop, now! Please', 'stop now')).toBe(0);
+    expect(findStopPhrase('well - STOP... NOW', 'stop. now')).toBe(7);
+    expect(findStopPhrase('room 101 and 102', '101 and')).toBe(5);
+    // The first occurrence.
+    expect(findStopPhrase('end it, end it', 'end it')).toBe(0);
+    // Whole words only, both ways.
+    expect(findStopPhrase('заговорить закончили', 'говорить закончил')).toBe(-1);
+    expect(findStopPhrase('Говорить закончили', 'говорить закончил')).toBe(-1);
+    expect(findStopPhrase('overstop now', 'stop now')).toBe(-1);
+    // The words in their order, next to each other.
+    expect(findStopPhrase('now stop', 'stop now')).toBe(-1);
+    expect(findStopPhrase('stop it now', 'stop now')).toBe(-1);
+    // No phrase, no words, no match.
+    expect(findStopPhrase('anything', '')).toBe(-1);
+    expect(findStopPhrase('anything', ' ,. ')).toBe(-1);
+    expect(findStopPhrase('', 'stop')).toBe(-1);
+  });
+
+  it('takes the stop phrase as over only when something that is not a letter or a digit follows it', () => {
+    expect(stopPhraseClosed('Привет, говорить закончил', 'говорить закончил')).toBe(false);
+    expect(stopPhraseClosed('Привет, говорить закончил.', 'говорить закончил')).toBe(true);
+    expect(stopPhraseClosed('Привет, говорить закончил ', 'говорить закончил')).toBe(true);
+    expect(stopPhraseClosed('Привет, говорить закончил и дальше', 'говорить закончил')).toBe(true);
+    expect(stopPhraseClosed('Привет, говорить закончили', 'говорить закончил')).toBe(false);
+    expect(stopPhraseClosed('Привет', 'говорить закончил')).toBe(false);
+    expect(stopPhraseClosed('Привет', '')).toBe(false);
+  });
+
+  it('cuts the words at the stop phrase, with the spaces and the , ; : - — before it', () => {
+    expect(cutStopPhrase('Привет, мир, говорить закончил. И ещё', 'говорить закончил')).toBe('Привет, мир');
+    expect(cutStopPhrase('Hello; world: - — stop now', 'stop now')).toBe('Hello; world');
+    expect(cutStopPhrase('Hello , ;  stop now', 'stop now')).toBe('Hello');
+    // A full stop, a question mark and an exclamation mark stay.
+    expect(cutStopPhrase('Done. Stop now', 'stop now')).toBe('Done.');
+    expect(cutStopPhrase('Really? Yes! Stop now and more', 'stop now')).toBe('Really? Yes!');
+    // The phrase was the first thing said; and the first of two.
+    expect(cutStopPhrase('Stop now please', 'stop now')).toBe('');
+    expect(cutStopPhrase('one stop now two stop now', 'stop now')).toBe('one');
+    // No phrase in it: as it is.
+    expect(cutStopPhrase('Hello, world', 'stop now')).toBe('Hello, world');
+    expect(cutStopPhrase('Hello, world', '')).toBe('Hello, world');
+    expect(cutStopPhrase('заговорить закончили, ', 'говорить закончил')).toBe('заговорить закончили, ');
+  });
+
+  it('cuts the opening quote or bracket the recognizer put around the phrase, and keeps a closing one', () => {
+    // A recognizer that quotes the phrase said at the end of the speech.
+    expect(cutStopPhrase('Проверка тишины после фразы: "Говорить закончил".', 'говорить закончил')).toBe('Проверка тишины после фразы');
+    expect(cutStopPhrase('Итог «говорить закончил»', 'говорить закончил')).toBe('Итог');
+    expect(cutStopPhrase('Итог – (говорить закончил)', 'говорить закончил')).toBe('Итог');
+    expect(cutStopPhrase('Он сказал "да", говорить закончил', 'говорить закончил')).toBe('Он сказал "да"');
+    expect(cutStopPhrase('"Говорить закончил"', 'говорить закончил')).toBe('');
+  });
+
   it('opens the hub socket by the page scheme', () => {
     expect(voiceSocketUrl({ protocol: 'https:', host: 'hqc.example' } as Location)).toBe('wss://hqc.example/api/voice');
     expect(voiceSocketUrl({ protocol: 'http:', host: '127.0.0.1:8080' } as Location)).toBe('ws://127.0.0.1:8080/api/voice');
@@ -82,6 +139,8 @@ let log: string[] = [];
 
 class FakeSocket {
   static last: FakeSocket;
+  /** Every socket made, in order. */
+  static all: FakeSocket[] = [];
   static readonly OPEN = 1;
   /** Whether a new socket opens on its own, a microtask later. */
   static autoOpen = true;
@@ -96,6 +155,7 @@ class FakeSocket {
   constructor(url: string) {
     this.url = url;
     FakeSocket.last = this;
+    FakeSocket.all.push(this);
     log.push('socket');
     if (FakeSocket.autoOpen) queueMicrotask(() => this.open());
   }
@@ -174,6 +234,7 @@ beforeEach(() => {
   micPermission = 'granted';
   FakeContext.hangResume = false;
   FakeSocket.autoOpen = true;
+  FakeSocket.all = [];
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal('AudioWorkletNode', FakeNode);
   vi.stubGlobal('navigator', {
@@ -189,6 +250,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   if (root) act(() => render(null, root));
+  vi.useRealTimers();
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
 });
@@ -201,6 +263,20 @@ const mount = (el: VNode) => {
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 const mic = () => root.querySelector<HTMLButtonElement>('.btn-mic');
 const field = () => root.querySelector<HTMLTextAreaElement>('.composer-input')!;
+/** Moves the fake clock (see `useFakeTimers`) and lets what it starts run. */
+const tick = (ms = 0) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const useFakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+const pcm = (n: number) => new Uint8Array([n, n]).buffer;
+const say = (n: number) => FakeNode.last.port.onmessage!({ data: pcm(n) });
+const bytes = (sent: unknown[]) => sent.map((m) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m));
+/** The press on the microphone button, on the fake clock. */
+const pressFake = async (extra: Partial<Parameters<typeof Composer>[0]> = {}) => {
+  const notices: string[] = [];
+  mount(<Composer onSend={() => {}} voice={{ sample_rate: 16000 }} onNotice={(m) => notices.push(m)} {...extra} />);
+  await act(async () => mic()!.click());
+  await tick();
+  return notices;
+};
 
 describe('the microphone button', () => {
   it('shows only where the hub has voice input and the browser a microphone', () => {
@@ -226,8 +302,7 @@ describe('the microphone button', () => {
     expect(FakeSocket.last.url).toMatch(/\/api\/voice$/);
     expect(mic()!.getAttribute('aria-pressed')).toBe('true');
     expect(field().readOnly).toBe(true);
-    // Nothing is sent while the words come: Send is off and Enter does not send.
-    expect(send().disabled).toBe(true);
+    // Enter does not send while the words come.
     await enter();
     expect(sent).toEqual([]);
     // Audio frames go to the hub as they are.
@@ -249,7 +324,6 @@ describe('the microphone button', () => {
     expect(mic()!.disabled).toBe(true);
     expect(mic()!.classList.contains('is-finishing')).toBe(true);
     expect(field().readOnly).toBe(true);
-    expect(send().disabled).toBe(true);
     await enter();
     expect(sent).toEqual([]);
 
@@ -317,34 +391,6 @@ describe('a dictation that goes wrong or is dropped', () => {
     return notices;
   };
 
-  it('fails when the socket closes while recording', async () => {
-    const notices = await start();
-    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => FakeSocket.last.onclose?.());
-    expect(notices).toEqual(['Voice input failed: the voice connection closed']);
-    expect(field().readOnly).toBe(false);
-    expect(tracksStopped).toBe(1);
-  });
-
-  it('tells the chat when the hub never answers the stop', async () => {
-    const notices: string[] = [];
-    mount(<Composer onSend={() => {}} voice={{ sample_rate: 16000 }} onNotice={(m) => notices.push(m)} />);
-    await act(async () => mic()!.click());
-    await settle();
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      await act(async () => mic()!.click());
-      await act(async () => void vi.advanceTimersByTime(FINISH_BOUND_MS - 1));
-      expect(notices).toEqual([]);
-      await act(async () => void vi.advanceTimersByTime(2));
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(notices).toEqual(['Voice input failed: the speech recognizer did not finish']);
-    expect(field().readOnly).toBe(false);
-    expect(FakeSocket.last.readyState).toBe(3);
-  });
-
   it('releases the microphone when the field goes away mid-dictation, and says nothing', async () => {
     const notices = await start();
     expect(tracksStopped).toBe(0);
@@ -357,8 +403,10 @@ describe('a dictation that goes wrong or is dropped', () => {
   it('keeps text that reached the field during the dictation, and replaces only its words', async () => {
     const insertText = { current: null as ((t: string) => void) | null };
     await start({ initial: 'before after', insertText });
-    // `start` pressed with the caret at the end: put it in the middle for the next dictation.
-    await act(async () => FakeSocket.last.onclose?.());
+    // `start` pressed with the caret at the end: end it, put the caret in the middle for the next.
+    await act(async () => mic()!.click());
+    await act(async () => FakeSocket.last.tell({ type: 'done' }));
+    await settle();
     field().setSelectionRange(6, 6);
     await act(async () => mic()!.click());
     await settle();
@@ -370,6 +418,373 @@ describe('a dictation that goes wrong or is dropped', () => {
     expect(field().value).toContain('NOTE');
     expect(field().value).toContain('before hello after');
     expect(field().value).not.toContain('hel hello');
+  });
+});
+
+describe('Send during a dictation, and the stop phrase', () => {
+  const sendBtn = () => root.querySelector<HTMLButtonElement>('.btn-send')!;
+  const pressSend = () => act(async () => void sendBtn().click());
+  const stopsSent = () => FakeSocket.last.sent.filter((m) => m === '{"type":"stop"}').length;
+  /** A dictation in a field that holds `initial`, with the caret at `caret`. */
+  const dictate = async (initial: string, caret: number, extra: Partial<Parameters<typeof Composer>[0]> = {}) => {
+    const sent: string[] = [];
+    const notices: string[] = [];
+    mount(
+      <Composer initial={initial} onSend={(t) => void sent.push(t)} voice={{ sample_rate: 16000 }} onNotice={(m) => notices.push(m)} {...extra} />,
+    );
+    field().setSelectionRange(caret, caret);
+    await act(async () => mic()!.click());
+    await settle();
+    return { sent, notices };
+  };
+  const tell = (frame: object) => act(async () => FakeSocket.last.tell(frame));
+
+  it('stops the dictation on Send, shows it busy, and sends the field with the final words when done comes', async () => {
+    const { sent, notices } = await dictate('before after', 6);
+    await tell({ type: 'delta', item: 'a', text: 'hello' });
+    expect(field().value).toBe('before hello after');
+    expect(sendBtn().disabled).toBe(false);
+    await pressSend();
+    expect(stopsSent()).toBe(1);
+    expect(tracksStopped).toBe(1);
+    expect(mic()!.classList.contains('is-finishing')).toBe(true);
+    expect(sent).toEqual([]);
+    expect(sendBtn().disabled).toBe(true);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    expect(sendBtn().title).toBe('Sending when dictation ends…');
+    // A second press does nothing.
+    await act(async () => void root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    expect(stopsSent()).toBe(1);
+    expect(sent).toEqual([]);
+
+    await tell({ type: 'completed', item: 'a', text: 'Hello there.' });
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual(['before Hello there. after']);
+    expect(field().value).toBe('');
+    expect(field().readOnly).toBe(false);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('false');
+    expect(notices).toEqual([]);
+  });
+
+  it('is on before the first word comes, and sends what the dictation made', async () => {
+    const { sent } = await dictate('', 0);
+    expect(sendBtn().disabled).toBe(false);
+    await pressSend();
+    expect(stopsSent()).toBe(1);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    await tell({ type: 'completed', item: 'a', text: 'Hello.' });
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual(['Hello.']);
+  });
+
+  it('sends nothing when the dictation made no words and the field is empty', async () => {
+    const { sent } = await dictate('', 0);
+    await pressSend();
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual([]);
+    expect(field().value).toBe('');
+    expect(sendBtn().disabled).toBe(true);
+  });
+
+  it('only marks the send when the dictation is already finishing', async () => {
+    const { sent } = await dictate('', 0);
+    await tell({ type: 'delta', item: 'a', text: 'hi' });
+    await act(async () => mic()!.click());
+    expect(stopsSent()).toBe(1);
+    await pressSend();
+    expect(stopsSent()).toBe(1);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual(['hi']);
+  });
+
+  it('sends nothing and keeps the text when the dictation fails after Send', async () => {
+    const { sent, notices } = await dictate('before', 6);
+    await tell({ type: 'delta', item: 'a', text: 'hello' });
+    await pressSend();
+    await tell({ type: 'error', message: 'model crashed' });
+    await settle();
+    expect(sent).toEqual([]);
+    expect(notices).toEqual(['Voice input failed: model crashed']);
+    expect(field().value).toBe('before hello');
+    expect(field().readOnly).toBe(false);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('false');
+    expect(sendBtn().disabled).toBe(false);
+  });
+
+  it('cancels the dictation and sends the field at once when Send is pressed before the microphone is open', async () => {
+    vi.stubGlobal('navigator', {
+      permissions,
+      mediaDevices: { getUserMedia: () => new Promise(() => {}) },
+    });
+    const { sent, notices } = await dictate('as it is', 8);
+    expect(mic()!.getAttribute('aria-label')).toBe('Cancel dictation');
+    const socket = FakeSocket.last;
+    await pressSend();
+    expect(sent).toEqual(['as it is']);
+    expect(field().value).toBe('');
+    expect(mic()!.getAttribute('aria-label')).toBe('Dictate');
+    expect(socket.readyState).toBe(3);
+    expect(notices).toEqual([]);
+  });
+
+  it('stops on the stop phrase in the words, and sends what came before it with the rest of the field around it', async () => {
+    const { sent } = await dictate('before after', 6, { dictationStopPhrase: 'that is all' });
+    await tell({ type: 'delta', item: 'a', text: 'Hello, that ' });
+    expect(stopsSent()).toBe(0);
+    await tell({ type: 'delta', item: 'a', text: 'is all. And more' });
+    expect(stopsSent()).toBe(1);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    expect(sent).toEqual([]);
+    // The words the recognizer settled on at the end.
+    await tell({ type: 'completed', item: 'a', text: 'Hello, That is all. And more.' });
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual(['before Hello after']);
+    expect(field().value).toBe('');
+  });
+
+  it('looks for the stop phrase in the dictated words only, not in the text that was in the field', async () => {
+    const { sent } = await dictate('say that is all', 15, { dictationStopPhrase: 'that is all' });
+    await tell({ type: 'delta', item: 'a', text: 'hello' });
+    expect(stopsSent()).toBe(0);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('false');
+    await act(async () => mic()!.click());
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual([]);
+    expect(field().value).toBe('say that is all hello');
+  });
+
+  it('sends the dictated words as they are when the final text no longer has the phrase', async () => {
+    const { sent } = await dictate('', 0, { dictationStopPhrase: 'that is all' });
+    await tell({ type: 'delta', item: 'a', text: 'ok that is all.' });
+    expect(stopsSent()).toBe(1);
+    await tell({ type: 'completed', item: 'a', text: 'ok, that is it' });
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual(['ok, that is it']);
+  });
+
+  describe('with the phrase at the end of the words', () => {
+    beforeEach(useFakeTimers);
+    const dictateFake = async () => {
+      const sent: string[] = [];
+      mount(<Composer initial="before" onSend={(t) => void sent.push(t)} voice={{ sample_rate: 16000 }} dictationStopPhrase="говорить закончил" />);
+      field().setSelectionRange(6, 6);
+      await act(async () => mic()!.click());
+      await tick();
+      return sent;
+    };
+
+    it('does not stop on a word still being said: "закончил" and then "и" within a second', async () => {
+      await dictateFake();
+      await tell({ type: 'delta', item: 'a', text: 'Привет, говорить закончил' });
+      await tick(STOP_PHRASE_SETTLE_MS - 1);
+      expect(stopsSent()).toBe(0);
+      await tell({ type: 'delta', item: 'a', text: 'и' });
+      await tick(10 * STOP_PHRASE_SETTLE_MS);
+      expect(stopsSent()).toBe(0);
+      expect(sendBtn().getAttribute('aria-busy')).toBe('false');
+    });
+
+    it('stops when the words have stayed as they are for a second, and sends what came before the phrase', async () => {
+      const sent = await dictateFake();
+      await tell({ type: 'delta', item: 'a', text: 'Привет. Говорить закончил' });
+      await tick(STOP_PHRASE_SETTLE_MS - 1);
+      expect(stopsSent()).toBe(0);
+      await tick(1);
+      expect(stopsSent()).toBe(1);
+      expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+      await tell({ type: 'completed', item: 'a', text: 'Привет. Говорить закончил' });
+      await tell({ type: 'done' });
+      await tick();
+      expect(sent).toEqual(['before Привет.']);
+    });
+
+    it('stops at once when a character follows the phrase', async () => {
+      await dictateFake();
+      await tell({ type: 'delta', item: 'a', text: 'Привет. Говорить закончил.' });
+      expect(stopsSent()).toBe(1);
+    });
+
+    it('sends what came before the phrase when the dictation is stopped by hand before the second is over', async () => {
+      const sent = await dictateFake();
+      await tell({ type: 'delta', item: 'a', text: 'Привет, говорить закончил' });
+      await act(async () => mic()!.click());
+      await tell({ type: 'done' });
+      await tick(10 * STOP_PHRASE_SETTLE_MS);
+      expect(stopsSent()).toBe(1);
+      expect(sent).toEqual(['before Привет']);
+    });
+
+    it('sends nothing when the dictation fails, also with the phrase in its words', async () => {
+      const sent = await dictateFake();
+      await tell({ type: 'delta', item: 'a', text: 'Привет, говорить закончил' });
+      await tell({ type: 'error', message: 'boom' });
+      await tick(10 * STOP_PHRASE_SETTLE_MS);
+      expect(sent).toEqual([]);
+      expect(field().value).toBe('before Привет, говорить закончил');
+      expect(field().readOnly).toBe(false);
+    });
+  });
+
+  it('keeps what is left in the field when the phrase was the first thing said', async () => {
+    const { sent } = await dictate('', 0, { dictationStopPhrase: 'that is all' });
+    await tell({ type: 'delta', item: 'a', text: 'that is all.' });
+    await tell({ type: 'completed', item: 'a', text: 'That is all.' });
+    await tell({ type: 'done' });
+    await settle();
+    expect(sent).toEqual([]);
+    expect(field().value).toBe('');
+    expect(field().readOnly).toBe(false);
+  });
+});
+
+describe('a dictation over a connection that breaks', () => {
+  beforeEach(useFakeTimers);
+
+  it('opens a new socket when one closes while recording, gives it all the audio from the start, then the live frames', async () => {
+    const notices = await pressFake();
+    const first = FakeSocket.last;
+    say(1);
+    say(2);
+    await act(async () => first.onclose?.());
+    expect(first.readyState).toBe(3);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+    await tick(RECONNECT_FIRST_MS - 1);
+    expect(FakeSocket.all).toHaveLength(1);
+    await tick(1);
+    expect(FakeSocket.all).toHaveLength(2);
+    const second = FakeSocket.last;
+    expect(bytes(second.sent)).toEqual([[1, 1], [2, 2]]);
+    say(3);
+    expect(bytes(second.sent)).toEqual([[1, 1], [2, 2], [3, 3]]);
+    expect(bytes(first.sent)).toEqual([[1, 1], [2, 2]]);
+    // An error of the socket is a loss too.
+    await act(async () => second.fault());
+    await tick(RECONNECT_FIRST_MS * 2);
+    expect(bytes(FakeSocket.last.sent)).toEqual([[1, 1], [2, 2], [3, 3]]);
+    expect(notices).toEqual([]);
+    expect(field().readOnly).toBe(true);
+  });
+
+  it('waits twice as long after each loss, up to the longest, and the shortest again once a frame comes', async () => {
+    await pressFake();
+    const lose = async (wait: number) => {
+      const n = FakeSocket.all.length;
+      await act(async () => FakeSocket.last.onclose?.());
+      await tick(wait - 1);
+      expect(FakeSocket.all).toHaveLength(n);
+      await tick(1);
+      expect(FakeSocket.all).toHaveLength(n + 1);
+    };
+    for (const wait of [500, 1000, 2000, 4000, RECONNECT_LONGEST_MS, RECONNECT_LONGEST_MS]) await lose(wait);
+    await act(async () => FakeSocket.last.tell({ type: 'alive' }));
+    await lose(RECONNECT_FIRST_MS);
+  });
+
+  it('keeps showing what was shown until the new socket has caught up with it', async () => {
+    await pressFake();
+    await act(async () => FakeSocket.last.tell({ type: 'completed', item: 'a', text: 'Hello world' }));
+    expect(field().value).toBe('Hello world');
+    await act(async () => FakeSocket.last.onclose?.());
+    await tick(RECONNECT_FIRST_MS);
+    await act(async () => FakeSocket.last.tell({ type: 'delta', item: 'a', text: 'Hel' }));
+    expect(field().value).toBe('Hello world');
+    await act(async () => FakeSocket.last.tell({ type: 'delta', item: 'a', text: 'lo' }));
+    expect(field().value).toBe('Hello world');
+    // As long as the floor: the new socket's text replaces it.
+    await act(async () => FakeSocket.last.tell({ type: 'delta', item: 'a', text: ' wor' }));
+    await act(async () => FakeSocket.last.tell({ type: 'delta', item: 'a', text: 'ld!' }));
+    expect(field().value).toBe('Hello world!');
+  });
+
+  it('keeps a socket that is told alive, and replaces one that is quiet', async () => {
+    const notices = await pressFake();
+    for (let i = 0; i < 4; i++) {
+      await tick(QUIET_MS - 1);
+      await act(async () => FakeSocket.last.tell({ type: 'alive' }));
+    }
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+    await tick(QUIET_MS - 1);
+    expect(FakeSocket.all).toHaveLength(1);
+    await tick(1);
+    expect(FakeSocket.all[0].readyState).toBe(3);
+    await tick(RECONNECT_FIRST_MS);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(notices).toEqual([]);
+  });
+
+  it('replaces a socket that is quiet after the stop: the new one gets the audio and the stop, its done ends the dictation with the text', async () => {
+    const notices = await pressFake();
+    say(1);
+    await act(async () => FakeSocket.last.tell({ type: 'delta', item: 'a', text: 'Hi' }));
+    await act(async () => mic()!.click());
+    expect(bytes(FakeSocket.last.sent)).toEqual([[1, 1], [7, 7], '{"type":"stop"}']);
+    await tick(QUIET_MS);
+    expect(FakeSocket.all[0].readyState).toBe(3);
+    expect(mic()!.classList.contains('is-finishing')).toBe(true);
+    await tick(RECONNECT_FIRST_MS);
+    const second = FakeSocket.last;
+    expect(second).not.toBe(FakeSocket.all[0]);
+    expect(bytes(second.sent)).toEqual([[1, 1], [7, 7], '{"type":"stop"}']);
+    await act(async () => second.tell({ type: 'completed', item: 'a', text: 'Hi there.' }));
+    await act(async () => second.tell({ type: 'done' }));
+    expect(field().value).toBe('Hi there.');
+    expect(field().readOnly).toBe(false);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('false');
+    expect(notices).toEqual([]);
+    expect(second.readyState).toBe(3);
+  });
+
+  it('fails when a socket is lost and nothing came from the hub for a minute, and releases everything', async () => {
+    FakeSocket.autoOpen = false;
+    const notices = await pressFake();
+    say(1);
+    await tick(GIVE_UP_MS - 1);
+    expect(notices).toEqual([]);
+    await tick(1);
+    expect(notices).toEqual(['Voice input failed: the hub could not be reached']);
+    expect(tracksStopped).toBe(1);
+    expect(log.at(-1)).toBe('close');
+    expect(FakeSocket.all.length).toBeGreaterThan(2);
+    expect(FakeSocket.all.every((x) => x.readyState === 3)).toBe(true);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('false');
+    expect(field().readOnly).toBe(false);
+    // Nothing is left to start a socket or to tell the chat again.
+    const made = FakeSocket.all.length;
+    await tick(10 * GIVE_UP_MS);
+    expect(FakeSocket.all).toHaveLength(made);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('counts the minute from the last frame of the hub, not from the first connect', async () => {
+    const notices = await pressFake();
+    await tick(GIVE_UP_MS - 1000);
+    await act(async () => FakeSocket.last.tell({ type: 'alive' }));
+    await act(async () => FakeSocket.last.onclose?.());
+    FakeSocket.autoOpen = false;
+    await tick(GIVE_UP_MS - 1);
+    expect(notices).toEqual([]);
+    await tick(1);
+    expect(notices).toEqual(['Voice input failed: the hub could not be reached']);
+  });
+
+  it('still fails at once on an error of the recognizer, and on a done before the stop', async () => {
+    const notices = await pressFake();
+    await act(async () => FakeSocket.last.tell({ type: 'error', message: 'model crashed' }));
+    expect(notices).toEqual(['Voice input failed: model crashed']);
+    await act(async () => mic()!.click());
+    await tick();
+    await act(async () => FakeSocket.last.tell({ type: 'done' }));
+    expect(notices[1]).toBe('Voice input failed: the hub ended the dictation before the stop');
+    expect(FakeSocket.all).toHaveLength(2);
   });
 });
 
@@ -398,9 +813,6 @@ describe('a fast start', () => {
     await settle();
     return notices;
   };
-  const pcm = (n: number) => new Uint8Array([n, n]).buffer;
-  const say = (n: number) => FakeNode.last.port.onmessage!({ data: pcm(n) });
-  const bytes = (sent: unknown[]) => sent.map((m) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m));
 
   it('makes the context suspended, and with the microphone allowed opens the socket while it wakes; resumes the context after it', async () => {
     FakeSocket.autoOpen = false;
@@ -434,19 +846,23 @@ describe('a fast start', () => {
     });
   }
 
-  it('fails when the hub closes the socket before the microphone is open, and releases the microphone after', async () => {
+  it('opens a new socket when the hub closes the socket before the microphone is open, which then goes on recording', async () => {
+    useFakeTimers();
     const m = holdMic();
-    const notices = await press();
-    expect(FakeSocket.last.readyState).toBe(1);
-    await act(async () => FakeSocket.last.onclose?.());
-    expect(notices).toEqual(['Voice input failed: the voice connection closed']);
-    expect(log.at(-1)).toBe('close');
-    expect(mic()!.disabled).toBe(false);
-    expect(mic()!.getAttribute('aria-busy')).toBe('false');
+    const notices = await pressFake();
+    const first = FakeSocket.last;
+    expect(first.readyState).toBe(1);
+    await act(async () => first.onclose?.());
+    await tick(RECONNECT_FIRST_MS);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(notices).toEqual([]);
     await act(async () => m.open());
-    await settle();
-    expect(tracksStopped).toBe(1);
-    expect(log).not.toContain('resume');
+    await tick();
+    expect(log).toContain('resume');
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+    say(1);
+    expect(bytes(FakeSocket.last.sent)).toEqual([[1, 1]]);
+    expect(tracksStopped).toBe(0);
   });
 
   it('fails and releases the microphone when the context does not resume in time', async () => {
@@ -516,18 +932,16 @@ describe('a fast start', () => {
     expect(notices).toEqual([]);
   });
 
-  it('fails rather than hold more than a few seconds of audio for a socket that does not open', async () => {
+  it('holds all the audio for a socket that is slow to open, however much, and sends it all when it opens', async () => {
     FakeSocket.autoOpen = false;
     const notices = await press();
     // 100 ms frames at 16 kHz: 3200 bytes each.
-    const frames = PENDING_MAX_SECONDS * 10;
-    for (let i = 0; i < frames; i++) FakeNode.last.port.onmessage!({ data: new ArrayBuffer(3200) });
+    for (let i = 0; i < 100; i++) FakeNode.last.port.onmessage!({ data: new ArrayBuffer(3200) });
     expect(notices).toEqual([]);
-    await act(async () => FakeNode.last.port.onmessage!({ data: new ArrayBuffer(3200) }));
-    expect(notices).toEqual(['Voice input failed: the hub did not open the voice connection']);
-    expect(tracksStopped).toBe(1);
-    expect(FakeSocket.last.readyState).toBe(3);
-    expect(field().readOnly).toBe(false);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+    FakeSocket.last.open();
+    expect(FakeSocket.last.sent).toHaveLength(100);
+    expect(notices).toEqual([]);
   });
 
   it('closes the socket and the context when the microphone is denied', async () => {
@@ -542,28 +956,33 @@ describe('a fast start', () => {
     expect(mic()!.disabled).toBe(false);
   });
 
-  it('releases the microphone that opens after the socket failed', async () => {
+  it('releases the microphone that opens after the dictation gave up on the hub', async () => {
+    useFakeTimers();
     FakeSocket.autoOpen = false;
     const m = holdMic();
-    const notices = await press();
+    const notices = await pressFake();
     await act(async () => FakeSocket.last.fault());
-    expect(notices).toEqual(['Voice input failed: the hub did not open the voice connection']);
+    expect(notices).toEqual([]);
+    await tick(GIVE_UP_MS);
+    expect(notices).toEqual(['Voice input failed: the hub could not be reached']);
     expect(log.at(-1)).toBe('close');
     expect(mic()!.disabled).toBe(false);
     await act(async () => m.open());
-    await settle();
+    await tick();
     expect(tracksStopped).toBe(1);
     expect(log).not.toContain('resume');
     expect(mic()!.getAttribute('aria-pressed')).toBe('false');
     expect(notices).toHaveLength(1);
   });
 
-  it('stops the microphone when the socket fails while recording, before it opened', async () => {
+  it('stops the microphone when the dictation gives up on the hub while recording, before a socket opened', async () => {
+    useFakeTimers();
     FakeSocket.autoOpen = false;
-    const notices = await press();
+    const notices = await pressFake();
     say(1);
     await act(async () => FakeSocket.last.fault());
-    expect(notices).toEqual(['Voice input failed: the hub did not open the voice connection']);
+    await tick(GIVE_UP_MS);
+    expect(notices).toEqual(['Voice input failed: the hub could not be reached']);
     expect(tracksStopped).toBe(1);
     expect(log.at(-1)).toBe('close');
     expect(mic()!.getAttribute('aria-pressed')).toBe('false');

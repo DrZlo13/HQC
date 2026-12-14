@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.355, 2026-12-13. Status: the architecture agreed after six reviews and a survey of
+Version 0.356, 2026-12-14. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -8377,7 +8377,15 @@ for a server the worker gave the agent (a tool name of letters, digits, `_` and 
 `mcp__<server>__<tool>`. A name that reads as a tool of more than one such server (since 0.297;
 `mcp_gh_admin_list` with `gh` and `gh_admin`, `mcp_hqc_x_list` with `hqc` and `hqc_x`) is none,
 and a request that mentions more than one such name, or any ambiguous one, anywhere (`title`,
-`_meta`, `rawInput`) is a card. Each request
+`_meta`, `rawInput`) is a card. Antigravity CLI 1.5.30 (since 0.356) names the tool in `rawInput`
+instead, as an `execute` call: `{"ServerName": "hqc", "ToolName": "hqc_attach", "Arguments":
+{..}}`, title `MCP Tool hqc_attach`, empty `_meta`. A request of any kind whose `rawInput` has
+string `ServerName` and `ToolName` is that server's tool when the server is one the worker gave
+the agent, exactly, the tool name is plain (as above), and a `title`, if any, is words then that
+name (or its `mcp__`/`mcp_` form), and `_meta.toolName`, if any, agrees; the one-name check over
+the whole request applies as above; else a card. An `execute` request whose command can be read
+goes the shell's way first; such a request has none. Its arguments (the card's and the
+`tool.call`'s preview) are `rawInput.Arguments`. Each request
 is logged at info with its kind, title and the keys of `rawInput` and `_meta`, for a live check of
 an agent's shape. Then a `deny` rule naming it (`mcp__srv`, `mcp__srv__tool`) rejects
 it without a card (`system policy_denied`); hqc's own server `hqc` and what the allow rules or
@@ -11490,6 +11498,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.355 → 0.356 (Antigravity CLI 1.5.30's MCP permission requests)
+Antigravity CLI updated itself from 1.5.24 to 1.5.30, and each call of an hqc tool (even
+`hqc_rename`) came to the owner as a card: it now asks of kind `execute`, title `MCP Tool
+<tool>`, with the server, tool and arguments in `rawInput` (`ServerName`, `ToolName`,
+`Arguments`), and the worker read MCP names only from the title or `_meta` of an `other` call.
+§8.2: such a request is that server's tool by the rules there (a server the worker gave, a plain
+name, a title and `_meta` that agree, one name in the whole request), whatever its kind; hqc's own
+tools run without a card again, other servers' go through the deny and allow rules and the
+folder's as `mcp__<server>__<tool>`; the arguments shown are `rawInput.Arguments`.
 ### 0.354 → 0.355 (dictation survives a lost connection; Send during a dictation; a stop phrase)
 Owner's request: a stall of the laptop's uplink for about 10 s in the middle of a dictation
 made the hub, which had got no audio for `voice_idle` (10 s), send `error` and `done`, and the

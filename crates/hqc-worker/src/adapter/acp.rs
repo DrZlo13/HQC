@@ -985,12 +985,18 @@ impl Shared {
                 grant: None,
             })
             .collect();
-        let tool = match mcp {
-            Some((_, tool)) => tool,
-            None => tool_name(&title, kind),
+        let (tool, args) = match mcp {
+            Some((server, tool)) => {
+                let a = mcp_args(&server, &tool, raw.as_ref().unwrap_or(&Value::Null));
+                let args = super::claude_code::engine::args_preview(&tool, &a);
+                (tool, args)
+            }
+            None => (
+                tool_name(&title, kind),
+                execute_preview(kind, raw.as_ref())
+                    .unwrap_or_else(|| args_preview(&title, raw.as_ref())),
+            ),
         };
-        let args = execute_preview(kind, raw.as_ref())
-            .unwrap_or_else(|| args_preview(&title, raw.as_ref()));
         out.push(self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
             tool,
@@ -1040,22 +1046,56 @@ fn mcp_server_names(servers: &[Value]) -> Vec<String> {
 /// `mcp_<server>_<tool>`. When the request mentions more than one such name anywhere (the
 /// title, `_meta`, `rawInput`), or a name reads as a tool of more than one server
 /// ([`mcp_name`]), it is none: a card.
+///
+/// Antigravity 1.5.30 names the tool in `rawInput` instead, of any kind (`execute` too):
+/// `{"ServerName": "hqc", "ToolName": "hqc_attach", "Arguments": {..}}` with the title
+/// `MCP Tool hqc_attach` (SPEC §8.2). Such a call is one when the server is one of `servers`
+/// exactly, the tool's name is plain, and the title, when there is one, ends in that name (or
+/// in its `mcp__<server>__<tool>` / `mcp_<server>_<tool>` form) after words only; the same
+/// one-tool check over the whole request applies.
 fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
-    if !matches!(tc["kind"].as_str(), None | Some("other")) {
-        return None;
-    }
     let title = tc["title"].as_str().unwrap_or("").trim();
     let words: Vec<&str> = title.split_whitespace().collect();
-    let from_title = match words.as_slice() {
-        [name] => mcp_name(name, servers),
-        [verb, name] if verb.chars().all(|c| c.is_ascii_alphabetic()) => mcp_name(name, servers),
-        _ => None,
-    };
     let meta = &tc["_meta"];
-    let from_meta = ["toolName", "tool_name"]
-        .iter()
-        .find_map(|k| meta[*k].as_str().and_then(|n| mcp_name(n.trim(), servers)));
-    let found = from_title.or(from_meta)?;
+    let found = match rawinput_mcp(&tc["rawInput"]) {
+        Some((server, name)) => {
+            let server = servers.iter().find(|s| s.as_str() == server)?;
+            if !plain_tool_name(name) {
+                return None;
+            }
+            let found = (server.clone(), format!("mcp__{server}__{name}"));
+            let agrees = |w: &str| w == name || mcp_name(w, servers).is_some_and(|f| f == found);
+            let title_ok = match words.split_last() {
+                None => true,
+                Some((last, verbs)) => {
+                    agrees(last)
+                        && verbs
+                            .iter()
+                            .all(|v| v.chars().all(|c| c.is_ascii_alphabetic()))
+                }
+            };
+            let meta_ok = ["toolName", "tool_name"]
+                .iter()
+                .all(|k| meta[*k].as_str().is_none_or(|n| agrees(n.trim())));
+            (title_ok && meta_ok).then_some(found)?
+        }
+        None => {
+            if !matches!(tc["kind"].as_str(), None | Some("other")) {
+                return None;
+            }
+            let from_title = match words.as_slice() {
+                [name] => mcp_name(name, servers),
+                [verb, name] if verb.chars().all(|c| c.is_ascii_alphabetic()) => {
+                    mcp_name(name, servers)
+                }
+                _ => None,
+            };
+            let from_meta = ["toolName", "tool_name"]
+                .iter()
+                .find_map(|k| meta[*k].as_str().and_then(|n| mcp_name(n.trim(), servers)));
+            from_title.or(from_meta)?
+        }
+    };
     // Every name of a known server the request mentions anywhere: one tool, or a card.
     fn strings<'a>(v: &'a Value, depth: u8, out: &mut Vec<&'a str>) {
         match v {
@@ -1081,6 +1121,11 @@ fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
 /// keys of that schema: an agent adds bookkeeping of its own (a `toolSummary`) that is not the
 /// tool's argument. Any other tool's `rawInput` as it is; none: `{}`.
 fn mcp_args(server: &str, tool: &str, raw: &Value) -> Value {
+    // Antigravity 1.5.30's shape: the arguments under `Arguments` ([`mcp_tool`]).
+    let raw = match rawinput_mcp(raw) {
+        Some(_) => raw.get("Arguments").unwrap_or(&Value::Null),
+        None => raw,
+    };
     let known = (server == HQC_SERVER)
         .then(|| tool.strip_prefix(&format!("mcp__{server}__")))
         .flatten()
@@ -1099,6 +1144,20 @@ fn mcp_args(server: &str, tool: &str, raw: &Value) -> Value {
         (Value::Null, _) => json!({}),
         (v, _) => v.clone(),
     }
+}
+
+/// The server and the tool a `rawInput` of Antigravity 1.5.30 names: `ServerName` and
+/// `ToolName`, both strings ([`mcp_tool`]).
+fn rawinput_mcp(raw: &Value) -> Option<(&str, &str)> {
+    Some((raw["ServerName"].as_str()?, raw["ToolName"].as_str()?))
+}
+
+/// A tool's name as [`mcp_names`] reads one: not empty, ASCII letters, digits, `_` and `-`.
+fn plain_tool_name(tool: &str) -> bool {
+    !tool.is_empty()
+        && tool
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// `word` as `(server, "mcp__<server>__<tool>")` when it is `mcp__<server>__<tool>` or
@@ -1125,11 +1184,7 @@ fn mcp_names(word: &str, servers: &[String]) -> Vec<(String, String)> {
         .iter()
         .filter_map(|s| {
             let tool = rest.strip_prefix(s.as_str())?.strip_prefix(sep)?;
-            let plain = !tool.is_empty()
-                && tool
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-            plain.then(|| (s.clone(), format!("mcp__{s}__{tool}")))
+            plain_tool_name(tool).then(|| (s.clone(), format!("mcp__{s}__{tool}")))
         })
         .collect()
 }

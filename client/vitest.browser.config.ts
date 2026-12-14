@@ -60,7 +60,7 @@ const CSP_HTML =
 
 /** Documents served on ports of their own, by path: a live card's page as the hub serves it from
  *  its artifact domain, another origin of the test page's site (the port is not part of a site). */
-const served = new Map<string, { html: string; csp: boolean }>();
+const served = new Map<string, { html: string; csp: boolean; attachment: boolean }>();
 const servers: Server[] = [];
 
 async function documentServer(): Promise<number> {
@@ -74,6 +74,7 @@ async function documentServer(): Promise<number> {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       ...(doc.csp ? { 'content-security-policy': CSP_HTML } : {}),
+      ...(doc.attachment ? { 'content-disposition': 'attachment; filename="notes.html"' } : {}),
     });
     res.end(doc.html);
   });
@@ -85,9 +86,17 @@ async function documentServer(): Promise<number> {
 }
 
 /** Serves `html` at `path` on a port of its own (`index`: the first, second… such server, so that
- *  two documents can have two origins) with `CSP_HTML` when `csp`; returns the port. */
-const serveDocument: BrowserCommand<[path: string, html: string, csp: boolean, index?: number]> = async (_, path, html, csp, index = 0) => {
-  served.set(path, { html, csp });
+ *  two documents can have two origins) with `CSP_HTML` when `csp`, as an attachment when
+ *  `attachment` (a Download's link); returns the port. */
+const serveDocument: BrowserCommand<[path: string, html: string, csp: boolean, index?: number, attachment?: boolean]> = async (
+  _,
+  path,
+  html,
+  csp,
+  index = 0,
+  attachment = false,
+) => {
+  served.set(path, { html, csp, attachment });
   while (servers.length <= index) await documentServer();
   return (servers[index].address() as AddressInfo).port;
 };
@@ -96,7 +105,7 @@ declare module 'vitest/browser' {
   interface BrowserCommands {
     drag: (points: Point[]) => Promise<void>;
     copySelection: (field: string) => Promise<string>;
-    serveDocument: (path: string, html: string, csp: boolean, index?: number) => Promise<number>;
+    serveDocument: (path: string, html: string, csp: boolean, index?: number, attachment?: boolean) => Promise<number>;
     elementShot: (selector: string) => Promise<string>;
   }
 }

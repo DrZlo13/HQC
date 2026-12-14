@@ -23,3 +23,18 @@ export async function shareFile(file: File, nav: Navigator = navigator): Promise
     throw e;
   }
 }
+
+/** Saves the file at `url`, a link the hub answers with `Content-Disposition: attachment`, from
+ *  the page itself: no window is opened, which would stay blank once the file is saved. A link of
+ *  this origin is saved by `download`; one of the artifact domain is navigated to, and a response
+ *  that is an attachment is saved without leaving or reloading the page. */
+export function saveLink(url: string, doc: Document = document): void {
+  const a = doc.createElement('a');
+  a.href = url;
+  a.download = '';
+  a.rel = 'noopener';
+  a.hidden = true;
+  doc.body.appendChild(a);
+  a.click();
+  a.remove();
+}

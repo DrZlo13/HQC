@@ -9,7 +9,8 @@
 // scheduled by the hub, has "in 12m 34s" instead, counting down to "due"; the line of a scheduled
 // message opens the list of the session's schedules (`schedulesList`) under the last of them.
 // A session armed with a trigger (SPEC §16) has the line "Armed: webhook", its cron and the next
-// time of it, whose dot pulses while a run is under way.
+// time of it, whose dot pulses while a run is under way; its two buttons give the trigger a new
+// URL (shown under the line, with Copy) and disarm it.
 // The session's live cards (SPEC 0.313, `cards`) stand first, above the rows. The session's goal
 // (`/goal`, SPEC 0.218) is the first row: the condition, the checks so far, and what it expands
 // to. The task list is the next row, "Tasks", a bar of a piece for each task and "3/7" with what
@@ -21,14 +22,15 @@
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SessionTrigger, SubagentHistory } from '../proto';
+import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SessionTrigger, SubagentHistory, TriggerUrl } from '../proto';
 import { Timeline, type Item } from '../timeline';
 import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
 import { buildFeed, taskMark } from './feed';
 import { useNow } from './hooks';
-import { IconChevronDown, IconChevronUp, IconStop, IconTarget, IconTrash } from './icons';
+import { IconChevronDown, IconChevronUp, IconRestart, IconStop, IconTarget, IconTrash } from './icons';
 import { count, formatDay, retryLabel } from './labels';
 import { Loading } from './Loading';
+import { CopyButton } from './Markdown';
 import { toEnd } from './scrollend';
 
 /** How often an open history is fetched again. */
@@ -67,8 +69,17 @@ interface Row {
   schedule?: boolean;
   /** The line opens what its subagent has done under it (since 0.181). */
   history?: boolean;
+  /** The trigger's line: it has the buttons of [`TriggerActions`] when the block is given them. */
+  trigger?: boolean;
   /** The `task_id` its stop button stops: a `stoppable` row's. */
   stop?: string;
+}
+
+/** What the owner does to the session's trigger from its "Armed:" row: `newUrl` asks the hub for
+ *  a new URL, which replaces the old one, `disarm` removes the trigger. */
+export interface TriggerActions {
+  newUrl: () => Promise<TriggerUrl>;
+  disarm: () => Promise<void>;
 }
 
 /** The session's goal as its banner row shows it (SPEC 0.218): `checks` and `reason` of the
@@ -151,7 +162,8 @@ function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open
  *  rows that stand before them (the main agent's, cards.tsx `ActivityLine`), each one drawn; the
  *  block shows with only those. `tasks`: the agent's task list (`Timeline.tasks`), a row after
  *  the goal's while a task is not done. `trigger`: the session's trigger, a row before the
- *  schedules' (so that their list stays under the last of those). */
+ *  schedules' (so that their list stays under the last of those); `triggerActions` give that row
+ *  its buttons. */
 export function LiveSubagents({
   goal,
   tasks = [],
@@ -161,6 +173,7 @@ export function LiveSubagents({
   schedules,
   schedulesAt,
   trigger,
+  triggerActions,
   onSchedules,
   schedulesList,
   asking,
@@ -177,6 +190,7 @@ export function LiveSubagents({
   schedules: LiveSchedule[];
   schedulesAt: number;
   trigger?: SessionTrigger;
+  triggerActions?: TriggerActions;
   onSchedules: () => void;
   schedulesList?: ComponentChildren;
   asking?: ReadonlyMap<string, string>;
@@ -268,6 +282,7 @@ export function LiveSubagents({
                 <IconStop size={10} />
               </button>
             );
+            if (r.trigger && triggerActions) return <TriggerItem key={r.key} line={line} actions={triggerActions} />;
             return (
               <li key={r.key}>
                 <div class="live-agents-row">
@@ -361,6 +376,69 @@ function GoalRow({ goal }: { goal: GoalBanner }) {
   );
 }
 
+/** The "Armed:" row with its buttons: "New URL" shows the URL the hub made under the line, with
+ *  Copy (the old one no longer works); "Disarm" asks first. The row goes with the session's
+ *  next update. A URL that is a path is the hub's address before it. */
+function TriggerItem({ line, actions }: { line: ComponentChildren; actions: TriggerActions }) {
+  const [busy, setBusy] = useState(false);
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const newUrl = () =>
+    run(async () => {
+      const made = await actions.newUrl();
+      setUrl(made.hook_url.startsWith('/') ? `${location.origin}${made.hook_url}` : made.hook_url);
+    });
+  const disarm = () => {
+    if (!confirm('Disarm this session? Its URL stops working and the memory of its runs is deleted.')) return;
+    void run(actions.disarm);
+  };
+  return (
+    <li class="live-trigger">
+      <div class="live-agents-row">
+        {line}
+        <button
+          type="button"
+          class="icon-btn live-agents-stop"
+          aria-label="New URL"
+          title="Make a new URL: the old one stops working"
+          disabled={busy}
+          onClick={() => void newUrl()}
+        >
+          <IconRestart size={12} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn live-agents-stop"
+          aria-label="Disarm"
+          title="Disarm: the URL stops working"
+          disabled={busy}
+          onClick={disarm}
+        >
+          <IconTrash size={12} />
+        </button>
+      </div>
+      {url && (
+        <div class="live-trigger-url">
+          <code>{url}</code>
+          <CopyButton text={url} withText />
+        </div>
+      )}
+      {error && <div class="live-agents-note live-schedules-note">{error}</div>}
+    </li>
+  );
+}
+
 function RowText({ row }: { row: Row }) {
   return (
     <>
@@ -417,6 +495,7 @@ function triggerRow(tr: SessionTrigger, now: number): Row {
   const parts = [tr.cron && `cron ${tr.cron}`, tr.next_run && `next ${formatDay(tr.next_run, now)}`];
   return {
     key: 'trigger',
+    trigger: true,
     prefix: 'Armed: ',
     task: 'webhook',
     after: parts.map((p) => (p ? ` · ${p}` : '')).join(''),

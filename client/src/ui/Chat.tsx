@@ -1513,6 +1513,10 @@ export function Chat({
           schedules={t.liveSchedules}
           schedulesAt={t.liveSchedulesAt}
           trigger={info?.trigger}
+          triggerActions={{
+            newUrl: () => app.api.newTriggerUrl(sessionId),
+            disarm: () => app.api.disarmTrigger(sessionId),
+          }}
           onSchedules={() => setSchedules((o) => !o)}
           schedulesList={
             schedules ? <SchedulesList api={app.api} sessionId={sessionId} refresh={t.liveSchedulesAt} /> : undefined

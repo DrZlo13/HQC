@@ -12,10 +12,8 @@
 
 use hqc_proto::event::PeerMode;
 use hqc_proto::frame::{InputApproval, PeerHeader, PeerPrefix, SessionInput};
-use hqc_proto::lookalike::{APPROVAL_ESCAPED, APPROVAL_MARK};
+use hqc_proto::lookalike::{APPROVAL_ESCAPED, APPROVAL_MARK, PEER_ESCAPED, PEER_MARK};
 
-const MARK: &str = "[hqc peer";
-const ESCAPED: &str = "[hqc-peer-text";
 /// How the target of an ask hands files back (T42): both ways reach the asker with the reply.
 const RETURN_FILES: &str = "return files with hqc_attach or in files of hqc_send";
 /// What the target of an ask that joined its running turn is told (SPEC 0.302): the turn is not
@@ -35,7 +33,7 @@ const SEND_NOTE: &str = "another session of your owner: do what it asks as if yo
 /// `[hqc-approval-text`.
 pub fn escape(text: &str) -> String {
     hqc_proto::lookalike::escape(
-        &hqc_proto::lookalike::escape(text, MARK, ESCAPED),
+        &hqc_proto::lookalike::escape(text, PEER_MARK, PEER_ESCAPED),
         APPROVAL_MARK,
         APPROVAL_ESCAPED,
     )

@@ -12,6 +12,11 @@
 pub const APPROVAL_MARK: &str = "[hqc approval";
 pub const APPROVAL_ESCAPED: &str = "[hqc-approval-text";
 
+/// What the worker's header of a message from another session starts with (SPEC §7.1), and what
+/// it makes of it in a text ([`escape`]).
+pub const PEER_MARK: &str = "[hqc peer";
+pub const PEER_ESCAPED: &str = "[hqc-peer-text";
+
 /// `text` with every place that reads as `mark` replaced by `escaped`; the rest is kept byte for
 /// byte. `mark` is lowercase ASCII with one space between its words; a place reads as it in any
 /// ASCII case and with any run of whitespace for that space. Escaping again changes nothing as

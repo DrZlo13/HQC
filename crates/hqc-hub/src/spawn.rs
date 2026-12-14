@@ -266,8 +266,10 @@ async fn create(
 /// A Claude Code session of the caller's owner that nothing starts (SPEC 0.354, `hqc_trigger`):
 /// `id` in `chain`, titled `title`, in `project` (slug or id) and its `workspace` (id, label or
 /// path; the project's default when absent), with the caller's model and in its mode
-/// ([`child_mode`]). Checked and counted as a spawn (SPEC §20); its agent starts on its first
-/// input. A session `id` already there (a repeated call) is returned as it is.
+/// ([`child_mode`]). Refused before it is made when the worker of that workspace does not run
+/// triggers ([`crate::triggers::can_run`]). Checked and counted as a spawn (SPEC §20); its agent
+/// starts on its first input. A session `id` already there (a repeated call) is returned as it
+/// is.
 pub(crate) async fn create_idle(
     app: &AppState,
     caller: &SessionRow,
@@ -282,6 +284,14 @@ pub(crate) async fn create_idle(
         Some(w) => Some(self::workspace(app, &project, w).await?),
         None => None,
     };
+    let req = CreateSessionRequest {
+        workspace_id,
+        ..CreateSessionRequest::default()
+    };
+    let ws = api::session_workspace(app, &project, &req)
+        .await
+        .map_err(api_error)?;
+    crate::triggers::can_run(app, Some(ws.worker_id)).await?;
     let _lock = app.owner_lock("spawn", caller.owner_id).await;
     if let Some(s) = db::session(&app.db, id).await.map_err(internal)? {
         return Ok(s);
@@ -289,12 +299,11 @@ pub(crate) async fn create_idle(
     limits(app, caller.owner_id, chain.chain_id, 1).await?;
     let (model, provider_id, inherited) = model_of(app, caller, None, None).await?;
     let req = CreateSessionRequest {
-        workspace_id,
         model,
         provider_id,
         permission_mode: Some(child_mode(caller)),
         title: Some(title.to_string()),
-        ..CreateSessionRequest::default()
+        ..req
     };
     child(
         app,

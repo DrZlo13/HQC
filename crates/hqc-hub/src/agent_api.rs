@@ -301,7 +301,7 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
         .find(|(m, p, _)| *m == method && matches(p, &segs))
     else {
         return Err(unavailable(format!(
-            "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room or schedule have their own tools; answering a request, a secret and a live card's button are the user's)"
+            "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room, schedule or trigger have their own tools; answering a request, a secret and a live card's button are the user's)"
         )));
     };
     // A move to another machine goes with `hqc_move` and `worker`: only that call carries the

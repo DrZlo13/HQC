@@ -300,11 +300,11 @@ must not be reachable with paths like `/worker/../api/me`.
 public by design: it lies under `/worker/`, which the sign-in proxies let through (the Access
 Bypass above, the worker router of §1.9 without the middleware), and the token in it is its
 only key. The token is `hqct_` and 43 base64url characters (256 bits); the hub keeps only its
-SHA-256, and the URL itself is in the history of the session that made it. The hub limits it by
-address: 60 calls a minute, 4 lookups at once, and bad tokens count in a bucket of their own,
-so that a stale URL does not lock out a worker behind the same address (SPEC §20). The
-rate-limiting rule on `/worker/` above covers it too. The owner revokes a leaked URL, or
-replaces it with a new one, with the buttons of the session's "Armed:" row in the chat, or with
+SHA-256, and the URL itself is in the history of the session that made it. The hub limits it
+per address, 60 calls a minute, with bad tokens in a bucket of their own so that a stale URL
+does not lock out a worker behind the same address, and to 4 lookups at once hub-wide (SPEC
+§20). The rate-limiting rule on `/worker/` above covers it too. The owner revokes a leaked URL,
+or replaces it with a new one, with the buttons of the session's "Armed:" row in the chat, or with
 `DELETE /api/sessions/{id}/trigger` and `POST /api/sessions/{id}/trigger/url` (SPEC §6).
 
 **Artifact domain** (optional, SPEC §12): a separate name, e.g.

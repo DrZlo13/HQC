@@ -20,7 +20,7 @@
 //! - A run is two inputs of the owner: `/clear`, then the prompt under the header `[hqc trigger
 //!   run · <hook|cron> · <time>]` with the memory the earlier runs saved with
 //!   `hqc_trigger_memory` ([`memory_tool`]); the prompt and the memory enter it escaped
-//!   ([`quoted`]). Both carry `trigger_id`, so neither joins a running
+//!   ([`escaped`]). Both carry `trigger_id`, so neither joins a running
 //!   turn, and the chain of the call that armed the trigger or last changed its prompt, as a
 //!   schedule's runs carry theirs (SPEC §7.1): a run that arms or changes a trigger goes on with
 //!   that chain.
@@ -88,7 +88,7 @@ pub const HOOK_CALLS_PER_MIN: usize = 60;
 /// Calls of trigger URLs looked up at once (`AppState::trigger_hooks`); without a permit, `503`.
 /// Their own, so that calls to a URL never take the permits the workers sign in with.
 pub const HOOK_PERMITS: usize = 4;
-/// How the inputs of a run begin, and what it makes of it in a text ([`quoted`]).
+/// How the inputs of a run begin, and what it makes of it in a text ([`escaped`]).
 const HEADER: &str = "[hqc trigger run";
 const HEADER_ESCAPED: &str = "[hqc-trigger-text";
 /// The line under a run's header. The hqc instructions tell an agent to rename its session on a
@@ -403,8 +403,9 @@ async fn armable(app: &AppState, s: &SessionRow, to: &str) -> Result<(), McpErro
     Ok(())
 }
 
-/// An agent arms only a session it made, so that a trigger never clears a session its owner works
-/// in: `hqc_trigger` without `session` makes one, `hqc_spawn` another.
+/// An agent arms only a session it made, so that a trigger does not clear a session the owner
+/// started or another session made: `hqc_trigger` without `session` makes one, `hqc_spawn`
+/// another.
 fn made_by(caller: &SessionRow, s: &SessionRow, to: &str) -> Result<(), McpError> {
     match s.spawned_by == Some(caller.id) {
         true => Ok(()),
@@ -428,8 +429,9 @@ pub(crate) async fn can_run(app: &AppState, worker: Option<Uuid>) -> Result<(), 
             .map_err(internal)?,
         None => None,
     };
-    match capabilities {
-        Some(c) if c["triggers"] == true => Ok(()),
+    match (worker, capabilities) {
+        (_, Some(c)) if c["triggers"] == true => Ok(()),
+        (None, _) => Err(unavailable("the session has no worker to run its trigger")),
         _ => Err(unavailable(
             "the worker of the session does not run triggers (it is older than SPEC 0.354): \
              update it",
@@ -1014,17 +1016,17 @@ async fn input(app: &AppState, s: &SessionRow, t: &TriggerRow, text: String) -> 
 /// The message of a run (SPEC §16): the header, which also keeps a prompt that starts with `/`
 /// from running as a command, the prompt, the memory and what to do with it. The prompt and the
 /// memory are stored as given, but a memory may echo what a run read from outside, so they enter
-/// the message escaped ([`quoted`]).
+/// the message escaped ([`escaped`]).
 fn run_text(t: &TriggerRow, wake: Wake, now: DateTime<Utc>) -> String {
     let mut text = format!(
         "{HEADER} · {} · {}]\n{NOTE}\n\n{}",
         wake.as_str(),
         now.to_rfc3339_opts(SecondsFormat::Secs, true),
-        quoted(&t.prompt)
+        escaped(&t.prompt)
     );
     if !t.memory.is_empty() {
         text.push_str("\n\nMemory from the earlier runs:\n");
-        text.push_str(&quoted(&t.memory));
+        text.push_str(&escaped(&t.memory));
     }
     text.push_str("\n\n");
     text.push_str(SAVE);
@@ -1034,7 +1036,7 @@ fn run_text(t: &TriggerRow, wake: Wake, now: DateTime<Utc>) -> String {
 /// `text` of a trigger's prompt or memory as the message of a run carries it: what reads as a
 /// mark of the hub's (a room's, an approval request's, a peer's, a run's own header) cannot pass
 /// for one.
-fn quoted(text: &str) -> String {
+fn escaped(text: &str) -> String {
     use hqc_proto::lookalike::{escape, PEER_ESCAPED, PEER_MARK};
     let text = escape(&crate::rooms::escape(text), PEER_MARK, PEER_ESCAPED);
     escape(&text, HEADER, HEADER_ESCAPED)

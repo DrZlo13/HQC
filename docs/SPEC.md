@@ -5246,23 +5246,23 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   owner's session, by the target rules of §7.1) it arms that session the same way
   (`{session, hook_url, next_run?}`), but only one the caller made (`spawned_by` is the caller:
   the session `hqc_trigger` makes without `session` or one `hqc_spawn` made), so that a trigger
-  never clears a session its owner works in; another session of the owner, and the caller's own,
-  are `unavailable`, saying to arm a session this session made or to make one with `hqc_trigger`
-  without `session`. A session armed already gets the change instead, whoever made it;
-  `unavailable` also when another call armed it between the two. A change sets the trigger's
-  `prompt`, `cron` (`null` removing it), `timezone`, or with `new_url: true` a new token that ends
-  the old URL (`{session, next_run?}`, with `hook_url` for `new_url`); with `delete: true` alone
-  it disarms the session (`{session, armed: false}`; its memory goes with it). Arming and a new
-  `prompt` move the chain of the call on as a send does and are refused at its limit
-  (`limit_exceeded`, §7.1); the trigger keeps that chain, and every input of its runs carries it,
-  as a schedule's runs carry theirs, so a run that arms or changes a trigger goes on with it.
+  does not clear a session the owner started or another session made; another session of the owner,
+  and the caller's own, are `unavailable`, saying to arm a session this session made or to make one
+  with `hqc_trigger` without `session`. A session armed already gets the change instead, whoever
+  made it; `unavailable` also when another call armed it between the two. A change sets the
+  trigger's `prompt`, `cron` (`null` removing it), `timezone`, or with `new_url: true` a new token
+  that ends the old URL (`{session, next_run?}`, with `hook_url` for `new_url`); with
+  `delete: true` alone it disarms the session (`{session, armed: false}`; its memory goes with it).
+  Arming and a new `prompt` move the chain of the call on as a send does and are refused at its
+  limit (`limit_exceeded`, §7.1); the trigger keeps that chain, and every input of its runs carries
+  it, as a schedule's runs carry theirs, so a run that arms or changes a trigger goes on with it.
   `title`, `project` and `workspace` with `session`, and `new_url` or `delete` without it, are
   `invalid_args`, as are a blank or longer `prompt`, a bad pattern or zone. A trigger is for a
-  Claude Code session only: a room's agent, a session of another runtime, an approver (§10.1) and
-  a session VS Code drives (§9.3) are `unavailable` to arm or change; so is a session whose worker
-  does not say `capabilities.triggers` (§5.1; for a new session, the worker of the workspace it
-  would be made in, checked before it is made, so that a refusal leaves no session); disarming is
-  looked at before that and always works. Arming or
+  Claude Code session only: a room's agent, a session of another runtime, an approver (§10.1) and a
+  session VS Code drives (§9.3) are `unavailable` to arm or change; a session whose worker does not
+  say `capabilities.triggers` is `unavailable` to arm (§5.1; for a new session, the worker of the
+  workspace it would be made in, checked before it is made, so that a refusal leaves no session);
+  disarming is looked at before that and always works. Arming or
   disarming a session that has an agent process ends that process at the session's next quiet
   (§17.3), as a pause does, so its next start lists `hqc_trigger_memory` or does not (§5.3); a new
   session has none yet. Once per `request_id` (§5.2): the new session's id and the trigger's are

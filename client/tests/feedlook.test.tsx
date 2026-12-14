@@ -94,17 +94,20 @@ describe('the time on the first line', () => {
     expect(root.querySelector('.msg-user > .meta, .msg-agent > .meta')).toBeNull();
   });
 
-  it('keeps what the time says about delivery and schedules beside it', () => {
+  it('keeps what the time says about delivery, schedules and triggers beside it', () => {
     show([
       user(1, 'nightly', (e) => (e.payload.schedule_id = id(99))),
       user(2, 'lost', (e) => {
         e.delivery = 'failed';
         delete e.delivered_at;
       }),
+      // SPEC 0.354: a run of the session's trigger.
+      user(3, 'woken', (e) => (e.payload.trigger_id = id(98))),
     ]);
-    const [a, b] = [...root.querySelectorAll('.msg-bubble > .msg-time')].map((t) => t.textContent);
+    const [a, b, c] = [...root.querySelectorAll('.msg-bubble > .msg-time')].map((t) => t.textContent);
     expect(a).toBe(`${formatTime(at(1))} · scheduled`);
     expect(b).toBe(`${formatTime(at(2))} · not delivered`);
+    expect(c).toBe(`${formatTime(at(3))} · trigger`);
   });
 
   it('styles.css floats it to the right, on a line as tall as the text', () => {

@@ -1,0 +1,21 @@
+{
+  "id": "f-15",
+  "type": "session.start",
+  "payload": {
+    "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+    "mode": "resume",
+    "runtime": "claude_code",
+    "workspace_path": "/Users/home-mac/work/hqc",
+    "cwd": ".",
+    "runtime_session_id": "36c72c19-b4ad-4d95-a482-ce4e281952cb",
+    "disallowed_tools": [],
+    "restricted": false,
+    "auto_approve": false,
+    "session_token": "st_example",
+    "owner_is_worker_owner": true,
+    "ask_timeout_s": 600,
+    "permission_mode": "auto",
+    "has_history": true,
+    "trigger": true
+  }
+}

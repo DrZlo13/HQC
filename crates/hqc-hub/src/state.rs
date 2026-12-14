@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use hqc_proto::{
-    api::{Agent, ApproverInfo, RoomMode, Session, SpawnedBy},
+    api::{Agent, ApproverInfo, RoomMode, Session, SessionTrigger, SpawnedBy, TriggerKind},
     event::SessionState,
     frame::{LockedBy, PermissionMode, ProcessState, Runtime, SlashCommand, TitleSource},
 };
@@ -98,6 +98,12 @@ struct Aggregates {
     approver_title: Option<String>,
     /// How many sessions that are not archived give their permission requests to this one.
     approver_for: i64,
+    /// The session has a trigger (SPEC §16), with these of it.
+    armed: bool,
+    trigger_cron: Option<String>,
+    trigger_timezone: Option<String>,
+    trigger_next_run: Option<DateTime<Utc>>,
+    trigger_running: bool,
 }
 
 /// `sessions.commands` as stored: names before SPEC 0.162, `SlashCommand`s since.
@@ -192,12 +198,18 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
             (SELECT p.slug || '/' || ap.slug FROM sessions ap JOIN projects p ON p.id = ap.project_id
                 WHERE ap.id = s.approver_id) AS approver_address,
             (SELECT ap.title FROM sessions ap WHERE ap.id = s.approver_id) AS approver_title,
-            (SELECT count(*) FROM sessions ap WHERE ap.approver_id = s.id AND NOT ap.archived) AS approver_for
+            (SELECT count(*) FROM sessions ap WHERE ap.approver_id = s.id AND NOT ap.archived) AS approver_for,
+            t.session_id IS NOT NULL AS armed,
+            t.cron AS trigger_cron,
+            t.timezone AS trigger_timezone,
+            t.next_run AS trigger_next_run,
+            t.run_started_at IS NOT NULL AS trigger_running
          FROM sessions s
          LEFT JOIN read_cursors r ON r.session_id = s.id AND r.user_id = $1
          LEFT JOIN session_favorites f ON f.session_id = s.id AND f.user_id = $1
          LEFT JOIN session_mutes m ON m.session_id = s.id AND m.user_id = $1
          LEFT JOIN session_inputs v ON v.session_id = s.id AND v.user_id = $1
+         LEFT JOIN triggers t ON t.session_id = s.id
          WHERE s.id = ANY($2)"
     ))
     .bind(user)
@@ -328,6 +340,13 @@ async fn build(
                 }),
                 approver_for: count(a.approver_for) as u32,
                 r#move: crate::transfers::view(app, s.id),
+                trigger: a.armed.then(|| SessionTrigger {
+                    kind: TriggerKind::Hook,
+                    timezone: a.trigger_cron.as_ref().and(a.trigger_timezone.clone()),
+                    cron: a.trigger_cron.clone(),
+                    next_run: a.trigger_next_run,
+                    running: a.trigger_running,
+                }),
             })
         })
         .collect())

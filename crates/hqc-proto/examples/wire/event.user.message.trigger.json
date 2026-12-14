@@ -1,0 +1,15 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-000000000103",
+  "seq": 45,
+  "ts": "2026-12-13T09:14:07Z",
+  "author": { "kind": "user", "id": "0199f3a2-7c10-7000-8000-0000000000aa" },
+  "type": "user.message",
+  "payload": {
+    "text": "[hqc trigger run · hook · 2026-12-13T09:14:07Z]\nThis is the session's trigger waking it: it does not change the work of the session, so do not rename the session, and do the task here without asking whether to start it in its own session.\n\nThe monitoring says something broke. Find what, fix it if you can, and tell me.\n\nMemory from the earlier runs:\nThe disk of the build host filled up twice; the cleanup is in tools/clean.sh.\n\nBefore you finish, save what the next run needs with hqc_trigger_memory; each call replaces the memory whole.",
+    "artifact_ids": [],
+    "trigger_id": "019b1c2e-5b00-7000-8000-00000000d001"
+  },
+  "delivery": "delivered",
+  "delivered_at": "2026-12-13T09:14:09Z"
+}

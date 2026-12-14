@@ -57,6 +57,56 @@ pub const AGENT_API_ENV: &str = "HQC_AGENT_API";
 /// In the hqc MCP server's environment: its instructions and the `hqc_card` description tell
 /// the agent that scripts call the hub's MCP servers with `hqc-mcp` (SPEC 0.321).
 pub const SCRIPT_MCP_ENV: &str = "HQC_SCRIPT_MCP";
+/// In the hqc MCP server's environment: it lists [`hqc_proto::mcp::TRIGGER_MEMORY`] (SPEC
+/// 0.354).
+pub const TRIGGER_ENV: &str = "HQC_TRIGGER";
+
+/// What the hqc MCP server of a session offers beyond the tools every session has (SPEC §7.2):
+/// the adapter sets it in the server's own environment, each flag a variable that is `1`
+/// ([`Offer::vars`]), and the server reads it back from there ([`Offer::from_env`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Offer {
+    /// `hqc_secret` and `hqc_ssh_keygen`: the worker gives the session secrets
+    /// ([`crate::config::SessionSecrets`], SPEC 0.147).
+    pub secret_tools: bool,
+    /// `hqc_api`: the hub gave the session its API (`session.start.agent_api`, SPEC 0.314).
+    pub agent_api: bool,
+    /// `hqc_trigger_memory`: the session is armed with a trigger (`session.start.trigger`, SPEC
+    /// 0.354).
+    pub trigger: bool,
+    /// The instructions and the `hqc_card` description say that the agent's scripts reach the
+    /// hub's MCP servers with `hqc-mcp` (SPEC 0.321).
+    pub script_mcp: bool,
+}
+
+impl Offer {
+    fn flags(&self) -> [(&'static str, bool); 4] {
+        [
+            (crate::secrets::SECRET_TOOLS_ENV, self.secret_tools),
+            (AGENT_API_ENV, self.agent_api),
+            (TRIGGER_ENV, self.trigger),
+            (SCRIPT_MCP_ENV, self.script_mcp),
+        ]
+    }
+
+    /// The variables of the server's environment that are `1`.
+    pub fn vars(&self) -> impl Iterator<Item = &'static str> {
+        self.flags()
+            .into_iter()
+            .filter_map(|(name, on)| on.then_some(name))
+    }
+
+    /// As the server's environment says it.
+    pub fn from_env() -> Self {
+        let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
+        Offer {
+            secret_tools: on(crate::secrets::SECRET_TOOLS_ENV),
+            agent_api: on(AGENT_API_ENV),
+            trigger: on(TRIGGER_ENV),
+            script_mcp: on(SCRIPT_MCP_ENV),
+        }
+    }
+}
 
 /// The daemon's socket in `$HQC_HOME`.
 pub fn socket_path(hqc_home: &Path) -> PathBuf {

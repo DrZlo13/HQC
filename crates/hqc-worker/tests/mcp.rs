@@ -198,6 +198,7 @@ async fn a_call_goes_to_the_hub_and_back() {
             "hqc_spawn",
             "hqc_room",
             "hqc_schedule",
+            "hqc_trigger",
             "hqc_move",
             "hqc_publish",
             "hqc_card",

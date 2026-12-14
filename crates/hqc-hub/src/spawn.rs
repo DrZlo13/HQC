@@ -38,6 +38,8 @@
 //!   limits (their `spawn_chain_id` is the caller's chain), the room itself does not (its
 //!   `spawned_by` is the caller); the agents' sessions are the room's and run in the caller's mode as a spawned session does. An agent's model or provider
 //!   is chosen as `hqc_spawn` chooses it.
+//! - [`create_idle`]: the new session of `hqc_trigger` (SPEC 0.354), checked, counted and created
+//!   as a spawned one, which nothing starts until its trigger wakes it.
 
 use std::time::Duration;
 
@@ -238,32 +240,142 @@ async fn create(
         acp_agent: a.acp_agent.clone(),
         ..CreateSessionRequest::default()
     };
-    let spawn = db::Spawn {
-        id,
-        by: caller.id,
-        chain_id,
-    };
     // The N the default branch was named after.
     let number = ws
         .filter(|_| a.branch.is_none())
         .and_then(|ws| branch_number(ws.branch.as_deref()?));
-    let s = match api::new_session(app, caller.owner_id, &project, &req, Some(spawn), number).await
-    {
+    child(
+        app,
+        caller,
+        &project,
+        Child {
+            req,
+            spawn: db::Spawn {
+                id,
+                by: caller.id,
+                chain_id,
+            },
+            number,
+            inherited,
+            start: true,
+        },
+    )
+    .await
+}
+
+/// A Claude Code session of the caller's owner that nothing starts (SPEC 0.354, `hqc_trigger`):
+/// `id` in `chain`, titled `title`, in `project` (slug or id) and its `workspace` (id, label or
+/// path; the project's default when absent), with the caller's model and in its mode
+/// ([`child_mode`]). Refused before it is made when the worker of that workspace does not run
+/// triggers ([`crate::triggers::can_run`]). Checked and counted as a spawn (SPEC §20); its agent
+/// starts on its first input. A session `id` already there (a repeated call) is returned as it
+/// is.
+pub(crate) async fn create_idle(
+    app: &AppState,
+    caller: &SessionRow,
+    id: Uuid,
+    chain: &Chain,
+    project: &str,
+    workspace: Option<&str>,
+    title: &str,
+) -> Result<SessionRow, McpError> {
+    let project = project_row(app, caller, project).await?;
+    let workspace_id = match workspace {
+        Some(w) => Some(self::workspace(app, &project, w).await?),
+        None => None,
+    };
+    let req = CreateSessionRequest {
+        workspace_id,
+        ..CreateSessionRequest::default()
+    };
+    let ws = api::session_workspace(app, &project, &req)
+        .await
+        .map_err(api_error)?;
+    crate::triggers::can_run(app, Some(ws.worker_id)).await?;
+    let _lock = app.owner_lock("spawn", caller.owner_id).await;
+    if let Some(s) = db::session(&app.db, id).await.map_err(internal)? {
+        return Ok(s);
+    }
+    limits(app, caller.owner_id, chain.chain_id, 1).await?;
+    let (model, provider_id, inherited) = model_of(app, caller, None, None).await?;
+    let req = CreateSessionRequest {
+        model,
+        provider_id,
+        permission_mode: Some(child_mode(caller)),
+        title: Some(title.to_string()),
+        ..req
+    };
+    child(
+        app,
+        caller,
+        &project,
+        Child {
+            req,
+            spawn: db::Spawn {
+                id,
+                by: caller.id,
+                chain_id: chain.chain_id,
+            },
+            number: None,
+            inherited,
+            start: false,
+        },
+    )
+    .await
+}
+
+/// A session [`child`] makes for the caller.
+struct Child {
+    req: CreateSessionRequest,
+    spawn: db::Spawn,
+    /// The N of its default title, chosen with its worktree's branch (T47).
+    number: Option<i64>,
+    /// `req.provider_id` is the caller's, not one the call asked for ([`model_of`]).
+    inherited: bool,
+    /// Its agent starts now; otherwise on its first input.
+    start: bool,
+}
+
+impl Child {
+    /// The session of `req` created for `owner` in `project`, started when [`Child::start`].
+    async fn open(
+        &self,
+        app: &AppState,
+        owner: Uuid,
+        project: &db::ProjectRow,
+        req: &CreateSessionRequest,
+    ) -> Result<SessionRow, ApiError> {
+        if self.start {
+            api::new_session(app, owner, project, req, Some(self.spawn), self.number).await
+        } else {
+            api::new_idle_session(app, owner, project, req, Some(self.spawn), self.number).await
+        }
+    }
+}
+
+/// Creates the session `c` in `project`, without an inherited provider the workspace's machine
+/// does not allow, and puts it in the caller's section of the owner's list when it is in one of
+/// the same project.
+async fn child(
+    app: &AppState,
+    caller: &SessionRow,
+    project: &db::ProjectRow,
+    c: Child,
+) -> Result<SessionRow, McpError> {
+    let owner = caller.owner_id;
+    let s = match c.open(app, owner, project, &c.req).await {
         Ok(s) => s,
-        Err(ApiError::Unprocessable("provider_not_allowed", _)) if inherited => {
+        Err(ApiError::Unprocessable("provider_not_allowed", _)) if c.inherited => {
             let req = CreateSessionRequest {
                 provider_id: None,
-                ..req
+                ..c.req.clone()
             };
-            api::new_session(app, caller.owner_id, &project, &req, Some(spawn), number)
-                .await
-                .map_err(api_error)?
+            c.open(app, owner, project, &req).await.map_err(api_error)?
         }
         Err(e) => return Err(api_error(e)),
     };
-    // In the caller's section of the owner's list, when it is in one of the same project.
     if s.project_id == caller.project_id {
-        db::place_in_section_of(&app.db, caller.owner_id, s.project_id, caller.id, s.id)
+        db::place_in_section_of(&app.db, owner, s.project_id, caller.id, s.id)
             .await
             .map_err(internal)?;
     }

@@ -1485,6 +1485,7 @@ export function Chat({
       {/* The list also holds the agent's background commands, which only background_tasks counts. */}
       {/* The wakeups and cron jobs of the agent and the session's schedules wait while it is idle. */}
       {/* The task list while a task is not done. */}
+      {/* A session armed with a trigger says so while it waits for its wake (SPEC §16). */}
       {(liveCards.length > 0 ||
         goal !== null ||
         lead.length > 0 ||
@@ -1493,6 +1494,7 @@ export function Chat({
         (info?.background_tasks ?? 0) > 0 ||
         t.liveAgents.some((a) => a.kind === 'wakeup' || a.kind === 'cron') ||
         t.liveSchedules.length > 0 ||
+        info?.trigger !== undefined ||
         schedules) && (
         <LiveSubagents
           cards={
@@ -1510,6 +1512,11 @@ export function Chat({
           receivedAt={t.liveAgentsAt}
           schedules={t.liveSchedules}
           schedulesAt={t.liveSchedulesAt}
+          trigger={info?.trigger}
+          triggerActions={{
+            newUrl: () => app.api.newTriggerUrl(sessionId),
+            disarm: () => app.api.disarmTrigger(sessionId),
+          }}
           onSchedules={() => setSchedules((o) => !o)}
           schedulesList={
             schedules ? <SchedulesList api={app.api} sessionId={sessionId} refresh={t.liveSchedulesAt} /> : undefined

@@ -342,6 +342,7 @@ async fn a_delta_goes_before_a_stored_event_queued_after_it() {
         browser: false,
         machine_id: None,
         worktrees: vec![],
+        hub_url: None,
     };
     let conn = Connection::new(
         hub.url(),

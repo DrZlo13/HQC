@@ -19,11 +19,6 @@ use crate::{
     events::{self, elapsed, user_author},
 };
 
-/// What the worker's header of a message from another session starts with, and what it makes
-/// of it in a text (hqc-worker `peer.rs`, SPEC §7.1).
-const PEER_MARK: &str = "[hqc peer";
-const PEER_ESCAPED: &str = "[hqc-peer-text";
-
 /// `session.subagent_leftovers` from worker `worker_id`: the note of [`note`] as the owner's
 /// pending `user.message`, delivered as any input (see [`tell`]).
 pub async fn notice(app: &AppState, worker_id: Uuid, f: &SubagentLeftovers) -> anyhow::Result<()> {
@@ -247,7 +242,11 @@ fn restart_note(l: &LostWork, at: chrono::DateTime<chrono::Utc>) -> String {
 /// line.
 pub(crate) fn quoted(text: &str) -> String {
     let json = serde_json::Value::from(text).to_string();
-    hqc_proto::lookalike::escape(&crate::rooms::escape(&json), PEER_MARK, PEER_ESCAPED)
+    hqc_proto::lookalike::escape(
+        &crate::rooms::escape(&json),
+        hqc_proto::lookalike::PEER_MARK,
+        hqc_proto::lookalike::PEER_ESCAPED,
+    )
 }
 
 #[cfg(test)]

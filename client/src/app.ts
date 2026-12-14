@@ -752,6 +752,7 @@ export class AppState {
         input_at: laterTime(s.input_at, known.input_at),
         paused_at: s.paused_at,
         move: s.move,
+        trigger: s.trigger,
       });
     }
     // A session of a project this client does not know, or moved into one: the lists again.

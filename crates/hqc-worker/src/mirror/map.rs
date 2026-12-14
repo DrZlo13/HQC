@@ -494,6 +494,7 @@ fn user_message(t: &str) -> EventKind {
         text: text(t),
         artifact_ids: vec![],
         schedule_id: None,
+        trigger_id: None,
         during_text: false,
         joined: false,
         quiet: false,

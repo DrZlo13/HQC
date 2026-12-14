@@ -35,6 +35,14 @@ pub const READ: &str = "hqc_read";
 pub const SPAWN: &str = "hqc_spawn";
 pub const ROOM: &str = "hqc_room";
 pub const SCHEDULE: &str = "hqc_schedule";
+/// Since SPEC 0.354: arms a session of the owner with a trigger, which an outside `POST` or a
+/// cron wakes (SPEC §16).
+pub const TRIGGER: &str = "hqc_trigger";
+/// Since SPEC 0.354: the memory a run of the session's trigger leaves for the next run; listed
+/// only to an armed session (`HQC_TRIGGER=1`, `session.start.trigger`).
+pub const TRIGGER_MEMORY: &str = "hqc_trigger_memory";
+/// Longest memory of a trigger, in bytes (SPEC §20).
+pub const MAX_TRIGGER_MEMORY: usize = 16 * 1024;
 pub const MOVE: &str = "hqc_move";
 pub const PUBLISH: &str = "hqc_publish";
 /// Since SPEC 0.313: a live card in the chat that a script of the agent keeps up to date.
@@ -62,8 +70,10 @@ pub const SECRET_TOOLS: &[&str] = &[SECRET, SSH_KEYGEN, SHARE_SECRET];
 /// (Claude Code's classifier in `auto`, SPEC §8.1): `hqc_card` starts a script that outlives the
 /// turn, `hqc_api` changes what the owner's buttons change, `hqc_spawn` and `hqc_room` start
 /// agents in another folder or on another machine (a room's with a system prompt of the
-/// caller's and on any runtime). Every other tool is pre-allowed ([`pre_allowed`]).
-pub const RUNTIME_CHECKED: &[&str] = &[CARD, API, SPAWN, ROOM];
+/// caller's and on any runtime), `hqc_trigger` makes such a session with a URL that starts its
+/// agent (pre-allowed, it would be `hqc_spawn`'s way past the check). Every other tool is
+/// pre-allowed ([`pre_allowed`]).
+pub const RUNTIME_CHECKED: &[&str] = &[CARD, API, SPAWN, ROOM, TRIGGER];
 
 /// Since SPEC 0.336: the only hqc tools an approver's agent has (§10.1); the hub refuses any
 /// other from it.
@@ -102,8 +112,8 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     thinks, and when you report its progress yourself, read it with hqc_read, \
     `subagent` being the `agentId` from the result of your Agent call, with `thinking: true` for \
     its thinking (`later` of an answer reads what it did since); do not judge it by the files it \
-    changed. A background Agent call's result says to answer only that it still runs (its \
-    output file would overflow your context): hqc_read reads its steps page by page instead and \
+    changed. A background Agent call's result says to answer only that it still runs: \
+    hqc_read reads its steps page by page instead and \
     takes the `agentId` that result calls internal. \
     An input that starts with an `[hqc approval request` header is the hub asking \
     this session to decide a permission request of the session whose address is in the header \
@@ -116,7 +126,7 @@ pub const INSTRUCTIONS: &str = "hqc tools act with the rights of this session's 
     that text; one sent without a turn is read with the next message. \
     Other sessions: hqc_list_sessions, hqc_send, hqc_ask, hqc_spawn, hqc_room; history: \
     hqc_search_history to find, hqc_read to read a session or a room in full; later or recurring \
-    messages: hqc_schedule; moving this session to another folder or project, only when the user \
+    messages: hqc_schedule; a session a webhook wakes: hqc_trigger; moving this session to another folder or project, only when the user \
     asks: hqc_move; publishing a page or a file at a public link, only when the user asks, then \
     give the link in your answer: hqc_publish; a live card a script updates: hqc_card; the hub's \
     API, not a browser: hqc_api; where allowed, hqc_secret asks the user for a password or an \
@@ -156,8 +166,8 @@ const SCRIPT_MCP_SHORTER: &[(&str, &str)] = &[
         "for follow-ups or fixes of the same work.",
     ),
     (
-        "it still runs (its output file would overflow your context):",
-        "it still runs:",
+        "request, so a question would wait until the request goes to the owner in 5 minutes.",
+        "request.",
     ),
 ];
 
@@ -727,6 +737,90 @@ pub const TOOLS: &[Tool] = &[
                     }
                 },
                 "required": ["session", "message"],
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: TRIGGER,
+        description: "Arm an hqc session of your owner with a trigger, so that something \
+            outside wakes it: a POST to its secret `hook_url` (a monitoring system's webhook, a \
+            script; the request's body never reaches the agent) or its `cron`. A wake clears the \
+            session's conversation and gives its agent `prompt`, with the memory the earlier \
+            runs saved with hqc_trigger_memory; a run must save it before it ends. A wake while \
+            the session works runs once it is quiet, and several such wakes make one run. Armed, \
+            the session stays idle and runs nothing until a wake. Without `session` this \
+            creates a new session titled `title` in `project` (this session's project when \
+            absent; its default workspace unless `workspace` is given), with your model and in \
+            your permission mode (Allow all as Auto), without starting it, and returns \
+            `{session, hook_url}`. With `session` (an address or an id) it arms that session, only \
+            one this session made with hqc_trigger or hqc_spawn, and returns its `hook_url`, or \
+            changes its trigger: `prompt`, `cron` (null removes it), \
+            `timezone`, `new_url: true` (a new `hook_url`; the old one stops working), `delete: \
+            true` (disarms it; its memory goes). `cron`: 5 fields (minute hour day-of-month month \
+            day-of-week), at most every 5 minutes, in `timezone` (IANA; your owner's zone when \
+            absent). Only a Claude Code session, not a room's agent, a session that decides \
+            other sessions' permissions or one VS Code drives. Do not repeat hook_url in \
+            messages or in files others read: whoever has it wakes the session. Each run counts \
+            against your owner's runs per hour, which hqc_schedule's runs count against too.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "session": {
+                        "type": "string",
+                        "description": "The session to arm (one this session made) or whose trigger to change: <project-slug>/<session-slug> or its id. Absent: a new session."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Without `session`, required: the new session's title."
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "description": "The task the agent gets on every run; required to arm."
+                    },
+                    "project": {
+                        "type": "string",
+                        "description": "Without `session`: a project slug or id; this session's project when absent."
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Without `session`: a workspace of the project, its id, label or path; the project's default workspace when absent."
+                    },
+                    "cron": {
+                        "type": ["string", "null"],
+                        "description": "When to wake it on its own too: a 5-field cron pattern; null removes it."
+                    },
+                    "timezone": {
+                        "type": "string",
+                        "description": "The IANA time zone of `cron`; your owner's when absent."
+                    },
+                    "new_url": {
+                        "type": "boolean",
+                        "description": "With `session`: a new hook_url; the old one stops working."
+                    },
+                    "delete": {
+                        "type": "boolean",
+                        "description": "With `session`, alone: disarm it."
+                    }
+                },
+                "additionalProperties": false
+            })
+        },
+    },
+    Tool {
+        name: TRIGGER_MEMORY,
+        description: "Save the memory of this session's trigger: what its next run needs to \
+            know (what you checked, what you found and did, what is still open). The next run \
+            gets it after its task. Each call replaces the memory whole; at most 16 KiB. Call it \
+            before a run of the trigger ends; only in a session armed with hqc_trigger.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "The whole memory."}
+                },
+                "required": ["text"],
                 "additionalProperties": false
             })
         },
@@ -1359,6 +1453,44 @@ mod tests {
         assert_eq!(pre_allowed().count() + RUNTIME_CHECKED.len(), TOOLS.len());
         assert!(tool(RENAME).is_some());
         assert!(tool(DECIDE).is_some());
+        assert!(tool(TRIGGER).is_some() && tool(TRIGGER_MEMORY).is_some());
+    }
+
+    /// SPEC 0.354: `hqc_trigger` needs no argument of its own (without `session` it checks
+    /// `title` and `prompt` itself), `cron` may be null to remove it; `hqc_trigger_memory` takes
+    /// the text alone.
+    #[test]
+    fn hqc_trigger_schemas() {
+        let schema = tool(TRIGGER).unwrap().listing()["inputSchema"].clone();
+        assert!(schema.get("required").is_none());
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(
+            schema["properties"]["cron"]["type"],
+            json!(["string", "null"])
+        );
+        let mut keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "cron",
+                "delete",
+                "new_url",
+                "project",
+                "prompt",
+                "session",
+                "timezone",
+                "title",
+                "workspace"
+            ]
+        );
+        let memory = tool(TRIGGER_MEMORY).unwrap().listing()["inputSchema"].clone();
+        assert_eq!(memory["required"], json!(["text"]));
+        assert_eq!(memory["additionalProperties"], json!(false));
+        assert!(tool(TRIGGER_MEMORY)
+            .unwrap()
+            .description
+            .contains(&format!("{} KiB", MAX_TRIGGER_MEMORY / 1024)));
     }
 
     /// SPEC 0.300: `hqc_decide` takes the asking session, the request and a decision of three;
@@ -1478,6 +1610,11 @@ mod tests {
             if t.name == REACT {
                 assert!(!INSTRUCTIONS.contains(t.name));
                 assert!(instructions(true, false).contains(t.name));
+                continue;
+            }
+            // Listed only in an armed session, whose every run message names it.
+            if t.name == TRIGGER_MEMORY {
+                assert!(!INSTRUCTIONS.contains(t.name));
                 continue;
             }
             assert!(INSTRUCTIONS.contains(t.name), "{}", t.name);

@@ -154,6 +154,38 @@ pub struct Session {
     /// keeps it in memory. Absent — none.
     #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
     pub r#move: Option<SessionMove>,
+    /// The trigger the session is armed with (since SPEC 0.354, `hqc_trigger`). Absent — none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<SessionTrigger>,
+}
+
+/// `trigger` of a session (SPEC §3 SessionTrigger, §16): what wakes it, and whether a run is
+/// under way. Never its URL, which only the hub's answer to `hqc_trigger` carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SessionTrigger {
+    pub kind: TriggerKind,
+    /// The 5-field pattern that wakes it too; absent — none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
+    /// The IANA time zone of `cron`; absent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// The next run of `cron`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run: Option<DateTime<Utc>>,
+    /// A run is under way: from its start until the session is quiet with the memory saved or
+    /// given up on.
+    pub running: bool,
+}
+
+/// What wakes a trigger: `hook`, a `POST` to its URL (every trigger has one, a `cron` comes on
+/// top of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerKind {
+    Hook,
 }
 
 /// `move` of a session: where a move to another worker has got to.
@@ -269,6 +301,7 @@ impl Session {
             approver: Some(self.approver.clone()),
             approver_for: Some(self.approver_for),
             r#move: self.r#move.clone(),
+            trigger: self.trigger.clone(),
         }
     }
 }
@@ -1882,6 +1915,14 @@ mod tests {
             .unwrap()
             .contains("copy of this conversation"));
         assert!(s.r#move.is_none(), "absent unless a move is under way");
+        let armed: Session = roundtrip(include_str!("../examples/wire/api.session.trigger.json"));
+        let t = armed.trigger.as_ref().unwrap();
+        assert_eq!(
+            (t.kind, t.cron.as_deref(), t.running),
+            (TriggerKind::Hook, Some("0 9 * * 1-5"), false)
+        );
+        assert_eq!(armed.summary().trigger.as_ref(), Some(t));
+        assert!(s.trigger.is_none(), "absent unless armed");
         let held: Session = roundtrip(include_str!("../examples/wire/api.session.vscode.json"));
         assert_eq!(held.summary().held_by, held.held_by);
         assert_eq!(held.held_by.unwrap().entrypoint, "claude-vscode");

@@ -186,6 +186,9 @@ export interface UserMessage {
   artifact_ids: Uuid[];
   /** The hub cron sent it for this schedule, on the owner's behalf (SPEC §16). */
   schedule_id?: Uuid;
+  /** The hub sent it for the session's trigger, on the owner's behalf (SPEC §16, since 0.354): a
+   *  run's `/clear`, its message or the reminder to save the memory. */
+  trigger_id?: Uuid;
   /** Set by the hub: the agent's text or, since SPEC 0.208, its thinking was being written when
    *  it came, so it stands under that text (SPEC §6, since 0.108). Absent = false. */
   during_text?: boolean;
@@ -841,6 +844,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     text: str(p, 'text'),
     artifact_ids: present(p, 'artifact_ids') ? strArr(p, 'artifact_ids') : [],
     schedule_id: optStr(p, 'schedule_id'),
+    trigger_id: optStr(p, 'trigger_id'),
     during_text: optBool(p, 'during_text'),
     joined: optBool(p, 'joined'),
     quiet: optBool(p, 'quiet'),
@@ -1728,6 +1732,8 @@ export interface SessionSummary {
   paused_at?: string;
   /** The move to another machine under way or failed; absent: none. */
   move?: SessionMove;
+  /** The trigger the session is armed with; absent: none. */
+  trigger?: SessionTrigger;
 }
 
 /** A session waiting on another through an open `hqc_ask`, directly or along a chain. */
@@ -1849,6 +1855,21 @@ export function parseSummary(v: unknown): SessionSummary {
     input_at: optStr(s, 'input_at'),
     paused_at: optStr(s, 'paused_at'),
     move: optMove(s),
+    trigger: optTrigger(s),
+  };
+}
+
+/** `trigger` of a session or its summary (SPEC §16, since 0.354). A kind this build does not
+ *  know reads as a hook: every trigger has its URL. */
+export function optTrigger(o: Obj): SessionTrigger | undefined {
+  if (!present(o, 'trigger')) return undefined;
+  const t = obj(o.trigger, 'trigger');
+  return {
+    kind: oneOf(t, 'kind', TRIGGER_KINDS) ?? 'hook',
+    cron: optStr(t, 'cron'),
+    timezone: optStr(t, 'timezone'),
+    next_run: optStr(t, 'next_run'),
+    running: bool(t, 'running'),
   };
 }
 
@@ -2003,6 +2024,31 @@ export interface SessionMove {
   failed_at?: MoveStep;
 }
 
+export const TRIGGER_KINDS = ['hook'] as const;
+export type TriggerKind = (typeof TRIGGER_KINDS)[number];
+
+/** What wakes a session armed with a trigger (`hqc_trigger`, SPEC §16): a `POST` to its URL, and
+ *  its `cron` when it has one. Never the URL itself. */
+export interface SessionTrigger {
+  kind: TriggerKind;
+  /** The 5-field pattern that wakes it too; absent: none. */
+  cron?: string;
+  /** The IANA time zone of `cron`. */
+  timezone?: string;
+  /** The next run of `cron`. */
+  next_run?: string;
+  /** A run is under way. */
+  running: boolean;
+}
+
+/** `{hook_url, note?}` of `POST /api/sessions/{id}/trigger/url`: the trigger's new URL. A hub
+ *  that does not know its own address, because the worker is older, answers the path alone, with
+ *  `note`. */
+export interface TriggerUrl {
+  hook_url: string;
+  note?: string;
+}
+
 /** The fields of the hub's session object (SPEC §6) the client uses. */
 export interface SessionInfo {
   id: Uuid;
@@ -2097,6 +2143,8 @@ export interface SessionInfo {
   room_id?: Uuid;
   /** The move to another machine under way or failed; absent: none. */
   move?: SessionMove;
+  /** The trigger the session is armed with; absent: none. */
+  trigger?: SessionTrigger;
 }
 
 /** A session's approver as the session object names it (SPEC 0.300). */
@@ -2396,6 +2444,7 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     room_mode: oneOf(o, 'room_mode', ROOM_MODES),
     room_id: optStr(o, 'room_id'),
     move: optMove(o),
+    trigger: optTrigger(o),
   };
 }
 
@@ -2593,6 +2642,12 @@ export function parseMuted(v: unknown): string {
 export function parseMarkedUnread(v: unknown): { last_read_seq: number; unread: number } {
   const o = obj(v, 'unread');
   return { last_read_seq: num(o, 'last_read_seq'), unread: num(o, 'unread') };
+}
+
+/** `{hook_url, note?}` of `POST /api/sessions/{id}/trigger/url`. */
+export function parseTriggerUrl(v: unknown): TriggerUrl {
+  const o = obj(v, 'trigger url');
+  return { hook_url: str(o, 'hook_url'), note: optStr(o, 'note') };
 }
 
 /** `{projects: [...]}` of `GET /api/projects` (`?archived=1`: the archived ones). */

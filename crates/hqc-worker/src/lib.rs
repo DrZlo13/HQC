@@ -132,6 +132,9 @@ impl Worker {
             // A worktree's folder runs in its origin's environment, and `worktrees` lists the
             // ones on record (SPEC 0.323); the hub shows an older worker's by their paths.
             o.insert("worktree_origins".into(), true.into());
+            // The worker has `hqc_trigger_memory` and the `trigger_id` of an input (SPEC 0.354);
+            // the hub arms no session of an older one.
+            o.insert("triggers".into(), true.into());
         }
         // Workspaces are hub objects (SPEC §3); only `allowed_roots` bounds them here.
         Hello {
@@ -154,6 +157,8 @@ impl Worker {
             browser: self.config.browser,
             machine_id: self.machine_id.clone(),
             worktrees: self.config.worktrees.list(),
+            // The start of a trigger's URL (SPEC 0.354): the hub as this worker reaches it.
+            hub_url: Some(self.config.hub_url.clone()),
         }
     }
 

@@ -72,6 +72,7 @@ use self::process::{CommandSpec, ExitInfo, OsSpawner, Sig, SignalFn, Spawner};
 use super::{Adapter, AdapterEvent, AdapterFactory, EventSink};
 use crate::config::{Config, StartSpec, DEFAULT_LONG_RUN_NOTE};
 use crate::inbox::InboxFile;
+use crate::mcp::Offer;
 use crate::mirror::OwnRecords;
 use crate::permissions::{PermissionMode, Policy};
 
@@ -357,11 +358,7 @@ impl McpLaunch {
     /// The `--mcp-config` JSON: the server `hqc` with the session token in its own `env`.
     /// The token is thereby on the CLI's command line, which on macOS other users cannot
     /// read (T30, SPEC §7), and not in the CLI's environment, which the agent's Bash tool
-    /// inherits. `secret_tools`: the server lists `hqc_secret` and `hqc_ssh_keygen` too
-    /// (a session with [`crate::config::SessionSecrets`], SPEC 0.147). `agent_api`: the server
-    /// lists `hqc_api` too (`session.start.agent_api`, SPEC 0.314). `script_mcp`: its
-    /// instructions tell the agent that its scripts reach the hub's MCP servers with `hqc-mcp`
-    /// (SPEC 0.321).
+    /// inherits. `offer`: what the server offers beyond the common tools, in the same `env`.
     ///
     /// `upstreams` (SPEC 0.235): the hub's remote MCP servers, each under its own name as a relay
     /// `<program> mcp --socket <socket> --upstream <name>` with the same token: the CLI names
@@ -375,21 +372,13 @@ impl McpLaunch {
     pub fn config(
         &self,
         token: &crate::token::Secret,
-        secret_tools: bool,
-        agent_api: bool,
-        script_mcp: bool,
+        offer: Offer,
         upstreams: &[String],
         local: &[String],
     ) -> String {
         let mut env = serde_json::json!({ (crate::mcp::TOKEN_ENV): token.expose() });
-        if secret_tools {
-            env[crate::secrets::SECRET_TOOLS_ENV] = "1".into();
-        }
-        if agent_api {
-            env[crate::mcp::AGENT_API_ENV] = "1".into();
-        }
-        if script_mcp {
-            env[crate::mcp::SCRIPT_MCP_ENV] = "1".into();
+        for name in offer.vars() {
+            env[name] = "1".into();
         }
         let mut servers = serde_json::json!({
             "hqc": {
@@ -940,13 +929,16 @@ impl ClaudeCodeAdapter {
         }
         if let Some(m) = &self.opts.mcp {
             let config = if decider {
-                m.config(&spec.session_token, false, false, false, &[], &[])
+                m.config(&spec.session_token, Offer::default(), &[], &[])
             } else {
                 m.config(
                     &spec.session_token,
-                    secrets.is_some(),
-                    spec.agent_api,
-                    self.opts.script_mcp,
+                    Offer {
+                        secret_tools: secrets.is_some(),
+                        agent_api: spec.agent_api,
+                        trigger: spec.trigger,
+                        script_mcp: self.opts.script_mcp,
+                    },
                     &spec.mcp_servers,
                     &spec
                         .local_mcp

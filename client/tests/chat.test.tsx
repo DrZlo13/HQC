@@ -20,7 +20,7 @@ import {
   type SlashCommand,
   type SubagentHistory,
 } from '../src/proto';
-import { ALLOW_ALL_CONFIRM, AUTO_CONFIRM, formatCost, formatTokens, modelName, shownModel } from '../src/ui/labels';
+import { ALLOW_ALL_CONFIRM, AUTO_CONFIRM, formatCost, formatDay, formatTokens, modelName, shownModel } from '../src/ui/labels';
 import { limitNotice, noticeStep } from '../src/ui/limits';
 import { Timeline } from '../src/timeline';
 import type { SessionSubscriber } from '../src/ws';
@@ -2072,6 +2072,83 @@ describe('live subagents', () => {
     expect(await at(0)).toEqual(['in 4m 30s', '', '1s', 'in 41s']);
     expect(await at(41_000)).toEqual(['in 3m 49s', '', '42s', 'due']);
     expect(await at(300_000)).toEqual(['due', '', '5m 1s', 'due']);
+  });
+
+  it('an armed session has one row "Armed:" with its cron and next time, its dot still until a run is under way (SPEC 0.354)', async () => {
+    const next = '2026-12-14T08:00:00Z';
+    const { app } = setup('idle', { trigger: { kind: 'hook', cron: '0 9 * * 1-5', timezone: 'Europe/Berlin', next_run: next, running: false } });
+    await mount(app);
+    const lines = () =>
+      [...root.querySelectorAll('.live-agents-row')].map((r) => [
+        r.querySelector('.live-agents-what')!.textContent,
+        r.querySelector('.live-agents-dot')!.classList.contains('live-agents-dot-still'),
+      ]);
+    expect(lines()).toEqual([[`Armed: webhook · cron 0 9 * * 1-5 · next ${formatDay(next, Date.now())}`, true]]);
+    // A hook alone, with a run under way: no cron, and the dot pulses.
+    render(null, root);
+    await act(async () =>
+      render(
+        <LiveSubagents agents={[]} receivedAt={1000} schedules={[]} schedulesAt={1000} trigger={{ kind: 'hook', running: true }} onSchedules={() => {}} now={() => 1000} />,
+        root,
+      ),
+    );
+    expect(lines()).toEqual([['Armed: webhook', false]]);
+  });
+
+  describe('the buttons of the "Armed:" row', () => {
+    const armed = () => setup('idle', { trigger: { kind: 'hook', running: false } });
+    const row = () => $('.live-trigger')!;
+    const button = (label: string) => row().querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    /** Pressed once the call before it has settled: a button is disabled while its call runs. */
+    const press = async (label: string) => {
+      await vi.waitFor(() => expect(button(label).disabled).toBe(false));
+      await act(async () => button(label).click());
+    };
+
+    it('New URL shows the hub\'s new URL under the row with Copy; a path gets this page\'s address before it', async () => {
+      const { app, api } = armed();
+      await mount(app);
+      expect([...row().querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(['New URL', 'Disarm']);
+      expect(row().querySelector('.live-trigger-url')).toBeNull();
+      await press('New URL');
+      expect(api.newTriggerUrl).toHaveBeenCalledWith('s1');
+      expect(row().querySelector('.live-trigger-url code')!.textContent).toBe('https://hub.example.net/worker/hook/hqct_new');
+      expect(row().querySelector('.live-trigger-url .btn-copy')!.textContent).toContain('Copy');
+      // A worker that does not tell the hub's address: the hub answers the path alone.
+      api.newTriggerUrl.mockResolvedValueOnce({ hook_url: '/worker/hook/hqct_path' });
+      await press('New URL');
+      await vi.waitFor(() =>
+        expect(row().querySelector('.live-trigger-url code')!.textContent).toBe(`${location.origin}/worker/hook/hqct_path`),
+      );
+      expect(api.disarmTrigger).not.toHaveBeenCalled();
+    });
+
+    it('Disarm asks first, and calls the hub only after a yes', async () => {
+      const { app, api } = armed();
+      await mount(app);
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal('confirm', confirm);
+      try {
+        await press('Disarm');
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(api.disarmTrigger).not.toHaveBeenCalled();
+        confirm.mockReturnValue(true);
+        await press('Disarm');
+        expect(api.disarmTrigger).toHaveBeenCalledWith('s1');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('a refusal of the hub is said under the row, which stays', async () => {
+      const { app, api } = armed();
+      api.newTriggerUrl.mockRejectedValueOnce(new ApiError(404, 'not found', 'not_found'));
+      await mount(app);
+      await press('New URL');
+      await vi.waitFor(() => expect(row().textContent).toContain('not found'));
+      expect(row().querySelector('.live-trigger-url')).toBeNull();
+      await vi.waitFor(() => expect(button('New URL').disabled).toBe(false));
+    });
   });
 
   it('a subagent whose "what it does now" is its task says the task once', async () => {

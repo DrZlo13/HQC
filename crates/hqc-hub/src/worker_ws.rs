@@ -119,6 +119,9 @@ pub struct WorkerConn {
     pub worker_id: Uuid,
     pub owner_id: Uuid,
     pub conn_id: Uuid,
+    /// When the worker connected, by the hub cron's clock: until it has resent what its agents
+    /// run, a trigger does not take its sessions for quiet ([`crate::triggers`]).
+    pub connected_at: chrono::DateTime<chrono::Utc>,
     tx: mpsc::Sender<Message>,
     /// The send queue overflowed: the connection loop drops the worker.
     overflow: Notify,
@@ -232,6 +235,22 @@ impl WorkerConn {
         id
     }
 
+    /// Ends the session's agent process (`session.kill`) and takes this connection's view of the
+    /// session back to "not started", both under the connection's lock: no input goes to the
+    /// agent before it is gone, and the next delivery starts it again with a new
+    /// `session.start`. The kill finds `Started` in its `stopped` only if the process it ends had
+    /// its start still unanswered; that `stopped` then brings one more `session.start`, which the
+    /// worker acks without touching a new process. Inputs sent to the old process go again after
+    /// the next start's `ack`.
+    pub async fn kill(&self, session_id: Uuid) {
+        let mut st = self.st.lock().await;
+        self.send(HubFrame::SessionKill { session_id });
+        if let Some(sc) = st.sessions.get_mut(&session_id) {
+            sc.start = StartState::NotStarted;
+            sc.inflight.clear();
+        }
+    }
+
     /// Send `{id, type, payload}` built from stored JSON (`pending_requests.result`).
     pub fn send_raw(&self, frame_type: &str, payload: &Value) -> String {
         let id = self.next_frame_id();
@@ -301,11 +320,7 @@ pub async fn handler(
 
 /// The shape [`crate::auth::new_secret`] gives worker tokens: `hqcw_` + 43 base64url chars.
 pub(crate) fn is_worker_token(t: &str) -> bool {
-    t.strip_prefix("hqcw_").is_some_and(|b| {
-        b.len() == 43
-            && b.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    })
+    crate::auth::is_secret(t, "hqcw_")
 }
 
 async fn run(app: AppState, worker_id: Uuid, owner_id: Uuid, socket: WebSocket) {
@@ -323,6 +338,7 @@ async fn run(app: AppState, worker_id: Uuid, owner_id: Uuid, socket: WebSocket) 
         worker_id,
         owner_id,
         conn_id: Uuid::now_v7(),
+        connected_at: app.clock.now(),
         tx,
         overflow: Notify::new(),
         next_id: AtomicU64::new(1),
@@ -1012,6 +1028,8 @@ async fn on_session_state(
             delivery::kick(app, session_id, false).await;
         }
     }
+    // The counts above may have made the session quiet for its trigger (SPEC §16).
+    crate::triggers::settle(app, session_id);
     app.session_changed(session_id);
     Ok(())
 }

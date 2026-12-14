@@ -56,6 +56,7 @@ pub mod spawn;
 pub mod state;
 pub mod titles;
 pub mod transfers;
+pub mod triggers;
 pub mod voice;
 pub mod watchdog;
 pub mod worker_ws;
@@ -191,6 +192,11 @@ pub fn router(app: AppState) -> Router {
             get(api::subagent_history),
         )
         .route("/api/sessions/{id}/retry", post(api::retry))
+        .route(
+            "/api/sessions/{id}/trigger",
+            axum::routing::delete(triggers::revoke),
+        )
+        .route("/api/sessions/{id}/trigger/url", post(triggers::new_url))
         .route("/api/sessions/{id}/archive", post(api::archive))
         .route("/api/sessions/{id}/unarchive", post(api::unarchive))
         .route(
@@ -278,6 +284,7 @@ pub fn router(app: AppState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/worker/skills/{sha256}", get(skills::for_worker))
+        .route("/worker/hook/{token}", post(triggers::doorbell))
         .route(
             "/api/schedules",
             get(schedules::list).post(schedules::create_api),

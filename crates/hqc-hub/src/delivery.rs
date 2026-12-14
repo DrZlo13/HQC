@@ -310,9 +310,10 @@ async fn approval_fate(
 }
 
 /// The input without `peer_prefix`; `approval` for the hub's request to an approver (SPEC 0.300);
-/// `peer` for a `peer.message` (SPEC §7.1); `schedule_id` of a run of a schedule (§16, §17.2); `human`
-/// only for what the owner typed in the input route (`payload.human`, SPEC 0.219) and no
-/// message of another session or schedule run. The hub's own notes, which are `user.message`
+/// `peer` for a `peer.message` (SPEC §7.1); `schedule_id` of a run of a schedule and `trigger_id`
+/// of a message of the session's trigger (§16, §17.2); `human` only for what the owner typed in
+/// the input route (`payload.human`, SPEC 0.219) and no message of another session or run of the
+/// hub's. The hub's own notes, which are `user.message`
 /// too, have no such mark; the caller takes it off an input with text of a room or of other
 /// sessions put in front of it or in its place. Notes of hqc's own stand in front of a human
 /// input and leave its mark: a fork's first-input note and (SPEC 0.313) the hub's notes that the
@@ -333,10 +334,12 @@ fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInpu
         }),
         _ => None,
     };
-    let human = payload.get("human") == Some(&Value::Bool(true))
-        && peer.is_none()
-        && payload.get("schedule_id").is_none();
-    SessionInput {
+    let id = |k: &str| {
+        payload
+            .get(k)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+    };
+    let mut frame = SessionInput {
         session_id,
         event_id,
         text: payload
@@ -349,11 +352,9 @@ fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInpu
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default(),
         peer_prefix: Vec::new(),
-        peer,
-        schedule_id: payload
-            .get("schedule_id")
-            .and_then(|v| serde_json::from_value(v.clone()).ok()),
-        human,
+        schedule_id: id("schedule_id"),
+        trigger_id: id("trigger_id"),
+        human: false,
         approval: payload
             .get("approval")
             .and_then(|a| a.get("request_id"))
@@ -362,7 +363,12 @@ fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInpu
                 request_id: r.to_string(),
             }),
         quiet: false,
-    }
+        peer,
+    };
+    frame.human = payload.get("human") == Some(&Value::Bool(true))
+        && frame.peer.is_none()
+        && !frame.is_hub_run();
+    frame
 }
 
 async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionStart> {
@@ -445,6 +451,8 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         agent_reactions: crate::agent_reactions::for_start(app, s).await?,
         // SPEC 0.314: the worker lists `hqc_api` for it; the hub decides each call itself.
         agent_api: crate::agent_api::offered(app, s).is_ok(),
+        // SPEC 0.354: the worker lists `hqc_trigger_memory` for it.
+        trigger: crate::triggers::armed(&app.db, s.id).await?,
         // SPEC 0.329: the owner's setting, taken by a Claude Code agent as it starts.
         task_tools: db::user_by_id(&app.db, s.owner_id)
             .await?

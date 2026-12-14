@@ -116,6 +116,8 @@ export type WireChecks = [
   Ok<Fields<P.SlashCommand, W.SlashCommand>>,
   Ok<Fields<P.SpawnedBy, W.SpawnedBy>>,
   Ok<Fields<P.SessionMove, W.SessionMove>>,
+  Ok<Fields<P.SessionTrigger, W.SessionTrigger>>,
+  Ok<Values<P.TriggerKind, W.TriggerKind>>,
   Ok<Fields<P.Schedule, W.Schedule, 'created_at' | 'owner_id' | 'updated_at'>>,
   Ok<Fields<P.AgentOption, W.AgentOption>>,
   Ok<Fields<P.SessionOrder, W.SessionOrder>>,

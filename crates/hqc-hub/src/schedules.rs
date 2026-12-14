@@ -86,7 +86,7 @@ impl Clock {
         *self.0.lock().unwrap() = Some(t);
     }
 
-    fn is_set(&self) -> bool {
+    pub(crate) fn is_set(&self) -> bool {
         self.0.lock().unwrap().is_some()
     }
 }
@@ -94,7 +94,7 @@ impl Clock {
 // ---------------------------------------------------------------- when
 
 /// The 5-field parser: no seconds, no year.
-fn parse_cron(pattern: &str) -> Result<Cron, String> {
+pub(crate) fn parse_cron(pattern: &str) -> Result<Cron, String> {
     CronParser::builder()
         .seconds(Seconds::Disallowed)
         .year(Year::Disallowed)
@@ -114,8 +114,18 @@ pub fn next_cron(cron: &Cron, tz: Tz, after: DateTime<Utc>) -> Option<DateTime<U
         .map(|t| t.with_timezone(&Utc))
 }
 
+/// The first run of `cron` in `timezone` strictly after `t`; `None` without a `cron`, or for a
+/// pattern or a zone that broke.
+pub(crate) fn next_after(
+    cron: Option<&str>,
+    timezone: &str,
+    t: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    next_cron(&parse_cron(cron?).ok()?, parse_tz(timezone).ok()?, t)
+}
+
 /// `cron` checked for [`MIN_INTERVAL`] over its next runs; the first run after `now`.
-fn check_cron(cron: &Cron, tz: Tz, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+pub(crate) fn check_cron(cron: &Cron, tz: Tz, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
     let first = next_cron(cron, tz, now).ok_or("the cron pattern never runs")?;
     let mut prev = first;
     for _ in 1..INTERVAL_SAMPLE {
@@ -305,8 +315,7 @@ impl ScheduleRow {
 
     /// The first run strictly after `t`; `None` for an `at` or a pattern that broke.
     fn next_after(&self, t: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let cron = parse_cron(self.cron.as_deref()?).ok()?;
-        next_cron(&cron, parse_tz(&self.timezone).ok()?, t)
+        next_after(self.cron.as_deref(), &self.timezone, t)
     }
 }
 
@@ -317,7 +326,7 @@ async fn row(app: &AppState, id: Uuid) -> sqlx::Result<Option<ScheduleRow>> {
         .await
 }
 
-async fn owner_timezone(app: &AppState, owner: Uuid) -> sqlx::Result<String> {
+pub(crate) async fn owner_timezone(app: &AppState, owner: Uuid) -> sqlx::Result<String> {
     sqlx::query_scalar("SELECT timezone FROM users WHERE id = $1")
         .bind(owner)
         .fetch_one(&app.db)
@@ -609,7 +618,9 @@ pub async fn cron_loop(app: AppState) {
     }
 }
 
-/// Sends (or skips) every run due by [`Clock::now`]; the number sent.
+/// Sends (or skips) every run due by [`Clock::now`], and wakes the triggers due
+/// ([`crate::triggers::pass`]); the number of schedule runs sent. A trigger's run starts in a
+/// task of its own.
 pub async fn run_due(app: &AppState) -> anyhow::Result<usize> {
     pass(app, Some(app.clock.now())).await
 }
@@ -640,7 +651,24 @@ async fn pass(app: &AppState, now: Option<DateTime<Utc>>) -> anyhow::Result<usiz
             Err(e) => tracing::error!(%id, error = %e, "scheduled run failed"),
         }
     }
+    crate::triggers::pass(app, now, from_loop).await?;
     Ok(sent)
+}
+
+/// The window [`spend_run`] counts an owner's runs in.
+pub(crate) const RUN_WINDOW: TimeDelta = TimeDelta::hours(1);
+
+/// Spends one of `owner`'s runs of the hour at `now`, which the runs of schedules and of triggers
+/// share (`Limits::schedule_runs_per_owner_hour`, SPEC §20); `false` once they are used up.
+pub(crate) fn spend_run(app: &AppState, owner: Uuid, now: DateTime<Utc>) -> bool {
+    app.budget.spend(
+        "schedule_runs",
+        &owner.to_string(),
+        1,
+        app.config.limits.schedule_runs_per_owner_hour as u64,
+        RUN_WINDOW,
+        now,
+    )
 }
 
 /// The `event_id` of the run of schedule `id` due at `run`.
@@ -678,14 +706,7 @@ async fn fire(
     let mut sent = None;
     if missed && !r.catch_up {
         tracing::warn!(%id, %due, "scheduled run missed, skipped");
-    } else if !app.budget.spend(
-        "schedule_runs",
-        &r.owner_id.to_string(),
-        1,
-        app.config.limits.schedule_runs_per_owner_hour as u64,
-        TimeDelta::hours(1),
-        now,
-    ) {
+    } else if !spend_run(app, r.owner_id, now) {
         tracing::warn!(%id, owner_id = %r.owner_id, %due, "scheduled run skipped: the owner's runs per hour are used up");
     } else {
         sent = send(app, &r, due).await?;

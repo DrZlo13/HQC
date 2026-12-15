@@ -4,7 +4,7 @@ import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type 
 import type { AppState } from '../app';
 import { ArtifactStore, formatSize, sharedLinks } from '../artifacts';
 import { copyText } from '../clipboard';
-import { homeScreenApp, shareFile } from '../download';
+import { homeScreenApp, saveLink, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
 import { keyMatches, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
@@ -426,9 +426,18 @@ export function Chat({
           });
         return;
       }
+      if (download) {
+        // Saved from this page: a window opened for it would stay blank.
+        artifacts
+          .downloadUrl(id)
+          .then((url) => saveLink(url))
+          .catch((e: Error) => setNotice(`Attachment unavailable: ${e.message}`));
+        return;
+      }
       // Open the window synchronously, or mobile browsers block it as a popup.
       const w = window.open('about:blank', '_blank');
-      (download ? artifacts.downloadUrl(id) : artifacts.url(id))
+      artifacts
+        .url(id)
         .then((url) => (w ? (w.location.href = url) : window.open(url, '_blank')))
         .catch((e: Error) => {
           w?.close();

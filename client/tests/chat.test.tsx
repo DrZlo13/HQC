@@ -6409,7 +6409,7 @@ describe('a message that waits for the agent', () => {
 });
 
 // A Download in an iOS home-screen web app goes through the share sheet: a window with an attachment
-// response stays on about:blank there.
+// response stays on about:blank there. In a browser tab it is saved from the page itself.
 describe('Download of an attachment', () => {
   const FILE = '0199f3a2-7c10-7000-8000-0000000000f1';
   const card = (kind: 'file' | 'text') => ev('event.attachment', 4, (e) => (e.payload = { artifact_id: FILE, kind, name: 'notes.txt' }));
@@ -6552,11 +6552,30 @@ describe('Download of an attachment', () => {
     expect($('.notice-ready')).toBeNull();
   });
 
-  it('opens a window in a browser tab, as before', async () => {
+  it('saves the file from the page in a browser tab: no window, which would stay blank', async () => {
     const share = vi.fn(async () => {});
-    await start(false, share);
-    await press(download());
+    const clicked: HTMLAnchorElement[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this);
+    });
+    try {
+      await start(false, share);
+      await press(download());
+      await vi.waitFor(() => expect(clicked).toHaveLength(1));
+      expect(clicked[0].href).toBe('https://hub.test/a/notes?dl=1');
+      expect(clicked[0].hasAttribute('download')).toBe(true);
+      // The link is not left in the page.
+      expect(clicked[0].isConnected).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      expect(share).not.toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+    }
+  });
+
+  it('opens a window for "Open" in a browser tab, as before', async () => {
+    await start(false, vi.fn(async () => {}), undefined, 'text');
+    await press(button('Open')!);
     expect(open).toHaveBeenCalledWith('about:blank', '_blank');
-    expect(share).not.toHaveBeenCalled();
   });
 });

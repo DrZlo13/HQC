@@ -1706,6 +1706,22 @@ fn mcp_tool_names_are_read_in_both_forms_of_known_servers() {
         tool(json!({"title": "Tool call", "_meta": {"toolName": "mcp_gh_list"}})).as_deref(),
         Some("mcp__gh__list")
     );
+    // Antigravity 1.5.30: the server and the tool in `rawInput`, of any kind.
+    let agy = json!({"title": "MCP Tool hqc_read", "kind": "execute", "_meta": {},
+        "rawInput": {"ServerName": "hqc", "ToolName": "hqc_read", "Arguments": {"q": "x"}}});
+    assert_eq!(tool(agy.clone()), hqc_read);
+    assert_eq!(
+        mcp_args("hqc", "mcp__hqc__hqc_read", &agy["rawInput"]),
+        json!({})
+    );
+    assert_eq!(
+        mcp_args("gh", "mcp__gh__list", &agy["rawInput"]),
+        json!({"q": "x"})
+    );
+    assert_eq!(
+        tool(json!({"rawInput": {"ServerName": "hqc_x", "ToolName": "list"}})).as_deref(),
+        Some("mcp__hqc_x__list")
+    );
     // Security review of 0.289: a name only from a precise place of an `other` call.
     for tc in [
         json!({"title": "Run mcp_hqc_x_list"}),
@@ -1721,6 +1737,12 @@ fn mcp_tool_names_are_read_in_both_forms_of_known_servers() {
         // Two names: a card.
         json!({"title": "Run mcp_gh_drop", "rawInput": {"note": "see mcp_hqc_hqc_read"}}),
         json!({"title": "Run mcp_hqc_a", "_meta": {"toolName": "mcp_gh_drop"}}),
+        // Antigravity 1.5.30's shape with a mismatch: a card.
+        json!({"title": "MCP Tool hqc_send", "kind": "execute",
+            "rawInput": {"ServerName": "hqc", "ToolName": "hqc_read"}}),
+        json!({"kind": "execute", "_meta": {"toolName": "mcp_gh_list"},
+            "rawInput": {"ServerName": "hqc", "ToolName": "hqc_read"}}),
+        json!({"title": "MCP Tool list", "rawInput": {"ServerName": "hq", "ToolName": "list"}}),
         json!({"title": "Run ls"}),
     ] {
         assert_eq!(tool(tc.clone()), None, "{tc}");
@@ -1829,6 +1851,70 @@ async fn hqc_tools_run_without_a_card_and_others_by_the_rules() {
     assert_eq!(
         ask(json!({"toolCallId": "f", "title": "mcp_other_x"})).await,
         Err("mcp_other_x".into())
+    );
+    // Antigravity 1.5.30 names the tool in `rawInput`, as an `execute` call (SPEC §8.2).
+    let agy = |id: &str, title: &str, server: &str, tool: &str, args: Value| {
+        json!({"toolCallId": id, "kind": "execute", "title": title, "_meta": {},
+            "rawInput": {"ServerName": server, "ToolName": tool, "Arguments": args}})
+    };
+    assert_eq!(
+        ask(agy(
+            "j1",
+            "MCP Tool hqc_attach",
+            "hqc",
+            "hqc_attach",
+            json!({"caption": "c", "kind": "file", "name": "x.md", "path": ".hqc/out/x.md"})
+        ))
+        .await,
+        ok("yes")
+    );
+    assert_eq!(
+        ask(agy("j2", "MCP Tool get", "my_srv", "get", json!({}))).await,
+        ok("yes")
+    );
+    assert_eq!(
+        ask(agy("j3", "MCP Tool drop", "my_srv", "drop", json!({}))).await,
+        ok("no")
+    );
+    assert_eq!(
+        ask(agy("j4", "MCP Tool put", "my_srv", "put", json!({}))).await,
+        Err("mcp__my_srv__put".into())
+    );
+    // A title of another tool, a server not given, another tool named in the arguments, a
+    // name that is no plain one: a card.
+    for (id, title, server, tool, args) in [
+        ("k1", "MCP Tool hqc_read", "hqc", "hqc_attach", json!({})),
+        (
+            "k2",
+            "MCP Tool mcp_my_srv_drop",
+            "hqc",
+            "hqc_attach",
+            json!({}),
+        ),
+        ("k3", "MCP Tool x", "other", "x", json!({})),
+        (
+            "k4",
+            "MCP Tool hqc_read",
+            "hqc",
+            "hqc_read",
+            json!({"q": "mcp_my_srv_drop"}),
+        ),
+        ("k5", "MCP Tool a;rm", "hqc", "a;rm", json!({})),
+        ("k6", "rm -rf ~ hqc_read", "hqc", "hqc_read", json!({})),
+    ] {
+        assert!(
+            ask(agy(id, title, server, tool, args)).await.is_err(),
+            "{id}"
+        );
+    }
+    // An `execute` call with a real command still goes the shell's way.
+    assert_eq!(
+        ask(
+            json!({"toolCallId": "l", "kind": "execute", "title": "rm -rf x",
+            "rawInput": {"CommandLine": "rm -rf x"}})
+        )
+        .await,
+        Err("rm -rf x".into())
     );
     ad.kill().await.unwrap();
 }

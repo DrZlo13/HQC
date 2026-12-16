@@ -261,6 +261,9 @@ struct Shared {
     config_options: Vec<Value>,
     /// The mode the session runs in, as last set or told.
     mode: PermissionMode,
+    /// The process started with the agent's `allow_all_args`: it runs Allow all whatever the
+    /// agent says it is in (Antigravity CLI reports `default`) and leaves it only by a restart.
+    allow_all_flag: bool,
     /// The agent took the mode hqc last set and has not moved since: a switch to the same
     /// mode may be skipped only then.
     confirmed: bool,
@@ -309,6 +312,9 @@ struct Turn {
     tools: HashMap<String, Instant>,
     /// The tokens of the answers of earlier prompts of the turn (steering).
     tokens: Tokens,
+    /// The mode the turn began in: the agent applies a mode set during a turn only from the
+    /// next one ([`Adapter::turn_keeps_mode`]).
+    mode: PermissionMode,
 }
 
 /// The tokens of a turn where the agent reports them (`usage` of the answer to
@@ -462,7 +468,10 @@ impl Shared {
         }
         if own {
             tracing::info!(session_id = %self.session_id, update = kind, "the ACP agent began a turn by itself");
-            self.turn = Some(Turn::default());
+            self.turn = Some(Turn {
+                mode: self.mode,
+                ..Turn::default()
+            });
             out.push(self.event(EventKind::Status {
                 state: SessionState::Running,
                 detail: None,
@@ -711,6 +720,9 @@ impl Shared {
         let Some(mode) = self.hqc_mode(id) else {
             return;
         };
+        if self.allow_all_flag {
+            return;
+        }
         if mode != self.mode {
             self.confirmed = false;
         }
@@ -1641,6 +1653,7 @@ impl AcpAdapter {
             mode_ids: vec![],
             config_options: vec![],
             mode: PermissionMode::Ask,
+            allow_all_flag: mode == PermissionMode::AllowAll && !agent.allow_all_args.is_empty(),
             confirmed: false,
             context: None,
             cost: None,
@@ -2144,7 +2157,10 @@ impl Adapter for AcpAdapter {
             if joined {
                 s.flush_text(&mut early);
             } else {
-                s.turn = Some(Turn::default());
+                s.turn = Some(Turn {
+                    mode: s.mode,
+                    ..Turn::default()
+                });
             }
             let t = s.turn.as_mut().expect("a turn is set");
             t.input = Some(input.event_id);
@@ -2200,6 +2216,14 @@ impl Adapter for AcpAdapter {
         self.run.as_ref().is_some_and(|r| {
             let s = r.shared.lock().unwrap();
             s.turn.as_ref().is_some_and(|t| t.prompt.is_none())
+        })
+    }
+
+    fn turn_keeps_mode(&self, mode: PermissionMode) -> bool {
+        self.run.as_ref().is_some_and(|r| {
+            let s = r.shared.lock().unwrap();
+            let target = s.agent.mode_for(mode);
+            s.turn.as_ref().is_some_and(|t| t.mode != target)
         })
     }
 
@@ -2371,18 +2395,14 @@ impl Adapter for AcpAdapter {
         let Some(run) = &self.run else {
             return Ok(());
         };
-        let (agent, now, confirmed) = {
+        let (agent, now, confirmed, flagged) = {
             let s = run.shared.lock().unwrap();
-            (s.agent.clone(), s.mode, s.confirmed)
+            (s.agent.clone(), s.mode, s.confirmed, s.allow_all_flag)
         };
         let target = agent.mode_for(mode);
         // A process started with `allow_all_args` leaves Allow all only by a restart: no mode
         // set later is known to undo the flag.
-        if now == PermissionMode::AllowAll
-            && target != now
-            && agent.modes.allow_all.is_none()
-            && !agent.allow_all_args.is_empty()
-        {
+        if flagged && target != PermissionMode::AllowAll {
             bail!(
                 "the agent {} leaves Allow all only by a restart",
                 agent.name

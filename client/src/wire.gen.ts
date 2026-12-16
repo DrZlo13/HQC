@@ -8,6 +8,7 @@ export type Ack = {
   seq?: number | null,
   joined?: boolean,
   quiet?: boolean,
+  turn_cut?: boolean,
 };
 
 export type Activity = {
@@ -1149,6 +1150,7 @@ export type HubFrame = {
     permission_mode: PermissionMode,
     approver?: boolean,
     decider?: boolean,
+    restart_turn?: boolean,
   },
 } | {
   "type": "session.model",

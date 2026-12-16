@@ -52,6 +52,8 @@ impl<T> Envelope<T> {
 /// - to `session.input`: `{event_id}` of the delivered input, with `joined: true` when the
 ///   runtime took it into the turn already running (SPEC §17.2), or `quiet: true` when it
 ///   wrote it into the agent's history without a turn (a Stop, SPEC §8.1);
+/// - to `session.permission_mode` with `restart_turn`: `{turn_cut: true}` when the worker
+///   stopped the running turn for the switch (SPEC 0.363);
 /// - otherwise `{}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -73,6 +75,11 @@ pub struct Ack {
     /// when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// To `session.permission_mode` with `restart_turn` (since SPEC 0.363): the worker stopped
+    /// the running turn for the switch, so the hub sends the note that starts the next one. Sent
+    /// only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_cut: bool,
 }
 
 /// `skip_serializing_if` of a count whose absence means 0.
@@ -798,6 +805,12 @@ pub enum HubFrame {
         /// own); a change restarts a running agent once it is idle. Only `true` is sent.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         decider: bool,
+        /// Since SPEC 0.363: the switch came during a turn of an ACP agent or Codex, whose
+        /// mode applies from its next turn: the worker stops the turn when the runtime keeps
+        /// its mode and acks `turn_cut`; the hub's `session.input` note follows only after that
+        /// ack. Only `true` is sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        restart_turn: bool,
     },
     /// The user changed the session's model: a running agent switches at once, mid-turn too
     /// (Claude Code: from its next model call); `null` is the runtime's default, which a
@@ -2744,6 +2757,10 @@ mod tests {
             include_str!("../examples/wire/hub.session.permission_mode.approver.json"),
         ),
         (
+            "session.permission_mode",
+            include_str!("../examples/wire/hub.session.permission_mode.restart_turn.json"),
+        ),
+        (
             "session.model",
             include_str!("../examples/wire/hub.session.model.json"),
         ),
@@ -3094,6 +3111,10 @@ mod tests {
         (
             "ack",
             include_str!("../examples/wire/worker.ack.quiet.json"),
+        ),
+        (
+            "ack",
+            include_str!("../examples/wire/worker.ack.turn_cut.json"),
         ),
         ("error", include_str!("../examples/wire/worker.error.json")),
         (
@@ -3545,6 +3566,7 @@ mod tests {
                 seq: None,
                 joined: false,
                 quiet: false,
+                turn_cut: false,
             })
         );
         // The same input taken into the turn already running (SPEC §17.2).
@@ -3558,6 +3580,7 @@ mod tests {
                 seq: None,
                 joined: true,
                 quiet: false,
+                turn_cut: false,
             })
         );
         // The same input written into the history on a Stop, without a turn (SPEC §8.1).
@@ -3571,6 +3594,7 @@ mod tests {
                 seq: None,
                 joined: false,
                 quiet: true,
+                turn_cut: false,
             })
         );
 
@@ -3919,6 +3943,52 @@ mod tests {
         assert_eq!(Auto.min(Ask), Ask);
     }
 
+    /// SPEC 0.363: `restart_turn` of `session.permission_mode` is on the wire only when set.
+    #[test]
+    fn restart_turn_of_a_permission_mode_switch_round_trips() {
+        let f: Envelope<HubFrame> = serde_json::from_str(include_str!(
+            "../examples/wire/hub.session.permission_mode.restart_turn.json"
+        ))
+        .unwrap();
+        let HubFrame::SessionPermissionMode {
+            permission_mode,
+            restart_turn,
+            ..
+        } = &f.body
+        else {
+            panic!("not session.permission_mode");
+        };
+        assert_eq!(
+            (*permission_mode, *restart_turn),
+            (PermissionMode::Auto, true)
+        );
+        assert_eq!(
+            serde_json::to_value(&f).unwrap()["payload"]["restart_turn"],
+            json!(true)
+        );
+    }
+
+    /// SPEC 0.363: `turn_cut` of an `ack` is on the wire only when set.
+    #[test]
+    fn turn_cut_of_an_ack_round_trips() {
+        let f: Envelope<WorkerFrame> =
+            serde_json::from_str(include_str!("../examples/wire/worker.ack.turn_cut.json"))
+                .unwrap();
+        assert_eq!(
+            f.body,
+            WorkerFrame::Ack(Ack {
+                turn_cut: true,
+                ..Ack::default()
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&f).unwrap()["payload"],
+            json!({"turn_cut": true})
+        );
+        let plain = serde_json::to_value(Ack::default()).unwrap();
+        assert!(plain.get("turn_cut").is_none());
+    }
+
     /// SPEC 0.300: the approver flag of `session.start` and `session.permission_mode` and the
     /// approval of `session.input` are on the wire only when set.
     #[test]
@@ -3946,6 +4016,9 @@ mod tests {
         assert!(!approver);
         assert!(serde_json::to_value(&plain).unwrap()["payload"]
             .get("approver")
+            .is_none());
+        assert!(serde_json::to_value(&plain).unwrap()["payload"]
+            .get("restart_turn")
             .is_none());
 
         let start: Envelope<HubFrame> =

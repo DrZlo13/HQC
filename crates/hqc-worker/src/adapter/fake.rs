@@ -102,6 +102,8 @@ struct State {
     own_turn: bool,
     /// [`Adapter::own_turn_takes_input`] answers false (ACP without `steer`); true by default.
     own_turn_refuses_input: bool,
+    /// What [`Adapter::turn_keeps_mode`] answers; false by default.
+    turn_keeps_mode: bool,
     /// What [`Adapter::withdraw_input`] answers: true by default, as for a runtime that has
     /// not taken the input yet.
     withdraw_refused: bool,
@@ -162,6 +164,12 @@ impl FakeAdapters {
     /// (ACP without `steer`), instead of taking it into that turn.
     pub fn set_own_turn_refuses_input(&self, refuses: bool) {
         self.lock().own_turn_refuses_input = refuses;
+    }
+
+    /// Whether the agents keep the mode of a running turn from now on ([`Adapter::turn_keeps_mode`]),
+    /// as ACP agents and Codex do.
+    pub fn set_turn_keeps_mode(&self, keeps: bool) {
+        self.lock().turn_keeps_mode = keeps;
     }
 
     /// Whether the agents have taken an input already when it is withdrawn from now on: their
@@ -460,6 +468,10 @@ impl Adapter for FakeAdapter {
 
     fn own_turn_takes_input(&self) -> bool {
         !self.shared.lock().own_turn_refuses_input
+    }
+
+    fn turn_keeps_mode(&self, _mode: PermissionMode) -> bool {
+        self.shared.lock().turn_keeps_mode
     }
 
     async fn inject_with(

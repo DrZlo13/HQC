@@ -77,6 +77,13 @@ pub enum Reply {
     Kill {
         done: Arc<Notify>,
     },
+    /// `session.permission_mode` with `restart_turn` (SPEC 0.363): an `ack {turn_cut}` says the
+    /// worker stopped the running turn for the switch the user `user_id` made, and the hub
+    /// then stores the note that starts the next turn ([`crate::api::mode_cut`]).
+    ModeCut {
+        session_id: Uuid,
+        user_id: Uuid,
+    },
     Other,
 }
 
@@ -1136,6 +1143,12 @@ async fn on_ack(app: &AppState, conn: &Arc<WorkerConn>, id: &str, a: Ack) -> any
             done.notify_one();
             Ok(())
         }
+        Some(Reply::ModeCut {
+            session_id,
+            user_id,
+        }) if a.turn_cut => crate::api::mode_cut(app, session_id, user_id).await,
+        // A switch that cut no turn needs no note.
+        Some(Reply::ModeCut { .. }) => Ok(()),
         // The outcome comes as `workspace.created`.
         Some(Reply::WorkspaceCreate { .. })
         | Some(Reply::SideQuestion { .. })
@@ -1186,6 +1199,10 @@ async fn on_error(
         Some(Reply::Kill { done }) => {
             tracing::warn!(worker_id = %conn.worker_id, code = %e.code, message = %e.message, "worker refused session.kill");
             done.notify_one();
+            Ok(())
+        }
+        Some(Reply::ModeCut { session_id, .. }) => {
+            tracing::warn!(worker_id = %conn.worker_id, %session_id, code = %e.code, message = %e.message, "worker refused session.permission_mode");
             Ok(())
         }
         Some(Reply::Rules { workspace_id }) if e.code == error_code::WORKSPACE_MISSING => {

@@ -368,6 +368,14 @@ pub trait Adapter: Send {
         let _ = mode;
         anyhow::bail!("this runtime cannot switch its permission mode while it runs")
     }
+    /// Whether the turn that runs is in another mode than `mode`, and the runtime applies a
+    /// mode only from its next turn, so a switch to `mode` during the turn needs the turn
+    /// stopped and run again. By default never: the runtime applies a mode during a turn
+    /// (Claude Code), or refuses a switch and is started again with it.
+    fn turn_keeps_mode(&self, mode: PermissionMode) -> bool {
+        let _ = mode;
+        false
+    }
     /// Switch the running process to `model`, mid-turn too; with no process, nothing to do:
     /// the next start takes the model from its [`StartSpec`].
     async fn set_model(&mut self, model: &str) -> anyhow::Result<()> {

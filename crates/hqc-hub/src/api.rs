@@ -2064,6 +2064,19 @@ pub async fn patch_session(
                 "Auto mode does not work on a model provider: its safety check runs on Anthropic's servers. Use Ask or Allow all, or a Claude model".into(),
             ));
         }
+        // An ACP agent or Codex takes a mode from its next turn on: a switch during a turn
+        // asks the worker to stop that turn, and once it says it did, the note stored by
+        // [`mode_cut`] starts the next one in the new mode.
+        let stored = s
+            .permission_mode
+            .as_deref()
+            .and_then(PermissionMode::parse)
+            .unwrap_or(PermissionMode::Ask);
+        let restart_turn = stored != m
+            && s.turn_open
+            && s.paused_at.is_none()
+            && s.room_id.is_none()
+            && matches!(s.runtime.as_str(), "acp" | "codex");
         db::set_permission_mode(&app.db, id, m).await?;
         // A mode of its own takes the approver off: what it had open is the owner's now.
         if let Some(approver) = s.approver_id {
@@ -2072,16 +2085,32 @@ pub async fn patch_session(
             crate::approver::sync_decider(&app, approver).await;
         }
         // A stopped agent starts in it; an offline worker gets it with `session.start`.
-        send_to_worker(
-            &app,
-            &s,
-            HubFrame::SessionPermissionMode {
-                session_id: id,
-                permission_mode: m,
-                approver: false,
-                decider: db::is_approver(&app.db, id).await?,
-            },
-        );
+        let frame = HubFrame::SessionPermissionMode {
+            session_id: id,
+            permission_mode: m,
+            approver: false,
+            decider: db::is_approver(&app.db, id).await?,
+            restart_turn,
+        };
+        match s.worker_id.and_then(|w| app.workers.get(w)) {
+            // The reply is registered under the lock the ack is read under, before the frame
+            // can be answered: the ack always finds it.
+            Some(conn) if restart_turn => {
+                let mut st = conn.st.lock().await;
+                let frame_id = conn.send(frame);
+                st.replies.insert(
+                    frame_id,
+                    crate::worker_ws::Reply::ModeCut {
+                        session_id: id,
+                        user_id: user.id,
+                    },
+                );
+            }
+            Some(conn) => {
+                conn.send(frame);
+            }
+            None => {}
+        }
     }
     if let Some(approver) = b.approver {
         change_approver(&app, &s, approver).await?;
@@ -2215,6 +2244,7 @@ async fn change_approver(
             permission_mode: PermissionMode::Ask,
             approver: id.is_some(),
             decider: db::is_approver(&app.db, s.id).await?,
+            restart_turn: false,
         },
     );
     // The headers of both approvers say for how many sessions they decide, and their agents run
@@ -2224,6 +2254,51 @@ async fn change_approver(
         crate::approver::sync_decider(app, a).await;
     }
     Ok(())
+}
+
+/// The worker stopped the turn running at a permission mode switch (`ack {turn_cut}` to
+/// `session.permission_mode`, SPEC 0.363): the note that starts the next turn in the session's
+/// mode now is stored as the owner's, `user_id`'s, and the hub's own open requests of the
+/// session other than the runtime's are cancelled as a Stop's are.
+pub(crate) async fn mode_cut(
+    app: &AppState,
+    session_id: Uuid,
+    user_id: Uuid,
+) -> anyhow::Result<()> {
+    let Some(s) = db::session(&app.db, session_id).await? else {
+        return Ok(());
+    };
+    let mode = s
+        .permission_mode
+        .as_deref()
+        .and_then(PermissionMode::parse)
+        .unwrap_or(PermissionMode::Ask);
+    events::store_hub_event(
+        app,
+        &s,
+        user_author(user_id),
+        "user.message",
+        json!({"text": mode_note(mode), "artifact_ids": [], "mode_note": true}),
+        None,
+        Some("pending"),
+    )
+    .await?;
+    delivery::kick(app, session_id, false).await;
+    cancel_hub_requests(app, session_id).await?;
+    Ok(())
+}
+
+/// The input that starts the turn after a permission mode switch cut one (SPEC 0.363): the
+/// agent sees its step stopped, and this says the switch did it, not the user.
+fn mode_note(m: PermissionMode) -> String {
+    let name = match m {
+        PermissionMode::Ask => "Ask",
+        PermissionMode::Auto => "Auto",
+        PermissionMode::AllowAll => "Allow all",
+    };
+    format!(
+        "[hqc] Your permission mode was switched to {name} during your turn. If this cut a step of your work (it shows as a tool use the user rejected or interrupted), that was the switch, not the user: go on with the task from where it stopped."
+    )
 }
 
 /// `agent_config` of a `PATCH` (SPEC 0.281): a category of the agents' menus other than the
@@ -2952,11 +3027,14 @@ pub async fn stop(
 /// asks the worker to write what waited into the agent's history without a turn; a pause's stop
 /// does not.
 pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) -> ApiResult<bool> {
-    let open = db::open_requests_of_session(&app.db, s.id).await?;
-    let runtimes = |kind: &str| matches!(kind, "approval" | "clarify");
-    for p in open.iter().filter(|p| !runtimes(&p.kind)) {
-        requests::cancel(app, p, CancelReason::Stopped).await?;
+    // A turn cut for a mode switch that this Stop overtakes gets no note: the agent stays
+    // stopped.
+    if let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) {
+        conn.st.lock().await.replies.retain(|_, r| {
+            !matches!(r, crate::worker_ws::Reply::ModeCut { session_id, .. } if *session_id == s.id)
+        });
     }
+    let runtime_requests = cancel_hub_requests(app, s.id).await?;
     let sent = send_to_worker(
         app,
         s,
@@ -2966,11 +3044,28 @@ pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) ->
         },
     );
     if !sent {
-        for p in open.iter().filter(|p| runtimes(&p.kind)) {
+        for p in &runtime_requests {
             requests::cancel(app, p, CancelReason::Stopped).await?;
         }
     }
     Ok(sent)
+}
+
+/// Cancels the session's open requests other than the runtime's (`approval`, `clarify`) with
+/// `stopped`: the runtime's own are the worker's to cancel when it ends the turn. Returns the
+/// runtime's open ones.
+async fn cancel_hub_requests(
+    app: &AppState,
+    session_id: Uuid,
+) -> anyhow::Result<Vec<db::PendingRow>> {
+    let (runtime, hub): (Vec<_>, Vec<_>) = db::open_requests_of_session(&app.db, session_id)
+        .await?
+        .into_iter()
+        .partition(|p| matches!(p.kind.as_str(), "approval" | "clarify"));
+    for p in &hub {
+        requests::cancel(app, p, CancelReason::Stopped).await?;
+    }
+    Ok(runtime)
 }
 
 /// `POST /stop` of room `room` (SPEC §7.1.1), under the room's lock: `system room_stopped`

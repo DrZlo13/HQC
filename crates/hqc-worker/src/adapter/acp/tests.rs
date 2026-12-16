@@ -1122,7 +1122,7 @@ async fn allow_all_by_a_start_flag_is_left_only_by_a_restart() {
     let fake = FakeAgent::default();
     let mut a = (*agent(AcpModes {
         ask: Some("default".into()),
-        auto: None,
+        auto: Some("auto".into()),
         allow_all: None,
         ask_also: vec![],
     }))
@@ -1141,6 +1141,88 @@ async fn allow_all_by_a_start_flag_is_left_only_by_a_restart() {
         .args
         .contains(&"--yolo".to_string()));
     assert!(ad.set_permission_mode(PermissionMode::Ask).await.is_err());
+    // The agent says it is in `default` (Antigravity CLI does with its flag): the session still
+    // runs Allow all, and no switch down is taken for it.
+    ad.input(&input("selfmode default")).await.unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(seen
+        .iter()
+        .all(|e| !matches!(e, AdapterEvent::PermissionMode(m) if *m != PermissionMode::AllowAll)));
+    assert!(ad.set_permission_mode(PermissionMode::Ask).await.is_err());
+    assert!(ad.set_permission_mode(PermissionMode::Auto).await.is_err());
+    assert!(!fake.methods().contains(&"session/set_mode".to_string()));
+    ad.kill().await.unwrap();
+}
+
+/// Starts a turn in which a permission request is open: the request's id.
+async fn hold_a_turn(ad: &mut Box<dyn Adapter>, rx: &mut mpsc::Receiver<AdapterEvent>) -> String {
+    ad.input(&input(&format!(
+        "ask {}",
+        json!({"toolCallId": "t1", "title": "Run ls", "kind": "execute",
+            "rawInput": {"command": "ls"}})
+    )))
+    .await
+    .unwrap();
+    let seen = until(rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    match kinds(&seen).into_iter().last().cloned() {
+        Some(EventKind::ApprovalRequest { request_id, .. }) => request_id,
+        other => panic!("no request: {other:?}"),
+    }
+}
+
+/// A turn the agent begins by itself runs in the mode the session has by then.
+#[tokio::test]
+async fn an_own_turn_begins_in_the_mode_the_session_has() {
+    let fake = FakeAgent::default();
+    let modes = AcpModes {
+        ask: Some("default".into()),
+        auto: Some("accept-edits".into()),
+        allow_all: None,
+        ask_also: vec![],
+    };
+    let (_dir, mut ad, mut rx) = started(&fake, agent(modes)).await;
+    ad.set_permission_mode(PermissionMode::Auto).await.unwrap();
+    ad.input(&input("daemon")).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    until(&mut rx, running).await;
+    assert!(ad.runs_own_turn());
+    assert!(!ad.turn_keeps_mode(PermissionMode::Auto));
+    assert!(ad.turn_keeps_mode(PermissionMode::Ask));
+    ad.kill().await.unwrap();
+}
+
+/// A turn keeps the mode it began in: a switch during it does not reach it, and the next turn
+/// runs in the new mode.
+#[tokio::test]
+async fn a_turn_keeps_the_mode_it_began_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let s = spec(
+        dir.path(),
+        agent(AcpModes {
+            ask: Some("default".into()),
+            auto: Some("accept-edits".into()),
+            allow_all: None,
+            ask_also: vec![],
+        }),
+    );
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    assert!(!ad.turn_keeps_mode(PermissionMode::Auto), "no turn runs");
+    let request = hold_a_turn(&mut ad, &mut rx).await;
+    ad.set_permission_mode(PermissionMode::Auto).await.unwrap();
+    assert!(ad.turn_keeps_mode(PermissionMode::Auto));
+    assert!(!ad.turn_keeps_mode(PermissionMode::Ask));
+    ad.answer_approval(&request, "no", None).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    hold_a_turn(&mut ad, &mut rx).await;
+    assert!(!ad.turn_keeps_mode(PermissionMode::Auto));
+    assert!(ad.turn_keeps_mode(PermissionMode::Ask));
     ad.kill().await.unwrap();
 }
 
@@ -1518,6 +1600,7 @@ async fn options_the_agent_tells_later_are_reported() {
         mode_ids: vec![],
         config_options: vec![],
         mode: PermissionMode::Ask,
+        allow_all_flag: false,
         confirmed: true,
         context: None,
         cost: None,

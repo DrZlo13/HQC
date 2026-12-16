@@ -48,9 +48,20 @@ export function replaceHash(hash: string): void {
   stamp(from);
 }
 
+/** A link's click that the page handles itself: not one that opens a new tab or window. */
+const inPlace = (e: MouseEvent) => !(e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
+
 /** A back arrow's click: up to its address, unless the click opens a new tab or window. */
 export function onBack(e: MouseEvent, hash: string): void {
-  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  if (!inPlace(e)) return;
   e.preventDefault();
   goUp(hash);
+}
+
+/** A link's click that opens its address in place of the current entry (a section of Settings
+ *  beside its list), unless the click opens a new tab or window. */
+export function onReplace(e: MouseEvent, hash: string): void {
+  if (!inPlace(e)) return;
+  e.preventDefault();
+  replaceHash(hash);
 }

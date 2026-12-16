@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// T19: revoked workers in "Settings" get "Delete" (with the hub's `409
+// T19: revoked workers in Settings → Workers get "Delete" in their opened row (with the hub's `409
 // worker_has_sessions` explained), and the "Workers" group lists only workers that are not
 // revoked (their service sessions are archived, SPEC §10.2).
 
@@ -29,6 +29,13 @@ function mountRoot() {
 
 const buttons = (text: string) =>
   [...root.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === text);
+const rows = () => [...root.querySelectorAll('.worker-rows .lrow')];
+/** Settings → Workers with every row opened. */
+async function openWorkers(app: AppState) {
+  await act(async () => render(<Settings app={app} section="workers" />, root));
+  await act(async () => {});
+  await act(async () => root.querySelectorAll<HTMLButtonElement>('.worker-rows .lrow-chevron').forEach((b) => b.click()));
+}
 
 function settingsApp(api: Partial<Api>) {
   return {
@@ -62,23 +69,20 @@ it('lists revoked workers with "Delete" and deletes them', async () => {
   const revokeWorker = vi.fn();
   mountRoot();
   const app = settingsApp({ workers, purgeWorker, revokeWorker });
-  await act(async () => render(<Settings app={app} />, root));
-  await act(async () => {});
+  await openWorkers(app);
   expect(workers).toHaveBeenCalledWith({ includeRevoked: true });
-  const rows = [...root.querySelectorAll('.plain-list li')];
-  expect(rows.map((r) => r.textContent)).toEqual([
-    expect.stringContaining('Revoke'),
-    expect.stringContaining('revoked'),
-  ]);
-  expect(rows[1].textContent).toContain('Delete');
-  expect(rows[1].textContent).not.toContain('Revoke');
+  expect(workers).toHaveBeenCalledTimes(1);
+  expect(rows().map((r) => r.querySelector('.worker-state')!.textContent)).toEqual(['online', 'revoked']);
+  expect(rows()[0].textContent).toContain('Revoke');
+  expect(rows()[1].textContent).toContain('Delete');
+  expect(rows()[1].textContent).not.toContain('Revoke');
 
   await act(async () => buttons('Delete')[0].click());
   await act(async () => {});
   expect(purgeWorker).toHaveBeenCalledWith('w-gone');
   expect(revokeWorker).not.toHaveBeenCalled();
   expect(app.reloadSessions).toHaveBeenCalled();
-  expect(root.querySelectorAll('.plain-list li')).toHaveLength(1);
+  expect(rows()).toHaveLength(1);
   expect(buttons('Delete')).toHaveLength(0);
 });
 
@@ -93,8 +97,7 @@ it('explains how to move sessions when the worker still has them', async () => {
   });
   mountRoot();
   const app = settingsApp({ workers: vi.fn(async () => [gone]), purgeWorker });
-  await act(async () => render(<Settings app={app} />, root));
-  await act(async () => {});
+  await openWorkers(app);
   await act(async () => buttons('Delete')[0].click());
   await act(async () => {});
   const err = root.querySelector('.error-text')!.textContent!;
@@ -108,9 +111,9 @@ it('revokes a worker and refreshes the sessions', async () => {
   const revokeWorker = vi.fn(async () => {});
   mountRoot();
   const app = settingsApp({ workers: vi.fn(async () => [live]), revokeWorker });
-  await act(async () => render(<Settings app={app} />, root));
-  await act(async () => {});
+  await openWorkers(app);
   await act(async () => buttons('Revoke')[0].click());
+  await act(async () => {});
   expect(revokeWorker).toHaveBeenCalledWith('w-live');
   expect(app.reloadSessions).toHaveBeenCalled();
 });

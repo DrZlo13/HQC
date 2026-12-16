@@ -16,7 +16,7 @@ import { RulesScreen } from './Rules';
 import { SearchPage } from './Search';
 import { SessionList, WidthGrip } from './SessionList';
 import { rememberSession, reopenedSession } from './sessions';
-import { Settings } from './Settings';
+import { Settings, settingsSection, type SettingsSection } from './Settings';
 
 export type Route =
   | { name: 'list' }
@@ -28,7 +28,7 @@ export type Route =
   | { name: 'session'; id: string; seq?: number }
   | { name: 'search' }
   | { name: 'requests' }
-  | { name: 'settings' }
+  | { name: 'settings'; section?: SettingsSection }
   | { name: 'enroll'; code: string };
 
 /** Hash routes, so the hub can serve the client as static files: `#/p/<project>`,
@@ -38,7 +38,8 @@ export type Route =
  *  (`?session=<id>`: opened from that session; the folder's rules, T48), `#/s/<session>` (`?seq=<seq>`:
  *  scrolled to that event, a search hit), `#/search` (the search page; `?q=…` and its filters,
  *  read by the page),
- *  `#/requests` (every open request, T37), `#/settings`, `#/enroll?code=ABCD-1234`. */
+ *  `#/requests` (every open request, T37), `#/settings` and `#/settings/<section>` (a section of
+ *  Settings; another word is none), `#/enroll?code=ABCD-1234`. */
 export function parseRoute(hash: string): Route {
   const [path, query = ''] = hash.replace(/^#/, '').split('?');
   const parts = path.split('/').filter(Boolean);
@@ -59,7 +60,10 @@ export function parseRoute(hash: string): Route {
     if (parts[2] === 'new-room') return { name: 'newRoom', projectId: id };
     return parts[2] === 'settings' ? { name: 'projectSettings', projectId: id } : { name: 'project', id };
   }
-  if (parts[0] === 'settings') return { name: 'settings' };
+  if (parts[0] === 'settings') {
+    const section = settingsSection(parts[1]);
+    return section ? { name: 'settings', section } : { name: 'settings' };
+  }
   if (parts[0] === 'enroll') return { name: 'enroll', code: new URLSearchParams(query).get('code') ?? '' };
   return { name: 'list' };
 }
@@ -69,8 +73,9 @@ export function App({ app }: { app: AppState }) {
   const phone = useIsPhone();
   const narrow = useIsNarrow();
   useSubscription((fn) => app.onChange(fn), [app]);
-  // Where Settings goes back to: the address it was opened from, as it was then (the search
-  // page keeps its query in the address without a hash change), not its worker-code page.
+  // Where Settings go back to: the address they were opened from, as it was then (the search
+  // page keeps its query in the address without a hash change), not one of their sections or
+  // the worker-code page.
   const beforeSettings = useRef<string | null>(null);
   useEffect(() => {
     const on = (e: HashChangeEvent) => {
@@ -191,6 +196,12 @@ export function App({ app }: { app: AppState }) {
       }
     : undefined;
 
+  // Where Settings close to. On a computer "#/" is an empty placeholder: the project then.
+  const settingsBack = () => {
+    const from = beforeSettings.current;
+    return from && (phone || from !== '#/') ? from : app.currentProjectId ? `#/p/${app.currentProjectId}` : '#/';
+  };
+
   let main;
   switch (route.name) {
     case 'session':
@@ -226,12 +237,8 @@ export function App({ app }: { app: AppState }) {
       );
       break;
     case 'settings':
-      {
-        // On a computer "#/" is an empty placeholder, and its arrow is hidden: the project then.
-        const from = beforeSettings.current;
-        const back = from && (phone || from !== '#/') ? from : app.currentProjectId ? `#/p/${app.currentProjectId}` : '#/';
-        main = <Settings app={app} back={back} phone={phone} />;
-      }
+      // In the session column's place on a computer (below); else a screen as any page.
+      main = <Settings app={app} section={route.section} back={settingsBack()} phone={phone} />;
       break;
     case 'enroll':
       main = <Enroll app={app} initialCode={route.code} />;
@@ -268,19 +275,27 @@ export function App({ app }: { app: AppState }) {
     );
   }
   // The search page takes the session column's place and the chat's; a narrow window has no
-  // column in the grid, only the one slid out over the chat.
+  // column in the grid, only the one slid out over the chat. Settings put the list of their
+  // sections in the column and one section in the chat's place.
   const column = !(route.name === 'search' || narrow);
+  const settings = route.name === 'settings';
   return (
     <div class={`layout${narrow ? ' layout-narrow' : ''} route-${route.name}`}>
-      <ProjectRail app={app} />
-      {column && (
-        <aside class="sidebar" aria-label="Project sessions">
-          <SessionList app={app} current={current} requests={route.name === 'requests'} />
-        </aside>
+      <ProjectRail app={app} settings={settings} />
+      {settings && column ? (
+        <Settings app={app} section={route.section} back={settingsBack()} column />
+      ) : (
+        <>
+          {column && (
+            <aside class="sidebar" aria-label="Project sessions">
+              <SessionList app={app} current={current} requests={route.name === 'requests'} />
+            </aside>
+          )}
+          {/* Out of the grid's flow, on the border between the session column and the chat. */}
+          {column && <WidthGrip app={app} />}
+          <main class="main">{main}</main>
+        </>
       )}
-      {/* Out of the grid's flow, on the border between the session column and the chat. */}
-      {column && <WidthGrip app={app} />}
-      <main class="main">{main}</main>
       {narrow && slid && (
         <>
           <div class="sessions-scrim" onClick={() => setSlid(false)} />

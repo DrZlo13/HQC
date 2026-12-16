@@ -331,7 +331,7 @@ describe('Forget this device', () => {
     } as unknown as AppState;
     const root = document.createElement('div');
     document.body.appendChild(root);
-    await act(async () => render(<Settings app={settings} />, root));
+    await act(async () => render(<Settings app={settings} section="device" />, root));
     const button = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Forget this device')!;
     expect(button.disabled).toBe(true);
     render(null, root);
@@ -376,9 +376,9 @@ describe('Forget this device', () => {
     } as unknown as AppState;
     const root = document.createElement('div');
     document.body.appendChild(root);
-    await act(async () => render(<Settings app={app} />, root));
+    await act(async () => render(<Settings app={app} section="device" />, root));
     const button = () => [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => /Forget this device|Forgotten/.test(b.textContent ?? ''))!;
-    expect([...root.querySelectorAll('h2')].map((h) => h.textContent)).toContain('This device');
+    expect(root.querySelector('.settings-page h1')!.textContent).toBe('This device');
     expect(button().textContent).toBe('Forget this device');
     await act(async () => button().click());
     await act(async () => void (await new Promise((r) => setTimeout(r, 0))));

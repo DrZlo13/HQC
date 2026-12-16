@@ -4,13 +4,15 @@
 // "Agents" of Settings: the owner's agent definitions (one `.md` file each), kept in the same
 // list as `kind: 'agent'` and given to projects the same way; both sections are one component.
 
+import type { StateUpdater } from 'preact/hooks';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ApiError, type SkillUpload } from '../api';
+import type { SkillUpload } from '../api';
 import type { AppState } from '../app';
 import { formatSize } from '../artifacts';
 import type { Skill } from '../proto';
 import { holdReload } from '../version';
 import { projectName } from './Appearance';
+import { ListHead, ListRow, useOpenRows } from './listrow';
 
 /** Paths of a picked folder the hub drops anyway: not sent. */
 const JUNK = new Set(['.DS_Store', '__MACOSX', '.git']);
@@ -38,17 +40,19 @@ export function skillsOf(list: Skill[], projectId: string): Skill[] {
 /** The hub's skills and agents are one list: `kind` picks the half a section shows. */
 type Kind = Skill['kind'];
 
-/** What the owner's things of each kind are called in the texts. */
-const WORD: Record<Kind, { one: string; title: string }> = {
-  skill: { one: 'skill', title: 'Skills' },
-  agent: { one: 'agent', title: 'Agents' },
+/** What the owner's things of each kind are called in the texts, and the line of an empty list. */
+const WORD: Record<Kind, { one: string; title: string; none: string }> = {
+  skill: { one: 'skill', title: 'Skills', none: 'Skills your projects’ agents get from their next start.' },
+  agent: {
+    one: 'agent',
+    title: 'Agents',
+    none: 'An agent is one .md file; your projects’ sessions can call it as a subagent from their next start.',
+  },
 };
 
-/** The `kind` items from the hub; a stub without the call: none. */
-function loadSkills(app: AppState, kind: Kind): Promise<Skill[]> {
-  return Promise.resolve()
-    .then(() => app.api.skills())
-    .then((list) => list.filter((s) => s.kind === kind));
+/** The skills and agents from the hub, one list; a stub without the call: a failure. */
+export function loadSkills(app: AppState): Promise<Skill[]> {
+  return Promise.resolve().then(() => app.api.skills());
 }
 
 function nameOfProject(app: AppState, id: string): string {
@@ -60,30 +64,45 @@ function SkillInfo({ s }: { s: Skill }) {
   return (
     <>
       {s.description && <span class={`mcp-meta ${s.kind}-description`}>{s.description}</span>}
-      <span class={`mcp-meta ${s.kind}-size`}>
-        {s.kind === 'agent' ? formatSize(s.size) : `${formatSize(s.size)} · ${s.files} ${s.files === 1 ? 'file' : 'files'}`}
-      </span>
-      {s.allowed_tools.length > 0 && (
-        <span class={`mcp-tools ${s.kind}-allowed`}>
-          Runs without asking: <span class="mono">{s.allowed_tools.join(', ')}</span>
-        </span>
-      )}
+      <span class={`mcp-meta ${s.kind}-size`}>{sizeOf(s)}</span>
+      {s.allowed_tools.length > 0 && <Allowed s={s} />}
     </>
   );
 }
 
-export function SkillsSection({ app }: { app: AppState }) {
-  return <SkillList app={app} kind="skill" />;
+/** "12 KB · 3 files"; an agent is one file. */
+const sizeOf = (s: Skill) => (s.kind === 'agent' ? formatSize(s.size) : `${formatSize(s.size)} · ${s.files} ${s.files === 1 ? 'file' : 'files'}`);
+
+function Allowed({ s }: { s: Skill }) {
+  return (
+    <span class={`mcp-tools ${s.kind}-allowed`}>
+      Runs without asking: <span class="mono">{s.allowed_tools.join(', ')}</span>
+    </span>
+  );
 }
 
-export function AgentsSection({ app }: { app: AppState }) {
-  return <SkillList app={app} kind="agent" />;
-}
-
-/** The section of one kind. Its class names start with the kind (`skill-row`, `agent-row`). */
-function SkillList({ app, kind }: { app: AppState; kind: Kind }) {
+/** The section of one kind. `list`: the hub's skills and agents, loaded with Settings (`null`
+ *  until they come); `setList` changes it for the summaries beside the sections' names as well;
+ *  `loadError`: why the hub did not give them. Its class names start with the kind
+ *  (`skill-row`, `agent-row`). */
+export function SkillsSection({
+  app,
+  kind,
+  list,
+  setList,
+  loadError,
+  phone,
+}: {
+  app: AppState;
+  kind: Kind;
+  list: Skill[] | null;
+  setList: (f: StateUpdater<Skill[] | null>) => void;
+  loadError: string | null;
+  phone?: boolean;
+}) {
   const word = WORD[kind];
-  const [skills, setSkills] = useState<Skill[] | null>(null);
+  const skills = list?.filter((s) => s.kind === kind) ?? null;
+  const rows = useOpenRows();
   // The skill whose projects are being chosen.
   const [picking, setPicking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -93,15 +112,8 @@ function SkillList({ app, kind }: { app: AppState; kind: Kind }) {
   const zip = useRef<HTMLInputElement>(null);
   const agentFile = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    loadSkills(app, kind).then(setSkills, (e) => {
-      setSkills([]);
-      if (e instanceof ApiError) setError(e.message);
-    });
-  }, [app, kind]);
-
   const put = (s: Skill) =>
-    setSkills((cur) => [...(cur ?? []).filter((x) => x.id !== s.id), s].sort((a, b) => a.name.localeCompare(b.name)));
+    setList((cur) => [...(cur ?? []).filter((x) => x.id !== s.id), s].sort((a, b) => a.name.localeCompare(b.name)));
 
   const upload = async (send: () => Promise<{ skill: Skill; replaced: boolean }>) => {
     setError(null);
@@ -136,6 +148,7 @@ function SkillList({ app, kind }: { app: AppState; kind: Kind }) {
     if (file) void upload(() => app.api.uploadAgent(file));
   };
 
+  // The hub cannot bring a deleted one back: asked first, no Undo.
   const remove = async (s: Skill) => {
     const gone = kind === 'agent' ? 'Sessions get it no more' : 'Agents get it no more';
     if (!confirm(`Delete the ${word.one} “${s.name}”? ${gone} from their next start.`)) return;
@@ -143,7 +156,7 @@ function SkillList({ app, kind }: { app: AppState; kind: Kind }) {
     setDone(null);
     try {
       await app.api.deleteSkill(s.id);
-      setSkills((cur) => (cur ?? []).filter((x) => x.id !== s.id));
+      setList((cur) => (cur ?? []).filter((x) => x.id !== s.id));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -159,80 +172,32 @@ function SkillList({ app, kind }: { app: AppState; kind: Kind }) {
     }
   };
 
+  const projectsOf = (s: Skill) =>
+    s.all_projects ? 'All projects' : s.project_ids.length ? s.project_ids.map((id) => nameOfProject(app, id)).join(', ') : 'No project yet';
+
+  const shownError = error ?? loadError;
   return (
     <>
-      <h2>{word.title}</h2>
-      {kind === 'agent' ? (
-        <p class="muted">
-          Agents your projects’ sessions get on every worker whose environment has <code>hub_skills = true</code>, named
-          hqc:&lt;name&gt; (a subagent is called by that name; <code>"agent": "&lt;name&gt;"</code> in Claude Code’s settings finds
-          it); a change reaches a session at its next start.
-        </p>
-      ) : (
-        <p class="muted">
-          Skills the agents of your projects get on every worker whose environment has <code>hub_skills = true</code>; a change
-          reaches an agent at its next start.
-        </p>
-      )}
-      {skills && skills.length > 0 && (
-        <ul class={`plain-list mcp-list ${kind}-list`}>
-          {skills.map((s) => (
-            <li key={s.id} class={`mcp-row ${kind}-row`}>
-              <div class="mcp-head">
-                <span class={`mcp-name mono ${kind}-name`}>{s.name}</span>
-              </div>
-              <SkillInfo s={s} />
-              {picking === s.id ? (
-                <ProjectPicker app={app} skill={s} onSave={(all, ids) => saveProjects(s, all, ids)} onCancel={() => setPicking(null)} />
-              ) : (
-                <>
-                  <span class={`mcp-meta ${kind}-projects`}>
-                    {s.all_projects
-                      ? 'All projects'
-                      : s.project_ids.length
-                        ? s.project_ids.map((id) => nameOfProject(app, id)).join(', ')
-                        : 'No project yet'}
-                  </span>
-                  <div class="row mcp-buttons">
-                    <button type="button" class={`btn btn-small btn-${kind}-projects`} onClick={() => setPicking(s.id)}>
-                      Projects
-                    </button>
-                    <button type="button" class={`btn btn-small btn-revoke btn-delete-${kind}`} onClick={() => remove(s)}>
-                      Delete
-                    </button>
-                  </div>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {kind === 'agent' ? (
-        <>
-          <div class="row mcp-buttons">
-            <button type="button" class="btn btn-upload-agent" disabled={busy} onClick={() => agentFile.current?.click()}>
-              Upload .md
-            </button>
-          </div>
-          <input
-            ref={agentFile}
-            type="file"
-            name="agent_file"
-            hidden
-            accept=".md,text/markdown"
-            onChange={(e) => pickedAgent(e.currentTarget as HTMLInputElement)}
-          />
-        </>
-      ) : (
-        <>
-          <div class="row mcp-buttons">
-            <button type="button" class="btn btn-upload-skill-folder" disabled={busy} onClick={() => folder.current?.click()}>
+      <ListHead count={skills ? (skills.length ? String(skills.length) : 'none') : undefined}>
+        {kind === 'agent' ? (
+          <button type="button" class="btn btn-small btn-upload-agent" disabled={busy} onClick={() => agentFile.current?.click()}>
+            Upload .md
+          </button>
+        ) : (
+          <>
+            <button type="button" class="btn btn-small btn-upload-skill-folder" disabled={busy} onClick={() => folder.current?.click()}>
               Upload folder
             </button>
-            <button type="button" class="btn btn-upload-skill-zip" disabled={busy} onClick={() => zip.current?.click()}>
+            <button type="button" class="btn btn-small btn-upload-skill-zip" disabled={busy} onClick={() => zip.current?.click()}>
               Upload .zip
             </button>
-          </div>
+          </>
+        )}
+      </ListHead>
+      {kind === 'agent' ? (
+        <input ref={agentFile} type="file" name="agent_file" hidden accept=".md,text/markdown" onChange={(e) => pickedAgent(e.currentTarget as HTMLInputElement)} />
+      ) : (
+        <>
           <input
             ref={folder}
             type="file"
@@ -258,7 +223,56 @@ function SkillList({ app, kind }: { app: AppState; kind: Kind }) {
           {done}
         </div>
       )}
-      {error && <div class={`error-text ${kind}-error`}>{error}</div>}
+      {skills && skills.length === 0 && <p class="list-empty">{word.none}</p>}
+      {skills && skills.length > 0 && (
+        <div class={`lrows ${kind}-list`}>
+          {skills.map((s) => (
+            <ListRow
+              key={s.id}
+              open={rows.isOpen(s.id)}
+              onToggle={() => rows.toggle(s.id)}
+              label={s.name}
+              cls={`${kind}-row`}
+              head={
+                phone ? (
+                  <span class="lrow-text lrow-lines">
+                    <span class={`skill-name mono ${kind}-name`}>{s.name}</span>
+                    {s.description && <span class="lrow-line2 skill-desc">{s.description}</span>}
+                  </span>
+                ) : (
+                  <span class="lrow-text skill-text">
+                    <span class={`skill-name mono ${kind}-name`}>{s.name}</span>
+                    {s.description && <span class="skill-desc">{s.description}</span>}
+                  </span>
+                )
+              }
+            >
+              {s.description && <p class={`skill-full ${kind}-description`}>{s.description}</p>}
+              <div class={`lrow-line ${kind}-projects`}>
+                {sizeOf(s)} · {projectsOf(s)}
+              </div>
+              {s.allowed_tools.length > 0 && (
+                <div class="lrow-line">
+                  <Allowed s={s} />
+                </div>
+              )}
+              {picking === s.id ? (
+                <ProjectPicker app={app} skill={s} onSave={(all, ids) => saveProjects(s, all, ids)} onCancel={() => setPicking(null)} />
+              ) : (
+                <div class="lrow-actions">
+                  <button type="button" class={`btn btn-small btn-ghost btn-${kind}-projects`} onClick={() => setPicking(s.id)}>
+                    Projects
+                  </button>
+                  <button type="button" class={`btn btn-small btn-ghost lrow-delete btn-delete-${kind}`} onClick={() => void remove(s)}>
+                    Delete
+                  </button>
+                </div>
+              )}
+            </ListRow>
+          ))}
+        </div>
+      )}
+      {shownError && <div class={`error-text ${kind}-error`}>{shownError}</div>}
     </>
   );
 }
@@ -334,7 +348,7 @@ function ProjectBlock({ app, projectId, kind }: { app: AppState; projectId: stri
   const word = WORD[kind];
   const [skills, setSkills] = useState<Skill[] | null>(null);
   useEffect(() => {
-    loadSkills(app, kind).then(setSkills, () => setSkills(null));
+    loadSkills(app).then((list) => setSkills(list.filter((s) => s.kind === kind)), () => setSkills(null));
   }, [app, kind]);
   if (!skills || skills.length === 0) return null;
   const mine = skillsOf(skills, projectId);
@@ -345,7 +359,7 @@ function ProjectBlock({ app, projectId, kind }: { app: AppState; projectId: stri
         {kind === 'agent'
           ? 'Agents this project’s sessions get, as hqc:<name> (a subagent is called by that name). '
           : 'Skills this project’s agents get, as hqc:<name>. '}
-        They are uploaded and given to projects in <a href="#/settings">Settings → {word.title}</a>.
+        They are uploaded and given to projects in <a href={`#/settings/${kind}s`}>Settings → {word.title}</a>.
       </p>
       {mine.length === 0 ? (
         <p class="empty-inline">None for this project.</p>

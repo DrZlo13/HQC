@@ -123,8 +123,9 @@ export function RailRun({ rate, quiet }: { rate: number; quiet?: boolean }) {
  *  another project, ringed while it is over it, moves the session there. The search
  *  (its magnifier, or ⌘K / Ctrl+K) finds projects by name, archived ones too: with the names
  *  on (the Compact look) the field takes the place of "HQC" and the list shrinks to
- *  the matches; with tiles the bar opens 290 px wide over the column, with the names. */
-export function ProjectRail({ app }: { app: AppState }) {
+ *  the matches; with tiles the bar opens 290 px wide over the column, with the names.
+ *  `settings`: Settings are open, their button is marked and no project is. */
+export function ProjectRail({ app, settings = false }: { app: AppState; settings?: boolean }) {
   useSubscription((fn) => app.onChange(fn), [app]);
   const [error, setError] = useState<string | null>(null);
   const names = app.lookName() === 'compact';
@@ -475,7 +476,8 @@ export function ProjectRail({ app }: { app: AppState }) {
             const running = waiting === 0 && works;
             const unread = waiting === 0 && !running && app.projectUnread(p.id);
             const title = works ? runningTitle(name, app.projectAgents(p.id), app.projectRate(p.id)) : name;
-            const on = p.id === current;
+            // While Settings are open their button is the current place, no project.
+            const on = !settings && p.id === current;
             // A row keeps the icon on its color and puts the name after it; a tile is the icon.
             const face = names ? (
               <>
@@ -558,7 +560,13 @@ export function ProjectRail({ app }: { app: AppState }) {
       {inPlace && hint}
       <div class="rail-foot">
         {names && actions}
-        <a class="rail-btn" href="#/settings" aria-label="Settings" title="Settings">
+        <a
+          class={`rail-btn ${settings ? 'is-current' : ''}`}
+          href="#/settings"
+          aria-label="Settings"
+          aria-current={settings ? 'page' : undefined}
+          title="Settings"
+        >
           <IconSettings size={18} />
         </a>
         {email && (

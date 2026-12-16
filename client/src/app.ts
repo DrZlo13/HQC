@@ -38,8 +38,10 @@ import { HubSocket, hubSocketUrl, type ConnState } from './ws';
 import { KEY_ACTIONS, defaultKey, keepKeys, sameKey, storedKeys, type Key, type KeyAction } from './keys';
 import { keepWebSearch, storedWebSearch, type WebSearch } from './websearch';
 
-/** How long "Archived «…» · Undo" stays before the archive goes to the hub (T50). */
-export const ARCHIVE_UNDO_MS = 5000;
+/** How long an Undo is offered: "Archived «…» · Undo" of a session, whose archive goes to the
+ *  hub when it ends (T50), and of a project; "Deleted «…» · Undo" of an item of a list of
+ *  Settings. */
+export const UNDO_MS = 5000;
 
 /** A new session not on the hub yet (`#/p/<project>/new`): the project and what its chips
  *  chose; absent fields are the defaults (the project's default workspace, the worker's
@@ -296,7 +298,7 @@ export class AppState {
    *  orders a new one: a refused archive goes back to its place in it, whatever was archived,
    *  restored or reordered while the refusal was on its way. */
   private hubBar: string[] = [];
-  /** A project archived here a moment ago: "Archived «…» · Undo" for `ARCHIVE_UNDO_MS`. */
+  /** A project archived here a moment ago: "Archived «…» · Undo" for `UNDO_MS`. */
   projectUndo: string | null = null;
   private projectUndoTimer: ReturnType<typeof setTimeout> | undefined;
   /** The last archive or restore of a project on its way: the next one waits for it, so an
@@ -974,7 +976,7 @@ export class AppState {
   }
 
   /** Archives a project at once, no question: off the bar, the open one gives its place to the
-   *  personal project, "Archived «…» · Undo" for `ARCHIVE_UNDO_MS`. Its sessions stay as they
+   *  personal project, "Archived «…» · Undo" for `UNDO_MS`. Its sessions stay as they
    *  are. A refusal of the hub puts it back on the bar. */
   archiveProject(id: string): void {
     const p = this.projects.get(id);
@@ -990,7 +992,7 @@ export class AppState {
     this.projectUndoTimer = setTimeout(() => {
       this.projectUndo = null;
       this.changed();
-    }, ARCHIVE_UNDO_MS);
+    }, UNDO_MS);
     this.changed();
     this.projectArchiving = this.projectArchiving.then(() =>
       this.api.archiveProject(id).then(
@@ -1313,7 +1315,7 @@ export class AppState {
   archiveLater(s: SessionInfo): void {
     this.commitArchive();
     this.pendingArchive = { id: s.id, title: s.title || s.slug };
-    this.archiveTimer = setTimeout(() => this.commitArchive(), ARCHIVE_UNDO_MS);
+    this.archiveTimer = setTimeout(() => this.commitArchive(), UNDO_MS);
     this.changed();
   }
 

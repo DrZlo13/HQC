@@ -93,12 +93,13 @@ it('Settings has one Look switch next to the theme; a pick goes to the hub as `P
   app.me = ME;
   root = document.createElement('div');
   document.body.appendChild(root);
-  await act(async () => render(<Settings app={app} />, root));
-  const heads = [...root.querySelectorAll('.page-body h2')].map((h) => h.textContent);
+  await act(async () => render(<Settings app={app} section="appearance" />, root));
+  const heads = [...root.querySelectorAll('.setting-label')].map((h) => h.textContent);
   expect(heads.slice(0, 2)).toEqual(['Theme', 'Look']);
   expect(heads).not.toContain('Feed');
-  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.329).
-  expect(root.querySelector('input[type=checkbox]:not([name=agent-reactions-enabled]):not([name=task-tools])')).toBeNull();
+  expect(root.querySelector('input[type=checkbox]')).toBeNull();
+  // One line under the switch tells what the chosen look does.
+  expect(root.querySelector('.setting-hint')!.textContent).toMatch(/^Spacious: /);
   const group = root.querySelector('[role=group][aria-label=Look]')!;
   const pick = (label: string) => [...group.querySelectorAll('button')].find((b) => b.textContent === label)!;
   expect([...group.querySelectorAll('button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([
@@ -110,8 +111,9 @@ it('Settings has one Look switch next to the theme; a pick goes to the hub as `P
   await until('the hub answered', () => app.lookName() === 'compact');
   expect(sent).toEqual([{ method: 'PATCH', url: '/api/me', body: { look: 'compact' } }]);
   // App draws Settings again on the change.
-  await act(async () => render(<Settings app={app} />, root));
+  await act(async () => render(<Settings app={app} section="appearance" />, root));
   expect(pick('Compact').getAttribute('aria-pressed')).toBe('true');
+  expect(root.querySelector('.setting-hint')!.textContent).toMatch(/^Compact: /);
   // The one already on is not sent again.
   await act(async () => pick('Compact').click());
   expect(sent).toHaveLength(1);

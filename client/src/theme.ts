@@ -172,10 +172,15 @@ export function cardTheme(projectColor: string, base: Theme = 'warm'): Record<st
   };
 }
 
-/** The looks as the Settings page offers them (SPEC §3 User), the same on every device. */
-export const LOOKS: { id: LookName; label: string }[] = [
-  { id: 'compact', label: 'Compact' },
-  { id: 'spacious', label: 'Spacious' },
+/** The looks as the Settings page offers them (SPEC §3 User), the same on every device; `hint`
+ *  is the line under the switch while the look is the chosen one. */
+export const LOOKS: { id: LookName; label: string; hint: string }[] = [
+  { id: 'compact', label: 'Compact', hint: 'Compact: the feed across the whole chat column, your messages on the left, a line per session.' },
+  {
+    id: 'spacious',
+    label: 'Spacious',
+    hint: 'Spacious: the feed at most 780 px wide, your messages as bubbles on the right, two lines per session.',
+  },
 ];
 
 /** The root classes of the Compact look, read by styles.css: the feed across the whole chat
@@ -186,10 +191,11 @@ export const LOOKS: { id: LookName; label: string }[] = [
  *  has none of them. */
 const COMPACT_CLASSES = ['feed-wide', 'feed-column', 'font-system', 'rail-names', 'list-compact'] as const;
 
-/** The thinking looks as the Settings page offers them (SPEC §3 User), the same on every device. */
-export const THINKING_LOOKS: { id: FeedThinking; label: string }[] = [
-  { id: 'separate', label: 'Separate' },
-  { id: 'folded', label: 'Folded' },
+/** The thinking looks as the Settings page offers them (SPEC §3 User), the same on every device;
+ *  `hint` as for `LOOKS`. */
+export const THINKING_LOOKS: { id: FeedThinking; label: string; hint: string }[] = [
+  { id: 'separate', label: 'Separate', hint: 'Separate: each thinking on a line of its own, between the tool calls.' },
+  { id: 'folded', label: 'Folded', hint: 'Folded: the tool calls between the agent’s texts fold into one run, its thinking inside.' },
 ];
 
 /** What stays on this device whatever the look. */

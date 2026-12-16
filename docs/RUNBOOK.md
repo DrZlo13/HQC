@@ -1213,7 +1213,7 @@ hqc-worker enroll https://hqc.example.com
 ```
 
 Open the link (from a phone or laptop, logged in through Access) and confirm the code, or
-in the client go to "Settings" → "Confirm a worker code" and type the code by hand (case and hyphen
+in the client go to "Settings" → "Workers" → "Enroll a machine" and type the code by hand (case and hyphen
 do not matter). Before the "Confirm" button the client shows the machine name, OS, request time
 and country (from Cloudflare): if this is not your machine and not an `enroll` you have just
 started, do not confirm; the link may have been sent to you. The code lives for 10 minutes. After

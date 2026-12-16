@@ -3139,7 +3139,7 @@ describe('quick messages', () => {
     expect(items().map((i) => i.getAttribute('title'))).toEqual(MESSAGES);
     expect($('.quick-edit')!.textContent).toBe('Edit quick messages: all projects · this project');
     expect([...root.querySelectorAll('.quick-edit a')].map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['all projects', '#/settings'],
+      ['all projects', '#/settings/messages'],
       ['this project', '#/p/p1/settings'],
     ]);
     await open();
@@ -3343,7 +3343,7 @@ describe('quick messages', () => {
     expect(items()).toEqual([]);
     expect($('.quick-edit')!.textContent).toBe('No quick messages yet — add them in Settings or in project settings');
     expect([...root.querySelectorAll('.quick-edit a')].map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Settings', '#/settings'],
+      ['Settings', '#/settings/messages'],
       ['project settings', '#/p/p1/settings'],
     ]);
   });

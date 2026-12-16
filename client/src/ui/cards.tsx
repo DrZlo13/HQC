@@ -810,7 +810,7 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
           <IconWarn />
         </span>
         <Markdown text={p.text} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
-        <a class="btn btn-small line-sign-in" href="#/settings">
+        <a class="btn btn-small line-sign-in" href="#/settings/workers">
           Sign in
         </a>
       </Line>

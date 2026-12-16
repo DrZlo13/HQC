@@ -67,8 +67,8 @@ it('Settings has a Thinking switch after the Look; a pick goes to the hub as `PA
   app.me = ME;
   root = document.createElement('div');
   document.body.appendChild(root);
-  await act(async () => render(<Settings app={app} />, root));
-  const heads = [...root.querySelectorAll('.page-body h2')].map((h) => h.textContent);
+  await act(async () => render(<Settings app={app} section="appearance" />, root));
+  const heads = [...root.querySelectorAll('.setting-label')].map((h) => h.textContent);
   expect(heads.slice(0, 3)).toEqual(['Theme', 'Look', 'Thinking']);
   const group = root.querySelector('[role=group][aria-label=Thinking]')!;
   const pick = (label: string) => [...group.querySelectorAll('button')].find((b) => b.textContent === label)!;
@@ -80,7 +80,7 @@ it('Settings has a Thinking switch after the Look; a pick goes to the hub as `PA
   await until('the hub answered', () => app.thinkingName() === 'folded');
   expect(sent).toEqual([{ method: 'PATCH', url: '/api/me', body: { thinking: 'folded' } }]);
   // The one already on is not sent again.
-  await act(async () => render(<Settings app={app} />, root));
+  await act(async () => render(<Settings app={app} section="appearance" />, root));
   expect(pick('Folded').getAttribute('aria-pressed')).toBe('true');
   await act(async () => pick('Folded').click());
   expect(sent).toHaveLength(1);

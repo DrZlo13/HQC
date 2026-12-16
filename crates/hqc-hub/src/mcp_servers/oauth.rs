@@ -708,7 +708,7 @@ fn page(title: &str, text: &str) -> Response {
     Html(format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
          <title>{t}</title><body style=\"font-family:system-ui;padding:24px\"><h1>{t}</h1>\
-         <p>{x}</p><p><a href=\"/#/settings\">Back to hqc</a></p>",
+         <p>{x}</p><p><a href=\"/#/settings/mcp\">Back to hqc</a></p>",
         t = esc(title),
         x = esc(text)
     ))

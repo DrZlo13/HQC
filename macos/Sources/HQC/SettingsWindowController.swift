@@ -107,7 +107,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         shortcutRow.alignment = .firstBaseline
         shortcutRow.translatesAutoresizingMaskIntoConstraints = false
         let shortcutsNote = NSTextField(wrappingLabelWithString:
-            "Works from any app. The keys of the other File and Go items are the client's: its Settings ▸ Keys.")
+            "Works from any app. The keys of the other File and Go items are the client's: its Settings ▸ This device ▸ Keys.")
         shortcutsNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         shortcutsNote.textColor = .secondaryLabelColor
         shortcutsNote.translatesAutoresizingMaskIntoConstraints = false

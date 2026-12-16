@@ -32,13 +32,14 @@ extension MenuAction {
     // disabled until the client has loaded the user), checking every 100 ms for up to 5 s.
     // Where the button is absent the script first brings the live list back, each step at most
     // once, and waits for the list's button: it leaves the column's archive mode, slides the list
-    // out in a narrow window ("Sessions" in the chat header), leaves the search page, or follows
-    // the page's "Back to sessions" link (the phone layout's chat, Project settings). Resolves to
-    // whether it clicked.
+    // out in a narrow window ("Sessions" in the chat header), leaves the search page, goes up from
+    // a section of Settings to their list in a narrow window ("Back to Settings"), or follows the
+    // page's "Back to sessions" link (the phone layout's chat, Project settings, Settings).
+    // Resolves to whether it clicked.
     private static let newSessionScript = """
         return await new Promise((resolve) => {
           const started = Date.now();
-          let leftArchive = false, slidOut = false, leftSearch = false, wentBack = false;
+          let leftArchive = false, slidOut = false, leftSearch = false, wentUp = false, wentBack = false;
           const check = () => {
             const b = document.querySelector('button.btn-new-session');
             if (b && !b.disabled) { b.click(); resolve(true); return; }
@@ -46,10 +47,12 @@ extension MenuAction {
               const archive = document.querySelector('button.btn-archive-back');
               const toggle = document.querySelector('button.btn-sessions');
               const search = document.querySelector('a.sp-back');
+              const up = document.querySelector('a[aria-label="Back to Settings"]');
               const back = document.querySelector('a[aria-label="Back to sessions"]:not(.requests-screen *)');
               if (archive && !leftArchive) { archive.click(); leftArchive = true; }
               else if (toggle && !slidOut) { toggle.click(); slidOut = true; }
               else if (!toggle && search && !leftSearch) { search.click(); leftSearch = true; }
+              else if (!toggle && up && !wentUp) { up.click(); wentUp = true; }
               else if (!toggle && back && !wentBack) { back.click(); wentBack = true; }
             }
             if (Date.now() - started >= 5000) { resolve(false); }

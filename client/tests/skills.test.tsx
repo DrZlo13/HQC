@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// T69 (iteration 8, SPEC 0.245): Settings → Skills (the list, the upload of a folder or a
-// `.zip`, the projects, Delete) and the skills a project's settings list. The chat's `/` menu
+// T69 (iteration 8, SPEC 0.245): Settings → Skills (the rows, the upload of a folder or a
+// `.zip`, the projects and Delete in an opened row) and the skills a project's settings list. The chat's `/` menu
 // matching `hqc:<name>` by `<name>`: chat.test.tsx. The same list holds the owner's agents
 // (`kind: 'agent'`): Settings → Agents and the agents of a project's settings.
 
@@ -10,7 +10,7 @@ import { act } from 'preact/test-utils';
 import { Api, ApiError, type SkillUpload } from '../src/api';
 import type { AppState } from '../src/app';
 import { parseSkill, type Project, type Skill } from '../src/proto';
-import { AgentsSection, ProjectAgents, ProjectSkills, SkillsSection, folderUpload } from '../src/ui/Skills';
+import { ProjectAgents, ProjectSkills, folderUpload } from '../src/ui/Skills';
 import { Settings } from '../src/ui/Settings';
 import { defaultKey, type KeyAction } from '../src/keys';
 import { WEB_SEARCHES } from '../src/websearch';
@@ -65,15 +65,29 @@ const ARCHITECT: Skill = {
 };
 const REVIEWER: Skill = { ...ARCHITECT, id: 'a2', name: 'reviewer', description: undefined, all_projects: true, project_ids: [] };
 
+/** An app Settings can show; it loads the workers and the MCP servers too. */
 function stubApp(api: Partial<Api>) {
   return {
-    api,
+    api: { workers: vi.fn(async () => []), mcpServers: vi.fn(async () => ({ servers: [], local: [] })), ...api },
     sortedProjects: () => [P1, P2],
     project: (id: string) => [P1, P2].find((p) => p.id === id),
+    me: { email: 'me@example.com' },
+    theme: () => 'warm',
+    lookName: () => 'spacious',
+    thinkingName: () => 'separate',
+    newSessionProject: () => undefined,
+    webSearch: WEB_SEARCHES[0],
+    providers: [],
+    deviceUser: () => undefined,
+    forgetDevice: async () => {},
+    keyFor: (a: KeyAction) => defaultKey(a),
+    setKey: () => {},
   } as unknown as AppState;
 }
 
-async function mount(app: AppState, node = <SkillsSection app={app} />) {
+const agentsOf = (app: AppState) => <Settings app={app} section="agents" />;
+
+async function mount(app: AppState, node = <Settings app={app} section="skills" />) {
   root = document.createElement('div');
   document.body.appendChild(root);
   await act(async () => render(node, root));
@@ -91,6 +105,8 @@ async function click(el: Element | null) {
   await act(async () => (el as HTMLElement).click());
   await act(() => new Promise((r) => setTimeout(r, 0)));
 }
+/** Opens a row: its projects, Delete and what it is in full are there. */
+const openRow = (row: Element) => click(row.querySelector('.lrow-chevron'));
 
 /** A file picked in a folder: `rel` is its `webkitRelativePath`. */
 function fileAt(rel: string, text = 'x'): File {
@@ -107,47 +123,47 @@ async function pick(name: string, files: File[]) {
   await act(() => new Promise((r) => setTimeout(r, 0)));
 }
 
-it('lists the skills with their size, files, allowed tools and projects', async () => {
+it('lists the skills by name and description; opened, with their size, files, allowed tools and projects', async () => {
   await mount(stubApp({ skills: vi.fn(async () => [BENCH, NOTES]) }));
-  expect($('h2')!.textContent).toBe('Skills');
-  expect($('p.muted')!.textContent).toContain('hub_skills = true');
+  expect($('.settings-page h1')!.textContent).toBe('Skills');
+  expect($('.list-count')!.textContent).toBe('2');
+  // How a machine takes the hub's skills is not this page's to tell.
+  expect(root.textContent).not.toContain('hub_skills');
   expect(names()).toEqual(['bench', 'release-notes']);
   const [b, n] = rows();
+  expect(b.querySelector('.skill-desc')!.textContent).toBe('Runs the benchmarks.');
+  expect(b.querySelector('.lrow-body')).toBeNull();
+  await openRow(b);
+  await openRow(n);
   expect(b.querySelector('.skill-description')!.textContent).toBe('Runs the benchmarks.');
-  expect(b.querySelector('.skill-size')!.textContent).toBe('5.2 KB · 2 files');
+  expect(b.querySelector('.skill-projects')!.textContent).toBe('5.2 KB · 2 files · All projects');
   expect(b.querySelector('.skill-allowed')!.textContent).toBe('Runs without asking: Bash(cargo bench:*), Read');
-  expect(b.querySelector('.skill-projects')!.textContent).toBe('All projects');
+  expect(n.querySelector('.skill-desc')).toBeNull();
   expect(n.querySelector('.skill-description')).toBeNull();
   expect(n.querySelector('.skill-allowed')).toBeNull();
-  expect(n.querySelector('.skill-size')!.textContent).toBe('900 B · 1 file');
-  expect(n.querySelector('.skill-projects')!.textContent).toBe('kiln');
+  expect(n.querySelector('.skill-projects')!.textContent).toBe('900 B · 1 file · kiln');
   // The two ways to upload.
   expect($<HTMLInputElement>('input[name="skill_folder"]')!.hasAttribute('webkitdirectory')).toBe(true);
   expect($<HTMLInputElement>('input[name="skill_zip"]')!.accept).toBe('.zip,application/zip');
 });
 
 it('is a section of Settings, after MCP servers', async () => {
-  const app = {
-    ...stubApp({ skills: vi.fn(async () => [BENCH, ARCHITECT]), mcpServers: vi.fn(async () => ({ servers: [], local: [] })), workers: vi.fn(async () => []) }),
-    me: { email: 'me@example.com' },
-    theme: () => 'warm',
-    lookName: () => 'spacious',
-    thinkingName: () => 'separate',
-    newSessionProject: () => undefined,
-    webSearch: WEB_SEARCHES[0],
-    providers: [],
-    deviceUser: () => undefined,
-    forgetDevice: async () => {},
-    keyFor: (a: KeyAction) => defaultKey(a),
-    setKey: () => {},
-  } as unknown as AppState;
+  const app = stubApp({ skills: vi.fn(async () => [BENCH, ARCHITECT]) });
   await mount(app, <Settings app={app} />);
-  const heads = $$('h2').map((h) => h.textContent);
+  const heads = $$('.settings-list-row .settings-name').map((h) => h.textContent);
   expect(heads.indexOf('Skills')).toBe(heads.indexOf('MCP servers') + 1);
   expect(heads.indexOf('Agents')).toBe(heads.indexOf('Skills') + 1);
-  // Each section shows its own kind of the one list.
+  // Each section counts and shows its own kind of the one list, read once.
+  const summary = (name: string) => $$('.settings-list-row').find((r) => r.querySelector('.settings-name')!.textContent === name)!.querySelector('.settings-summary')!.textContent;
+  expect([summary('Skills'), summary('Agents')]).toEqual(['1', '1']);
+  render(null, root);
+  await mount(app);
   expect(names()).toEqual(['bench']);
+  expect(agentRows()).toHaveLength(0);
+  render(null, root);
+  await mount(app, agentsOf(app));
   expect(agentNames()).toEqual(['architect']);
+  expect(rows()).toHaveLength(0);
 });
 
 it('a folder goes as its files, paths without the folder, the junk left out', async () => {
@@ -179,7 +195,8 @@ it('a .zip goes as one part, named after the file; a skill of that name is repla
   expect(u.name).toBe('bench');
   expect($('.skill-status')!.textContent).toBe('Replaced bench');
   expect(names()).toEqual(['bench', 'release-notes']);
-  expect(rows()[0].querySelector('.skill-size')!.textContent).toBe('6.8 KB · 2 files');
+  await openRow(rows()[0]);
+  expect(rows()[0].querySelector('.skill-projects')!.textContent).toBe('6.8 KB · 2 files · All projects');
 });
 
 it('holds the reload while a skill is being uploaded, also after the section is left, and lets it go when the hub answered', async () => {
@@ -253,6 +270,7 @@ it('folderUpload takes the name from the folder and keeps nested paths', () => {
 it('the project picker sends the chosen projects', async () => {
   const updateSkill = vi.fn(async (_: string, f: { all_projects?: boolean; project_ids?: string[] }) => ({ ...BENCH, ...f }) as Skill);
   await mount(stubApp({ skills: vi.fn(async () => [BENCH]), updateSkill }));
+  await openRow(rows()[0]);
   await click($('.btn-skill-projects'));
   const all = $<HTMLInputElement>('input[name="skill_all_projects"]')!;
   expect(all.checked).toBe(true);
@@ -261,20 +279,21 @@ it('the project picker sends the chosen projects', async () => {
   await click($('.btn-save-skill'));
   expect(updateSkill).toHaveBeenCalledWith('k1', { all_projects: false, project_ids: ['p2'] });
   expect($('.skill-projects-form')).toBeNull();
-  expect(rows()[0].querySelector('.skill-projects')!.textContent).toBe('hqc');
+  expect(rows()[0].querySelector('.skill-projects')!.textContent).toBe('5.2 KB · 2 files · hqc');
 
   // Back to all projects.
   await click($('.btn-skill-projects'));
   await click($('input[name="skill_all_projects"]'));
   await click($('.btn-save-skill'));
   expect(updateSkill).toHaveBeenLastCalledWith('k1', { all_projects: true, project_ids: [] });
-  expect(rows()[0].querySelector('.skill-projects')!.textContent).toBe('All projects');
+  expect(rows()[0].querySelector('.skill-projects')!.textContent).toBe('5.2 KB · 2 files · All projects');
 });
 
 it('deletes a skill after a confirmation', async () => {
   const deleteSkill = vi.fn(async () => {});
   await mount(stubApp({ skills: vi.fn(async () => [BENCH, NOTES]), deleteSkill }));
   vi.stubGlobal('confirm', () => false);
+  await openRow(rows()[1]);
   await click(rows()[1].querySelector('.btn-delete-skill'));
   expect(deleteSkill).not.toHaveBeenCalled();
   const confirm = vi.fn(() => true);
@@ -291,7 +310,7 @@ it("a project's settings list the skills it gets", async () => {
   expect($('h2')!.textContent).toBe('Skills');
   expect(names()).toEqual(['bench', 'release-notes']);
   expect(rows()[0].textContent).toContain('all projects');
-  expect($('a[href="#/settings"]')!.textContent).toBe('Settings → Skills');
+  expect($('a[href="#/settings/skills"]')!.textContent).toBe('Settings → Skills');
   expect($$('button')).toHaveLength(0);
   render(null, root);
 
@@ -316,23 +335,21 @@ it('Skills lists the skills only, of a list that holds agents too', async () => 
   expect(agentRows()).toHaveLength(0);
 });
 
-it('lists the agents with their size, description and projects, and no file count', async () => {
+it('lists the agents by name and description; opened, with their size and projects, and no file count', async () => {
   const app = stubApp({ skills: vi.fn(async () => [BENCH, ARCHITECT, REVIEWER]) });
-  await mount(app, <AgentsSection app={app} />);
-  expect($('h2')!.textContent).toBe('Agents');
-  const text = $('p.muted')!.textContent!;
-  expect(text).toContain('hub_skills = true');
-  expect(text).toContain('hqc:<name>');
-  expect(text).toContain('"agent": "<name>"');
+  await mount(app, agentsOf(app));
+  expect($('.settings-page h1')!.textContent).toBe('Agents');
+  for (const word of ['hub_skills', 'hqc:', '"agent"']) expect(root.textContent).not.toContain(word);
   expect(agentNames()).toEqual(['architect', 'reviewer']);
-  expect(names()).toEqual([]);
+  expect(rows()).toEqual([]);
   const [a, r] = agentRows();
+  await openRow(a);
+  await openRow(r);
   expect(a.querySelector('.agent-description')!.textContent).toBe('Plans a change.');
-  expect(a.querySelector('.agent-size')!.textContent).toBe('2.3 KB');
   expect(a.querySelector('.agent-allowed')).toBeNull();
-  expect(a.querySelector('.agent-projects')!.textContent).toBe('hqc');
+  expect(a.querySelector('.agent-projects')!.textContent).toBe('2.3 KB · hqc');
   expect(r.querySelector('.agent-description')).toBeNull();
-  expect(r.querySelector('.agent-projects')!.textContent).toBe('All projects');
+  expect(r.querySelector('.agent-projects')!.textContent).toBe('2.3 KB · All projects');
   const input = $<HTMLInputElement>('input[name="agent_file"]')!;
   expect(input.accept).toBe('.md,text/markdown');
   expect($('.btn-upload-agent')!.textContent).toBe('Upload .md');
@@ -343,7 +360,7 @@ it('an agent goes up as the picked .md file, and holds the reload meanwhile', as
   let answer!: () => void;
   const uploadAgent = vi.fn((_: File) => new Promise<{ skill: Skill; replaced: boolean }>((r) => (answer = () => r({ skill: ARCHITECT, replaced: false }))));
   const app = stubApp({ skills: vi.fn(async () => [REVIEWER]), uploadAgent });
-  await mount(app, <AgentsSection app={app} />);
+  await mount(app, agentsOf(app));
   const md = new File(['---\nname: architect\n---\n'], 'architect.md', { type: 'text/markdown' });
   await reloadIs(true);
   await pick('agent_file', [md]);
@@ -360,11 +377,12 @@ it('an agent goes up as the picked .md file, and holds the reload meanwhile', as
 it('an agent of a name the owner has is replaced', async () => {
   const uploadAgent = vi.fn(async (_: File) => ({ skill: { ...ARCHITECT, size: 3000 }, replaced: true }));
   const app = stubApp({ skills: vi.fn(async () => [ARCHITECT]), uploadAgent });
-  await mount(app, <AgentsSection app={app} />);
+  await mount(app, agentsOf(app));
   await pick('agent_file', [new File(['x'], 'architect.md')]);
   expect($('.agent-status')!.textContent).toBe('Replaced architect');
   expect(agentNames()).toEqual(['architect']);
-  expect(agentRows()[0].querySelector('.agent-size')!.textContent).toBe('2.9 KB');
+  await openRow(agentRows()[0]);
+  expect(agentRows()[0].querySelector('.agent-projects')!.textContent).toBe('2.9 KB · hqc');
 });
 
 it("shows the hub's reason when an agent is refused", async () => {
@@ -372,7 +390,7 @@ it("shows the hub's reason when an agent is refused", async () => {
     throw new ApiError(422, 'the agent has hooks, which would run outside the deny', 'agent_key');
   });
   const app = stubApp({ skills: vi.fn(async () => []), uploadAgent });
-  await mount(app, <AgentsSection app={app} />);
+  await mount(app, agentsOf(app));
   await pick('agent_file', [new File(['x'], 'evil.md')]);
   expect($('.agent-error')!.textContent).toBe('the agent has hooks, which would run outside the deny');
   expect($('.agent-status')).toBeNull();
@@ -415,14 +433,15 @@ it('a skill upload sends no `kind` part; a hub that sends no kind has skills onl
 it('the project picker of an agent sends the chosen projects', async () => {
   const updateSkill = vi.fn(async (_: string, f: { all_projects?: boolean; project_ids?: string[] }) => ({ ...ARCHITECT, ...f }) as Skill);
   const app = stubApp({ skills: vi.fn(async () => [BENCH, ARCHITECT]), updateSkill });
-  await mount(app, <AgentsSection app={app} />);
+  await mount(app, agentsOf(app));
+  await openRow(agentRows()[0]);
   await click($('.btn-agent-projects'));
   expect($<HTMLInputElement>('input[name="agent_all_projects"]')!.checked).toBe(false);
   await click($$<HTMLInputElement>('input[name="agent_project"]').find((i) => i.value === 'p1')!);
   await click($('.btn-save-agent'));
   expect(updateSkill).toHaveBeenCalledWith('a1', { all_projects: false, project_ids: ['p2', 'p1'] });
   expect($('.agent-projects-form')).toBeNull();
-  expect(agentRows()[0].querySelector('.agent-projects')!.textContent).toBe('hqc, kiln');
+  expect(agentRows()[0].querySelector('.agent-projects')!.textContent).toBe('2.3 KB · hqc, kiln');
   await click($('.btn-agent-projects'));
   await click($('.btn-cancel-agent'));
   expect($('.agent-projects-form')).toBeNull();
@@ -431,8 +450,9 @@ it('the project picker of an agent sends the chosen projects', async () => {
 it('deletes an agent after a confirmation that names it and the sessions', async () => {
   const deleteSkill = vi.fn(async () => {});
   const app = stubApp({ skills: vi.fn(async () => [BENCH, ARCHITECT, REVIEWER]), deleteSkill });
-  await mount(app, <AgentsSection app={app} />);
+  await mount(app, agentsOf(app));
   vi.stubGlobal('confirm', () => false);
+  await openRow(agentRows()[0]);
   await click(agentRows()[0].querySelector('.btn-delete-agent'));
   expect(deleteSkill).not.toHaveBeenCalled();
   const confirm = vi.fn(() => true);
@@ -459,8 +479,8 @@ it("a project's settings split the skills and the agents it gets", async () => {
   expect(agentRows()[0].textContent).toContain('all projects');
   const text = $('.agent-project-agents .ps-text')!.textContent!;
   expect(text).toContain('hqc:<name>');
-  expect($('.agent-project-agents a[href="#/settings"]')!.textContent).toBe('Settings → Agents');
-  expect($('.skill-project-skills a[href="#/settings"]')!.textContent).toBe('Settings → Skills');
+  expect($('.agent-project-agents a[href="#/settings/agents"]')!.textContent).toBe('Settings → Agents');
+  expect($('.skill-project-skills a[href="#/settings/skills"]')!.textContent).toBe('Settings → Skills');
   expect($$('button')).toHaveLength(0);
   render(null, root);
 

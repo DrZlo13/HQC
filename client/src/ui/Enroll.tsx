@@ -84,7 +84,7 @@ export function Enroll({ app, initialCode }: { app: AppState; initialCode: strin
   return (
     <section class="page">
       <header class="bar">
-        <a class="back icon-btn" href="#/settings" aria-label="Back" onClick={(e) => onBack(e, '#/settings')}>
+        <a class="back icon-btn" href="#/settings/workers" aria-label="Back" onClick={(e) => onBack(e, '#/settings/workers')}>
           <IconBack />
         </a>
         <div class="bar-title">

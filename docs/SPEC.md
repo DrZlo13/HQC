@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.358, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
+Version 0.359, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3370,7 +3370,8 @@ their shown name, the archived ones too (marked "archived") once something is ty
 the field takes the place of "HQC" and the bar's list shrinks to the matches, with tiles a 290
 px panel with the names opens over the session column; ↑/↓ select, Enter opens the match, Esc
 (the focus back on the magnifier) or a press outside the bar closes it, "N of M" counts the
-matches, and a match's right click opens its project's menu. An archived project opened from the
+matches, and a match's right click opens its project's menu. On a phone the first screen has the
+same search as a field above its list (since 0.359, below). An archived project opened from the
 search, an address or one of its sessions shows its session list like any other; the bar has no
 tile for it.
 
@@ -3577,7 +3578,7 @@ project's color, its unread count blue and "Draft" in the secondary text. Its he
 the title with that menu (kept while the page is open), "Requests" with the count (amber, as
 what waits for the user), the search, the settings and the avatar; the workers line is at the
 bottom, and a project archived from there shows its "Archived «name» · Undo" there. Since 0.313
-both views begin with the user's live cards under "Live cards" and their count (§6 `cards`,
+the user's live cards come first in both views, under "Live cards" and their count (§6 `cards`,
 below). A project's
 row has its tile (with the bar's stripe running around it, at the bar's speed, while one of its
 sessions works and none waits), its name (bold with unread events; in Spacious "N waiting · N
@@ -3589,7 +3590,17 @@ new-session window of the project in use, `#/p/<id>/new` (§3 User `new_session_
 picked in Settings, the personal project until then), painted in that project's color as its
 tile is; it is there once `/api/me` has answered and that project is known (from the lists, or
 from the list kept from the last load), not while the Undo bar of an archived project stands in
-its place, and the lists leave room for it under their last row. Both looks apply on a phone
+its place, and the lists leave room for it under their last row. Since 0.359 both views begin
+with a "Search projects" field above the live cards, scrolled out of sight when the screen opens
+(and again each time it is returned to): pulling the list down past its top shows it. It searches
+as the project bar's does (the shown name, the archived projects too once something is typed, "N
+of M" beside the text): while something is typed, the cards and the groups give way to one list of
+the matches, each a project row with the matched part of its name marked and "archived" after an
+archived project's, and "No projects match" when there are none; Enter opens the first match, Esc
+clears the field. What follows the field is at least as high as the screen's list, so the field is
+out of sight however short the list is, and projects that arrive later do not bring it into view;
+the list has no scroll anchoring, so a group that appears at its top is seen there. The header's
+magnifier is still the search of sessions and messages. Both looks apply on a phone
 too: in Compact its list heads, groups and rows are denser and a row is one line with the state
 in the dot. Every back arrow ("‹" of a chat, a project's list, the requests, the search, the
 settings pages and the worker enrollment) steps back through the tab's history
@@ -11517,6 +11528,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.358 → 0.359 (the project search on a phone)
+Owner's request: the phone's first screen had no project search, which the project bar has on a
+wider screen; he asked for the field to show when the list is pulled down. §6 (the phone's
+first screen): both views begin with a "Search projects" field, hidden by the list's scroll at
+first, which searches as the bar's search does and shows its matches in place of the cards and
+groups, each as a project row with the match marked and "archived" for an archived project. Client
+only: no protocol, hub or worker change, no migration.
 ### 0.357 → 0.358 (the user's own model names in every model menu)
 Owner's request: his Claude Code talks to a gateway that routes names such as `neon`, `carbon`
 and `gpt` to other vendors' models; typing one under "Another model…" worked, and he asked for

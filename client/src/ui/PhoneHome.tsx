@@ -2,10 +2,12 @@
 // those with one at work, the favorites, then the others, each project once and in the bar's
 // order — or, picked from the title's menu, every project's live sessions by state, each
 // with its project's tile. One header row: the title with that menu, Requests, the search, the
-// settings and who is signed in; the workers are one line at the bottom. A project opens its
-// own screen, `#/p/<id>` (`SessionList`).
+// settings and who is signed in; the workers are one line at the bottom. Above the list, scrolled
+// out of sight until the list is pulled down, a field searches the projects as the bar's does,
+// the matches taking the list's place. A project opens its own screen, `#/p/<id>`
+// (`SessionList`).
 
-import { useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { AppState, PhoneView } from '../app';
 import type { Project } from '../proto';
 import { colorHex } from '../theme';
@@ -14,7 +16,7 @@ import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { useSubscription } from './hooks';
 import { IconChevronDown, IconPlus, IconSearch, IconSettings } from './icons';
 import { HomeCards } from './LiveCard';
-import { ProjectUndo, RailRun } from './ProjectRail';
+import { MarkedName, ProjectUndo, RailRun, projectHits, projectTotal, type ProjectHit } from './ProjectRail';
 import { RequestsLink } from './requests';
 import { SessionRow, WorkersLine, newProject, roomTip } from './SessionList';
 import { bucketOf, countsUnread, groupSessions } from './sessions';
@@ -54,6 +56,18 @@ export function PhoneHome({ app }: { app: AppState }) {
   // The view menu, where it opens: under the title.
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  const [query, setQuery] = useState('');
+  const searching = query.trim() !== '';
+  const scroller = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // The field starts out of sight: on opening, the list is scrolled to what follows the field.
+  // That part is at least as high as the list's box (`.phone-home-list`), so this holds however
+  // short the list is, also before the projects arrive.
+  useLayoutEffect(() => {
+    const el = scroller.current!;
+    el.scrollTop = list.current!.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  }, []);
+  const hits = searching ? projectHits(app, query) : [];
   const view = app.phoneView;
   const email = app.me?.email ?? '';
   const items: MenuEntry[] = VIEWS.map((v) => ({
@@ -102,9 +116,48 @@ export function PhoneHome({ app }: { app: AppState }) {
           {app.listNotice}
         </div>
       )}
-      <div class="session-scroll">
-        <HomeCards app={app} />
-        {view === 'projects' ? <Projects app={app} onError={setError} /> : <Sessions app={app} />}
+      <div class="session-scroll" ref={scroller}>
+        <label class="search phone-find">
+          <IconSearch size={16} />
+          <input
+            type="search"
+            aria-label="Search projects"
+            placeholder="Search projects"
+            spellcheck={false}
+            autocapitalize="off"
+            // Project names are not words: iOS must not correct them. Spelled so for Preact to set
+            // the attribute: the lowercase name is Safari's boolean property, which takes "off"
+            // for true.
+            autoCorrect="off"
+            value={query}
+            onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.isComposing) return;
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setQuery('');
+              } else if (e.key === 'Enter' && hits[0]) {
+                e.preventDefault();
+                location.hash = `#/p/${hits[0].p.id}`;
+              }
+            }}
+          />
+          {searching && (
+            <span class="rail-find-count">
+              {hits.length} of {projectTotal(app)}
+            </span>
+          )}
+        </label>
+        <div class="phone-home-list" ref={list}>
+          {searching ? (
+            <Hits app={app} hits={hits} />
+          ) : (
+            <>
+              <HomeCards app={app} />
+              {view === 'projects' ? <Projects app={app} onError={setError} /> : <Sessions app={app} />}
+            </>
+          )}
+        </div>
       </div>
       <NewSessionButton app={app} />
       <ProjectUndo app={app} />
@@ -125,6 +178,21 @@ function NewSessionButton({ app }: { app: AppState }) {
     <a class="phone-new-session" href={`#/p/${p.id}/new`} aria-label={label} title={label} style={`--tile: ${tileBackground(p)}`}>
       <IconPlus size={26} />
     </a>
+  );
+}
+
+/** The projects the search found, in one list, each as on the projects view. */
+function Hits({ app, hits }: { app: AppState; hits: ProjectHit[] }) {
+  const counts = projectCounts(app);
+  const spacious = app.lookName() === 'spacious';
+  return hits.length === 0 ? (
+    <div class="empty">No projects match</div>
+  ) : (
+    <ul class="session-list">
+      {hits.map(({ p, m }) => (
+        <ProjectRow key={p.id} p={p} m={m} c={counts.get(p.id) ?? NONE} rate={app.projectRate(p.id)} spacious={spacious} browser={app.projectBrowser(p.id)} />
+      ))}
+    </ul>
   );
 }
 
@@ -179,20 +247,22 @@ function Projects({ app, onError }: { app: AppState; onError: (m: string) => voi
  *  while one of its sessions works and none waits), its name (bold with unread events; in the
  *  Spacious look "N waiting · N running" under it), then the running mark (in the project's
  *  color) with how many run, the amber count of those that wait and the count of those with
- *  unread events. */
-function ProjectRow({ p, c, rate, spacious, browser }: { p: Project; c: Counts; rate: number; spacious: boolean; browser?: boolean }) {
+ *  unread events. A search hit shows its name with the matched part marked, and "archived"
+ *  after it for an archived project. */
+function ProjectRow({ p, m, c, rate, spacious, browser }: { p: Project; m?: ProjectHit['m']; c: Counts; rate: number; spacious: boolean; browser?: boolean }) {
   const sub = [c.wait && `${c.wait} waiting`, c.run && `${c.run} running`].filter(Boolean).join(' · ');
   return (
     <li>
-      <a class={`phone-project ${c.unread ? 'has-unread' : ''}`} href={`#/p/${p.id}`}>
+      <a class={`phone-project ${c.unread ? 'has-unread' : ''} ${p.archived_at ? 'is-archived' : ''}`} href={`#/p/${p.id}`}>
         <span class={`phone-tile-wrap ${browser ? 'has-browser' : ''}`}>
           <PhoneTile p={p} />
           {c.run > 0 && c.wait === 0 && <RailRun rate={rate} quiet />}
         </span>
         <span class="phone-project-main">
-          <span class="phone-project-name">{projectName(p)}</span>
+          <span class="phone-project-name">{m ? <MarkedName m={m} /> : projectName(p)}</span>
           {spacious && sub && <span class={`phone-project-sub ${c.wait ? 'is-wait' : ''}`}>{sub}</span>}
         </span>
+        {p.archived_at && <span class="rail-tag">archived</span>}
         {c.run > 0 && (
           <span class="phone-run" aria-label={`running: ${c.run}`}>
             {/* The project's own color: `--accent` is the last opened project's. */}

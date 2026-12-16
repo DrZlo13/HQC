@@ -1950,6 +1950,50 @@ describe('the project bar: search, menu, archive', () => {
     expect(document.activeElement).toBe(root.querySelector('.rail-search'));
   });
 
+  it("a phone's first screen has the same search above its list: the matches replace the groups, the archived ones too", async () => {
+    const { app } = railApp(false);
+    await mount(<PhoneHome app={app} />);
+    const phoneHits = () =>
+      [...root.querySelectorAll('.phone-home-list > .session-list a.phone-project')].map((h) => [
+        h.querySelector('.phone-project-name')!.textContent,
+        h.querySelector('mark')?.textContent ?? null,
+        h.querySelector('.rail-tag')?.textContent ?? null,
+      ]);
+    // Nothing typed: the field is the first thing in the scroll and the groups are there.
+    expect(root.querySelector('.session-scroll')!.firstElementChild).toBe(root.querySelector('label.phone-find'));
+    expect(root.querySelector('.rail-find-count')).toBeNull();
+    expect(root.querySelector('.group-all')).not.toBeNull();
+
+    await typeQuery('BOT');
+    expect(phoneHits()).toEqual([
+      ['caldavllm_bot', 'bot', null],
+      ['medication_bot', 'bot', null],
+      ['99bot_ng', 'bot', 'archived'],
+    ]);
+    expect(root.querySelector('.rail-find-count')!.textContent).toBe('3 of 6');
+    expect(root.querySelector('.session-group')).toBeNull();
+    expect(phoneRow('99bot_ng').getAttribute('href')).toBe('#/p/' + BOT.id);
+
+    // The archived one only once something is typed; no match says so.
+    await typeQuery('zzz');
+    expect(phoneHits()).toEqual([]);
+    expect(root.querySelector('.empty')!.textContent).toBe('No projects match');
+
+    // Enter opens the first match; Esc clears the field and brings the groups back.
+    await typeQuery('bot');
+    await act(async () => field()!.focus());
+    await pressKey('Enter');
+    expect(location.hash).toBe('#/p/p2');
+    await pressKey('Escape');
+    expect(field()!.value).toBe('');
+    expect(phoneHits()).toEqual([]);
+    expect(root.querySelector('.group-all')).not.toBeNull();
+    expect(phoneAll()).not.toContain('99bot_ng');
+    // Blanks are nothing typed.
+    await typeQuery('  ');
+    expect(root.querySelector('.group-all')).not.toBeNull();
+  });
+
   it('its shortcut: ⌘K on a Mac (there Ctrl+K deletes to the end of the line), Ctrl+K elsewhere', async () => {
     const { app } = railApp(true);
     await mount(<ProjectRail app={app} />);

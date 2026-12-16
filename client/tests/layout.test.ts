@@ -214,6 +214,14 @@ describe('layout widths', () => {
     ]);
   });
 
+  it("a screen reader's word keeps inside the feed: it stands at its containing block's corner, not past the cut of its line", () => {
+    // Checked in Chromium and WebKit (iOS Safari) at 375 and 402px on a session whose Tasks
+    // heads run five "deleted:" tasks into one line: the feed was 2748px and moved sideways
+    // under a swipe; with the corner it is as wide as the window.
+    const hidden = rule('.visually-hidden');
+    expect([hidden['position'], hidden['top'], hidden['left']]).toEqual(['absolute', '0', '0']);
+  });
+
   it("a call's line and its result share one line, the result three parts to the line's one; a thinking line is one line", () => {
     // Checked in Chromium and WebKit at 1280 and 390px: one line each, the arguments ~25% when
     // both are long, the time and the mark at the right edge.

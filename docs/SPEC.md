@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.356, 2026-12-14. Status: the architecture agreed after six reviews and a survey of
+Version 0.357, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3827,9 +3827,10 @@ in the list after the last call (none when no list is known or it is empty): wha
 "5 planned" for the tasks a call created or a `TodoWrite` brought, then each task whose status a
 call set, led by the mark of the new status, `✓ Fix the parser · ◐ Run the suite`, and the tools
 they called, as a run names them, when they changed nothing. Open, it has a row per call, in a
-call's row form: the tool, a line of what the call did, its time and state. The line is the
-subject of the created task (from the result's `Task #3 created successfully: <subject>`, else the
-call's `subject`); the subject of the updated task with the mark of its new status (found where the
+call's row form: the tool, a line of what the call did, its time and state; in a block of one
+call the row is open at once, its line shown, as the head has no state, time or `#<id>` (since
+0.357; before, the block opened to the row closed). The line is the subject of the created task
+(from the result's `Task #3 created successfully: <subject>`, else the call's `subject`); the subject of the updated task with the mark of its new status (found where the
 list before the call and the list after it differ, in the one before for a deleted task, else the
 call's `subject`, else `#<id>`; with no `status` in the call, the subject alone; ✕ for
 `deleted`); for a `TodoWrite` its changes as in the head ("2 tasks planned · ✓ Fix the parser", the
@@ -3872,7 +3873,9 @@ given), a thinking line shows as much of its text as the line holds, not 60 char
 answered request's row names the tool and its argument as the call's row does ("Read src/a.rs",
 "move (probe-bench) x: 90.7") and a request card names an MCP tool as `<tool> (<server>)`;
 thinking and tool lines are fainter than the text, and an open thinking block is prose in the
-feed's font. Since 0.180
+feed's font. Opened, a run of one call and nothing else (no thinking in it) shows that call
+opened, without the row's line, which only repeats the run's head (since 0.357; before, the run
+opened to that line); a row that joins gives the line back, the call staying open. Since 0.180
 an opened call's result has its `http` and `https` addresses as links (opened in a new tab, each
 labelled with the address it opens, a look-alike host in its punycode form), its images
 (`tool.result.artifact_ids`) as thumbnails under its text, each opening in the viewer over the chat
@@ -11498,6 +11501,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.356 → 0.357 (a block of one call opens straight into it)
+Owner's report: a Tasks block of one `TaskUpdate` opened to the call's row, which took a second
+click to show the list after it; a run of one tool call did the same with its arguments and
+result. §6: a run of one call (no thinking in it) and a Tasks block of one call open straight into
+the call: its row is open. In a run its line, which only repeats the run's head, is hidden while
+the row is open, as a run of thinking only does since 0.351, and a row that joins gives the line
+back, the call staying open; in a Tasks block the line stays, as the block's head has no state,
+time or `#<id>`. Client only: no protocol, hub or worker change, no migration.
 ### 0.355 → 0.356 (Antigravity CLI 1.5.30's MCP permission requests)
 Antigravity CLI updated itself from 1.5.24 to 1.5.30, and each call of an hqc tool (even
 `hqc_rename`) came to the owner as a card: it now asks of kind `execute`, title `MCP Tool

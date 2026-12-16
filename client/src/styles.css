@@ -4522,8 +4522,10 @@ button.btn-mode-pill.perm-allow-all:hover,
 .thinking[open] summary > .icon {
   transform: rotate(90deg);
 }
-/* A row of a run of thinking only: opened with its run, so its line would only repeat the run's.
-   Only while open: a row that became bare after it was drawn closed keeps its line. */
+/* A row of a run of thinking only, and the only row of a run of calls: opened with its run, so its
+   line would only repeat the run's head. Only while open: a row that became bare after it was drawn
+   closed keeps its line. */
+.tool-row-bare[open] > summary,
 .thinking-bare[open] > summary {
   display: none;
 }

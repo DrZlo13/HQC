@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.367, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
+Version 0.368, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3507,8 +3507,9 @@ card or tooltip: Archive archives the row as its menu's Archive does; the star, 
 favorite, adds the session to the favorites or takes it out as its menu's item does. A right
 click on a row (the menu key; on a phone a long press or a right click) opens its menu: Open in
 new tab, Add to (Remove from) favorites, (since 0.344) Mark as read while it has unread events
-(`read_cursor` to its last event, no navigation) or Mark as unread when it has none and is not
-the chat open now (it is on screen, and its next event would read it again), and Mute or Unmute, Rename, Move
+(`read_cursor` to its last event, no navigation) or Mark as unread when it has none (since 0.368
+also on the chat open now, which it closes first: it goes back to its project, and the project
+opens with no session on a desktop, as on screen the chat's next event would read it again), and Mute or Unmute, Rename, Move
 to project… (not for a room), Restart
 session (not for an archived, a service, a VS Code-driven or a paused session, a room or one whose
 worker is offline), (since 0.160) Pause session while the agent works, as in the chat's header
@@ -11789,6 +11790,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.367 → 0.368 (Mark as unread on the chat open now)
+Owner's report: Mark as unread was missing from the menu of the row of the chat open now, and that
+was not obvious. Owner's decision: the item is there too, and it closes that chat. §6: picking it
+on the open chat goes back to its project (as Delete does) and forgets the session as the last
+one open in the project on this device, so a desktop's project page opens with no session instead
+of reopening it and reading it again; then `PUT /api/sessions/{id}/unread` as on any other row.
 ### 0.366 → 0.367 (the dictation shows recording once the microphone's first sound comes)
 Owner's report: in HQC.app the microphone button turned red at once, the microphone started a
 while later, and the first words of what he said were missing from the text. The macOS log of
@@ -12173,7 +12180,7 @@ choice). Its unread count is grey in its row
 and its title not emphasised, and it is out of the project bar's dot, the phone's project count,
 the tab's icon and the Dock badge. §6: the row's menu has Mark as read (`read_cursor` to its last
 event), Mark as unread (`PUT /api/sessions/{id}/unread`: the read cursor goes back to just before
-the last event that counts as unread, never forward; `409 nothing_unread`; not for the open chat)
+the last event that counts as unread, never forward; `409 nothing_unread`; since 0.368 on the open chat too, which it closes, §6)
 and Mute or Unmute, next to the favorites item; the three routes are changes an agent's `hqc_api`
 makes by the session's mode (§7 `hqc_api`). A client whose summary brings a read cursor behind the
 one it knew forgets what its chat reported as read, so opening the chat on any of the user's

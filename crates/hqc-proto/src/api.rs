@@ -1648,6 +1648,10 @@ pub struct Me {
     /// hubs before it.
     #[serde(default)]
     pub dictation_stop_phrase: String,
+    /// The model names the user keeps, in his order: every Claude model menu lists them between
+    /// the families and "Another model…" (SPEC §3 User); empty: none, and from hubs before it.
+    #[serde(default)]
+    pub models: Vec<String>,
     /// The share of a usage window, in percent, from which the chat shows the limit bar above
     /// the input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, `0` no bar; 70 from hubs before it.
     #[serde(default = "default_limit_notice_percent")]
@@ -1718,6 +1722,10 @@ pub struct PatchMe {
     /// longer than 100 characters `400`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictation_stop_phrase: Option<String>,
+    /// The whole list of the user's model names, replacing the stored one; each must be a model
+    /// name a session takes and none twice, else `400`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
 }
 
 /// `POST /api/workers/enroll/confirm`; case and the dash of `code` do not matter.
@@ -2343,6 +2351,9 @@ mod tests {
             "absent from older hubs: off"
         );
         assert_eq!(m.dictation_stop_phrase.as_deref(), Some("end dictation"));
+        assert_eq!(me.models, vec!["neon", "carbon"]);
+        assert!(old.models.is_empty(), "absent from older hubs: none");
+        assert_eq!(m.models, Some(vec!["neon".into(), "carbon".into()]));
         assert_eq!(me.limit_notice_percent, 90);
         assert_eq!(
             me.voice_input,

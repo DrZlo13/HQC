@@ -405,6 +405,7 @@ export function Chat({
             model: info.model,
             provider: info.provider?.id,
             providers: app.providersFor(info.worker_id),
+            models: app.me?.models ?? [],
             to: (c) => setAgent(agentPatch(info, c)),
           }
         : undefined,
@@ -1100,6 +1101,7 @@ export function Chat({
         phone={phone}
         frozen={archived}
         providers={app.providersFor(info.worker_id)}
+        models={app.me?.models ?? []}
         loadLimits={loadLimits}
         onAgent={setAgent}
       />
@@ -2088,6 +2090,7 @@ function ModelPill({
   phone,
   frozen,
   providers,
+  models,
   loadLimits,
   onAgent,
 }: {
@@ -2097,6 +2100,8 @@ function ModelPill({
   frozen: boolean;
   /** The providers the session's worker allows (SPEC 0.144). */
   providers: ModelProvider[];
+  /** The user's own model names, listed in the menu. */
+  models: string[];
   /** The usage limits of the session's worker account, read when the menu opens. */
   loadLimits: () => Promise<WorkerLimits | undefined>;
   onAgent: (patch: AgentPatch) => Promise<boolean>;
@@ -2123,7 +2128,7 @@ function ModelPill({
       <ContextMenu {...common}>
         <ModelName
           // A name typed before stands in the field.
-          value={!info.provider && isTypedModel(info.model) ? info.model! : ''}
+          value={!info.provider && isTypedModel(info.model, models) ? info.model! : ''}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || e.isComposing) return;
             e.preventDefault();
@@ -2141,6 +2146,7 @@ function ModelPill({
           model: info.model,
           provider: info.provider?.id,
           providers,
+          models,
           onPick: pick,
           onAnother: () => setAt({ ...at, typing: true }),
         })}

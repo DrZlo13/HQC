@@ -19,5 +19,6 @@
   ],
   "agent_reactions_enabled": false,
   "task_tools": true,
-  "dictation_stop_phrase": "end dictation"
+  "dictation_stop_phrase": "end dictation",
+  "models": ["neon", "carbon"]
 }

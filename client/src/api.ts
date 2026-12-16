@@ -523,6 +523,11 @@ export class Api {
     return parseMe(await this.req('PATCH', '/api/me', { dictation_stop_phrase }));
   }
 
+  /** The user's model names: the whole list replaces the stored one. */
+  async setUserModels(models: string[]): Promise<Me> {
+    return parseMe(await this.req('PATCH', '/api/me', { models }));
+  }
+
   async schedules(sessionId: string): Promise<Schedule[]> {
     return parseScheduleList(await this.req('GET', `/api/schedules?session_id=${enc(sessionId)}`));
   }

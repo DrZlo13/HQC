@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.357, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
+Version 0.358, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -173,7 +173,7 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
 `look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`,
-`agent_reactions`, `agent_reactions_enabled`, `task_tools`, `dictation_stop_phrase`.
+`agent_reactions`, `agent_reactions_enabled`, `task_tools`, `dictation_stop_phrase`, `models`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -257,6 +257,13 @@ what came before them (§6 voice input); empty: off. The hub trims it, and one o
 is `400` with nothing of the request stored. `PATCH /api/me`, the same on every device (§6); it
 decides which of the owner's dictated words reach an agent and when, so the hub's `hqc_api` asks
 the owner for it in every mode (§7).
+
+`models` (since 0.358, hub migration `0082_user_models`, empty by default) — the model names the
+user keeps, in his order, `text[]`: the names of models a gateway behind Claude Code routes to
+other vendors' models. Every Claude model menu (§6) lists each between the families and "Another
+model…", and picking one does what typing it under "Another model…" does. Each name passes the
+check of a session's `model` (§6 `POST /api/sessions`), none is listed twice and there are at most
+50, else `400` with nothing of the request stored. `PATCH /api/me`, the same on every device (§6).
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -804,7 +811,7 @@ the client renders only them. The "source" column is the component that produces
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind` and `stoppable`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
 | `schedules.live` | `schedules[{schedule_id, message, due_in_ms, cron?, at?, timezone}]` | hub (since 0.169); transport only, not written to the database: the session's enabled schedules (§16) that have a next run, the whole list each time, the next one first, empty when none. `due_in_ms` is the milliseconds until the next run when the list was sent, by the hub's clock, 0 when due; `cron` is the pattern of a recurring schedule and `at` the time of a one-off, `timezone` the zone of the schedule. A worker sending one is refused (`error invalid_frame`, §5.2) |
-| `agent.message` | `text`, `final`, `in_reply_to?` (event_id of the input that started the turn), `runtime?` (since 0.69: `true` for a reply the runtime wrote itself instead of the model — an API error, "Credit balance is too low"; absent when false), `interrupted?` (since 0.161: `true` for a reply an interrupt cut off before the runtime finished it — Stop, "No" to a permission request, §8.1; absent when false; the client shows it muted with " · interrupted" after its time), `refusal?` (since 0.168: `true` for the runtime's reply to a model refusal, Claude Code's with `stop_reason: "refusal"`; absent when false) | adapter (since 0.347 also from a `thinking` block the API tagged narration, §8.1, `final` decided as for any text). `final: true` — end of the turn; `final: false` — text between tool calls. A `runtime` message is held and ended like any other text (§8.1), so it is the turn's final message when it ends the turn; the client shows it as a service line, not as the agent's text. Under a `refusal` one, while no message of the user stands after it in the feed, the session is not archived and VS Code does not hold it (`locked_vscode`, whose chat has no input), a small "Switch model" opens a model menu: the families, each with its versions in a submenu, "Another model…" and the providers the session's worker allows (§6), the session's model checked, without Claude Code's default, which a running agent is not switched to (it takes it at its next start, §5.3 `session.model`). The checked entry itself (an alias, or the version in its family's submenu) only closes the menu; a family checked for one of its versions switches to its alias, and any other choice switches the session as the header's model pill does, and once the hub took it the line says "Switched to <model>. Send the message again." in the button's place, until a `system model_not_switched` after the choice (§8.1) brings the button back. Since 0.54 (T51) the final message that answered an `hqc_ask` carries, from the hub to clients only, `reply_delivered_at` beside `delivered_at` once the asking worker acknowledged the reply (§6, §7.1). Since 0.300 `approval_turn?` (set by the hub): `true` on the final reply of a turn an approver's request input started, no message of the owner having joined it (§10.1): it pushes nothing and is not unread |
+| `agent.message` | `text`, `final`, `in_reply_to?` (event_id of the input that started the turn), `runtime?` (since 0.69: `true` for a reply the runtime wrote itself instead of the model — an API error, "Credit balance is too low"; absent when false), `interrupted?` (since 0.161: `true` for a reply an interrupt cut off before the runtime finished it — Stop, "No" to a permission request, §8.1; absent when false; the client shows it muted with " · interrupted" after its time), `refusal?` (since 0.168: `true` for the runtime's reply to a model refusal, Claude Code's with `stop_reason: "refusal"`; absent when false) | adapter (since 0.347 also from a `thinking` block the API tagged narration, §8.1, `final` decided as for any text). `final: true` — end of the turn; `final: false` — text between tool calls. A `runtime` message is held and ended like any other text (§8.1), so it is the turn's final message when it ends the turn; the client shows it as a service line, not as the agent's text. Under a `refusal` one, while no message of the user stands after it in the feed, the session is not archived and VS Code does not hold it (`locked_vscode`, whose chat has no input), a small "Switch model" opens a model menu: the families, each with its versions in a submenu, the user's model names (§3 User `models`, since 0.358), "Another model…" and the providers the session's worker allows (§6), the session's model checked, without Claude Code's default, which a running agent is not switched to (it takes it at its next start, §5.3 `session.model`). The checked entry itself (an alias, or the version in its family's submenu) only closes the menu; a family checked for one of its versions switches to its alias, and any other choice switches the session as the header's model pill does, and once the hub took it the line says "Switched to <model>. Send the message again." in the button's place, until a `system model_not_switched` after the choice (§8.1) brings the button back. Since 0.54 (T51) the final message that answered an `hqc_ask` carries, from the hub to clients only, `reply_delivered_at` beside `delivered_at` once the asking worker acknowledged the reply (§6, §7.1). Since 0.300 `approval_turn?` (set by the hub): `true` on the final reply of a turn an approver's request input started, no message of the owner having joined it (§10.1): it pushes nothing and is not unread |
 | `agent.thinking` | `text` | adapter, if the runtime provides it |
 | `tool.call` | `call_id`, `tool`, `args_preview` | adapter |
 | `tool.result` | `call_id`, `result_preview`, `error` (bool), `error_text?` (short error text; since 0.194 an opened call row in the client shows it only when it is not the start of `result_preview`, which the Claude Code adapter cuts from the same text), `duration_ms?`, `artifact_id?` (a diff or a large result, §12; since 0.180 the Claude Code adapter's whole text of a result longer than `result_preview`, its first 2 MiB, kind `text`, §8.1), `artifact_ids[]?` (since 0.180: the result's images, kind `image`, in order; absent when none, §8.1) | adapter |
@@ -2169,16 +2176,16 @@ the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
   thinking, project_sort, new_session_project_id, quick_messages, reactions, agent_reactions,
-  agent_reactions_enabled, task_tools, dictation_stop_phrase, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
+  agent_reactions_enabled, task_tools, dictation_stop_phrase, models, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
   since 0.318, `{sample_rate}`, present only when the hub has `HQC_ASR_URL`, voice input below;
   `limit_notice_percent` since 0.190: the hub's
   `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
   since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
   one is saved, the defaults, §3 User; `agent_reactions` and `agent_reactions_enabled` since 0.311,
   the same way, `[]` and `true` from a hub before it; `task_tools` since 0.329, `false` from a hub
-  before it; `dictation_stop_phrase` since 0.355, `""` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
+  before it; `dictation_stop_phrase` since 0.355, `""` from a hub before it; `models` since 0.358, `[]` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
   project_sort?, new_session_project_id?, quick_messages?, reactions?, agent_reactions?,
-  agent_reactions_enabled?, task_tools?, dictation_stop_phrase?} (since 0.38, `api.me.patch.request.json`; an unknown
+  agent_reactions_enabled?, task_tools?, dictation_stop_phrase?, models?} (since 0.38, `api.me.patch.request.json`; an unknown
   zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
   0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
@@ -2188,7 +2195,10 @@ the rest is marked "later"):
   `agent_reactions` since 0.311 the same by the rules of §3 User `agent_reactions`; a change of it
   or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3;
   `task_tools` since 0.329 is stored for the next start of an agent and sent to none;
-  `dictation_stop_phrase` since 0.355: trimmed, over 100 characters `400`, nothing stored) →
+  `dictation_stop_phrase` since 0.355: trimmed, over 100 characters `400`, nothing stored;
+  `models` since 0.358: the whole list in the user's order, replacing the stored one, a name the
+  session `model` check refuses, a name twice or more than 50: `400`, nothing stored, not even
+  another field of the request) →
   the same object;
   later keys; `PUT /api/me/project_order` {project_ids} (since 0.64,
   `api.project_order.request.json`) → `{projects[]}` in that order: the user's own order of the
@@ -3251,6 +3261,11 @@ session and project, Back and Forward. Each is recorded anew (a press with ⌘, 
 Ctrl or Alt off a Mac; Esc cancels), put back to its default or cleared (Delete), and a key given
 to one action is taken off any other; kept on this device (`localStorage`), not on the hub;
 "Models" (since 0.144)
+starts with the user's own model names (since 0.358, §3 User `models`): a row each with the name
+and Delete, a field with "Add" (Enter adds too), every change reading the hub's list first and
+sending it whole with the one change, as the quick messages' editor does (a Delete of a name
+already gone sends nothing), with `PATCH /api/me` and a refusal of the hub shown under the field;
+it then
 lists the user's providers (§3 Provider), each with its model, `base_url` and the workers that
 allow it, or the `[providers.<name>] base_url = "…"` line a `worker.toml` needs when none does,
 with Edit, Clone and Delete, and "Add a provider"; since 0.288 a row is the label, `model ·
@@ -3262,7 +3277,8 @@ which follow another model picked; the URL is read at once, by a worker that all
 first, for the model list. The model menus of a session
 (the new session's model chip and the chat header's model pill) list, below the Claude models
 (Claude Code's default; since 0.206 a family each — Opus, Sonnet, Haiku, Fable — whose item picks
-its alias and whose submenu holds its versions, the versions since 0.168; "Another model…"), the
+its alias and whose submenu holds its versions, the versions since 0.168; then, since 0.358, a
+name each of the user's `models` (§3 User) as typed, and "Another model…"), the
 providers its worker allows; picking one in a chat asks once ("The agent restarts on …"), and a
 Claude model picked there leaves the provider in the same `PATCH`; a provider session's chat
 header names the provider instead of the model and shows no cost, which the CLI computes at a
@@ -3447,7 +3463,7 @@ the model (the one chosen, or the last usage's when none is or it is the chosen 
 name), else "Default"; its menu is the model menu above, the session's model checked (a family
 for its alias and for each of its versions, the version after the family's name, "Opus 4.8"):
 the checked entry itself (the alias, or the version in the submenu) only closes the menu, a
-family checked for one of its versions switches to its alias. "Another model…" asks for the name
+family checked for one of its versions switches to its alias. A name of the user's `models` (§3 User, since 0.358) is checked when it is the session's model, and "Another model…" is not then. "Another model…" asks for the name
 in the menu (Enter sends it, an empty one nothing); the worker's usage limits stand under the
 items (§6 `GET /api/workers`).
 
@@ -11501,6 +11517,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.357 → 0.358 (the user's own model names in every model menu)
+Owner's request: his Claude Code talks to a gateway that routes names such as `neon`, `carbon`
+and `gpt` to other vendors' models; typing one under "Another model…" worked, and he asked for
+his own list of such names to stand in the menus ready. §3 User `models` (hub migration
+`0082_user_models`, empty by default); §6 `GET /api/me` returns it (`[]` from a hub before it),
+`PATCH /api/me` takes the whole list, each name passing the check of a session's `model`, none
+twice and at most 50, else `400` with nothing stored. Client: "Models" in Settings starts with
+the list (a row with the name and Delete, a field with "Add"; a change reads the hub's list
+first, as the quick messages' editor does); the model menus (the chat header's model pill, the
+new session's model chip, "Switch model" under a refusal) list each name between the families and
+"Another model…", picking one sends that model as typing it does, the item is checked for a
+session on it and "Another model…" is not; the room form's model field lists them the same way.
+The Codex model menu is unchanged.
 ### 0.356 → 0.357 (a block of one call opens straight into it)
 Owner's report: a Tasks block of one `TaskUpdate` opened to the call's row, which took a second
 click to show the list after it; a run of one tool call did the same with its arguments and

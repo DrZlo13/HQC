@@ -1,10 +1,11 @@
-// "Models" of Settings (SPEC 0.144): the owner's model providers, an Anthropic-compatible
+// "Models" of Settings: the user's own model names (SPEC §3 User), listed in every Claude model
+// menu, and (SPEC 0.144) the owner's model providers, an Anthropic-compatible
 // endpoint with one model each, which a session picks in its model menu. The hub keeps these
 // descriptions; a worker runs one only if its worker.toml allows the name with the same
 // base_url, and keeps the key, so each row says which workers allow it and what to add.
 
 import { Fragment } from 'preact';
-import { useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type ProviderFields, type ProviderProbe } from '../api';
 import type { AppState } from '../app';
 import type { ModelProvider } from '../proto';
@@ -37,6 +38,7 @@ export function ProvidersSection({ app }: { app: AppState }) {
   return (
     <>
       <h2>Models</h2>
+      <ModelNames app={app} />
       <p class="muted">
         Providers: an Anthropic-compatible endpoint with one model, picked in a session's model menu. A worker offers one only when its
         worker.toml allows it with the same base_url; a key, if the endpoint needs one, goes there too and never to the hub.
@@ -106,6 +108,88 @@ export function ProvidersSection({ app }: { app: AppState }) {
           Add a provider
         </button>
       )}
+      {error && <div class="error-text">{error}</div>}
+    </>
+  );
+}
+
+/** The user's own model names: each one an item of every Claude model menu, between the families
+ *  and "Another model…", picked as if typed there. Every change reads the hub's list first and
+ *  sends it whole with the one change made to it, so what another device changed meanwhile
+ *  stays. */
+function ModelNames({ app }: { app: AppState }) {
+  const names = app.me?.models ?? [];
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    (async () => app.refreshUserModels())().catch(() => {});
+  }, [app]);
+  /** `change` makes the new list out of the hub's current one; `null`: nothing to send. Whether
+   *  the list was sent. */
+  const save = async (change: (fresh: string[]) => string[] | null): Promise<boolean> => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = change(await app.refreshUserModels());
+      if (next) await app.setUserModels(next);
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = async () => {
+    const name = draft.trim();
+    if (!name || busy) return;
+    if (await save((fresh) => [...fresh, name])) setDraft('');
+  };
+  const remove = (name: string) =>
+    save((fresh) => {
+      const at = fresh.indexOf(name);
+      return at < 0 ? null : fresh.filter((_, i) => i !== at);
+    });
+  return (
+    <>
+      <p class="muted">
+        Model names: each is an item of every Claude model menu, picked as if typed under "Another model…". The same on every device.
+      </p>
+      {names.length > 0 && (
+        <ul class="plain-list provider-list model-name-list">
+          {names.map((name) => (
+            <li key={name} class="provider-row model-name-row">
+              <span class="provider-label mono">{name}</span>
+              <div class="provider-actions">
+                <button type="button" class="btn btn-small btn-revoke btn-delete-model-name" disabled={busy} onClick={() => void remove(name)}>
+                  Delete
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div class="model-name-add">
+        <input
+          class="input mono"
+          type="text"
+          name="model-name"
+          aria-label="Model name"
+          placeholder="Model name"
+          value={draft}
+          disabled={busy}
+          onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.isComposing) return;
+            e.preventDefault();
+            void add();
+          }}
+        />
+        <button type="button" class="btn btn-add-model-name" disabled={busy} onClick={() => void add()}>
+          Add
+        </button>
+      </div>
       {error && <div class="error-text">{error}</div>}
     </>
   );

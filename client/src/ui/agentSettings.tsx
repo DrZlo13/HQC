@@ -33,9 +33,13 @@ export const MODEL_VERSIONS = [
   'claude-fable-5',
 ] as const;
 
-/** A name typed in: neither Claude Code's default nor an alias or a version the menus list. */
-export const isTypedModel = (m: string | undefined): boolean =>
-  m !== undefined && !(MODEL_ALIASES as readonly string[]).includes(m) && !(MODEL_VERSIONS as readonly string[]).includes(m);
+/** A name typed in: neither Claude Code's default nor an alias, a version or a name of the
+ *  user's own list (`models`) that the menus list. */
+export const isTypedModel = (m: string | undefined, models: readonly string[]): boolean =>
+  m !== undefined &&
+  !(MODEL_ALIASES as readonly string[]).includes(m) &&
+  !(MODEL_VERSIONS as readonly string[]).includes(m) &&
+  !models.includes(m);
 
 /** What a model menu picks: a Claude model (`undefined`: Claude Code's default) or a provider. */
 export type ModelChoice = { model: string | undefined } | { provider: string };
@@ -48,12 +52,14 @@ const familyVersions = (alias: (typeof MODEL_ALIASES)[number]): string[] =>
  *  (left out with `withDefault: false`), a family each — Opus, Sonnet, Haiku, Fable: its alias
  *  picked by the item itself, its versions (SPEC 0.168) in its submenu; the family is checked
  *  for its alias and for each of its versions, and names the version as its `detail` ("4.8"),
- *  yet picked it is still its alias — then "Another model…" (`onAnother`: the menu asks for the
- *  name next), then `providers`. */
+ *  yet picked it is still its alias — then a name each of the user's own list (`models`), picked
+ *  as typed, then "Another model…" (`onAnother`: the menu asks for the name next), then
+ *  `providers`. */
 export function modelMenuItems({
   model,
   provider,
   providers,
+  models,
   withDefault = true,
   onPick,
   onAnother,
@@ -61,6 +67,7 @@ export function modelMenuItems({
   model?: string;
   provider?: string;
   providers: ModelProvider[];
+  models: string[];
   withDefault?: boolean;
   onPick: (choice: ModelChoice) => void;
   onAnother: () => void;
@@ -97,12 +104,20 @@ export function modelMenuItems({
         }),
       ),
     })),
+    ...models.map(
+      (m): MenuEntry => ({
+        label: m,
+        cls: 'btn-model-listed',
+        checked: claude && model === m,
+        onSelect: () => onPick({ model: m }),
+      }),
+    ),
     'sep',
     // Another model waits for its name, in the menu.
     {
       label: 'Another model…',
       cls: 'btn-model-custom',
-      checked: claude && isTypedModel(model),
+      checked: claude && isTypedModel(model, models),
       keepOpen: true,
       onSelect: onAnother,
     },
@@ -129,20 +144,23 @@ export function ModelField({
   value,
   onChange,
   providers = [],
+  models,
   provider,
   onProvider,
 }: {
   value?: string;
   onChange: (model: string | undefined) => void;
   providers?: ModelProvider[];
+  /** The user's own model names, listed between the families and "Another model…". */
+  models: string[];
   provider?: string;
   onProvider?: (id: string) => void;
 }) {
-  const typed = !provider && isTypedModel(value);
+  const typed = !provider && isTypedModel(value, models);
   const [custom, setCustom] = useState(typed);
   const [name, setName] = useState(typed ? value : '');
   useEffect(() => {
-    const t = !provider && isTypedModel(value);
+    const t = !provider && isTypedModel(value, models);
     setCustom(t);
     setName(t ? value : '');
   }, [value, provider]);
@@ -174,6 +192,11 @@ export function ModelField({
               </option>
             ))}
           </optgroup>
+          {models.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
           <option value="custom">Another model…</option>
           {providers.length > 0 && (
             <optgroup label="Providers">

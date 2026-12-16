@@ -424,6 +424,31 @@ describe('model', () => {
     expect(name()!.value).toBe('claude-sonnet-4-5');
   });
 
+  it('lists the user\'s own model names between Fable and "Another model…"; one picked is sent as typed, and a session on it checks it and not "Another model…"', async () => {
+    let { app, api } = setup('idle');
+    app.me = { ...app.me!, models: ['neon', 'carbon'] };
+    await mount(app);
+    await open();
+    expect(labels()).toEqual(["Claude Code's default", 'Opus', 'Sonnet', 'Haiku', 'Fable', 'neon', 'carbon', 'Another model…']);
+    expect(items().filter((i) => i.getAttribute('aria-checked') === 'true').map((i) => i.querySelector('.menu-label')!.textContent)).toEqual(["Claude Code's default"]);
+    await pick('.btn-model-listed');
+    expect(api.patchSession).toHaveBeenLastCalledWith('s1', { model: 'neon' });
+    expect(app.sessions.get('s1')!.model).toBe('neon');
+    expect($('.ctx-menu')).toBeNull();
+
+    await open();
+    expect(items().filter((i) => i.getAttribute('aria-checked') === 'true').map((i) => i.querySelector('.menu-label')!.textContent)).toEqual(['neon']);
+    expect(item('.btn-model-custom').getAttribute('aria-checked')).toBe('false');
+    render(null, root);
+
+    // Without the name in the list the same model is a typed one.
+    ({ app } = setup('idle', { model: 'neon' }));
+    await mount(app);
+    await open();
+    expect(item('.btn-model-custom').getAttribute('aria-checked')).toBe('true');
+    expect($('.ctx-menu .btn-model-listed')).toBeNull();
+  });
+
   it('switches to a provider the session\'s worker allows, after a confirmation, and back to a Claude model', async () => {
     const { app, api } = setup('running');
     app.providers = [
@@ -806,6 +831,21 @@ describe('a refusal of the model', () => {
     expect($('.ctx-menu')).toBeNull();
     expect(offer()).toBeNull();
     expect($('.line-refusal .refusal-offer')!.textContent).toBe('Switched to Opus 4.8. Send the message again.');
+  });
+
+  it('lists the user\'s own model names in "Switch model", and one picked switches the session', async () => {
+    const { app, api } = setup('idle', { history: [HISTORY[0], reply(2)] });
+    app.me = { ...app.me!, models: ['neon'] };
+    await mount(app);
+    await act(async () => offer()!.click());
+    const items = [...root.querySelectorAll<HTMLButtonElement>('.ctx-menu .menu-item')].map((b) => b.textContent);
+    expect(items).toEqual(['Opus', 'Sonnet', 'Haiku', 'Fable', 'neon', 'Another model…']);
+    await act(async () => {
+      root.querySelector<HTMLButtonElement>('.ctx-menu .btn-model-listed')!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(api.patchSession).toHaveBeenLastCalledWith('s1', { model: 'neon' });
+    expect($('.refusal-offer')!.textContent).toBe('Switched to Neon. Send the message again.');
   });
 
   it('a switch the runtime refused brings the offer back (SPEC 0.179)', async () => {
@@ -3068,7 +3108,7 @@ describe('quick messages', () => {
       area().dispatchEvent(new Event('input', { bubbles: true }));
     });
   /** The user, with `own` as their own quick messages. */
-  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own, reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '' });
+  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own, reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '', models: [] });
   /** A chat whose project has `messages` and whose user has `own`; sending reaches the hub as
    *  `api.input`. */
   async function chat(messages: string[], own: string[] = [], phone = false) {

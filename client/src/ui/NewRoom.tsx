@@ -156,6 +156,7 @@ export function NewRoom({
             runs={runs}
             runtimes={runtimes}
             providers={providers}
+            userModels={app.me?.models ?? []}
             allowed={allowed}
             edit={edit}
             onAdd={() => {
@@ -191,6 +192,7 @@ function AgentChips({
   runs,
   runtimes,
   providers,
+  userModels,
   allowed,
   edit,
   onAdd,
@@ -207,6 +209,8 @@ function AgentChips({
   runs: ReturnType<typeof runtimeOf>[];
   runtimes: Runtimes;
   providers: ModelProvider[];
+  /** The user's own model names, listed in each agent's model field. */
+  userModels: string[];
   allowed: (id: string | undefined) => string | undefined;
   edit: (key: number, patch: Partial<AgentRow>) => void;
   /** Adds an agent; its key. */
@@ -246,6 +250,7 @@ function AgentChips({
                 value={a.model}
                 onChange={(model) => edit(a.key, { model, provider_id: undefined })}
                 providers={providers}
+                models={userModels}
                 provider={allowed(a.provider_id)}
                 onProvider={(provider_id) => edit(a.key, { provider_id, model: undefined })}
               />

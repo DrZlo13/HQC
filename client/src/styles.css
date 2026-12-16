@@ -10136,6 +10136,16 @@ button.ps-look {
 .layout-phone .plain-list li.provider-row {
   grid-template-columns: minmax(0, 1fr);
 }
+/* The field that adds a model name, and its button. */
+.model-name-add {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+}
+.model-name-add .input {
+  flex: 1;
+  max-width: 320px;
+}
 .provider-form {
   display: grid;
   gap: 8px;

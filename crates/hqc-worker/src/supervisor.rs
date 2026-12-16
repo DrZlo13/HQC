@@ -65,7 +65,9 @@
 //!   `subagents.live`, empty when the agent is stopped; the last one sent is sent again on
 //!   every connect, its run times counted then, an empty one only when it followed a non-empty
 //!   one and the process has not stopped since. `session.stop_task` stops one of its tasks
-//!   alone ([`Adapter::stop_task`]); it is acked, also with no agent running. The token rate
+//!   alone ([`Adapter::stop_task`]); it is acked, also with no agent running, as is
+//!   `session.long_run_notes`, which turns the long-run notes about one of them on or off
+//!   ([`Adapter::long_run_notes`]). The token rate
 //!   ([`AdapterEvent::TokenRate`]) goes as `tokens.rate` when it changes, 0 once when the agent
 //!   stops, and again as it is on every [`AdapterEvent::Heartbeat`]. The output file of a
 //!   background task that ended ([`AdapterEvent::TaskOutput`]) is uploaded and becomes an
@@ -321,6 +323,12 @@ enum Cmd {
     StopTask {
         id: String,
         task_id: String,
+    },
+    /// Turn the long-run notes about the agent's task `task_id` on or off.
+    LongRunNotes {
+        id: String,
+        task_id: String,
+        on: bool,
     },
     /// A side question for the agent (`session.side_question`).
     SideQuestion {
@@ -668,6 +676,18 @@ impl Supervisor {
                     return;
                 }
                 (session_id, Cmd::StopTask { id, task_id })
+            }
+            HubFrame::SessionLongRunNotes {
+                session_id,
+                task_id,
+                on,
+            } => {
+                if !self.sessions.contains_key(&session_id) {
+                    // Nothing runs, no notes to turn on or off.
+                    self.link.reply(&id, ack(None));
+                    return;
+                }
+                (session_id, Cmd::LongRunNotes { id, task_id, on })
             }
             HubFrame::SessionSideQuestion {
                 session_id,
@@ -1357,6 +1377,7 @@ fn id_of(c: &Cmd) -> String {
         | Cmd::Stop { id, .. }
         | Cmd::Background { id, .. }
         | Cmd::StopTask { id, .. }
+        | Cmd::LongRunNotes { id, .. }
         | Cmd::SideQuestion { id, .. }
         | Cmd::SubagentHistory { id, .. }
         | Cmd::Withdraw { id, .. }
@@ -1857,6 +1878,19 @@ impl Session {
                 if self.state == ProcessState::Running {
                     if let Err(e) = self.adapter.stop_task(&task_id).await {
                         tracing::warn!(session_id = %self.id, "stop_task failed: {e:#}");
+                        self.link.reply(
+                            &id,
+                            wire_error(error_code::INTERNAL, format!("{e:#}"), false),
+                        );
+                        return;
+                    }
+                }
+                self.link.reply(&id, ack(None));
+            }
+            Cmd::LongRunNotes { id, task_id, on } => {
+                if self.state == ProcessState::Running {
+                    if let Err(e) = self.adapter.long_run_notes(&task_id, on).await {
+                        tracing::warn!(session_id = %self.id, "long_run_notes failed: {e:#}");
                         self.link.reply(
                             &id,
                             wire_error(error_code::INTERNAL, format!("{e:#}"), false),

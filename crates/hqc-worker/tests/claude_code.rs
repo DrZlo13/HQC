@@ -1253,6 +1253,67 @@ async fn without_session_secrets_nothing_is_given() {
     w.stop().await;
 }
 
+/// SPEC §4, §5.3, §8.1: a background command goes to the hub in `subagents.live` with
+/// `long_run_notes: true`; `session.long_run_notes` with `on: false` is acked and the next
+/// `subagents.live` has it `false`.
+#[tokio::test]
+async fn the_long_run_notes_of_a_command_are_turned_off() {
+    let env = Env::new();
+    let task = "b2st7oc3z";
+    let claude = ScriptedClaude::new(&format!(
+        concat!(
+            r#"{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"{task}","task_type":"local_bash","description":"Run the full pass"}}]}}"#,
+            "\n",
+            r#"{{"type":"system","subtype":"task_started","task_id":"{task}","tool_use_id":"toolu_01Run","description":"Run the full pass","is_backgrounded":true,"task_type":"local_bash"}}"#,
+        ),
+        task = task,
+    ));
+    let factory = ClaudeCodeAdapters::new(
+        ClaudeOptions {
+            config_dir: Some(env.dir.path().join("claude-config")),
+            ..ClaudeOptions::default()
+        },
+        Arc::new(claude.clone()),
+    );
+    let mut hub = FakeHub::start().await;
+    let w = start_worker_factory(&env, env.config(&hub.url()), Arc::new(factory));
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let sid = Uuid::now_v7();
+    c.frame("session.start", env.start_payload(sid)).await;
+    c.expect("ack").await;
+    c.frame(
+        "session.input",
+        json!({"session_id": sid, "event_id": Uuid::now_v7(), "text": "run it in the background",
+               "artifact_ids": [], "peer_prefix": []}),
+    )
+    .await;
+    let agents = loop {
+        let f = c.expect("event").await;
+        if f["payload"]["event"]["type"] == "subagents.live" {
+            break f["payload"]["event"]["payload"]["agents"].clone();
+        }
+    };
+    assert_eq!(agents[0]["task_id"], task, "{agents}");
+    assert_eq!(agents[0]["long_run_notes"], true, "{agents}");
+    let id = c
+        .frame(
+            "session.long_run_notes",
+            json!({"session_id": sid, "task_id": task, "on": false}),
+        )
+        .await;
+    let (mut acked, mut shown) = (false, false);
+    while !(acked && shown) {
+        let f = c.recv().await;
+        if f["type"] == "ack" && f["id"] == id.as_str() {
+            acked = true;
+        } else if f["payload"]["event"]["type"] == "subagents.live" {
+            shown = f["payload"]["event"]["payload"]["agents"][0]["long_run_notes"] == false;
+        }
+    }
+    w.stop().await;
+}
+
 /// SPEC §4, §5.3: a background subagent goes to the hub in `subagents.live` as `stoppable`;
 /// `session.stop_task` with its `task_id` is acked and reaches the CLI as `control_request
 /// {subtype: stop_task, task_id}`.

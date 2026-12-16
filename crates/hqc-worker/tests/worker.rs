@@ -1673,6 +1673,7 @@ fn cron_row(due_in_ms: Option<u64>) -> LiveSubagent {
         stoppable: false,
         due_in_ms,
         retry: None,
+        long_run_notes: None,
     }
 }
 
@@ -5459,6 +5460,7 @@ async fn live_subagents_are_sent_again_on_connect() {
         stoppable: true,
         due_in_ms: None,
         retry: None,
+        long_run_notes: None,
     };
     let wakeup = LiveSubagent {
         task_id: "toolu_01Wake".into(),

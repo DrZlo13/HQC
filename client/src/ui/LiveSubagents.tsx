@@ -27,7 +27,7 @@ import { Timeline, type Item } from '../timeline';
 import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
 import { buildFeed, taskMark } from './feed';
 import { useNow } from './hooks';
-import { IconChevronDown, IconChevronUp, IconRestart, IconStop, IconTarget, IconTrash } from './icons';
+import { IconBell, IconBellOff, IconChevronDown, IconChevronUp, IconRestart, IconStop, IconTarget, IconTrash } from './icons';
 import { count, formatDay, retryLabel } from './labels';
 import { Loading } from './Loading';
 import { CopyButton } from './Markdown';
@@ -73,6 +73,9 @@ interface Row {
   trigger?: boolean;
   /** The `task_id` its stop button stops: a `stoppable` row's. */
   stop?: string;
+  /** The long-run notes about the row's task are on (`true`) or off (`false`): only a row that
+   *  carries `long_run_notes`, which gets the button of [`LiveSubagents`]'s `onLongRunNotes`. */
+  notes?: boolean;
 }
 
 /** What the owner does to the session's trigger from its "Armed:" row: `newUrl` asks the hub for
@@ -156,7 +159,11 @@ function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open
  *  waits for ("waiting for permission", or "waiting for <approver>", SPEC 0.300), which its row
  *  says instead of what it does; `history`: the lines that open what their subagent has
  *  done (one at a time; it goes with its line); `now`: the clock (tests). Nothing when both
- *  lists are empty, `lead` has no row and the schedules' list is not open. A `stoppable` row
+ *  lists are empty, `lead` has no row and the schedules' list is not open. A row that carries
+ *  `long_run_notes` gets a bell before its stop button: it calls `onLongRunNotes` with its
+ *  `task_id` and the opposite of the row's state (the notes of the worker that tell the agent
+ *  the task runs long), and stays disabled until that settles; the row shows the answer with
+ *  the next list. A `stoppable` row
  *  (a subagent's, a command's or a Monitor's) gets a stop button, which calls `onStop` with its
  *  `task_id` and stays disabled until that settles; the row goes when the task ends. `lead`: the
  *  rows that stand before them (the main agent's, cards.tsx `ActivityLine`), each one drawn; the
@@ -180,6 +187,7 @@ export function LiveSubagents({
   history,
   now,
   onStop,
+  onLongRunNotes,
   cards,
 }: {
   goal?: GoalBanner;
@@ -197,6 +205,7 @@ export function LiveSubagents({
   history?: SubagentHistoryOpener;
   now?: () => number;
   onStop?: (taskId: string) => Promise<void>;
+  onLongRunNotes?: (taskId: string, on: boolean) => Promise<void>;
   /** The session's live cards, drawn before the rows. */
   cards?: ComponentChildren;
 }) {
@@ -225,6 +234,7 @@ export function LiveSubagents({
     });
   }
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  const [togglingNotes, setTogglingNotes] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
   const shown = open !== null && history && rows.some((r) => r.key === open && r.history) ? open : null;
@@ -244,6 +254,16 @@ export function LiveSubagents({
     setStopping((s) => new Set(s).add(id));
     void onStop!(id).finally(() =>
       setStopping((s) => {
+        const left = new Set(s);
+        left.delete(id);
+        return left;
+      }),
+    );
+  };
+  const toggleNotes = (id: string, on: boolean) => {
+    setTogglingNotes((s) => new Set(s).add(id));
+    void onLongRunNotes!(id, on).finally(() =>
+      setTogglingNotes((s) => {
         const left = new Set(s);
         left.delete(id);
         return left;
@@ -282,6 +302,21 @@ export function LiveSubagents({
                 <IconStop size={10} />
               </button>
             );
+            // The label stays; `aria-pressed` says the notes are off.
+            const notesButton = r.notes !== undefined && onLongRunNotes && (
+              <button
+                type="button"
+                class="icon-btn live-agents-stop"
+                aria-label="Don't remind the agent that this task runs long"
+                aria-describedby={`live-task-${r.key}`}
+                aria-pressed={!r.notes}
+                title={r.notes ? "Don't remind the agent that this task runs long" : 'Remind the agent that this task runs long'}
+                disabled={togglingNotes.has(r.key)}
+                onClick={() => toggleNotes(r.key, !r.notes)}
+              >
+                {r.notes ? <IconBell size={12} /> : <IconBellOff size={12} />}
+              </button>
+            );
             if (r.trigger && triggerActions) return <TriggerItem key={r.key} line={line} actions={triggerActions} />;
             return (
               <li key={r.key}>
@@ -308,6 +343,7 @@ export function LiveSubagents({
                   ) : (
                     line
                   )}
+                  {notesButton}
                   {stopButton}
                 </div>
                 {shown === r.key && history && <HistoryPanel taskId={r.key} history={history} />}
@@ -474,6 +510,7 @@ function agentRow(a: LiveSubagent, age: number, asking?: ReadonlyMap<string, str
     ),
     timer: waits,
     stop: a.stoppable ? a.task_id : undefined,
+    notes: a.long_run_notes,
   };
 }
 

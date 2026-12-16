@@ -1123,6 +1123,7 @@ impl Shared {
                 stoppable: true,
                 due_in_ms: None,
                 retry: None,
+                long_run_notes: None,
             })
             .collect();
         out.push(AdapterEvent::Subagents(rows.len() as u32));

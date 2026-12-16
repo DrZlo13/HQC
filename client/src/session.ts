@@ -561,6 +561,10 @@ export class ChatSession {
     return this.api.stopTask(this.id, taskId);
   }
 
+  longRunNotes(taskId: string, on: boolean): Promise<void> {
+    return this.api.longRunNotes(this.id, taskId, on);
+  }
+
   retry(): Promise<void> {
     return this.api.retry(this.id);
   }

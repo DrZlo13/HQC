@@ -221,7 +221,7 @@ export interface AgentDelta {
 }
 /** One subagent the agent runs now (SPEC §4, since 0.101), or (since 0.127) one background
  *  shell command of the agent, with only `task_id`, `description`, `duration_ms`, `call_id`,
- *  `kind` and `stoppable`. */
+ *  `kind`, `stoppable` and (since 0.362) `long_run_notes`. */
 export interface LiveSubagent {
   task_id: string;
   /** Its task. */
@@ -241,6 +241,10 @@ export interface LiveSubagent {
   /** Since 0.161: it can be stopped alone (`POST .../tasks/{task_id}/stop`), a subagent's row,
    *  a command's and (since 0.169) a Monitor's; absent from an older worker. */
   stoppable?: boolean;
+  /** Since 0.362: whether the worker tells the agent when the task runs long, `false` once the
+   *  owner turned that off for it (`POST .../tasks/{task_id}/long_run_notes`); absent on a row
+   *  the worker sends no such notes about and from an older worker. */
+  long_run_notes?: boolean;
   /** On a `wakeup` or `cron` row (since 0.169): milliseconds until it fires when the list was
    *  sent, 0 once due; absent on a cron job whose next fire is not known. */
   due_in_ms?: number;
@@ -866,6 +870,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
         call_id: optStr(a, 'call_id'),
         kind: oneOf(a, 'kind', LIVE_KINDS),
         stoppable: optBool(a, 'stoppable'),
+        long_run_notes: optBool(a, 'long_run_notes'),
         due_in_ms: optNum(a, 'due_in_ms'),
         retry: present(a, 'retry') ? parseApiRetry(obj(a.retry, 'retry')) : undefined,
       };
@@ -1543,6 +1548,11 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
   'session.stop_task': (p) => {
     str(p, 'session_id');
     str(p, 'task_id');
+  },
+  'session.long_run_notes': (p) => {
+    str(p, 'session_id');
+    str(p, 'task_id');
+    bool(p, 'on');
   },
   // SPEC 0.219: a message of the owner's taken back, or sent into the running turn at once.
   'session.withdraw': (p) => {

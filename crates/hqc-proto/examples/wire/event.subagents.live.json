@@ -14,14 +14,16 @@
         "tool_uses": 188,
         "duration_ms": 253000,
         "kind": "agent",
-        "stoppable": true
+        "stoppable": true,
+        "long_run_notes": true
       },
       {
         "task_id": "a55949578b136436b",
         "description": "Reply with number",
         "duration_ms": 1200,
         "kind": "agent",
-        "stoppable": true
+        "stoppable": true,
+        "long_run_notes": false
       },
       {
         "task_id": "bwatch1",

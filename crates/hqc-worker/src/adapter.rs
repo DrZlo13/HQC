@@ -395,6 +395,13 @@ pub trait Adapter: Send {
         let _ = task_id;
         anyhow::bail!("this runtime cannot stop a task alone")
     }
+    /// Turn the long-run notes about task `task_id` on or off (`on`), one of
+    /// [`AdapterEvent::LiveSubagents`] whose row carries `long_run_notes`; the task goes on.
+    /// With no process, nothing to do.
+    async fn long_run_notes(&mut self, task_id: &str, on: bool) -> anyhow::Result<()> {
+        let _ = (task_id, on);
+        anyhow::bail!("this runtime sends no long-run notes about a task")
+    }
     /// Ask the running process side question `event_id` with the earlier ones in `history`: it
     /// answers outside the conversation, with no turn and no trace in the agent's context, a
     /// running turn untouched, and the answer comes as [`AdapterEvent::SideAnswer`]. With no

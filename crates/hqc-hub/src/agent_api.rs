@@ -813,6 +813,9 @@ mod tests {
             // Disarming and a new URL of a trigger are `hqc_trigger`'s.
             ("DELETE", "/api/sessions/x/trigger"),
             ("POST", "/api/sessions/x/trigger/url"),
+            // The owner's manual control over the notes that wake the agent; an agent could
+            // switch off the reminder about its own long-running task.
+            ("POST", "/api/sessions/x/tasks/y/long_run_notes"),
             ("PUT", "/api/me"),
             ("POST", "/api/sessions/x/archive/y"),
             ("GET2", "/api/me"),

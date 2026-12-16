@@ -384,7 +384,7 @@ pub struct SecretAsk {
 
 /// One subagent of `subagents.live` (SPEC §4, since 0.101), or (since 0.127) one background
 /// shell command of the agent, with only `task_id`, `description`, `duration_ms`, `call_id`,
-/// `kind` and `stoppable`; since 0.169 also a Monitor watcher (as a command), the wakeup the
+/// `kind`, `stoppable` and (since 0.362) `long_run_notes`; since 0.169 also a Monitor watcher (as a command), the wakeup the
 /// agent armed (`task_id` and `call_id` of its call, `description` its reason, `due_in_ms`) or a
 /// cron job of the agent (`task_id` its job id, `description` its prompt, `activity` its
 /// schedule in words, `call_id` of its `CronCreate`, `due_in_ms`), neither `stoppable`.
@@ -417,6 +417,12 @@ pub struct LiveSubagent {
     /// worker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stoppable: bool,
+    /// Whether the worker tells the agent when the task runs long (since SPEC 0.362): `true`
+    /// while it does, `false` once the owner turned the notes off for this task
+    /// (`session.long_run_notes`); absent on a row the worker sends no such notes about (a
+    /// Monitor, a wakeup, a cron job, a task the worker does not watch) and from an older worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_run_notes: Option<bool>,
     /// Milliseconds until a wakeup or a cron job fires when the list was sent, by the worker's
     /// clock, 0 once due (since SPEC 0.169); only on those rows, and on a cron job only while
     /// its next fire is known.

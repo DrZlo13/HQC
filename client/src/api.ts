@@ -911,6 +911,12 @@ export class Api {
     await this.req('POST', `/api/sessions/${enc(id)}/tasks/${enc(taskId)}/stop`);
   }
 
+  /** Turns the long-run notes about the agent's task `taskId` on or off (`on`), a row of its
+   *  `subagents.live` that carries `long_run_notes`; the row shows the state with the next list. */
+  async longRunNotes(id: string, taskId: string, on: boolean): Promise<void> {
+    await this.req('POST', `/api/sessions/${enc(id)}/tasks/${enc(taskId)}/long_run_notes`, { on });
+  }
+
   /** A button of live card `cardId` pressed (SPEC 0.313); `409` when the card is not live or its
    *  worker is offline. */
   async pressCard(cardId: string, id: string): Promise<void> {

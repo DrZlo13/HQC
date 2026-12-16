@@ -193,6 +193,7 @@ describe('Settings', () => {
     agent_reactions_enabled: true,
     task_tools: false,
     dictation_stop_phrase: '',
+    models: [],
   };
   const socket = { onState: () => {}, onRequests: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 
@@ -339,6 +340,71 @@ describe('Settings', () => {
     await act(() => void field.dispatchEvent(new FocusEvent('blur')));
     await until('cleared', () => app.me?.dictation_stop_phrase === '');
     expect(sent.at(-1)!.body).toEqual({ dictation_stop_phrase: '' });
+  });
+
+  it('"Models" lists the user\'s model names: add on Enter or the button, delete, each change sends the whole list', async () => {
+    const { app, sent, draw } = open({ ...ME, models: ['neon'] });
+    await draw();
+    const names = () => [...root.querySelectorAll('.model-name-row .provider-label')].map((r) => r.textContent);
+    expect(names()).toEqual(['neon']);
+    // Typing sends nothing; Enter adds, trimmed, and empties the field.
+    await type('model-name', ' carbon ');
+    expect(sent).toEqual([]);
+    await act(() => void $<HTMLInputElement>('input[name=model-name]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    await until('added', () => names().length === 2);
+    expect(sent.at(-1)!.body).toEqual({ models: ['neon', 'carbon'] });
+    expect(names()).toEqual(['neon', 'carbon']);
+    expect($<HTMLInputElement>('input[name=model-name]')!.value).toBe('');
+    // The button adds too; a blank name sends nothing.
+    await type('model-name', '   ');
+    $<HTMLButtonElement>('.btn-add-model-name')!.click();
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(sent).toHaveLength(1);
+    await type('model-name', 'gpt');
+    $<HTMLButtonElement>('.btn-add-model-name')!.click();
+    await until('button added', () => names().length === 3);
+    expect(sent.at(-1)!.body).toEqual({ models: ['neon', 'carbon', 'gpt'] });
+    // Delete sends the list without it.
+    $<HTMLButtonElement>('.model-name-row:nth-child(2) .btn-delete-model-name')!.click();
+    await until('deleted', () => names().length === 2);
+    expect(sent.at(-1)!.body).toEqual({ models: ['neon', 'gpt'] });
+    expect(app.me?.models).toEqual(['neon', 'gpt']);
+  });
+
+  it('"Models" works on the hub\'s list, not the page\'s: a name another device added stays, and a delete of a name already gone sends nothing', async () => {
+    const { app, sent, draw } = open({ ...ME, models: ['neon', 'gone'] });
+    const hub = vi.spyOn(app.api, 'me').mockResolvedValue({ ...ME, models: ['neon', 'gone', 'other-device'] });
+    await draw();
+    const names = () => [...root.querySelectorAll('.model-name-row .provider-label')].map((r) => r.textContent);
+    await until('the hub\'s list', () => names().length === 3);
+    expect(sent).toEqual([]);
+    // The page lists three; the hub has lost 'gone' and gained 'late' since.
+    hub.mockResolvedValue({ ...ME, models: ['neon', 'other-device', 'late'] });
+    await type('model-name', 'carbon');
+    $<HTMLButtonElement>('.btn-add-model-name')!.click();
+    await until('sent', () => sent.length === 1);
+    expect(sent[0].body).toEqual({ models: ['neon', 'other-device', 'late', 'carbon'] });
+    // The name is gone from the hub's list: Delete sends nothing, and the list is the hub's.
+    hub.mockResolvedValue({ ...ME, models: ['neon', 'other-device', 'carbon'] });
+    $<HTMLButtonElement>('.model-name-row:nth-child(3) .btn-delete-model-name')!.click();
+    await until('refreshed', () => names().join() === 'neon,other-device,carbon');
+    expect(sent).toHaveLength(1);
+    // A Delete sends the hub's list without the name.
+    $<HTMLButtonElement>('.model-name-row:nth-child(1) .btn-delete-model-name')!.click();
+    await until('deleted', () => sent.length === 2);
+    expect(sent[1].body).toEqual({ models: ['other-device', 'carbon'] });
+  });
+
+  it('"Models" shows the hub\'s refusal of a name under the field and keeps what is typed', async () => {
+    const { app, draw } = open({ ...ME, models: ['neon'] });
+    vi.spyOn(app.api, 'setUserModels').mockRejectedValue(new Error('model neon is listed twice'));
+    await draw();
+    await type('model-name', 'neon');
+    $<HTMLButtonElement>('.btn-add-model-name')!.click();
+    await until('refused', () => !!$('.model-name-add + .error-text'));
+    expect($('.model-name-add + .error-text')!.textContent).toBe('model neon is listed twice');
+    expect($<HTMLInputElement>('input[name=model-name]')!.value).toBe('neon');
+    expect(app.me?.models).toEqual(['neon']);
   });
 
   it('warns, without refusing, of an emoji both lists give other meanings', async () => {

@@ -1938,6 +1938,24 @@ export class AppState {
     this.changed();
   }
 
+  /** The user's model names as the hub has them now, as `refreshUserQuickMessages` reads the
+   *  quick messages: what another device changed since `/api/me` was read; the rest of `me`
+   *  stays. Returns the hub's list itself. */
+  async refreshUserModels(): Promise<string[]> {
+    const fresh = await this.api.me();
+    if (this.me && fresh.id === this.me.id) {
+      this.me = { ...this.me, models: fresh.models };
+      this.changed();
+    }
+    return fresh.models;
+  }
+
+  /** The user's model names: the whole list replaces the stored one. */
+  async setUserModels(models: string[]): Promise<void> {
+    this.me = await this.api.setUserModels(models);
+    this.changed();
+  }
+
   /** The phrase that ends a dictation when it is said; empty turns it off. */
   async setDictationStopPhrase(phrase: string): Promise<void> {
     this.me = await this.api.setDictationStopPhrase(phrase);

@@ -277,7 +277,7 @@ function hubApi(order: { mode: ListMode; session_ids: string[]; sections?: Sessi
 function makeApp(list = LIST, api = hubApi()) {
   const socket = { onState: () => () => {} } as unknown as HubSocket;
   const app = new AppState(api as unknown as Api, socket);
-  app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '' };
+  app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '', models: [] };
   app.projects.set('p0', { id: 'p0', name: 'Personal', slug: 'personal', description: '', is_personal: true, color: 'slate', quick_messages: [], created_at: at(100) });
   app.projects.set('p1', { id: 'p1', name: 'physics-mp', slug: 'physics-mp', description: '', is_personal: false, color: 'blue', quick_messages: [], icon: { kind: 'emoji', value: '⚛️' }, created_at: at(90) });
   app.currentProjectId = 'p1';
@@ -2175,7 +2175,7 @@ describe('the project bar: search, menu, archive', () => {
     };
     const socket = { onState: () => () => {} } as unknown as HubSocket;
     const app = new AppState(api as unknown as Api, socket);
-    app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '' };
+    app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '', models: [] };
     // The lists bring it, the search never opened.
     await act(async () => app.refreshSessions());
     expect(api.archivedProjects).toHaveBeenCalledTimes(1);
@@ -2920,7 +2920,7 @@ describe('favorites', () => {
 });
 
 describe('the list on a reload', () => {
-  const ME = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '' };
+  const ME = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '', models: [] };
   /** A hub that has not answered yet. */
   const pending = () => new Promise<never>(() => {});
   /** A socket that has not connected; `state` plays its connect. */
@@ -3860,6 +3860,25 @@ describe('a new session', () => {
     expect(api.createSession).toHaveBeenCalledTimes(1);
   });
 
+  it('the model chip lists the user\'s own model names before "Another model…", and one picked starts the session with it', async () => {
+    const { app, api } = draftApp();
+    app.me = { ...app.me!, models: ['neon', 'carbon'] };
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    await click(root.querySelector('.btn-chip-model'));
+    expect(menuItems()).toEqual(["Claude Code's default", 'Opus', 'Sonnet', 'Haiku', 'Fable', 'neon', 'carbon', 'Another model…']);
+    await click(root.querySelectorAll('.ctx-menu .btn-model-listed')[1]);
+    expect(chips()[3]).toBe('Model: Carbon');
+    await click(root.querySelector('.btn-chip-model'));
+    expect(root.querySelector('.ctx-menu .btn-model-custom')!.getAttribute('aria-checked')).toBe('false');
+    expect(root.querySelectorAll('.ctx-menu [aria-checked=true]')).toHaveLength(1);
+    expect(root.querySelector('.ctx-menu .btn-model-listed[aria-checked=true]')!.textContent).toBe('carbon');
+    await typeMessage('Hello');
+    await sendMessage();
+    expect(api.createSession).toHaveBeenCalledWith('p1', undefined, expect.objectContaining({ model: 'carbon' }));
+  });
+
   // SPEC 0.168: a family's versions in its submenu, beside it on a computer; one picked checks its
   // family, which names it, and the session starts with it.
   it('the model chip has a family\'s versions in its submenu, and starts the session with the one picked', async () => {
@@ -4697,6 +4716,36 @@ describe('a room', () => {
       await sendMessage();
       await settle();
       expect(api.createRoom.mock.calls).toEqual([['p1', { mode: 'conversation', workspace_id: 'w2', agents: [{}, {}] }]]);
+    });
+
+    it("an agent's model field lists the user's own model names before \"Another model…\"; one picked is sent as the agent's model, and without it in the list the same model is a typed one", async () => {
+      const { app, api } = roomApp();
+      app.me = { ...app.me!, models: ['neon'] };
+      location.hash = '#/p/p1/new-room';
+      await mount(<App app={app} />);
+      await settle();
+      await openAgent(0);
+      const select = () => menuField<HTMLSelectElement>('select[name=model]');
+      const options = [...select().options].map((o) => o.value);
+      expect(options.indexOf('neon')).toBe(options.indexOf('custom') - 1);
+      expect(options.indexOf('neon')).toBeGreaterThan(options.indexOf('claude-fable-5'));
+      await set(select(), 'neon', ['change']);
+      expect(select().value).toBe('neon');
+      expect(menuField('input[name=model_name]')).toBeUndefined();
+      await pressKey('Escape');
+      // Without the name in the list the same model is a typed one, in its field.
+      await act(async () => {
+        app.me = { ...app.me!, models: [] };
+        (app as unknown as { changed(): void }).changed();
+      });
+      await openAgent(0);
+      expect(select().value).toBe('custom');
+      expect(menuField<HTMLInputElement>('input[name=model_name]').value).toBe('neon');
+      await pressKey('Escape');
+      await typeMessage('Hi');
+      await sendMessage();
+      await settle();
+      expect(api.createRoom.mock.calls[0][1]).toMatchObject({ agents: [{ model: 'neon' }, {}] });
     });
 
     it("an agent's runtime is Claude Code, Codex or an ACP agent of the workspace's worker (SPEC 0.327, 0.338)", async () => {

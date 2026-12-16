@@ -89,6 +89,7 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         agent_reactions_enabled: user.agent_reactions_enabled,
         task_tools: user.task_tools,
         dictation_stop_phrase: user.dictation_stop_phrase,
+        models: user.models,
         limit_notice_percent: app.config.limits.limit_notice_percent,
         voice_input: app.config.voice.as_ref().map(|v| api::VoiceInput {
             sample_rate: v.sample_rate,
@@ -106,7 +107,8 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
 /// [`reactions`] says (`400`) (SPEC 0.306); the agent reactions and whether agents may react,
 /// sent to the running agents when they change (SPEC 0.311); whether Claude Code agents get the
 /// task tools, which an agent takes when it next starts; the phrase that ends a dictation,
-/// trimmed, refused over 100 characters (`400`).
+/// trimmed, refused over 100 characters (`400`); the user's model names, the whole list replacing
+/// the stored one, refused as [`model_names`] says (`400`).
 pub async fn patch_me(
     State(app): State<AppState>,
     mut user: CurrentUser,
@@ -123,6 +125,10 @@ pub async fn patch_me(
     };
     let stop_phrase = match &b.dictation_stop_phrase {
         Some(p) => Some(stop_phrase(p)?),
+        None => None,
+    };
+    let models = match &b.models {
+        Some(list) => Some(model_names(list)?),
         None => None,
     };
     let timezone = match &b.timezone {
@@ -248,6 +254,14 @@ pub async fn patch_me(
         .await?;
         user.dictation_stop_phrase = phrase;
     }
+    if let Some(list) = models {
+        sqlx::query("UPDATE users SET models = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(&list)
+            .execute(&app.db)
+            .await?;
+        user.models = list;
+    }
     Ok(me(State(app), user).await)
 }
 
@@ -366,6 +380,7 @@ const MAX_REACTION_EMOJI: usize = 16;
 const MAX_REACTION_MEANING: usize = 500;
 const MAX_LABEL: usize = 100;
 const MAX_STOP_PHRASE: usize = 100;
+const MAX_MODELS: usize = 50;
 
 pub(crate) fn project_name(name: &str) -> ApiResult<String> {
     let name = name.trim();
@@ -399,6 +414,23 @@ fn stop_phrase(p: &str) -> ApiResult<String> {
         )));
     }
     Ok(hqc_proto::replace_nul(p).into_owned())
+}
+
+/// The user's model names as they are stored (SPEC §3 User): at most 50, each one a session may
+/// take ([`check_model`]) and none twice.
+fn model_names(list: &[String]) -> ApiResult<Vec<String>> {
+    if list.len() > MAX_MODELS {
+        return Err(ApiError::BadRequest(format!(
+            "more than {MAX_MODELS} model names"
+        )));
+    }
+    for (i, m) in list.iter().enumerate() {
+        check_model(m)?;
+        if list[..i].contains(m) {
+            return Err(ApiError::BadRequest(format!("model {m} is listed twice")));
+        }
+    }
+    Ok(list.to_vec())
 }
 
 fn quick_messages(list: &[String]) -> ApiResult<Vec<String>> {

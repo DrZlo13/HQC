@@ -110,12 +110,13 @@ import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './rel
 import { agentTextMarks, textMarks } from './reactions';
 
 /** The session's model, for the offer under the runtime's reply to a model refusal (SPEC
- *  0.168): the one it has now, the providers its worker allows, and `to`, which switches it as
+ *  0.168): the one it has now, the providers its worker allows, the user's own model names, and `to`, which switches it as
  *  the chat's menu does and resolves to whether the hub took it. */
 export interface ModelSwitch {
   model?: string;
   provider?: string;
   providers: ModelProvider[];
+  models: string[];
   to(choice: ModelChoice): Promise<boolean>;
 }
 
@@ -1030,6 +1031,7 @@ function RefusalLine({ event, actions }: { event: EventOf<'agent.message'>; acti
           model: ms.model,
           provider: ms.provider,
           providers: ms.providers,
+          models: ms.models,
           withDefault: false,
           onPick: pick,
           onAnother: () => setOpen({ ...open, custom: true }),

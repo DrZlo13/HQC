@@ -1993,6 +1993,9 @@ export interface Me {
   /** The phrase that ends a dictation when it is said (SPEC §3 User); empty: off, and from hubs
    *  before it. */
   dictation_stop_phrase: string;
+  /** The model names the user keeps, in his order: every Claude model menu lists them between the
+   *  families and "Another model…" (SPEC §3 User); empty: none, and from hubs before it. */
+  models: string[];
   /** The share of a usage window, in percent, from which the chat shows the limit bar above the
    *  input: the hub's `HQC_LIMIT_NOTICE_PERCENT`, 0 no bar; absent from hubs before it (70). */
   limit_notice_percent?: number;
@@ -2348,6 +2351,7 @@ export function parseMe(v: unknown): Me {
     agent_reactions_enabled: optBool(o, 'agent_reactions_enabled') ?? true,
     task_tools: optBool(o, 'task_tools') ?? false,
     dictation_stop_phrase: optStr(o, 'dictation_stop_phrase') ?? '',
+    models: optStrArr(o, 'models') ?? [],
     limit_notice_percent: optNum(o, 'limit_notice_percent'),
     voice_input: present(o, 'voice_input') ? { sample_rate: num(obj(o.voice_input, 'voice_input'), 'sample_rate') } : undefined,
   };

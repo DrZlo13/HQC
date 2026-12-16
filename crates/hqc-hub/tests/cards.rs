@@ -1909,6 +1909,7 @@ async fn another_users_cards_are_not_theirs() {
         agent_reactions_enabled: true,
         task_tools: false,
         dictation_stop_phrase: String::new(),
+        models: Vec::new(),
     };
     let id: Uuid = card.parse().unwrap();
     let pressed = hqc_hub::cards::press(

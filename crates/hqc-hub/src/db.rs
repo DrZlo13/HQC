@@ -57,6 +57,8 @@ pub struct UserRow {
     pub task_tools: bool,
     /// The phrase that ends a dictation when said (SPEC §3 User); empty: off.
     pub dictation_stop_phrase: String,
+    /// The model names the user keeps in the model menus, in his order (SPEC §3 User).
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone, FromRow, serde::Serialize)]

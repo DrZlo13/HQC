@@ -345,6 +345,69 @@ async fn the_quick_messages_round_trip_on_the_user() {
     hub.finish().await;
 }
 
+/// The user's model names (SPEC §3 User): kept on the user in his order, the whole list replacing
+/// the stored one, and a refused list (a name no session may take, a name twice) stores nothing
+/// of its request.
+#[tokio::test]
+async fn the_model_names_round_trip_on_the_user() {
+    let hub = TestHub::start().await;
+    let (s, me) = hub.get("/api/me").await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["models"], json!([]), "the default");
+
+    let (s, me) = hub
+        .patch("/api/me", json!({"models": ["neon", "carbon", "gpt-5.2"]}))
+        .await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["models"], json!(["neon", "carbon", "gpt-5.2"]));
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(
+        me["models"],
+        json!(["neon", "carbon", "gpt-5.2"]),
+        "stored, in the user's order"
+    );
+
+    // The other fields leave the list alone; a second list replaces it whole.
+    let (s, me) = hub.patch("/api/me", json!({"look": "compact"})).await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["models"], json!(["neon", "carbon", "gpt-5.2"]));
+    let (s, me) = hub
+        .patch("/api/me", json!({"models": ["carbon", "neon"]}))
+        .await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["models"], json!(["carbon", "neon"]));
+
+    // A refused list is `400` and stores nothing, nor anything else of its request.
+    for bad in [
+        json!(["neon", "has space"]),
+        json!(["-neon"]),
+        json!([""]),
+        json!(["x".repeat(65)]),
+        json!(["neon", "carbon", "neon"]),
+        json!((0..51).map(|i| format!("m{i}")).collect::<Vec<_>>()),
+    ] {
+        let (s, _) = hub
+            .patch("/api/me", json!({"look": "spacious", "models": bad}))
+            .await;
+        assert_eq!(s, 400, "refused list {bad}");
+    }
+    let (_, me) = hub.get("/api/me").await;
+    assert_eq!(me["models"], json!(["carbon", "neon"]));
+    assert_eq!(
+        me["look"], "compact",
+        "the look of a refused request is not stored"
+    );
+
+    // The limit itself is allowed, and an empty list clears.
+    let at_limit: Vec<String> = (0..50).map(|i| format!("m{i}")).collect();
+    let (s, me) = hub.patch("/api/me", json!({"models": at_limit})).await;
+    assert_eq!(s, 200, "{me}");
+    let (s, me) = hub.patch("/api/me", json!({"models": []})).await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["models"], json!([]));
+    hub.finish().await;
+}
+
 /// The project a phone's floating button opens a new session in (SPEC §3 User): kept on the
 /// user, one of their own projects only, null again when that project is deleted.
 #[tokio::test]

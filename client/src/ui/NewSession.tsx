@@ -509,7 +509,7 @@ export function NewSessionChips({
   // repository only the worker knows.
   const branchable = withWorktree && workspace && workspace.kind !== 'worktree' && workspace.state === 'ready';
   const wt = branchable ? values.worktree : undefined;
-  const custom = isTypedModel(values.model);
+  const custom = isTypedModel(values.model, app.me?.models ?? []);
   // A provider the draft chose that this workspace's worker does not allow is not shown.
   const chosenProvider = app.providersFor(workspace?.worker_id).find((p) => p.id === values.provider_id);
   // SPEC §8.2: the ACP agents of the workspace's worker, each runs in every folder (SPEC 0.338);
@@ -776,6 +776,7 @@ export function NewSessionChips({
         provider: values.provider_id,
         // The providers the workspace's worker allows (SPEC 0.144).
         providers: app.providersFor(workspace?.worker_id),
+        models: app.me?.models ?? [],
         onPick: (c) => onChange('provider' in c ? { provider_id: c.provider } : { model: c.model, provider_id: undefined }),
         onAnother: () => {
           onChange({ provider_id: undefined });

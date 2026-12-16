@@ -1481,6 +1481,7 @@ export type Me = {
   agent_reactions_enabled: boolean,
   task_tools: boolean,
   dictation_stop_phrase: string,
+  models: Array<string>,
   limit_notice_percent: number,
   voice_input?: VoiceInput | null,
 };
@@ -1552,6 +1553,7 @@ export type PatchMe = {
   agent_reactions_enabled?: boolean | null,
   task_tools?: boolean | null,
   dictation_stop_phrase?: string | null,
+  models?: Array<string> | null,
 };
 
 export type PatchProject = {

@@ -112,6 +112,7 @@ function QuickMessages({ app, project }: { app: AppState; project: Project }) {
           return app.project(project.id)?.quick_messages ?? [];
         }}
         store={(list) => app.setQuickMessages(project.id, list)}
+        notice={(text) => app.setListNotice(text)}
       />
     </section>
   );
@@ -498,7 +499,7 @@ function ImportFromClaude({
     return (
       <div class="import-claude">
         <p class="muted">
-          No workers yet. <a href="#/settings">Enroll a machine</a>.
+          No workers yet. <a href="#/settings/workers">Enroll a machine</a>.
         </p>
         <button type="button" class="btn btn-small" onClick={onDone}>
           Cancel
@@ -585,7 +586,7 @@ function NoWorkers({ cls, onDone }: { cls: string; onDone: () => void }) {
   return (
     <div class={cls}>
       <p class="muted">
-        No workers yet. <a href="#/settings">Enroll a machine</a> to pick a folder on it.
+        No workers yet. <a href="#/settings/workers">Enroll a machine</a> to pick a folder on it.
       </p>
       <button type="button" class="btn btn-small" onClick={onDone}>
         Cancel

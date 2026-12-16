@@ -1,14 +1,17 @@
 // "MCP servers" of Settings (SPEC 0.235, iteration 7 T66): the owner's remote MCP servers,
 // which the hub relays to the agents of the projects it is given to as `mcp__<name>__<tool>`.
 // Header values (tokens) are write-only: the hub seals them and never sends them back, so the
-// list shows header names only. A value lives in the form's memory until the form closes and
-// goes nowhere else: no draft, no storage.
+// list says only how many there are. A value lives in the form's memory until the form closes
+// and goes nowhere else: no draft, no storage.
 
+import type { StateUpdater } from 'preact/hooks';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, type McpHeader, type McpProbe, type McpServerFields } from '../api';
 import type { AppState } from '../app';
 import type { LocalMcpServer, McpServer, McpServerList, Workspace } from '../proto';
 import { projectName } from './Appearance';
+import { IconPlus } from './icons';
+import { ListHead, ListRow, NewRow, useOpenRows } from './listrow';
 import { useUrlProbe } from './urlprobe';
 
 export const MCP_TIMEOUT_MIN = 30;
@@ -73,8 +76,8 @@ export function serversOf(list: McpServer[], projectId: string): McpServer[] {
   return list.filter((s) => s.all_projects || s.project_ids.includes(projectId));
 }
 
-/** The servers from the hub; a stub without the call or a failure: none (the page still shows). */
-function loadServers(app: AppState): Promise<McpServerList> {
+/** The servers from the hub; a stub without the call: a failure (the page still shows). */
+export function loadServers(app: AppState): Promise<McpServerList> {
   return Promise.resolve().then(() => app.api.mcpServers());
 }
 
@@ -84,48 +87,40 @@ export function localServersOf(local: LocalMcpServer[], workspaces: Workspace[])
   return local.filter((l) => workspaces.some((w) => w.worker_id === l.worker_id && w.environment === l.environment));
 }
 
-/** How a server is declared on a machine, for the line under "On machines". */
-const LOCAL_HOWTO = '[environments.<name>.mcp_servers.<server>]';
-
-/** "On machines": the servers of the owner's workers' `worker.toml`, read-only (SPEC 0.262). */
-function LocalServers({ local }: { local: LocalMcpServer[] }) {
-  return (
-    <div class="mcp-local">
-      <h3>On machines</h3>
-      <p class="muted">
-        MCP servers that run on a worker, given to the sessions of one of its environments. They are declared on that machine,
-        in worker.toml under <span class="mono">{LOCAL_HOWTO}</span>, and cannot be changed here.
-      </p>
-      {local.length === 0 ? (
-        <p class="empty-inline">None.</p>
-      ) : (
-        <ul class="plain-list mcp-local-list">
-          {local.map((l) => (
-            <li key={`${l.worker_id}/${l.environment}/${l.name}`} class="mcp-local-row">
-              <span class="mcp-name mono">{l.name}</span>
-              <span class="mcp-meta">
-                {' '}
-                · {l.worker_name} · env {l.environment}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 function nameOfProject(app: AppState, id: string): string {
   const p = app.sortedProjects().find((x) => x.id === id) ?? app.project?.(id);
   return p ? projectName(p) : 'a deleted project';
 }
 
+/** The projects a server is given to, in words. */
+function projectsOf(app: AppState, s: McpServer): string {
+  if (s.all_projects) return 'All projects';
+  return s.project_ids.length ? s.project_ids.map((id) => nameOfProject(app, id)).join(', ') : 'No project yet';
+}
+
+/** Where a server stands: what its dot, its tag in project settings and the counts say. */
+export type McpState = 'ok' | 'sign_in' | 'failing' | 'unknown';
+
+export function mcpState(s: McpServer): McpState {
+  if (s.status === 'ok') return 'ok';
+  if (s.auth === 'oauth' && (!s.signed_in || s.status === 'sign_in')) return 'sign_in';
+  if (s.status === 'failing') return 'failing';
+  return 'unknown';
+}
+
+const STATE_WORDS: Record<McpState, string> = { ok: 'ok', sign_in: 'sign in', failing: 'failing', unknown: 'not tested yet' };
+
+/** What waits for the owner among the servers: "2 to sign in · 1 failing", or nothing. */
+export function mcpWaiting(servers: McpServer[]): string | null {
+  const n = (st: McpState) => servers.filter((s) => mcpState(s) === st).length;
+  const parts = [n('sign_in') && `${n('sign_in')} to sign in`, n('failing') && `${n('failing')} failing`].filter(Boolean);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 function StatusTag({ s }: { s: McpServer }) {
-  if (s.status === 'ok') return <span class="tag mcp-status mcp-status-ok">ok</span>;
-  if (s.auth === 'oauth' && (!s.signed_in || s.status === 'sign_in'))
-    return <span class="tag tag-failed mcp-status mcp-status-sign-in">sign in</span>;
-  if (s.status === 'failing') return <span class="tag tag-failed mcp-status mcp-status-failing">failing</span>;
-  return <span class="tag tag-progress mcp-status mcp-status-unknown">not tested yet</span>;
+  const st = mcpState(s);
+  const cls = st === 'ok' ? '' : st === 'unknown' ? 'tag-progress' : 'tag-failed';
+  return <span class={`tag ${cls} mcp-status mcp-status-${st.replace('_', '-')}`}>{STATE_WORDS[st]}</span>;
 }
 
 function Tools({ tools }: { tools: string[] }) {
@@ -141,29 +136,49 @@ function Tools({ tools }: { tools: string[] }) {
   );
 }
 
-export function McpServersSection({ app }: { app: AppState }) {
-  const [servers, setServers] = useState<McpServer[] | null>(null);
-  const [local, setLocal] = useState<LocalMcpServer[]>([]);
+/** A server's address as its closed row shows it: the host, "/…" for the rest. */
+function hostOf(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.host + (u.pathname.length > 1 || u.search ? '/…' : '');
+  } catch {
+    return url;
+  }
+}
+
+/** How the hub signs in to a server, in words: no header names (they may name what the token is). */
+function signInOf(s: McpServer): string {
+  if (s.auth === 'oauth') return `on its own page · ${s.signed_in ? 'signed in' : 'not signed in'}`;
+  const n = s.header_names.length;
+  return n === 0 ? 'none needed' : n === 1 ? 'a saved token' : `${n} saved tokens`;
+}
+
+/** The section. `list`: the hub's servers and the machines' ones, loaded with Settings (`null`
+ *  until they come); `setList` changes it for the summary beside the section's name as well;
+ *  `loadError`: why the hub did not give them. */
+export function McpServersSection({
+  app,
+  list,
+  setList,
+  loadError,
+  phone,
+}: {
+  app: AppState;
+  list: McpServerList | null;
+  setList: (f: StateUpdater<McpServerList | null>) => void;
+  loadError: string | null;
+  phone?: boolean;
+}) {
+  const rows = useOpenRows();
   // The server being edited: its id, `new` for one being added, or none.
   const [editing, setEditing] = useState<string | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    loadServers(app).then(
-      (l) => {
-        setServers(l.servers);
-        setLocal(l.local);
-      },
-      (e) => {
-        setServers([]);
-        if (e instanceof ApiError) setError(e.message);
-      },
-    );
-  }, [app]);
+  const servers = list?.servers ?? [];
+  const local = list?.local ?? [];
 
   const put = (s: McpServer) =>
-    setServers((cur) => [...(cur ?? []).filter((x) => x.id !== s.id), s].sort((a, b) => a.name.localeCompare(b.name)));
+    setList((cur) => cur && { ...cur, servers: [...cur.servers.filter((x) => x.id !== s.id), s].sort((a, b) => a.name.localeCompare(b.name)) });
 
   const test = async (s: McpServer) => {
     setError(null);
@@ -204,12 +219,13 @@ export function McpServersSection({ app }: { app: AppState }) {
     }
   };
 
+  // The hub cannot bring a deleted server back: asked first, no Undo.
   const remove = async (s: McpServer) => {
     if (!confirm(`Delete the MCP server “${s.name}”? Agents no longer get its tools.`)) return;
     setError(null);
     try {
       await app.api.deleteMcpServer(s.id);
-      setServers((cur) => (cur ?? []).filter((x) => x.id !== s.id));
+      setList((cur) => cur && { ...cur, servers: cur.servers.filter((x) => x.id !== s.id) });
     } catch (e) {
       setError(mcpErrorText(e));
     }
@@ -233,73 +249,151 @@ export function McpServersSection({ app }: { app: AppState }) {
     setEditing(null);
   };
 
+  const count = servers.length + local.length;
+  const waiting = mcpWaiting(servers);
+  const shownError = error ?? loadError;
   return (
     <>
-      <h2>MCP servers</h2>
-      <p class="muted">
-        Remote MCP servers (Streamable HTTP) whose tools the agents of the chosen projects get, as mcp__&lt;name&gt;__&lt;tool&gt;. The
-        hub connects to them; a token goes in a header, which the hub keeps sealed and never shows again.
-      </p>
-      {servers && servers.length > 0 && (
-        <ul class="plain-list mcp-list">
-          {servers.map((s) =>
-            editing === s.id ? (
-              <li key={s.id}>
-                <McpServerForm app={app} initial={s} onSave={(f) => save(s.id, f)} onCancel={close} />
-              </li>
-            ) : (
-              <li key={s.id} class="mcp-row">
-                <div class="mcp-head">
-                  <span class="mcp-name mono">{s.name}</span>
-                  <StatusTag s={s} />
-                </div>
-                <span class="mcp-url mono">{s.url}</span>
-                {s.status === 'failing' && s.last_error && <span class="error-text mcp-error">{s.last_error}</span>}
-                <Tools tools={s.tools} />
-                <span class="mcp-meta">
-                  {s.all_projects
-                    ? 'All projects'
-                    : s.project_ids.length
-                      ? s.project_ids.map((id) => nameOfProject(app, id)).join(', ')
-                      : 'No project yet'}
-                  {s.auth === 'oauth' ? ' · OAuth' : s.header_names.length > 0 && ` · headers: ${s.header_names.join(', ')}`}
-                  {` · timeout ${s.timeout_s} s`}
-                </span>
-                <div class="row mcp-buttons">
-                  <button type="button" class="btn btn-small btn-test-mcp" disabled={testing === s.id} onClick={() => test(s)}>
-                    {testing === s.id ? 'Testing…' : 'Test'}
-                  </button>
-                  {s.auth === 'oauth' && (
-                    <button type="button" class="btn btn-small btn-primary btn-sign-in-mcp" onClick={() => signIn(s)}>
-                      {s.signed_in ? 'Sign in again' : 'Sign in'}
-                    </button>
-                  )}
-                  {s.auth === 'oauth' && s.signed_in && (
-                    <button type="button" class="btn btn-small btn-sign-out-mcp" onClick={() => signOut(s)}>
-                      Sign out
-                    </button>
-                  )}
-                  <button type="button" class="btn btn-small btn-edit-mcp" onClick={() => setEditing(s.id)}>
-                    Edit
-                  </button>
-                  <button type="button" class="btn btn-small btn-revoke btn-delete-mcp" onClick={() => remove(s)}>
-                    Delete
-                  </button>
-                </div>
-              </li>
-            ),
-          )}
-        </ul>
-      )}
-      {editing === 'new' ? (
-        <McpServerForm app={app} onSave={(f) => save(undefined, f)} onCancel={close} />
-      ) : (
-        <button type="button" class="btn btn-add-mcp" onClick={() => setEditing('new')}>
-          Add an MCP server
+      <ListHead
+        count={
+          !list ? undefined : count === 0 ? (
+            'none'
+          ) : (
+            <>
+              {count}
+              {waiting && (
+                <>
+                  {' · '}
+                  <b class="list-waiting">{waiting}</b>
+                </>
+              )}
+            </>
+          )
+        }
+      >
+        <button type="button" class="btn btn-small btn-add-mcp" disabled={editing === 'new'} onClick={() => setEditing('new')}>
+          <IconPlus size={14} />
+          Add
         </button>
+      </ListHead>
+      {list && count === 0 && editing !== 'new' && (
+        <p class="list-empty">A remote MCP server gives its tools to the agents of the projects you choose.</p>
       )}
-      {error && <div class="error-text mcp-section-error">{error}</div>}
-      <LocalServers local={local} />
+      {(count > 0 || editing === 'new') && (
+        <div class="lrows mcp-rows">
+          {editing === 'new' && (
+            <NewRow>
+              <McpServerForm app={app} onSave={(f) => save(undefined, f)} onCancel={close} />
+            </NewRow>
+          )}
+          {servers.map((s) => {
+            const st = mcpState(s);
+            const tools = s.tools.length > 0 && st !== 'failing' && st !== 'sign_in' ? `${s.tools.length} tools` : '';
+            const tag = !s.all_projects && <span class="mcp-projects-tag">{projectsOf(app, s)}</span>;
+            const err = st === 'failing' && s.last_error && <span class="mcp-error">{s.last_error}</span>;
+            return (
+              <ListRow
+                key={s.id}
+                open={rows.isOpen(s.id)}
+                onToggle={() => rows.toggle(s.id)}
+                label={s.name}
+                cls="mcp-row-settings"
+                head={
+                  <>
+                    <span class={`dot mcp-dot is-${st}`} role="img" aria-label={STATE_WORDS[st]} title={STATE_WORDS[st]} />
+                    {phone ? (
+                      <span class="lrow-text lrow-lines">
+                        <span class="lrow-line1">
+                          <span class="mcp-name mono">{s.name}</span>
+                          {tag}
+                        </span>
+                        <span class="lrow-line2">
+                          {hostOf(s.url)}
+                          {tools && ` · ${tools}`}
+                        </span>
+                        {err}
+                      </span>
+                    ) : (
+                      <span class="lrow-text mcp-text">
+                        <span class="mcp-name mono">{s.name}</span>
+                        <span class="mcp-host">{hostOf(s.url)}</span>
+                        {tag}
+                        {tools && <span class="mcp-tools-count">{tools}</span>}
+                        {err}
+                      </span>
+                    )}
+                    {st === 'sign_in' && (
+                      <button type="button" class="btn btn-small btn-primary btn-sign-in-mcp" onClick={() => void signIn(s)}>
+                        Sign in
+                      </button>
+                    )}
+                  </>
+                }
+              >
+                {editing === s.id ? (
+                  <McpServerForm app={app} initial={s} onSave={(f) => save(s.id, f)} onCancel={close} />
+                ) : (
+                  <>
+                    <div class="lrow-line">
+                      {s.url} · {projectsOf(app, s)} · sign-in: {signInOf(s)} · waits up to {s.timeout_s} s
+                    </div>
+                    <Tools tools={s.tools} />
+                    <div class="lrow-actions">
+                      <button type="button" class="btn btn-small btn-ghost btn-test-mcp" disabled={testing === s.id} onClick={() => void test(s)}>
+                        {testing === s.id ? 'Testing…' : 'Test'}
+                      </button>
+                      {s.auth === 'oauth' && s.signed_in && (
+                        <>
+                          <button type="button" class="btn btn-small btn-ghost btn-sign-in-mcp" onClick={() => void signIn(s)}>
+                            Sign in again
+                          </button>
+                          <button type="button" class="btn btn-small btn-ghost btn-sign-out-mcp" onClick={() => void signOut(s)}>
+                            Sign out
+                          </button>
+                        </>
+                      )}
+                      <button type="button" class="btn btn-small btn-ghost btn-edit-mcp" onClick={() => setEditing(s.id)}>
+                        Edit
+                      </button>
+                      <button type="button" class="btn btn-small btn-ghost lrow-delete btn-delete-mcp" onClick={() => void remove(s)}>
+                        Delete
+                      </button>
+                    </div>
+                  </>
+                )}
+              </ListRow>
+            );
+          })}
+          {local.length > 0 && <div class="lrows-cap">On the machines — changed there, not here</div>}
+          {local.map((l) => {
+            const key = `${l.worker_id}/${l.environment}/${l.name}`;
+            return (
+              <ListRow
+                key={key}
+                open={rows.isOpen(key)}
+                onToggle={() => rows.toggle(key)}
+                label={l.name}
+                cls="mcp-local-row"
+                head={
+                  <>
+                    <span class="dot dot-offline" aria-hidden="true" />
+                    <span class="lrow-text mcp-text">
+                      <span class="mcp-name mono">{l.name}</span>
+                      <span class="mcp-host">on {l.worker_name}</span>
+                    </span>
+                  </>
+                }
+              >
+                <div class="lrow-line">
+                  Set on {l.worker_name} in its worker.toml, for the sessions of its “{l.environment}” environment. To change it, edit that
+                  file on the machine.
+                </div>
+              </ListRow>
+            );
+          })}
+        </div>
+      )}
+      {shownError && <div class="error-text mcp-section-error">{shownError}</div>}
     </>
   );
 }
@@ -644,7 +738,7 @@ export function ProjectMcpServers({ app, projectId }: { app: AppState; projectId
       <h2 id="ps-mcp">MCP servers</h2>
       <p class="ps-text">
         Remote MCP servers whose tools this project’s agents get. They are added and given to projects in{' '}
-        <a href="#/settings">Settings → MCP servers</a>.
+        <a href="#/settings/mcp">Settings → MCP servers</a>.
       </p>
       {mine.length === 0 ? (
         machines.length === 0 && <p class="empty-inline">None for this project.</p>

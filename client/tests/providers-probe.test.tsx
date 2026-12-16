@@ -57,6 +57,10 @@ async function paste(el: HTMLInputElement, value: string) {
 async function add() {
   await act(async () => $<HTMLButtonElement>('.btn-add-provider')!.click());
 }
+/** Opens the first provider's row, where its Edit, Clone and Delete are. */
+async function open() {
+  await act(async () => $<HTMLButtonElement>('.provider-row .lrow-chevron')!.click());
+}
 const status = () => $('.provider-probe')?.textContent ?? null;
 const options = () => [...root.querySelectorAll<HTMLOptionElement>('datalist option')].map((o) => o.value);
 
@@ -159,6 +163,7 @@ it('an edit keeps every field the provider has', async () => {
   } as unknown as ModelProvider;
   const { app } = stubApp({ probeProvider }, [p]);
   await mount(app);
+  await open();
   await act(async () => $<HTMLButtonElement>('.btn-edit-provider')!.click());
   await act(async () => void input('base_url').dispatchEvent(new Event('blur')));
   expect(probeProvider).not.toHaveBeenCalled();
@@ -186,25 +191,27 @@ const SOURCE = {
   workers: ['w1'],
 } as unknown as ModelProvider;
 
-it('a row: the text in one column, the buttons together in another', async () => {
+it('a row: its label, model and workers; opened, the URL in full and Edit, Clone, Delete', async () => {
   const { app } = stubApp({}, [SOURCE]);
+  (app as unknown as { workerName: (id: string) => string }).workerName = (id) => (id === 'w1' ? 'home-mac' : id);
   await mount(app);
   const row = $('.provider-row')!;
-  expect([...row.children].map((c) => c.className)).toEqual(['provider-text', 'provider-actions']);
-  const text = row.querySelector('.provider-text')!;
-  expect([...text.children].map((c) => c.className)).toEqual(['provider-label', 'provider-meta mono', 'provider-workers']);
-  expect(row.querySelector('.provider-meta')!.getAttribute('title')).toBe(`qwen3.8-27b · ${SOURCE.base_url}`);
-  expect([...row.querySelectorAll('.provider-actions button')].map((b) => b.textContent)).toEqual(['Edit', 'Clone', 'Delete']);
+  expect([...row.querySelectorAll('.provider-text > span')].map((c) => c.textContent)).toEqual(['Qwen (local)', 'qwen3.8-27b', 'on home-mac']);
+  expect(row.querySelector('.lrow-body')).toBeNull();
+  await open();
+  expect(row.querySelector('.provider-meta')!.textContent).toBe(`qwen3.8-27b · ${SOURCE.base_url}`);
+  expect([...row.querySelectorAll('.lrow-actions button')].map((b) => b.textContent)).toEqual(['Edit', 'Clone', 'Delete']);
 });
 
 it('Clone opens a new provider prefilled from it, checks its URL at once and saves a new one', async () => {
   const probeProvider = vi.fn(async () => PROBED);
   const { app, saveProvider } = stubApp({ probeProvider }, [SOURCE]);
   await mount(app);
+  await open();
   await act(async () => $<HTMLButtonElement>('.btn-clone-provider')!.click());
-  // Under the source's row, which stays.
+  // In the source's opened row, which stays.
   expect(root.querySelectorAll('.provider-row')).toHaveLength(1);
-  expect($('.provider-row')!.nextElementSibling!.querySelector('.provider-form')).not.toBeNull();
+  expect($('.provider-row .lrow-body .provider-form')).not.toBeNull();
   expect(input('base_url').value).toBe(SOURCE.base_url);
   expect(input('model').value).toBe('qwen3.8-27b');
   expect(input('context_tokens').value).toBe('131072');
@@ -239,6 +246,7 @@ it('a clone keeps what the owner typed over the copy', async () => {
   const probeProvider = vi.fn(async () => PROBED);
   const { app, saveProvider } = stubApp({ probeProvider }, [SOURCE]);
   await mount(app);
+  await open();
   await act(async () => $<HTMLButtonElement>('.btn-clone-provider')!.click());
   await settle();
   await type(input('label'), 'Qwen fast');

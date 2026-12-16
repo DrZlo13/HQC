@@ -2,8 +2,8 @@
 // Agents' reactions (SPEC 0.311): `agent.reaction` is a chip on the owner's or another session's
 // message, its meaning as the agent sent it in the tooltip, and a later one without an emoji
 // takes it off; another session's reaction to a message this one sent is a line of its own; a
-// message that joined the running turn has hqc's 👀; Settings keeps the agents' list and "Let
-// agents react", and warns of an emoji both lists give other meanings.
+// message that joined the running turn has hqc's 👀; Settings → Reactions keeps the agents' list
+// and "Let agents react", and warns of an emoji both lists give other meanings.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
@@ -17,7 +17,7 @@ import { Timeline } from '../src/timeline';
 import type { HubSocket } from '../src/ws';
 import { ChatItems, type ChatActions } from '../src/ui/cards';
 import { formatTime } from '../src/ui/labels';
-import { Settings, clashingEmoji } from '../src/ui/Settings';
+import { Settings, type SettingsSection } from '../src/ui/Settings';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 const ev = (name: string, patch: (e: any) => void = () => {}): HqcEvent => {
@@ -207,7 +207,7 @@ describe('Settings', () => {
     expect(fn(), what).toBe(true);
   }
 
-  function open(me: Me) {
+  function open(me: Me, section: SettingsSection = 'reactions') {
     const sent: { method?: string; body: any }[] = [];
     let hub = me;
     const fetchHub: typeof fetch = async (_input, init) => {
@@ -223,12 +223,18 @@ describe('Settings', () => {
     app.me = me;
     root = document.createElement('div');
     document.body.appendChild(root);
-    const draw = () => act(() => render(<Settings app={app} />, root));
+    const draw = () => act(() => render(<Settings app={app} section={section} />, root));
     redraw = draw;
     return { app, sent, draw };
   }
   const $ = <T extends Element = HTMLElement>(sel: string) => root.querySelector<T>(sel);
   const rows = () => [...root.querySelectorAll('.agent-reaction-row')].map((r) => [r.querySelector('.reaction-emoji')!.textContent, r.querySelector('.reaction-text')!.textContent]);
+  /** Opens the agent reaction of this emoji: its form and Delete are there. */
+  const openRow = (emoji: string) =>
+    act(() => {
+      const row = [...root.querySelectorAll('.agent-reaction-row')].find((r) => r.querySelector('.reaction-emoji')!.textContent === emoji)!;
+      row.querySelector<HTMLButtonElement>('.lrow-chevron')!.click();
+    });
   const type = async (name: string, value: string) => {
     const input = $<HTMLInputElement>(`input[name=${name}]`)!;
     input.value = value;
@@ -237,11 +243,10 @@ describe('Settings', () => {
     });
   };
 
-  it('a list of its own under the owner\'s: no "No turn", add, edit, delete, each saved whole', async () => {
+  it('a list of its own under the owner\'s: no "No turn", add, edit, delete with Undo, each saved whole', async () => {
     const { sent, draw } = open(ME);
     await draw();
-    const heads = [...root.querySelectorAll('.page-body h2')].map((h) => h.textContent);
-    expect(heads.indexOf('Agent reactions')).toBe(heads.indexOf('Reactions') + 1);
+    expect([...root.querySelectorAll('.list-title')].map((h) => h.textContent)).toEqual(['Yours', 'Agent reactions']);
     await until('the rows', () => rows().length === 2);
     expect(rows()).toEqual([
       ['✅', 'Done'],
@@ -267,20 +272,36 @@ describe('Settings', () => {
       ],
     });
 
-    [...root.querySelectorAll<HTMLButtonElement>('.btn-agent-reaction-edit')][0].click();
+    await openRow('✅');
     await until('the edit form', () => !!$('.agent-reaction-form'));
     await type('agent-reaction-meaning', 'Done, merged');
     $<HTMLButtonElement>('.btn-agent-reaction-save')!.click();
     await until('edited', () => rows()[0]?.[1] === 'Done, merged');
+    expect($('.agent-reaction-form')).toBeNull();
 
-    [...root.querySelectorAll<HTMLButtonElement>('.btn-agent-reaction-delete')][1].click();
-    await until('deleted', () => rows().length === 2);
+    // Delete goes to the hub at once and leaves Undo in the row's place; Undo puts it back there.
+    const before = sent.length;
+    await openRow('👌');
+    await act(() => $<HTMLButtonElement>('.btn-agent-reaction-delete')!.click());
+    expect(rows()).toHaveLength(2);
+    expect($('.agent-reaction-list .lrow-undo')!.textContent).toBe('Deleted «👌 Accepted»Undo');
+    await until('deleted', () => sent.length === before + 1);
     expect(sent.at(-1)!.body).toEqual({
       agent_reactions: [
         { emoji: '✅', meaning: 'Done, merged' },
         { emoji: '🚧', meaning: 'Blocked, see my message' },
       ],
     });
+    await act(() => $<HTMLButtonElement>('.agent-reaction-list .btn-undo')!.click());
+    await until('restored', () => sent.length === before + 2);
+    expect(sent.at(-1)!.body).toEqual({
+      agent_reactions: [
+        { emoji: '✅', meaning: 'Done, merged' },
+        { emoji: '👌', meaning: 'Accepted' },
+        { emoji: '🚧', meaning: 'Blocked, see my message' },
+      ],
+    });
+    await until('back', () => rows().map((r) => r[0]).join() === '✅,👌,🚧');
   });
 
   it('Add is off at 8', async () => {
@@ -289,6 +310,7 @@ describe('Settings', () => {
     await draw();
     await until('the rows', () => rows().length === 8);
     expect($<HTMLButtonElement>('.btn-agent-reaction-add')!.disabled).toBe(true);
+    expect($<HTMLButtonElement>('.btn-agent-reaction-add')!.title).toBe('At most 8');
   });
 
   it('"Let agents react" goes to the hub', async () => {
@@ -301,29 +323,34 @@ describe('Settings', () => {
     await until('stored', () => app.me?.agent_reactions_enabled === false);
   });
 
-  it('"Task list" goes to the hub, off until it is turned on, with its line under it', async () => {
-    const { app, sent, draw } = open(ME);
+  it('"Task list" in Sessions goes to the hub, off until it is turned on, with its line under it', async () => {
+    const { app, sent, draw } = open(ME, 'sessions');
     await draw();
     const box = $<HTMLInputElement>('input[name=task-tools]')!;
     expect(box.checked).toBe(false);
-    expect($('.settings-task-tools')!.textContent).toContain('Give agents a task list');
-    expect($('.settings-task-tools + .muted')!.textContent).toContain('Takes effect when an agent starts or restarts.');
+    const setting = box.closest('.setting')!;
+    expect(setting.querySelector('.setting-label')!.textContent).toBe('Task list');
+    expect($('.settings-task-tools')!.textContent).toBe('Agents keep one, shown above the input');
+    expect(setting.querySelector('.setting-hint')!.textContent).toBe('takes effect when an agent starts or restarts');
     await act(() => box.click());
     await until('sent', () => sent.some((s) => s.body?.task_tools === true));
     await until('stored', () => app.me?.task_tools === true);
   });
 
-  it('"Phrase that ends dictation" is there only with voice input, and goes to the hub on Enter or blur, trimmed', async () => {
-    const without = open(ME);
+  it('"Phrase that ends dictation" in Messages is there only with voice input, and goes to the hub on Enter or blur, trimmed', async () => {
+    const without = open(ME, 'messages');
     await without.draw();
     expect($('input[name=dictation-stop-phrase]')).toBeNull();
 
-    const { app, sent, draw } = open({ ...ME, voice_input: { sample_rate: 16000 } });
+    const { app, sent, draw } = open({ ...ME, voice_input: { sample_rate: 16000 } }, 'messages');
     await draw();
     const field = $<HTMLInputElement>('input[name=dictation-stop-phrase]')!;
     expect(field.value).toBe('');
     expect(field.maxLength).toBe(100);
-    expect(field.nextElementSibling!.textContent).toBe('Say it to stop dictating and send what came before it; empty: off.');
+    expect(field.closest('.setting')!.querySelector('.setting-label')!.textContent).toBe('Dictation');
+    expect(field.closest('.setting')!.querySelector('.setting-hint')!.textContent).toBe(
+      'say it to stop dictating and send what came before it; with no phrase, nothing you say stops it',
+    );
     // Typing sends nothing; Enter does.
     await type('dictation-stop-phrase', ' говорить закончил ');
     expect(sent).toEqual([]);
@@ -342,78 +369,109 @@ describe('Settings', () => {
     expect(sent.at(-1)!.body).toEqual({ dictation_stop_phrase: '' });
   });
 
-  it('"Models" lists the user\'s model names: add on Enter or the button, delete, each change sends the whole list', async () => {
-    const { app, sent, draw } = open({ ...ME, models: ['neon'] });
+  it('"Models" lists the user\'s model names: Add opens a form, Enter adds the name trimmed, a row opens to rename it, Delete goes at once with an Undo that puts it back; each change sends the whole list', async () => {
+    const { app, sent, draw } = open({ ...ME, models: ['neon'] }, 'models');
     await draw();
-    const names = () => [...root.querySelectorAll('.model-name-row .provider-label')].map((r) => r.textContent);
+    const names = () => [...root.querySelectorAll('.model-name-row .model-name')].map((r) => r.textContent);
+    expect([...root.querySelectorAll('.list-title')].map((h) => h.textContent)).toEqual(['Model names', 'Providers']);
     expect(names()).toEqual(['neon']);
-    // Typing sends nothing; Enter adds, trimmed, and empties the field.
+    // Typing sends nothing; Enter in the field adds, trimmed, and closes the form.
+    $<HTMLButtonElement>('.btn-model-name-add')!.click();
+    await until('the form', () => !!$('.lrow-new input[name=model-name]'));
     await type('model-name', ' carbon ');
     expect(sent).toEqual([]);
-    await act(() => void $<HTMLInputElement>('input[name=model-name]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    await act(() => $<HTMLFormElement>('.lrow-new .model-name-form')!.requestSubmit());
     await until('added', () => names().length === 2);
     expect(sent.at(-1)!.body).toEqual({ models: ['neon', 'carbon'] });
-    expect(names()).toEqual(['neon', 'carbon']);
-    expect($<HTMLInputElement>('input[name=model-name]')!.value).toBe('');
-    // The button adds too; a blank name sends nothing.
+    expect($('.lrow-new')).toBeNull();
+    // A blank name cannot be saved.
+    $<HTMLButtonElement>('.btn-model-name-add')!.click();
+    await until('the form', () => !!$('.lrow-new input[name=model-name]'));
     await type('model-name', '   ');
-    $<HTMLButtonElement>('.btn-add-model-name')!.click();
-    await act(() => new Promise((r) => setTimeout(r, 20)));
-    expect(sent).toHaveLength(1);
+    expect($<HTMLButtonElement>('.lrow-new .btn-model-name-save')!.disabled).toBe(true);
+    $<HTMLButtonElement>('.lrow-new .btn-model-name-cancel')!.click();
+    // A row opens to rename it in place.
+    await until('closed', () => !$('.lrow-new'));
+    await act(() => root.querySelectorAll<HTMLElement>('.model-name-row')[1].querySelector<HTMLButtonElement>('.lrow-chevron')!.click());
     await type('model-name', 'gpt');
-    $<HTMLButtonElement>('.btn-add-model-name')!.click();
-    await until('button added', () => names().length === 3);
-    expect(sent.at(-1)!.body).toEqual({ models: ['neon', 'carbon', 'gpt'] });
-    // Delete sends the list without it.
-    $<HTMLButtonElement>('.model-name-row:nth-child(2) .btn-delete-model-name')!.click();
-    await until('deleted', () => names().length === 2);
+    $<HTMLButtonElement>('.model-name-row.is-open .btn-model-name-save')!.click();
+    await until('renamed', () => names().join() === 'neon,gpt');
+    expect(sent.at(-1)!.body).toEqual({ models: ['neon', 'gpt'] });
+    // Delete goes at once and leaves "Deleted «…» · Undo"; Undo sends the name back to its place.
+    const n = sent.length;
+    await act(() => root.querySelectorAll<HTMLElement>('.model-name-row')[0].querySelector<HTMLButtonElement>('.lrow-chevron')!.click());
+    $<HTMLButtonElement>('.model-name-row.is-open .btn-model-name-delete')!.click();
+    await until('sent', () => sent.length === n + 1);
+    expect(sent.at(-1)!.body).toEqual({ models: ['gpt'] });
+    await until('the Undo row', () => !!$('.model-name-list .lrow-undo'));
+    expect($('.model-name-list .lrow-undo')!.textContent).toBe('Deleted «neon»Undo');
+    expect(names()).toEqual(['gpt']);
+    $<HTMLButtonElement>('.model-name-list .btn-undo')!.click();
+    await until('back', () => names().join() === 'neon,gpt');
     expect(sent.at(-1)!.body).toEqual({ models: ['neon', 'gpt'] });
     expect(app.me?.models).toEqual(['neon', 'gpt']);
   });
 
-  it('"Models" works on the hub\'s list, not the page\'s: a name another device added stays, and a delete of a name already gone sends nothing', async () => {
-    const { app, sent, draw } = open({ ...ME, models: ['neon', 'gone'] });
+  it('"Models" works on the hub\'s list, not the page\'s: a name another device added stays, and neither a delete of a name already gone nor an Undo of one put back sends anything', async () => {
+    const { app, sent, draw } = open({ ...ME, models: ['neon', 'gone'] }, 'models');
     const hub = vi.spyOn(app.api, 'me').mockResolvedValue({ ...ME, models: ['neon', 'gone', 'other-device'] });
     await draw();
-    const names = () => [...root.querySelectorAll('.model-name-row .provider-label')].map((r) => r.textContent);
-    await until('the hub\'s list', () => names().length === 3);
+    const names = () => [...root.querySelectorAll('.model-name-row .model-name')].map((r) => r.textContent);
+    await until("the hub's list", () => names().length === 3);
     expect(sent).toEqual([]);
     // The page lists three; the hub has lost 'gone' and gained 'late' since.
     hub.mockResolvedValue({ ...ME, models: ['neon', 'other-device', 'late'] });
+    $<HTMLButtonElement>('.btn-model-name-add')!.click();
+    await until('the form', () => !!$('.lrow-new input[name=model-name]'));
     await type('model-name', 'carbon');
-    $<HTMLButtonElement>('.btn-add-model-name')!.click();
+    $<HTMLButtonElement>('.lrow-new .btn-model-name-save')!.click();
     await until('sent', () => sent.length === 1);
     expect(sent[0].body).toEqual({ models: ['neon', 'other-device', 'late', 'carbon'] });
-    // The name is gone from the hub's list: Delete sends nothing, and the list is the hub's.
+    // 'late' is gone from the hub's list: its delete sends nothing, and offers no Undo.
     hub.mockResolvedValue({ ...ME, models: ['neon', 'other-device', 'carbon'] });
-    $<HTMLButtonElement>('.model-name-row:nth-child(3) .btn-delete-model-name')!.click();
-    await until('refreshed', () => names().join() === 'neon,other-device,carbon');
+    const remove = async (name: string) => {
+      const row = [...root.querySelectorAll<HTMLElement>('.model-name-row')].find((r) => r.querySelector('.model-name')!.textContent === name)!;
+      await act(() => row.querySelector<HTMLButtonElement>('.lrow-chevron')!.click());
+      $<HTMLButtonElement>('.model-name-row.is-open .btn-model-name-delete')!.click();
+    };
+    await remove('late');
+    await until('late gone', () => names().join() === 'neon,other-device,carbon' && !$('.model-name-list .lrow-undo'));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(sent).toHaveLength(1);
-    // A Delete sends the hub's list without the name.
-    $<HTMLButtonElement>('.model-name-row:nth-child(1) .btn-delete-model-name')!.click();
+    // 'neon' goes from the hub's list; another device puts it back before Undo: Undo sends nothing.
+    await remove('neon');
     await until('deleted', () => sent.length === 2);
     expect(sent[1].body).toEqual({ models: ['other-device', 'carbon'] });
+    hub.mockResolvedValue({ ...ME, models: ['other-device', 'carbon', 'neon'] });
+    await until('the Undo row', () => !!$('.model-name-list .lrow-undo'));
+    $<HTMLButtonElement>('.model-name-list .btn-undo')!.click();
+    await until('neon there', () => names().join() === 'other-device,carbon,neon');
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(sent).toHaveLength(2);
   });
 
-  it('"Models" shows the hub\'s refusal of a name under the field and keeps what is typed', async () => {
-    const { app, draw } = open({ ...ME, models: ['neon'] });
+  it('"Models" shows the hub\'s refusal of a name under the list and keeps what is typed', async () => {
+    const { app, draw } = open({ ...ME, models: ['neon'] }, 'models');
     vi.spyOn(app.api, 'setUserModels').mockRejectedValue(new Error('model neon is listed twice'));
     await draw();
+    $<HTMLButtonElement>('.btn-model-name-add')!.click();
+    await until('the form', () => !!$('.lrow-new input[name=model-name]'));
     await type('model-name', 'neon');
-    $<HTMLButtonElement>('.btn-add-model-name')!.click();
-    await until('refused', () => !!$('.model-name-add + .error-text'));
-    expect($('.model-name-add + .error-text')!.textContent).toBe('model neon is listed twice');
-    expect($<HTMLInputElement>('input[name=model-name]')!.value).toBe('neon');
+    $<HTMLButtonElement>('.lrow-new .btn-model-name-save')!.click();
+    await until('refused', () => !!$('.model-name-list + .error-text'));
+    expect($('.model-name-list + .error-text')!.textContent).toBe('model neon is listed twice');
+    expect($<HTMLInputElement>('.lrow-new input[name=model-name]')!.value).toBe('neon');
     expect(app.me?.models).toEqual(['neon']);
   });
 
-  it('warns, without refusing, of an emoji both lists give other meanings', async () => {
-    expect(clashingEmoji(ME.reactions, ME.agent_reactions)).toEqual([{ emoji: '👌', agent: 'Accepted', own: 'Noted' }]);
-    expect(clashingEmoji([{ emoji: '✅', meaning: 'Done' }], [{ emoji: '✅', meaning: 'Done' }])).toEqual([]);
-    const { draw } = open(ME);
+  it('warns, without refusing, of an emoji both lists give other meanings, under the agents\' one', async () => {
+    const { draw } = open({ ...ME, reactions: [...ME.reactions, { emoji: '✅', meaning: 'Done', quiet: false }] });
     await draw();
-    const warn = [...root.querySelectorAll('.agent-reaction-clash')].map((w) => w.textContent);
-    expect(warn).toEqual(['👌 means “Accepted” for agents and “Noted” in your reactions.']);
+    await until('the rows', () => rows().length === 2);
+    const warn = [...root.querySelectorAll('.agent-reaction-row')].map((r) => r.querySelector('.reaction-clash')?.textContent ?? null);
+    // The same meaning is no clash.
+    expect(warn).toEqual([null, 'In your reactions 👌 means “Noted”']);
+    expect(root.querySelectorAll('.reaction-row .reaction-clash')).toHaveLength(0);
     expect($<HTMLButtonElement>('.btn-agent-reaction-add')!.disabled).toBe(false);
   });
 });

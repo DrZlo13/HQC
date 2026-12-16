@@ -136,7 +136,9 @@ A 12-megapixel photo takes about a second. libheif is LGPL-3.0; its license is i
 - `mock/` — the mock hub for development and tests.
 
 Routes are in the hash, so the hub can serve the client as static files: `#/` — the list, `#/p/<id>` —
-a project, `#/p/<id>/settings` — its settings, `#/s/<id>` — a chat, `#/settings`, `#/enroll?code=ABCD-1234`.
+a project, `#/p/<id>/settings` — its settings, `#/s/<id>` — a chat, `#/settings` and `#/settings/<section>`
+(`appearance`, `sessions`, `messages`, `reactions`, `workers`, `mcp`, `skills`, `agents`, `models`, `device`),
+`#/enroll?code=ABCD-1234`.
 
 ## Mock
 

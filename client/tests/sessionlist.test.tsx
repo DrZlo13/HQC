@@ -5,7 +5,8 @@
 // Recent / Custom, Reorder by the keyboard), the delayed archive with Undo, archive mode. The
 // one row menu (a right click; a long press on a phone), the row's archive and favorites
 // buttons, the one-row header with the order and project menus, the favorites as a group of the
-// scrolling list, the column's width.
+// scrolling list, the column's width. The back gesture through Settings, on a phone and on a
+// computer.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
@@ -13,7 +14,7 @@ import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Api, ApiError, type PutSessionOrder } from '../src/api';
-import { ARCHIVE_UNDO_MS, AppState } from '../src/app';
+import { UNDO_MS, AppState } from '../src/app';
 import { tabMark } from '../src/favicon';
 import { parseEvent, type ListMode, type Project, type ProjectSort, type SessionInfo, type SessionSection, type SessionState, type Workspace } from '../src/proto';
 import { onMac } from '../src/keys';
@@ -737,14 +738,14 @@ describe('archive from the row (T50)', () => {
     expect(titles()).not.toContain('Network sync');
     expect(root.querySelector('.toast')!.textContent).toBe('Archived «Network sync»Undo');
     await act(async () => {
-      vi.advanceTimersByTime(ARCHIVE_UNDO_MS - 1);
+      vi.advanceTimersByTime(UNDO_MS - 1);
     });
     expect(api.archive).not.toHaveBeenCalled();
     await click(root.querySelector('.btn-undo'));
     expect(root.querySelector('.toast')).toBeNull();
     expect(groups()[0]).toEqual(['Needs you', '1', ['Network sync']]);
     await act(async () => {
-      vi.advanceTimersByTime(ARCHIVE_UNDO_MS * 2);
+      vi.advanceTimersByTime(UNDO_MS * 2);
     });
     expect(api.archive).not.toHaveBeenCalled();
 
@@ -753,7 +754,7 @@ describe('archive from the row (T50)', () => {
     await menuOf('Network sync');
     await click(root.querySelector('.menu .btn-archive'));
     await act(async () => {
-      vi.advanceTimersByTime(ARCHIVE_UNDO_MS);
+      vi.advanceTimersByTime(UNDO_MS);
     });
     expect(api.archive).toHaveBeenCalledTimes(1);
     expect(api.archive).toHaveBeenCalledWith('net', false);
@@ -2113,7 +2114,7 @@ describe('the project bar: search, menu, archive', () => {
     await click(root.querySelector('.ctx-menu .btn-archive-project'));
     await settle();
     await act(async () => {
-      vi.advanceTimersByTime(ARCHIVE_UNDO_MS);
+      vi.advanceTimersByTime(UNDO_MS);
     });
     expect(root.querySelector('.toast-project')).toBeNull();
     expect(api.unarchiveProject).toHaveBeenCalledTimes(1);
@@ -5469,6 +5470,78 @@ describe('a phone (< 900 px)', () => {
     await settle();
     expect(location.hash).toBe('#/');
     expect(viewTitle()).toBe('Projects');
+  });
+
+  it("a section's arrow goes back up to the list of Settings, so the back gesture from the list closes Settings", async () => {
+    trackHistory();
+    const { app } = phoneApp();
+    await open(app, '#/');
+    await click(root.querySelector('.phone-home a.btn-settings'));
+    await settle();
+    expect(location.hash).toBe('#/settings');
+    await click(root.querySelector('a.settings-list-row[href="#/settings/appearance"]'));
+    await settle();
+    expect(root.querySelector('.settings-page .bar h1')!.textContent).toBe('Appearance');
+    await click(root.querySelector('.settings-page .bar a.back[aria-label="Back to Settings"]'));
+    await settle();
+    expect(location.hash).toBe('#/settings');
+    expect(root.querySelector('.settings-list-screen')).not.toBeNull();
+    // The back gesture.
+    await act(async () => history.back());
+    await settle();
+    expect(location.hash).toBe('#/');
+    expect(root.querySelector('.settings-list-screen, .settings-page')).toBeNull();
+    expect(viewTitle()).toBe('Projects');
+  });
+});
+
+describe('Settings on a computer', () => {
+  /** The hash change and the hub's (mocked) replies. */
+  const settle = () =>
+    act(async () => {
+      for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    });
+  beforeEach(() => {
+    windowWidth(1280);
+    // happy-dom's `location.replace` adds an entry, as `location.href = …` does; a browser's
+    // replaces the current one, and a new fragment still comes with its `hashchange`, as
+    // happy-dom's `replaceState` with an address does.
+    vi.spyOn(location, 'replace').mockImplementation((url) => history.replaceState(history.state, '', String(url)));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    location.hash = '';
+    windowWidth(1024);
+  });
+
+  it('a section opened from the column replaces the one shown in the history: the back gesture goes back to the session Settings were opened from', async () => {
+    trackHistory();
+    const api = {
+      ...hubApi(),
+      eventsBefore: vi.fn(async () => ({ events: [], invalid: [], maxSeq: 0, count: 0 })),
+      readCursor: vi.fn(async () => {}),
+    };
+    const app = makeApp(LIST, api as unknown as ReturnType<typeof hubApi>);
+    Object.assign(app.socket, { subscribe: vi.fn(() => () => {}) });
+    location.hash = '#/s/stones';
+    await mount(<App app={app} />);
+    await settle();
+    expect(root.querySelector('.main .chat-head')).not.toBeNull();
+    await click(root.querySelector('a.rail-btn[href="#/settings"]'));
+    await settle();
+    expect(root.querySelector('.settings-side')).not.toBeNull();
+    for (const id of ['sessions', 'workers']) {
+      await click(root.querySelector(`.settings-side a.settings-nav-row[href="#/settings/${id}"]`));
+      await settle();
+      expect(location.hash).toBe(`#/settings/${id}`);
+    }
+    expect(root.querySelector('.settings-page .bar h1')!.textContent).toBe('Workers');
+    // The back gesture.
+    await act(async () => history.back());
+    await settle();
+    expect(location.hash).toBe('#/s/stones');
+    expect(root.querySelector('.settings-side')).toBeNull();
+    expect(root.querySelector('.main .chat-head')).not.toBeNull();
   });
 });
 

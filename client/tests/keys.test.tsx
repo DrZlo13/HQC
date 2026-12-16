@@ -161,7 +161,7 @@ describe('Settings, "Keys"', () => {
   });
   function Live({ app }: { app: AppState }) {
     useSubscription((fn) => app.onChange(fn), [app]);
-    return <Settings app={app} />;
+    return <Settings app={app} section="device" />;
   }
   async function mount(app: AppState) {
     root = document.createElement('div');
@@ -191,13 +191,11 @@ describe('Settings, "Keys"', () => {
     await mount(newApp());
     expect(KEY_ACTIONS.map((a) => shown(a.id))).toEqual(["⌘'", '⌘E', '⌘K', '⌘\\', '⌘N', '⌃⌘A', '⌥⌘↑', '⌥⌘↓', '⌃⌘↑', '⌃⌘↓', '⌘[', '⌘]']);
     expect(root.querySelectorAll('.btn-key-default')).toHaveLength(0);
-    const texts = [...root.querySelectorAll('.muted')].map((p) => p.textContent!.replace(/\s+/g, ' ').trim());
+    const texts = [...root.querySelectorAll('.setting-hint')].map((p) => p.textContent!.replace(/\s+/g, ' ').trim());
     expect(texts).toContain(
-      'Click a key and press the new one with ⌘, ⌃ or ⌥ (Ctrl or Alt off a Mac); Esc cancels, Delete leaves the action without a key. A key given to another action leaves that one without. On this device.',
+      'Click a key and press the new one with ⌘, ⌃ or ⌥ (Ctrl or Alt off a Mac). Esc cancels, Delete leaves the action without a key; a key given to another action leaves that one without.',
     );
-    expect(texts).toContain(
-      'Where "Search in …" of the menu on a right click, and its key, search the text selected in the feed, in a new tab. On this device.',
-    );
+    expect(texts).toContain('where “Search in…” of the right-click menu, and its key, look up the selected text');
   });
 
   it('records the key pressed, after a bare key and a modifier alone, nothing else gets the keys meanwhile; the key is kept and the Default button comes', async () => {

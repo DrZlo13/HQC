@@ -1627,7 +1627,7 @@ export function Chat({
                 stick.current = true;
                 chat.send(text, []);
               },
-              settingsHref: '#/settings',
+              settingsHref: '#/settings/messages',
               projectSettingsHref: `#/p/${project.id}/settings`,
             }
           }

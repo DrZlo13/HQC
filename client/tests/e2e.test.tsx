@@ -171,20 +171,28 @@ it('renders a markdown answer, streamed and final', async () => {
 });
 
 it('revokes a worker from the settings screen', async () => {
-  win.location.hash = '#/settings';
-  const row = await until('worker list', () =>
-    $$('.plain-list li').find((li) => li.textContent?.includes('home-mac')),
-  );
-  row.querySelector<HTMLButtonElement>('.btn-revoke')!.click();
+  // Its service session is in the "Workers" group: the sessions column has the workers line.
+  await until('workers line', () => $('.wline'));
+  win.location.hash = '#/settings/workers';
+  const worker = () => $$('.worker-rows .lrow').find((r) => r.textContent?.includes('home-mac'));
+  const open = async () => {
+    worker()!.querySelector<HTMLButtonElement>('.lrow-chevron')!.click();
+    return until('opened row', () => worker()!.querySelector<HTMLButtonElement>('.btn-revoke, .btn-purge'));
+  };
+  await until('worker list', worker);
+  (await open()).click();
   // T19: a revoked worker stays in the settings with "Delete"; elsewhere it is gone, and
   // its service session leaves the "Workers" group.
-  const revoked = await until('worker revoked', () =>
-    $$('.plain-list li').find((li) => li.textContent?.includes('home-mac') && li.textContent.includes('revoked')),
-  );
+  await until('worker revoked', () => worker()?.querySelector('.worker-state')?.textContent === 'revoked');
   expect((await app.api.workers()).some((w) => w.name === 'home-mac')).toBe(false);
-  await until('workers line gone', () => !$('.wline'));
+  win.location.hash = '#/';
+  await until('workers line gone', () => $('.sidebar') && !$('.settings-side') && !$('.wline'));
   // Its sessions are still there: the hub refuses and the screen says what to do.
-  revoked.querySelector<HTMLButtonElement>('.btn-purge')!.click();
+  win.location.hash = '#/settings/workers';
+  await until('worker list', worker);
+  const purge = await open();
+  expect(purge.textContent).toBe('Delete');
+  purge.click();
   const err = await until('has sessions', () => $('.page-body .error-text'));
   expect(err.textContent).toContain('still has 3 unarchived sessions');
 });

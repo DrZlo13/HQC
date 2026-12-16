@@ -73,9 +73,8 @@ it('Settings: the select lists the projects, shows the effective one and a pick 
   projects(app);
   root = document.createElement('div');
   document.body.appendChild(root);
-  await act(async () => render(<Settings app={app} />, root));
-  const heads = [...root.querySelectorAll('.page-body h2')].map((h) => h.textContent);
-  expect(heads.slice(0, 5)).toEqual(['Theme', 'Look', 'Thinking', 'Task list', 'New session']);
+  await act(async () => render(<Settings app={app} section="sessions" />, root));
+  expect([...root.querySelectorAll('.setting-label')].map((h) => h.textContent)).toEqual(['New session in', 'Task list']);
   const select = root.querySelector<HTMLSelectElement>('select.settings-new-session')!;
   expect([...select.options].map((o) => o.textContent)).toEqual(['Personal', 'boards', 'kiln']);
   expect(select.value).toBe('p0');
@@ -85,7 +84,7 @@ it('Settings: the select lists the projects, shows the effective one and a pick 
   for (let i = 0; i < 20 && app.me?.new_session_project_id !== 'p1'; i++) await act(() => new Promise((r) => setTimeout(r, 10)));
   expect(sent).toEqual([{ method: 'PATCH', url: '/api/me', body: { new_session_project_id: 'p1' } }]);
   expect(app.newSessionProject()!.id).toBe('p1');
-  await act(async () => render(<Settings app={app} />, root));
+  await act(async () => render(<Settings app={app} section="sessions" />, root));
   expect(root.querySelector<HTMLSelectElement>('select.settings-new-session')!.value).toBe('p1');
 
   // A refusal is shown under the select.
@@ -103,11 +102,11 @@ it("Settings on a phone: the user's quick messages take the phone look of the pr
   projects(app);
   root = document.createElement('div');
   document.body.appendChild(root);
-  // The rules `.is-phone .quick-row …` reach the list only under an `.is-phone` box.
-  await act(async () => render(<Settings app={app} />, root));
+  // The rules `.is-phone .lrow…` reach the list only under an `.is-phone` box.
+  await act(async () => render(<Settings app={app} section="messages" />, root));
   expect(root.querySelector('.settings-quick .quick-row')).not.toBeNull();
   expect(root.querySelector('.is-phone .quick-row')).toBeNull();
-  await act(async () => render(<Settings app={app} phone />, root));
+  await act(async () => render(<Settings app={app} section="messages" phone />, root));
   expect(root.querySelector('.is-phone .quick-row')).not.toBeNull();
 });
 
@@ -127,7 +126,7 @@ it("Settings: a page that does not know the user adds to the hub's list of the u
   projects(app);
   root = document.createElement('div');
   document.body.appendChild(root);
-  await act(async () => render(<Settings app={app} />, root));
+  await act(async () => render(<Settings app={app} section="messages" />, root));
   await act(async () => root!.querySelector<HTMLButtonElement>('.settings-quick .btn-quick-add')!.click());
   const field = root.querySelector<HTMLTextAreaElement>('.settings-quick textarea')!;
   field.value = 'B';

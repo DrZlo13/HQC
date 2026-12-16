@@ -1,7 +1,7 @@
 // T49 through the UI against the mock hub: the project settings page (Appearance, the
 // workspaces moved in from the sidebar, Project), the Appearance dialog with its live preview,
-// the app theme on the Settings page, and the theme on the document root following the user's
-// theme and the current project.
+// Settings as sections in the column, the app theme there, and the theme on the document root
+// following the user's theme and the current project.
 
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { render } from 'preact';
@@ -29,6 +29,8 @@ function installGlobals(w: Window) {
     window: w,
     document: w.document,
     location: w.location,
+    // The back arrows and the column of Settings step through it (nav.ts).
+    history: w.history,
     addEventListener: w.addEventListener.bind(w),
     removeEventListener: w.removeEventListener.bind(w),
     prompt: () => '',
@@ -61,8 +63,20 @@ async function until<T>(what: string, fn: () => T | null | undefined | false, ms
   }
 }
 
+/** Waits until an answer of the hub passes `ok`. */
+async function eventually<T>(what: string, read: () => Promise<T>, ok: (v: T) => boolean): Promise<T> {
+  for (let i = 0; i < 100; i++) {
+    const v = await read();
+    if (ok(v)) return v;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`the hub never had: ${what}`);
+}
+
 const $ = <E extends Element = HTMLElement>(sel: string) => root.querySelector<E>(sel);
 const $$ = (sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
+/** Opens (or closes) the `i`th row of the rows `sel`: its form, Delete and the rest are there. */
+const openRow = (sel: string, i: number) => $$(sel)[i].querySelector<HTMLButtonElement>('.lrow-chevron')!.click();
 const button = (text: string, scope = '') =>
   $$(`${scope} button`).find((b) => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
 const rootVar = (k: string) => document.documentElement.style.getPropertyValue(k);
@@ -84,8 +98,11 @@ let hold: Promise<void> | null = null;
 let held = 0;
 /** `GET /api/projects` requests: one per round of a refresh. */
 let projectLists = 0;
+/** `PATCH` requests: what the page sent the hub. */
+let patches = 0;
 const holdingFetch: typeof fetch = async (input, init) => {
   if (init?.method === 'GET' && /\/api\/projects$/.test(String(input))) projectLists++;
+  if (init?.method === 'PATCH') patches++;
   const res = await fetch(input, init);
   if (hold && init?.method === 'GET' && /\/sessions$/.test(String(input))) {
     held++;
@@ -183,19 +200,30 @@ it("keeps the project's quick messages: an added, an edited and a deleted one ea
   $<HTMLButtonElement>('.btn-quick-cancel')!.click();
   await until('the form closed', () => !$('.quick-form'));
 
-  // Edited in place: the form starts from the text, the order stays.
-  $$('.btn-quick-edit')[0].click();
+  // Edited in place: the row opens with its text in the form, the order stays.
+  openRow('.quick-row', 0);
   expect(await until('the form', () => $<HTMLTextAreaElement>('.quick-input')).then((a) => a.value)).toBe('Continue');
   await type('Continue, please');
   await save();
   expect(await stored()).toEqual(['Continue, please', 'Run the tests\nand fix what fails']);
 
-  $$('.btn-quick-delete')[0].click();
-  await until('deleted', () => texts().length === 1);
-  expect(await stored()).toEqual(['Run the tests\nand fix what fails']);
-  $$('.btn-quick-delete')[0].click();
-  await until('deleted', () => texts().length === 0);
-  expect(await stored()).toEqual([]);
+  // Deleted: gone from the hub at once, "Deleted «…» · Undo" in its place; Undo puts it back
+  // where it was.
+  openRow('.quick-row', 0);
+  (await until('Delete', () => $<HTMLButtonElement>('.btn-quick-delete')))!.click();
+  expect((await until('Undo', () => $('.quick-list .lrow-undo'))).textContent).toBe('Deleted «Continue, please»Undo');
+  expect(texts()).toEqual(['Run the tests\nand fix what fails']);
+  await eventually('deleted', stored, (l) => l.length === 1);
+  $<HTMLButtonElement>('.quick-list .btn-undo')!.click();
+  await eventually('restored', stored, (l) => l.length === 2);
+  expect(await stored()).toEqual(['Continue, please', 'Run the tests\nand fix what fails']);
+  await until('back', () => texts().length === 2 && !$('.quick-list .lrow-undo'));
+  // Each delete goes on its own.
+  for (const left of [1, 0]) {
+    openRow('.quick-row', 0);
+    (await until('Delete', () => $<HTMLButtonElement>('.btn-quick-delete')))!.click();
+    await eventually('deleted', stored, (l) => l.length === left);
+  }
 });
 
 it("sends the hub's list with the one change: what another device added is kept, and an error shows", async () => {
@@ -229,33 +257,37 @@ it("sends the hub's list with the one change: what another device added is kept,
   expect(texts()).toEqual(['mine', 'from the phone', 'second']);
 
   // An edit replaces the message it started from, wherever it is now; one gone is added.
-  $$('.btn-quick-edit')[2].click();
+  openRow('.quick-row', 2);
   await type('second, edited');
   await app.api.patchProject(pid, { quick_messages: ['from the phone', 'mine', 'second'] });
   $<HTMLButtonElement>('.btn-quick-save')!.click();
   await until('the form closed', () => !$('.quick-form'));
   expect(await stored()).toEqual(['from the phone', 'mine', 'second, edited']);
-  $$('.btn-quick-edit')[0].click();
+  openRow('.quick-row', 0);
   await type('gone');
   await app.api.patchProject(pid, { quick_messages: ['mine', 'second, edited'] });
   $<HTMLButtonElement>('.btn-quick-save')!.click();
   await until('the form closed', () => !$('.quick-form'));
   expect(await stored()).toEqual(['mine', 'second, edited', 'gone']);
+  expect(texts()).toEqual(['mine', 'second, edited', 'gone']);
 
   // A delete removes the message it was pressed on; one the hub no longer has sends nothing.
   await app.api.patchProject(pid, { quick_messages: ['mine', 'second, edited', 'gone', 'later'] });
-  $$('.btn-quick-delete')[1].click();
-  await until('deleted', () => texts().join('|') === 'mine|gone|later');
+  openRow('.quick-row', 1);
+  (await until('Delete', () => $<HTMLButtonElement>('.btn-quick-delete')))!.click();
+  await eventually('deleted', stored, (l) => l.length === 3);
   expect(await stored()).toEqual(['mine', 'gone', 'later']);
+  await until('refreshed', () => texts().join('|') === 'mine|gone|later');
   await app.api.patchProject(pid, { quick_messages: ['mine', 'later'] });
-  $$('.btn-quick-delete')[1].click();
-  await until('refreshed', () => texts().length === 2);
+  const sent = patches;
+  openRow('.quick-row', 1);
+  (await until('Delete', () => $<HTMLButtonElement>('.btn-quick-delete')))!.click();
+  await until('refreshed', () => texts().join('|') === 'mine|later' && !$('.quick-list .lrow-undo'));
+  expect(patches).toBe(sent);
   expect(await stored()).toEqual(['mine', 'later']);
 
-  // An open form holds the other buttons; Cancel clears an error.
-  $$('.btn-quick-edit')[0].click();
-  await until('the form', () => $('.quick-form'));
-  expect([...$$('.btn-quick-edit'), ...$$('.btn-quick-delete'), $<HTMLButtonElement>('.btn-quick-add')!].every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  // The hub's refusal shows under the list, the form stays; Cancel clears it.
+  openRow('.quick-row', 0);
   await type('x'.repeat(10001));
   $<HTMLButtonElement>('.btn-quick-save')!.click();
   await until('the hub\'s refusal', () => $('.quick-messages .error-text'));
@@ -264,28 +296,31 @@ it("sends the hub's list with the one change: what another device added is kept,
   $<HTMLButtonElement>('.btn-quick-cancel')!.click();
   await until('closed', () => !$('.quick-form') && !$('.quick-messages .error-text'));
 
-  // The list changes under an open edit: the form follows its message by text, and stands at the
-  // end when the message is gone, with its text and a working Cancel.
-  $$('.btn-quick-edit')[1].click();
+  // The list changes under an open edit: the row follows its message by text, and stands open
+  // at the end when the message is gone, with what is typed, no Delete and a working Cancel.
+  openRow('.quick-row', 1);
   await type('later, edited');
   await app.api.patchProject(pid, { quick_messages: ['new first', 'mine', 'later'] });
   await app.refreshProject(pid);
-  await until('the form in place of its row', () => texts().join('|') === 'new first|mine');
-  expect($('.btn-quick-add')).not.toBeNull();
+  await until('the row in its place', () => texts().join('|') === 'new first|mine|later');
+  expect($<HTMLTextAreaElement>('.quick-row.is-open .quick-input')!.value).toBe('later, edited');
   await app.api.patchProject(pid, { quick_messages: ['mine'] });
   await app.refreshProject(pid);
-  await until('the form at the end', () => texts().join('|') === 'mine' && !$('.btn-quick-add'));
-  expect($<HTMLTextAreaElement>('.quick-input')!.value).toBe('later, edited');
-  $<HTMLButtonElement>('.btn-quick-cancel')!.click();
-  await until('closed', () => !$('.quick-form') && !$<HTMLButtonElement>('.btn-quick-add')!.disabled);
+  await until('the row at the end', () => texts().join('|') === 'mine|later');
+  const left = $$('.quick-row')[1];
+  expect(left.classList.contains('is-open')).toBe(true);
+  expect(left.querySelector<HTMLTextAreaElement>('.quick-input')!.value).toBe('later, edited');
+  expect(left.querySelector('.btn-quick-delete')).toBeNull();
+  left.querySelector<HTMLButtonElement>('.btn-quick-cancel')!.click();
+  await until('closed', () => !$('.quick-form') && texts().join('|') === 'mine');
   await app.api.patchProject(pid, { quick_messages: [] });
   await app.refreshProject(pid);
 });
 
-it("shows the client's version in the Settings header", async () => {
+it("shows the client's version at the foot of the Settings column", async () => {
   const from = location.hash;
   location.hash = '#/settings';
-  const line = await until('the version line', () => $<HTMLElement>('.bar .settings-version'));
+  const line = await until('the version line', () => $<HTMLElement>('.settings-side .settings-foot .settings-version'));
   expect(line.textContent?.trim()).toBe(`Client ${CLIENT_VERSION.spec} · ${CLIENT_VERSION.commit}`);
   expect(line.title).toBe(`Built from SPEC ${CLIENT_VERSION.spec}, commit ${CLIENT_VERSION.commit}`);
   location.hash = from;
@@ -293,11 +328,9 @@ it("shows the client's version in the Settings header", async () => {
 
 it("Settings has the user's own quick messages: add, edit in place, delete; each save sends the hub's list with the one change, and a refusal shows", async () => {
   const from = location.hash;
-  location.hash = '#/settings';
-  await until('the Settings page', () => $('.settings-new-session'));
-  const heading = await until('the section', () => $$('h2').find((h) => h.textContent === 'Quick messages'));
-  expect(heading.nextElementSibling!.className).toBe('muted');
-  expect(heading.nextElementSibling!.textContent).toContain('in every project, before the project\'s own');
+  location.hash = '#/settings/messages';
+  await until('the section', () => $('.settings-quick'));
+  expect($('.settings-quick .list-title')!.textContent).toBe('Quick messages');
   const stored = async () => (await app.api.me()).quick_messages;
   const texts = () => $$('.quick-text').map((t) => t.textContent);
   const type = async (text: string) => {
@@ -328,17 +361,20 @@ it("Settings has the user's own quick messages: add, edit in place, delete; each
   await add('last');
   expect(await stored()).toEqual(['What is going on?', 'Merge', 'from the phone', 'last']);
 
-  // Edited in place, the order stays; deleted, the one pressed goes.
-  $$('.btn-quick-edit')[1].click();
+  // Edited in place, the order stays; deleted, the one pressed goes at once.
+  openRow('.quick-row', 1);
   await type('Merge it');
   await save();
   expect(await stored()).toEqual(['What is going on?', 'Merge it', 'from the phone', 'last']);
-  $$('.btn-quick-delete')[2].click();
-  await until('deleted', () => texts().join('|') === 'What is going on?|Merge it|last');
+  openRow('.quick-row', 2);
+  (await until('Delete', () => $<HTMLButtonElement>('.btn-quick-delete')))!.click();
+  await until('Undo', () => $('.quick-list .lrow-undo'));
+  expect(texts()).toEqual(['What is going on?', 'Merge it', 'last']);
+  await eventually('deleted', stored, (l) => l.length === 3);
   expect(await stored()).toEqual(['What is going on?', 'Merge it', 'last']);
 
   // The hub's refusal shows under the list, and the form stays.
-  $$('.btn-quick-edit')[0].click();
+  openRow('.quick-row', 0);
   await type('x'.repeat(10001));
   $<HTMLButtonElement>('.btn-quick-save')!.click();
   await until("the hub's refusal", () => $('.page-body .error-text'));
@@ -354,14 +390,13 @@ it("Settings has the user's own quick messages: add, edit in place, delete; each
   await until('the project settings again', () => $('.quick-messages'));
 });
 
-it("Settings has the user's reactions: the five defaults, then add, edit in place, toggle No turn, delete; each save sends the hub's list with the one change, and a refusal shows", async () => {
+it("Settings has the user's reactions: the five defaults, then add, edit in place, read with the next message, delete; each save sends the hub's list with the one change, and a refusal shows", async () => {
   const from = location.hash;
-  location.hash = '#/settings';
-  await until('the Settings page', () => $('.settings-new-session'));
-  const heading = await until('the section', () => $$('h2').find((h) => h.textContent === 'Reactions'));
-  expect(heading.previousElementSibling!.previousElementSibling!.previousElementSibling!.textContent).toBe('Quick messages');
+  location.hash = '#/settings/reactions';
+  await until('the section', () => $('.settings-reactions'));
+  expect($$('.list-title').map((t) => t.textContent)).toEqual(['Yours', 'Agent reactions']);
   const stored = async () => (await app.api.me()).reactions.map((o) => [o.emoji, o.meaning, o.quiet]);
-  const shown = () => $$('.reaction-row').map((r) => [r.querySelector('.reaction-emoji')!.textContent, r.querySelector('.reaction-text')!.textContent, r.querySelector<HTMLInputElement>('.reaction-quiet-box')!.checked]);
+  const shown = () => $$('.reaction-row').map((r) => [r.querySelector('.reaction-emoji')!.textContent, r.querySelector('.reaction-text')!.textContent, !!r.querySelector('.reaction-quiet-tag')]);
   const storedBy = async (what: string, ok: (list: (string | boolean)[][]) => boolean) => {
     for (let i = 0; i < 100; i++) {
       if (ok(await stored())) return;
@@ -383,12 +418,14 @@ it("Settings has the user's reactions: the five defaults, then add, edit in plac
   await until('the five', () => $$('.reaction-row').length === 5);
   expect(shown().map((r) => [r[0], r[2]])).toEqual([['👍', false], ['👎', false], ['✋', false], ['❓', false], ['👌', true]]);
   expect(shown()[0][1]).toBe('Done');
+  expect($('.reaction-quiet-tag')!.textContent).toBe('read with your next message');
 
   $<HTMLButtonElement>('.btn-reaction-add')!.click();
   await typeInto('reaction-emoji', '🤡');
   expect($<HTMLButtonElement>('.btn-reaction-save')!.disabled, 'no meaning yet').toBe(true);
   await typeInto('reaction-meaning', 'This is a clown show');
   const quiet = $<HTMLInputElement>('.reaction-form input[name=reaction-quiet]')!;
+  expect(quiet.parentElement!.textContent).toBe('The agent reads it with your next message: it does not answer it on its own');
   quiet.checked = true;
   quiet.dispatchEvent(new win.Event('change', { bubbles: true }) as unknown as Event);
   await new Promise((r) => setTimeout(r, 10));
@@ -400,19 +437,26 @@ it("Settings has the user's reactions: the five defaults, then add, edit in plac
   // Another device changes the list: nothing of it is dropped by the next change.
   const other = (await app.api.me()).reactions.filter((o) => o.emoji !== '✋');
   await app.api.setUserReactions([...other, { emoji: '🙈', meaning: 'from the phone', quiet: false }]);
-  $$('.reaction-row')[0].querySelector<HTMLInputElement>('.reaction-quiet-box')!.click();
+  openRow('.reaction-row', 0);
+  (await until('the form', () => $<HTMLInputElement>('.reaction-row.is-open input[name=reaction-quiet]')))!.click();
+  await new Promise((r) => setTimeout(r, 10));
+  await save();
   await storedBy('toggled', (l) => l[0][2] === true);
   expect((await stored()).map((o) => o[0])).toEqual(['👍', '👎', '❓', '👌', '🤡', '🙈']);
+  await until('the tag', () => shown()[0][2] === true);
 
-  // Edited in place, the order stays; deleted, the one pressed goes.
-  $$('.btn-reaction-edit')[1].click();
+  // Edited in place, the order stays; deleted, the one pressed goes at once.
+  openRow('.reaction-row', 1);
   expect((await until('the form', () => $<HTMLInputElement>('input[name=reaction-emoji]'))).value).toBe('👎');
   await typeInto('reaction-meaning', 'Wrong');
   await save();
   expect((await stored())[1]).toEqual(['👎', 'Wrong', false]);
-  $$('.btn-reaction-delete')[2].click();
+  openRow('.reaction-row', 2);
+  (await until('Delete', () => $<HTMLButtonElement>('.btn-reaction-delete')))!.click();
+  expect((await until('Undo', () => $('.reaction-list .lrow-undo'))).textContent).toBe('Deleted «❓ Explain, I did not understand»Undo');
   await storedBy('deleted', (l) => l.length === 5);
   expect((await stored()).map((o) => o[0])).toEqual(['👍', '👎', '👌', '🤡', '🙈']);
+  await until('the rows', () => $$('.reaction-row').length === 5);
 
   // The hub's refusal (the emoji twice) shows under the list, and the form stays.
   $<HTMLButtonElement>('.btn-reaction-add')!.click();
@@ -552,10 +596,62 @@ it('waits for a reload once a quick message is typed, and lets it go when the fo
   await reloadIs(true);
 });
 
+it('Settings are sections in the column: Appearance first, one section beside them, the rail on Settings', async () => {
+  const pid = app.me!.personal_project_id;
+  location.hash = `#/p/${pid}`;
+  await until('the project', () => $('.rail-project.is-current'));
+  const nav = await until('the gear', () => $<HTMLAnchorElement>('a.rail-btn[href="#/settings"]'));
+  location.hash = '#/settings';
+  await until('the sections', () => $('.settings-side'));
+  // The column has the sections, grouped, in place of the sessions.
+  expect($('.settings-side .project-title')!.textContent).toBe('Settings');
+  expect($$('.settings-nav-row .settings-name').map((n) => n.textContent)).toEqual([
+    'Appearance',
+    'Sessions',
+    'Messages',
+    'Reactions',
+    'Workers',
+    'MCP servers',
+    'Skills',
+    'Agents',
+    'Models',
+    'This device',
+  ]);
+  expect($$('.settings-caption').map((c) => c.textContent)).toEqual(['Workers and tools']);
+  expect($('aside[aria-label="Project sessions"]')).toBeNull();
+  // Appearance is shown; its row is the current one.
+  expect($('.settings-page .bar h1')!.textContent).toBe('Appearance');
+  expect($('.settings-nav-row.is-current .settings-name')!.textContent).toBe('Appearance');
+  // The rail's Settings is the current place; no project is.
+  expect(nav.classList.contains('is-current')).toBe(true);
+  expect(nav.getAttribute('aria-current')).toBe('page');
+  expect($('.rail-project.is-current')).toBeNull();
+  // The arrow closes Settings, back to where they were opened (the macOS app finds it by its name).
+  const back = $<HTMLAnchorElement>('.settings-side .btn-back')!;
+  expect([back.getAttribute('aria-label'), back.getAttribute('href')]).toEqual(['Back to sessions', `#/p/${pid}`]);
+
+  // A section of the column: its route, one section on the page, no arrow there.
+  $<HTMLAnchorElement>('.settings-nav-row[href="#/settings/workers"]')!.click();
+  await until('Workers', () => $('.settings-page .bar h1')!.textContent === 'Workers');
+  expect(location.hash).toBe('#/settings/workers');
+  expect($('.settings-nav-row.is-current .settings-name')!.textContent).toBe('Workers');
+  expect($('.settings-page .worker-rows')).not.toBeNull();
+  expect($('.settings-page .theme-group')).toBeNull();
+  expect($('.settings-page .bar .back')).toBeNull();
+  location.hash = '#/settings/device';
+  await until('This device', () => $('.settings-page .bar h1')!.textContent === 'This device');
+  // Keys on a computer.
+  expect($('.settings-keys')).not.toBeNull();
+  expect($('.settings-page .worker-rows')).toBeNull();
+  back.click();
+  await until('closed', () => location.hash === `#/p/${pid}` && !$('.settings-side'));
+  expect(nav.classList.contains('is-current')).toBe(false);
+});
+
 it('picks the app theme on the Settings page: a light tile applies at once and goes to the hub', async () => {
   location.hash = '#/settings';
   await until('theme tiles', () => $$('.theme-group .base-pick').length === 6);
-  expect($$('.page-body h2').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking', 'Task list', 'New session', 'Quick messages', 'Reactions', 'Agent reactions', 'Web search', 'Keys', 'Models', 'MCP servers', 'Skills', 'Agents', 'Notifications', 'This device', 'Workers']);
+  expect($$('.settings-page .setting-label').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking']);
   expect($$('.theme-group-label').map((l) => l.textContent)).toEqual(['Dark', 'Light']);
   expect($('.base-pick[aria-pressed=true]')!.textContent).toBe('Warm');
   button('Graphite', '[aria-label="Light themes"]')!.click();
@@ -658,8 +754,7 @@ it('sets the look from "Settings" on the document root and on the hub', async ()
   await until('spacious', () => on().length === 0);
   expect((await app.api.me()).look).toBe('spacious');
   expect($('.rail-name')).toBeNull();
-  // The checkboxes of Settings are "Let agents react" (SPEC 0.311) and "Task list" (SPEC 0.329).
-  expect($$('input[type=checkbox]:not([name=agent-reactions-enabled]):not([name=task-tools])')).toEqual([]);
+  expect($$('.settings-page input[type=checkbox]')).toEqual([]);
 });
 
 it('sets the thinking look from "Settings" on the hub', async () => {
@@ -675,8 +770,8 @@ it('sets the thinking look from "Settings" on the hub', async () => {
   expect((await app.api.me()).thinking).toBe('separate');
 });
 
-it('picks the web search of selected text in "Settings"', async () => {
-  location.hash = '#/settings';
+it('picks the web search of selected text in "Settings → This device"', async () => {
+  location.hash = '#/settings/device';
   const pick = (label: string) => button(label, '[aria-label="Web search"]');
   expect((await until('web search switch', () => pick('Google')))!.getAttribute('aria-pressed')).toBe('true');
   pick('DuckDuckGo')!.click();
@@ -686,8 +781,8 @@ it('picks the web search of selected text in "Settings"', async () => {
   await until('google', () => app.webSearch.id === 'google');
 });
 
-it('adds a model provider in "Settings" and lists the workers that allow it', async () => {
-  location.hash = '#/settings';
+it('adds a model provider in "Settings → Models" and lists the workers that allow it', async () => {
+  location.hash = '#/settings/models';
   (await until('add a provider', () => $<HTMLButtonElement>('.btn-add-provider')))!.click();
   const input = (name: string) => $<HTMLInputElement>(`input[name=${name}]`)!;
   await until('the form', () => $('.provider-form'));
@@ -703,10 +798,13 @@ it('adds a model provider in "Settings" and lists the workers that allow it', as
   await new Promise((r) => setTimeout(r, 10));
   $('.btn-save-provider')!.click();
   const row = await until('the provider', () => $('.provider-row'));
-  expect(row.textContent).toContain('Qwen 3.8 (local)');
-  expect(row.textContent).toContain('qwen3.8-27b · http://192.168.1.229:8082');
-  expect(row.querySelector('.provider-workers')!.textContent).toMatch(/^on /);
+  expect(row.querySelector('.provider-label')!.textContent).toBe('Qwen 3.8 (local)');
+  expect(row.querySelector('.provider-on')!.textContent).toMatch(/^on /);
   expect(app.providers.map((p) => p.name)).toEqual(['qwen-local']);
+  openRow('.provider-row', 0);
+  await until('opened', () => row.querySelector('.provider-meta'));
+  expect(row.querySelector('.provider-meta')!.textContent).toContain('qwen3.8-27b · http://192.168.1.229:8082');
+  expect(row.querySelector('.provider-workers')!.textContent).toMatch(/^on /);
 
   // Edited: the form starts from the whole provider, and only its fields go to the hub.
   row.querySelector<HTMLButtonElement>('.btn-edit-provider')!.click();

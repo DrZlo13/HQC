@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.360, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
+Version 0.361, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2470,16 +2470,25 @@ the rest is marked "later"):
   host. Tokens and the client secret are sealed under `HQC_MCP_KEY`; the access token is refreshed
   a minute before it expires and once when the server refuses it (one refresh per server at a
   time, a rotated refresh token kept); a failed refresh sets `sign_in`, and the call's error says
-  to sign in again. `DELETE /api/mcp/servers/{id}/sign_in` forgets the tokens. The client shows
-  the section "MCP servers" in Settings (the list with status and tools, add and edit with
-  headers or OAuth, Test, Sign in, Sign out, Delete) and the servers a project gets in its
-  settings (T66).
+  to sign in again. The callback's page links back to Settings → MCP servers
+  (`/#/settings/mcp`). `DELETE /api/mcp/servers/{id}/sign_in` forgets the tokens. The client
+  shows the section "MCP servers" in Settings and the servers a project gets in its settings
+  (T66). In Settings (since 0.361) a server's row is a dot of its state (ok, to sign in, failing,
+  not tested yet), its name, its host, the projects when not all, its count of tools, the last
+  error of a failing one and "Sign in" when it waits for it; opened, the URL, the projects, how it
+  signs in ("none needed", "a saved token", "N saved tokens", "on its own page · signed in"; no
+  row names the headers), how long it waits, the tools, and Test, Sign in again and
+  Sign out (OAuth), Edit and Delete; add and edit with headers or OAuth as before. The list's head
+  counts the servers and says in amber what waits ("1 to sign in · 2 failing"); with none a line
+  says what a server is.
   Since 0.262 (iteration 9) `GET /api/mcp/servers` also has `local[{name, worker_id,
   worker_name, environment}]`: the servers each of the owner's workers (not revoked) declares in
   `worker.toml` (§14 `mcp_servers`), from the environments of its last `hello`, sorted by name,
   worker and environment. They are read-only: the hub cannot add, change or start one, and
   routes nothing by them (a session runs where its workspace is). Settings → MCP servers lists
-  them under "On machines" with a line on declaring one in `worker.toml`, and a project's
+  them after the hub's, under "On the machines — changed there, not here", a row each with its
+  name and worker; opened, where it is set ("Set on <worker> in its worker.toml, for the sessions
+  of its “<environment>” environment. To change it, edit that file on the machine."); a project's
   settings show those of the workers its workspaces are on.
   Skills (since 0.245, `docs/ITERATION-8.md`): `GET /api/skills` ({skills: [...]}), `POST
   /api/skills`, `PATCH/DELETE /api/skills/{id}`, `GET /api/skills/{id}/files` ({files: [{path,
@@ -2513,7 +2522,9 @@ the rest is marked "later"):
   each skill's description, size, files and `allowed-tools`, the projects, delete) and the skills
   a project gets in its settings; since 0.315 also the section "Agents" (upload a `.md`, the list
   with each agent's description and size, the projects, delete) and, read-only, the agents a
-  project gets.
+  project gets. In Settings (since 0.361) a row is the name and the start of the description;
+  opened, the description in full, the size (with the files of a skill) and the projects,
+  `allowed-tools`, "Projects" and "Delete"; with none a line says what one is.
   `POST /api/sessions/{id}/secrets` (since 0.147, §14) {kind, name, value?, vault?, vault_field?,
   passphrase?, remember?, request_id?} (unknown fields: `422`; one of `value` and `vault` exactly,
   else `400`; `vault` since 0.216 — a Vaultwarden entry the worker reads itself, §5.3, only on a
@@ -2555,9 +2566,13 @@ the rest is marked "later"):
   login_failed` and the hub cancels the sign-in); `POST /api/workers/{id}/claude/login/{login_id}
   {code}` → `{ok, message?, status}` (`404` for an unknown sign-in, waits up to 80 s); `DELETE
   /api/workers/{id}/claude/login/{login_id}` → `204`. The code passes through in memory only.
-  Client: Settings → Workers shows under each such worker "Claude: <email> · <plan>" or "not
-  signed in" and "Sign in": "Open the sign-in page" (only an Anthropic https page), a field for
-  the code (cleared on send, kept in no draft or storage), "Send", "Cancel".
+  Client: Settings → Workers shows in each such worker's row "Claude: signed in" or, in amber,
+  "Claude: not signed in" with "Sign in" (since 0.361; before, a line under the worker); opened,
+  "Claude: <email> · <plan>" where the hub knows them, "Sign in again", and the sign-in: "Open the
+  sign-in page" (only an Anthropic https page), a field for the code (cleared on send, kept in no
+  draft or storage), "Send", "Cancel"; a sign-in left unfinished (another section, another
+  screen) is cancelled as Cancel does, so the worker takes the next one at once; one whose code
+  is on its way is left to finish.
   `PATCH /api/sessions/{id} {browser}` (since 0.148, §14): `true` gives the session's agent the
   owner's Chrome on the worker's machine, only on a worker whose last `hello` had `browser` (else
   `422 browser_not_allowed`, a session without a worker `403`, the service session `409
@@ -3051,7 +3066,7 @@ the rest is marked "later"):
   below the one it knew forgets what its chat reported as read, so the chat reports again there,
   on any of the user's clients.
 - `GET /api/workers` → `{workers[]}`: workers that are not revoked; `?include_revoked=1` adds
-  the revoked ones (the "Settings" screen). The worker object is `{id, name, os, status: online
+  the revoked ones (Settings → Workers). The worker object is `{id, name, os, status: online
   | offline | revoked, revoked_at?, last_seen?, system_session_id, limits, ...}` (§3 Worker);
   `limits` (since 0.81) — `{five_hour?, seven_day?, status?, rate_limit_type?, resets_at?,
   reported_at}` of the latest `worker.limits` (§5.4; the three since 0.179), `null` while there
@@ -3190,7 +3205,7 @@ Client layout (since 0.51, T49, `docs/design/redesign-2026-11-01`; since 0.114 t
 a window 1080 px wide or more has the project bar, the session column and the main column; from
 900 to 1079 px the bar and the main column, the session column sliding out over the chat
 (below); below 900 px the phone layout, one screen at a time (below). The look (§3 User `look`,
-"Settings" → "Look": Compact or Spacious, applied once the hub has stored it) sets how dense all
+Settings → Appearance → "Look": Compact or Spacious, applied once the hub has stored it) sets how dense all
 of it is, as classes on the document root: Spacious — the feed and the input at
 most 780 px wide, the user's messages as bubbles on the right, Inter, a 72 px bar with a tile per project,
 two lines per session; Compact — the feed, the input and the live subagents across the whole
@@ -3199,13 +3214,14 @@ grey dot for the agent's text, the state of a run of tools, an arrow for a messa
 sessions, a shield for a permission request, a question for the agent's questions, a clip for a
 file, a chevron for what folds; the user's messages as plates from the feed's left edge, the
 service lines across the feed), the platform's UI font (SF on a Mac) instead of Inter, a row
-with each project's full name on the bar, a line per session. Apart from the look, "Settings" →
-"Thinking" (§3 User `thinking`, applied once the hub has stored it) picks how the feed draws the
-agent's thinking (below), and "Task list" (§3 User `task_tools`, since 0.329) is a switch, "Give agents a task list", with a line
-under it, "Claude Code agents keep a task list (shown above the input and in the feed). Takes
-effect when an agent starts or restarts.", saved with `PATCH /api/me`. Where the hub has voice input, "Dictation" (since 0.355, §3 User
+with each project's full name on the bar, a line per session. Apart from the look, Settings →
+Appearance → "Thinking" (§3 User `thinking`, applied once the hub has stored it) picks how the feed draws the
+agent's thinking (below); under each of the two switches one line says what the choice on does.
+Settings → Sessions → "Task list" (§3 User `task_tools`, since 0.329) is a switch, "Agents keep one, shown above the input", with the line
+"takes effect when an agent starts or restarts" under it, saved with `PATCH /api/me`. Where the hub has voice input, Settings → Messages →
+"Dictation" (since 0.355, §3 User
 `dictation_stop_phrase`) is a text field, "Phrase that ends dictation", up to 100 characters, with
-the line "Say it to stop dictating and send what came before it; empty: off." under it, saved
+the line "say it to stop dictating and send what came before it; with no phrase, nothing you say stops it" under it, saved
 (trimmed) when the field loses the focus or on Enter, an error of the hub under it. Since 0.73 the tab's icon keeps
 two of the project bar's marks across all projects: an amber dot while a session waits, else a
 light one while one has unread events (since 0.344 a muted session's unread events are not
@@ -3238,43 +3254,82 @@ the project (amber waiting, green online, red danger, violet between sessions, s
 for the project bar's unread dot); since 0.88 the light themes have darker variants of them, and
 there the project's color is darkened where it is text; since 0.114 the user's message bubble is
 the theme's surface in every project, not tinted by the project's color. Since 0.88 the app
-theme is picked on the Settings page (`#/settings`, the first section "Theme": a row of dark and
-a row of light tiles, a click applies it at once). On a light theme the client switches
+theme is picked in Settings (Appearance → "Theme": a row of dark and a row of light tiles, a
+click applies it at once). On a light theme the client switches
 `apple-mobile-web-app-status-bar-style` from `black-translucent` (white status text) to
 `default` (dark text) **[verify]**: whether an iPhone's Home Screen app picks the change up at
-once, at its next start or only when added again. The Settings page (since 0.114) has a back
-arrow to the address it was opened from (on a computer, from `#/`, the current project);
-"New session" (since 0.188), after Look, picks from a select of the projects on the bar the
-project the phone's floating button and a wrapper's shortcut (`window.hqc.newSessionInProject()`,
-below) open a new session in (§3 User `new_session_project_id`), the same on every device; it
-shows the project in use, the personal one while none is picked or the picked one has left the
-bar, and a pick is stored at once, no "Save"; "Quick messages" (since 0.255), after it, the
-user's own quick messages, offered in every project before the project's own (below), edited as
-the project's (below): the intro line "Texts sent to the agent with one press from the button
-beside the message field, in every project, before the project's own. The same on every
-device.", the list, "Add a quick message"; "Web search" (since
-0.142) picks where "Search in …" of selected text searches: Google (the default), DuckDuckGo,
-Bing or Yandex, kept on this device (`localStorage`), not on the hub; "Keys" (since 0.242)
-holds the key of every action below that has one: Quote and Search of selected text, the
-project search, the session column, New session, Archive session, the previous and the next
-session and project, Back and Forward. Each is recorded anew (a press with ⌘, ⌃ or ⌥ held;
-Ctrl or Alt off a Mac; Esc cancels), put back to its default or cleared (Delete), and a key given
-to one action is taken off any other; kept on this device (`localStorage`), not on the hub;
-"Models" (since 0.144)
-starts with the user's own model names (since 0.358, §3 User `models`): a row each with the name
-and Delete, a field with "Add" (Enter adds too), every change reading the hub's list first and
-sending it whole with the one change, as the quick messages' editor does (a Delete of a name
-already gone sends nothing), with `PATCH /api/me` and a refusal of the hub shown under the field;
-it then
-lists the user's providers (§3 Provider), each with its model, `base_url` and the workers that
-allow it, or the `[providers.<name>] base_url = "…"` line a `worker.toml` needs when none does,
-with Edit, Clone and Delete, and "Add a provider"; since 0.288 a row is the label, `model ·
-base_url` on one line (cut with an ellipsis, in full on hover) and the workers on the left, its
-buttons together on the right (on a phone under the text, right-aligned). Clone opens the form of
-a new provider under the row, filled from it (the key stays in the workers' `worker.toml`, the
-hub has none): the URL, the model and the context window, the name and the label as a copy's,
-which follow another model picked; the URL is read at once, by a worker that allows the source
-first, for the model list. The model menus of a session
+once, at its next start or only when added again.
+
+Settings (since 0.361 sections, each at its own address `#/settings/<section>`; from 0.114 to
+0.360 one page) are Appearance (`appearance`), Sessions (`sessions`), Messages (`messages`) and
+Reactions (`reactions`); under the caption "Workers and tools" Workers (`workers`), MCP servers
+(`mcp`), Skills (`skills`), Agents (`agents`) and Models (`models`); then This device
+(`device`). Beside each section's name is what it holds: Appearance the theme and the look ("Warm
+dark · Spacious"), Sessions "new ones in <project>", Messages the count of the user's quick
+messages, Reactions "N yours · M agents", Workers "N online", MCP servers in amber with an amber
+dot what waits for the owner ("1 to sign in · 2 failing"), else their count, Skills and Agents
+their count ("none"), Models the user's model names and providers ("2 names · 1 provider",
+"none"), This device the state of its notifications ("notifications on",
+"notifications off", "notifications blocked", "no notifications"). The workers (the revoked
+ones too), the MCP servers and the skills with the agents are read from the hub once when
+Settings open, for those lines and the sections alike. On a computer (the session column shown)
+the column holds the sections in place of the sessions: in its head the back arrow ("Back to
+sessions") and "Settings", at its foot the user's email and the client's version (below);
+`#/settings` shows Appearance; a section opened from the column takes the place of the one shown
+in the tab's history, so Back does not step through the sections; the main column has the
+section's title and no arrow; the project bar's Settings button is marked as the current place,
+and no project is. The arrow closes Settings, back to the address they were opened from (on a
+computer, from `#/`, the current project); the macOS app's New Session finds it by that name. On
+a phone and in a window 900–1079 px wide `#/settings` is a screen of the sections, each with what
+it holds and a chevron, the email and the version under them, its arrow closing Settings the same
+way; a section is a screen of its own whose arrow goes up to that list.
+
+Every list of Settings (the quick messages, the reactions and the agents' reactions, the workers,
+the MCP servers, the skills, the agents, the model names, the providers; the project settings'
+quick messages too) is a list of rows: a closed row shows the thing in brief, a press anywhere on
+it or on the chevron at its end opens it in place (any number at a time), and what changes the
+thing — its form, Edit, Delete, Revoke, Test — is in the opened row; on the closed row stays only
+what waits for the owner, "Sign in" of a worker or of a server. A list's head has its count or
+state and its own buttons ("+ Add", the uploads), and "+ Add" opens the form of a new one at the
+top of the list. A quick message, an own reaction, an agent reaction or a model name deleted goes
+to the hub at once, as any change of the list does (after a change of this page still under way,
+the hub's list is read and sent back without it; of equal quick messages, the one pressed), and
+leaves "Deleted «…» · Undo" in its place for 5 s, as an archived project does. Undo is another
+change of the list: the hub's list is read again and sent back with the item at the place it had,
+or at the end of a list grown shorter, what another device changed meanwhile staying; a reaction
+or a model name the list has again (another device put its emoji or name back) sends nothing. A
+delete the hub refuses says "Not deleted «…»: <reason>" under its list, or in the list's notice
+once the list is off the page; an Undo it refuses, "Not restored «…»: <reason>", the same way.
+Undo goes after its delete, before any change pressed after it.
+What the hub cannot bring back — a worker revoked or deleted, an MCP server, a skill, an agent, a
+provider — is asked first and has no Undo.
+
+The sections. Appearance: "Theme", "Look" and "Thinking" (above). Sessions: "New session in"
+(since 0.188) picks from a select of the projects on the bar the project the phone's floating
+button and a wrapper's shortcut (`window.hqc.newSessionInProject()`, below) open a new session in
+(§3 User `new_session_project_id`), the same on every device; it shows the project in use, the
+personal one while none is picked or the picked one has left the bar, and a pick is stored at
+once, no "Save"; then "Task list" (above). Messages: "Dictation" (above) and "Quick messages"
+(since 0.255), the user's own quick messages, offered in every project before the project's own
+(below), edited as the project's (below). Reactions: the user's own, "Yours", and the agents'
+(below). Workers: a row per worker, the revoked ones too: its online dot, name, system (macOS,
+Linux, Windows) and state — "offline", "revoked", or, online, how its Claude Code is signed in
+(§5.2) — and, opened, "Revoke", or "Delete" for a revoked one; the head counts those online, and
+the last row, "Enroll a machine", opens the screen that confirms a worker's code (`#/enroll`,
+§5.1). MCP servers, Skills and Agents: §5.2. Models (since 0.144) starts with "Model names", the
+user's own model names (since 0.358, §3 User `models`): a row each, the name; opened, the name to
+edit in place, with Save and Delete; "+ Add" opens a field for a new one at the top, Enter or Save
+adds it. A change reads the hub's list first and sends it whole with the one change (`PATCH
+/api/me`), as the quick messages' editor does: a rename finds its name there, a delete of a name
+already gone sends nothing, and a refusal of the hub shows under the list. With no name a line
+says what one is. Then "Providers" lists the user's providers (§3 Provider): a row is the label,
+the model and the workers that allow it ("on <worker>", or in amber "on no worker yet"); opened,
+`model · base_url` in full, the workers that allow it or the `[providers.<name>] base_url = "…"`
+line a `worker.toml` needs when none does, and Edit, Clone and Delete; with no provider a line
+says what one is. Clone opens the form of a new provider in the opened row, filled from it (the
+key stays in the workers' `worker.toml`, the hub has none): the URL, the model and the context
+window, the name and the label as a copy's, which follow another model picked; the URL is read at
+once, by a worker that allows the source first, for the model list. The model menus of a session
 (the new session's model chip and the chat header's model pill) list, below the Claude models
 (Claude Code's default; since 0.206 a family each — Opus, Sonnet, Haiku, Fable — whose item picks
 its alias and whose submenu holds its versions, the versions since 0.168; then, since 0.358, a
@@ -3282,12 +3337,20 @@ name each of the user's `models` (§3 User) as typed, and "Another model…"), t
 providers its worker allows; picking one in a chat asks once ("The agent restarts on …"), and a
 Claude model picked there leaves the provider in the same `PATCH`; a provider session's chat
 header names the provider instead of the model and shows no cost, which the CLI computes at a
-made-up rate for a model it does not know; "This device" (since 0.240) has "Forget this device",
-which deletes the copies of chats and attachments this device keeps for the user (§6) and then
-reads "Forgotten"; it is off while no user is known (before `/api/me` answers, with none stored on
-the device); and
-"Workers" lists a line per worker: its online dot, name, system (macOS, Linux, Windows), status
-and "Revoke", or "Delete" for a revoked one. The project settings (`#/p/<id>/settings`, "Project
+made-up rate for a model it does not know. This device (since 0.240): "Web search" (since 0.142)
+picks where "Search in …" of selected text searches: Google (the default), DuckDuckGo, Bing or
+Yandex, kept on this device (`localStorage`), not on the hub; "Notifications" says whether this
+browser can get the hub's push notifications and has them, with the button that subscribes it;
+"Chat copies" has "Forget this device", which deletes the copies of chats and attachments this
+device keeps for the user (§6) and then reads "Forgotten"; it is off while no user is known
+(before `/api/me` answers, with none stored on the device); "Keys" (since 0.242; not on a phone)
+holds the key of every action below that has one: Quote and Search of selected text, the
+project search, the session column, New session, Archive session, the previous and the next
+session and project, Back and Forward. Each is recorded anew (a press with ⌘, ⌃ or ⌥ held;
+Ctrl or Alt off a Mac; Esc cancels), put back to its default or cleared (Delete), and a key given
+to one action is taken off any other; kept on this device (`localStorage`), not on the hub.
+
+The project settings (`#/p/<id>/settings`, "Project
 settings…" in the project's menu, below) have Appearance (the "Project appearance" dialog: the
 name, icon as an emoji, letters or an image, the color, a live preview in the app theme; before
 0.88 it also had the app theme; on a phone a full-screen sheet; "Delete project" next to the
@@ -3298,8 +3361,8 @@ workspace records with "VS Code sessions", "Make default", "Remove"; "Add a work
 from Claude Code"; they are no longer in the sidebar).
 
 The client knows its version (since 0.278): the SPEC version it was built from and the build's
-commit, baked in at build time and shown under the user's email in the Settings header, "Client
-0.278 · abcdef12". The build also writes `version.json` (`{"spec", "commit"}`) beside `index.html`,
+commit, baked in at build time and shown with the user's email under Settings' sections (since
+0.361; before, in the Settings header), "Client 0.278 · abcdef12". The build also writes `version.json` (`{"spec", "commit"}`) beside `index.html`,
 which the hub serves as any client file, fresh (`no-cache`). An open page fetches it, without the
 cache and without following a redirect, when the socket opens (a hub update restarts the hub, so the
 socket always reconnects) and when the page comes back on screen; a missing file (an older hub), a
@@ -3365,7 +3428,7 @@ s at the bottom of the bar (on a phone "Archived «name» · Undo" at the bottom
 screen); Undo and Restore send `/unarchive`, and the project comes back in its place; a refusal
 of the hub puts it back on the bar in the hub's order and says why. The project search — its
 magnifier in the bar's head, or its key from anywhere (⌘K on a Mac, Ctrl+K elsewhere, unless
-changed in Settings ▸ Keys) — finds projects by
+changed in Settings ▸ This device ▸ Keys) — finds projects by
 their shown name, the archived ones too (marked "archived") once something is typed: in Compact
 the field takes the place of "HQC" and the bar's list shrinks to the matches, with tiles a 290
 px panel with the names opens over the session column; ↑/↓ select, Enter opens the match, Esc
@@ -3560,7 +3623,7 @@ list on the left." (the time from `archived_at`, none without it), the feed dimm
 
 A window 900–1079 px wide (since 0.114) has no session column in its layout: "Sessions" at the
 left of the chat's header (with the amber count of the project's sessions that wait for the
-user), or its key (⌘\, Ctrl+\ off a Mac, unless changed in Settings ▸ Keys), slides the column
+user), or its key (⌘\, Ctrl+\ off a Mac, unless changed in Settings ▸ This device ▸ Keys), slides the column
 out over the chat from the bar's edge, as
 wide as on a desktop, with a scrim over the rest; a session, a new one, a project or a page
 opened (from the column or elsewhere), Esc, a click on the scrim or leaving that width puts it
@@ -3652,7 +3715,7 @@ the cache gone, a plain message writes the whole context to it again, while `/co
 only.
 
 Keys to move around (since 0.242; before, the macOS app's own shortcuts did this by clicking
-the page), each set in Settings ▸ Keys; the default on a Mac, then elsewhere: New session (⌘N,
+the page), each set in Settings ▸ This device ▸ Keys; the default on a Mac, then elsewhere: New session (⌘N,
 Alt+N) opens the new-session window of the current project — a browser keeps ⌘N and Ctrl+N for a
 new window of its own, so there it needs another key; Archive session (⌃⌘A, Ctrl+Alt+A) archives
 the open session as its row's menu does, with Undo, where the session column shows it (nothing
@@ -3678,7 +3741,7 @@ field, in the look of the command list: a row per message, the user's own in the
 order, a text in both once at its place in the user's list (since 0.255); its first line on one
 line ending in "…" when it does not fit, the
 whole text as the row's title (each row a button, so Tab reaches it), and a last row "Edit quick
-messages: all projects · this project", links to Settings (`#/settings`) and to the project's
+messages: all projects · this project", links to Settings → Messages (`#/settings/messages`) and to the project's
 settings (`#/p/<id>/settings`); with no messages the list says "No quick messages yet — add them
 in Settings or in project settings", with the same two links. A press on a message sends it at once as the input of
 the session, exactly as stored, and closes the list; what is typed in the field and the files
@@ -3699,17 +3762,19 @@ has, or the user's own list has (since 0.255), is a check, "In quick messages", 
 pressed; the hub's refusal is said in the chat's notice. The button always adds to the
 project's list. The service session has no such button.
 The project settings have a section "Quick messages" between Appearance and Workspaces: a line
-saying what they are, the list in stored order (each message as written, kept to 3 lines, with
-"Edit" and "Delete"), and "Add a quick message"; the form for a new or an edited message is a
-text area with "Save" and "Cancel", an edit happens in place of the row of the message it started
-from (found by its text; gone from the list meanwhile: at the end of the list), and while a form
-is open the other buttons are disabled. Every change
-first reads the project from the hub, applies itself to that list (an added message goes last; an
-edit replaces the first message equal to the text it started from, or adds the new text when none
-is; a delete removes the first message equal to its text, and sends nothing when none is), sends
-the whole list in `PATCH /api/projects/{id}` and shows the hub's refusal under the list. The
-Settings section (since 0.255) is the same editor over the user's list: it reads `GET /api/me`
-and sends the whole list in `PATCH /api/me`.
+saying what they are, "+ Add" and the list in stored order, a row per message (as written, kept to
+3 lines while closed; since 0.361 the rows of Settings, §6 client layout): opened, a text area
+with "Save", "Cancel" and "Delete"; "+ Add" opens the same form at the top of the list. An opened
+message keeps what is typed while its row is closed, and Cancel puts its text back; one another
+device changed or deleted meanwhile (found by its text) stays open at the end of the list, without
+"Delete". Every change first reads the project from the hub, applies itself to that list (an added
+message goes last; an edit replaces the message it started from, of equal ones the one at its
+place among them (the last when fewer are left), or adds the new text when none is; a delete
+removes the message pressed, the same way, and sends nothing when none is; its Undo, §6
+client layout, puts it back at the place it had), sends the whole list in `PATCH
+/api/projects/{id}` and shows the hub's refusal under the list; the changes of one page go one
+after another. The Settings section (since 0.255; Settings → Messages since 0.361) is the same
+editor over the user's list: it reads `GET /api/me` and sends the whole list in `PATCH /api/me`.
 The messages cannot be reordered and have no names.
 
 Secrets (since 0.147, §14). The composer of a session whose worker has `session_secrets` has a
@@ -4022,7 +4087,7 @@ browser answers it by selecting the word under the pointer), elsewhere in the ch
 gives the browser's own menu; one inside a selection that the browser cleared on the press (WebKit
 off a Mac) selects it again. Firefox, which does not tell the text under the pointer, gives the
 client's menu while the selection stays as it was and the browser's when the press cleared it.
-Keys for the same (since 0.238; set in Settings ▸ Keys since 0.242), by default ⌘' and ⌘E on a
+Keys for the same (since 0.238; set in Settings ▸ This device ▸ Keys since 0.242), by default ⌘' and ⌘E on a
 Mac, Ctrl+' and Ctrl+E elsewhere: the first quotes the selection as the button does (where there
 is an input), the second searches it as "Search in …" does, in a new tab; they take a selection
 that starts in the feed or in a subagent's history; without one the key is the browser's. The
@@ -4122,10 +4187,12 @@ The tooltips of the mark and of the line's emoji give the meaning the reaction w
 whose it is and when, and the line's emoji has no tooltip. The panel reads the list from the hub
 again each time it comes, so what another device changed shows; with an empty list there is no
 panel.
-Settings has a Reactions section (since 0.306) after Quick messages: the list in its order, each
-entry its emoji, its meaning and a "No turn" switch (`quiet`), to edit or delete, and a form to add
-one at the end; a save reads the hub's list and sends it whole with the one change, as the quick
-messages' editor does.
+Settings has a Reactions section (since 0.306; its own section, "Yours", since 0.361): the list in
+its order, a row per entry, its emoji and meaning and, for a `quiet` one, "read with your next
+message"; opened, the emoji, the meaning and the checkbox "The agent reads it with your next
+message: it does not answer it on its own" (`quiet`; until 0.360 a "No turn" switch in the row),
+with "Save", "Cancel" and "Delete"; "+ Add" opens the form at the top of the list. A save reads
+the hub's list and sends it whole with the one change, as the quick messages' editor does.
 Agents' reactions (since 0.311): an `agent.reaction` (§4) marks its piece of the owner's message, or
 of another session's message in the feed, as an owner's reaction marks a piece of an agent's
 text: the piece tinted and the emoji after it (on the whole message, after its text); the
@@ -4138,10 +4205,11 @@ no message for a final `agent.message` whose text is only whitespace and invisib
 agent may send to get past Claude Code's "no visible output" nudge. It has no line of its own in the feed, opens no turn and pushes nothing.
 Another session's reaction (`peer.message` of mode `reaction`) is one line in the feed, as an
 owner's reaction is: the emoji, the start of the quote and whose it is, the meaning in the emoji's
-tooltip. Under Reactions, Settings has Agent reactions: a "Let agents react" switch
-(`agent_reactions_enabled`) and the list, each entry its emoji and meaning, to edit or delete, and
-a form to add one at the end (at most 8), saved as the owner's list is; an emoji that is in both
-lists with different meanings gets a warning, not a refusal. A message that joined a running turn
+tooltip. Under the user's reactions, Settings → Reactions has Agent reactions: a "Let agents react"
+switch (`agent_reactions_enabled`) and "+ Add" (off at 8) in the list's head, and the list, a row
+per entry, its emoji and meaning, opened to edit or delete it, saved as the owner's list is; an
+emoji that is in both lists with different meanings gets a warning under its meaning in the
+agents' row ("In your reactions 👌 means “Noted”"), not a refusal. A message that joined a running turn
 (`joined`, §4), the owner's or another session's, shows a 👀 badge (title "Seen: joined the running
 turn") in place of the earlier "joined the turn" note: a mark of hqc's own, no agent's reaction.
 The input is one row: the paperclip, the field growing with its lines up to 200 px, send; on a
@@ -4205,7 +4273,7 @@ browser answers it by selecting the word under the pointer), elsewhere in the ch
 gives the browser's own menu; one inside a selection that the browser cleared on the press (WebKit
 off a Mac) selects it again. Firefox, which does not tell the text under the pointer, gives the
 client's menu while the selection stays as it was and the browser's when the press cleared it.
-Keys for the same (since 0.238; set in Settings ▸ Keys since 0.242), by default ⌘' and ⌘E on a
+Keys for the same (since 0.238; set in Settings ▸ This device ▸ Keys since 0.242), by default ⌘' and ⌘E on a
 Mac, Ctrl+' and Ctrl+E elsewhere: the first quotes the selection as the button does (where there
 is an input), the second searches it as "Search in …" does, in a new tab; they take a selection
 that starts in the feed or in a subagent's history; without one the key is the browser's. The
@@ -11552,6 +11620,39 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.360 → 0.361 (Settings as sections in the column)
+Owner's request: the Settings window, one page of 17 headed sections, was to be redone for use; of
+three variants he picked the sections in the column. §6: Settings are ten sections at
+`#/settings/<section>` (Appearance, Sessions, Messages, Reactions; Workers and tools: Workers, MCP
+servers, Skills, Agents, Models; This device), each with what it holds beside its name (Models: "N
+names · M providers"), an MCP server that waits for the owner in amber. On a computer the session
+column holds them in place of the sessions, with the arrow that closes Settings ("Back to
+sessions") in its head and the email and the client's version at its foot (before, in the header);
+`#/settings` shows Appearance, a section opened from the column replaces the one shown in the
+history, and the project bar's Settings button is the current place. On a phone and in a window
+900–1079 px wide `#/settings` is the list of the sections and a section a screen of its own, its
+arrow up to the list. Every list of Settings, and the project settings' quick messages, is a list
+of rows that open in place, any number at a time, with the form and the actions inside; a closed
+row keeps only "Sign in" of a worker or a server. The model names of Models (0.358) are such a
+list too: a name opens to edit it in place, "+ Add" opens a field at the top. A quick message, own
+reaction, agent reaction or model name deleted still goes to the hub at once, and now leaves
+"Deleted «…» · Undo" for 5 s, as an archived project does: Undo sends the hub's list again with it
+back at its place, nothing for a reaction or name the list has again; a refused delete says "Not
+deleted «…»" under the list or, once it is off the page, in the list's notice, a refused Undo "Not
+restored «…»"; worker, server, skill, agent and provider deletes still ask first. Words: no "No
+turn" column (a checkbox in the opened reaction, "read with your next message" on the closed row),
+no header names, `hub_skills`, `worker.toml`, `hqc:<name>` or "OAuth" on closed rows; Look and
+Thinking say in one line what the choice on does; "Task list" is "Agents keep one, shown above the
+input", the Dictation line "with no phrase, nothing you say stops it"; "Confirm a worker code" is
+the row "Enroll a machine" to `#/enroll` in Workers; the intro line of the user's quick messages and
+the keys on a phone are gone. The workers, MCP servers and skills are read once when Settings open.
+The links into Settings name their section: the chat's quick messages (`#/settings/messages`), the
+feed's `claude_signed_out` line (`#/settings/workers`), project settings' MCP servers, skills and
+agents, project settings' "Enroll a machine" of a project with no workers (Workers,
+`#/settings/workers`, where the enrollment is; before, `#/settings`), the enrollment's back arrow
+(`#/settings/workers`) and the hub's OAuth callback page (`/#/settings/mcp`). A worker's Claude
+sign-in left unfinished (another section, another screen) is cancelled as its Cancel does, unless
+its code is on its way. No protocol change, no migration.
 ### 0.359 → 0.360 (reactions on any text of the feed)
 Owner's request: the panel of reaction emoji did not appear over a message a session sent to
 another one, nor over the owner's own message; it is to work on all the text of the feed. §3, §4,

@@ -1,9 +1,9 @@
-// The sign-in of a worker's own Claude Code from hqc (SPEC 0.185): a line under the worker in
-// Settings → Workers with how it is signed in, and the flow that signs it in again. The worker
-// runs `claude auth login` itself; the page it gives is opened here and the code that page
-// shows is sent back. The code is used once and kept nowhere: not in a draft, not in storage.
+// The sign-in of a worker's own Claude Code from hqc (SPEC 0.185), in its row of Settings →
+// Workers: how it is signed in, and the flow that signs it in again. The worker runs `claude auth
+// login` itself; the page it gives is opened here and the code that page shows is sent back.
+// The code is used once and kept nowhere: not in a draft, not in storage.
 
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { AppState } from '../app';
 import type { ClaudeAuthStatus, ClaudeLogin, WorkerInfo } from '../api';
 import { holdReload } from '../version';
@@ -43,19 +43,41 @@ export function claudeLine(s: ClaudeAuthStatus): string {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function ClaudeSignIn({ app, worker }: { app: AppState; worker: WorkerInfo }) {
+/** A worker's Claude sign-in: its status, read once when `on` (the worker can be signed in from
+ *  hqc, `signsIn`), and the flow. A started flow holds a reload: the user goes to Anthropic's
+ *  page and comes back, and the `login_id` the worker waits on lives in this page only. A flow
+ *  under way when its row leaves the page (another section, another screen) is cancelled on the
+ *  worker, which refuses another sign-in while one waits (`login_running`). */
+export function useClaudeSignIn(app: AppState, worker: WorkerInfo, on: boolean) {
   const [status, setStatus] = useState<ClaudeAuthStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [login, setLogin] = useState<ClaudeLogin | null>(null);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // A sign-in started and not finished or cancelled: the user goes to Anthropic's page and
-  // comes back, and the `login_id` the worker waits on lives in this page only.
   const signingIn = login !== null;
   useEffect(() => (signingIn ? holdReload() : undefined), [signingIn]);
 
+  // The flow a leaving row cancels (none while its code is being sent: that one may be
+  // completing), and whether the row is still on the page.
+  const under = useRef<ClaudeLogin | null>(null);
+  const here = useRef(true);
+  const dropOnWorker = (l: ClaudeLogin) => app.api.claudeLoginCancel(worker.id, l.login_id).catch(() => {});
+  // A flow whose code did not go through waits again; its row gone meanwhile, nobody will finish it.
+  const keep = (l: ClaudeLogin) => {
+    if (here.current) under.current = l;
+    else void dropOnWorker(l);
+  };
+  useEffect(
+    () => () => {
+      here.current = false;
+      if (under.current) void dropOnWorker(under.current);
+    },
+    [],
+  );
+
   useEffect(() => {
+    if (!on) return;
     let live = true;
     app.api.claudeAuth(worker.id).then(
       (s) => live && setStatus(s),
@@ -64,18 +86,24 @@ export function ClaudeSignIn({ app, worker }: { app: AppState; worker: WorkerInf
     return () => {
       live = false;
     };
-  }, [app, worker.id]);
+  }, [app, worker.id, on]);
 
   const start = async () => {
     setError(null);
     setBusy(true);
     try {
       const l = await app.api.claudeLogin(worker.id);
-      if (!signInHref(l.url)) {
-        setError('The worker gave a sign-in page that is not Anthropic’s: not opened.');
-        await app.api.claudeLoginCancel(worker.id, l.login_id).catch(() => {});
+      // The row left the page while the worker started it: nobody is there to finish it.
+      if (!here.current) {
+        await dropOnWorker(l);
         return;
       }
+      if (!signInHref(l.url)) {
+        setError('The worker gave a sign-in page that is not Anthropic’s: not opened.');
+        await dropOnWorker(l);
+        return;
+      }
+      under.current = l;
       setLogin(l);
     } catch (e) {
       setError(errorText(e));
@@ -84,20 +112,25 @@ export function ClaudeSignIn({ app, worker }: { app: AppState; worker: WorkerInf
     }
   };
 
-  const send = async (e: Event) => {
-    e.preventDefault();
+  const send = async () => {
     if (!login || !code.trim()) return;
     const typed = code.trim();
+    const l = login;
+    under.current = null;
     // A one-time secret: off the screen and out of the state at once, whatever comes back.
     setCode('');
     setError(null);
     setBusy(true);
     try {
-      const done = await app.api.claudeLoginCode(worker.id, login.login_id, typed);
+      const done = await app.api.claudeLoginCode(worker.id, l.login_id, typed);
       setStatus(done.status);
       if (done.ok) setLogin(null);
-      else setError(done.message || 'The sign-in did not go through.');
+      else {
+        keep(l);
+        setError(done.message || 'The sign-in did not go through.');
+      }
     } catch (e) {
+      keep(l);
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -106,10 +139,11 @@ export function ClaudeSignIn({ app, worker }: { app: AppState; worker: WorkerInf
 
   const cancel = async () => {
     const l = login;
+    under.current = null;
     setLogin(null);
     setCode('');
     setError(null);
-    if (l) await app.api.claudeLoginCancel(worker.id, l.login_id).catch(() => {});
+    if (l) await dropOnWorker(l);
   };
 
   const again = async () => {
@@ -117,23 +151,25 @@ export function ClaudeSignIn({ app, worker }: { app: AppState; worker: WorkerInf
     await start();
   };
 
-  const href = login ? signInHref(login.url) : null;
+  return { status, loadError, login, code, setCode, busy, error, start, send, cancel, again };
+}
+
+export type ClaudeSignInState = ReturnType<typeof useClaudeSignIn>;
+
+/** The started flow under the worker's row: the page, the code, Send; Start again after an
+ *  error; Cancel. And the flow's error. */
+export function ClaudeSignInForm({ c }: { c: ClaudeSignInState }) {
+  const href = c.login ? signInHref(c.login.url) : null;
   return (
-    <div class="worker-claude">
-      <div class="worker-claude-line">
-        <span class={`worker-claude-status ${status && !status.logged_in ? 'is-signed-out' : ''}`}>
-          {status ? claudeLine(status) : loadError ? 'Claude: status not available' : 'Claude: …'}
-        </span>
-        {status?.error && <span class="muted worker-claude-error">{status.error}</span>}
-        {loadError && <span class="muted worker-claude-error">{loadError}</span>}
-        {!login && (
-          <button type="button" class="btn btn-small btn-claude-sign-in" disabled={busy} onClick={() => void start()}>
-            {status?.logged_in ? 'Sign in again' : 'Sign in'}
-          </button>
-        )}
-      </div>
-      {login && href && (
-        <form class="worker-claude-form" onSubmit={send}>
+    <>
+      {c.login && href && (
+        <form
+          class="worker-claude-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void c.send();
+          }}
+        >
           <a class="btn btn-small claude-sign-in-page" href={href} target="_blank" rel="noopener noreferrer">
             Open the sign-in page
           </a>
@@ -144,23 +180,23 @@ export function ClaudeSignIn({ app, worker }: { app: AppState; worker: WorkerInf
             aria-label="Paste the code"
             autocomplete="off"
             spellcheck={false}
-            value={code}
-            onInput={(e) => setCode((e.currentTarget as HTMLInputElement).value)}
+            value={c.code}
+            onInput={(e) => c.setCode((e.currentTarget as HTMLInputElement).value)}
           />
-          <button type="submit" class="btn btn-small btn-primary btn-claude-send" disabled={busy || !code.trim()}>
+          <button type="submit" class="btn btn-small btn-primary btn-claude-send" disabled={c.busy || !c.code.trim()}>
             Send
           </button>
-          {error && (
-            <button type="button" class="btn btn-small btn-claude-again" disabled={busy} onClick={() => void again()}>
+          {c.error && (
+            <button type="button" class="btn btn-small btn-claude-again" disabled={c.busy} onClick={() => void c.again()}>
               Start again
             </button>
           )}
-          <button type="button" class="btn btn-small btn-claude-cancel" disabled={busy} onClick={() => void cancel()}>
+          <button type="button" class="btn btn-small btn-claude-cancel" disabled={c.busy} onClick={() => void c.cancel()}>
             Cancel
           </button>
         </form>
       )}
-      {error && <div class="error-text worker-claude-form-error">{error}</div>}
-    </div>
+      {c.error && <div class="error-text worker-claude-form-error">{c.error}</div>}
+    </>
   );
 }

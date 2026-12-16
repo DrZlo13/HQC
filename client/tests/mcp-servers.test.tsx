@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// T66 (iteration 7, SPEC 0.235): Settings → MCP servers (the list, its statuses and tools, the
-// add and edit form, Test, Delete) and the servers a project's settings list. Header values
+// T66 (iteration 7, SPEC 0.235): Settings → MCP servers (the rows, their states and tools, the
+// add and edit form, Test and Delete in an opened row) and the servers a project's settings list. Header values
 // are write-only: a password field, cleared when the form closes, sent only when given.
 
 import { defaultKey, type KeyAction } from '../src/keys';
@@ -10,7 +10,7 @@ import { act } from 'preact/test-utils';
 import { ApiError, type Api, type McpServerFields } from '../src/api';
 import type { AppState } from '../src/app';
 import type { McpServer, Project } from '../src/proto';
-import { McpServersSection, ProjectMcpServers } from '../src/ui/McpServers';
+import { ProjectMcpServers } from '../src/ui/McpServers';
 import { Settings } from '../src/ui/Settings';
 import { WEB_SEARCHES } from '../src/websearch';
 
@@ -54,68 +54,12 @@ const KICAD: McpServer = {
 };
 const NEW: McpServer = { ...KICAD, id: 's3', name: 'fresh', project_ids: ['p2'], status: 'unknown', tools: [], last_error: undefined };
 
+/** An app Settings can show; it loads the workers and the skills too. */
 function stubApp(api: Partial<Api>) {
   return {
-    api,
+    api: { workers: vi.fn(async () => []), skills: vi.fn(async () => []), ...api },
     sortedProjects: () => [P1, P2],
     project: (id: string) => [P1, P2].find((p) => p.id === id),
-  } as unknown as AppState;
-}
-
-async function mount(app: AppState, node = <McpServersSection app={app} />) {
-  root = document.createElement('div');
-  document.body.appendChild(root);
-  await act(async () => render(node, root));
-  await act(() => new Promise((r) => setTimeout(r, 0)));
-}
-
-const $ = <T extends Element = HTMLElement>(sel: string) => root.querySelector<T>(sel);
-const $$ = <T extends Element = HTMLElement>(sel: string) => [...root.querySelectorAll<T>(sel)];
-const rows = () => $$('.mcp-row');
-
-async function type(el: HTMLInputElement, value: string) {
-  await act(async () => {
-    el.value = value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
-async function click(el: Element | null) {
-  await act(async () => (el as HTMLElement).click());
-  await act(() => new Promise((r) => setTimeout(r, 0)));
-}
-const input = (name: string, i = 0) => $$<HTMLInputElement>(`input[name="${name}"]`)[i];
-const save = () => click($('.btn-save-mcp'));
-
-/** The add form filled with a good server. */
-async function fillNew(name = 'fresh', url = 'https://kicad.example/mcp') {
-  await click($('.btn-add-mcp'));
-  await type(input('mcp_name'), name);
-  await type(input('mcp_url'), url);
-}
-
-it('lists the servers with their statuses, tools and projects', async () => {
-  const unknown = { ...NEW, project_ids: [] };
-  await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB, KICAD, unknown], local: [] })) }));
-  const [gh, kc, fr] = rows();
-  expect(gh.querySelector('.mcp-status')!.textContent).toBe('ok');
-  expect(gh.textContent).toContain('get_me, create_issue');
-  expect(gh.textContent).toContain('All projects');
-  expect(gh.textContent).toContain('headers: Authorization');
-
-  expect(kc.querySelector('.mcp-status')!.textContent).toBe('failing');
-  expect(kc.querySelector('.mcp-error')!.textContent).toBe('the server answered 401');
-  // Many tools fold under a count.
-  expect(kc.querySelector('details.mcp-tools summary')!.textContent).toBe('12 tools');
-  expect(kc.querySelector('.mcp-meta')!.textContent).toMatch(/^kiln · timeout 600 s/);
-
-  expect(fr.querySelector('.mcp-status')!.textContent).toBe('not tested yet');
-  expect(fr.querySelector('.mcp-error')).toBeNull();
-  expect(fr.textContent).toContain('No project yet');
-});
-
-it('is a section of Settings', async () => {
-  const app = {
-    ...stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB], local: [] })), workers: vi.fn(async () => []) }),
     me: { email: 'me@example.com' },
     theme: () => 'warm',
     lookName: () => 'spacious',
@@ -128,9 +72,85 @@ it('is a section of Settings', async () => {
     keyFor: (a: KeyAction) => defaultKey(a),
     setKey: () => {},
   } as unknown as AppState;
+}
+
+async function mount(app: AppState, node = <Settings app={app} section="mcp" />) {
+  root = document.createElement('div');
+  document.body.appendChild(root);
+  await act(async () => render(node, root));
+  await act(() => new Promise((r) => setTimeout(r, 0)));
+}
+
+const $ = <T extends Element = HTMLElement>(sel: string) => root.querySelector<T>(sel);
+const $$ = <T extends Element = HTMLElement>(sel: string) => [...root.querySelectorAll<T>(sel)];
+/** The servers' rows in Settings; `cards`, in a project's settings. */
+const rows = () => $$('.mcp-row-settings');
+const cards = () => $$('.mcp-row');
+const dot = (row: Element) => row.querySelector('.mcp-dot')!.getAttribute('aria-label');
+
+async function type(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+async function click(el: Element | null) {
+  await act(async () => (el as HTMLElement).click());
+  await act(() => new Promise((r) => setTimeout(r, 0)));
+}
+/** Opens a row: the server in full, Test, Edit and Delete are there. */
+const openRow = (row: Element) => click(row.querySelector('.lrow-chevron'));
+const input = (name: string, i = 0) => $$<HTMLInputElement>(`input[name="${name}"]`)[i];
+const save = () => click($('.btn-save-mcp'));
+
+/** The add form filled with a good server. */
+async function fillNew(name = 'fresh', url = 'https://kicad.example/mcp') {
+  await click($('.btn-add-mcp'));
+  await type(input('mcp_name'), name);
+  await type(input('mcp_url'), url);
+}
+
+it('lists the servers: a dot for the state, the host, the projects when not all, the tools; opened, the rest', async () => {
+  const unknown = { ...NEW, project_ids: [] };
+  await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB, KICAD, unknown], local: [] })) }));
+  const [gh, kc, fr] = rows();
+  expect([gh, kc, fr].map(dot)).toEqual(['ok', 'failing', 'not tested yet']);
+  expect($('.list-count')!.textContent).toBe('3 · 1 failing');
+  expect(gh.querySelector('.mcp-host')!.textContent).toBe('api.githubcopilot.com/…');
+  expect(gh.querySelector('.mcp-tools-count')!.textContent).toBe('2 tools');
+  expect(gh.querySelector('.mcp-projects-tag')).toBeNull();
+  // The names of the headers with its token are nowhere on the page.
+  expect(root.textContent).not.toContain('Authorization');
+  expect(kc.querySelector('.mcp-projects-tag')!.textContent).toBe('kiln');
+  expect(kc.querySelector('.mcp-error')!.textContent).toBe('the server answered 401');
+  expect(kc.querySelector('.mcp-tools-count')).toBeNull();
+  expect(fr.querySelector('.mcp-error')).toBeNull();
+  expect(fr.querySelector('.mcp-projects-tag')!.textContent).toBe('No project yet');
+  expect(root.querySelector('.lrow-body')).toBeNull();
+
+  await openRow(gh);
+  await openRow(kc);
+  expect(gh.querySelector('.lrow-body .lrow-line')!.textContent).toBe(
+    'https://api.githubcopilot.com/mcp/ · All projects · sign-in: a saved token · waits up to 300 s',
+  );
+  expect(gh.querySelector('.mcp-tools')!.textContent).toBe('Tools: get_me, create_issue');
+  expect(kc.querySelector('.lrow-body .lrow-line')!.textContent).toBe('https://kicad.example/mcp · kiln · sign-in: none needed · waits up to 600 s');
+  // Many tools fold under a count.
+  expect(kc.querySelector('details.mcp-tools summary')!.textContent).toBe('12 tools');
+  expect(root.textContent).not.toContain('Authorization');
+});
+
+it('is a section of Settings, whose name says in amber what waits there', async () => {
+  const app = stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB, KICAD], local: [] })) });
   await mount(app, <Settings app={app} />);
-  expect($$('h2').map((h) => h.textContent)).toContain('MCP servers');
-  expect(rows()).toHaveLength(1);
+  const row = $$('.settings-list-row').find((r) => r.querySelector('.settings-name')!.textContent === 'MCP servers')!;
+  expect(row.getAttribute('href')).toBe('#/settings/mcp');
+  const summary = row.querySelector('.settings-summary')!;
+  expect([summary.textContent, summary.classList.contains('is-waiting')]).toEqual(['1 failing', true]);
+  render(null, root);
+  await mount(app);
+  expect($('.settings-page h1')!.textContent).toBe('MCP servers');
+  expect(rows()).toHaveLength(2);
 });
 
 it('checks the name, the URL and the timeout before sending', async () => {
@@ -246,6 +266,7 @@ it('says what to do when the hub has no HQC_MCP_KEY', async () => {
 it('an edit that leaves the headers alone sends no headers', async () => {
   const updateMcpServer = vi.fn(async (_: string, f: McpServerFields) => ({ ...KICAD, ...f }) as McpServer);
   await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB, KICAD], local: [] })), updateMcpServer }));
+  await openRow(rows()[0]);
   await click(rows()[0].querySelector('.btn-edit-mcp'));
   // The names of the kept headers, no value field.
   expect($('.mcp-headers-kept')!.textContent).toContain('Kept: Authorization');
@@ -270,6 +291,7 @@ it('an edit that leaves the headers alone sends no headers', async () => {
 it('"Replace headers" sends all of them again', async () => {
   const updateMcpServer = vi.fn(async (_: string, f: McpServerFields) => ({ ...GITHUB, header_names: f.headers!.map((h) => h.name) }));
   await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB], local: [] })), updateMcpServer }));
+  await openRow(rows()[0]);
   await click($('.btn-edit-mcp'));
   await click($('.btn-replace-headers'));
   // The kept names to fill in again, the values empty.
@@ -290,13 +312,15 @@ it('"Replace headers" sends all of them again', async () => {
   ]);
   expect($('.mcp-form')).toBeNull();
   expect(root.innerHTML).not.toContain('n3w');
-  expect(rows()[0].textContent).toContain('headers: Authorization, X-Org');
+  expect(rows()[0].textContent).toContain('sign-in: 2 saved tokens');
+  expect(rows()[0].textContent).not.toContain('X-Org');
 });
 
 it('deletes a server after a confirmation', async () => {
   const deleteMcpServer = vi.fn(async () => {});
   await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB, KICAD], local: [] })), deleteMcpServer }));
   vi.stubGlobal('confirm', () => false);
+  await openRow(rows()[1]);
   await click(rows()[1].querySelector('.btn-delete-mcp'));
   expect(deleteMcpServer).not.toHaveBeenCalled();
   expect(rows()).toHaveLength(2);
@@ -311,11 +335,12 @@ it('deletes a server after a confirmation', async () => {
 it('"Test" shows the fresh status and tools', async () => {
   const testMcpServer = vi.fn(async () => ({ ...KICAD, status: 'ok' as const, last_error: undefined, tools: ['open_board'] }));
   await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [KICAD], local: [] })), testMcpServer }));
-  expect(rows()[0].querySelector('.mcp-status')!.textContent).toBe('failing');
+  expect(dot(rows()[0])).toBe('failing');
+  await openRow(rows()[0]);
   await click($('.btn-test-mcp'));
   expect(testMcpServer).toHaveBeenCalledWith('s2');
   const row = rows()[0];
-  expect(row.querySelector('.mcp-status')!.textContent).toBe('ok');
+  expect(dot(row)).toBe('ok');
   expect(row.querySelector('.mcp-error')).toBeNull();
   expect(row.querySelector('.mcp-tools')!.textContent).toBe('Tools: open_board');
 });
@@ -324,15 +349,15 @@ it("a project's settings list the servers it gets", async () => {
   const app = stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB, KICAD, NEW], local: [] })) });
   await mount(app, <ProjectMcpServers app={app} projectId="p1" />);
   expect($('h2')!.textContent).toBe('MCP servers');
-  expect(rows().map((r) => r.querySelector('.mcp-name')!.textContent)).toEqual(['github', 'kicad']);
-  expect(rows()[0].textContent).toContain('all projects');
-  expect($('a[href="#/settings"]')!.textContent).toBe('Settings → MCP servers');
+  expect(cards().map((r) => r.querySelector('.mcp-name')!.textContent)).toEqual(['github', 'kicad']);
+  expect(cards()[0].textContent).toContain('all projects');
+  expect($('a[href="#/settings/mcp"]')!.textContent).toBe('Settings → MCP servers');
   // Read-only: nothing to change here.
   expect($$('button')).toHaveLength(0);
   render(null, root);
 
   await mount(app, <ProjectMcpServers app={app} projectId="p2" />);
-  expect(rows().map((r) => r.querySelector('.mcp-name')!.textContent)).toEqual(['github', 'fresh']);
+  expect(cards().map((r) => r.querySelector('.mcp-name')!.textContent)).toEqual(['github', 'fresh']);
   render(null, root);
 
   // A project no server is given to.
@@ -346,19 +371,29 @@ const LOCAL = [
   { name: 'kicad', worker_id: 'w2', worker_name: 'home-mac', environment: 'infra' },
 ];
 
-it('lists the servers of the machines read-only, with how to declare one', async () => {
+it('lists the servers of the machines under their own caption, read-only; opened, where they are changed', async () => {
   await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB], local: LOCAL })) }));
   expect(rows()).toHaveLength(1);
+  expect($('.list-count')!.textContent).toBe('3');
+  expect($('.lrows-cap')!.textContent).toBe('On the machines — changed there, not here');
   const local = $$('.mcp-local-row');
-  expect(local.map((r) => r.textContent)).toEqual(['figma · drzlo-mac · env firmware', 'kicad · home-mac · env infra']);
-  expect($('.mcp-local h3')!.textContent).toBe('On machines');
-  expect($('.mcp-local')!.textContent).toContain('[environments.<name>.mcp_servers.<server>]');
-  expect($('.mcp-local')!.querySelectorAll('button')).toHaveLength(0);
+  expect(local.map((r) => [r.querySelector('.mcp-name')!.textContent, r.querySelector('.mcp-host')!.textContent])).toEqual([
+    ['figma', 'on drzlo-mac'],
+    ['kicad', 'on home-mac'],
+  ]);
+  expect(root.textContent).not.toContain('worker.toml');
+  await openRow(local[0]);
+  expect(local[0].querySelector('.lrow-body')!.textContent).toBe(
+    'Set on drzlo-mac in its worker.toml, for the sessions of its “firmware” environment. To change it, edit that file on the machine.',
+  );
+  expect(local[0].querySelectorAll('button:not(.lrow-chevron)')).toHaveLength(0);
 });
 
-it('says so when no machine has a server', async () => {
+it('with no server at all, says what one is', async () => {
   await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [], local: [] })) }));
-  expect($('.mcp-local .empty-inline')!.textContent).toBe('None.');
+  expect($('.list-count')!.textContent).toBe('none');
+  expect($('.list-empty')!.textContent).toBe('A remote MCP server gives its tools to the agents of the projects you choose.');
+  expect($('.lrows')).toBeNull();
 });
 
 it("a project's settings list the machines' servers of its folders", async () => {
@@ -402,8 +437,11 @@ it('an OAuth server: no headers sent, Sign in opens the page the hub gives, Sign
   const tab = { opener: {} as unknown, location: { href: '' }, close: vi.fn() };
   const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
   await mount(app);
-  expect(root.querySelector('.mcp-status-sign-in')?.textContent).toBe('sign in');
-  await act(async () => (root.querySelector('.btn-sign-in-mcp') as HTMLButtonElement).click());
+  expect(dot(rows()[0])).toBe('sign in');
+  expect($('.list-count')!.textContent).toBe('1 · 1 to sign in');
+  // Sign in waits in the closed row; no "OAuth" there.
+  expect(rows()[0].querySelector('.lrow-head')!.textContent).not.toContain('OAuth');
+  await act(async () => (rows()[0].querySelector('.lrow-head .btn-sign-in-mcp') as HTMLButtonElement).click());
   expect(open).toHaveBeenCalled();
   expect(api.signInMcpServer).toHaveBeenCalledWith('m9');
   expect(tab.location.href).toBe('https://linear.app/oauth/authorize?x=1');
@@ -507,6 +545,7 @@ it('a typed URL is checked once typing settles; an error shows under it', async 
 it('an edit counts every field as edited', async () => {
   const probeMcp = vi.fn(async () => ({ name: 'linear', auth: 'oauth' as const }));
   await mount(stubApp({ mcpServers: vi.fn(async () => ({ servers: [GITHUB], local: [] })), probeMcp }));
+  await openRow(rows()[0]);
   await click($('.btn-edit-mcp'));
   // Its own URL is not checked.
   await act(async () => void input('mcp_url').dispatchEvent(new Event('blur')));

@@ -552,6 +552,11 @@ select.input {
   background: var(--row-hover);
   color: var(--text);
 }
+/* Settings open: their button is the current place, as a current project's tile. */
+.rail-btn.is-current {
+  background: var(--mark-bg);
+  color: var(--text);
+}
 
 .rail-new {
   flex: none;
@@ -6806,6 +6811,809 @@ a.relay-peer {
   font-size: 16px;
 }
 
+/* ---- Settings (SPEC §6): the list of sections in the session column, or on a screen of its
+   own; a section in the chat's place ---- */
+
+/* The column while Settings are open: the sections under their captions, each with what it holds
+   at the end, in amber what waits for the owner; who is signed in and the client's build at
+   the foot. */
+.settings-nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 10px;
+}
+.settings-group + .settings-group {
+  margin-top: 10px;
+}
+.settings-caption {
+  padding: 10px 10px 4px;
+}
+.settings-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 13.5px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.settings-nav-row:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+.settings-nav-row.is-current {
+  background: var(--row-on);
+  font-weight: 600;
+}
+.settings-name {
+  flex: none;
+}
+.settings-summary {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.settings-summary.is-waiting {
+  color: var(--waiting);
+  font-weight: 600;
+}
+.settings-summary .dot {
+  display: inline-block;
+  margin: 0 6px 1px 0;
+  vertical-align: middle;
+}
+.settings-foot {
+  flex: none;
+  padding: 8px 16px 10px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The list as a screen (a phone, a narrow window): a row per section with its summary and "›";
+   on a phone from edge to edge, the foot under it. */
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 560px;
+}
+.settings-list .settings-group + .settings-group {
+  margin-top: 0;
+}
+.settings-list .settings-caption {
+  padding: 4px 16px 6px;
+}
+.settings-list .settings-rows {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.settings-list-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 10px 0 16px;
+  color: var(--text);
+  font-size: 14px;
+  text-decoration: none;
+}
+.settings-list-row + .settings-list-row {
+  border-top: 1px solid var(--border);
+}
+.settings-list-row:hover {
+  color: var(--text);
+  background: var(--row-hover);
+}
+.settings-list-row .settings-summary {
+  font-size: 13px;
+}
+.settings-list-row > .icon {
+  color: var(--muted);
+}
+.settings-list-screen .settings-foot {
+  padding: 4px 16px;
+  border-top: 0;
+}
+.is-phone .settings-list {
+  max-width: none;
+  margin: 0 -16px;
+  gap: 22px;
+}
+.is-phone .settings-list .settings-rows {
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0;
+}
+.is-phone .settings-list-row {
+  min-height: 48px;
+  font-size: 15px;
+}
+/* Edge to edge, the rows' text starts at the body's edge: the foot's too. */
+.is-phone .settings-list ~ .settings-foot {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* A section: its title in the bar, as high as the column's head beside it; the body across the
+   chat's place, its parts at most 960 px wide. */
+.settings-side ~ .main .settings-page > .bar {
+  min-height: 66px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+:root.list-compact .settings-side ~ .main .settings-page > .bar {
+  min-height: 50px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.page-body.settings-body {
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  align-items: stretch;
+  gap: 10px;
+  padding: 20px 24px 40px;
+  padding-bottom: calc(40px + env(safe-area-inset-bottom));
+}
+.settings-body > * {
+  max-width: 960px;
+}
+.layout-phone .page-body.settings-body {
+  padding: 14px 16px 32px;
+  padding-bottom: calc(32px + env(safe-area-inset-bottom));
+}
+.settings-block {
+  margin-top: 8px;
+}
+
+/* A setting on one line: the name in a column, then what sets it, a line under it where it
+   says something; on a phone the name over it. */
+.setting {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 14px;
+}
+.setting-label {
+  padding-top: 7px;
+  font-size: 13.5px;
+  color: var(--text2);
+}
+.setting-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+  min-height: 36px;
+}
+.page-body .setting-hint {
+  flex-basis: 100%;
+  margin-top: -2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.setting-control .error-text {
+  flex-basis: 100%;
+  margin-top: 0;
+}
+.setting-control > .input {
+  width: 220px;
+  min-height: 34px;
+  padding: 5px 10px;
+}
+.setting-text {
+  font-size: 13px;
+  color: var(--text2);
+}
+.setting-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--waiting);
+}
+.settings-check,
+.reaction-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.settings-check {
+  min-height: 34px;
+}
+:is(.settings-check, .reaction-quiet) input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.settings-seg {
+  width: 220px;
+}
+.settings-seg.seg-4 {
+  width: 100%;
+  max-width: 380px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.is-phone .setting {
+  grid-template-columns: minmax(0, 1fr);
+}
+.is-phone .setting-label {
+  padding-top: 4px;
+}
+.is-phone .setting-control {
+  min-height: 0;
+}
+.is-phone .setting-control > .input {
+  width: 100%;
+  min-height: 44px;
+}
+.is-phone .settings-seg .seg {
+  height: 40px;
+  font-size: 13.5px;
+}
+.is-phone :is(.settings-check, .reaction-quiet) {
+  min-height: 44px;
+}
+.is-phone :is(.settings-check, .reaction-quiet) input {
+  width: 20px;
+  height: 20px;
+}
+
+/* The theme: Dark and Light tiles in a row each, a swatch of the theme's background and cards
+   beside its name; on a phone three to a row, the swatch over the name. */
+.theme-picks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.theme-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.theme-group-label {
+  flex: none;
+  width: 34px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.base-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.base-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: 500 12.5px var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.base-pick.is-on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--accent-soft);
+}
+.base-swatch {
+  flex: none;
+  width: 30px;
+  height: 20px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
+}
+.is-phone .theme-group {
+  align-items: flex-start;
+}
+.is-phone .theme-group-label {
+  padding-top: 15px;
+}
+.is-phone .base-picks {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.is-phone .base-pick {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  height: auto;
+  min-height: 48px;
+  padding: 6px 6px 5px;
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
+}
+.is-phone .base-swatch {
+  width: auto;
+  height: 16px;
+}
+
+/* Lists (listrow.tsx), in Settings and project settings: a head with the count and the list's
+   buttons, then a card of rows. A row opens on a press anywhere on it, its chevron turned up;
+   the opened row says more and has the actions, Delete in red at the end. A list of nothing yet
+   is a line saying what it is for. On a phone the card runs from edge to edge. */
+.list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 34px;
+  margin-bottom: 4px;
+}
+.list-title {
+  font-size: 13.5px;
+  color: var(--text2);
+}
+.list-count {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.list-waiting {
+  color: var(--waiting);
+}
+.list-acts {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.page-body .list-empty {
+  margin-top: -2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.lrows {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.lrow + .lrow,
+.lrow + .lrow-nav,
+.lrow + .lrows-cap,
+.lrows-cap + .lrow {
+  border-top: 1px solid var(--border);
+}
+.lrow-head {
+  display: flex;
+  align-items: center;
+  gap: 2px 10px;
+  min-height: 38px;
+  padding: 4px 6px 4px 12px;
+  cursor: pointer;
+}
+.lrow-head:hover {
+  background: color-mix(in srgb, var(--row-hover) 40%, var(--surface));
+}
+.lrow.is-open {
+  background: color-mix(in srgb, var(--accent-soft) 30%, var(--surface));
+}
+.lrow-chevron {
+  flex: none;
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.lrow.is-open > .lrow-head .lrow-chevron .icon {
+  transform: rotate(180deg);
+}
+.lrow .dot {
+  margin-top: 0;
+}
+.lrow-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lrow-lines {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0;
+}
+.lrow-line1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+.lrow-line2 {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.lrow-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 12px 10px;
+}
+.lrow-line {
+  font-size: 12.5px;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+.lrow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.lrow-actions > .btn-ghost:first-child {
+  margin-left: -8px;
+}
+.lrow-actions .btn-ghost {
+  padding: 0 8px;
+}
+.lrow-actions .lrow-delete {
+  margin-left: auto;
+  margin-right: -8px;
+  color: var(--danger);
+}
+:is(.list-acts, .lrow-head, .lrow-actions) .btn-small {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+.lrows-cap {
+  padding: 6px 12px 4px;
+  font-size: 12px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--code) 60%, var(--surface));
+}
+.lrow-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 13px 4px 12px;
+  color: var(--accent-text);
+  font-weight: 500;
+  text-decoration: none;
+}
+.lrow-nav:hover {
+  background: color-mix(in srgb, var(--row-hover) 40%, var(--surface));
+}
+.lrow-undo .lrow-head {
+  cursor: default;
+  background: var(--code);
+  color: var(--text2);
+}
+.undo-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.is-phone .lrows {
+  margin: 0 -16px;
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0;
+}
+.is-phone .lrow-head {
+  min-height: 48px;
+  padding: 4px 8px 4px 16px;
+}
+.is-phone .lrow-chevron {
+  width: 36px;
+  height: 36px;
+}
+.is-phone .lrow-body {
+  padding: 2px 16px 12px;
+}
+.is-phone :is(.lrow-nav, .lrows-cap) {
+  padding-left: 16px;
+}
+.is-phone .lrow-nav {
+  min-height: 48px;
+}
+.is-phone .list-head {
+  min-height: 44px;
+}
+.is-phone :is(.list-acts, .lrow-head, .lrow-actions) .btn-small {
+  height: 44px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+.is-phone .lrow-actions .btn-ghost {
+  padding: 0 12px;
+}
+.is-phone .lrow-actions > .btn-ghost:first-child {
+  margin-left: -12px;
+}
+.is-phone .lrow-actions .lrow-delete {
+  margin-right: -12px;
+}
+
+/* A quick message: its text, three lines while closed; opened, the text in a field as tall as it. */
+.quick-text {
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.quick-form,
+.reaction-fields,
+.model-name-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quick-input {
+  resize: vertical;
+}
+/* A model name (Models): one short word, its field no wider than it needs. */
+.model-name-form .input {
+  max-width: 320px;
+}
+
+/* A reaction: its emoji, the meaning with the other meaning of its emoji under it (an agent
+   reaction, SPEC 0.311), and "read with your next message" at the end; on a phone under the
+   meaning. */
+.reaction-emoji {
+  flex: none;
+  width: 26px;
+  font: 19px/1 var(--sans);
+  text-align: center;
+}
+.reaction-quiet-tag {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.lrow-lines .reaction-quiet-tag {
+  font-size: 12.5px;
+}
+.reaction-clash {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--waiting);
+}
+.reaction-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.reaction-emoji-input {
+  flex: none;
+  width: 64px;
+}
+.reaction-meaning-input {
+  flex: 1 1 160px;
+  width: auto;
+  min-width: 0;
+}
+
+/* A worker: its dot, name, system and state in columns; the Claude Code sign-in (SPEC 0.185),
+   amber with Sign in when it is signed out. */
+.worker-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.worker-name {
+  flex: none;
+  width: 13em;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worker-os {
+  flex: none;
+  width: 4.5em;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.worker-state {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.lrow-lines :is(.worker-name, .worker-os) {
+  width: auto;
+}
+.worker-state.is-waiting {
+  color: var(--waiting);
+  font-weight: 600;
+}
+.worker-revoked .worker-name {
+  color: var(--muted);
+}
+.worker-claude,
+.worker-claude-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.worker-claude-error {
+  overflow-wrap: anywhere;
+}
+.worker-claude-form .claude-sign-in-code {
+  flex: 1 1 14em;
+  width: auto;
+  min-width: 0;
+}
+
+/* An MCP server: its dot (ok, to sign in, failing, not tested yet), name, host, the projects
+   when not all, and its tool count or Sign in; a failing one's error under it. */
+.mcp-dot.is-ok {
+  background: var(--online);
+}
+.mcp-dot.is-sign_in {
+  background: var(--waiting);
+}
+.mcp-dot.is-failing {
+  background: var(--danger);
+}
+.mcp-dot.is-unknown {
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
+.lrow .mcp-name {
+  font-size: 12.5px;
+}
+.mcp-text {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 10px;
+}
+.mcp-host {
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.mcp-projects-tag {
+  grid-column: 3;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--code);
+  font-size: 12px;
+  color: var(--text2);
+}
+.mcp-tools-count {
+  grid-column: 4;
+  min-width: 64px;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.mcp-error {
+  grid-column: 1 / -1;
+  font-size: 12.5px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* A skill or an agent: its name and the start of its description on one line; opened, all of it. */
+.skill-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.skill-name {
+  flex: none;
+  width: 210px;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.lrow-lines .skill-name {
+  width: auto;
+}
+.skill-desc {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.page-body .skill-full {
+  font-size: 13px;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
+/* A model: its label, model and the workers that offer it, amber when none does. */
+.provider-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+.provider-label {
+  font-weight: 600;
+}
+.provider-model {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.provider-on {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.provider-on.is-waiting {
+  color: var(--waiting);
+  font-weight: 600;
+}
+
+/* Keys, on a computer only: two columns of an action and its key. */
+.settings-keys {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 18px;
+}
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.key-row:nth-child(-n + 2) {
+  border-top: 0;
+}
+.key-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text2);
+}
+.btn-key {
+  min-width: 64px;
+}
+.settings-keys-block .setting-hint {
+  margin-top: 6px;
+}
+
 /* ---- a new room: an agent's menu over the input ---- */
 
 .menu-agent {
@@ -6926,53 +7734,6 @@ button.ps-look {
   padding: 14px 14px 12px 16px;
 }
 
-.quick-row,
-.reaction-row,
-.agent-reaction-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px 12px;
-  padding: 12px 14px;
-}
-
-.quick-text,
-.reaction-text {
-  flex: 1 1 12em;
-  min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
-}
-
-.quick-input {
-  resize: vertical;
-}
-
-/* A reaction in Settings: its emoji, the meaning, the "No turn" checkbox, Edit and Delete; an
-   agent reaction has no "No turn" (SPEC 0.311). */
-.reaction-row,
-.agent-reaction-row {
-  align-items: center;
-}
-.reaction-emoji {
-  flex: none;
-  font: 22px/1 var(--sans);
-}
-.reaction-emoji-input {
-  width: 6em;
-}
-.reaction-quiet {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
 .workspace-main {
   display: flex;
   flex-wrap: wrap;
@@ -7080,56 +7841,6 @@ button.ps-look {
   height: 48px;
   border-radius: 12px;
   font-size: 15px;
-}
-
-/* The user's quick messages in Settings: the page's body lines its parts up at their own width,
-   so the list is stretched across it as the project settings' section is. */
-.settings-quick,
-.settings-reactions {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  align-self: stretch;
-}
-
-/* "Let agents react" and the warning of an emoji both lists give other meanings (SPEC 0.311). */
-.settings-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  align-self: flex-start;
-}
-.agent-reaction-clash {
-  color: var(--waiting);
-  font-size: 13px;
-  align-self: stretch;
-}
-
-/* A quick message on a phone: its text across the card, Edit and Delete side by side under it. */
-.is-phone .quick-row {
-  flex-direction: column;
-  align-items: stretch;
-}
-.is-phone .quick-text {
-  flex: none;
-}
-.is-phone .quick-row .ps-buttons {
-  flex-direction: row;
-}
-.is-phone .quick-row .ps-buttons > .btn {
-  flex: 1;
-}
-/* A reaction on a phone: its emoji and meaning on the first line, "No turn", Edit and Delete on
-   the second. */
-.is-phone .reaction-text {
-  flex: 1 1 calc(100% - 44px);
-}
-.is-phone .reaction-quiet {
-  flex: 1 0 auto;
-}
-.is-phone .reaction-row .ps-buttons,
-.is-phone .agent-reaction-row .ps-buttons {
-  flex-direction: row;
 }
 
 /* ---- folder rules (T48, Rules, MRules2) ---- */
@@ -7567,18 +8278,13 @@ button.ps-look {
   gap: 12px;
 }
 
-.ap-row .seg-group,
-.settings-look {
+.ap-row .seg-group {
   width: 240px;
 }
 
 .ap-label {
   flex: 1;
   font-weight: 600;
-}
-
-.btn-key {
-  min-width: 120px;
 }
 
 .ap-note {
@@ -8055,160 +8761,6 @@ button.ps-look {
 .viewer-scrim.is-touching .viewer-body,
 .viewer-scrim.is-touching .viewer-body img {
   transition: none;
-}
-
-/* ---- the app theme on the Settings page (T49): a row of dark and a row of light tiles,
-   three to a row down to a 390 px phone ---- */
-
-.theme-picks {
-  width: 100%;
-  max-width: 520px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.theme-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.theme-group-label {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.base-picks {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.base-pick {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-  padding: 10px;
-  border-radius: 10px;
-  border: 2px solid transparent;
-  background: color-mix(in srgb, var(--shade) 18%, transparent);
-  color: var(--text);
-  font: 600 13px var(--sans);
-  text-align: left;
-  cursor: pointer;
-}
-
-.base-pick.is-on {
-  border-color: var(--accent);
-}
-
-.base-swatch {
-  width: 100%;
-  height: 30px;
-  border-radius: 6px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
-}
-
-.plain-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
-}
-
-.plain-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-.plain-list li:last-child {
-  border-bottom: 0;
-}
-
-/* Settings → Workers: a line per worker, its dot, name, system and state on the left, the
-   action quiet at the end until hovered. On a computer the system and state are a column. */
-.plain-list.worker-table li {
-  flex-wrap: nowrap;
-  justify-content: flex-start;
-  gap: 10px;
-  padding: 6px 8px 6px 14px;
-}
-.layout:not(.layout-phone) .plain-list.worker-table li {
-  display: grid;
-  grid-template-columns: 8px 13em minmax(0, 1fr) auto;
-}
-.worker-item-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-}
-.worker-item-meta {
-  flex: none;
-  font-size: 12.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.worker-table .btn-revoke {
-  flex: none;
-  margin-left: auto;
-  height: 28px;
-  padding: 0 10px;
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
-}
-.worker-table .btn-revoke:hover {
-  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
-  color: var(--danger);
-}
-.worker-revoked .worker-item-name {
-  color: var(--muted);
-}
-/* SPEC 0.185: the worker's own Claude Code, a line under the worker with its sign-in. */
-.plain-list.worker-table li.worker-has-claude {
-  flex-wrap: wrap;
-}
-.worker-claude {
-  flex: 1 0 100%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12.5px;
-}
-.layout:not(.layout-phone) .worker-claude {
-  grid-column: 2 / -1;
-}
-.worker-claude-line,
-.worker-claude-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.worker-claude-status.is-signed-out {
-  color: var(--muted);
-}
-.worker-claude-error {
-  overflow-wrap: anywhere;
-}
-.worker-claude-form .claude-sign-in-code {
-  flex: 1 1 14em;
-  min-width: 0;
 }
 
 .tag {
@@ -10120,57 +10672,6 @@ button.ps-look {
   min-height: 36px;
 }
 
-/* "Models" of Settings (SPEC 0.144): a provider per row, its text on the left (the label,
-   `model · base_url` on one line, the workers), its buttons together on the right; long text
-   never moves them (SPEC 0.288). On a phone the buttons go under the text, right-aligned. */
-/* Above `.plain-list li`, a wrapping flex row that put the buttons wherever the text left room. */
-.plain-list li.provider-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px 12px;
-  align-items: center;
-}
-.provider-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.provider-row .provider-label {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.provider-row .provider-meta,
-.provider-row .provider-workers {
-  font-size: 12px;
-  color: var(--muted);
-}
-.provider-row .provider-meta {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.provider-row .provider-workers {
-  overflow-wrap: anywhere;
-}
-.provider-actions {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
-.layout-phone .plain-list li.provider-row {
-  grid-template-columns: minmax(0, 1fr);
-}
-/* The field that adds a model name, and its button. */
-.model-name-add {
-  display: flex;
-  gap: 6px;
-  margin: 8px 0;
-}
-.model-name-add .input {
-  flex: 1;
-  max-width: 320px;
-}
 .provider-form {
   display: grid;
   gap: 8px;
@@ -10403,8 +10904,8 @@ button.ps-look {
   color: var(--text);
 }
 
-/* "MCP servers" of Settings and of a project's settings (SPEC 0.235): a server per row, its
-   status, tools and projects under its name. */
+/* "MCP servers", "Skills" and "Agents" of a project's settings (SPEC 0.235, 0.245): a card per
+   server or skill, its status, tools or size under its name. */
 .mcp-row {
   display: flex;
   flex-direction: column;
@@ -10432,10 +10933,6 @@ button.ps-look {
 }
 .mcp-tools summary {
   cursor: pointer;
-}
-.mcp-buttons {
-  gap: 6px;
-  margin-top: 4px;
 }
 .mcp-form {
   display: grid;

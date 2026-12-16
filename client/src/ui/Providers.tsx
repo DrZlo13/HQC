@@ -2,20 +2,22 @@
 // menu, and (SPEC 0.144) the owner's model providers, an Anthropic-compatible
 // endpoint with one model each, which a session picks in its model menu. The hub keeps these
 // descriptions; a worker runs one only if its worker.toml allows the name with the same
-// base_url, and keeps the key, so each row says which workers allow it and what to add.
+// base_url, and keeps the key, so each row says which workers allow it and, opened, what to add.
 
-import { Fragment } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type ProviderFields, type ProviderProbe } from '../api';
 import type { AppState } from '../app';
 import type { ModelProvider } from '../proto';
+import { IconPlus } from './icons';
+import { ListHead, ListRow, NewRow, useListWrites, useOpenRows, useUndoDelete } from './listrow';
 import { useUrlProbe } from './urlprobe';
 
 const EMPTY: ProviderFields = { name: '', label: '', base_url: '', model: '' };
 
 export function ProvidersSection({ app }: { app: AppState }) {
+  const rows = useOpenRows();
   // The provider being edited: its id, `new` for one being added, `clone:<id>` for one cloned
-  // from that provider (its form under that provider's row), or none.
+  // from that provider (its form in that provider's opened row), or none.
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const act = async (fn: () => Promise<void>) => {
@@ -31,44 +33,74 @@ export function ProvidersSection({ app }: { app: AppState }) {
       await app.saveProvider(undefined, f);
       setEditing(null);
     });
+  // The hub cannot bring a deleted provider back: asked first, no Undo.
   const remove = (p: ModelProvider) => {
     if (!confirm(`Delete the provider “${p.label}”?`)) return;
     void act(() => app.deleteProvider(p.id));
   };
+  const workersOf = (p: ModelProvider) => p.workers.map((w) => app.workerName(w) ?? w).join(', ');
   return (
     <>
-      <h2>Models</h2>
-      <ModelNames app={app} />
-      <p class="muted">
-        Providers: an Anthropic-compatible endpoint with one model, picked in a session's model menu. A worker offers one only when its
-        worker.toml allows it with the same base_url; a key, if the endpoint needs one, goes there too and never to the hub.
-      </p>
-      {app.providers.length > 0 && (
-        <ul class="plain-list provider-list">
-          {app.providers.map((p) =>
-            editing === p.id ? (
-              <li key={p.id}>
-                <ProviderForm
-                  app={app}
-                  initial={p}
-                  onCancel={() => setEditing(null)}
-                  onSave={(f) => act(async () => {
-                    await app.saveProvider(p.id, f);
-                    setEditing(null);
-                  })}
-                />
-              </li>
-            ) : (
-              <Fragment key={p.id}>
-                <li class="provider-row">
-                  <div class="provider-text">
+      <div class="settings-block settings-model-names">
+        <ModelNames app={app} />
+      </div>
+      <div class="settings-block settings-providers">
+        <ListHead title="Providers" count={app.providers.length ? String(app.providers.length) : 'none'}>
+          <button type="button" class="btn btn-small btn-add-provider" disabled={editing === 'new'} onClick={() => setEditing('new')}>
+            <IconPlus size={14} />
+            Add
+          </button>
+        </ListHead>
+        {app.providers.length === 0 && editing !== 'new' && (
+          <p class="list-empty">
+            An Anthropic-compatible endpoint with one model, picked in a session’s model menu. A worker offers it once that machine’s own
+            settings allow it; the key stays on the machine.
+          </p>
+        )}
+        {(app.providers.length > 0 || editing === 'new') && (
+          <div class="lrows provider-list">
+            {editing === 'new' && (
+              <NewRow>
+                <ProviderForm app={app} initial={EMPTY} onCancel={() => setEditing(null)} onSave={create} />
+              </NewRow>
+            )}
+            {app.providers.map((p) => (
+              <ListRow
+                key={p.id}
+                open={rows.isOpen(p.id)}
+                onToggle={() => rows.toggle(p.id)}
+                label={p.label}
+                cls="provider-row"
+                head={
+                  <span class="lrow-text provider-text">
                     <span class="provider-label">{p.label}</span>
-                    <span class="provider-meta mono" title={`${p.model} · ${p.base_url}`}>
+                    <span class="provider-model mono">{p.model}</span>
+                    <span class={`provider-on ${p.workers.length ? '' : 'is-waiting'}`}>{p.workers.length ? `on ${workersOf(p)}` : 'on no worker yet'}</span>
+                  </span>
+                }
+              >
+                {editing === p.id ? (
+                  <ProviderForm
+                    app={app}
+                    initial={p}
+                    onCancel={() => setEditing(null)}
+                    onSave={(f) =>
+                      act(async () => {
+                        await app.saveProvider(p.id, f);
+                        setEditing(null);
+                      })
+                    }
+                  />
+                ) : editing === `clone:${p.id}` ? (
+                  <ProviderForm app={app} initial={cloneFields(p)} cloneOf={p.name} onCancel={() => setEditing(null)} onSave={create} />
+                ) : (
+                  <>
+                    <div class="lrow-line provider-meta mono">
                       {p.model} · {p.base_url}
-                    </span>
-                    <span class="provider-workers">
+                    </div>
+                    <div class="lrow-line provider-workers">
                       {p.workers.length ? (
-                        `on ${p.workers.map((w) => app.workerName(w) ?? w).join(', ')}`
+                        `on ${workersOf(p)}`
                       ) : (
                         <>
                           no worker allows it yet: add to a worker.toml{' '}
@@ -77,121 +109,241 @@ export function ProvidersSection({ app }: { app: AppState }) {
                           </code>
                         </>
                       )}
-                    </span>
-                  </div>
-                  <div class="provider-actions">
-                    <button type="button" class="btn btn-small btn-edit-provider" onClick={() => setEditing(p.id)}>
-                      Edit
-                    </button>
-                    <button type="button" class="btn btn-small btn-clone-provider" onClick={() => setEditing(`clone:${p.id}`)}>
-                      Clone
-                    </button>
-                    <button type="button" class="btn btn-small btn-revoke btn-delete-provider" onClick={() => remove(p)}>
-                      Delete
-                    </button>
-                  </div>
-                </li>
-                {editing === `clone:${p.id}` && (
-                  <li>
-                    <ProviderForm app={app} initial={cloneFields(p)} cloneOf={p.name} onCancel={() => setEditing(null)} onSave={create} />
-                  </li>
+                    </div>
+                    <div class="lrow-actions">
+                      <button type="button" class="btn btn-small btn-ghost btn-edit-provider" onClick={() => setEditing(p.id)}>
+                        Edit
+                      </button>
+                      <button type="button" class="btn btn-small btn-ghost btn-clone-provider" onClick={() => setEditing(`clone:${p.id}`)}>
+                        Clone
+                      </button>
+                      <button type="button" class="btn btn-small btn-ghost lrow-delete btn-delete-provider" onClick={() => remove(p)}>
+                        Delete
+                      </button>
+                    </div>
+                  </>
                 )}
-              </Fragment>
-            ),
-          )}
-        </ul>
-      )}
-      {editing === 'new' ? (
-        <ProviderForm app={app} initial={EMPTY} onCancel={() => setEditing(null)} onSave={create} />
-      ) : (
-        <button type="button" class="btn btn-add-provider" onClick={() => setEditing('new')}>
-          Add a provider
+              </ListRow>
+            ))}
+          </div>
+        )}
+        {error && <div class="error-text">{error}</div>}
+      </div>
+    </>
+  );
+}
+
+/** The user's own model names (SPEC §3 User): each one an item of every Claude model menu,
+ *  between the families and "Another model…", picked as if typed there; the same on every
+ *  device. A row is a name; it opens to edit the name in place, with Delete; "Add" opens a new
+ *  one at the top. Writes go as `useListWrites` sends them, a name found in the hub's list by
+ *  itself; a delete goes at once and offers its Undo (`useUndoDelete`), which puts nothing back
+ *  when the name is there again. */
+function ModelNames({ app }: { app: AppState }) {
+  const names = app.me?.models ?? [];
+  const write = useListWrites(
+    () => app.refreshUserModels(),
+    (list) => app.setUserModels(list),
+  );
+  const rows = useOpenRows();
+  // The form of a new name, open at the top of the list, and what is typed in it.
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    app.refreshUserModels().catch(() => {});
+  }, [app]);
+
+  const gone = useUndoDelete({
+    write,
+    placeOf: (list: string[], name: string) => list.indexOf(name),
+    has: (list, name) => list.includes(name),
+    label: (name) => name,
+    show: setError,
+    notice: (text) => app.setListNotice(text),
+  });
+
+  /** Runs a write; `true` when the hub has it, else its refusal shows under the list. */
+  const run = async (change: (fresh: string[]) => string[] | null, setRunning: (on: boolean) => void): Promise<boolean> => {
+    setRunning(true);
+    setError(null);
+    try {
+      await write(change);
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const add = async () => {
+    const name = draft.trim();
+    if (await run((fresh) => [...fresh, name], setBusy)) {
+      setAdding(false);
+      setDraft('');
+    }
+  };
+
+  const keyed = names.map((name) => ({ key: name, name, left: false }));
+  // An opened name another device deleted meanwhile stays open at the end, with what is typed
+  // in it: Save adds it, Cancel lets it go.
+  for (const name of rows.keys) if (!names.includes(name)) keyed.push({ key: name, name, left: true });
+  const shown = gone.rows(keyed, ({ name, left }) => (
+    <ModelNameRow
+      key={name}
+      name={name}
+      open={rows.isOpen(name)}
+      onToggle={() => rows.toggle(name)}
+      onSave={async (next, setRunning) => {
+        // The name the edit started from, wherever it is now; gone: the new one is added.
+        const saved = await run((fresh) => {
+          const at = fresh.indexOf(name);
+          return at < 0 ? [...fresh, next] : fresh.map((m, i) => (i === at ? next : m));
+        }, setRunning);
+        if (saved) rows.set(name, false);
+      }}
+      onCancel={() => {
+        rows.set(name, false);
+        setError(null);
+      }}
+      onDelete={
+        left
+          ? undefined
+          : () => {
+              rows.set(name, false);
+              setError(null);
+              gone.remove(name, keyed.findIndex((k) => k.key === name));
+            }
+      }
+    />
+  ));
+  return (
+    <>
+      <ListHead title="Model names" count={names.length ? String(names.length) : 'none'}>
+        <button type="button" class="btn btn-small btn-model-name-add" disabled={adding} onClick={() => setAdding(true)}>
+          <IconPlus size={14} />
+          Add
         </button>
+      </ListHead>
+      {shown.length === 0 && !adding && (
+        <p class="list-empty">Each is an item of every Claude model menu, picked as if typed under “Another model…”.</p>
+      )}
+      {(adding || shown.length > 0) && (
+        <div class="lrows model-name-list">
+          {adding && (
+            <NewRow>
+              <ModelNameForm
+                value={draft}
+                onInput={setDraft}
+                busy={busy}
+                autoFocus
+                onSave={add}
+                onCancel={() => {
+                  setAdding(false);
+                  setDraft('');
+                  setError(null);
+                }}
+              />
+            </NewRow>
+          )}
+          {shown}
+        </div>
       )}
       {error && <div class="error-text">{error}</div>}
     </>
   );
 }
 
-/** The user's own model names: each one an item of every Claude model menu, between the families
- *  and "Another model…", picked as if typed there. Every change reads the hub's list first and
- *  sends it whole with the one change made to it, so what another device changed meanwhile
- *  stays. */
-function ModelNames({ app }: { app: AppState }) {
-  const names = app.me?.models ?? [];
-  const [draft, setDraft] = useState('');
+/** A model name's row: the name; opened, its form with what is typed, kept while the row is
+ *  closed. Cancel puts the name back. */
+function ModelNameRow({
+  name,
+  open,
+  onToggle,
+  onSave,
+  onCancel,
+  onDelete,
+}: {
+  name: string;
+  open: boolean;
+  onToggle: () => void;
+  onSave: (name: string, setRunning: (on: boolean) => void) => void;
+  onCancel: () => void;
+  /** None for a name the hub no longer has. */
+  onDelete?: () => void;
+}) {
+  const [draft, setDraft] = useState(name);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    (async () => app.refreshUserModels())().catch(() => {});
-  }, [app]);
-  /** `change` makes the new list out of the hub's current one; `null`: nothing to send. Whether
-   *  the list was sent. */
-  const save = async (change: (fresh: string[]) => string[] | null): Promise<boolean> => {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = change(await app.refreshUserModels());
-      if (next) await app.setUserModels(next);
-      return true;
-    } catch (e) {
-      setError((e as Error).message);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-  const add = async () => {
-    const name = draft.trim();
-    if (!name || busy) return;
-    if (await save((fresh) => [...fresh, name])) setDraft('');
-  };
-  const remove = (name: string) =>
-    save((fresh) => {
-      const at = fresh.indexOf(name);
-      return at < 0 ? null : fresh.filter((_, i) => i !== at);
-    });
   return (
-    <>
-      <p class="muted">
-        Model names: each is an item of every Claude model menu, picked as if typed under "Another model…". The same on every device.
-      </p>
-      {names.length > 0 && (
-        <ul class="plain-list provider-list model-name-list">
-          {names.map((name) => (
-            <li key={name} class="provider-row model-name-row">
-              <span class="provider-label mono">{name}</span>
-              <div class="provider-actions">
-                <button type="button" class="btn btn-small btn-revoke btn-delete-model-name" disabled={busy} onClick={() => void remove(name)}>
-                  Delete
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div class="model-name-add">
-        <input
-          class="input mono"
-          type="text"
-          name="model-name"
-          aria-label="Model name"
-          placeholder="Model name"
-          value={draft}
-          disabled={busy}
-          onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' || e.isComposing) return;
-            e.preventDefault();
-            void add();
-          }}
-        />
-        <button type="button" class="btn btn-add-model-name" disabled={busy} onClick={() => void add()}>
-          Add
+    <ListRow open={open} onToggle={onToggle} label={name} cls="model-name-row" head={<span class="lrow-text model-name mono">{name}</span>}>
+      <ModelNameForm
+        value={draft}
+        onInput={setDraft}
+        busy={busy}
+        onSave={() => onSave(draft.trim(), setBusy)}
+        onCancel={() => {
+          setDraft(name);
+          onCancel();
+        }}
+        onDelete={onDelete}
+      />
+    </ListRow>
+  );
+}
+
+function ModelNameForm({
+  value,
+  onInput,
+  busy,
+  autoFocus,
+  onSave,
+  onCancel,
+  onDelete,
+}: {
+  value: string;
+  onInput: (name: string) => void;
+  busy: boolean;
+  autoFocus?: boolean;
+  onSave: () => void;
+  onCancel: () => void;
+  onDelete?: () => void;
+}) {
+  return (
+    <form
+      class="model-name-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (value.trim() && !busy) onSave();
+      }}
+    >
+      <input
+        class="input mono"
+        type="text"
+        name="model-name"
+        aria-label="Model name"
+        placeholder="Model name"
+        autoFocus={autoFocus}
+        value={value}
+        onInput={(e) => onInput((e.target as HTMLInputElement).value)}
+      />
+      <div class="lrow-actions">
+        <button type="submit" class="btn btn-small btn-primary btn-model-name-save" disabled={busy || !value.trim()}>
+          Save
         </button>
+        <button type="button" class="btn btn-small btn-model-name-cancel" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+        {onDelete && (
+          <button type="button" class="btn btn-small btn-ghost lrow-delete btn-model-name-delete" disabled={busy} onClick={onDelete}>
+            Delete
+          </button>
+        )}
       </div>
-      {error && <div class="error-text">{error}</div>}
-    </>
+    </form>
   );
 }
 

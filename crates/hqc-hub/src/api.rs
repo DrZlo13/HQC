@@ -3063,8 +3063,18 @@ pub(crate) async fn restart_agent(app: &AppState, s: &SessionRow) -> bool {
     true
 }
 
-/// Longest `task_id` of `POST .../tasks/{task_id}/stop`, in bytes.
+/// Longest `task_id` of `POST .../tasks/{task_id}/stop` and `.../long_run_notes`, in bytes.
 const MAX_TASK_ID: usize = 128;
+
+/// A `task_id` of those endpoints: 1 to [`MAX_TASK_ID`] bytes without NUL, else `400`.
+fn check_task_id(task_id: &str) -> ApiResult<()> {
+    if task_id.is_empty() || task_id.len() > MAX_TASK_ID || task_id.contains('\0') {
+        return Err(ApiError::BadRequest(format!(
+            "task_id must be 1 to {MAX_TASK_ID} bytes without NUL"
+        )));
+    }
+    Ok(())
+}
 
 /// Stop the agent's task `task_id` alone (the client sends a `stoppable` row of the session's
 /// `subagents.live`; the id is not checked against it, the session is the user's own):
@@ -3076,17 +3086,42 @@ pub async fn stop_task(
 ) -> ApiResult<Json<Value>> {
     let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
-    if task_id.is_empty() || task_id.len() > MAX_TASK_ID || task_id.contains('\0') {
-        return Err(ApiError::BadRequest(format!(
-            "task_id must be 1 to {MAX_TASK_ID} bytes without NUL"
-        )));
-    }
+    check_task_id(&task_id)?;
     let sent = send_to_worker(
         &app,
         &s,
         HubFrame::SessionStopTask {
             session_id: id,
             task_id,
+        },
+    );
+    Ok(Json(json!({ "sent": sent })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LongRunNotesBody {
+    pub on: bool,
+}
+
+/// Turn the long-run notes about the agent's task `task_id` on or off (the client sends a row
+/// of the session's `subagents.live` that carries `long_run_notes`; the id is not checked
+/// against it): `session.long_run_notes` to the worker.
+pub async fn long_run_notes(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path((id, task_id)): Path<(Uuid, String)>,
+    Json(body): Json<LongRunNotesBody>,
+) -> ApiResult<Json<Value>> {
+    let s = session_for(&app, &user, id).await?;
+    not_system(&s)?;
+    check_task_id(&task_id)?;
+    let sent = send_to_worker(
+        &app,
+        &s,
+        HubFrame::SessionLongRunNotes {
+            session_id: id,
+            task_id,
+            on: body.on,
         },
     );
     Ok(Json(json!({ "sent": sent })))

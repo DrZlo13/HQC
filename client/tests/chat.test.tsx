@@ -1958,6 +1958,49 @@ describe('live subagents', () => {
     expect(fetchImpl).toHaveBeenCalledWith('/api/sessions/s1/tasks/a52af2b436ded4cea/stop', expect.objectContaining({ method: 'POST' }));
   });
 
+  it('turns the long-run notes of a task off and on from its row; a row without long_run_notes has no button', async () => {
+    // SPEC 0.362: the worker sends `long_run_notes` only on the rows it sends notes about.
+    const { api, app } = setup('idle', { subagents: 1, background_tasks: 2 });
+    await mount(app);
+    const agents = (notes: boolean | undefined) => [
+      { task_id: 'b2st7oc3z', description: 'Full run over 1000 boards on cirunner', duration_ms: 65_000, stoppable: true, long_run_notes: notes },
+      { task_id: 'bold', description: 'A command of an older worker', duration_ms: 1000, stoppable: true },
+    ];
+    await act(async () => subscriber!.onEvent(live((e) => (e.payload.agents = agents(true)))));
+    const bells = () =>
+      [...root.querySelectorAll<HTMLElement>('.live-agents-row')].map((r) => r.querySelector<HTMLButtonElement>('button[aria-pressed]'));
+    expect(bells().map((b) => b !== null)).toEqual([true, false]);
+    expect(bells()[0]!.getAttribute('aria-pressed')).toBe('false');
+    expect(bells()[0]!.getAttribute('aria-label')).toBe("Don't remind the agent that this task runs long");
+    expect(bells()[0]!.title).toBe("Don't remind the agent that this task runs long");
+    let answer = () => {};
+    api.longRunNotes.mockImplementationOnce(() => new Promise<void>((r) => (answer = () => r())));
+    await act(async () => bells()[0]!.click());
+    expect(api.longRunNotes).toHaveBeenCalledWith('s1', 'b2st7oc3z', false);
+    expect(bells()[0]!.disabled).toBe(true);
+    await act(async () => {
+      answer();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(bells()[0]!.disabled).toBe(false);
+    // The state comes with the next list; the label stays, the title says what a click does.
+    await act(async () => subscriber!.onEvent(live((e) => (e.payload.agents = agents(false)))));
+    expect(bells()[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(bells()[0]!.getAttribute('aria-label')).toBe("Don't remind the agent that this task runs long");
+    expect(bells()[0]!.title).toBe('Remind the agent that this task runs long');
+    await act(async () => bells()[0]!.click());
+    expect(api.longRunNotes).toHaveBeenLastCalledWith('s1', 'b2st7oc3z', true);
+  });
+
+  it('sends the choice as POST /api/sessions/{id}/tasks/{task_id}/long_run_notes', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ sent: true })));
+    await new Api('', fetchImpl as never).longRunNotes('s1', 'b2st7oc3z', false);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      '/api/sessions/s1/tasks/b2st7oc3z/long_run_notes',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ on: false }) }),
+    );
+  });
+
   const schedulesLive = (patch: (e: any) => void = () => {}) =>
     ev('event.schedules.live', 0, (e) => {
       delete e.seq;

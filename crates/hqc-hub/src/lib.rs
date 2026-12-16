@@ -188,6 +188,10 @@ pub fn router(app: AppState) -> Router {
             post(api::stop_task),
         )
         .route(
+            "/api/sessions/{id}/tasks/{task_id}/long_run_notes",
+            post(api::long_run_notes),
+        )
+        .route(
             "/api/sessions/{id}/subagents/{task_id}/history",
             get(api::subagent_history),
         )

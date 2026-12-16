@@ -4782,6 +4782,80 @@ async fn a_task_is_stopped_alone() {
     hub.finish().await;
 }
 
+/// SPEC §5.3, §6: `POST .../tasks/{task_id}/long_run_notes` reaches the worker as
+/// `session.long_run_notes` with its `on`; a `task_id` that is too long or has a NUL is
+/// refused, a body without `on` is `422`, another user's session is not found, the worker's
+/// service session takes none, and with the worker away nothing is sent.
+#[tokio::test]
+async fn long_run_notes_of_a_task_are_turned_off_and_on() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, hello) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Notes of a task").await;
+    ack_start(&mut w, &sid).await;
+
+    let task = "b8u7w72e4";
+    let path = |sid: &str, task: &str| format!("/api/sessions/{sid}/tasks/{task}/long_run_notes");
+    for on in [false, true] {
+        let (s, r) = hub.post(&path(&sid, task), json!({"on": on})).await;
+        assert_eq!((s, r["sent"].as_bool()), (200, Some(true)), "{r}");
+        let f = w.expect("session.long_run_notes").await;
+        assert_eq!(
+            f["payload"],
+            json!({"session_id": sid, "task_id": task, "on": on})
+        );
+    }
+    let (s, _) = hub.post(&path(&sid, task), json!({})).await;
+    assert_eq!(s, 422);
+    let long = "x".repeat(129);
+    for bad in [long.as_str(), "b8u%00"] {
+        let (s, _) = hub.post(&path(&sid, bad), json!({"on": false})).await;
+        assert_eq!(s, 400, "{bad:?}");
+    }
+
+    let db = &hub.app.db;
+    let stranger = hqc_hub::db::ensure_user(db, "stranger-notes@example.com")
+        .await
+        .unwrap();
+    let project = hqc_hub::db::create_project(db, stranger.id, "Theirs", "")
+        .await
+        .unwrap();
+    let theirs = hqc_hub::db::create_session(
+        db,
+        hqc_hub::db::NewSession {
+            project_id: project.id,
+            owner_id: stranger.id,
+            workspace_id: None,
+            worker_id: None,
+            cwd: ".",
+            title: Some("Theirs"),
+            model: None,
+            auto_approve: false,
+            permission_mode: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (s, _) = hub
+        .post(&path(&theirs.to_string(), task), json!({"on": false}))
+        .await;
+    assert_eq!(s, 404);
+    let service = hello["payload"]["system_session_id"].as_str().unwrap();
+    let (s, v) = hub.post(&path(service, task), json!({"on": false})).await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (409, Some("system_session")),
+        "{v}"
+    );
+
+    w.close().await;
+    hub.wait_session(&sid, "worker_offline", |v| v["state"] == "worker_offline")
+        .await;
+    let (s, r) = hub.post(&path(&sid, task), json!({"on": false})).await;
+    assert_eq!((s, r["sent"].as_bool()), (200, Some(false)), "{r}");
+    hub.finish().await;
+}
+
 /// SPEC §4, §8.1: `system model_not_switched` from the worker names the model the runtime
 /// kept, and the session's model becomes it; a name hqc would not take from the user stays a
 /// line. A `retraction` is stored like any event, without the ids of no event of its session.

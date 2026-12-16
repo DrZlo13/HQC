@@ -1103,6 +1103,13 @@ export type HubFrame = {
     task_id: string,
   },
 } | {
+  "type": "session.long_run_notes",
+  "payload": {
+    session_id: string,
+    task_id: string,
+    on: boolean,
+  },
+} | {
   "type": "session.side_question",
   "payload": {
     session_id: string,
@@ -1359,6 +1366,7 @@ export type LiveSubagent = {
   call_id?: string | null,
   kind?: LiveKind | null,
   stoppable?: boolean,
+  long_run_notes?: boolean | null,
   due_in_ms?: number | null,
   retry?: ApiRetry | null,
 };

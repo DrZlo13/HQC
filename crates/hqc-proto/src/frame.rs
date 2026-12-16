@@ -731,6 +731,16 @@ pub enum HubFrame {
     /// `ack`, also when no agent runs; what the runtime answers is the worker's log.
     #[serde(rename = "session.stop_task")]
     SessionStopTask { session_id: Uuid, task_id: String },
+    /// Turn the long-run notes about the agent's task `task_id` on or off (`on`), one of
+    /// `subagents.live` (the client sends a row with `long_run_notes`); the task and the turn
+    /// go on (since SPEC 0.362). Answered with `ack`, also when no agent runs; the runtime
+    /// keeps the choice for the task's lifetime, and the row's `long_run_notes` shows it.
+    #[serde(rename = "session.long_run_notes")]
+    SessionLongRunNotes {
+        session_id: Uuid,
+        task_id: String,
+        on: bool,
+    },
     /// A side question for the session's agent (since SPEC 0.232): the runtime answers it
     /// outside the conversation, with no turn of its own and no trace in the agent's context
     /// (Claude Code: `side_question`), a running turn left untouched; an agent not running is
@@ -2571,6 +2581,7 @@ mod tests {
         "session.stop",
         "session.background",
         "session.stop_task",
+        "session.long_run_notes",
         "session.side_question",
         "session.subagent_history",
         "session.input_now",
@@ -2683,6 +2694,10 @@ mod tests {
         (
             "session.stop_task",
             include_str!("../examples/wire/hub.session.stop_task.json"),
+        ),
+        (
+            "session.long_run_notes",
+            include_str!("../examples/wire/hub.session.long_run_notes.json"),
         ),
         (
             "session.side_question",
@@ -3096,6 +3111,7 @@ mod tests {
             HubFrame::SessionStop { .. } => "session.stop",
             HubFrame::SessionBackground { .. } => "session.background",
             HubFrame::SessionStopTask { .. } => "session.stop_task",
+            HubFrame::SessionLongRunNotes { .. } => "session.long_run_notes",
             HubFrame::SessionSideQuestion { .. } => "session.side_question",
             HubFrame::SessionSubagentHistory(_) => "session.subagent_history",
             HubFrame::SessionInputNow(_) => "session.input_now",

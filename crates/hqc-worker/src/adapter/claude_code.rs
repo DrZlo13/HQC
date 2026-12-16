@@ -1861,6 +1861,15 @@ impl Adapter for ClaudeCodeAdapter {
         p.io.run(vec![action]).await
     }
 
+    async fn long_run_notes(&mut self, task_id: &str, on: bool) -> anyhow::Result<()> {
+        let Ok(p) = self.running() else {
+            return Ok(());
+        };
+        tracing::info!(session_id = %self.session_id, ?task_id, on, "long-run notes of a task");
+        let actions = lock(&p.core).set_long_run_notes(task_id, on);
+        p.io.run(actions).await
+    }
+
     fn allowed_for_session(&self, tool: &str, input: &serde_json::Value) -> bool {
         self.running()
             .is_ok_and(|p| lock(&p.core).allowed_for_session(tool, input))

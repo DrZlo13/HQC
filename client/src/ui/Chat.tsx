@@ -922,6 +922,8 @@ export function Chat({
     }, 'Goal not cleared');
   const toBackground = (callId: string) => void act(() => chat.background(callId), 'Not moved to the background');
   const stopTask = (taskId: string) => act(() => chat.stopTask(taskId), 'Not stopped');
+  const longRunNotes = (taskId: string, on: boolean) =>
+    act(() => chat.longRunNotes(taskId, on), 'Reminder not changed');
   // The rows first in the live block (§17.1): the main agent's, or a room's agents at work; only
   // those that are drawn, so the block does not show empty for a row that would be nothing.
   const lead = room
@@ -1533,6 +1535,7 @@ export function Chat({
             schedules ? <SchedulesList api={app.api} sessionId={sessionId} refresh={t.liveSchedulesAt} /> : undefined
           }
           onStop={stopTask}
+          onLongRunNotes={longRunNotes}
           asking={asking}
           // A subagent's history is read from its Claude Code transcript; a Codex subagent has none.
           history={

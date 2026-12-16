@@ -73,11 +73,12 @@
 //!   change, and on every `system` `task_progress` of one of them: the title and the
 //!   `tool_use_id` (`call_id`) from its `task_started`, what it does now (`description`),
 //!   `total_tokens` and `tool_uses` from its latest `task_progress` (2.1.312), `stoppable`
-//!   ([`Core::stop_task`]); after them, in the same list, the main agent's background shell
+//!   ([`Core::stop_task`]) and `long_run_notes` ([`Core::set_long_run_notes`]); after them, in the same list, the main agent's background shell
 //!   commands of the latest
 //!   `background_tasks_changed` list (`task_type: local_bash`, not `ambient`, whose
 //!   `task_started` has come, of no subagent that counts; `kind` `monitor` when a `Monitor`
-//!   call started it), each with its `description`, run time and `stoppable` only, when they
+//!   call started it), each with its `description`, run time, `stoppable` and (a command's)
+//!   `long_run_notes` only, when they
 //!   or a `description` change; then the wakeup the agent armed with `ScheduleWakeup` and its
 //!   `CronCreate` jobs (`kind` `wakeup` and `cron`, each with `due_in_ms`, not `stoppable`),
 //!   when a result of `ScheduleWakeup`, `CronCreate` or `CronDelete` or a `command_lifecycle`
@@ -197,7 +198,7 @@
 //! Messages of subagents (`parent_tool_use_id` set) are not mapped: their records live in
 //! separate sidechain files, not in the session transcript.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -697,6 +698,9 @@ pub struct Core {
     /// For each running task [`Core::long_runs`] watches: how many [`Core::long_run_note`] it
     /// has run through, as of the latest call.
     long_told: HashMap<String, u64>,
+    /// The tasks the owner turned the long-run notes off for ([`Core::set_long_run_notes`]); a
+    /// task leaves it when it is gone.
+    pub(super) long_run_notes_off: HashSet<String>,
     /// The latest placeholder `task_notification` ([`not_reported_yet`]) of each subagent the
     /// latest `background_tasks_changed` still held ([`Core::listed`]) when it came: not its
     /// end yet. It is handled as the end when the subagent stops counting
@@ -828,6 +832,7 @@ impl Core {
             quiet_tasks: HashMap::new(),
             long_run_note: Some(DEFAULT_LONG_RUN_NOTE),
             long_told: HashMap::new(),
+            long_run_notes_off: HashSet::new(),
             held_ends: BTreeMap::new(),
             reported: HashSet::new(),
             announced: HashMap::new(),
@@ -1010,17 +1015,36 @@ impl Core {
         out
     }
 
-    /// Each background command ([`LiveKind::Command`], no Monitor) and subagent of
-    /// [`Core::live`] and [`Core::live_commands`] that has run through another
-    /// [`Core::long_run_note`] since the last call → one [`AdapterEvent::LongRuns`] with all of
-    /// them. Not watched: a task the CLI runs in the foreground of the main agent's turn
-    /// ([`Core::foreground`]: a note would wait for its end), a subagent started by a subagent
-    /// that still runs (its parent waits for it, as for the commands of [`Core::parent`]; the
-    /// main agent may have had no request since it started), and one that is gone. A
-    /// task seen for the first time is counted as told for the marks it has already passed: a
-    /// command or a subagent a subagent left running is watched only once that one reports, long
-    /// after its own start.
+    /// Whether [`Core::long_runs`] watches the row `r` of [`Core::live`] or
+    /// [`Core::live_commands`]: a subagent or a background command (no Monitor, wakeup or
+    /// cron job) that the CLI does not run in the foreground of the main agent's turn
+    /// ([`Core::foreground`]: a note would wait for its end) and that is not a subagent started
+    /// by a subagent that still runs (its parent waits for it, as for the commands of
+    /// [`Core::parent`]; the main agent may have had no request since it started).
+    fn long_run_watched(&self, r: &LiveAgent) -> bool {
+        matches!(r.kind, LiveKind::Agent | LiveKind::Command)
+            && !self.foreground.contains_key(&r.task_id)
+            && !self
+                .background
+                .iter()
+                .any(|t| t["task_id"] == r.task_id.as_str() && self.parent(t).is_some())
+    }
+
+    /// Each task [`Core::long_run_watched`] of [`Core::live`] and [`Core::live_commands`] that
+    /// has run through another [`Core::long_run_note`] since the last call → one
+    /// [`AdapterEvent::LongRuns`] with all of them. Not watched besides: a task the owner
+    /// turned the notes off for ([`Core::set_long_run_notes`]) and one that is gone. A task
+    /// seen for the first time is counted as told for the marks it has already passed: a
+    /// command or a subagent a subagent left running is watched only once that one reports,
+    /// long after its own start, and a task turned on again is seen anew, so its next note
+    /// comes at its next mark.
     pub fn long_runs(&mut self, now: Instant) -> Vec<Action> {
+        self.long_run_notes_off.retain(|id| {
+            self.live
+                .iter()
+                .chain(&self.live_commands)
+                .any(|r| r.task_id == *id)
+        });
         let Some(every) = self.long_run_note else {
             return vec![];
         };
@@ -1028,14 +1052,8 @@ impl Core {
             .live
             .iter()
             .chain(&self.live_commands)
-            .filter(|r| matches!(r.kind, LiveKind::Agent | LiveKind::Command))
-            .filter(|r| !self.foreground.contains_key(&r.task_id))
-            .filter(|r| {
-                !self
-                    .background
-                    .iter()
-                    .any(|t| t["task_id"] == r.task_id.as_str() && self.parent(t).is_some())
-            })
+            .filter(|r| self.long_run_watched(r))
+            .filter(|r| !self.long_run_notes_off.contains(&r.task_id))
             .collect();
         self.long_told
             .retain(|id, _| watched.iter().any(|r| r.task_id == *id));
@@ -1392,6 +1410,17 @@ impl Core {
             "request_id": format!("{STOP_TASK_REQUEST}{}", Uuid::now_v7()),
             "request": {"subtype": "stop_task", "task_id": task_id},
         }))
+    }
+
+    /// Turn the long-run notes about task `task_id` on or off (`on`, [`Core::long_runs`]); the
+    /// list goes again, its row shows the choice.
+    pub fn set_long_run_notes(&mut self, task_id: &str, on: bool) -> Vec<Action> {
+        if on {
+            self.long_run_notes_off.remove(task_id);
+        } else {
+            self.long_run_notes_off.insert(task_id.to_string());
+        }
+        vec![self.live_list()]
     }
 
     /// `message`: the user's text with `deny` (T26); it goes to Claude Code as the reason of
@@ -1779,6 +1808,7 @@ impl Core {
                         self.left_running.remove(id);
                         self.live_started(id, v["description"].as_str().unwrap_or(""), call);
                     }
+                    let foreground = self.foreground_started(&v);
                     let mut out =
                         self.count_subagent(v["task_id"].as_str().filter(|_| agent), true);
                     if let Some(id) = v["task_id"]
@@ -1794,7 +1824,7 @@ impl Core {
                         // A command's row comes now, with the count, as the list's.
                         out.extend(self.report_subagents(None));
                     }
-                    out.extend(self.foreground_started(&v));
+                    out.extend(foreground);
                     out
                 }
                 Some("task_progress") => self.on_task_progress(&v),
@@ -1815,7 +1845,13 @@ impl Core {
                         .as_str()
                         .is_some_and(|s| CALL_ENDED.contains(&s));
                     if let Some(id) = v["task_id"].as_str().filter(|_| moved || call_ended) {
+                        let watched = self.watched_rows();
                         out.extend(self.foreground_ended(id));
+                        // A task that moved to the background is watched now
+                        // ([`Core::long_run_watched`]); one that ended is not told of.
+                        if moved && !lists_rows(&out) && self.watched_rows() != watched {
+                            out.push(self.live_list());
+                        }
                     }
                     out
                 }
@@ -1824,8 +1860,14 @@ impl Core {
                     if let Some(id) = v["task_id"].as_str() {
                         self.bash_tasks.remove(id);
                     }
+                    let watched = self.watched_rows();
                     let mut out = self.on_task_notification(&v);
                     out.extend(self.count_subagent(v["task_id"].as_str(), false));
+                    // A subagent that reported no longer holds its subagents back
+                    // ([`Core::long_run_watched`]): their rows go again unless a list went.
+                    if !lists_rows(&out) && self.watched_rows() != watched {
+                        out.push(self.live_list());
+                    }
                     if let Some(id) = v["task_id"].as_str() {
                         out.extend(self.foreground_ended(id));
                     }
@@ -2599,11 +2641,14 @@ impl Core {
         );
         // Nor is an `off_host` one (2.1.325, a cloud session): its work runs outside the process,
         // which need not stay up for it.
+        let watched = self.watched_rows();
         self.background = tasks
             .into_iter()
             .filter(|t| t["off_host"] != true)
             .cloned()
             .collect();
+        // A row that gained or lost a running parent is watched or not ([`Core::long_run_watched`]).
+        self.live_changed |= self.watched_rows() != watched;
         // A subagent whose commands all left the list left none running.
         let background = &self.background;
         self.left_running
@@ -2629,7 +2674,8 @@ impl Core {
     /// `skip_transcript: true`, no `owned_by_subagent: true`, no `parent_task_id`: the CLI marks
     /// a subagent's Bash calls `owned_by_subagent` and gives its subagents the `parent_task_id`
     /// of their parent) joins [`Core::foreground`], any other task of that `task_id` leaves it;
-    /// [`AdapterEvent::ForegroundCalls`] when it changed.
+    /// [`AdapterEvent::ForegroundCalls`] when it changed; [`Core::live_changed`] when the task
+    /// that joined or left has a row, whose `long_run_notes` change ([`Core::long_run_watched`]).
     fn foreground_started(&mut self, v: &Value) -> Vec<Action> {
         let Some(id) = v["task_id"].as_str() else {
             return vec![];
@@ -2642,12 +2688,17 @@ impl Core {
                 && (v["task_type"] == "local_bash" || v["task_type"] == "local_agent")
         });
         let Some(call) = call else {
-            return self.foreground_ended(id);
+            let was = self.foreground.contains_key(id);
+            let out = self.foreground_ended(id);
+            self.live_changed |= was && self.has_row(id);
+            return out;
         };
         if self.foreground.get(id).map(String::as_str) == Some(call) {
             return vec![];
         }
         self.foreground.insert(id.to_owned(), call.to_owned());
+        // The caller reports the rows right after.
+        self.live_changed |= self.has_row(id);
         vec![self.foreground_calls()]
     }
 
@@ -2658,6 +2709,14 @@ impl Core {
             return vec![];
         }
         vec![self.foreground_calls()]
+    }
+
+    /// Task `id` has a row in [`Core::live`] or [`Core::live_commands`].
+    fn has_row(&self, id: &str) -> bool {
+        self.live
+            .iter()
+            .chain(&self.live_commands)
+            .any(|r| r.task_id == id)
     }
 
     /// [`Core::foreground`] as sent: the `tool_use_id`s.
@@ -2714,6 +2773,17 @@ impl Core {
         t["parent_task_id"]
             .as_str()
             .filter(|p| !self.reported.contains(*p) && !self.ambient.contains(*p))
+    }
+
+    /// The `task_id`s of the rows of [`Core::live`] and [`Core::live_commands`] that
+    /// [`Core::long_runs`] watches ([`Core::long_run_watched`]).
+    fn watched_rows(&self) -> BTreeSet<String> {
+        self.live
+            .iter()
+            .chain(&self.live_commands)
+            .filter(|r| self.long_run_watched(r))
+            .map(|r| r.task_id.clone())
+            .collect()
     }
 
     /// The latest `background_tasks_changed` list holds subagent `id` or a task of it.
@@ -2992,7 +3062,8 @@ impl Core {
     /// [`Core::live`], [`Core::live_commands`], [`Core::wakeup_row`], then [`Core::cron_jobs`],
     /// as sent: the run time of each, and the time to the fire of a wakeup and a job, counted
     /// now; a subagent, a command and a Monitor are `stoppable` ([`Core::stop_task`]), a wakeup
-    /// and a job, no tasks of the CLI, are not.
+    /// and a job, no tasks of the CLI, are not. A row [`Core::long_runs`] watches carries
+    /// `long_run_notes`: whether the notes about it are on.
     fn live_list(&self) -> Action {
         let now = epoch_ms();
         let due_in =
@@ -3019,6 +3090,8 @@ impl Core {
                         LiveKind::Agent | LiveKind::Command | LiveKind::Monitor
                     ),
                     retry: a.retry.as_ref().map(|(_, r)| r.clone()),
+                    long_run_notes: (self.long_run_note.is_some() && self.long_run_watched(a))
+                        .then(|| !self.long_run_notes_off.contains(&a.task_id)),
                 })
                 .collect(),
         ))
@@ -4485,6 +4558,13 @@ fn allow(request_id: &str, input: &Value, permissions: Option<Vec<Value>>) -> Va
         r["updatedPermissions"] = Value::Array(p);
     }
     control_response(request_id, r)
+}
+
+/// `actions` hold a list of the rows ([`AdapterEvent::LiveSubagents`]).
+fn lists_rows(actions: &[Action]) -> bool {
+    actions
+        .iter()
+        .any(|a| matches!(a, Action::Emit(AdapterEvent::LiveSubagents(_))))
 }
 
 /// An agent's request ends with the main turn when it is the main agent's or a foreground

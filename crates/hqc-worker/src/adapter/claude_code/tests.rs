@@ -12322,6 +12322,199 @@ fn the_period_is_the_workers_setting() {
     }
 }
 
+/// A command the owner turned the notes off for gets none at its next mark; turned on again,
+/// it is seen anew, so its next note comes at the following mark, not at once. The rows of the
+/// list carry the choice, none with the notes off in the worker.
+#[test]
+fn a_task_with_its_notes_off_is_not_told() {
+    let (mut core, at) = fed(&BACKGROUND_COMMAND);
+    let every = Duration::from_secs(55 * 60);
+    let short = Duration::from_secs(5);
+    let notes_of = |actions: Vec<Action>| {
+        let rows = live_rows(actions);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows[0].iter().map(|r| r.long_run_notes).collect::<Vec<_>>()
+    };
+
+    // Watched from its start, so that its first mark is not a first sight.
+    assert!(long_runs_of(core.long_runs(at)).is_empty());
+    assert_eq!(
+        notes_of(core.set_long_run_notes("b2st7oc3z", false)),
+        [Some(false)]
+    );
+    assert!(long_runs_of(core.long_runs(at + every)).is_empty());
+    assert!(long_runs_of(core.long_runs(at + every + short)).is_empty());
+    assert_eq!(
+        notes_of(core.set_long_run_notes("b2st7oc3z", true)),
+        [Some(true)]
+    );
+    assert!(long_runs_of(core.long_runs(at + every + 2 * short)).is_empty());
+    assert!(long_runs_of(core.long_runs(at + 2 * every - short)).is_empty());
+    let told = long_runs_of(core.long_runs(at + 2 * every));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0][0].task_id, "b2st7oc3z");
+
+    // The choice for a task that is gone is dropped with it: the same id started again is
+    // watched.
+    core.set_long_run_notes("b2st7oc3z", false);
+    core.on_line(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#);
+    assert!(long_runs_of(core.long_runs(at + 2 * every + short)).is_empty());
+    core.on_line(BACKGROUND_COMMAND[0]);
+    core.on_line(BACKGROUND_COMMAND[1]);
+    assert!(long_runs_of(core.long_runs(at + 3 * every)).is_empty());
+    assert_eq!(long_runs_of(core.long_runs(at + 4 * every)).len(), 1);
+
+    // With the notes off in the worker no row carries the field, and the choice of a task that
+    // is gone is dropped all the same.
+    let core = Core::new(Uuid::now_v7()).with_long_run_note(None);
+    let (mut core, at) = fed_into(core, &BACKGROUND_COMMAND);
+    assert_eq!(
+        live_rows(core.set_long_run_notes("b2st7oc3z", false))[0][0].long_run_notes,
+        None
+    );
+    core.on_line(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#);
+    core.long_runs(at);
+    assert!(core.long_run_notes_off.is_empty());
+}
+
+/// The rows of the last list `lines` send, by `task_id`: their `long_run_notes`.
+fn notes_after(core: &mut Core, lines: &[&str]) -> Vec<(String, Option<bool>)> {
+    let mut last = None;
+    for l in lines {
+        for a in core.on_line(l) {
+            if let Action::Emit(AdapterEvent::LiveSubagents(list)) = a {
+                last = Some(list);
+            }
+        }
+    }
+    last.expect("no list sent")
+        .into_iter()
+        .map(|r| (r.task_id, r.long_run_notes))
+        .collect()
+}
+
+/// A command the CLI runs in the foreground has no `long_run_notes` (no note is told of it);
+/// the list goes again when it moves to the background, and the row has it then.
+#[test]
+fn a_foreground_command_row_has_no_long_run_notes_until_it_moves() {
+    let (mut core, _) = fed(&[]);
+    let rows = notes_after(
+        &mut core,
+        &[
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bfg1","task_type":"local_bash","description":"Build"}]}"#,
+            r#"{"type":"system","subtype":"task_started","task_id":"bfg1","tool_use_id":"toolu_01Fg","description":"Build","is_backgrounded":false,"task_type":"local_bash"}"#,
+        ],
+    );
+    assert_eq!(rows, [("bfg1".to_string(), None)]);
+    let rows = notes_after(
+        &mut core,
+        &[
+            r#"{"type":"system","subtype":"task_updated","task_id":"bfg1","patch":{"is_backgrounded":true}}"#,
+        ],
+    );
+    assert_eq!(rows, [("bfg1".to_string(), Some(true))]);
+}
+
+/// Every list of rows the lines send, each as (`task_id`, `long_run_notes`) pairs.
+fn notes_lists(core: &mut Core, lines: &[&str]) -> Vec<Vec<(String, Option<bool>)>> {
+    let mut lists = Vec::new();
+    for l in lines {
+        for a in core.on_line(l) {
+            if let Action::Emit(AdapterEvent::LiveSubagents(list)) = a {
+                lists.push(
+                    list.into_iter()
+                        .map(|r| (r.task_id, r.long_run_notes))
+                        .collect(),
+                );
+            }
+        }
+    }
+    lists
+}
+
+/// A Bash call the CLI runs in the foreground has no row: it starts and ends with no list at all.
+#[test]
+fn a_foreground_bash_without_a_row_sends_no_list() {
+    let (mut core, _) = fed(&[]);
+    let lists = notes_lists(
+        &mut core,
+        &[
+            r#"{"type":"system","subtype":"task_started","task_id":"b5w66jgbe","tool_use_id":"toolu_01NpAht5sbviUoPqP96JbyXm","description":"Sleep for 8 seconds","is_backgrounded":false,"task_type":"local_bash"}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"b5w66jgbe","tool_use_id":"toolu_01NpAht5sbviUoPqP96JbyXm","status":"completed","output_file":"","summary":"Sleep for 8 seconds"}"#,
+        ],
+    );
+    assert!(lists.is_empty(), "{lists:?}");
+}
+
+/// A foreground subagent's row leaves with the count before the task leaves the foreground, so
+/// its end sends only that list, without the row.
+#[test]
+fn a_foreground_subagent_row_leaves_before_the_task_leaves_the_foreground() {
+    let (mut core, _) = fed(&[]);
+    let lists = notes_lists(
+        &mut core,
+        &[
+            r#"{"type":"system","subtype":"task_started","task_id":"afg1","tool_use_id":"toolu_01Fg","description":"Check it","subagent_type":"general-purpose","is_backgrounded":false,"task_type":"local_agent"}"#,
+            r#"{"type":"system","subtype":"task_updated","task_id":"afg1","patch":{"status":"completed"}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"afg1","tool_use_id":"toolu_01Fg","status":"completed","summary":"done"}"#,
+        ],
+    );
+    assert_eq!(lists, [vec![("afg1".to_string(), None)], vec![]]);
+}
+
+/// The end of a foreground command whose row outlives it (the CLI keeps it in its list) sends no
+/// list in which that row says `long_run_notes: true`: it is not watched while it runs, and it
+/// is gone at its end; the row leaves with the next list. Both ends: `task_updated` and
+/// `task_notification`.
+#[test]
+fn the_end_of_a_foreground_command_with_a_row_does_not_show_its_notes_on() {
+    let list = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bfg1","task_type":"local_bash","description":"Build"}]}"#;
+    let started = r#"{"type":"system","subtype":"task_started","task_id":"bfg1","tool_use_id":"toolu_01Fg","description":"Build","is_backgrounded":false,"task_type":"local_bash"}"#;
+    for end in [
+        r#"{"type":"system","subtype":"task_updated","task_id":"bfg1","patch":{"status":"completed"}}"#,
+        r#"{"type":"system","subtype":"task_notification","task_id":"bfg1","tool_use_id":"toolu_01Fg","status":"completed","summary":"done"}"#,
+    ] {
+        let (mut core, _) = fed(&[]);
+        let lists = notes_lists(&mut core, &[list, started]);
+        assert_eq!(lists, [vec![("bfg1".to_string(), None)]], "{end}");
+        let ended = notes_lists(&mut core, &[end]);
+        assert!(
+            !ended
+                .iter()
+                .flatten()
+                .any(|r| *r == ("bfg1".to_string(), Some(true))),
+            "{end}: {ended:?}"
+        );
+    }
+}
+
+/// A subagent started by a running subagent has no `long_run_notes` while its parent runs; the
+/// list goes again when the parent reports, and its row has it then.
+#[test]
+fn a_nested_subagent_row_has_long_run_notes_once_its_parent_reports() {
+    let nested = r#"{"type":"system","subtype":"task_started","task_id":"anest001","tool_use_id":"toolu_01Nest","description":"Nested check","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":2,"parent_task_id":"a6996d99c74dd1835","task_type":"local_agent"}"#;
+    let both = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a6996d99c74dd1835","task_type":"local_agent","description":"Heightmap: 25 frames, summed match"},{"task_id":"anest001","task_type":"local_agent","description":"Nested check","parent_task_id":"a6996d99c74dd1835"}]}"#;
+    let (mut core, _) = fed(&[]);
+    let rows = notes_after(&mut core, &[LEFT_RUNNING[0], nested, both]);
+    assert_eq!(
+        rows,
+        [
+            ("a6996d99c74dd1835".to_string(), Some(true)),
+            ("anest001".to_string(), None)
+        ]
+    );
+    let alone = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"anest001","task_type":"local_agent","description":"Nested check","parent_task_id":"a6996d99c74dd1835"}]}"#;
+    let rows = notes_after(&mut core, &[LEFT_RUNNING[4], LEFT_RUNNING[5], alone]);
+    // The parent's row stays until the next line of another kind.
+    assert_eq!(
+        rows,
+        [
+            ("a6996d99c74dd1835".to_string(), Some(true)),
+            ("anest001".to_string(), Some(true))
+        ]
+    );
+}
+
 /// A background subagent a running subagent started is not told of while its parent runs (the
 /// parent waits for it); once the parent reports, it is the main agent's to stop, and it is told
 /// at its next mark, not of the one it passed.

@@ -178,3 +178,8 @@ one card's values changing; `api.card.press.request.json` is `POST /api/cards/{i
 SPEC 0.345: `worker.worker.limits.codex.json` — the usage limits of the worker's Codex account
 (`runtime: codex`, a window Codex did not report is absent); without `runtime` they are Claude
 Code's.
+
+SPEC 0.362: the first two subagents of `event.subagents.live.json` carry `long_run_notes` (`true`: the
+worker tells the agent when the task runs long; `false`: the owner turned that off for it), the other
+rows do not. `hub.session.long_run_notes.json` turns them off (`on: false`) for the first one; the worker
+answers with `ack` and the task's row in the next `subagents.live` says `false`.

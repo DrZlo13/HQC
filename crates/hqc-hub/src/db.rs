@@ -3443,28 +3443,14 @@ pub(crate) async fn existing_seq(db: &PgPool, event_id: Uuid) -> sqlx::Result<Op
         .await
 }
 
-/// Whether the event of session `session_id` with this `seq` has a text an owner's reaction can
-/// point into (SPEC 0.303, 0.330): an `agent.message`, an `agent.thinking`, a background task's
-/// end (`system task_notification`, a subagent's or a command's), or the `tool.result` of an
-/// `Agent` or `Task` call of the session.
-pub async fn event_takes_reaction(db: &PgPool, session_id: Uuid, seq: i64) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM events e
-             WHERE e.session_id = $1 AND e.seq = $2
-               AND (e.type IN ('agent.message', 'agent.thinking')
-                    OR (e.type = 'system' AND e.payload->>'code' = 'task_notification')
-                    OR (e.type = 'tool.result' AND EXISTS (
-                        SELECT 1 FROM events c
-                        WHERE c.session_id = e.session_id AND c.type = 'tool.call'
-                          AND c.payload->>'call_id' = e.payload->>'call_id'
-                          AND c.payload->>'tool' IN ('Agent', 'Task'))))
-         )",
-    )
-    .bind(session_id)
-    .bind(seq)
-    .fetch_one(db)
-    .await
+/// Whether session `session_id` has an event at `seq`: an owner's reaction can point into the
+/// text of any event of the feed (SPEC 0.360).
+pub async fn event_in_session(db: &PgPool, session_id: Uuid, seq: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM events WHERE session_id = $1 AND seq = $2)")
+        .bind(session_id)
+        .bind(seq)
+        .fetch_one(db)
+        .await
 }
 
 pub async fn event_by_client_op(

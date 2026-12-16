@@ -1,6 +1,6 @@
-//! SPEC 0.303, 0.306: the owner's reaction to a piece of an agent's text. `POST /input` takes
-//! `reaction` next to the text and stores it in the `user.message` payload, with the meaning and
-//! `quiet` of the entry of the owner's list of reactions (`PATCH /api/me`); a reaction marked
+//! SPEC 0.303, 0.306, 0.360: the owner's reaction to a piece of a text of the feed. `POST /input`
+//! takes `reaction` next to the text and stores it in the `user.message` payload, with the meaning
+//! and `quiet` of the entry of the owner's list of reactions (`PATCH /api/me`); a reaction marked
 //! `quiet` goes to a Claude Code worker as such (written into the history without a turn) and
 //! without the buffered `send` messages of other sessions in front of it.
 
@@ -42,7 +42,7 @@ async fn react(hub: &TestHub, sid: &str, emoji: &str, seq: &Value) -> (u16, Valu
 }
 
 /// The hub stores a valid reaction next to `text`, and refuses an emoji out of the owner's list, a
-/// `seq` that is no `agent.message` of this session, and a quote without a letter or a digit.
+/// `seq` that is no event of this session, and a quote without a letter or a digit.
 #[tokio::test]
 async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     let hub = TestHub::start().await;
@@ -57,7 +57,7 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     }
     let theirs = answer(&mut w, &other, "Another session's last answer.").await;
     let seq = mine["seq"].clone();
-    // A user message of this session: its `seq` is no `agent.message`.
+    // A user message of this session: any event of it takes a reaction.
     let (s, user) = hub
         .post(&format!("/api/sessions/{sid}/input"), json!({"text": "hi"}))
         .await;
@@ -78,10 +78,6 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
         (
             "an emoji of two",
             json!({"text": "> x\n\n👍👍", "reaction": reaction("👍👍", &seq)}),
-        ),
-        (
-            "the seq of a user message",
-            json!({"text": "> x\n\n👍", "reaction": reaction("👍", &user["event"]["seq"])}),
         ),
         (
             "the seq of another session's agent message",
@@ -118,7 +114,6 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     assert_eq!(stored["reaction"], expected, "{r}");
     assert_eq!(stored["human"], true);
     assert_eq!(stored["text"], "> the second half\n\n👍");
-    // A message without one carries no `reaction` key at all.
     let si = w.expect("session.input").await;
     w.reply(
         &si["id"],
@@ -126,6 +121,21 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
         json!({"event_id": r["event"]["event_id"]}),
     )
     .await;
+    // The owner's own message takes one too.
+    let (s, r) = react(&hub, &sid, "👍", &user["event"]["seq"]).await;
+    assert_eq!(s, 201, "{r}");
+    assert_eq!(
+        r["event"]["payload"]["reaction"]["seq"],
+        user["event"]["seq"]
+    );
+    let si = w.expect("session.input").await;
+    w.reply(
+        &si["id"],
+        "ack",
+        json!({"event_id": r["event"]["event_id"]}),
+    )
+    .await;
+    // A message without one carries no `reaction` key at all.
     let (s, plain) = hub
         .post(&format!("/api/sessions/{sid}/input"), json!({"text": "ok"}))
         .await;
@@ -134,11 +144,11 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     hub.finish().await;
 }
 
-/// SPEC 0.330: a reaction takes an `agent.thinking`, the `system task_notification` of a
-/// background subagent and the `tool.result` of an `Agent` or `Task` call; the `tool.result` of
-/// another tool, another `system` code and the `tool.call` itself are refused.
+/// SPEC 0.330, 0.360: a reaction takes any event of its session: a thinking, a task notification,
+/// the result of an `Agent` or `Task` call, and the events that were refused before (a `Bash`
+/// result, a call itself, another `system` code, a result whose call is another session's).
 #[tokio::test]
-async fn a_reaction_takes_a_thinking_and_a_subagents_end_and_nothing_else() {
+async fn a_reaction_takes_any_event_of_its_session() {
     let hub = TestHub::start().await;
     let (_, token) = hub.enroll("home-mac").await;
     let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
@@ -203,21 +213,14 @@ async fn a_reaction_takes_a_thinking_and_a_subagents_end_and_nothing_else() {
         .await;
 
     for (what, seq) in [
-        ("a Bash result", &results[2].1["seq"]),
-        ("an Agent call itself", &results[0].0["seq"]),
-        ("another system code", &other_system["seq"]),
-        ("a result of another session's Agent call", &foreign["seq"]),
-    ] {
-        let (s, r) = react(&hub, &sid, "👍", seq).await;
-        assert_eq!(s, 400, "{what}: {r}");
-    }
-    w.expect_silence(std::time::Duration::from_millis(200))
-        .await;
-    for (what, seq) in [
         ("a thinking", &thinking["seq"]),
         ("a task notification", &note["seq"]),
         ("an Agent result", &results[0].1["seq"]),
         ("a Task result", &results[1].1["seq"]),
+        ("a Bash result", &results[2].1["seq"]),
+        ("an Agent call itself", &results[0].0["seq"]),
+        ("another system code", &other_system["seq"]),
+        ("a result of another session's Agent call", &foreign["seq"]),
     ] {
         let (s, r) = react(&hub, &sid, "👍", seq).await;
         assert_eq!(s, 201, "{what}: {r}");

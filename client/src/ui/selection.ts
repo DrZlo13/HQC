@@ -57,6 +57,12 @@ function flat(n: Node): string {
   }
 }
 
+/** Whether the document has some text selected, all of it inside `el`. */
+export function selectionIn(el: Element): boolean {
+  const sel = el.ownerDocument.getSelection();
+  return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer);
+}
+
 /** The message a node is in. */
 const rootOf = (n: Node) => (n instanceof Element ? n : n.parentElement)?.closest(MESSAGE);
 

@@ -248,11 +248,13 @@ class Walk {
   }
 }
 
-/** Plain text (an owner's message, SPEC 0.311; a thinking, SPEC 0.330) with the marks whose piece is in it: tinted, the
- *  chips after each piece. `done` gets the marks placed, so the caller can put the others (a
+/** Plain texts that make one text (the pieces of an owner's message between its quotes) with the
+ *  marks whose piece is in it: tinted, the chips after each piece. The pieces are counted as one
+ *  run of letters and digits, as the DOM walk counts the message, so a mark's `at` finds its
+ *  place across them. `done` gets the marks placed, so the caller can put the others (a
  *  whole-message reaction, a piece in a quote) at the end. */
-export function markPlain(text: string, marks: readonly TextMark[], done: Set<TextMark>): ComponentChildren {
-  const key = [...keyChars(text)].map((c) => c.ch).join('');
+export function markPlainRun(texts: readonly string[], marks: readonly TextMark[], done: Set<TextMark>): ComponentChildren[] {
+  const key = texts.map((t) => [...keyChars(t)].map((c) => c.ch).join('')).join('');
   const placed: Placed[] = [];
   for (const mark of marks) {
     if (done.has(mark) || !mark.key || !key.includes(mark.key)) continue;
@@ -261,7 +263,51 @@ export function markPlain(text: string, marks: readonly TextMark[], done: Set<Te
     placed.push({ s: at[0], e: at[1], mark });
     done.add(mark);
   }
-  return placed.length ? new Walk(placed).text(text) : text;
+  if (!placed.length) return [...texts];
+  const walk = new Walk(placed);
+  return texts.map((t) => walk.text(t));
+}
+
+/** One plain text (a thinking, a service line: everything `Plain` draws) with the marks whose piece
+ *  is in it, as `markPlainRun`. */
+export function markPlain(text: string, marks: readonly TextMark[], done: Set<TextMark>): ComponentChildren {
+  return markPlainRun([text], marks, done)[0];
+}
+
+/** Plain text of an event that takes reactions, in an element of its own (`tag`): its text
+ *  (`data-rx-text` `rxText`, the event's `seq`) with the `marks` on it tinted, the chips of those
+ *  that are on no piece after it; `rxHolder`: the element is the event's holder too, as for
+ *  `Markdown`. */
+export function Plain({
+  text,
+  tag = 'div',
+  class: cls,
+  rxText,
+  rxHolder,
+  marks,
+}: {
+  text: string;
+  tag?: 'div' | 'span';
+  class?: string;
+  rxText?: number;
+  rxHolder?: boolean;
+  marks?: readonly TextMark[];
+}) {
+  // A tag that is a variable: the two have the same attributes here.
+  const Tag = tag as 'div';
+  const done = new Set<TextMark>();
+  return (
+    <Tag class={cls} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined}>
+      {marks ? markPlain(text, marks, done) : text}
+      {marks && markChips(marks.filter((m) => !done.has(m)))}
+    </Tag>
+  );
+}
+
+/** The chips of the marks on a block of code or arguments that is not cut into tinted pieces: in
+ *  a line after it. */
+export function ChipsLine({ marks }: { marks: readonly TextMark[] }) {
+  return <div class="rx-chips-line">{chipGroup(marks)}</div>;
 }
 
 /** The chips of marks that stand on no piece of the text: after it. */
@@ -287,19 +333,23 @@ function tokensKey(tokens: Token[]): string {
 /** `tail` (a message's buttons) ends the text: inside its last block that holds a line of text,
  *  so that it stands at the end of the last line, else on a line of its own after the blocks.
  *  `marks`: the reactions on pieces of the text (SPEC 0.303). `rxText`: the `seq` of the event whose
- *  text this is, when it takes reactions: the text a piece is counted in (`data-rx-text`). */
+ *  text this is, when it takes reactions: the text a piece is counted in (`data-rx-text`).
+ *  `rxHolder`: this text is all there is of the event that takes the reaction (its own
+ *  `data-rx-seq`), not a part of a larger element of the feed that is. */
 export function Markdown({
   text,
   class: cls,
   tail,
   marks,
   rxText,
+  rxHolder,
 }: {
   text: string;
   class?: string;
   tail?: ComponentChildren;
   marks?: readonly TextMark[];
   rxText?: number;
+  rxHolder?: boolean;
 }) {
   const tokens = useMemo(() => {
     try {
@@ -319,13 +369,13 @@ export function Markdown({
   // The lexer never failed on any input tried, but a chat must not break on one message.
   if (!tokens)
     return (
-      <div class={`${name} md-plain`} data-rx-text={rxText}>
+      <div class={`${name} md-plain`} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined}>
         {text}
         {tail}
       </div>
     );
   return (
-    <div class={name} data-rx-text={rxText}>
+    <div class={name} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined}>
       {blocks(tokens, placed.length ? new Walk(placed) : undefined, tail)}
     </div>
   );
@@ -403,7 +453,7 @@ function block(t: MarkedToken, key: number, w: Walk | undefined, tail?: Componen
       return ends.length ? (
         <Fragment key={key}>
           {code}
-          <div class="rx-chips-line">{chipGroup(ends)}</div>
+          <ChipsLine marks={ends} />
         </Fragment>
       ) : (
         code
@@ -599,17 +649,20 @@ export function decodeEntities(s: string): string {
 }
 
 /** A code block; `diff`/`patch` get coloured lines. `title` replaces the language label
- *  (an attached diff shows its file name), `extra` goes into the bar. */
+ *  (an attached diff shows its file name), `extra` goes into the bar. `rxText`: the code is a text
+ *  of the event at that `seq` that takes reactions (`data-rx-text`). */
 export function CodeBlock({
   code,
   lang,
   title,
   extra,
+  rxText,
 }: {
   code: string;
   lang: string;
   title?: string;
   extra?: ComponentChildren;
+  rxText?: number;
 }) {
   const diff = lang === 'diff' || lang === 'patch';
   return (
@@ -619,7 +672,7 @@ export function CodeBlock({
         {extra}
         <CopyButton text={code} withText />
       </div>
-      <pre>
+      <pre data-rx-text={rxText}>
         <code>{diff ? diffLines(code) : code}</code>
       </pre>
     </div>

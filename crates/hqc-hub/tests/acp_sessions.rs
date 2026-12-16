@@ -285,3 +285,253 @@ async fn agy_worker(hub: &TestHub, token: &str, version: &str) -> FakeWorker {
     .await;
     w
 }
+
+/// A started session of `body`'s runtime whose turn is open.
+async fn session_in_a_turn(
+    hub: &TestHub,
+    w: &mut FakeWorker,
+    pid: &str,
+    ws: &str,
+    body: Value,
+) -> String {
+    let mut body = body;
+    body["workspace_id"] = json!(ws);
+    let (s, v) = create(hub, pid, body).await;
+    assert_eq!(s, 201, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    ack_start(w, &sid).await;
+    sqlx::query("UPDATE sessions SET turn_open = true WHERE id = $1")
+        .bind(sid.parse::<uuid::Uuid>().unwrap())
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    sid
+}
+
+/// A request of the hub's own (an `hqc_api` call waiting for the owner), `r1`.
+async fn open_api_request(hub: &TestHub, sid: &str) {
+    sqlx::query(
+        "INSERT INTO pending_requests (id, kind, session_id, request_id, payload)
+         VALUES (gen_random_uuid(), 'api', $1, 'r1', '{}'::jsonb)",
+    )
+    .bind(sid.parse::<uuid::Uuid>().unwrap())
+    .execute(&hub.app.db)
+    .await
+    .unwrap();
+}
+
+async fn switch_mode(hub: &TestHub, sid: &str, mode: &str) {
+    let (s, v) = hub
+        .patch(
+            &format!("/api/sessions/{sid}"),
+            json!({"permission_mode": mode}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+}
+
+/// SPEC 0.363 (§5.3, §6, §17.2): a switch of the mode during a turn of an ACP agent or Codex tells
+/// the worker to stop that turn (`restart_turn`); when it acks `turn_cut`, the hub stores a note
+/// that starts the next one in the new mode and cancels its own open requests of the session.
+async fn a_switch_during_a_turn_restarts_it(body: Value, mode: &str, name: &str) {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let sid = session_in_a_turn(&hub, &mut w, &pid, &ws, body).await;
+    open_api_request(&hub, &sid).await;
+    switch_mode(&hub, &sid, mode).await;
+    let f = w.expect("session.permission_mode").await;
+    assert_eq!(
+        f["payload"],
+        json!({"session_id": sid, "permission_mode": mode, "restart_turn": true})
+    );
+    // Until the worker says it cut the turn there is no note.
+    assert!(!hub
+        .events(&sid)
+        .await
+        .iter()
+        .any(|e| e["payload"]["mode_note"] == true));
+    w.reply(&f["id"], "ack", json!({"turn_cut": true})).await;
+    let input = next_of(&mut w, "session.input").await;
+    let text = input["payload"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "[hqc] Your permission mode was switched to {name} during your turn."
+        )),
+        "{text}"
+    );
+    let events = hub.events(&sid).await;
+    let note = events
+        .iter()
+        .find(|e| e["payload"]["mode_note"] == true)
+        .unwrap_or_else(|| panic!("no mode note in {events:?}"));
+    assert_eq!(note["payload"]["text"], text);
+    // The request of the hub's own is cancelled as a Stop's is.
+    let events = hub
+        .wait_events(&sid, "the cancel", |e| {
+            e.iter().any(|e| e["type"] == "approval.cancel")
+        })
+        .await;
+    let cancel = events
+        .iter()
+        .find(|e| e["type"] == "approval.cancel")
+        .expect("waited for");
+    assert_eq!(
+        cancel["payload"],
+        json!({"request_id": "r1", "reason": "stopped"})
+    );
+    // The stop is the worker's: the hub sends no `session.stop`.
+    w.reply(&input["id"], "ack", json!({})).await;
+    let rest = w.within(std::time::Duration::from_millis(300)).await;
+    assert!(rest.iter().all(|f| f["type"] != "session.stop"), "{rest:?}");
+    hub.finish().await;
+}
+
+#[tokio::test]
+async fn a_mode_switched_during_an_acp_turn_restarts_the_turn() {
+    a_switch_during_a_turn_restarts_it(
+        json!({"runtime": "acp", "acp_agent": "agy"}),
+        "allow_all",
+        "Allow all",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_mode_switched_during_a_codex_turn_restarts_the_turn() {
+    a_switch_during_a_turn_restarts_it(json!({"runtime": "codex"}), "auto", "Auto").await;
+}
+
+/// A worker that cut no turn (it is old, the mode did not change under `[permissions]`, a Stop
+/// was under way) acks without `turn_cut`: no note, nothing cancelled.
+#[tokio::test]
+async fn a_switch_the_worker_did_not_cut_a_turn_for_stores_no_note() {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let sid = session_in_a_turn(
+        &hub,
+        &mut w,
+        &pid,
+        &ws,
+        json!({"runtime": "acp", "acp_agent": "agy"}),
+    )
+    .await;
+    open_api_request(&hub, &sid).await;
+    switch_mode(&hub, &sid, "allow_all").await;
+    let f = w.expect("session.permission_mode").await;
+    assert_eq!(f["payload"]["restart_turn"], true);
+    w.reply(&f["id"], "ack", json!({})).await;
+    let rest = w.within(std::time::Duration::from_millis(500)).await;
+    assert!(rest.is_empty(), "{rest:?}");
+    let events = hub.events(&sid).await;
+    assert!(!events.iter().any(|e| e["payload"]["mode_note"] == true));
+    assert!(!events.iter().any(|e| e["type"] == "approval.cancel"));
+    hub.finish().await;
+}
+
+/// A Stop that comes after the switch but before the worker's `ack {turn_cut}` leaves the
+/// agent stopped: the ack that follows stores no note.
+#[tokio::test]
+async fn a_stop_after_the_switch_leaves_no_note_for_the_late_ack() {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let sid = session_in_a_turn(
+        &hub,
+        &mut w,
+        &pid,
+        &ws,
+        json!({"runtime": "acp", "acp_agent": "agy"}),
+    )
+    .await;
+    switch_mode(&hub, &sid, "allow_all").await;
+    let f = w.expect("session.permission_mode").await;
+    let (s, r) = hub
+        .post(&format!("/api/sessions/{sid}/stop"), json!({}))
+        .await;
+    assert_eq!((s, r["sent"].as_bool()), (200, Some(true)));
+    w.expect("session.stop").await;
+    w.reply(&f["id"], "ack", json!({"turn_cut": true})).await;
+    let rest = w.within(std::time::Duration::from_millis(500)).await;
+    assert!(
+        rest.iter().all(|f| f["type"] != "session.input"),
+        "{rest:?}"
+    );
+    assert!(!hub
+        .events(&sid)
+        .await
+        .iter()
+        .any(|e| e["payload"]["mode_note"] == true));
+    hub.finish().await;
+}
+
+/// The note names the mode the session has when the ack comes: a second switch that cut
+/// nothing (Ask, back from Auto) is the mode the note says.
+#[tokio::test]
+async fn the_note_names_the_mode_the_session_has_when_the_ack_comes() {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let sid = session_in_a_turn(
+        &hub,
+        &mut w,
+        &pid,
+        &ws,
+        json!({"runtime": "acp", "acp_agent": "agy"}),
+    )
+    .await;
+    switch_mode(&hub, &sid, "auto").await;
+    let first = w.expect("session.permission_mode").await;
+    switch_mode(&hub, &sid, "ask").await;
+    let second = w.expect("session.permission_mode").await;
+    w.reply(&first["id"], "ack", json!({"turn_cut": true}))
+        .await;
+    w.reply(&second["id"], "ack", json!({})).await;
+    let input = next_of(&mut w, "session.input").await;
+    let text = input["payload"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("[hqc] Your permission mode was switched to Ask during your turn."),
+        "{text}"
+    );
+    hub.finish().await;
+}
+
+/// Where the switch stops nothing: a runtime that applies a mode mid-turn, the mode the session
+/// has already, no turn, a paused session, an agent of a room.
+#[tokio::test]
+async fn a_mode_switch_that_stops_no_turn_sends_no_note() {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let agy = json!({"runtime": "acp", "acp_agent": "agy"});
+    let claude = session_in_a_turn(&hub, &mut w, &pid, &ws, json!({})).await;
+    let same = session_in_a_turn(&hub, &mut w, &pid, &ws, agy.clone()).await;
+    let idle = session_in_a_turn(&hub, &mut w, &pid, &ws, agy.clone()).await;
+    let paused = session_in_a_turn(&hub, &mut w, &pid, &ws, agy.clone()).await;
+    let room_agent = session_in_a_turn(&hub, &mut w, &pid, &ws, agy).await;
+    let id = |s: &str| s.parse::<uuid::Uuid>().unwrap();
+    sqlx::query("UPDATE sessions SET turn_open = false WHERE id = $1")
+        .bind(id(&idle))
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET paused_at = now() WHERE id = $1")
+        .bind(id(&paused))
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET room_id = $2 WHERE id = $1")
+        .bind(id(&room_agent))
+        .bind(id(&claude))
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    switch_mode(&hub, &same, "ask").await;
+    for sid in [&claude, &idle, &paused, &room_agent] {
+        switch_mode(&hub, sid, "allow_all").await;
+    }
+    // One frame per switch, none with the flag, and no input.
+    let frames = w.within(std::time::Duration::from_millis(500)).await;
+    assert_eq!(frames.len(), 5, "{frames:?}");
+    for f in &frames {
+        assert_eq!(f["type"], "session.permission_mode", "{f}");
+        assert!(f["payload"].get("restart_turn").is_none(), "{f}");
+    }
+    hub.finish().await;
+}

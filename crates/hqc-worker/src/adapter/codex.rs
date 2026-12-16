@@ -2429,13 +2429,14 @@ impl Adapter for CodexAdapter {
         let Some(run) = &self.run else {
             return Ok(());
         };
-        let (thread, turn, answers, cancels) = {
+        let (thread, turn, stopped, answers, cancels) = {
             let mut s = run.shared.lock().unwrap();
             // A subagent's requests stay: Stop ends the session's turn.
             let (answers, cancels) = s.cancel_asked(CancelReason::Stopped, |a| a.thread.is_none());
             (
                 s.thread.clone(),
                 s.turn.as_ref().and_then(|t| t.id.clone()),
+                s.turn.as_ref().map(|t| t.input),
                 answers,
                 cancels,
             )
@@ -2446,7 +2447,6 @@ impl Adapter for CodexAdapter {
         for e in cancels {
             let _ = self.events.send(e).await;
         }
-        let in_turn = run.shared.lock().unwrap().turn.is_some();
         if let (Some(thread), Some(turn)) = (thread, turn) {
             let _ = self
                 .timed(
@@ -2455,7 +2455,7 @@ impl Adapter for CodexAdapter {
                 )
                 .await;
         }
-        if in_turn {
+        if let Some(stopped) = stopped {
             if let Some(run) = &self.run {
                 let (shared, signal, grace, kill_grace) = (
                     run.shared.clone(),
@@ -2465,7 +2465,9 @@ impl Adapter for CodexAdapter {
                 );
                 tokio::spawn(async move {
                     tokio::time::sleep(grace).await;
-                    if shared.lock().unwrap().turn.is_some() {
+                    // Only the turn that was stopped: the turn after it (a mode switch's
+                    // continuation) is the runtime's own.
+                    if shared.lock().unwrap().turn.as_ref().map(|t| t.input) == Some(stopped) {
                         tracing::warn!("Codex did not end its turn after turn/interrupt: ended");
                         let _ = signal(Sig::Terminate);
                         tokio::time::sleep(kill_grace).await;
@@ -2537,6 +2539,13 @@ impl Adapter for CodexAdapter {
 
     fn pid(&self) -> Option<u32> {
         self.run.as_ref().and_then(|r| r.pid)
+    }
+
+    fn turn_keeps_mode(&self, mode: PermissionMode) -> bool {
+        self.run.as_ref().is_some_and(|r| {
+            let s = r.shared.lock().unwrap();
+            s.turn.as_ref().is_some_and(|t| t.mode != mode)
+        })
     }
 
     /// Codex takes a mode with the next `turn/start`; so does a switch between turns, which

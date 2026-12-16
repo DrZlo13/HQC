@@ -2279,6 +2279,302 @@ async fn a_refused_switch_down_restarts_the_idle_agent() {
     w.stop().await;
 }
 
+// SPEC 0.363: a switch with `restart_turn` during a turn of a runtime that keeps the turn's mode
+// stops that turn as a plain Stop does; until it ends nothing is written into it or handed over
+// (Send now is `not_now`), and the input after the end starts the next turn.
+#[tokio::test]
+async fn a_mode_switched_during_a_turn_stops_the_turn_and_holds_input_until_its_end() {
+    use PermissionMode::Auto;
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    adapters.set_turn_keeps_mode(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (e1, e2) = (Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, e1).await;
+
+    let fm = c
+        .frame(
+            "session.permission_mode",
+            json!({"session_id": sid, "permission_mode": "auto", "restart_turn": true}),
+        )
+        .await;
+    let calls = adapters
+        .wait_for("the turn stopped", has_call(FakeCall::Stop(sid)))
+        .await;
+    assert!(
+        index(&calls, &FakeCall::PermissionMode(sid, Auto)) < index(&calls, &FakeCall::Stop(sid))
+    );
+    assert!(!calls.contains(&FakeCall::StopQuiet(sid)));
+    assert_eq!(
+        ack_of(&mut c, &fm).await["payload"],
+        json!({"turn_cut": true})
+    );
+
+    // The note comes after the frame: it goes neither into the stopped turn nor to Send now.
+    c.frame("session.input", input(sid, e2, "note")).await;
+    c.frame("session.input_now", input_ref("n-1", sid, e2))
+        .await;
+    assert_eq!(c.expect("error").await["payload"]["code"], "not_now");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!adapters
+        .calls()
+        .iter()
+        .any(|c| matches!(c, FakeCall::Input { event_id, .. } | FakeCall::Inject { event_id, .. } if *event_id == e2)));
+
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("e2 as a turn", has_call(input_call(sid, e2)))
+        .await;
+    w.stop().await;
+}
+
+// SPEC 0.363: a switch the process refused during a turn restarts it at that turn's end even
+// with no input queued, for a turn of ours and for one the runtime started by itself: the
+// runtime may begin a turn of its own before any input, and it must not run in the old mode.
+#[tokio::test]
+async fn a_refused_switch_restarts_the_agent_at_the_turns_end_without_input() {
+    use PermissionMode::{AllowAll, Ask};
+    for own in [false, true] {
+        let env = Env::new();
+        let adapters = FakeAdapters::new();
+        adapters.set_turn_keeps_mode(true);
+        adapters.set_refuse_modes(true);
+        let mut hub = FakeHub::start().await;
+        let cfg = hqc_worker::config::Config::parse(&format!(
+            "{}[permissions]\nallow_all = true\n",
+            env.config_toml(&hub.url())
+        ))
+        .unwrap();
+        let w = start_worker_with(&env, cfg, &adapters);
+        let sid = Uuid::now_v7();
+        let mut c = hub.accept().await;
+        c.handshake().await;
+        if own {
+            adapters.set_own_turn(true);
+            start_session(&mut c, &env, sid).await;
+        } else {
+            turn_of(&mut c, &env, &adapters, sid, Uuid::now_v7()).await;
+        }
+        let fm = c
+            .frame(
+                "session.permission_mode",
+                json!({"session_id": sid, "permission_mode": "allow_all", "restart_turn": true}),
+            )
+            .await;
+        adapters
+            .wait_for("the turn stopped", has_call(FakeCall::Stop(sid)))
+            .await;
+        assert_eq!(
+            ack_of(&mut c, &fm).await["payload"],
+            json!({"turn_cut": true})
+        );
+        assert!(
+            !adapters.calls().contains(&FakeCall::Kill(sid)),
+            "own={own}"
+        );
+        if own {
+            adapters.set_own_turn(false);
+            adapters.emit(sid, AdapterEvent::OwnTurnEnded).await;
+        } else {
+            adapters.end_turn(sid).await;
+        }
+        adapters
+            .wait_for("the restart", has_call(FakeCall::Kill(sid)))
+            .await;
+        adapters
+            .wait_for("the start in the new mode", |_| {
+                adapters.start_modes() == [(sid, Ask), (sid, AllowAll)]
+            })
+            .await;
+        w.stop().await;
+    }
+}
+
+// SPEC 0.363: Allow all on an agent that takes it only by a start flag: the stopped turn ends,
+// then the process is started again with the flag, and the input goes to it.
+#[tokio::test]
+async fn allow_all_during_a_turn_stops_it_and_restarts_the_agent_with_the_flag() {
+    use PermissionMode::{AllowAll, Ask};
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_turn_keeps_mode(true);
+    adapters.set_refuse_modes(true);
+    let mut hub = FakeHub::start().await;
+    let cfg = hqc_worker::config::Config::parse(&format!(
+        "{}[permissions]\nallow_all = true\n",
+        env.config_toml(&hub.url())
+    ))
+    .unwrap();
+    let w = start_worker_with(&env, cfg, &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (e1, e2) = (Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, e1).await;
+
+    let fm = c
+        .frame(
+            "session.permission_mode",
+            json!({"session_id": sid, "permission_mode": "allow_all", "restart_turn": true}),
+        )
+        .await;
+    let calls = adapters
+        .wait_for("the turn stopped", has_call(FakeCall::Stop(sid)))
+        .await;
+    assert!(!calls.contains(&FakeCall::Kill(sid)), "{calls:?}");
+    assert_eq!(
+        ack_of(&mut c, &fm).await["payload"],
+        json!({"turn_cut": true})
+    );
+    c.frame("session.input", input(sid, e2, "note")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!adapters.calls().contains(&FakeCall::Kill(sid)));
+
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("e2 after the restart", has_call(input_call(sid, e2)))
+        .await;
+    let calls = adapters.calls();
+    assert!(index(&calls, &FakeCall::Kill(sid)) < index(&calls, &input_call(sid, e2)));
+    assert_eq!(adapters.start_modes(), [(sid, Ask), (sid, AllowAll)]);
+    w.stop().await;
+}
+
+// SPEC 0.363: nothing is stopped when the runtime applies the mode mid-turn (`turn_keeps_mode`
+// false, as Claude Code), when the hub sent no `restart_turn`, or when no turn runs.
+#[tokio::test]
+async fn a_mode_switch_stops_a_turn_only_when_it_must() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let e1 = Uuid::now_v7();
+    turn_of(&mut c, &env, &adapters, sid, e1).await;
+    // The runtime applies the mode mid-turn.
+    c.frame(
+        "session.permission_mode",
+        json!({"session_id": sid, "permission_mode": "auto", "restart_turn": true}),
+    )
+    .await;
+    assert_eq!(c.expect("ack").await["payload"], json!({}));
+    // The hub did not ask for a restart.
+    adapters.set_turn_keeps_mode(true);
+    c.frame(
+        "session.permission_mode",
+        json!({"session_id": sid, "permission_mode": "ask"}),
+    )
+    .await;
+    assert_eq!(c.expect("ack").await["payload"], json!({}));
+    // No turn runs.
+    adapters.end_turn(sid).await;
+    c.frame(
+        "session.permission_mode",
+        json!({"session_id": sid, "permission_mode": "auto", "restart_turn": true}),
+    )
+    .await;
+    assert_eq!(c.expect("ack").await["payload"], json!({}));
+    assert!(!adapters.calls().contains(&FakeCall::Stop(sid)));
+    w.stop().await;
+}
+
+// SPEC 0.363: the turn the runtime started by itself is cut as one of ours is: an input that
+// comes meanwhile is held, and goes once the runtime reports that turn over.
+#[tokio::test]
+async fn a_mode_switched_during_an_own_turn_holds_input_until_the_turn_is_over() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_own_turn(true);
+    adapters.set_turn_keeps_mode(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let fm = c
+        .frame(
+            "session.permission_mode",
+            json!({"session_id": sid, "permission_mode": "auto", "restart_turn": true}),
+        )
+        .await;
+    adapters
+        .wait_for("the turn stopped", has_call(FakeCall::Stop(sid)))
+        .await;
+    assert_eq!(
+        ack_of(&mut c, &fm).await["payload"],
+        json!({"turn_cut": true})
+    );
+    let e2 = Uuid::now_v7();
+    c.frame("session.input", input(sid, e2, "note")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!adapters.calls().contains(&input_call(sid, e2)));
+    adapters.set_own_turn(false);
+    adapters.emit(sid, AdapterEvent::OwnTurnEnded).await;
+    adapters
+        .wait_for("e2 as a turn", has_call(input_call(sid, e2)))
+        .await;
+    w.stop().await;
+}
+
+// SPEC 0.363: a process that refuses the switch (Allow all by a start flag) is not restarted
+// under a turn the runtime started by itself: that turn is cut, and the restart comes at its
+// end, before the input that waited.
+#[tokio::test]
+async fn a_refused_switch_restarts_the_agent_after_its_own_turn_not_during_it() {
+    use PermissionMode::{AllowAll, Ask};
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_own_turn(true);
+    adapters.set_turn_keeps_mode(true);
+    adapters.set_refuse_modes(true);
+    let mut hub = FakeHub::start().await;
+    let cfg = hqc_worker::config::Config::parse(&format!(
+        "{}[permissions]\nallow_all = true\n",
+        env.config_toml(&hub.url())
+    ))
+    .unwrap();
+    let w = start_worker_with(&env, cfg, &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let fm = c
+        .frame(
+            "session.permission_mode",
+            json!({"session_id": sid, "permission_mode": "allow_all", "restart_turn": true}),
+        )
+        .await;
+    adapters
+        .wait_for("the turn stopped", has_call(FakeCall::Stop(sid)))
+        .await;
+    assert_eq!(
+        ack_of(&mut c, &fm).await["payload"],
+        json!({"turn_cut": true})
+    );
+    let e2 = Uuid::now_v7();
+    c.frame("session.input", input(sid, e2, "note")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!adapters.calls().contains(&FakeCall::Kill(sid)));
+    assert_eq!(adapters.start_modes(), [(sid, Ask)]);
+    adapters.set_own_turn(false);
+    adapters.emit(sid, AdapterEvent::OwnTurnEnded).await;
+    adapters
+        .wait_for("e2 after the restart", has_call(input_call(sid, e2)))
+        .await;
+    let calls = adapters.calls();
+    assert!(index(&calls, &FakeCall::Kill(sid)) < index(&calls, &input_call(sid, e2)));
+    assert_eq!(adapters.start_modes(), [(sid, Ask), (sid, AllowAll)]);
+    w.stop().await;
+}
+
 // SPEC §8.2: an input whose agent process is gone (its connection ended) is not failed: it
 // waits for the process's exit, and the agent started again gets it.
 #[tokio::test]

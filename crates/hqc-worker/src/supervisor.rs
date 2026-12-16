@@ -85,7 +85,10 @@
 //!   with `allow_all`); a running agent switches at once, a stopped one starts in the mode.
 //!   The mode the runtime confirms is sent in `session.state.permission_mode`, repeated like
 //!   `title`. Every turn runs in the session's own mode, whoever started it; a runtime that
-//!   cannot switch a running process is started again in the mode.
+//!   cannot switch a running process is started again in the mode. A switch during a turn of a
+//!   runtime that applies a mode only from its next turn ([`Adapter::turn_keeps_mode`]), with
+//!   `restart_turn` from the hub, stops that turn ([`Session::cut_turn_for_mode`]) and acks with
+//!   `turn_cut`; the hub's note then starts the next turn in the new mode.
 //! - Model: `session.model` switches a running agent at once, mid-turn too
 //!   ([`Adapter::set_model`]); `null` (the runtime's default) reaches it at its next start,
 //!   as any model reaches a stopped one. A `session.start` for a running agent with another
@@ -204,6 +207,7 @@ fn ack(event_id: Option<Uuid>) -> WorkerFrame {
         seq: None,
         joined: false,
         quiet: false,
+        turn_cut: false,
     })
 }
 
@@ -214,6 +218,7 @@ fn joined_ack(event_id: Uuid) -> WorkerFrame {
         seq: None,
         joined: true,
         quiet: false,
+        turn_cut: false,
     })
 }
 
@@ -226,6 +231,18 @@ fn quiet_ack(event_id: Uuid) -> WorkerFrame {
         seq: None,
         joined: false,
         quiet: true,
+        turn_cut: false,
+    })
+}
+
+/// `ack {turn_cut: true}` to a `session.permission_mode` whose switch stopped the running turn.
+fn turn_cut_ack() -> WorkerFrame {
+    WorkerFrame::Ack(Ack {
+        event_id: None,
+        seq: None,
+        joined: false,
+        quiet: false,
+        turn_cut: true,
     })
 }
 
@@ -375,6 +392,9 @@ enum Cmd {
         mode: PermissionMode,
         approver: bool,
         decider: bool,
+        /// The hub's switch came during a turn of a runtime that applies a mode from its next
+        /// turn: that turn is stopped ([`Session::cut_turn_for_mode`]).
+        restart_turn: bool,
     },
     /// The session's model from now on; `None` — the runtime's default.
     Model {
@@ -779,6 +799,7 @@ impl Supervisor {
                 permission_mode,
                 approver,
                 decider,
+                restart_turn,
             } => {
                 if !self.sessions.contains_key(&session_id) {
                     // Nothing runs: the next `session.start` carries the mode.
@@ -793,6 +814,7 @@ impl Supervisor {
                         mode,
                         approver,
                         decider,
+                        restart_turn,
                     },
                 )
             }
@@ -1353,6 +1375,7 @@ impl Supervisor {
             stopped_by_move: 0,
             quiet_out: Vec::new(),
             stop_quiet: false,
+            mode_cut: false,
             delivered: VecDeque::new(),
             script_asks,
             script_rules: Default::default(),
@@ -1653,6 +1676,10 @@ struct Session {
     /// The owner's Stop is ending the turn that ran (SPEC 0.231): nothing new goes into it, and
     /// what the runtime drops from it is written quiet at its end ([`Session::end_turn`]).
     stop_quiet: bool,
+    /// A permission mode switch is stopping the turn that ran ([`Session::cut_turn_for_mode`]):
+    /// nothing goes into it or is handed to the runtime before its end, which starts the next
+    /// turn in the new mode.
+    mode_cut: bool,
     /// Inputs the runtime took, with how.
     delivered: VecDeque<(Uuid, Taken)>,
     /// The calls the session's scripts make to the hub's MCP servers, for it to decide (SPEC
@@ -2000,11 +2027,14 @@ impl Session {
                 mode,
                 approver,
                 decider,
+                restart_turn,
             } => {
                 self.switch_mode(mode, approver).await;
+                let cut = restart_turn && self.cut_turn_for_mode().await;
                 self.switch_decider(decider);
                 self.restart_for_move().await;
-                self.link.reply(&id, ack(None));
+                self.link
+                    .reply(&id, if cut { turn_cut_ack() } else { ack(None) });
             }
             Cmd::Model { id, model } => {
                 self.switch_model(model).await;
@@ -2121,9 +2151,10 @@ impl Session {
     }
 
     /// Run in `mode` from now on (T38): the next start takes it from the spec, a running
-    /// agent switches at once, mid-turn too (the runtime applies it to its next permission
-    /// check). A runtime that refuses keeps its mode until its next start; `session.state`
-    /// says which mode it runs.
+    /// agent switches at once, mid-turn too (Claude Code applies it to its next permission
+    /// check; a runtime that applies it only from its next turn has that turn stopped,
+    /// [`Session::cut_turn_for_mode`]). A runtime that refuses keeps its mode until its next start;
+    /// `session.state` says which mode it runs.
     ///
     /// With `approver` (SPEC 0.300) the session's requests go to an approver session: the
     /// runtime runs in `mode` as ever; the flag decides where a forwarded request goes
@@ -2140,10 +2171,38 @@ impl Session {
             return;
         }
         // A runtime that cannot switch now runs a new process in the mode: at once when it is
-        // idle, else before the next turn (`pump` asks again and restarts on a refusal).
-        if !self.ask_runtime(mode).await && self.turn.is_none() {
+        // idle (no turn of ours, none of the runtime's own), else once the turn is over (`pump`
+        // asks again then and restarts on a refusal).
+        if !self.ask_runtime(mode).await && self.turn.is_none() && !self.adapter.runs_own_turn() {
             self.restart_in_mode("the runtime cannot switch").await;
             self.pump().await;
+        }
+    }
+
+    /// The mode just switched does not reach the turn that runs (the runtime applies it from
+    /// its next turn: [`Adapter::turn_keeps_mode`]): that turn is stopped as by a plain Stop,
+    /// and the hub's note, which the ack with `turn_cut` makes it send, starts the next one in
+    /// the new mode. Until the stop ends the turn nothing is written into it or handed over
+    /// ([`Session::mode_cut`]). `true`: the turn was stopped.
+    async fn cut_turn_for_mode(&mut self) -> bool {
+        if self.state != ProcessState::Running
+            || !(self.turn.is_some() || self.adapter.runs_own_turn())
+            || self.mode_cut
+            || self.stop_quiet
+            || self.stop_asked
+            || !self.adapter.turn_keeps_mode(self.spec.permission_mode)
+        {
+            return false;
+        }
+        match self.adapter.stop().await {
+            Ok(()) => {
+                self.mode_cut = true;
+                true
+            }
+            Err(e) => {
+                tracing::warn!(session_id = %self.id, "the turn was not stopped for a mode switch: {e:#}");
+                false
+            }
         }
     }
 
@@ -2645,8 +2704,10 @@ impl Session {
     async fn pump(&mut self) {
         while self.state == ProcessState::Running {
             // The stopped turn has not ended: what the owner's Stop marks is not complete yet,
-            // and nothing new goes into that turn (SPEC 0.231).
-            if self.stop_quiet {
+            // and nothing new goes into that turn (SPEC 0.231). Likewise after a mode switch
+            // cut it: the runtime would run the input in the old mode or drop it with the turn,
+            // so it waits for the end, and the next turn takes it in the new mode.
+            if self.stop_quiet || self.mode_cut {
                 return;
             }
             if self.turn.is_some() {
@@ -2663,6 +2724,13 @@ impl Session {
                 if self.moving.is_some() {
                     return;
                 }
+                continue;
+            }
+            // No turn runs and the process refused the session's mode: it is started again in
+            // it now, not with the next input, as a runtime can begin a turn of its own before
+            // any input comes, and that turn would run in the old mode.
+            if !self.adapter.runs_own_turn() && !self.ask_runtime(self.spec.permission_mode).await {
+                self.restart_in_mode("the runtime cannot switch").await;
                 continue;
             }
             // What waited at a Stop goes first, also while the runtime runs a turn of its own:
@@ -2697,8 +2765,8 @@ impl Session {
             let Some((input, files)) = self.prepared(&q, false).await else {
                 continue;
             };
-            // After a switch the runtime refused, a process that cannot run the session's mode
-            // is started again in it before the turn.
+            // An input into a turn the runtime runs by itself (one that takes input there): a
+            // process that refused the session's mode is started again in it first.
             if !self.ask_runtime(self.spec.permission_mode).await {
                 self.queue.push_front(q);
                 self.restart_in_mode("the runtime cannot switch").await;
@@ -2968,9 +3036,11 @@ impl Session {
                 && !i.text.trim_start().starts_with('/')
         };
         // Not into the turn the owner's Stop is ending: what came after it goes after the quiet
-        // lines (SPEC 0.231).
+        // lines (SPEC 0.231); nor into one a mode switch is ending, which would run it in the
+        // old mode or drop it with the turn.
         let turn_takes = self.turn.is_some()
             && !self.stop_quiet
+            && !self.mode_cut
             && self.moving.is_none()
             && !self.turn.as_ref().is_some_and(|t| is_compact(&t.input))
             && !self.turn.as_ref().is_some_and(|t| {
@@ -3343,6 +3413,7 @@ impl Session {
                 if self.turn.is_none() {
                     self.stop_asked = false;
                     self.stop_quiet = false;
+                    self.mode_cut = false;
                 }
                 self.restart_for_move().await;
                 self.pump().await;
@@ -3524,6 +3595,7 @@ impl Session {
     fn end_turn(&mut self, carried: &[Uuid], dropped: &[Uuid]) {
         let stopped = std::mem::take(&mut self.stop_asked);
         let quiet = std::mem::take(&mut self.stop_quiet);
+        self.mode_cut = false;
         let mut back = Vec::new();
         let mut next = None;
         if let Some(t) = self.turn.take() {
@@ -3895,6 +3967,7 @@ impl Session {
         // The turn a Stop was meant for ended with the process.
         self.stop_asked = false;
         self.stop_quiet = false;
+        self.mode_cut = false;
         self.set_state(ProcessState::Stopped);
     }
 

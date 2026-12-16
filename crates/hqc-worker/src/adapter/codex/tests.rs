@@ -28,6 +28,8 @@ struct FakeCodex {
     signed_out: bool,
     /// `thread/resume` answers with another thread (it lost the old one).
     lost: bool,
+    /// The signals sent to the processes it spawned.
+    signals: Arc<Mutex<Vec<Sig>>>,
 }
 
 impl FakeCodex {
@@ -216,7 +218,9 @@ impl Spawner for FakeCodex {
                 _ = stop.wait_for(Option::is_some) => {}
             }
         });
+        let signals = self.signals.clone();
         let signal = Box::new(move |s: Sig| {
+            signals.lock().unwrap().push(s);
             let _ = sig_tx.send(Some(s));
             Ok(())
         });
@@ -281,6 +285,10 @@ fn spec(workdir: &std::path::Path) -> StartSpec {
 }
 
 fn adapters(fake: &FakeCodex) -> CodexAdapters {
+    adapters_with_grace(fake, Duration::from_secs(5))
+}
+
+fn adapters_with_grace(fake: &FakeCodex, stop_grace: Duration) -> CodexAdapters {
     let dir = std::env::temp_dir().join("hqc-codex-tests");
     CodexAdapters::new(
         CodexOptions {
@@ -295,7 +303,7 @@ fn adapters(fake: &FakeCodex) -> CodexAdapters {
             ssh: crate::ssh::Store::in_home(&dir),
             setup_timeout: Duration::from_secs(5),
             answer_timeout: Duration::from_secs(2),
-            stop_grace: Duration::from_secs(5),
+            stop_grace,
             kill_grace: Duration::from_millis(100),
         },
         Arc::new(fake.clone()),
@@ -641,6 +649,35 @@ async fn input_during_a_turn_steers_it_and_stop_interrupts() {
     ad.kill().await.unwrap();
 }
 
+/// The timer after a Stop ends Codex only if the turn it stopped is still running: the turn that
+/// follows (a mode switch's continuation) is not its to kill.
+#[tokio::test]
+async fn a_turn_after_a_stop_is_not_killed_by_the_stops_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters_with_grace(&fake, Duration::from_millis(300)).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    ad.input(&input("wait")).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::InputAccepted { .. })).await;
+    // `turn/started` gives the turn's id, which the interrupt names.
+    for _ in 0..100 {
+        if ad.can_inject() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    ad.stop().await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    ad.input(&input("wait")).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::InputAccepted { .. })).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(*fake.signals.lock().unwrap(), []);
+    ad.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_mode_goes_with_the_next_turn_and_only_when_it_changed() {
     let dir = tempfile::tempdir().unwrap();
@@ -669,6 +706,9 @@ async fn a_mode_goes_with_the_next_turn_and_only_when_it_changed() {
     ad.input(&input("wait")).await.unwrap();
     until(&mut rx, |e| matches!(e, AdapterEvent::InputAccepted { .. })).await;
     assert!(ad.set_permission_mode(PermissionMode::Ask).await.is_err());
+    // The turn runs in Auto: a switch to Ask needs it stopped, one to Auto does not.
+    assert!(ad.turn_keeps_mode(PermissionMode::Ask));
+    assert!(!ad.turn_keeps_mode(PermissionMode::Auto));
     ad.kill().await.unwrap();
 }
 

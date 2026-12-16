@@ -330,6 +330,26 @@ describe('the block drawn', () => {
     expect(rows[1].querySelector('.tool-line')!.className).toContain('mono');
   });
 
+  it('opens the row of a lone call at once, its line kept (the head has no state or time); a call that joins comes folded', async () => {
+    const { timeline, draw } = show(plan);
+    await act(() => head().click());
+    const lone = root.querySelector<HTMLDetailsElement>('.tasks-block .tool-row')!;
+    expect(lone.open).toBe(true);
+    expect(lone.classList.contains('tool-row-bare')).toBe(false);
+    expect(lone.textContent).toContain('The list after this call');
+    expect(rowLines()).toEqual(['TodoWrite: 3 tasks planned']);
+    for (const e of [
+      call(4, 'TaskUpdate', { taskId: '2', status: 'in_progress' }),
+      tasks(5, [t('A', 'pending'), t('B', 'in_progress'), t('C', 'pending')]),
+      result(6, 4, 'Updated task #2 status'),
+    ])
+      timeline.apply(e);
+    draw();
+    const rows = [...root.querySelectorAll<HTMLDetailsElement>('.tasks-block .tool-row')];
+    expect(rows[0]).toBe(lone);
+    expect(rows.map((r) => r.open)).toEqual([true, false]);
+  });
+
   it('keeps each call of several in one response to its own task: "Bash, TaskUpdate A, TaskUpdate B" in the worker\'s order', async () => {
     show([
       tasks(1, [t('A', 'pending'), t('B', 'pending')]),

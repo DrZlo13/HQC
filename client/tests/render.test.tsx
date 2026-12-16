@@ -544,6 +544,17 @@ describe("the thinking being written (SPEC §6)", () => {
     expect(css).not.toMatch(/\.thinking-bare > summary/);
   });
 
+  it("folded: a run of a thought and one call opens to both rows folded, the call's with its line", () => {
+    const t = new Timeline();
+    t.applyAll([stored(1, "Listing the folder."), call(2, "c1", "Bash", { command: "ls" }), result(3, "c1")]);
+    show(t, { thinking: "folded" });
+    act(() => root.querySelector<HTMLButtonElement>(".tool-group-head")!.click());
+    const row = root.querySelector<HTMLDetailsElement>(".tool-group-body details.tool-row")!;
+    expect(row.open).toBe(false);
+    expect(row.classList.contains("tool-row-bare")).toBe(false);
+    expect(root.querySelector<HTMLDetailsElement>(".tool-group-body details.thinking")!.open).toBe(false);
+  });
+
   it("folded: a run of the thinking being written pulses, and stops when it is stored", () => {
     const t = new Timeline();
     t.apply(thinking("Weighing"));
@@ -2650,7 +2661,7 @@ describe("requests of the CLI (SPEC 0.180)", () => {
 });
 
 describe("tool groups (T26)", () => {
-  it("folds the result into the call row, collapsed, opened shows the result", async () => {
+  it("folds the result into the call row; a group of one call opens straight into it, and a call that joins gives its line back", async () => {
     const t = new Timeline();
     t.apply(ev("event.tool.call", withSeq(1)));
     show(t);
@@ -2659,7 +2670,7 @@ describe("tool groups (T26)", () => {
     ).toBe(true);
 
     t.apply(ev("event.tool.result", withSeq(2)));
-    show(t);
+    const { draw } = show(t);
     const groups = root.querySelectorAll(".tool-group");
     expect(groups).toHaveLength(1);
     const g = groups[0];
@@ -2671,13 +2682,25 @@ describe("tool groups (T26)", () => {
     await act(async () =>
       g.querySelector<HTMLButtonElement>(".tool-group-head")!.click(),
     );
-    const row = g.querySelector("details.tool-row")!;
-    expect(row.hasAttribute("open")).toBe(false);
+    // The only call: open with its group, its line (which repeats the head) hidden by styles.css.
+    const row = g.querySelector<HTMLDetailsElement>("details.tool-row")!;
+    expect(row.open).toBe(true);
+    expect(row.classList.contains("tool-row-bare")).toBe(true);
     expect(row.classList.contains("tool-error")).toBe(true);
     expect(row.querySelector("summary")!.textContent).toContain("$");
     expect(row.querySelector("summary")!.textContent).toContain("cargo test");
     expect(row.querySelector(".mark-error")).not.toBeNull();
     expect(row.textContent).toContain("1 test failed");
+    const css = readFileSync(join(__dirname, "../src/styles.css"), "utf8");
+    expect(css).toMatch(/\.tool-row-bare\[open\] > summary,/);
+    expect(css).not.toMatch(/\.tool-row-bare > summary/);
+    // A call joins: the same row, still open, its line shown again; the new row folded.
+    t.applyAll([call(3, "b", "Read", { file_path: "a.txt" }), result(4, "b")]);
+    draw();
+    const rows = [...g.querySelectorAll<HTMLDetailsElement>("details.tool-row")];
+    expect(rows[0]).toBe(row);
+    expect(rows.map((r) => r.open)).toEqual([true, false]);
+    expect(rows.map((r) => r.classList.contains("tool-row-bare"))).toEqual([false, false]);
   });
 
   it("shows an Edit's change as a diff, a MultiEdit's per edit, not their arguments", async () => {

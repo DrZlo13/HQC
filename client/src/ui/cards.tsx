@@ -1650,10 +1650,11 @@ function Thinking({
 
 /** A run of tool calls, collapsed: "N tool calls · time", then the call's line and its result
  *  when it is one, else the tools it called, each once, in the order first called; open, a row
- *  per call (T26). Under it, a line with the page each of its `Artifact` calls published. A run
- *  of thinking only (folded, SPEC 0.295) has the first thinking for its head, "Thinking · …", and
- *  the usual head once a call joins: the same element, so an open run stays open; opened, it shows
- *  each thinking's text, with no fold of its own to open again. */
+ *  per call (T26); a run of one call and nothing else opens straight into it, without its line,
+ *  which only repeats the head. Under it, a line with the page each of its `Artifact` calls
+ *  published. A run of thinking only (folded, SPEC 0.295) has the first thinking for its head,
+ *  "Thinking · …", and the usual head once a call joins: the same element, so an open run stays
+ *  open; opened, it shows each thinking's text, with no fold of its own to open again. */
 function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   const calls = callRows(block.rows);
@@ -1716,7 +1717,7 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
               r.kind === 'thinking' ? (
                 <Thinking key={r.key} event={r.event} actions={actions} bare={!calls.length} />
               ) : (
-                <ToolRowView key={r.key} row={r} actions={actions} />
+                <ToolRowView key={r.key} row={r} actions={actions} bare={block.rows.length === 1} />
               ),
             )}
           </div>
@@ -1808,7 +1809,8 @@ function TaskChecklist({ items, before }: { items: readonly AgentTask[]; before:
 /** Calls of the task list tools that follow each other, one block of their own: collapsed, the
  *  list icon, "Tasks", what the calls changed (how many tasks were planned, each task whose
  *  status was set; the tools they called when they changed nothing) and how many tasks of the list
- *  after the last call are done; open, a row per call with the line of what it did. */
+ *  after the last call are done; open, a row per call with the line of what it did, the row of a
+ *  block of one call opened at once (its line stays: the head has no state, time or `#<id>`). */
 function TasksBlock({ block, actions }: { block: Extract<Block, { kind: 'tasks' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   const views = block.rows.map((row) => taskCallView(row, actions.timeline));
@@ -1832,7 +1834,7 @@ function TasksBlock({ block, actions }: { block: Extract<Block, { kind: 'tasks' 
       {open && (
         <div class="tool-group-body">
           {views.map((v) => (
-            <TaskCallRowView key={v.row.key} view={v} actions={actions} />
+            <TaskCallRowView key={v.row.key} view={v} actions={actions} lone={views.length === 1} />
           ))}
         </div>
       )}
@@ -1843,8 +1845,9 @@ function TasksBlock({ block, actions }: { block: Extract<Block, { kind: 'tasks' 
 /** One call of a task tool, as a row of a tool group: the tool, the line of what it did (a failed
  *  call: its arguments and the error, as any row's), its time and state; open, a task's
  *  description and the list the call leaves with what it changed, or, when the list after it is
- *  not known or the call failed, its arguments and result. */
-function TaskCallRowView({ view, actions }: { view: TaskCallView; actions: ChatActions }) {
+ *  not known or the call failed, its arguments and result. `lone`: the row is the only one of its
+ *  block, which opens straight into it: it is open from the start, its line shown. */
+function TaskCallRowView({ view, actions, lone }: { view: TaskCallView; actions: ChatActions; lone?: boolean }) {
   const { row, result, before, after } = view;
   const { call } = row;
   const { tool, args_preview: preview } = call.payload;
@@ -1856,8 +1859,10 @@ function TaskCallRowView({ view, actions }: { view: TaskCallView; actions: ChatA
   const ms = r?.duration_ms ?? (result ? between(call.ts, result.ts) : undefined);
   const description = tool === 'TaskCreate' ? cutJson(preview)?.value : undefined;
   const text = isRecord(description) && typeof description.description === 'string' ? description.description : '';
+  // Whether it starts open is fixed for its life: a flag that flipped back would close it.
+  const [startOpen] = useState(!!lone);
   return (
-    <details class={`tool-row tool-${state}`}>
+    <details class={`tool-row tool-${state}`} open={startOpen || undefined}>
       <summary>
         <span class="tool-name">{toolLabel(tool)}</span>
         <span class="tool-text">
@@ -1904,8 +1909,11 @@ function StateMark({ state }: { state: 'running' | 'unfinished' | 'error' | 'ok'
 
 /** One call: `$ command` for Bash, else the tool and its main argument, paths under the
  *  session's folder relative to it, then its result; open, the change of an Edit, a MultiEdit or
- *  a Write (its result only if it failed), else the arguments and the result. */
-function ToolRowView({ row, actions }: { row: CallRow; actions: ChatActions }) {
+ *  a Write (its result only if it failed), else the arguments and the result. `bare`: the row is
+ *  the only one of its group, which opens straight into it: it is open from the start and its
+ *  line is hidden (styles.css), and when another row joins the group the line shows and the row
+ *  stays open. */
+function ToolRowView({ row, actions, bare }: { row: CallRow; actions: ChatActions; bare?: boolean }) {
   const { call } = row;
   const result = call ? actions.timeline.resultFor(call.payload.call_id) ?? row.result : row.result;
   const r = result?.payload;
@@ -1915,8 +1923,10 @@ function ToolRowView({ row, actions }: { row: CallRow; actions: ChatActions }) {
   // Claude Code reports no time of a call, so the worker sends no `duration_ms`: from the call to
   // its result, as the group's time is counted.
   const ms = r?.duration_ms ?? (call && result ? between(call.ts, result.ts) : undefined);
+  // Whether it starts open is fixed for its life: a flag that flipped back would close it.
+  const [startOpen] = useState(!!bare);
   return (
-    <details class={`tool-row tool-${state}`}>
+    <details class={`tool-row tool-${state} ${bare ? 'tool-row-bare' : ''}`} open={startOpen || undefined}>
       <summary>
         {line?.shell ? (
           <span class="tool-prompt">$</span>

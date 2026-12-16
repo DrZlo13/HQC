@@ -68,7 +68,8 @@ const BLOCKS: { name: string; head: string; events: (seq: number, long: boolean)
     name: 'a group of calls',
     head: '.tool-group-head',
     events: (_, long) =>
-      Array.from({ length: long ? 40 : 1 }, (_, i) => [
+      // Two calls, not one: a group of one call opens straight into the call's arguments and result.
+      Array.from({ length: long ? 40 : 2 }, (_, i) => [
         ['tool.call', { call_id: `toolu_${i}`, tool: 'Bash', args_preview: JSON.stringify({ command: `make net-${i}` }) }],
         ['tool.result', { call_id: `toolu_${i}`, result_preview: 'ok', error: false, duration_ms: 1200 }],
       ]).flat() as object[][],

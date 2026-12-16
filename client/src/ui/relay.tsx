@@ -15,7 +15,7 @@ import { askResult, hqcTool, peerArgs, sendResult, splitReply, type Block, type 
 import { IconArrowIn, IconArrowOut } from './icons';
 import { formatTime, modelName } from './labels';
 import { CopyButton, Markdown } from './Markdown';
-import { agentTextMarks } from './reactions';
+import { agentMarks, allMarks, takesReactions, splitMarks, ownMarks, reactable } from './reactions';
 
 /** `ChatActions.peerMessage` over the events API: the event at `seq` of a session, kept once
  *  it is delivered (it does not change after that), asked again after 15 s until then. */
@@ -62,13 +62,15 @@ interface RelayButtons {
 }
 
 /** A message from or to another session: a head (arrow, label, the other session, the time) and
- *  the body `children` draws, given the message's buttons. */
+ *  the body `children` draws, given the message's buttons. `rx`: its `data-rx-seq`, when the texts
+ *  in it take reactions (reactions.ts). */
 function Relay({
   dir,
   label,
   peer,
   when,
   text,
+  rx,
   children,
 }: {
   dir: 'in' | 'out';
@@ -77,11 +79,12 @@ function Relay({
   when?: ComponentChildren;
   /** The message's text, for its Copy button; an empty text has none. */
   text: string;
+  rx?: number;
   children: (buttons: RelayButtons) => ComponentChildren;
 }) {
   const buttons = text ? <CopyButton text={text} icon /> : null;
   return (
-    <section class={`relay relay-${dir}`} aria-label={`${label} another session`}>
+    <section class={`relay relay-${dir}`} aria-label={`${label} another session`} data-rx-seq={rx}>
       <div class="relay-head">
         <span class="relay-arrow">{dir === 'out' ? <IconArrowOut /> : <IconArrowIn />}</span>
         <span class="relay-label">{label}</span>
@@ -150,10 +153,11 @@ export function PeerMessageBlock({ event, actions, queued }: { event: EventOf<'p
   if (agent) return <RoomPost event={event} agent={agent} actions={actions} />;
   const from = <PeerLink target={p.from_session_id} label={p.from ?? `session ${p.from_session_id.slice(-8)}`} actions={actions} />;
   if (p.mode === 'reaction') return <PeerReactionLine event={event} from={from} />;
-  // The agent's reactions to it (SPEC 0.311).
-  const rx = event.seq === undefined ? [] : actions.timeline.agentReactionsOn(event.seq);
+  // The owner's reactions to pieces of it and the agent's (SPEC 0.311).
+  const marks = allMarks(ownMarks(actions, event.seq), agentMarks(actions, event.seq));
   return (
     <Relay
+      rx={reactable(actions, event.seq)}
       dir="in"
       label={p.mode === 'ask' ? 'Question from' : 'Message from'}
       peer={from}
@@ -171,7 +175,7 @@ export function PeerMessageBlock({ event, actions, queued }: { event: EventOf<'p
     >
       {({ tail }) => (
         <>
-          <Markdown class="text" text={p.text} tail={tail} marks={rx.length ? agentTextMarks(rx) : undefined} />
+          <Markdown class="text" text={p.text} tail={tail} marks={marks} rxText={event.seq} />
           <Files ids={p.artifact_ids} actions={actions} />
         </>
       )}
@@ -245,6 +249,7 @@ export function ReplyToBlock({ block, actions }: { block: Extract<Block, { kind:
   const asker = question.payload.from_session_id;
   return (
     <Relay
+      rx={reactable(actions, event.seq)}
       dir="out"
       label="Reply to"
       peer={<PeerLink target={asker} label={question.payload.from} actions={actions} />}
@@ -253,7 +258,7 @@ export function ReplyToBlock({ block, actions }: { block: Extract<Block, { kind:
     >
       {({ meta }) => (
         <>
-          <Markdown class="text" text={event.payload.text} rxText={event.seq} />
+          <Markdown class="text" text={event.payload.text} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
           {block.sends.map((s) => (
             <JoinedSend key={s.call.seq} asker={asker} call={s.call} result={s.result} actions={actions} />
           ))}
@@ -307,10 +312,18 @@ function JoinedSend({
 }) {
   const args = peerArgs(call.payload.args_preview);
   const msg = usePeerMessage(actions, actions.findSession?.(asker)?.id, sendResult(result)?.message_seq);
+  const text = msg?.payload.text || args.text;
   return (
     <>
       <Separator />
-      <Markdown class="text" text={msg?.payload.text || args.text} />
+      {/* Its own holder, inside the reply's: the reactions to it are on the call. */}
+      <Markdown
+        class="text"
+        text={text}
+        marks={ownMarks(actions, call.seq)}
+        rxText={call.seq}
+        rxHolder={takesReactions(actions, call.seq)}
+      />
       {msg ? <Files ids={msg.payload.artifact_ids} actions={actions} /> : <FileNames names={args.files} />}
     </>
   );
@@ -341,6 +354,7 @@ export function SentBlock({ block, actions }: { block: Extract<Block, { kind: 's
   else if (send?.delivery) when = SEND_STATES[send.delivery];
   return (
     <Relay
+      rx={reactable(actions, call.seq)}
       dir="out"
       label="Sent to"
       peer={<PeerLink target={address} actions={actions} />}
@@ -349,7 +363,7 @@ export function SentBlock({ block, actions }: { block: Extract<Block, { kind: 's
     >
       {({ tail }) => (
         <>
-          <Markdown class="text" text={text} tail={tail} />
+          <Markdown class="text" text={text} tail={tail} marks={ownMarks(actions, call.seq)} rxText={call.seq} />
           {msg ? <Files ids={msg.payload.artifact_ids} actions={actions} /> : <FileNames names={args.files} />}
           {/* An ask fails also after its question was delivered (a timeout, a lost turn), so
               its error says no reply came, which is as true of one refused before it left. */}
@@ -369,8 +383,12 @@ export function SentBlock({ block, actions }: { block: Extract<Block, { kind: 's
 export function ReplyFromBlock({ block, actions }: { block: Extract<Block, { kind: 'reply-from' }>; actions: ChatActions }) {
   const res = askResult(block.result);
   const [main, ...joined] = splitReply(res.reply);
+  const seq = block.result.seq;
+  // The reply and the sends that went with it are texts of one event.
+  const marks = splitMarks(ownMarks(actions, seq), [{ text: main, md: true }, ...joined.map((text) => ({ text, md: true }))]);
   return (
     <Relay
+      rx={reactable(actions, seq)}
       dir="in"
       label="Reply from"
       peer={<PeerLink target={res.from || peerArgs(block.call.payload.args_preview).session} actions={actions} />}
@@ -379,11 +397,11 @@ export function ReplyFromBlock({ block, actions }: { block: Extract<Block, { kin
     >
       {({ tail }) => (
         <>
-          <Markdown class="text" text={main} tail={joined.length ? undefined : tail} />
+          <Markdown class="text" text={main} tail={joined.length ? undefined : tail} marks={marks[0]} rxText={seq} />
           {joined.map((t, i) => (
             <Fragment key={i}>
               <Separator />
-              <Markdown class="text" text={t} tail={i === joined.length - 1 ? tail : undefined} />
+              <Markdown class="text" text={t} tail={i === joined.length - 1 ? tail : undefined} marks={marks[i + 1]} rxText={seq} />
             </Fragment>
           ))}
           {res.files.length > 0 && (

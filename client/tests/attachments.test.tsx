@@ -1047,8 +1047,10 @@ describe('rendering attachments', () => {
       await settle();
       const body = el.querySelector('.tool-row .tool-row-body')!;
       const next = [...body.querySelectorAll('.label')].find((l) => l.textContent === 'Result')!.nextElementSibling;
+      // The text of a result is in the holder of its reactions, the element after the label.
+      const pre = next?.tagName === 'PRE' ? next : next?.querySelector(':scope > pre');
       return {
-        text: next?.tagName === 'PRE' ? next.textContent : null,
+        text: pre ? pre.textContent : null,
         thumbs: body.querySelectorAll('.tool-images .attachment-image img').length,
       };
     };

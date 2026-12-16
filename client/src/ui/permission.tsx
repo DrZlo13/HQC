@@ -10,7 +10,7 @@ import type { ApprovalOption, ApproverRef, EventOf, RequestSubagent, RuleSuggest
 import { ruleError } from '../rules';
 import type { ChatActions, FolderActions } from './cards';
 import { CHANGE_TOOLS, argsText, callLine, callLineText, callPaths, cutJson, fileChange, isRecord, outsidePath, relativePaths, toolLabel } from './feed';
-import { CodeBlock } from './Markdown';
+import { ChipsLine, CodeBlock, type TextMark } from './Markdown';
 import { useAction, useNow } from './hooks';
 import { IconCheck, IconCross, IconInfo, IconKey, IconShield } from './icons';
 import { SecretForm } from './secrets';
@@ -141,6 +141,9 @@ export function CallArgs({
   cutClass,
   cutMarked = true,
   scrollNote,
+  rxText,
+  rxHolder,
+  marks,
 }: {
   preview: string;
   skip?: string[];
@@ -148,15 +151,23 @@ export function CallArgs({
   cutClass: string;
   cutMarked?: boolean;
   scrollNote?: string;
+  /** The arguments are a text of the event at that `seq` that takes reactions (reactions.ts), its
+   *  own holder when `rxHolder`; `marks`: the reactions on pieces of it, whose chips stand after
+   *  the block. */
+  rxText?: number;
+  rxHolder?: boolean;
+  marks?: readonly TextMark[];
 }) {
   const a = argsText(preview, skip);
+  const text = a?.text ?? preview;
   const box = useRef<HTMLPreElement>(null);
-  const scrolls = useScrolls(box, a?.text ?? preview);
+  const scrolls = useScrolls(box, text);
   return (
     <>
-      <pre class={pre} ref={box}>
-        {a?.text ?? preview}
+      <pre class={pre} ref={box} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined}>
+        {text}
       </pre>
+      {marks && <ChipsLine marks={marks} />}
       {scrollNote && scrolls && <div class="perm-lines muted">{scrollNote}</div>}
       {cutMarked && a?.cut && <div class={`${cutClass} muted`}>The preview is cut at 4 KB: the rest of the arguments are not shown.</div>}
     </>

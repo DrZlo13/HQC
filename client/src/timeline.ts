@@ -816,8 +816,8 @@ export class Timeline {
     return this.agentReactionsCache.get(seq) ?? [];
   }
 
-  /** The owner's reactions to pieces of the text of the event at `seq` (an agent message, a
-   *  thinking, a subagent's end), stored ones in the order of their events, then those not stored
+  /** The owner's reactions to pieces of the text of the event at `seq` (any event of the
+   *  feed), stored ones in the order of their events, then those not stored
    *  yet; the same arrays while `revision` stays. */
   reactionsOn(seq: number): readonly ReactionOn[] {
     if (this.reactionsAt !== this.revision) {

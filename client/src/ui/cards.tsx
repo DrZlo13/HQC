@@ -102,12 +102,12 @@ import {
   count,
 } from './labels';
 import { activityOf, elapsed, stats, Stats } from './LiveSubagents';
-import { CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlain, safeHref, type TextMark } from './Markdown';
+import { ChipsLine, CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlainRun, markPlain, Plain, safeHref, type TextMark } from './Markdown';
 import { SharedSecretCard } from './secrets';
 import { ApproverLink, asker, CallArgs, isSecretRequest, PermissionBlock } from './permission';
-import { QUOTE_LINE, withoutQuoteLines } from './selection';
+import { QUOTE_LINE, selectionIn, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
-import { agentTextMarks, textMarks } from './reactions';
+import { agentMarks, allMarks, takesReactions, splitMarks, ownMarks, reactable } from './reactions';
 
 /** The session's model, for the offer under the runtime's reply to a model refusal (SPEC
  *  0.168): the one it has now, the providers its worker allows, the user's own model names, and `to`, which switches it as
@@ -216,7 +216,7 @@ export interface ChatActions {
   /** Sends that message into the running turn at once (SPEC 0.219; Claude Code moves the call
    *  the agent is in to the background); says a refusal itself. Absent unless a turn runs. */
   sendNow?(event: EventOf<'user.message'>): Promise<void>;
-  /** Sends the owner's reaction to a piece of an agent's text (SPEC 0.303); absent where there
+  /** Sends the owner's reaction to a piece of a text of the feed (SPEC 0.303); absent where there
    *  is no input (an agent's text then takes no selection for one). */
   react?(reaction: Reaction): void;
   /** Takes the chat to the text a reaction is on, loading older history when it must. */
@@ -633,7 +633,12 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       // A reply Claude Code wrote itself (an API error, "Credit balance is too low"): a
       // service line, not the agent's text.
       if (event.payload.runtime && event.payload.refusal) return <RefusalLine event={event} actions={actions} />;
-      if (event.payload.runtime) return <Line kind="system line-runtime">{event.payload.text}</Line>;
+      if (event.payload.runtime)
+        return (
+          <Line kind="system line-runtime" rx={reactable(actions, event.seq)}>
+            <RuntimeText event={event} actions={actions} />
+          </Line>
+        );
       return <AgentMessage event={event} actions={actions} />;
     case 'agent.thinking':
       return <Thinking event={event} actions={actions} />;
@@ -646,14 +651,23 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
     case 'approval.response': {
       const p = event.payload;
       // A text answer is the user's message (SPEC §10.1); an approver's is not (SPEC 0.300).
-      if (p.message && p.by !== 'approver') return <TextAnswer event={event} />;
+      if (p.message && p.by !== 'approver') return <TextAnswer event={event} actions={actions} />;
       // Otherwise the request's row says it; alone (its request not loaded) it is a line.
       if (actions.timeline.request(p.request_id)) return null;
       if (p.by === 'approver' && p.approver) {
         return (
-          <Line kind="approval">
+          <Line kind="approval" rx={reactable(actions, event.seq)}>
             Answered by <ApproverLink approver={p.approver} />
-            {p.message ? `: ${p.message}` : p.stopped ? ': stopped' : `: ${p.option_id}`}
+            {p.message ? (
+              <>
+                {': '}
+                <Plain tag="span" text={p.message} rxText={event.seq} marks={ownMarks(actions, event.seq)} />
+              </>
+            ) : p.stopped ? (
+              ': stopped'
+            ) : (
+              `: ${p.option_id}`
+            )}
           </Line>
         );
       }
@@ -717,8 +731,8 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       // is worth a line of its own.
       if (event.payload.state !== 'error' || !event.payload.detail) return null;
       return (
-        <Line kind="status state-error">
-          {STATE_LABELS.error} · {event.payload.detail}
+        <Line kind="status state-error" rx={reactable(actions, event.seq)}>
+          {STATE_LABELS.error} · <Plain tag="span" text={event.payload.detail} rxText={event.seq} marks={ownMarks(actions, event.seq)} />
         </Line>
       );
     case 'system':
@@ -737,18 +751,21 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
  *  message to or from the agent. "Answering…" until the answer comes; the answer as Markdown,
  *  or the reason there is none. */
 function SideQuestion({ event, actions }: { event: EventOf<'side.question'>; actions: ChatActions }) {
-  const answer = actions.timeline.sideAnswerFor(event.event_id)?.payload;
+  const answered = actions.timeline.sideAnswerFor(event.event_id);
+  const answer = answered?.payload;
   const waiting = !answer;
   return (
     <div class="card side-question">
       <div class="side-question-head">Side question</div>
-      <div class="side-ask">{event.payload.text}</div>
+      <Plain class="side-ask" text={event.payload.text} rxText={event.seq} rxHolder={takesReactions(actions, event.seq)} marks={ownMarks(actions, event.seq)} />
       {waiting && (
         <div class="side-answer side-wait" role="status">
           Answering…
         </div>
       )}
-      {answer?.text !== undefined && <Markdown class="side-answer" text={answer.text} />}
+      {answer?.text !== undefined && (
+        <Markdown class="side-answer" text={answer.text} marks={ownMarks(actions, answered!.seq)} rxText={answered!.seq} rxHolder={takesReactions(actions, answered!.seq)} />
+      )}
       {answer && answer.text === undefined && <div class="side-answer side-error">{answer.error ?? 'No answer'}</div>}
     </div>
   );
@@ -763,7 +780,7 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
   // fixed text) is text as is. Either says how it came and what it freed when the runtime did.
   if (p.code === 'context_compacted') {
     const note = compactionNote(p);
-    if (p.text && p.text !== 'Context compacted') return <CompactionSummary text={p.text} note={note} />;
+    if (p.text && p.text !== 'Context compacted') return <CompactionSummary text={p.text} note={note} seq={event.seq} actions={actions} />;
     return (
       <Line kind={`system line-system-${p.code}`}>
         {p.text || 'Context compacted'}
@@ -771,10 +788,11 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
       </Line>
     );
   }
-  if (p.code === 'goal' && p.goal) return <GoalLine text={p.text} goal={p.goal} />;
+  if (p.code === 'goal' && p.goal) return <GoalLine text={p.text} goal={p.goal} seq={event.seq} actions={actions} />;
   if (p.code === 'secret_shared' && p.shared_secret) return <SharedSecretCard secret={p.shared_secret} copy={actions.sharedSecret} />;
   const caption = SYSTEM_CODE_LABELS[p.code];
   const warning = SYSTEM_WARNING_CODES.has(p.code);
+  const rx = reactable(actions, event.seq);
   const kind = `system line-system-${p.code}${warning ? ' line-warning' : ''}`;
   if (p.code === 'session_created') {
     const when = formatDay(event.ts, now?.() ?? Date.now());
@@ -787,11 +805,11 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
   // The worker's Claude Code is signed out (SPEC 0.185): its sign-in is in Settings → Workers.
   if (p.code === 'claude_signed_out') {
     return (
-      <Line kind={kind}>
+      <Line kind={kind} rx={rx}>
         <span class="warn-icon" role="img" aria-label="Warning">
           <IconWarn />
         </span>
-        <Markdown text={p.text} />
+        <Markdown text={p.text} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
         <a class="btn btn-small line-sign-in" href="#/settings">
           Sign in
         </a>
@@ -799,14 +817,14 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
     );
   }
   return (
-    <Line kind={caption ? kind : 'system'}>
+    <Line kind={caption ? kind : 'system'} rx={rx}>
       {warning && (
         <span class="warn-icon" role="img" aria-label="Warning">
           <IconWarn />
         </span>
       )}
       {caption && <b>{caption}</b>}
-      <Markdown text={p.text} />
+      <Markdown text={p.text} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
     </Line>
   );
 }
@@ -823,30 +841,44 @@ export function goalNote(g: GoalNote): string {
 /** The runtime's own lines about a `/goal` (SPEC 0.218): achieved, with what it took; each check
  *  that said "not yet", dim; given up, as a warning with the reason under it. A goal set or
  *  cleared has no line (feed.ts). */
-function GoalLine({ text, goal }: { text: string; goal: GoalNote }) {
+function GoalLine({ text, goal, seq, actions }: { text: string; goal: GoalNote; seq: number | undefined; actions: ChatActions }) {
   const note = goalNote(goal);
+  const rx = reactable(actions, seq);
+  // The words of the line, whichever the runtime gave or this one says in their place, and the
+  // reason of a goal given up: two texts of the event.
+  const words = text || (goal.state === 'met' ? 'Goal achieved' : goal.state === 'failed' ? 'Goal could not be achieved' : 'Goal not yet met… continuing');
+  const [wordsMarks, reasonMarks] = splitMarks(ownMarks(actions, seq), [{ text: words }, { text: goal.state === 'failed' ? goal.reason ?? '' : '' }]);
+  const said = <Plain tag="span" text={words} rxText={seq} marks={wordsMarks} />;
   const dim = note ? <span class="goal-note"> ({note})</span> : null;
   switch (goal.state) {
     case 'met':
       return (
-        <Line kind="system line-system-goal line-goal-met">
-          <b>{text || 'Goal achieved'}</b>
+        <Line kind="system line-system-goal line-goal-met" rx={rx}>
+          <b>{said}</b>
           {dim}
         </Line>
       );
     case 'failed':
       return (
-        <Line kind="system line-system-goal line-warning line-goal-failed">
+        <Line kind="system line-system-goal line-warning line-goal-failed" rx={rx}>
           <span class="warn-icon" role="img" aria-label="Warning">
             <IconWarn />
           </span>
-          {text || 'Goal could not be achieved'}
+          {said}
           {dim}
-          {goal.reason && <span class="goal-reason">{goal.reason}</span>}
+          {goal.reason && (
+            <span class="goal-reason">
+              <Plain tag="span" text={goal.reason} rxText={seq} marks={reasonMarks} />
+            </span>
+          )}
         </Line>
       );
     default:
-      return <Line kind="system line-system-goal line-goal-unmet">{text || 'Goal not yet met… continuing'}</Line>;
+      return (
+        <Line kind="system line-system-goal line-goal-unmet" rx={rx}>
+          {said}
+        </Line>
+      );
   }
 }
 
@@ -942,14 +974,14 @@ function ScriptCalls({ events, actions }: { events: EventOf<'system'>[]; actions
 
 /** A compaction of the context, folded like a background task: "Context compacted" and `note`
  *  (` · auto · 153k tokens freed`); open, the summary the runtime wrote, as Markdown. */
-function CompactionSummary({ text, note }: { text: string; note: string }) {
+function CompactionSummary({ text, note, seq, actions }: { text: string; note: string; seq: number | undefined; actions: ChatActions }) {
   return (
-    <details class="line-fold line-system-context_compacted">
+    <details class="line-fold line-system-context_compacted" data-rx-seq={reactable(actions, seq)}>
       <summary>
         <IconChevron size={12} />
         <span class="fold-label">Context compacted{note}</span>
       </summary>
-      <Markdown class="fold-text" text={text} />
+      <Markdown class="fold-text" text={text} marks={ownMarks(actions, seq)} rxText={seq} />
     </details>
   );
 }
@@ -967,6 +999,11 @@ function WorkerLogLine({ event }: { event: EventOf<'system'> }) {
       <span class="log-text">{event.payload.text}</span>
     </div>
   );
+}
+
+/** The text of a reply Claude Code wrote itself, in its service line. */
+function RuntimeText({ event, actions }: { event: EventOf<'agent.message'>; actions: ChatActions }) {
+  return <Plain tag="span" text={event.payload.text} rxText={event.seq} marks={ownMarks(actions, event.seq)} />;
 }
 
 /** The runtime's reply to a model refusal (SPEC 0.168): the service line of any runtime reply,
@@ -999,7 +1036,13 @@ function RefusalLine({ event, actions }: { event: EventOf<'agent.message'>; acti
     )
       ? switched.to
       : null;
-  if (!ms || answered) return <Line kind="system line-runtime">{event.payload.text}</Line>;
+  const rx = reactable(actions, event.seq);
+  if (!ms || answered)
+    return (
+      <Line kind="system line-runtime" rx={rx}>
+        <RuntimeText event={event} actions={actions} />
+      </Line>
+    );
   const pick = (c: ModelChoice) => {
     if ('provider' in c ? c.provider === ms.provider : !ms.provider && c.model === ms.model) return;
     const to = 'provider' in c ? ms.providers.find((p) => p.id === c.provider)!.label : modelName(c.model!);
@@ -1041,8 +1084,8 @@ function RefusalLine({ event, actions }: { event: EventOf<'agent.message'>; acti
   }
   return (
     <>
-      <Line kind="system line-runtime line-refusal">
-        {event.payload.text}
+      <Line kind="system line-runtime line-refusal" rx={rx}>
+        <RuntimeText event={event} actions={actions} />
         <span class="refusal-offer" role="status">
           {shown ? (
             `Switched to ${shown}. Send the message again.`
@@ -1069,9 +1112,10 @@ function RefusalLine({ event, actions }: { event: EventOf<'agent.message'>; acti
   );
 }
 
-function Line({ kind, children }: { kind: string; children: preact.ComponentChildren }) {
+/** A service line; `rx`: its `data-rx-seq`, when the text in it takes reactions (reactions.ts). */
+function Line({ kind, children, rx }: { kind: string; children: preact.ComponentChildren; rx?: number }) {
   return (
-    <div class={`line line-${kind}`}>
+    <div class={`line line-${kind}`} data-rx-seq={rx}>
       <span class="line-text">{children}</span>
     </div>
   );
@@ -1179,9 +1223,8 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
   const sendable = waiting && !event.payload.text.trim().startsWith('/');
   const hasText = !!event.payload.text;
   const { lead, rest } = leadQuote(event.payload.text);
-  // The agent's reactions to the message or pieces of it (SPEC 0.311).
-  const rx = event.seq === undefined ? [] : actions.timeline.agentReactionsOn(event.seq);
-  const marks = rx.length ? agentTextMarks(rx) : undefined;
+  // The owner's reactions to pieces of it and the agent's (SPEC 0.311).
+  const marks = allMarks(ownMarks(actions, event.seq), agentMarks(actions, event.seq));
   const buttons = (hasText || fork || waiting) && (
     <MessageButtons tail={hasText}>
       {hasText && <CopyButton text={event.payload.text} icon />}
@@ -1212,7 +1255,7 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
     </MessageButtons>
   );
   return (
-    <div class="msg-user">
+    <div class="msg-user" data-rx-seq={reactable(actions, event.seq)}>
       <Bubble
         ts={event.ts}
         lead={lead}
@@ -1230,7 +1273,7 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
           ),
         ]}
       >
-        {hasText && <UserText text={rest} tail={buttons} marks={marks} />}
+        {hasText && <UserText text={rest} tail={buttons} marks={marks} rxText={event.seq} />}
         {!hasText && marks && markChips(marks)}
         {ids.length > 0 && (
           <div class="attachments">
@@ -1337,13 +1380,13 @@ function leadQuote(text: string): { lead?: ComponentChildren; rest: string } {
 }
 
 /** What the user typed, as the tab shows it: the text as is with its line breaks, no
- *  Markdown; `tail` (the message's buttons) at the end of its last line. Trailing line breaks
+ *  Markdown; `tail` (the message's buttons) at the end of its last line; `rxText` the `seq` of the
+ *  event whose text it is, when it takes reactions (reactions.ts). Trailing line breaks
  *  are not shown: they would put the buttons lines below the text. */
-function UserText({ text, tail, marks }: { text: string; tail?: ComponentChildren; marks?: readonly TextMark[] }) {
-  // The agent's reactions (SPEC 0.311): tinted where their piece is in the typed text; a reaction
-  // to the whole message or to a piece of a quote has its chip at the end.
+function UserText({ text, tail, marks, rxText }: { text: string; tail?: ComponentChildren; marks?: readonly TextMark[]; rxText?: number }) {
+  // The reactions of the owner and the agent's (SPEC 0.311): tinted where their piece is in the
+  // typed text; a reaction to the whole message or to a piece of a quote has its chip at the end.
   const done = new Set<TextMark>();
-  const mark = (t: string) => (marks ? markPlain(t, marks, done) : t);
   // A run of lines that start with `>` (the lines `Quote` puts in the input) is a quote block,
   // as in Telegram; the rest is text as typed. A quote here is inline, next to the bubble's time
   // (one that starts the message is `leadQuote`'s), so the one line break between it and the text
@@ -1355,19 +1398,25 @@ function UserText({ text, tail, marks }: { text: string; tail?: ComponentChildre
     if (last && last.quote === quote) last.lines.push(line);
     else parts.push({ quote, lines: [line] });
   }
+  // What each part shows as text: none for a quote, null for nothing.
+  const shown = parts.map((p, i): string | null | undefined => {
+    if (p.quote) return undefined;
+    const [before, after] = [parts[i - 1], parts[i + 1]];
+    const lines = [...p.lines];
+    // The blank lines next to a quote go; the one line break that stays is added below.
+    while (before && lines.length && !lines[0].trim()) lines.shift();
+    while (after && lines.length && !lines.at(-1)!.trim()) lines.pop();
+    // Only blank lines between two quotes: the line break alone; at an end, nothing.
+    if (!lines.length) return before && after ? '\n' : null;
+    return `${before ? '\n' : ''}${lines.join('\n')}${after ? '\n' : ''}`;
+  });
+  // The texts are one run of letters and digits, as the DOM walk counts them past the quotes.
+  const texts = shown.filter((t): t is string => typeof t === 'string');
+  const marked = marks ? markPlainRun(texts, marks, done) : texts;
+  let next = 0;
   return (
-    <div class="text msg-text">
-      {parts.map((p, i) => {
-        if (p.quote) return <Quote lines={p.lines} />;
-        const [before, after] = [parts[i - 1], parts[i + 1]];
-        const lines = [...p.lines];
-        // The blank lines next to a quote go; the one line break that stays is added below.
-        while (before && lines.length && !lines[0].trim()) lines.shift();
-        while (after && lines.length && !lines.at(-1)!.trim()) lines.pop();
-        // Only blank lines between two quotes: the line break alone; at an end, nothing.
-        if (!lines.length) return before && after ? '\n' : null;
-        return mark(`${before ? '\n' : ''}${lines.join('\n')}${after ? '\n' : ''}`);
-      })}
+    <div class="text msg-text" data-rx-text={rxText}>
+      {parts.map((p, i) => (p.quote ? <Quote lines={p.lines} /> : typeof shown[i] === 'string' ? marked[next++] : null))}
       {marks && markChips(marks.filter((m) => !done.has(m)))}
       {tail}
     </div>
@@ -1375,7 +1424,7 @@ function UserText({ text, tail, marks }: { text: string; tail?: ComponentChildre
 }
 
 /** "Reply with text instead": the user's text went to the agent with the denial. */
-function TextAnswer({ event }: { event: EventOf<'approval.response'> }) {
+function TextAnswer({ event, actions }: { event: EventOf<'approval.response'>; actions: ChatActions }) {
   const text = event.payload.message!;
   const { lead, rest } = leadQuote(text);
   const buttons = (
@@ -1384,9 +1433,9 @@ function TextAnswer({ event }: { event: EventOf<'approval.response'> }) {
     </MessageButtons>
   );
   return (
-    <div class="msg-user msg-answer">
+    <div class="msg-user msg-answer" data-rx-seq={reactable(actions, event.seq)}>
       <Bubble ts={event.ts} note={INSTEAD} lead={lead}>
-        <UserText text={rest} tail={buttons} />
+        <UserText text={rest} tail={buttons} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
       </Bubble>
     </div>
   );
@@ -1447,7 +1496,7 @@ function SendingClock() {
   );
 }
 
-/** The owner's reaction to a piece of an agent's text (SPEC 0.303), stored or being sent: one
+/** The owner's reaction to a piece of a text of the feed (SPEC 0.303), stored or being sent: one
  *  line, not a bubble: the emoji, the start of the piece (a press takes the chat to the text, which
  *  carries a mark of the reaction), "no turn" when the agent was told it without a turn, the time
  *  and what the message waits for as a bubble says it. It has no message buttons: nothing to copy,
@@ -1552,16 +1601,6 @@ function costShare(p: Usage): string | undefined {
   if (total <= 0) return undefined;
   const [name, most] = weights.reduce((a, b) => (b[1] > a[1] ? b : a));
   return `${Math.round((most / total) * 100)}% - ${name}`;
-}
-
-/** The `data-rx-seq` of an element whose open text takes reactions (reactions.ts): where the chat
- *  has an input, for an event that is stored. */
-const reactable = (actions: ChatActions, seq: number | undefined) => (actions.react && seq !== undefined ? seq : undefined);
-
-/** The marks the owner's reactions on the text of the event at `seq` draw in it (SPEC 0.303). */
-function ownMarks(actions: ChatActions, seq: number | undefined): TextMark[] | undefined {
-  const on = seq === undefined ? [] : actions.timeline.reactionsOn(seq);
-  return on.length ? textMarks(on) : undefined;
 }
 
 function AgentMessage({ event, usage, actions }: { event: EventOf<'agent.message'>; usage?: EventOf<'usage'>; actions: ChatActions }) {
@@ -1972,12 +2011,22 @@ function ToolCallBody({
   // An Edit, a MultiEdit or a Write shows its change, as its permission card does (SPEC §10.1).
   const change = call ? fileChange(call.payload.tool, call.payload.args_preview) : undefined;
   const beside = r ? besideImages(r.result_preview, r.artifact_ids.length) : '';
+  // The arguments take the reactions to the call, the result's text those to the result (SPEC 0.360);
+  // the marks of a result go to its error text and its text in the order they stand.
+  const [callSeq, resultSeq] = [call?.seq, result?.seq];
+  const callMarks = ownMarks(actions, callSeq);
+  const errorText = r?.error_text && !r.result_preview.startsWith(r.error_text) ? r.error_text : '';
+  const [errorMarks, besideMarks] = splitMarks(ownMarks(actions, resultSeq), [{ text: errorText }, { text: beside }]);
+  const changeMarks = splitMarks(callMarks, (change?.parts ?? []).map((c) => ({ text: c.code })));
   return (
     <div class="tool-row-body">
       {change ? (
-        <div class="tool-change">
+        <div class="tool-change" data-rx-seq={reactable(actions, callSeq)}>
           {change.parts.map((c, i) => (
-            <CodeBlock key={i} code={c.code} lang={c.diff ? 'diff' : ''} title={c.title} />
+            <Fragment key={i}>
+              <CodeBlock code={c.code} lang={c.diff ? 'diff' : ''} title={c.title} rxText={callSeq} />
+              {changeMarks[i] && <ChipsLine marks={changeMarks[i]!} />}
+            </Fragment>
           ))}
           {change.cut && <div class="tool-cut muted">The preview is cut at 4 KB: the rest of the change is not shown.</div>}
         </div>
@@ -1985,7 +2034,14 @@ function ToolCallBody({
         call && (
           <>
             <div class="label">Arguments</div>
-            <CallArgs preview={call.payload.args_preview} pre="pre" cutClass="tool-cut" />
+            <CallArgs
+              preview={call.payload.args_preview}
+              pre="pre"
+              cutClass="tool-cut"
+              rxText={callSeq}
+              rxHolder={takesReactions(actions, callSeq)}
+              marks={callMarks}
+            />
           </>
         )
       )}
@@ -1994,9 +2050,19 @@ function ToolCallBody({
         <>
           <div class="label">{r.error ? 'Error' : 'Result'}</div>
           {/* The short error text, when it is just the start of the result below (Claude Code's
-              worker cuts both from one text), would show it twice. */}
-          {r.error_text && !r.result_preview.startsWith(r.error_text) && <div class="error-text">{r.error_text}</div>}
-          {beside && <pre class="pre">{withLinks(beside)}</pre>}
+              worker cuts both from one text), would show it twice. The two are the texts of
+              the one holder of the reactions to the result. */}
+          {(errorText || beside) && (
+            <div data-rx-seq={reactable(actions, resultSeq)}>
+              {errorText && <Plain class="error-text" text={errorText} rxText={resultSeq} marks={errorMarks} />}
+              {beside && (
+                <pre class="pre" data-rx-text={resultSeq}>
+                  {withLinks(beside)}
+                </pre>
+              )}
+              {besideMarks && <ChipsLine marks={besideMarks} />}
+            </div>
+          )}
           {r.artifact_ids.length > 0 && (
             <div class="attachments tool-images">
               {r.artifact_ids.map((id) => (
@@ -2135,7 +2201,7 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
       break;
   }
   return (
-    <section class={`subagent subagent-${s.state} ${open ? 'is-open' : ''}`} aria-label="Subagent">
+    <section class={`subagent subagent-${s.state} ${open ? 'is-open' : ''}`} aria-label="Subagent" data-rx-seq={reactable(actions, call.seq)}>
       <button type="button" class="subagent-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span class="subagent-icon">
           <IconAgent />
@@ -2174,7 +2240,13 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
                 {other}
               </div>
             )}
-            <SubagentPrompt text={prompt} cut={read?.cut} word={resumed ? 'message' : 'prompt'} />
+            <SubagentPrompt
+              text={prompt}
+              cut={read?.cut}
+              word={resumed ? 'message' : 'prompt'}
+              rxText={call.seq}
+              marks={ownMarks(actions, call.seq)}
+            />
           </>
         ) : (
           <ToolCallBody call={call} result={result} actions={actions} />
@@ -2186,10 +2258,23 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
 /** A subagent's prompt as Markdown, in the end card's text style; `cut`: the call's preview ended
  *  inside it (`word`: what the text is called in the note that says so). Opened start card and the
  *  subagent's history panel show it. */
-export function SubagentPrompt({ text, cut, word = 'prompt' }: { text: string; cut?: boolean; word?: string }) {
+export function SubagentPrompt({
+  text,
+  cut,
+  word = 'prompt',
+  rxText,
+  marks,
+}: {
+  text: string;
+  cut?: boolean;
+  word?: string;
+  /** The prompt takes reactions: the `seq` of the call, and the marks on it (reactions.ts). */
+  rxText?: number;
+  marks?: readonly TextMark[];
+}) {
   return (
     <>
-      <Markdown class="subagent-prompt" text={text} />
+      <Markdown class="subagent-prompt" text={text} marks={marks} rxText={rxText} />
       {cut && <div class="subagent-prompt-cut muted">The {word} is cut: the rest is not shown.</div>}
     </>
   );
@@ -2476,9 +2561,39 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
     };
   };
 
+  // What each question shows, once: the texts drawn and the fields that stand in place of text.
+  const rxText = event.seq;
+  const views = p.questions.map((q) => {
+    const s = shown(q);
+    const options = (q.options ?? []).map((o, i) => {
+      const picked = s.picked.includes(o);
+      // The chosen option of the agent's question, while it can be answered, is edited in place;
+      // once answered, it shows what was sent.
+      const editing = picked && open && p.server === undefined;
+      const edited = picked && s.edited[i] ? edits[q.id]?.[i] : undefined;
+      const desc = q.option_descriptions?.[i];
+      return { picked, editing, label: edited ? edited.label : o, desc, shownDesc: edited ? edited.desc : desc, descField: editing && !!desc };
+    });
+    return { s, header: [q.header, q.required && 'required'].filter(Boolean).join(' · '), options };
+  });
+  // Its texts take reactions (SPEC 0.360): the marks go to the text that holds the piece, the
+  // texts being one run in the order they are drawn, under the place each is drawn at.
+  const rxTexts: { place: string; text: string }[] = [];
+  if (p.message) rxTexts.push({ place: 'message', text: p.message });
+  p.questions.forEach((q, qi) => {
+    const v = views[qi];
+    if (v.header) rxTexts.push({ place: `${q.id}:header`, text: v.header });
+    rxTexts.push({ place: `${q.id}:text`, text: q.text });
+    v.options.forEach((o, i) => {
+      if (!o.editing) rxTexts.push({ place: `${q.id}:label${i}`, text: o.label });
+      if (!o.descField && o.shownDesc) rxTexts.push({ place: `${q.id}:desc${i}`, text: o.shownDesc });
+    });
+  });
+  const rxMarks = new Map(splitMarks(ownMarks(actions, event.seq), rxTexts).map((m, i) => [rxTexts[i].place, m] as const));
   return (
     <form
       class={`card card-clarify ${open ? 'is-open' : 'is-closed'}`}
+      data-rx-seq={reactable(actions, event.seq)}
       onSubmit={(e) => {
         e.preventDefault();
         if (later) {
@@ -2490,7 +2605,7 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
       }}
     >
       <div class="card-title">{p.server === undefined ? `${asker(p.subagent, 'Agent')} asks` : `${p.server} asks`}</div>
-      {p.message && <div class="clarify-message">{p.message}</div>}
+      {p.message && <Plain class="clarify-message" text={p.message} rxText={rxText} marks={rxMarks.get('message')} />}
       {p.url && (
         <div class="clarify-link">
           {href ? (
@@ -2502,8 +2617,8 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
           )}
         </div>
       )}
-      {p.questions.map((q) => {
-        const s = shown(q);
+      {p.questions.map((q, qi) => {
+        const { s, header, options } = views[qi];
         const name = `${p.request_id}-${q.id}`;
         const other = {
           name,
@@ -2534,16 +2649,8 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
         const choices = (
           <>
             {q.options?.map((o, i) => {
-              const desc = q.option_descriptions?.[i];
+              const { picked, editing, label, shownDesc, descField } = options[i];
               const preview = previews?.[i];
-              const picked = s.picked.includes(o);
-              const edit = edits[q.id]?.[i];
-              // The chosen option of the agent's question, while it can be answered, is edited in
-              // place; once answered, it shows what was sent.
-              const editing = picked && open && p.server === undefined;
-              const edited = picked && s.edited[i] ? edit : undefined;
-              const label = edited ? edited.label : o;
-              const shownDesc = edited ? edited.desc : desc;
               const input = {
                 name,
                 value: o,
@@ -2554,12 +2661,16 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
               };
               return (
                 <Fragment key={o}>
-                  {/* While the fields are in it, a click on the label that is not on the box is not
-                      the user's choice: a selection made in a field and released beside it clicks
-                      the label in WebKit, and the label would toggle the box or take the focus. */}
                   <label
                     class="choice"
-                    onClick={editing ? (e) => (e.target as Element).tagName !== 'INPUT' && e.preventDefault() : undefined}
+                    onClick={(e) => {
+                      if ((e.target as Element).tagName === 'INPUT') return;
+                      // A click on the label that is not on the box is not the user's choice while the
+                      // fields are in it (a selection made in a field and released beside it), nor
+                      // when it ends a drag that selected some of the option's text: WebKit clicks
+                      // the label then, and it would toggle the box or take the focus.
+                      if (editing || (open && selectionIn(e.currentTarget))) e.preventDefault();
+                    }}
                     {...hoverOf(i)}
                   >
                     {q.multi ? <input type="checkbox" {...input} /> : <input type="radio" {...input} />}
@@ -2567,12 +2678,12 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
                       {editing ? (
                         <OptionField class="choice-label" label={`Edit “${o}”`} value={label} onValue={(v) => setEdit(q, i, { label: v })} kept={!!drafts} {...focusOf(i)} />
                       ) : (
-                        <span class="choice-label">{label}</span>
+                        <Plain tag="span" class="choice-label" text={label} rxText={rxText} marks={rxMarks.get(`${q.id}:label${i}`)} />
                       )}
-                      {editing && desc ? (
+                      {descField ? (
                         <OptionField class="choice-desc" label={`Edit the description of “${o}”`} value={shownDesc ?? ''} onValue={(v) => setEdit(q, i, { desc: v })} kept={!!drafts} {...focusOf(i)} />
                       ) : (
-                        shownDesc && <span class="choice-desc">{shownDesc}</span>
+                        shownDesc && <Plain tag="span" class="choice-desc" text={shownDesc} rxText={rxText} marks={rxMarks.get(`${q.id}:desc${i}`)} />
                       )}
                     </span>
                   </label>
@@ -2604,10 +2715,8 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
         return (
           <fieldset key={q.id} class={previews ? 'question question-previews' : 'question'} disabled={!open || busy}>
             <legend>
-              {(q.header || q.required) && (
-                <span class="question-header">{[q.header, q.required && 'required'].filter(Boolean).join(' · ')}</span>
-              )}
-              <span class="question-text">{q.text}</span>
+              {header && <Plain tag="span" class="question-header" text={header} rxText={rxText} marks={rxMarks.get(`${q.id}:header`)} />}
+              <Plain tag="span" class="question-text" text={q.text} rxText={rxText} marks={rxMarks.get(`${q.id}:text`)} />
             </legend>
             {previews && beside !== undefined ? (
               <div class="question-split" onMouseLeave={() => unpoint(q)}>

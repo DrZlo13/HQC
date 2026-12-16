@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Reactions to pieces of an agent's text (SPEC 0.303): the text counted as Markdown builds it and
+// Reactions to pieces of a text of the feed (SPEC 0.303): the text counted as Markdown builds it and
 // as the DOM walk counts it, the marks and chips on the pieces, the panel at the selection, the
 // reaction sent with its quote, and its line in the feed.
 
@@ -356,12 +356,10 @@ describe('in the chat', () => {
     expect(panel()).toBeNull();
   });
 
-  it('is not shown for a user\'s message, a text across two messages, a text being written, a selection without a letter or digit, nor where the chat has no input', async () => {
+  it('is not shown for a text across two messages, a text being written, a selection without a letter or digit, nor where the chat has no input', async () => {
     geometry();
     const { app } = setup();
     await mount(app);
-    await select(textNode('Run the tests', '.msg-user'), 0, 3);
-    expect(panel(), 'user bubble').toBeNull();
     await selectRange([textNode('All tests pass.'), 4], [textNode('Another message entirely.'), 5]);
     await act(async () => void (await sleep(300)));
     expect(panel(), 'two messages').toBeNull();
@@ -432,6 +430,356 @@ describe('in the chat', () => {
     expect($('.rx-line .msg-sending')).not.toBeNull();
     expect($('.msg-pending .msg-bubble')).toBeNull();
     expect(root.querySelector('.msg-agent .rx-tint')!.textContent).toBe('tests');
+  });
+
+  describe('on any text of the feed (SPEC 0.360)', () => {
+    const fixture = (name: string, side: 'asker' | 'helper') =>
+      (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', name), 'utf8'))[side] as unknown[]).map((e) => parseEvent(e));
+    const call = (seq: number, callId: string, tool: string, args: object) =>
+      ev('event.tool.call', seq, (e) => (e.payload = { call_id: callId, tool, args_preview: JSON.stringify(args) }));
+    const result = (seq: number, callId: string, text: string, patch: (p: any) => void = () => {}) =>
+      ev('event.tool.result', seq, (e) => ((e.payload = { call_id: callId, result_preview: text, error: false }), patch(e.payload)));
+    /** The text node of `scope` that holds `part`, and where in it `part` starts and ends. */
+    const within = (part: string, scope = '.feed'): [Node, number, number] => {
+      const w = document.createTreeWalker($(scope)!, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const i = n.textContent!.indexOf(part);
+        if (i >= 0) return [n, i, i + part.length];
+      }
+      throw new Error(`no text with «${part}»`);
+    };
+    const pick = async (part: string, scope?: string) => {
+      const [node, from, to] = within(part, scope);
+      await selectRange([node, from], [node, to]);
+      return reactionTarget($('.chat'));
+    };
+
+    it('takes a piece of the owner\'s own message', async () => {
+      geometry();
+      const { app, api } = setup();
+      await mount(app);
+      await select(textNode('Run the tests', '.msg-user'), 0, 3);
+      expect(panel()).not.toBeNull();
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ seq: 1, quote: 'Run', at: 0, len: 3 });
+      expect($('.msg-user .msg-text .rx-tint')!.textContent).toBe('Run');
+    });
+
+    it('takes a piece of a message sent to another session, counted in its text, and tints it there', async () => {
+      geometry();
+      const { app, api } = setup({ history: fixture('t51-exchange.json', 'asker') });
+      await mount(app);
+      expect($('.relay-out [data-rx-text]')).not.toBeNull();
+      const [node, from, to] = within('checking', '.relay-out');
+      await select(node, from, to);
+      expect(panel()).not.toBeNull();
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ seq: 6, quote: 'checking', at: quoteKey('Hi! This is esp/session-4, we are ').length, len: 8 });
+      expect($('.relay-out .rx-tint')!.textContent).toBe('checking');
+    });
+
+    it('takes the reply of another session and a send that went with a reply, each by its own event, and no selection across them', async () => {
+      const { app } = setup({ history: fixture('t51-reply-send.json', 'helper') });
+      await mount(app);
+      const reply = await pick('don', '.relay-out');
+      expect([reply?.seq, reply?.quote]).toEqual([5, 'don']);
+      const joined = await pick('fix', '.relay-out');
+      expect([joined?.seq, joined?.quote, joined?.at]).toEqual([3, 'fix', 0]);
+      const [d, df] = within('done', '.relay-out');
+      const [f, , ft] = within('fixed', '.relay-out');
+      await selectRange([d, df], [f, ft]);
+      expect(reactionTarget($('.chat')), 'across the reply and its send').toBeNull();
+    });
+
+    describe('with several texts in one element', () => {
+      const MAIN = 'Main reply text.';
+      const SENT = 'Joined send text.';
+      const asked = [
+        said(1, 'Ask it'),
+        call(2, 'k1', 'mcp__hqc__hqc_ask', { session: 'other/one', text: 'Question?' }),
+        result(3, 'k1', '', (p) => (p.result_preview = JSON.stringify({ from: 'other/one', reply: `${MAIN}\n\n--- sent with hqc_send while answering ---\n${SENT}` }))),
+      ];
+
+      it('takes the text the selection starts in, counting in it alone', async () => {
+        const { app } = setup({ history: asked });
+        await mount(app);
+        expect(root.querySelectorAll('.relay-in [data-rx-text]').length).toBe(2);
+        const second = await pick('send', '.relay-in .relay-sep ~ .text');
+        // The two texts are one run: the first one's letters and digits count in `at`.
+        expect([second?.seq, second?.quote, second?.at]).toEqual([3, 'send', quoteKey(MAIN).length + quoteKey('Joined ').length]);
+        const first = await pick('reply', '.relay-in');
+        expect([first?.seq, first?.at]).toEqual([3, quoteKey('Main ').length]);
+        // From the line between them: the first text after the start.
+        const [sep] = within('sent with hqc_send while answering', '.relay-in');
+        const [text, , end] = within('Joined', '.relay-in .relay-sep ~ .text');
+        await selectRange([sep, 0], [text, end]);
+        const bridged = reactionTarget($('.chat'));
+        expect([bridged?.quote, bridged?.at]).toEqual(['Joined', quoteKey(MAIN).length]);
+        // Out of the first text into the second one: no piece.
+        const [one] = within('Main', '.relay-in');
+        await selectRange([one, 2], [text, end]);
+        expect(reactionTarget($('.chat')), 'across the texts').toBeNull();
+      });
+
+      it('draws a mark in the text where its place says, else where its piece stands nearest to its place', async () => {
+        const react = (seq: number, quote: string, at: number, own: number) => reacted(own, { ...REACTION, seq, quote, at, len: quoteKey(quote).length });
+        // "text" stands in both texts: at its place in the second, then at no place (the first).
+        const history = [...asked, react(3, 'Joined', 0, 4), react(3, 'text', quoteKey(MAIN).length + quoteKey('Joined send ').length, 5), react(3, 'reply', 99, 6)];
+        const { app } = setup({ history });
+        await mount(app);
+        const [main, sent] = [...root.querySelectorAll<HTMLElement>('.relay-in [data-rx-text]')];
+        expect([...main.querySelectorAll('.rx-tint')].map((t) => t.textContent)).toEqual(['reply']);
+        expect([...sent.querySelectorAll('.rx-tint')].map((t) => t.textContent)).toEqual(['Joined', 'text']);
+        expect(root.querySelectorAll('.relay-in .rx-chip').length).toBe(3);
+        expect(domKey(main)).toBe(quoteKey(MAIN));
+        expect(domKey(sent)).toBe(quoteKey(SENT));
+      });
+    });
+
+    it('goes from the line of a reaction to the piece in the text it is in: a sent message, the second text of a reply, a result', async () => {
+      const set: Record<string, Range[]> = {};
+      vi.stubGlobal('CSS', { highlights: { set: (n: string, h: { ranges: Range[] }) => (set[n] = h.ranges), delete: () => {} } });
+      vi.stubGlobal('Highlight', class { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } });
+      Element.prototype.scrollIntoView = () => {};
+      const react = (seq: number, quote: string, at: number, own: number) => reacted(own, { ...REACTION, seq, quote, at, len: quoteKey(quote).length });
+      const history = [
+        said(1, 'Ask it'),
+        call(2, 'k1', 'mcp__hqc__hqc_ask', { session: 'other/one', text: 'Question?' }),
+        result(3, 'k1', '', (p) => (p.result_preview = JSON.stringify({ from: 'other/one', reply: 'Main reply text.\n\n--- sent with hqc_send while answering ---\nJoined send text.' }))),
+        call(4, 'b1', 'Bash', { command: 'ls' }),
+        result(5, 'b1', 'listing of files'),
+        react(3, 'Joined', 0, 6),
+        react(5, 'files', quoteKey('listing of ').length, 7),
+        react(2, 'Question', 0, 8),
+      ];
+      const { app } = setup({ history });
+      await mount(app);
+      const frags = [...root.querySelectorAll<HTMLElement>('.rx-frag')];
+      expect(frags.length).toBe(3);
+      for (const [i, within_] of [
+        [0, '.relay-in .relay-sep ~ .text'],
+        [1, '.tool-row-body'],
+        [2, '.relay-out'],
+      ] as const) {
+        await act(async () => void $('.tool-group-head')?.click());
+        await act(async () => void frags[i].click());
+        const range = set['quote-jump'].at(-1)!;
+        expect(range.toString(), String(i)).toBe(['Joined', 'files', 'Question'][i]);
+        expect(range.startContainer.parentElement!.closest(within_), String(i)).not.toBeNull();
+      }
+    });
+
+    describe('where a piece is drawn when an event has more than one place for it', () => {
+      const react = (seq: number, quote: string, at: number, own: number) => reacted(own, { ...REACTION, seq, quote, at, len: quoteKey(quote).length });
+
+      it('counts an owner\'s message with a quote in the middle as one text: the second of two equal words, after the quote, is the one tinted', async () => {
+        const { app } = setup({ history: [said(1, 'see foo\n> quoted\nfoo again'), react(1, 'foo', quoteKey('see foo').length, 2)] });
+        await mount(app);
+        const tints = [...root.querySelectorAll('.msg-user .msg-text .rx-tint')];
+        expect(tints.map((t) => t.textContent)).toEqual(['foo']);
+        expect(tints[0].previousSibling!.textContent, 'after the quote, not "see "').toBe('\n');
+        expect(tints[0].nextElementSibling!.className).toBe('rx-chips');
+        // The same count as the DOM walk makes over the message.
+        expect(domKey($('.msg-text')!)).toBe(quoteKey('see foo' + 'foo again'));
+      });
+
+      it('draws an agent\'s mark on a peer message whose quote holds Markdown marks the text does not show, where its place says', async () => {
+        const list = '1. Run tests\n2. Fix bug';
+        const history = [
+          ev('event.peer.message', 2, (e) => {
+            e.payload = { from_session_id: 's2', from: 'hqc/session-9', text: list, mode: 'send' };
+            delete e.delivery;
+          }),
+          ev('event.agent.reaction', 3, (e) => (e.payload = { seq: 2, from_session_id: 's9', from: 'hqc/session-1', emoji: '👍', quote: list, at: 0, len: quoteKey('Run tests Fix bug').length })),
+        ];
+        const { app } = setup({ history });
+        await mount(app);
+        expect($('.relay-in .rx-tint'), 'tinted').not.toBeNull();
+        expect($('.relay-in .rx-chip')!.textContent).toBe('👍');
+      });
+
+      // The question's and the first option's letters and digits, before the second option.
+      const ASKED_AT = quoteKey('Merge the branch?').length + quoteKey('Merge').length;
+      const asked = (...marks: ReturnType<typeof reacted>[]) => [
+        ev('event.clarify.request', 2, (e) => {
+          e.payload = {
+            request_id: 'req-9',
+            questions: [{ id: 'q1', text: 'Merge the branch?', options: ['Merge', 'Merge and delete it'] }],
+          };
+        }),
+        ...marks,
+      ];
+
+      it('draws a mark in the option where its piece stands at its place, not in the question or the option that has the same word at the same place of its own', async () => {
+        const { app } = setup({ history: asked(react(2, 'Merge', ASKED_AT, 3)) });
+        await mount(app);
+        const labels = [...root.querySelectorAll<HTMLElement>('.choice-label')];
+        expect(labels.map((l) => [...l.querySelectorAll('.rx-tint')].map((t) => t.textContent))).toEqual([[], ['Merge']]);
+        // The question's own text starts with "Merge" too: the piece stands after it.
+        expect(root.querySelector('.question-text .rx-tint')).toBeNull();
+      });
+
+      it('puts the tint and the jump in the same text when the count has drifted: the occurrence nearest to its place, in both', async () => {
+        const set: Record<string, Range[]> = {};
+        vi.stubGlobal('CSS', { highlights: { set: (n: string, h: { ranges: Range[] }) => (set[n] = h.ranges), delete: () => {} } });
+        vi.stubGlobal('Highlight', class { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } });
+        Element.prototype.scrollIntoView = () => {};
+        const { app } = setup({ history: asked(react(2, 'Merge', ASKED_AT, 3)) });
+        await mount(app);
+        // Picking the first option turns it into a field: its letters leave the count.
+        await act(async () => void root.querySelectorAll<HTMLInputElement>('label.choice input')[0].click());
+        const labels = [...root.querySelectorAll<HTMLElement>('label.choice')];
+        expect(labels[0].querySelector('input[type="text"], textarea'), 'the first option is a field now').not.toBeNull();
+        expect(root.querySelector('.question-text .rx-tint'), 'not in the question').toBeNull();
+        expect([...labels[1].querySelectorAll('.rx-tint')].map((t) => t.textContent)).toEqual(['Merge']);
+        await act(async () => void $('.rx-frag')!.click());
+        const range = set['quote-jump'].at(-1)!;
+        expect(range.toString()).toBe('Merge');
+        expect(range.startContainer.parentElement!.closest('label.choice'), 'the jump is in the same option').toBe(labels[1]);
+      });
+
+      it('takes a piece selected in the second option for that option, counting in it alone', async () => {
+        const { app } = setup({ history: asked() });
+        await mount(app);
+        const [node, from, to] = within('Merge', '.choice:nth-of-type(2) .choice-label');
+        await selectRange([node, from], [node, to]);
+        const t = reactionTarget($('.chat'));
+        // The question's letters and digits and the first option's come before it.
+        expect([t?.seq, t?.quote, t?.at]).toEqual([2, 'Merge', ASKED_AT]);
+      });
+
+      it('goes from the line of the reaction to the option it stands in', async () => {
+        const set: Record<string, Range[]> = {};
+        vi.stubGlobal('CSS', { highlights: { set: (n: string, h: { ranges: Range[] }) => (set[n] = h.ranges), delete: () => {} } });
+        vi.stubGlobal('Highlight', class { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } });
+        Element.prototype.scrollIntoView = () => {};
+        const { app } = setup({ history: asked(react(2, 'Merge', ASKED_AT, 3)) });
+        await mount(app);
+        await act(async () => void $('.rx-frag')!.click());
+        const range = set['quote-jump'].at(-1)!;
+        expect(range.toString()).toBe('Merge');
+        expect(range.startContainer.parentElement!.closest('.choice')!.textContent).toContain('and delete it');
+      });
+    });
+
+    it('takes the error text and the text of a result as the two texts of one holder, counted as one run', async () => {
+      const history = [
+        said(1, 'Go'),
+        call(2, 'b1', 'Bash', { command: 'ls' }),
+        result(3, 'b1', 'listing failed halfway', (p) => ((p.error = true), (p.error_text = 'Exit code one'))),
+      ];
+      const { app } = setup({ history });
+      await mount(app);
+      await act(async () => void $('.tool-group-head')!.click());
+      expect(root.querySelectorAll('.tool-row-body [data-rx-seq="3"]').length, 'one holder').toBe(1);
+      const err = await pick('code', '.error-text');
+      const res = await pick('failed', 'pre[data-rx-text="3"]');
+      expect([err?.seq, err?.quote, err?.at]).toEqual([3, 'code', quoteKey('Exit ').length]);
+      expect([res?.seq, res?.quote, res?.at]).toEqual([3, 'failed', quoteKey('Exit code one').length + quoteKey('listing ').length]);
+      const [a, af] = within('code', '.error-text');
+      const [b, , bt] = within('failed', 'pre[data-rx-text="3"]');
+      await selectRange([a, af], [b, bt]);
+      expect(reactionTarget($('.chat')), 'across the two').toBeNull();
+    });
+
+    it('draws the mark of a piece of the result in the result and not in the error text that has the same word at the same place', async () => {
+      const history = [
+        said(1, 'Go'),
+        call(2, 'b1', 'Bash', { command: 'ls' }),
+        result(3, 'b1', 'Exit again', (p) => ((p.error = true), (p.error_text = 'Exit code one'))),
+        reacted(4, { ...REACTION, seq: 3, quote: 'Exit', at: quoteKey('Exit code one').length, len: 4 }),
+      ];
+      const { app } = setup({ history });
+      await mount(app);
+      await act(async () => void $('.tool-group-head')!.click());
+      expect($('.error-text .rx-tint')).toBeNull();
+      expect($('pre[data-rx-text="3"] .rx-tint, .rx-chips-line .rx-chip'), 'in the result, as a chip after the block').not.toBeNull();
+    });
+
+    describe('the lines of the feed that are text', () => {
+      const react = (seq: number, quote: string, at: number, own: number) => reacted(own, { ...REACTION, seq, quote, at, len: quoteKey(quote).length });
+
+      it('draws a mark on a piece of a goal\'s reason in the reason, not in its words that have the same word at the same place', async () => {
+        const words = 'Goal could not be achieved';
+        const goal = ev('event.system.goal', 2, (e) => (e.payload = { code: 'goal', text: words, goal: { condition: 'c', state: 'failed', reason: 'Goal check says the kiln is cold' } }));
+        const { app } = setup({ history: [said(1, 'Go'), goal, react(2, 'Goal', quoteKey(words).length, 3)] });
+        await mount(app);
+        const tints = [...root.querySelectorAll('.line-goal-failed .rx-tint')];
+        expect(tints.map((t) => t.textContent)).toEqual(['Goal']);
+        expect(tints[0].closest('.goal-reason'), 'in the reason').not.toBeNull();
+        // And a selection in the reason counts the words before it.
+        const t = await pick('kiln', '.goal-reason');
+        expect([t?.seq, t?.at]).toEqual([2, quoteKey(words).length + quoteKey('Goal check says the ').length]);
+      });
+
+      it('takes a piece of the detail of a status error and of the message of an approver\'s answer', async () => {
+        const status = ev('event.status', 2, (e) => (e.payload = { state: 'error', detail: 'Hub says the kiln is cold' }));
+        const answer = ev('event.approval.response.approver', 3, (e) => {
+          e.payload.message = 'Denied because the kiln is cold';
+          delete e.payload.stopped;
+        });
+        const { app } = setup({ history: [said(1, 'Go'), status, answer] });
+        await mount(app);
+        const s = await pick('kiln', '.line-status');
+        expect([s?.seq, s?.quote, s?.at]).toEqual([2, 'kiln', quoteKey('Hub says the ').length]);
+        const a = await pick('kiln', '.line-approval');
+        expect([a?.seq, a?.quote, a?.at]).toEqual([3, 'kiln', quoteKey('Denied because the ').length]);
+      });
+    });
+
+    it('draws the mark of a reply with one text and a formula in its quote, as the jump finds it', async () => {
+      const history = [
+        said(1, 'Ask it'),
+        call(2, 'k1', 'mcp__hqc__hqc_ask', { session: 'other/one', text: 'Question?' }),
+        result(3, 'k1', '', (p) => (p.result_preview = JSON.stringify({ from: 'other/one', reply: 'The sum $x^2$ here.' }))),
+        // The quote holds the formula's letters, which the text's count leaves out.
+        reacted(4, { ...REACTION, seq: 3, quote: 'sum x^2', at: quoteKey('The ').length, len: quoteKey('sum x^2').length }),
+      ];
+      const { app } = setup({ history });
+      await mount(app);
+      expect($('.relay-in .rx-tint'), 'tinted').not.toBeNull();
+    });
+
+    it('does not toggle an option when a drag that selected some of its text ends in a click on its label', async () => {
+      const { app } = setup({
+        history: [
+          ev('event.clarify.request', 2, (e) => {
+            e.payload = { request_id: 'req-9', questions: [{ id: 'q1', text: 'Merge the branch?', options: ['Merge', 'Merge and delete it'] }] };
+          }),
+        ],
+      });
+      await mount(app);
+      const click = () => {
+        const e = new MouseEvent('click', { bubbles: true, cancelable: true });
+        [...root.querySelectorAll<HTMLElement>('label.choice')][1].querySelector('.choice-label')!.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      const [node, from, to] = within('delete', 'label.choice:nth-of-type(2)');
+      await selectRange([node, from], [node, to]);
+      expect(click(), 'a selection inside the label').toBe(true);
+      await selectRange([textNode('Merge', '.choice'), 0], [textNode('Merge', '.choice'), 3]);
+      // The click of a choice (it turns the option into a field of its own, as a choice does).
+      expect(click(), 'a selection in another option: the click is a choice').toBe(false);
+    });
+
+    it('takes the arguments and the result of a call, each by its own event', async () => {
+      geometry();
+      const history = [said(1, 'Go'), call(2, 'b1', 'Bash', { command: 'ls kiln-notes' }), result(3, 'b1', 'listing of files')];
+      const { app, api } = setup({ history });
+      await mount(app);
+      await act(async () => void $('.tool-group-head')!.click());
+      const args = await pick('kiln', '[data-rx-text="2"]');
+      expect([args?.seq, args?.quote]).toEqual([2, 'kiln']);
+      const [node, from, to] = within('listing', '[data-rx-text="3"]');
+      await selectRange([node, from], [node, to]);
+      const shown = reactionTarget($('.chat'));
+      expect([shown?.seq, shown?.quote, shown?.at]).toEqual([3, 'listing', 0]);
+      await select(node, from, to);
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ seq: 3, quote: 'listing' });
+      // A block of text is not cut into tinted pieces: the chip stands after it.
+      expect($('.tool-row-body .rx-chips-line .rx-chip')!.textContent).toBe('👍');
+    });
   });
 
   describe('on a thinking and on a subagent\'s report', () => {
@@ -555,17 +903,13 @@ describe('in the chat', () => {
       expect($('.fold-text .rx-tint')!.textContent).toBe('report');
     });
 
-    it('is not shown on the head of the end card, nor on a result of another tool', async () => {
+    it('is not shown on the head of the end card', async () => {
       geometry();
-      const { app } = setup({ history: [said(1, 'Go'), call(2, 'a1', 'Agent', { description: 'Check the kiln' }), note(3, REPORT, 'a1'), call(4, 'b1', 'Bash', { command: 'ls' }), result(5, 'b1', 'listing of files')] });
+      const { app } = setup({ history: [said(1, 'Go'), call(2, 'a1', 'Agent', { description: 'Check the kiln' }), note(3, REPORT, 'a1')] });
       await mount(app);
       await act(async () => void $('.subagent-end .subagent-head')!.click());
       await select(textNode('Check the kiln'), 0, 5);
       expect(panel(), 'the head').toBeNull();
-      // Open, so the run's rows and their results are in the DOM.
-      await act(async () => void $('.tool-group-head')!.click());
-      expect($('.tool-group .tool-row'), 'the run is open').not.toBeNull();
-      expect($('.tool-group [data-rx-seq]'), 'a Bash call').toBeNull();
     });
     describe('its line, from a reaction on a thinking or a subagent\'s report', () => {
       const highlights = () => {

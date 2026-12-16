@@ -5,7 +5,7 @@
 import type { HqcEvent } from '../proto';
 import { handoverRequest, type Timeline } from '../timeline';
 import { askResult, besideImages, callArgs, foregroundEnd, hqcTool, peerArgs } from './feed';
-import { keyChars, placePiece, quoteKey } from './keychars';
+import { keyChars, placeInTexts, quoteKey } from './keychars';
 import { KEY_LEFT_OUT } from './reactions';
 import { LEFT_OUT, withoutQuoteLines } from './selection';
 
@@ -20,7 +20,7 @@ export interface QuoteKeys {
   full: string;
   first?: string;
   /** A reaction's piece: where it stands among the letters and digits of its event's text (the
-   *  walk of `KEY_LEFT_OUT`), by the rule of `placePiece`; the first occurrence of `full` would
+   *  walk of `KEY_LEFT_OUT`), by the rule of `placeInTexts`; the first occurrence of `full` would
    *  be the wrong one when the quote is in the text more than once. */
   piece?: { at: number; len: number };
 }
@@ -165,19 +165,13 @@ export function quoteClick(e: MouseEvent, feed: HTMLElement): QuoteClick | undef
   return { keys: { full, first: lead && lead !== full ? lead : undefined }, before: seq === undefined ? undefined : Number(seq) };
 }
 
-/** The range of the quoted text in the DOM of `block`: its whole key, else its first
- *  paragraph's, over the text that is there (not what `LEFT_OUT` names, nor the owner's quotes: an earlier
- *  message that quoted the same text has it in its own text, not in its quote). A reaction's piece
- *  (`keys.piece`) of the event `seq` is looked for in that event's text (`data-rx-text`) alone: the
- *  block may hold more (the head of a card, the text of other events of a folded run). */
-function quoteRange(block: HTMLElement, keys: QuoteKeys, seq?: number): Range | undefined {
+/** The letters and digits of the text under `root`, each with the text node and place it stands
+ *  in, over what `skip` does not name. */
+function keyedText(root: HTMLElement, skip: (el: Element) => boolean): { chars: { node: Text; at: number; len: number }[]; all: string } {
   const chars: { node: Text; at: number; len: number }[] = [];
   let all = '';
-  const root = keys.piece && seq !== undefined ? block.querySelector<HTMLElement>(`[data-rx-text="${seq}"]`) : block;
-  if (!root) return undefined;
-  const walk = block.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) =>
-      n instanceof Element && (keys.piece ? n.matches(KEY_LEFT_OUT) : n.matches(LEFT_OUT) || n.matches('.msg-quote')) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  const walk = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n instanceof Element && skip(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     if (!(n instanceof Text)) continue;
@@ -186,10 +180,30 @@ function quoteRange(block: HTMLElement, keys: QuoteKeys, seq?: number): Range | 
       chars.push({ node: n, at, len });
     }
   }
+  return { chars, all };
+}
+
+/** The range of the quoted text in the DOM of `block`: its whole key, else its first
+ *  paragraph's, over the text that is there (not what `LEFT_OUT` names, nor the owner's quotes: an earlier
+ *  message that quoted the same text has it in its own text, not in its quote). A reaction's piece
+ *  (`keys.piece`) of the event `seq` is looked for in that event's text (`data-rx-text`) alone: the
+ *  block may hold more (the head of a card, the text of other events of a folded run); the
+ *  several texts it has are one run of letters and digits. */
+function quoteRange(block: HTMLElement, keys: QuoteKeys, seq?: number): Range | undefined {
+  // The texts the key is looked for in, and their letters and digits as one run.
+  let texts: ReturnType<typeof keyedText>[];
+  if (keys.piece && seq !== undefined) {
+    // The event's texts are one run, as `reactionTarget` counts them.
+    const roots = [...block.querySelectorAll<HTMLElement>(`[data-rx-text="${seq}"]`)];
+    if (!roots.length) return undefined;
+    texts = roots.map((r) => keyedText(r, (n) => n.matches(KEY_LEFT_OUT)));
+  } else texts = [keyedText(block, keys.piece ? (n) => n.matches(KEY_LEFT_OUT) : (n) => n.matches(LEFT_OUT) || n.matches('.msg-quote'))];
+  const chars = texts.flatMap((t) => t.chars);
+  const all = texts.map((t) => t.all).join('');
   const found: [number, number][] = [];
   if (keys.piece) {
-    const at = placePiece(all, keys.piece.at, keys.piece.len, keys.full);
-    if (at) found.push(at);
+    const at = placeInTexts(texts.map((t) => t.all), keys.piece.at, keys.piece.len, keys.full);
+    if (at) found.push([at.from, at.from + at.len]);
   } else {
     for (const key of [keys.full, keys.first]) {
       const i = key ? all.indexOf(key) : -1;

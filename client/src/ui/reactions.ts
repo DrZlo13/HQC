@@ -1,18 +1,20 @@
-// Reactions to pieces of an agent's text (SPEC 0.303): the owner selects a piece and presses one
-// of the emoji of their own list. This file finds what the selection is (a piece of the text of one
-// event that takes reactions, where in that text), what the marks on the pieces say, and where the
+// Reactions to pieces of the text of the feed (SPEC 0.303, 0.360): the owner selects a piece and
+// presses one of the emoji of their own list. This file finds what the selection is (a piece of
+// the text of one event, where in that text), what the marks on the pieces say, and where the
 // panel of the emoji stands.
 
 import type { AgentReactionOn, ReactionOn } from '../timeline';
-import { keyCount, quoteKey } from './keychars';
+import { keyCount, placeInTexts, quoteKey } from './keychars';
 import { formatTime } from './labels';
-import type { TextMark } from './Markdown';
+import { markdownKey, type TextMark } from './Markdown';
 import { LEFT_OUT, selectedText } from './selection';
+import type { ChatActions } from './cards';
 
 /** What the count of letters and digits in the text of an event leaves out, as the count `Markdown`
  *  makes (`markdownKey`) does: what is not text of the event, the chips of the reactions among it
- *  (`LEFT_OUT`), a formula, and the note a copied path shows for a moment. */
-export const KEY_LEFT_OUT = `${LEFT_OUT}, .md-math, .md-path-note`;
+ *  (`LEFT_OUT`), a formula, the note a copied path shows for a moment, and the owner's quote in the
+ *  middle of a message (its text is the quoted one's). */
+export const KEY_LEFT_OUT = `${LEFT_OUT}, .md-math, .md-path-note, .msg-quote`;
 
 /** How many letters and digits stand in the text of `md` (the text root of an event) before the
  *  point `(node, offset)`: the `at` of a piece that starts there. */
@@ -50,6 +52,41 @@ export interface ReactionTarget {
 
 const elementOf = (n: Node) => (n instanceof Element ? n : n.parentElement);
 
+/** The texts of `holder` (an element with `data-rx-seq`) that are its own, in the order they
+ *  stand: those whose nearest holder it is, not those of a holder nested in it (a send that goes
+ *  with a reply). The holder itself when it is a text. */
+export function ownTextParts(holder: HTMLElement): HTMLElement[] {
+  return [holder, ...holder.querySelectorAll<HTMLElement>('[data-rx-text]')].filter(
+    (p) => p.hasAttribute('data-rx-text') && p.closest('[data-rx-seq]') === holder,
+  );
+}
+
+/** The marks of a holder that has several texts, split among them (in the order they are drawn;
+ *  `md`: drawn as Markdown, else as they are). The texts are one run of letters and digits, as
+ *  `reactionTarget` counts them: a mark goes to the text its piece is placed in (`placeInTexts`,
+ *  `at` counted from that text's start); a mark with no `key` (a reaction to the whole message)
+ *  goes to the first text, and one that fits nowhere is dropped. When one text only has any
+ *  text, it gets every mark as it is. */
+export function splitMarks(marks: readonly TextMark[] | undefined, texts: readonly { text: string; md?: boolean }[]): (TextMark[] | undefined)[] {
+  const out: (TextMark[] | undefined)[] = texts.map(() => undefined);
+  if (!marks?.length) return out;
+  const filled = texts.flatMap((t, i) => (t.text ? [i] : []));
+  if (filled.length === 1) {
+    out[filled[0]] = [...marks];
+    return out;
+  }
+  const keys = texts.map((t) => (t.md ? markdownKey(t.text) : quoteKey(t.text)));
+  for (const m of marks) {
+    if (!m.key) {
+      if (filled.length) (out[filled[0]] ??= []).push(m);
+      continue;
+    }
+    const at = placeInTexts(keys, m.at, m.len, m.key);
+    if (at) (out[at.text] ??= []).push(at.at === m.at ? m : { ...m, at: at.at });
+  }
+  return out;
+}
+
 /** Whether `range` holds no text of an event: nothing, or only what `LEFT_OUT` names (the time of
  *  the next message, between the end of this one's text and the start of that one). */
 function bare(range: Range): boolean {
@@ -59,28 +96,34 @@ function bare(range: Range): boolean {
   return !box.textContent?.trim();
 }
 
-/** The selection in `scope` (the chat) as a target: wholly inside the open text (`data-rx-text`) of
- *  one element of the feed that takes reactions (`data-rx-seq`: an agent message, a stored
- *  thinking, a subagent's report; not the text being written, a room's post, the owner's
- *  message), with a letter or digit in it. A selection that runs out of the text with nothing
- *  selected there (a triple click ends at the start of what follows) is cut at the text's end.
- *  Null when it is none. */
+/** The selection in `scope` (the chat) as a target: wholly inside one open text (`data-rx-text`)
+ *  of one element of the feed that takes reactions (`data-rx-seq`: an agent's message or
+ *  thinking, the owner's message, a message to or from another session, a call's arguments or
+ *  result, ...; not the text being written, a room's post, a message not stored yet), with a
+ *  letter or digit in it. Of the several texts a holder has (`ownTextParts`) it is the one the
+ *  selection starts in, or the first after the start when what is before it is no text (the time,
+ *  the head of a message); `at` counts the letters and digits of all its texts before the piece,
+ *  as one run. A selection that runs out of the text with nothing selected there (a
+ *  triple click ends at the start of what follows) is cut at the text's end. Null when it is none. */
 export function reactionTarget(scope: HTMLElement | null): ReactionTarget | null {
   const sel = scope?.ownerDocument.getSelection();
   if (!scope || !sel || sel.isCollapsed || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
   const holder = elementOf(range.startContainer)?.closest<HTMLElement>('[data-rx-seq]');
-  const md = holder?.querySelector<HTMLElement>('[data-rx-text]');
-  if (!holder || !md || !scope.contains(holder)) return null;
+  if (!holder || !scope.contains(holder)) return null;
   // A folded block keeps its text in the DOM, off the screen.
   if (holder instanceof HTMLDetailsElement && !holder.open) return null;
   const seq = Number(holder.dataset.rxSeq);
   if (!Number.isInteger(seq) || seq < 0) return null;
+  const parts = ownTextParts(holder);
+  const md =
+    parts.find((p) => p.contains(range.startContainer)) ??
+    parts.find((p) => p.compareDocumentPosition(range.startContainer) & Node.DOCUMENT_POSITION_PRECEDING);
+  if (!md) return null;
   const clip = range.cloneRange();
   const doc = md.ownerDocument;
   if (!md.contains(range.startContainer)) {
     // Before the text (the time): fine when none of it is selected.
-    if (!(md.compareDocumentPosition(range.startContainer) & Node.DOCUMENT_POSITION_PRECEDING)) return null;
     const out = doc.createRange();
     out.setStart(range.startContainer, range.startOffset);
     out.setEnd(md, 0);
@@ -98,10 +141,20 @@ export function reactionTarget(scope: HTMLElement | null): ReactionTarget | null
   if (clip.collapsed) return null;
   const quote = selectedText(scope, clip);
   if (!quote || !quoteKey(quote)) return null;
-  const at = keysBefore(md, clip.startContainer, clip.startOffset);
-  const len = keysBefore(md, clip.endContainer, clip.endOffset) - at;
+  // The texts of the holder are one run: those before this one count in `at`.
+  const before = parts.slice(0, parts.indexOf(md)).reduce((n, p) => n + keysBefore(p, p, p.childNodes.length), 0);
+  const at = before + keysBefore(md, clip.startContainer, clip.startOffset);
+  const len = keysBefore(md, clip.endContainer, clip.endOffset) - (at - before);
   return len > 0 ? { range: clip, seq, quote, at, len } : null;
 }
+
+/** The `data-rx-seq` of an element whose open text takes reactions (reactions.ts): where the chat
+ *  has an input, for an event that is stored. */
+export const reactable = (actions: ChatActions, seq: number | undefined) => (actions.react && seq !== undefined ? seq : undefined);
+
+/** Whether a text that is all there is of the event at `seq` is its own holder (`Markdown`'s and
+ *  `Plain`'s `rxHolder`). */
+export const takesReactions = (actions: ChatActions, seq: number | undefined) => reactable(actions, seq) !== undefined;
 
 /** A mark's tooltip: what the emoji says (nothing, on a reaction stored before the list had
  *  meanings), and when. */
@@ -132,6 +185,24 @@ export function agentTextMarks(on: readonly AgentReactionOn[]): TextMark[] {
     emoji: r.reaction.emoji,
     title: agentMarkTitle(r),
   }));
+}
+
+/** The marks the owner's reactions on the text of the event at `seq` draw in it (SPEC 0.303). */
+export function ownMarks(actions: ChatActions, seq: number | undefined): TextMark[] | undefined {
+  const on = seq === undefined ? [] : actions.timeline.reactionsOn(seq);
+  return on.length ? textMarks(on) : undefined;
+}
+
+/** The marks of the agents' reactions on the text of the event at `seq` (SPEC 0.311). */
+export function agentMarks(actions: ChatActions, seq: number | undefined): TextMark[] | undefined {
+  const rx = seq === undefined ? [] : actions.timeline.agentReactionsOn(seq);
+  return rx.length ? agentTextMarks(rx) : undefined;
+}
+
+/** The marks of the owner's reactions and the agents' on one text; none when there are none. */
+export function allMarks(...lists: (readonly TextMark[] | undefined)[]): TextMark[] | undefined {
+  const all = lists.flatMap((l) => l ?? []);
+  return all.length ? all : undefined;
 }
 
 /** What the panel needs to know to be placed: the selection's rectangles (those a line of text

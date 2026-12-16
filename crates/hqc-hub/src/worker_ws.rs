@@ -103,9 +103,10 @@ pub enum StartState {
 pub struct SessConn {
     pub start: StartState,
     pub inflight: HashSet<Uuid>,
-    /// Inputs the owner is taking back: a `session.withdraw` of each is outstanding. Handed
-    /// again by nobody meanwhile (`delivery::kick` skips them like `inflight`), and a second
-    /// take-back of one is refused (SPEC 0.219).
+    /// Inputs the owner is taking back, or a Stop takes back (a note of a permission mode
+    /// switch): a `session.withdraw` of each is outstanding. Handed again by nobody meanwhile
+    /// (`delivery::kick` skips them like `inflight`), and a second take-back of one is refused
+    /// (SPEC 0.219).
     pub withdrawing: HashSet<Uuid>,
     /// The session's newest record time the mirror last read from the database
     /// (`mirror::follow`).
@@ -1123,7 +1124,21 @@ pub(crate) fn runtime_title(t: &str) -> Option<String> {
 }
 
 async fn on_ack(app: &AppState, conn: &Arc<WorkerConn>, id: &str, a: Ack) -> anyhow::Result<()> {
-    let reply = conn.st.lock().await.replies.remove(id);
+    // The reply of a cut turn stays registered until `mode_cut` has stored the note, so that a
+    // Stop in between finds it; every other one is taken up front.
+    let reply = {
+        let mut st = conn.st.lock().await;
+        match st.replies.get(id) {
+            Some(Reply::ModeCut {
+                session_id,
+                user_id,
+            }) if a.turn_cut => Some(Reply::ModeCut {
+                session_id: *session_id,
+                user_id: *user_id,
+            }),
+            _ => st.replies.remove(id),
+        }
+    };
     match reply {
         Some(Reply::Start { session_id }) => delivery::on_start_ok(app, conn, session_id).await,
         Some(Reply::Input {
@@ -1146,7 +1161,7 @@ async fn on_ack(app: &AppState, conn: &Arc<WorkerConn>, id: &str, a: Ack) -> any
         Some(Reply::ModeCut {
             session_id,
             user_id,
-        }) if a.turn_cut => crate::api::mode_cut(app, session_id, user_id).await,
+        }) if a.turn_cut => crate::api::mode_cut(app, conn, id, session_id, user_id).await,
         // A switch that cut no turn needs no note.
         Some(Reply::ModeCut { .. }) => Ok(()),
         // The outcome comes as `workspace.created`.

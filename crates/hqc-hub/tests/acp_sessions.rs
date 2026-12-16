@@ -463,6 +463,148 @@ async fn a_stop_after_the_switch_leaves_no_note_for_the_late_ack() {
     hub.finish().await;
 }
 
+/// The delivery state of event `event_id`.
+async fn delivery_of(hub: &TestHub, event_id: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT delivery FROM events WHERE event_id = $1")
+        .bind(event_id.parse::<uuid::Uuid>().unwrap())
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap()
+}
+
+/// An ACP session whose mode was switched during its turn, the worker having cut the turn: the
+/// note is with the worker, which has not acked it. Returns the session and the note's event id.
+async fn session_with_a_note_the_worker_holds(
+    hub: &TestHub,
+    w: &mut FakeWorker,
+    pid: &str,
+    ws: &str,
+) -> (String, String) {
+    let sid = session_in_a_turn(
+        hub,
+        w,
+        pid,
+        ws,
+        json!({"runtime": "acp", "acp_agent": "agy"}),
+    )
+    .await;
+    switch_mode(hub, &sid, "allow_all").await;
+    let f = w.expect("session.permission_mode").await;
+    w.reply(&f["id"], "ack", json!({"turn_cut": true})).await;
+    let input = next_of(w, "session.input").await;
+    let note_id = input["payload"]["event_id"].as_str().unwrap().to_string();
+    (sid, note_id)
+}
+
+/// SPEC 0.369 (§17.2): a Stop after the worker's `ack {turn_cut}` takes back the note the agent has
+/// not taken: the worker, which holds it, is asked to let go of it (`session.withdraw`) before
+/// `session.stop`, so the note starts no turn after the Stop.
+#[tokio::test]
+async fn a_stop_takes_back_the_note_the_worker_holds() {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let (sid, note_id) = session_with_a_note_the_worker_holds(&hub, &mut w, &pid, &ws).await;
+    let path = format!("/api/sessions/{sid}/stop");
+    let answer = async {
+        let f = w.expect("session.withdraw").await;
+        assert_eq!(f["payload"]["event_id"], note_id);
+        w.reply(
+            &f["id"],
+            "result",
+            json!({"request_id": f["id"], "withdrawn": true}),
+        )
+        .await;
+        w.expect("session.stop").await;
+    };
+    let ((s, r), ()) = tokio::join!(hub.post(&path, json!({})), answer);
+    assert_eq!((s, r["sent"].as_bool()), (200, Some(true)), "{r}");
+    assert_eq!(
+        delivery_of(&hub, &note_id).await.as_deref(),
+        Some("withdrawn")
+    );
+    hub.finish().await;
+}
+
+/// A worker that does not let go of the note (the agent took it already, or an `error`) does not
+/// hold the Stop back: it answers `sent`, `session.stop` follows the `session.withdraw`, and the
+/// note stays.
+async fn a_stop_the_worker_does_not_let_the_note_go_for(answer: &str, payload: Value) {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let (sid, note_id) = session_with_a_note_the_worker_holds(&hub, &mut w, &pid, &ws).await;
+    let path = format!("/api/sessions/{sid}/stop");
+    let reply = async {
+        let f = w.expect("session.withdraw").await;
+        assert_eq!(f["payload"]["event_id"], note_id);
+        let mut payload = payload;
+        payload["request_id"] = f["id"].clone();
+        w.reply(&f["id"], answer, payload).await;
+        w.expect("session.stop").await;
+    };
+    let ((s, r), ()) = tokio::join!(hub.post(&path, json!({})), reply);
+    assert_eq!((s, r["sent"].as_bool()), (200, Some(true)), "{r}");
+    assert_eq!(
+        delivery_of(&hub, &note_id).await.as_deref(),
+        Some("pending")
+    );
+    hub.finish().await;
+}
+
+#[tokio::test]
+async fn a_stop_goes_on_when_the_worker_says_the_agent_took_the_note() {
+    a_stop_the_worker_does_not_let_the_note_go_for("result", json!({"withdrawn": false})).await;
+}
+
+#[tokio::test]
+async fn a_stop_goes_on_when_the_worker_refuses_to_give_the_note_back() {
+    a_stop_the_worker_does_not_let_the_note_go_for(
+        "error",
+        json!({"code": "worker_busy", "message": "busy", "retryable": true}),
+    )
+    .await;
+}
+
+/// A note the hub has not handed to the worker yet is withdrawn on the hub at a Stop, and the
+/// worker is never given it.
+#[tokio::test]
+async fn a_stop_takes_back_the_note_the_hub_has_not_handed() {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let sid = session_in_a_turn(
+        &hub,
+        &mut w,
+        &pid,
+        &ws,
+        json!({"runtime": "acp", "acp_agent": "agy"}),
+    )
+    .await;
+    let note_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO events (event_id, session_id, seq, ts, author, type, payload, delivery)
+         SELECT gen_random_uuid(), $1, COALESCE(max(seq), 0) + 1, now(), '{\"kind\": \"system\"}',
+                'user.message', '{\"text\": \"note\", \"artifact_ids\": [], \"mode_note\": true}',
+                'pending'
+         FROM events WHERE session_id = $1 RETURNING event_id",
+    )
+    .bind(sid.parse::<uuid::Uuid>().unwrap())
+    .fetch_one(&hub.app.db)
+    .await
+    .unwrap();
+    let (s, r) = hub
+        .post(&format!("/api/sessions/{sid}/stop"), json!({}))
+        .await;
+    assert_eq!((s, r["sent"].as_bool()), (200, Some(true)), "{r}");
+    let rest = w.within(std::time::Duration::from_millis(500)).await;
+    assert!(
+        rest.iter().all(|f| f["type"] != "session.input"),
+        "{rest:?}"
+    );
+    assert_eq!(
+        delivery_of(&hub, &note_id.to_string()).await.as_deref(),
+        Some("withdrawn")
+    );
+    hub.finish().await;
+}
+
 /// The note names the mode the session has when the ack comes: a second switch that cut
 /// nothing (Ask, back from Auto) is the mode the note says.
 #[tokio::test]

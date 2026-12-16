@@ -2244,6 +2244,8 @@ async fn change_approver(
             permission_mode: PermissionMode::Ask,
             approver: id.is_some(),
             decider: db::is_approver(&app.db, s.id).await?,
+            // Only a Claude Code session has an approver, and Claude Code applies a mode at once,
+            // in the turn that runs.
             restart_turn: false,
         },
     );
@@ -2256,36 +2258,67 @@ async fn change_approver(
     Ok(())
 }
 
-/// The worker stopped the turn running at a permission mode switch (`ack {turn_cut}` to
-/// `session.permission_mode`, SPEC 0.363): the note that starts the next turn in the session's
-/// mode now is stored as the owner's, `user_id`'s, and the hub's own open requests of the
-/// session other than the runtime's are cancelled as a Stop's are.
+/// The worker stopped the turn running at a permission mode switch (`ack {turn_cut}` to the
+/// frame `frame_id` of `session.permission_mode`, SPEC 0.363): the note that starts the next turn
+/// in the session's mode now is stored as the owner's, `user_id`'s, and the hub's own open
+/// requests of the session other than the runtime's are cancelled as a Stop's are.
+///
+/// The frame's reply is still registered when this runs and is dropped only after the note is
+/// stored, under the connection's lock: a Stop ([`stop_session`]) that comes before finds the
+/// reply and drops it, one that comes after finds the note, so one of them always sees the other.
+/// With the reply gone by then, the note is taken back here and nothing starts.
 pub(crate) async fn mode_cut(
     app: &AppState,
+    conn: &crate::worker_ws::WorkerConn,
+    frame_id: &str,
     session_id: Uuid,
     user_id: Uuid,
 ) -> anyhow::Result<()> {
-    let Some(s) = db::session(&app.db, session_id).await? else {
+    let note = store_mode_note(app, session_id, user_id).await;
+    let overtaken = conn.st.lock().await.replies.remove(frame_id).is_none();
+    let Some(note) = note? else {
         return Ok(());
+    };
+    if overtaken {
+        // Another delivery of the session may have handed the note meanwhile: it stays with the
+        // worker, as a handed note a Stop cannot get back does.
+        if !withdraw_unhanded(app, session_id, note.event_id).await? {
+            tracing::info!(%session_id, event_id = %note.event_id, "a Stop came before the mode note was stored, and the note was handed already");
+        }
+        return Ok(());
+    }
+    delivery::kick(app, session_id, false).await;
+    cancel_hub_requests(app, session_id).await?;
+    Ok(())
+}
+
+/// The pending note after a permission mode switch, in the session's mode now; `None` for a
+/// session that is gone.
+async fn store_mode_note(
+    app: &AppState,
+    session_id: Uuid,
+    user_id: Uuid,
+) -> anyhow::Result<Option<db::EventRow>> {
+    let Some(s) = db::session(&app.db, session_id).await? else {
+        return Ok(None);
     };
     let mode = s
         .permission_mode
         .as_deref()
         .and_then(PermissionMode::parse)
         .unwrap_or(PermissionMode::Ask);
-    events::store_hub_event(
-        app,
-        &s,
-        user_author(user_id),
-        "user.message",
-        json!({"text": mode_note(mode), "artifact_ids": [], "mode_note": true}),
-        None,
-        Some("pending"),
-    )
-    .await?;
-    delivery::kick(app, session_id, false).await;
-    cancel_hub_requests(app, session_id).await?;
-    Ok(())
+    Ok(Some(
+        events::store_hub_event(
+            app,
+            &s,
+            user_author(user_id),
+            "user.message",
+            json!({"text": mode_note(mode), "artifact_ids": [], "mode_note": true}),
+            None,
+            Some("pending"),
+        )
+        .await?,
+    ))
 }
 
 /// The input that starts the turn after a permission mode switch cut one (SPEC 0.363): the
@@ -2903,25 +2936,31 @@ pub async fn withdraw(
     not_system(&s)?;
     driven_from_hqc(&s)?;
     own_waiting_input(&app, &s, event_id).await?;
-    match db::mark_input_withdrawn(&app.db, event_id, true).await? {
-        Some(row) => {
-            delivery::notify_delivery(&app, &row);
-            app.session_changed(id);
-        }
-        None => {
-            // Handed, or the agent took it, or it was taken back since the check above.
-            own_waiting_input(&app, &s, event_id).await?;
-            let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) else {
-                return Err(ApiError::Conflict(
-                    "worker_offline",
-                    "the worker holds this message; try again when it is connected".into(),
-                ));
-            };
-            // The clients are told by the task that settles the answer.
-            ask_and_withdraw(&app, &conn, id, event_id).await?;
-        }
+    if !withdraw_unhanded(&app, id, event_id).await? {
+        // Handed, or the agent took it, or it was taken back since the check above.
+        own_waiting_input(&app, &s, event_id).await?;
+        let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) else {
+            return Err(ApiError::Conflict(
+                "worker_offline",
+                "the worker holds this message; try again when it is connected".into(),
+            ));
+        };
+        // The clients are told by the task that settles the answer.
+        ask_and_withdraw(&app, &conn, id, event_id).await?;
     }
     Ok(Json(json!({"withdrawn": true})))
+}
+
+/// Withdraw the pending input `event_id` of session `id` on the hub alone and tell the clients;
+/// `false` when it is not pending or the hub handed it to a worker, which then has to let go of
+/// it ([`ask_and_withdraw`]).
+async fn withdraw_unhanded(app: &AppState, id: Uuid, event_id: Uuid) -> sqlx::Result<bool> {
+    let Some(row) = db::mark_input_withdrawn(&app.db, event_id, true).await? else {
+        return Ok(false);
+    };
+    delivery::notify_delivery(app, &row);
+    app.session_changed(id);
+    Ok(true)
 }
 
 /// Ask the worker of `conn` to let go of the handed input `event_id` and withdraw it when it
@@ -3003,7 +3042,8 @@ pub async fn input_now(
 /// `stopped`. The runtime's (approvals, questions) are the worker's to close: it cancels those
 /// of the interrupted turn when the turn ends, and a background subagent's stay open, since the
 /// subagent goes on (SPEC §8.1, since 0.161). With no worker connected the hub cancels them too.
-/// Of a room, its agents' turns (SPEC §7.1.1).
+/// A note of a permission mode switch that waits for the agent is taken back first, which may
+/// wait for the worker's answer ([`stop_session`]). Of a room, its agents' turns (SPEC §7.1.1).
 pub async fn stop(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -3020,12 +3060,13 @@ pub async fn stop(
     Ok(Json(json!({ "sent": sent })))
 }
 
-/// Stop of session `s`: its open requests other than the runtime's cancelled with `stopped`,
-/// `session.stop` to its worker, and the runtime's approvals and questions cancelled too only
-/// when the worker is not connected (a connected worker keeps those of background subagents
-/// open, SPEC §10.1); `true` when the frame went out. `quiet` (the owner's own Stop, since 0.231)
-/// asks the worker to write what waited into the agent's history without a turn; a pause's stop
-/// does not.
+/// Stop of session `s`: the notes of a permission mode switch that wait for the agent taken back
+/// ([`take_back_mode_notes`], which may wait for the worker's answer), its open requests other
+/// than the runtime's cancelled with `stopped`, `session.stop` to its worker, and the runtime's
+/// approvals and questions cancelled too only when the worker is not connected (a connected
+/// worker keeps those of background subagents open, SPEC §10.1); `true` when the frame went out.
+/// `quiet` (the owner's own Stop, since 0.231) asks the worker to write what waited into the
+/// agent's history without a turn; a pause's stop does not.
 pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) -> ApiResult<bool> {
     // A turn cut for a mode switch that this Stop overtakes gets no note: the agent stays
     // stopped.
@@ -3034,6 +3075,7 @@ pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) ->
             !matches!(r, crate::worker_ws::Reply::ModeCut { session_id, .. } if *session_id == s.id)
         });
     }
+    take_back_mode_notes(app, s).await?;
     let runtime_requests = cancel_hub_requests(app, s.id).await?;
     let sent = send_to_worker(
         app,
@@ -3049,6 +3091,26 @@ pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) ->
         }
     }
     Ok(sent)
+}
+
+/// A Stop takes back the notes of a permission mode switch the agent has not taken (SPEC 0.363),
+/// so that they do not start a turn after it: one the hub has not handed to the worker is
+/// withdrawn on the hub, one it handed is asked back from the worker, and the answer is awaited
+/// (up to the worker request timeout) so that the `session.withdraw` goes before `session.stop`
+/// on the connection. A note the agent took already stays. A refusal, a timeout or no connection
+/// leaves a handed note with the worker; it is only logged and the Stop goes on.
+async fn take_back_mode_notes(app: &AppState, s: &SessionRow) -> ApiResult<()> {
+    for event_id in db::waiting_mode_notes(&app.db, s.id).await? {
+        if withdraw_unhanded(app, s.id, event_id).await? {
+            continue;
+        }
+        if let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) {
+            if let Err(e) = ask_and_withdraw(app, &conn, s.id, event_id).await {
+                tracing::info!(session_id = %s.id, %event_id, error = %e, "the mode note was not taken back at the Stop");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Cancels the session's open requests other than the runtime's (`approval`, `clarify`) with

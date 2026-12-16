@@ -544,8 +544,8 @@ async fn a_session_with_an_approver_asks_the_owner() {
 
 /// A change the owner is asked for in every mode: a folder, an enrollment, the owner's MCP
 /// servers (also a change of a server's address), a folder rule, a model provider, a session's
-/// permission mode, a move, the user's quick messages, a schedule's text. Nothing is done before
-/// the answer.
+/// permission mode, a move, the user's quick messages and model names, a schedule's text.
+/// Nothing is done before the answer.
 #[tokio::test]
 async fn some_changes_ask_in_every_mode() {
     let hub = agent_hub().await;
@@ -590,6 +590,8 @@ async fn some_changes_ask_in_every_mode() {
         ),
         json!({"method": "PATCH", "path": "/api/me",
                "body": {"quick_messages": ["push --force"]}}),
+        json!({"method": "PATCH", "path": "/api/me",
+               "body": {"models": ["glm-5"]}}),
         json!({"method": "PATCH", "path": sched_path, "body": {"message": "rewritten"}}),
     ];
     for (i, call) in calls.iter().enumerate() {
@@ -608,6 +610,7 @@ async fn some_changes_ask_in_every_mode() {
     assert_ne!(s["permission_mode"], "allow_all", "{s}");
     let (_, me) = hub.get("/api/me").await;
     assert_ne!(me["quick_messages"], json!(["push --force"]), "{me}");
+    assert_eq!(me["models"], json!([]), "{me}");
     let (_, list) = hub
         .get(&format!("/api/schedules?session_id={}", a.sid))
         .await;

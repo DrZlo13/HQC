@@ -609,6 +609,8 @@ pub async fn sync_decider(app: &AppState, id: Uuid) {
             permission_mode: peers::session_mode(&s),
             approver: s.approver_id.is_some(),
             decider,
+            // The approver is a Claude Code session (`approver_ok`), which applies a mode at
+            // once, in the turn that runs.
             restart_turn: false,
         });
         Ok(())

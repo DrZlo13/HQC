@@ -865,10 +865,12 @@ select.input {
 .rail-hit .rail-glyph {
   font: 700 12px var(--sans);
 }
-.rail-hit.is-archived {
+.rail-hit.is-archived,
+.phone-project.is-archived {
   opacity: 0.65;
 }
-.rail-hit mark {
+.rail-hit mark,
+.phone-project mark {
   background: var(--accent-soft);
   color: var(--accent-text);
   border-radius: 2px;
@@ -2499,6 +2501,24 @@ select.input {
 
 .sessions-phone .search input {
   font-size: 16px;
+}
+
+/* The project search above the first screen's list: it lines up with the rows' 16 px padding. */
+.sessions-phone .phone-find {
+  flex: none;
+  margin: 8px 16px 6px;
+}
+
+/* What follows the field is at least as high as the list's box, so the field can be scrolled
+   out of sight however short the list is. Scroll anchoring is off: a group that appears at the
+   top (Needs you) comes into view under the hidden field, as on iOS Safari, which has no
+   anchoring, instead of being kept above the visible top. */
+.phone-home-list {
+  flex: none;
+  min-height: 100%;
+}
+.sessions-phone.phone-home .session-scroll {
+  overflow-anchor: none;
 }
 
 .sessions-phone .session-scroll {

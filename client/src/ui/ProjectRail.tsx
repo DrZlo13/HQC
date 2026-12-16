@@ -29,6 +29,36 @@ export function matchName(name: string, query: string): [string, string, string]
   return i < 0 ? null : [name.slice(0, i), name.slice(i, i + q.length), name.slice(i + q.length)];
 }
 
+/** A project the search found, with its name cut at the match. */
+export interface ProjectHit {
+  p: Project;
+  m: [string, string, string];
+}
+
+/** The projects whose shown name holds `query`: those on the bar in its order, then the
+ *  archived ones once something is typed. */
+export function projectHits(app: AppState, query: string): ProjectHit[] {
+  return [...app.sortedProjects(), ...(query.trim() ? [...app.archivedProjects.values()] : [])]
+    .map((p) => ({ p, m: matchName(projectName(p), query) }))
+    .filter((h): h is ProjectHit => !!h.m);
+}
+
+/** How many projects the search looks through: those on the bar and the archived ones. */
+export function projectTotal(app: AppState): number {
+  return app.sortedProjects().length + app.archivedProjects.size;
+}
+
+/** A hit's name with the matched part marked. */
+export function MarkedName({ m }: { m: ProjectHit['m'] }) {
+  return (
+    <>
+      {m[0]}
+      {m[1] && <mark>{m[1]}</mark>}
+      {m[2]}
+    </>
+  );
+}
+
 /** How many times faster than its 18 s lap (the CSS) the stripe around a working project runs
  *  at `rate` output tokens per second: twice at 40, about 2.8 times at 100, at most 6 (a lap
  *  in 3 s). */
@@ -279,13 +309,7 @@ export function ProjectRail({ app }: { app: AppState }) {
     return () => removeEventListener('keydown', key);
   }, [app]);
 
-  // The matches: the projects on the bar, then the archived ones once something is typed.
-  const live = app.sortedProjects();
-  const hits = searching
-    ? [...live, ...(query.trim() ? [...app.archivedProjects.values()] : [])]
-        .map((p) => ({ p, m: matchName(projectName(p), query) }))
-        .filter((h): h is { p: Project; m: [string, string, string] } => !!h.m)
-    : [];
+  const hits = searching ? projectHits(app, query) : [];
   const at = Math.min(sel, hits.length - 1);
   const openHit = (p: Project) => {
     closeSearch();
@@ -322,7 +346,7 @@ export function ProjectRail({ app }: { app: AppState }) {
       />
       {query.trim() && (
         <span class="rail-find-count">
-          {hits.length} of {live.length + app.archivedProjects.size}
+          {hits.length} of {projectTotal(app)}
         </span>
       )}
     </label>
@@ -343,9 +367,7 @@ export function ProjectRail({ app }: { app: AppState }) {
             <ProjectGlyph p={p} />
           </span>
           <span class="rail-name">
-            {m[0]}
-            {m[1] && <mark>{m[1]}</mark>}
-            {m[2]}
+            <MarkedName m={m} />
           </span>
           {p.archived_at && <span class="rail-tag">archived</span>}
         </a>

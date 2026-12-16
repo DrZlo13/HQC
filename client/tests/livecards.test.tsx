@@ -587,7 +587,7 @@ describe('the home screen', () => {
     for (const view of ['projects', 'sessions'] as const) {
       app.setPhoneView(view);
       const el = await mount(<PhoneHome app={app} />);
-      const groups = [...el.querySelectorAll('.session-scroll > .session-group')];
+      const groups = [...el.querySelectorAll('.phone-home-list > .session-group')];
       expect(groups[0].classList.contains('group-livecards')).toBe(true);
       expect(groups[0].querySelector('.group-label')!.textContent).toBe('Live cards');
       expect(groups[0].querySelector('.group-count')!.textContent).toBe('2');
@@ -602,7 +602,7 @@ describe('the home screen', () => {
     }
     app.setPhoneView('projects');
     const el = await mount(<PhoneHome app={app} />);
-    const order = [...el.querySelectorAll('.session-scroll > .session-group')].map((g) => g.className);
+    const order = [...el.querySelectorAll('.phone-home-list > .session-group')].map((g) => g.className);
     expect(order[0]).toContain('group-livecards');
     expect(order.slice(1).some((c) => c.includes('group-favorites'))).toBe(true);
   });

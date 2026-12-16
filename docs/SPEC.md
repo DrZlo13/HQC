@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.362, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
+Version 0.363, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -806,7 +806,7 @@ the client renders only them. The "source" column is the component that produces
 
 | type | payload | source |
 |---|---|---|
-| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `trigger_id?` (since 0.354: the `/clear` and the text of a run of that `SessionTrigger`, and the reminder to save its memory, §16; the client marks the message "trigger"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of a text of the feed, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (since 0.360 any event of the session; before, an `agent.message` and, since 0.330, an `agent.thinking`, a `system task_notification` or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them), `moved?` (since 0.340: `{wake}` on the hub's note of a move to another worker or of its failure, §8.1; it goes first among the waiting inputs, before a Resume note, and with `wake: false` without a turn, as a `quiet` input) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub on a trigger run (§16, since 0.354: authored by the owner, with the trigger's `chain`, §3); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a move to another worker (§8.1, since 0.340: authored by the owner, with the chain of the agent's turn for its own move, none from the window); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); mirror — prompts from the Claude Code transcript (§9.1) |
+| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `trigger_id?` (since 0.354: the `/clear` and the text of a run of that `SessionTrigger`, and the reminder to save its memory, §16; the client marks the message "trigger"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of a text of the feed, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (since 0.360 any event of the session; before, an `agent.message` and, since 0.330, an `agent.thinking`, a `system task_notification` or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them), `moved?` (since 0.340: `{wake}` on the hub's note of a move to another worker or of its failure, §8.1; it goes first among the waiting inputs, before a Resume note, and with `wake: false` without a turn, as a `quiet` input), `mode_note?` (since 0.363: `true` on the hub's note after a permission mode switch stopped a turn of an ACP agent or Codex, stored on the worker's `ack {turn_cut: true}`, §5.2, §6, §17.2; absent otherwise) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub on a trigger run (§16, since 0.354: authored by the owner, with the trigger's `chain`, §3); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a move to another worker (§8.1, since 0.340: authored by the owner, with the chain of the agent's turn for its own move, none from the window); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); hub on the worker's `ack {turn_cut: true}` to a permission mode switch (§6, since 0.363: authored by the owner who switched, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
 | `agent.delta` | `text`, `reset?` (since 0.161: `true` when the runtime abandoned the attempt that wrote the text so far, which the hub and the client drop, and (since 0.208) the thinking being written with it, §6, §8.1; `text` is then empty; absent when false), `thinking?` (since 0.208: `true` for a piece of the agent's thinking being written, not of its answer; absent when false; §6, §8.1) | adapter; transport only, not written to the database |
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, long_run_notes?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `long_run_notes` (since 0.362) on a row the worker sends long-run notes about (§8.1: a subagent's and a command's that it watches, with `long_run_note` not 0; not a Monitor's, a wakeup's, a cron job's, a task the CLI runs in the foreground or a subagent of a running subagent): `true` while the worker tells the agent the task runs long, `false` once the owner turned that off for the task (`session.long_run_notes`, §5.3); absent on every other row and from an older worker, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind`, `stoppable` and (a command's) `long_run_notes?`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
@@ -1195,6 +1195,10 @@ Hub → worker:
   inputs quiet only after `session.stop {quiet: true}` or for a `session.input {quiet: true}`, and
   only a hub of 0.231 (0.303 for the second) sends those, so an older hub never meets
   `ack {quiet}`.
+  Since 0.363 `ack {turn_cut: true}` to a `session.permission_mode` with `restart_turn` (§5.3)
+  says the worker stopped the running turn for the switch; the hub then stores the note that
+  starts the next turn (§6, §17.2). Any other ack to that frame is a plain `ack`, and the hub
+  stores nothing.
   After `hello` the hub sends `session.start` with `mode: resume` to every session
   of this worker that has a `pending` input, an open `approval`/`clarify` or an answer to a request
   not yet acknowledged by the worker; after the `ack` to it — the unacknowledged answers, then the
@@ -1549,14 +1553,18 @@ MCP calls (worker → hub → worker):
   on a replacement (`hqc_card` `replaces`, §7), on archiving and deleting the session, and to
   every `card.state` of a card the hub does not take (§4). Acked at once, also for a card the
   worker does not run.
-- `session.permission_mode` {session_id, permission_mode, approver?} → `ack` (since 0.42, T38) —
+- `session.permission_mode` {session_id, permission_mode, approver?, restart_turn?} → `ack {turn_cut?}` (since 0.42, T38) —
   the user switched the session's mode (§6). The worker decides as for `session.start` (`auto` only
   with `allow_auto`, `allow_all` only with `allow_all`, no `auto` on a provider); a running agent switches at once,
   also mid-turn (Claude Code: §8.1), a stopped one starts in the mode; a session the worker
   has not started is only acked (the next `session.start` carries the mode). The hub sends it
   when the worker is connected and
   otherwise relies on `session.start`; a `session.start` for a running agent whose mode differs
-  switches it too. Since 0.300 both frames carry `approver: true` (absent when false) for a
+  switches it too. Since 0.363 `restart_turn: true` (absent when false) says the switch came during
+  a turn of an ACP agent or Codex, which take a mode only with their next turn: the worker stops
+  that turn as a plain `session.stop` does, when the runtime keeps the turn's mode, holds every
+  input back until the turn has ended and acks `{turn_cut: true}`; any other ack means it stopped
+  nothing (§17.2). Since 0.300 both frames carry `approver: true` (absent when false) for a
   session whose requests an approver decides (§10.1): the runtime still runs in
   `permission_mode` (`ask`), and the worker marks each `approval.request` with `approver_mode`
   (§4); a change of the flag alone is a
@@ -2602,7 +2610,11 @@ the rest is marked "later"):
   header names the model the last turn used, or the stored one when the session was switched to
   another model since (an alias `opus` matches `claude-opus-…`). `permission_mode` in `PATCH`:
   `permission_mode` switches the session's mode and sends the worker `session.permission_mode`
-  (§5.3); `auto` and `allow_all` only for a session with a worker (`403`, as for
+  (§5.3); since 0.363 that frame carries `restart_turn: true` when the mode changes while the
+  session's turn is open, it is not paused, it is no agent of a room and its runtime is `acp` or
+  `codex`, and on the worker's `ack {turn_cut: true}` the hub stores a `user.message` note
+  (`mode_note: true`, authored by the owner, pending, delivered at once) and cancels the
+  session's own open requests as a Stop does (§17.2); `auto` and `allow_all` only for a session with a worker (`403`, as for
   `auto_approve`); the service session: `409 system_session`. The reply carries the stored
   `permission_mode` and the `effective_permission_mode` the worker reported so far; its
   confirmation comes as `session.summary`. Since 0.172 `model`, `permission_mode` or `browser`
@@ -8410,7 +8422,12 @@ has a plan mode of its own beside its permission mode, MiniMax Code). A table th
 error otherwise); a
 mode the table has no id for is not offered (the next lower one is asked for); an agent without
 `modes` is never switched and its own default is taken as Ask. Allow all may come from
-`allow_all_args` at start instead, and is then left only by a restart. The worker reports only
+`allow_all_args` at start instead, and is then left only by a restart: a process started with
+them reports Allow all whatever the agent says it is in (Antigravity CLI 1.5.30 reports
+`default`), and a switch to another mode is an error, so the supervisor restarts it. Antigravity
+CLI takes `session/set_mode` during a turn but applies it from the next `session/prompt` that
+starts a turn (a prompt steered into the running turn does not), so a switch of the mode during
+a turn stops the turn and the agent goes on in a new one (§17.2). The worker reports only
 a mode the agent took (`session.state.permission_mode`): at the start a refused mode falls to
 Ask, set by its id, and a refused Ask fails the start; a switch the agent refuses or cannot make
 while it runs is an error, and the supervisor starts it again in the mode asked for. It
@@ -8421,7 +8438,8 @@ not name counts as Allow all
 mode), and a switch to the mode hqc last set is skipped only while the agent has not moved
 since (until 0.336 a mode reported above the cap of a capped turn stopped the turn,
 `system mode_above_cap`); a switch the running process refuses
-restarts it in the mode asked for (at once when idle, else before the next turn). An agent
+restarts it in the mode asked for (at once when idle, else at the end of the turn that runs,
+the agent's own included). An agent
 without `modes` is assumed to run Ask: hqc sees no mode of it, so its own sandbox and settings
 are the boundary for any mode it moves to by itself. A permission request that names no `kind`
 is ACP's `other`: a card. The model (`session.model`) goes through a config option of category
@@ -8665,7 +8683,8 @@ Ask. The sandbox bounds what runs without a request. Allow all = `never` with `d
 `approvalPolicy`, `approvalsReviewer` and `sandboxPolicy` only when the mode changed
 since the last turn Codex took (a refused `turn/start` leaves them to be sent again), so the user's own sandbox settings (network access) stay; a switch between
 turns is confirmed at once and goes with the next turn, a switch during a turn is refused and the
-supervisor asks again before the next turn.
+supervisor asks again at the end of that turn; the owner's switch during a turn stops that turn
+(`turn/interrupt`) and the agent goes on in a new one in the new mode (§17.2, since 0.363).
 
 Turns: `turn/start` per input (`ack` once sent); `turn/completed` ends it: `completed` → the final
 `agent.message` of the text since the last tool call, `interrupted` → none (an `interrupted`
@@ -8698,7 +8717,9 @@ retry (a failed `turn/completed` follows) are only logged; a `warning` or a `gua
 `deprecationNotice` (sent at each start) only logged; `model/rerouted` is `system model_fallback`
 "<from> → <to>: <reason>", and the turn's `usage` names the model it went to. An input written during a turn goes in by
 `turn/steer` with the running turn's id (`InputAccepted` with `joined`); a refused steer (the
-turn ended, a review or compaction runs) leaves it queued. Stop is `turn/interrupt`. A
+turn ended, a review or compaction runs) leaves it queued. Stop is `turn/interrupt`; if the turn it stopped is still running 10 s later,
+Codex is ended (a turn that began after it, such as a mode switch's continuation, is not that
+turn). A
 `turn/steer` or `turn/interrupt` not answered in 10 s ends the process (T3 Code's wedged
 App Server); the next input starts it again.
 
@@ -10958,6 +10979,36 @@ available: `session.steer` without interrupting. Two users with `write` share th
 Every turn runs in the session's mode (since 0.336; from 0.43 a turn of another session's message
 ran in the lower mode of its chain's cap, T39, T40).
 
+A permission mode the owner switches during a turn of an ACP agent or Codex does not reach that
+turn (the agent applies it from its next one), so since 0.363 the turn is stopped and the work goes
+on in a new turn in the new mode, whichever way the mode moves. The hub does it when `PATCH
+permission_mode` changes the mode of a session whose turn is open, which is not paused, not an
+agent of a room, of runtime `acp` or `codex`: `session.permission_mode` carries `restart_turn:
+true` (§5.3). When the worker stopped the turn it acks `turn_cut: true`, and only then the hub
+stores a `user.message` note and delivers it, so a switch that stopped nothing leaves no note:
+"[hqc] Your permission mode was switched to <Ask | Auto | Allow all> during your
+turn. If this cut a step of your work (it shows as a tool use the user rejected or interrupted),
+that was the switch, not the user: go on with the task from where it stopped." (`mode_note: true`,
+§4); the note names the mode the session has when the ack comes. The worker, once the mode is
+switched (§8.2: a process that cannot take it is restarted with it once no turn runs, the
+runtime's own turn included, so at the end of the turn that was stopped, before any input comes),
+stops the turn as a plain Stop, not the owner's quiet one, when the
+adapter says the turn keeps the mode it began in (`turn_keeps_mode`: ACP and Codex when the turn's
+mode is not the one asked for; Claude Code applies a mode at once and is never stopped). Until
+that turn has ended nothing is written into it or handed to the runtime: an input waits in the
+queue and Send now is `error not_now`; at its end the inputs go in `seq` order (the owner's queued
+ones first, then the note). Nothing is stopped when the mode is the one the session had, no turn is
+open, the session is paused, it is an agent of a room, the worker is away (the mode then comes with
+`session.start`), the runtime applies the mode mid-turn, or an owner's Stop is already ending the
+turn; the worker's ack then has no `turn_cut`. The stop is a plain Stop in the runtime, and on
+`turn_cut` the hub cancels its own open requests of the session as the owner's Stop does (a move,
+a publication, a card, an `hqc_api` call, a secret request: `cancel` with `stopped`); the
+runtime's approvals and questions are the worker's to cancel as the turn ends (§10.1). An
+owner's Stop (also a pause or a room's stop) that comes after the switch and before the ack
+drops the hub's wait for it, so the ack stores no note and the agent stays stopped; so does a
+worker's connection that drops between the cut and the hub taking its ack: the turn stays cut,
+and the owner's next message continues.
+
 Since 0.219 the owner may take a message of theirs back, or send it in at once, while it waits
 for the agent: it shows `queued` or `awaiting delivery` and, beside its Copy button,
 Take back and (only while the session's turn runs) Send now. A message waits in the hub (the
@@ -11648,6 +11699,25 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.362 → 0.363 (a permission mode switched during a turn of an ACP agent or Codex applies at once)
+Owner's report: the "auto" and "allow all" switches did nothing on an Antigravity CLI session. Antigravity CLI
+1.5.30 takes `session/set_mode` during a turn but keeps asking `session/request_permission` until
+that turn ends, and the next `session/prompt` runs in the new mode; its Allow all is only the start
+flag `allow_all_args`, which the worker applies by a restart once no turn runs, and with
+`steer = "prompt"` the owner's messages join the running turn, so it might never end. Codex refuses
+a switch during a turn the same way. Owner's decision: the switch interrupts the step, applies the
+mode (the agent's own for Auto, a restart with the flag for Allow all) and the work goes on as a new
+turn at once. §5.3 `session.permission_mode` carries `restart_turn?` and is answered with `ack {turn_cut?}`; §6
+`PATCH permission_mode` sets `restart_turn` when the session's turn is open and it is an ACP or
+Codex session, not paused, no agent of a room; §17.2 the rule; the worker stops the turn as a plain
+Stop when the adapter says the turn keeps its mode (`Adapter::turn_keeps_mode`), holds inputs and
+Send now until the turn has ended and acks `turn_cut: true`, on which the hub stores the
+`user.message` note (`mode_note`, §4) and cancels its own open requests of the session. A Codex stop
+ends Codex only when the turn it stopped is still the one running after its grace period (§8.6). Also §8.2: a process started with
+`allow_all_args` reports Allow all whatever the agent says (Antigravity CLI 1.5.30 reported
+`default`, so the header showed Ask while it asked nothing), and a switch to another mode is an
+error, so the process is restarted: before, after such a report a switch down was sent to the agent
+and the flagged process was kept. §8.6: Codex.
 ### 0.361 → 0.362 (turn the long-run note off for one task)
 Owner's request: "in cases like this I'd like to be able to turn off this 'check it, it has run
 for an hour' by hand": a watcher meant to run for hours got the note "Background work of this

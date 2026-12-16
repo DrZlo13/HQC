@@ -471,7 +471,7 @@ function FolderForm({
  *  "More"), a modal dialog over the page (Move session), the workers' list above the column's
  *  bottom line, or the session column slid out over the chat (a narrow window: its Esc puts the
  *  column away). */
-const OPEN_POPUP = '[role="menu"], [role="dialog"][aria-modal="true"], .wline-pop, .sidebar-slide';
+export const OPEN_POPUP = '[role="menu"], [role="dialog"][aria-modal="true"], .wline-pop, .sidebar-slide';
 
 function isTyping(el: Element | null): boolean {
   if (!el) return false;
@@ -901,7 +901,6 @@ function SecretCard({ event, actions, sheet }: { event: EventOf<'approval.reques
           asked={asked}
           giveLabel="Give"
           cancelLabel="Decline"
-          escapeCancels={false}
           onGive={(f) => give(p.request_id, f)}
           onCancel={() => deny && run(() => actions.approve(p.request_id, deny.id))}
         />

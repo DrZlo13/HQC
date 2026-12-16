@@ -231,6 +231,10 @@ macro_rules! types {
         v.visit::<crate::frame::WorkspaceKey>();
         v.visit::<crate::frame::WorkspaceKeyDelete>();
         v.visit::<crate::frame::WorkspaceKeyDeleteResult>();
+        v.visit::<crate::frame::VaultListRequest>();
+        v.visit::<crate::frame::VaultListResult>();
+        v.visit::<crate::frame::VaultEntry>();
+        v.visit::<crate::frame::VaultEntryKind>();
         v.visit::<crate::frame::FsStatResult>();
         v.visit::<crate::frame::FsListDirsResult>();
         v.visit::<crate::frame::DirEntry>();

@@ -9,7 +9,9 @@ script), JSON, CSV, HTML, a common archive (zip, gzip, bzip2, tar, 7z, RAR, xz; 
 a folder, which open with the default app of plain text, JSON, HTML, that archive or folders, never
 with an app that claims the file's own type; anything else, and a file whose app would be Terminal or a
 system app that installs or mounts what it opens, is shown in Finder. A right click copies the
-path. The app never opens a second window.
+path. The page can list the private keys in `~/.ssh` (the composer's SSH key tab offers them in a
+menu) and gets the text of one only after the user clicks Give in the app's own alert; nothing else
+of that folder. The app never opens a second window.
 
 The window's title bar is the colour of the page's project bar (of the page itself where the
 client shows none) and holds, after the window buttons, ‹ › (the page's back and forward, as

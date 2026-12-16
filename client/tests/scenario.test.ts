@@ -253,6 +253,15 @@ describe('mock secrets', () => {
     expect(res.status).toBe(400);
     const workers = await api.workers();
     expect(workers[0].session_secrets).toBe(true);
+    expect(workers[0].capabilities?.vault_list).toBe(true);
+  });
+
+  it('lists the Vaultwarden entries, names and ids only', async () => {
+    const me = await api.me();
+    const s = (await api.sessions(me.personal_project_id)).find((x) => x.title === 'Empty session')!;
+    const entries = await api.vaultEntries(s.id);
+    expect(entries.map((e) => e.kind)).toEqual(['secret', 'secret', 'ssh_key']);
+    expect(Object.keys(entries[0]).sort()).toEqual(['folder', 'id', 'kind', 'name', 'user']);
   });
 
   it('gives a vault entry in place of a value, and refuses both or neither', async () => {

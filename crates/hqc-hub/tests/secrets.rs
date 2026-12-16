@@ -684,6 +684,100 @@ async fn a_vault_worker_offers_the_vault_on_a_card_without_an_entry() {
     hub.finish().await;
 }
 
+/// `GET /api/sessions/{id}/vault` asks the worker that lists its Vaultwarden for the entries and
+/// hands them on as they came; a worker that does not list them, or is gone, is a `409`, a
+/// refusal of the worker a `422`, and another owner's session looks like a missing one.
+#[tokio::test]
+async fn the_vault_entries_come_from_the_worker_that_lists_them() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, _, _) =
+        session_with(&hub, true, &["vault", "vault_fields", "vault_list"]).await;
+    let url = format!("/api/sessions/{sid}/vault");
+    let entries = json!([
+        {"id": "id-wifi", "name": "home-wifi", "user": "admin", "folder": "Home", "kind": "secret"},
+        {"id": "id-ssh", "name": "pi-lab", "kind": "ssh_key"},
+    ]);
+    let ((s, v), f) = while_answering(
+        &mut w,
+        "vault.list",
+        json!({"vault_entries": entries}),
+        hub.get(&url),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v, json!({"vault_entries": entries}));
+    assert_eq!(f["payload"].as_object().unwrap().len(), 1, "{f}");
+
+    // The worker refuses (locked vault): 422 with its reason.
+    let locked = json!({"code": "invalid_frame", "retryable": false, "message": "Vaultwarden is locked on this machine and rbw could not unlock it: pinentry cancelled"});
+    let (s, v) = {
+        let req = hub.get(&url);
+        tokio::pin!(req);
+        let f = tokio::select! {
+            _ = &mut req => panic!("answered before vault.list"),
+            f = next_of(&mut w, "vault.list") => f,
+        };
+        w.reply(&f["id"], "error", locked).await;
+        req.await
+    };
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (422, Some("secret_refused")),
+        "{v}"
+    );
+    assert!(v["message"].as_str().unwrap().contains("pinentry"), "{v}");
+
+    // Another owner's session looks like a missing one.
+    assert_eq!(
+        hub.get(&format!("/api/sessions/{}/vault", Uuid::now_v7()))
+            .await
+            .0,
+        404
+    );
+
+    // Offline: 409.
+    w.close().await;
+    let (s, v) = {
+        let mut r = (0, Value::Null);
+        for _ in 0..50 {
+            r = hub.get(&url).await;
+            if r.0 == 409 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        r
+    };
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (409, Some("worker_offline")),
+        "{v}"
+    );
+    hub.finish().await;
+}
+
+/// A worker that reads Vaultwarden but does not list it (an older one), and one without
+/// `session_secrets`, are asked nothing.
+#[tokio::test]
+async fn a_worker_that_does_not_list_the_vault_is_not_asked() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, _, _) = session_with(&hub, true, &["vault", "vault_fields"]).await;
+    let (s, v) = hub.get(&format!("/api/sessions/{sid}/vault")).await;
+    assert_eq!((s, v["error"].as_str()), (409, Some("unavailable")), "{v}");
+    w.expect_silence(std::time::Duration::from_millis(200))
+        .await;
+    hub.finish().await;
+
+    let hub = TestHub::start().await;
+    let (mut w, sid, _, _) =
+        session_with(&hub, false, &["vault", "vault_fields", "vault_list"]).await;
+    let (s, v) = hub.get(&format!("/api/sessions/{sid}/vault")).await;
+    assert_eq!((s, v["error"].as_str()), (409, Some("unavailable")), "{v}");
+    w.expect_silence(std::time::Duration::from_millis(200))
+        .await;
+    hub.finish().await;
+}
+
 #[tokio::test]
 async fn hqc_ssh_keygen_and_the_kept_keys() {
     let hub = TestHub::start().await;

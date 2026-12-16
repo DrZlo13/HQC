@@ -284,11 +284,15 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
     if method == "GET" {
         let excluded = matches!(
             &segs[1..],
-            ["native", ..] | ["ws"] | ["mcp", "oauth", "callback"] | ["artifacts", _, "url"]
+            ["native", ..]
+                | ["ws"]
+                | ["mcp", "oauth", "callback"]
+                | ["artifacts", _, "url"]
+                | ["sessions", _, "vault"]
         );
         if excluded {
             return Err(unavailable(format!(
-                "{what}: this read is not for an agent (a signed link, a socket or a sign-in)"
+                "{what}: this read is not for an agent (a signed link, a socket, a sign-in or the vault)"
             )));
         }
         return Ok(Checked {
@@ -742,13 +746,14 @@ mod tests {
     }
 
     #[test]
-    fn reads_skip_the_links_the_sockets_and_the_sign_ins() {
+    fn reads_skip_the_links_the_sockets_the_sign_ins_and_the_vault() {
         for bad in [
             "/api/artifacts/x/url",
             "/api/mcp/oauth/callback?code=1",
             "/api/ws",
             "/api/native/login",
             "/api/native/x/y",
+            "/api/sessions/x/vault",
         ] {
             assert!(class("GET", bad).is_err(), "{bad}");
         }

@@ -913,6 +913,10 @@ pub enum HubFrame {
     /// Forget one of them (since SPEC 0.147).
     #[serde(rename = "workspace.key_delete")]
     WorkspaceKeyDelete(WorkspaceKeyDelete),
+    /// The entries of the worker's Vaultwarden, by name only, for the owner to pick one for
+    /// `secret.put` with `vault`: answered with `result` [`VaultListResult`].
+    #[serde(rename = "vault.list")]
+    VaultList(VaultListRequest),
     /// The sign-in of the worker's own Claude Code (since SPEC 0.185, §5.3).
     #[serde(rename = "claude.auth")]
     ClaudeAuth(ClaudeAuthRequest),
@@ -1249,6 +1253,7 @@ pub enum ResultBody {
     Secret(SecretPutResult),
     WorkspaceKeys(WorkspaceKeysResult),
     WorkspaceKeyDeleted(WorkspaceKeyDeleteResult),
+    VaultEntries(VaultListResult),
     SubagentHistory(SubagentHistoryResult),
     InputNow(InputNowResult),
     InputWithdrawn(InputWithdrawnResult),
@@ -1733,6 +1738,45 @@ pub struct WorkspaceKeyDelete {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkspaceKeyDeleteResult {
     pub key_deleted: bool,
+}
+
+/// `vault.list {request_id}` -> `result` [`VaultListResult`]: the worker reads its own `rbw`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VaultListRequest {
+    pub request_id: String,
+}
+
+/// The entries of the worker's Vaultwarden: names and ids, never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VaultListResult {
+    pub vault_entries: Vec<VaultEntry>,
+}
+
+/// One entry of the worker's Vaultwarden. `id` is what `secret.put`'s `vault` takes when
+/// two entries share a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VaultEntry {
+    pub id: String,
+    pub name: String,
+    /// The entry's user name, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// The folder the entry lies in, when it lies in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub kind: VaultEntryKind,
+}
+
+/// What the entry is given as: an entry of type SSH Key goes in as an ssh key only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultEntryKind {
+    Secret,
+    SshKey,
 }
 
 /// Result of `fs.stat`. `canonical` is the path with symlinks resolved, present when it
@@ -2624,6 +2668,7 @@ mod tests {
         "secret.put",
         "workspace.keys",
         "workspace.key_delete",
+        "vault.list",
         "claude.auth",
         "claude.login",
         "claude.login_code",
@@ -2898,6 +2943,10 @@ mod tests {
             include_str!("../examples/wire/hub.workspace.key_delete.json"),
         ),
         (
+            "vault.list",
+            include_str!("../examples/wire/hub.vault.list.json"),
+        ),
+        (
             "claude.auth",
             include_str!("../examples/wire/hub.claude.auth.json"),
         ),
@@ -3010,6 +3059,10 @@ mod tests {
         (
             "result",
             include_str!("../examples/wire/worker.result.workspace.key_delete.json"),
+        ),
+        (
+            "result",
+            include_str!("../examples/wire/worker.result.vault.list.json"),
         ),
         (
             "result",
@@ -3162,6 +3215,7 @@ mod tests {
             HubFrame::SecretPut(_) => "secret.put",
             HubFrame::WorkspaceKeys(_) => "workspace.keys",
             HubFrame::WorkspaceKeyDelete(_) => "workspace.key_delete",
+            HubFrame::VaultList(_) => "vault.list",
             HubFrame::ClaudeAuth(_) => "claude.auth",
             HubFrame::ClaudeLogin(_) => "claude.login",
             HubFrame::ClaudeLoginCode(_) => "claude.login_code",
@@ -3724,6 +3778,10 @@ mod tests {
                 include_str!("../examples/wire/worker.result.workspace.key_delete.json"),
             ),
             (
+                include_str!("../examples/wire/hub.vault.list.json"),
+                include_str!("../examples/wire/worker.result.vault.list.json"),
+            ),
+            (
                 include_str!("../examples/wire/hub.session.subagent_history.json"),
                 include_str!("../examples/wire/worker.result.subagent_history.json"),
             ),
@@ -3761,6 +3819,7 @@ mod tests {
                 HubFrame::SessionExport(r) => (&r.request_id, 18),
                 HubFrame::SessionImport(r) => (&r.request_id, 19),
                 HubFrame::SessionDropTranscript(r) => (&r.request_id, 20),
+                HubFrame::VaultList(r) => (&r.request_id, 21),
                 other => panic!("not a request: {other:?}"),
             };
             assert_eq!(&req.id, request_id, "request_id is the frame id");
@@ -3790,6 +3849,7 @@ mod tests {
                 ResultBody::Exported(_) => 18,
                 ResultBody::Imported(_) => 19,
                 ResultBody::Dropped(_) => 20,
+                ResultBody::VaultEntries(_) => 21,
             };
             assert_eq!(got, kind);
         }

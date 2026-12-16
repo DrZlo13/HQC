@@ -1233,6 +1233,9 @@ export type HubFrame = {
   "type": "workspace.key_delete",
   "payload": WorkspaceKeyDelete,
 } | {
+  "type": "vault.list",
+  "payload": VaultListRequest,
+} | {
   "type": "claude.auth",
   "payload": ClaudeAuthRequest,
 } | {
@@ -1800,14 +1803,14 @@ export type RequestList = {
 
 export type RequestResult = {
   request_id: string,
-} & (FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult);
+} & (FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | VaultListResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult);
 
 export type RequestSubagent = {
   task_id: string,
   description: string,
 };
 
-export type ResultBody = FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult;
+export type ResultBody = FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | VaultListResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult;
 
 export type RoomAgent = {
   name?: string | null,
@@ -2344,6 +2347,24 @@ export type UpstreamArtifact = {
 
 export type VapidKey = {
   public_key: string | null,
+};
+
+export type VaultEntry = {
+  id: string,
+  name: string,
+  user?: string | null,
+  folder?: string | null,
+  kind: VaultEntryKind,
+};
+
+export type VaultEntryKind = "secret" | "ssh_key";
+
+export type VaultListRequest = {
+  request_id: string,
+};
+
+export type VaultListResult = {
+  vault_entries: Array<VaultEntry>,
 };
 
 export type Verdict = "deny" | "allow" | "ask";

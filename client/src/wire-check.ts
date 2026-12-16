@@ -184,6 +184,7 @@ export type WireChecks = [
   Ok<Fields<A.ProviderFields, W.ProviderRequest>>,
   // `request_id` is the api call's own argument.
   Ok<Fields<A.SecretFields, W.SecretRequest, 'request_id'>>,
+  Ok<Fields<A.VaultEntry, W.VaultEntry>>,
   Ok<Fields<A.WorkspaceKey, W.WorkspaceKey>>,
   Ok<Fields<A.LimitWindow, W.LimitWindow>>,
   Ok<Fields<A.EnvBinding, W.EnvBinding>>,

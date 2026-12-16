@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // SPEC 0.147 (docs/ITERATION-6.md T59): a secret or an ssh key for the session's agent — the
-// composer's "Secret" (only where the worker takes secrets), the agent's `hqc_secret` card,
+// composer's key mode (only where the worker takes secrets), the agent's `hqc_secret` card,
 // the service line, the workspace's remembered keys on the rules screen. The value goes only
 // into the request: never into the draft, the storage or the feed.
 
@@ -9,7 +9,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ApiError, type Api, type SecretFields } from '../src/api';
+import { ApiError, type Api, type SecretFields, type VaultEntry } from '../src/api';
 import { AppState } from '../src/app';
 import { parseEvent, type EventOf, type HqcEvent, type OpenRequest, type SessionInfo } from '../src/proto';
 import { Timeline } from '../src/timeline';
@@ -17,7 +17,7 @@ import { ChatItems, type ChatActions } from '../src/ui/cards';
 import { Chat } from '../src/ui/Chat';
 import { RequestsScreen } from '../src/ui/requests';
 import { RulesScreen } from '../src/ui/Rules';
-import { secretNameError } from '../src/ui/secrets';
+import { keyIsEncrypted } from '../src/ui/secrets';
 import type { HubSocket } from '../src/ws';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
@@ -58,27 +58,45 @@ const nowhere = (s: string) => {
   }
 };
 
-describe('secret names', () => {
-  it('are what the worker takes', () => {
-    for (const ok of ['WIFI_PASS', 'pi-lab', 'a.b', 'x'.repeat(64)]) expect(secretNameError(ok), ok).toBeNull();
-    for (const bad of ['', '.x', '-x', 'a b', 'a/b', 'x'.repeat(65), 'пароль']) expect(secretNameError(bad), bad).not.toBeNull();
+/** The text of an OpenSSH private key with the cipher `cipher` named in its header. */
+const openSshKey = (cipher: string) => {
+  const magic = 'openssh-key-v1\0';
+  const body = magic + String.fromCharCode(0, 0, 0, cipher.length) + cipher + 'rest-of-the-key';
+  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${btoa(body)}\n-----END OPENSSH PRIVATE KEY-----\n`;
+};
+
+describe('which keys need a passphrase', () => {
+  it('reads the cipher of an OpenSSH key and the header of a PEM', () => {
+    expect(keyIsEncrypted(openSshKey('none'))).toBe(false);
+    expect(keyIsEncrypted(openSshKey('aes256-ctr'))).toBe(true);
+    expect(keyIsEncrypted('-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIF\n-----END ENCRYPTED PRIVATE KEY-----')).toBe(true);
+    expect(keyIsEncrypted('-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB\n\nMIIE\n-----END RSA PRIVATE KEY-----')).toBe(true);
+    expect(keyIsEncrypted('-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----')).toBe(false);
+    expect(keyIsEncrypted('-----BEGIN OPENSSH PRIVATE KEY-----\n!!!\n-----END OPENSSH PRIVATE KEY-----')).toBe(false);
   });
 });
 
-describe('the composer’s Secret', () => {
-  function setup(opts: { secrets?: boolean; fail?: boolean; events?: HqcEvent[] } = {}) {
+describe('the composer’s key mode', () => {
+  const VAULT: VaultEntry[] = [
+    { id: 'id-wifi', name: 'home wifi', user: 'admin', folder: 'Home', kind: 'secret' },
+    { id: 'id-router', name: 'router', user: 'root', kind: 'secret' },
+    { id: 'id-lab', name: 'pi-lab', folder: 'Keys', kind: 'ssh_key' },
+  ];
+  function setup(opts: { secrets?: boolean; vault?: boolean; fail?: boolean; events?: HqcEvent[] } = {}) {
     const api = {
       session: vi.fn(async () => info),
       events: vi.fn(async () => ({ events: [], invalid: [], maxSeq: 0, count: 0 })),
       eventsBefore: vi.fn(async () => ({ events: opts.events ?? [], invalid: [], maxSeq: opts.events?.length ?? 0, minSeq: opts.events ? 1 : undefined, count: opts.events?.length ?? 0 })),
       readCursor: vi.fn(async () => {}),
+      approve: vi.fn(async () => {}),
       sessions: vi.fn(async () => []),
       projects: vi.fn(async () => []),
       workspaces: vi.fn(async () => []),
+      vaultEntries: vi.fn(async (_id: string) => VAULT),
       giveSecret: vi.fn(async (_id: string, f: SecretFields, _requestId?: string) => {
         if (opts.fail) throw new ApiError(422, 'a wrong passphrase', 'secret_refused');
         return f.kind === 'secret'
-          ? { note: NOTE, path: '$HQC_SECRETS/WIFI_PASS' }
+          ? { note: NOTE, path: `$HQC_SECRETS/${f.name}` }
           : { note: `The ssh key ${f.name} (SHA256:abc) is loaded in your ssh-agent.`, fingerprint: 'SHA256:abc', remembered: f.remember };
       }),
     };
@@ -105,7 +123,9 @@ describe('the composer’s Secret', () => {
     };
     app.sessions.set('s1', info);
     if (opts.secrets !== false) app.secretWorkers = new Set(['wk1']);
-    return { api, app };
+    if (opts.vault) app.vaultWorkers = new Set(['wk1']);
+    const send = vi.spyOn(app.chat('s1'), 'send');
+    return { api, app, send };
   }
   async function mount(app: AppState) {
     root = document.createElement('div');
@@ -116,6 +136,21 @@ describe('the composer’s Secret', () => {
     });
   }
   const area = () => $<HTMLTextAreaElement>('.composer-input')!;
+  const keyButton = () => $('.btn-secret')!;
+  const tab = (label: string) => act(async () => $$('[role="radio"]').find((b) => b.textContent === label)!.click());
+  const press = (el: Element, key: string, init: KeyboardEventInit = {}) =>
+    act(() => void el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })));
+  const send = () => $<HTMLButtonElement>('.btn-send')!;
+  /** The ssh key tab's file input takes `text` as the file `name`. */
+  const chooseFile = async (name: string, text: string) => {
+    const input = $<HTMLInputElement>('.secret-control input[type="file"]')!;
+    Object.defineProperty(input, 'files', { value: [new File([text], name)], configurable: true });
+    await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+    await flush();
+  };
+  afterEach(() => {
+    delete (window as unknown as { webkit?: unknown }).webkit;
+  });
 
   const secretAsked = () =>
     ev('event.approval.request', 1, (e) => {
@@ -146,6 +181,9 @@ describe('the composer’s Secret', () => {
     app.setRequests([openSecret(asked)]);
     await mount(app);
     await flush();
+    // Not a sign-in field for a password manager.
+    expect($<HTMLInputElement>('.secret-value')!.name).toBe('secret');
+    expect($('.secret-value')!.getAttribute('autocomplete')).toBe('off');
     await typeInto($<HTMLInputElement>('.secret-value')!, PASSWORD);
     await act(async () => buttonByText('Give')!.click());
     await flush();
@@ -176,70 +214,551 @@ describe('the composer’s Secret', () => {
     expect($('.btn-attach')).not.toBeNull();
   });
 
-  it('sends a password and puts the note, not the value, into the message', async () => {
-    const { app, api } = setup();
+  it('shows the draft with the password field after it in place of the field, and the microphone is off', async () => {
+    const { app } = setup();
     await mount(app);
     await typeInto(area(), 'Write it into the camera');
-    await act(async () => $('.btn-secret')!.click());
-    const form = $('.composer-secret form')!;
-    // Not inside the composer's own form.
-    expect(form.closest('form.composer')).toBeNull();
-    const value = $<HTMLInputElement>('.secret-value')!;
+    await act(async () => keyButton().click());
+    expect(area().hidden).toBe(true);
+    expect($('.composer-draft-text')!.textContent).toBe('Write it into the camera');
+    const value = $<HTMLInputElement>('.composer-draft .secret-value')!;
     expect(value.type).toBe('password');
-    expect(value.getAttribute('autocomplete')).toBe('current-password');
-    expect(buttonByText('Give')!.disabled).toBe(true);
-    await typeInto($<HTMLInputElement>('.secret-name')!, 'WIFI_PASS');
-    await typeInto(value, PASSWORD);
-    await act(async () => buttonByText('Give')!.click());
+    expect(value.name).toBe('secret');
+    expect(value.getAttribute('autocomplete')).toBe('off');
+    expect(document.activeElement).toBe(value);
+    expect($$('[role="radio"]').map((b) => b.textContent)).toEqual(['Password', 'SSH key']);
+    expect($('.btn-mic')?.hasAttribute('disabled') ?? true).toBe(true);
+    expect(send().disabled).toBe(true);
+  });
+
+  it('gives a password and sends the text with its note after it, the value nowhere', async () => {
+    const { app, api, send: sent } = setup();
+    await mount(app);
+    await typeInto(area(), 'Write it into the camera');
+    await act(async () => keyButton().click());
+    await typeInto($<HTMLInputElement>('.secret-value')!, PASSWORD);
+    expect(send().disabled).toBe(false);
+    await act(async () => send().click());
     await flush();
-    expect(api.giveSecret).toHaveBeenCalledWith('s1', { kind: 'secret', name: 'WIFI_PASS', value: PASSWORD });
-    expect($('.composer-secret')).toBeNull();
-    expect(area().value).toBe(`Write it into the camera\n${NOTE}`);
+    expect(api.giveSecret).toHaveBeenCalledTimes(1);
+    const given = api.giveSecret.mock.calls[0][1];
+    expect(given.kind).toBe('secret');
+    expect(given.value).toBe(PASSWORD);
+    expect(given.name).toMatch(/^[a-z0-9]{6}$/);
+    expect(sent).toHaveBeenCalledWith(`Write it into the camera ${NOTE}`, []);
+    // Key mode is left: the field is back, empty, and nothing holds the value.
+    expect(area().hidden).toBe(false);
+    expect(area().value).toBe('');
+    expect($('.composer-draft')).toBeNull();
     expect(root.innerHTML).not.toContain(PASSWORD);
     nowhere(PASSWORD);
     // Opened again: empty.
-    await act(async () => $('.btn-secret')!.click());
+    await act(async () => keyButton().click());
     expect($<HTMLInputElement>('.secret-value')!.value).toBe('');
   });
 
-  it('keeps the form filled on an error, and the value out of the draft and storage', async () => {
-    const { app } = setup({ fail: true });
+  it('sends the note alone when there is no text, and Enter gives and sends', async () => {
+    const { app, api, send: sent } = setup();
     await mount(app);
-    await act(async () => $('.btn-secret')!.click());
-    await act(async () => buttonByText('SSH key')!.click());
-    expect($('.secret-value')).toBeNull();
-    const key = $<HTMLTextAreaElement>('.secret-key')!;
-    expect(key.getAttribute('autocomplete')).toBe('off');
-    await typeInto($<HTMLInputElement>('.secret-name')!, 'pi-lab');
-    await typeInto(key, '-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETKEYDATA\n-----END OPENSSH PRIVATE KEY-----');
-    await typeInto($<HTMLInputElement>('.secret-passphrase')!, 'wrongpass');
-    await act(async () => $<HTMLInputElement>('.secret-remember input')!.click());
-    await act(async () => buttonByText('Give')!.click());
+    await act(async () => keyButton().click());
+    const value = $<HTMLInputElement>('.secret-value')!;
+    await typeInto(value, PASSWORD);
+    await press(value, 'Enter', { shiftKey: true });
+    expect(api.giveSecret).not.toHaveBeenCalled();
+    await press(value, 'Enter');
     await flush();
-    expect($('.composer-secret .error-text')!.textContent).toBe('a wrong passphrase');
-    expect($<HTMLTextAreaElement>('.secret-key')!.value).toContain('SECRETKEYDATA');
-    expect(area().value).toBe('');
-    nowhere('SECRETKEYDATA');
-    nowhere('wrongpass');
-    // Cancel clears it.
-    await act(async () => buttonByText('Cancel')!.click());
-    await act(async () => $('.btn-secret')!.click());
-    expect($<HTMLInputElement>('.secret-name')!.value).toBe('');
+    expect(sent).toHaveBeenCalledWith(NOTE, []);
   });
 
-  it('sends a key with its passphrase and remember', async () => {
+  it('leaves on Esc or on the key, wipes what was typed and keeps the draft', async () => {
     const { app, api } = setup();
     await mount(app);
-    await act(async () => $('.btn-secret')!.click());
-    await act(async () => buttonByText('SSH key')!.click());
-    await typeInto($<HTMLInputElement>('.secret-name')!, 'pi-lab');
-    await typeInto($<HTMLTextAreaElement>('.secret-key')!, 'KEY');
-    await typeInto($<HTMLInputElement>('.secret-passphrase')!, 'pass');
-    await act(async () => $<HTMLInputElement>('.secret-remember input')!.click());
-    await act(async () => buttonByText('Give')!.click());
+    await typeInto(area(), 'draft');
+    await act(async () => keyButton().click());
+    await typeInto($<HTMLInputElement>('.secret-value')!, PASSWORD);
+    await press($('.secret-value')!, 'Escape');
+    expect($('.composer-draft')).toBeNull();
+    expect(area().hidden).toBe(false);
+    expect(area().value).toBe('draft');
+    await act(async () => keyButton().click());
+    expect($<HTMLInputElement>('.secret-value')!.value).toBe('');
+    await typeInto($<HTMLInputElement>('.secret-value')!, PASSWORD);
+    await act(async () => keyButton().click());
+    await act(async () => keyButton().click());
+    expect($<HTMLInputElement>('.secret-value')!.value).toBe('');
+    expect(api.giveSecret).not.toHaveBeenCalled();
+    nowhere(PASSWORD);
+  });
+
+  it('has no Vaultwarden tab where the worker does not list it', async () => {
+    const { app, api } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    expect($$('[role="radio"]').some((b) => b.textContent === 'Vaultwarden')).toBe(false);
+    expect(api.vaultEntries).not.toHaveBeenCalled();
+  });
+
+  it('searches the Vaultwarden entries, picks one and gives it by its id', async () => {
+    const { app, api, send: sent } = setup({ vault: true });
+    await mount(app);
+    await typeInto(area(), 'Connect');
+    await act(async () => keyButton().click());
+    expect(api.vaultEntries).not.toHaveBeenCalled();
+    await tab('Vaultwarden');
     await flush();
-    expect(api.giveSecret).toHaveBeenCalledWith('s1', { kind: 'ssh_key', name: 'pi-lab', value: 'KEY', passphrase: 'pass', remember: true });
-    expect(area().value).toBe('The ssh key pi-lab (SHA256:abc) is loaded in your ssh-agent.');
+    expect(api.vaultEntries).toHaveBeenCalledWith('s1');
+    const search = $<HTMLInputElement>('.secret-entry')!;
+    expect(document.activeElement).toBe(search);
+    const items = () => $$('.secret-menu [role="option"]').map((o) => o.textContent);
+    expect(items()).toEqual(['Home/home wifiadmin', 'routerroot', 'Keys/pi-lab']);
+    // Name, folder and user all match, in any case.
+    await typeInto(search, 'ROOT');
+    expect(items()).toEqual(['routerroot']);
+    await typeInto(search, 'keys');
+    expect(items()).toEqual(['Keys/pi-lab']);
+    await typeInto(search, '');
+    await press(search, 'ArrowDown');
+    expect($('.secret-menu .is-active')!.textContent).toBe('routerroot');
+    expect(send().disabled).toBe(true);
+    await press(search, 'Enter');
+    expect($('.secret-chip-name')!.textContent).toBe('router');
+    expect($('.secret-menu')).toBeNull();
+    expect(send().disabled).toBe(false);
+    // The chip changes the entry; picking by a click.
+    await act(async () => $('.secret-chip')!.click());
+    await act(async () => $$('.secret-menu [role="option"]')[2].click());
+    expect($('.secret-chip-name')!.textContent).toBe('pi-lab');
+    await press($('.secret-chip')!, 'Enter');
+    await flush();
+    expect(api.giveSecret).toHaveBeenCalledWith('s1', { kind: 'ssh_key', name: expect.stringMatching(/^pi-lab-[a-z0-9]{4}$/), vault: 'id-lab' });
+    expect(sent).toHaveBeenCalledWith(expect.stringMatching(/^Connect The ssh key pi-lab-[a-z0-9]{4} /), []);
+  });
+
+  it('names an entry as the worker takes it', async () => {
+    const { app, api } = setup({ vault: true });
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('Vaultwarden');
+    await flush();
+    await act(async () => $$('.secret-menu [role="option"]')[0].click());
+    await act(async () => send().click());
+    await flush();
+    expect(api.giveSecret).toHaveBeenCalledWith('s1', { kind: 'secret', name: expect.stringMatching(/^home-wifi-[a-z0-9]{4}$/), vault: 'id-wifi' });
+  });
+
+  it('says that the entries did not load', async () => {
+    const { app, api } = setup({ vault: true });
+    api.vaultEntries.mockRejectedValueOnce(new Error('rbw is locked'));
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('Vaultwarden');
+    await flush();
+    expect($('.secret-menu')!.textContent).toContain('rbw is locked');
+  });
+
+  it('gives an ssh key from a file, with its passphrase when it has one, and remember', async () => {
+    const { app, api, send: sent } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    expect(send().disabled).toBe(true);
+    await act(async () => $('.secret-chip')!.click());
+    expect($$('.secret-menu [role="menuitem"]').map((m) => m.textContent)).toEqual(['Choose a file…']);
+    const plain = openSshKey('none');
+    await chooseFile('pi lab key', plain);
+    expect($('.secret-chip-name')!.textContent).toBe('pi lab key');
+    expect($('.secret-passphrase')).toBeNull();
+    expect(send().disabled).toBe(false);
+    // Another key, an encrypted one: it asks for its passphrase.
+    const locked = openSshKey('aes256-ctr');
+    await act(async () => $('.secret-chip')!.click());
+    await chooseFile('id_ed25519', locked);
+    const pass = $<HTMLInputElement>('.secret-passphrase')!;
+    expect(pass.type).toBe('password');
+    expect(document.activeElement).toBe(pass);
+    expect(send().disabled).toBe(true);
+    await typeInto(pass, 'pass');
+    await act(async () => $<HTMLInputElement>('.secret-remember input')!.click());
+    expect(send().disabled).toBe(false);
+    await press(pass, 'Enter');
+    await flush();
+    expect(api.giveSecret).toHaveBeenCalledWith('s1', { kind: 'ssh_key', name: expect.stringMatching(/^id_ed25519-[a-z0-9]{4}$/), value: locked, passphrase: 'pass', remember: true });
+    expect(sent).toHaveBeenCalledWith(expect.stringMatching(/^The ssh key id_ed25519-[a-z0-9]{4} \(SHA256:abc\) is loaded in your ssh-agent\.$/), []);
+    nowhere('pass');
+  });
+
+  it('lists the keys of the Mac in HQC.app and reads the one chosen', async () => {
+    const post = vi.fn(async (m: { op: string; name?: string }) =>
+      m.op === 'list' ? [{ name: 'id_rsa', comment: 'me@mac' }, { name: 'work' }] : openSshKey('none'),
+    );
+    (window as unknown as { webkit: unknown }).webkit = { messageHandlers: { hqcSshKeys: { postMessage: post } } };
+    const { app, api } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    await flush();
+    expect($$('.secret-menu [role="menuitem"]').map((m) => m.textContent)).toEqual(['Choose a file…', 'id_rsame@mac', 'work']);
+    expect($('.secret-menu')!.textContent).toContain('SSH keys on this Mac');
+    await act(async () => $$('.secret-menu [role="menuitem"]')[1].click());
+    await flush();
+    expect(post).toHaveBeenLastCalledWith({ op: 'read', name: 'id_rsa' });
+    await act(async () => send().click());
+    await flush();
+    expect(api.giveSecret).toHaveBeenCalledWith('s1', { kind: 'ssh_key', name: expect.stringMatching(/^id_rsa-[a-z0-9]{4}$/), value: openSshKey('none') });
+  });
+
+  it('takes nothing and says nothing when the key is not given in the app', async () => {
+    const post = vi.fn(async (m: { op: string }) => (m.op === 'list' ? [{ name: 'id_rsa' }] : null));
+    (window as unknown as { webkit: unknown }).webkit = { messageHandlers: { hqcSshKeys: { postMessage: post } } };
+    const { app, api } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    await flush();
+    await act(async () => $$('.secret-menu [role="menuitem"]')[1].click());
+    await flush();
+    expect(post).toHaveBeenLastCalledWith({ op: 'read', name: 'id_rsa' });
+    expect($('.secret-chip-name')!.textContent).toBe('Choose a key');
+    expect($('.composer-key-error')).toBeNull();
+    await act(async () => send().click());
+    await flush();
+    expect(api.giveSecret).not.toHaveBeenCalled();
+  });
+
+  it('drops a key read after the mode was left: the next open has no key', async () => {
+    let late!: (t: string) => void;
+    const post = vi.fn((m: { op: string }) =>
+      m.op === 'list' ? Promise.resolve([{ name: 'id_rsa' }]) : new Promise<string>((r) => (late = r)),
+    );
+    (window as unknown as { webkit: unknown }).webkit = { messageHandlers: { hqcSshKeys: { postMessage: post } } };
+    const { app, api } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    await flush();
+    await act(async () => $$('.secret-menu [role="menuitem"]')[1].click());
+    await act(async () => keyButton().click());
+    await act(async () => late(openSshKey('none')));
+    await flush();
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    expect($('.secret-chip-name')!.textContent).toBe('Choose a key');
+    await act(async () => send().click());
+    await flush();
+    expect(api.giveSecret).not.toHaveBeenCalled();
+  });
+
+  it('stays in the key mode on a refusal, with the value and the error, and sends nothing', async () => {
+    const { app, api, send: sent } = setup({ fail: true });
+    await mount(app);
+    await typeInto(area(), 'draft');
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    const locked = openSshKey('aes256-ctr');
+    await chooseFile('pi-lab', locked);
+    await typeInto($<HTMLInputElement>('.secret-passphrase')!, 'wrongpass');
+    await act(async () => send().click());
+    await flush();
+    expect(api.giveSecret).toHaveBeenCalledTimes(1);
+    expect($('.composer-key-error')!.textContent).toBe('a wrong passphrase');
+    expect($<HTMLInputElement>('.secret-passphrase')!.value).toBe('wrongpass');
+    expect($('.secret-chip-name')!.textContent).toBe('pi-lab');
+    expect(sent).not.toHaveBeenCalled();
+    expect($('.composer-draft-text')!.textContent).toBe('draft');
+    nowhere('wrongpass');
+    // Esc ends it and takes the error with it.
+    await press($('.secret-passphrase')!, 'Escape');
+    expect($('.composer-key-error')).toBeNull();
+    expect(area().value).toBe('draft');
+  });
+
+  it('names what comes from an entry or a file with four random characters after it, 64 at most', async () => {
+    const long = 'k'.repeat(80);
+    const { app, api } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    await chooseFile(long, openSshKey('none'));
+    await act(async () => send().click());
+    await flush();
+    const name = api.giveSecret.mock.calls[0][1].name;
+    expect(name).toMatch(/^k+-[a-z0-9]{4}$/);
+    expect(name.length).toBe(64);
+    expect(name).toMatch(/^[A-Za-z0-9_.-]{1,64}$/);
+    // The same file again is another name.
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    await chooseFile(long, openSshKey('none'));
+    await act(async () => send().click());
+    await flush();
+    expect(api.giveSecret.mock.calls[1][1].name).not.toBe(name);
+  });
+
+  it('gives once on two Enters while the give is in flight', async () => {
+    const { app, api, send: sent } = setup();
+    let release!: (g: { note: string; path: string }) => void;
+    api.giveSecret.mockImplementationOnce(() => new Promise((r) => (release = r)) as never);
+    await mount(app);
+    await act(async () => keyButton().click());
+    const value = $<HTMLInputElement>('.secret-value')!;
+    await typeInto(value, PASSWORD);
+    // Both keys in one update: only the flag set at once stops the second, not the busy state.
+    await act(() => {
+      for (let i = 0; i < 2; i++) value.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(api.giveSecret).toHaveBeenCalledTimes(1);
+    await act(async () => release({ note: NOTE, path: '$HQC_SECRETS/x' }));
+    await flush();
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the mode while a give is in flight: the key button is off, Esc does nothing, and nothing goes after', async () => {
+    const { app, api, send: sent } = setup();
+    let release!: (g: { note: string; path: string }) => void;
+    api.giveSecret.mockImplementationOnce(() => new Promise((r) => (release = r)) as never);
+    await mount(app);
+    await typeInto(area(), 'draft');
+    await act(async () => keyButton().click());
+    const value = $<HTMLInputElement>('.secret-value')!;
+    await typeInto(value, PASSWORD);
+    await press(value, 'Enter');
+    expect((keyButton() as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => keyButton().click());
+    await press(value, 'Escape');
+    expect($('.composer-draft')).not.toBeNull();
+    expect(sent).not.toHaveBeenCalled();
+    await act(async () => release({ note: NOTE, path: '$HQC_SECRETS/x' }));
+    await flush();
+    expect(api.giveSecret).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledWith(`draft ${NOTE}`, []);
+  });
+
+  it('opens with no error left from the last time', async () => {
+    // The Mac's key list fails after the mode was left: its error is for a mode that is gone.
+    let fail!: (e: Error) => void;
+    (window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { hqcSshKeys: { postMessage: () => new Promise((_, r) => (fail = r)) } },
+    };
+    const { app } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    await press($('.secret-chip')!, 'Escape');
+    expect($('.composer-draft')).toBeNull();
+    await act(async () => fail(new Error('the app does not answer')));
+    await flush();
+    await act(async () => keyButton().click());
+    expect($('.composer-key-error')).toBeNull();
+  });
+
+  it('leaves on Esc with the focus nowhere, and the key is taken', async () => {
+    const { app } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await typeInto($<HTMLInputElement>('.secret-value')!, PASSWORD);
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    await act(() => void document.body.dispatchEvent(esc));
+    expect(esc.defaultPrevented).toBe(true);
+    expect($('.composer-draft')).toBeNull();
+  });
+
+  it('puts the focus back in the control after a refused give', async () => {
+    const { app, api } = setup();
+    let refuse!: (e: Error) => void;
+    api.giveSecret.mockImplementationOnce(() => new Promise((_, r) => (refuse = r)) as never);
+    await mount(app);
+    await act(async () => keyButton().click());
+    const value = $<HTMLInputElement>('.secret-value')!;
+    await typeInto(value, PASSWORD);
+    await act(async () => send().click());
+    expect(value.readOnly).toBe(true);
+    (document.activeElement as HTMLElement).blur();
+    await act(async () => refuse(new ApiError(422, 'a wrong passphrase', 'secret_refused')));
+    await flush();
+    expect($('.composer-key-error')).not.toBeNull();
+    expect(document.activeElement).toBe($('.secret-value'));
+  });
+
+  it('focuses «Choose a key» when the ssh tab opens with no key', async () => {
+    const { app } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    expect(document.activeElement).toBe($('.secret-chip'));
+  });
+
+  it('keeps the entries that arrive after the mode was left out, and asks again on the next open', async () => {
+    const { app, api } = setup({ vault: true });
+    let late!: (v: VaultEntry[]) => void;
+    api.vaultEntries.mockImplementationOnce(() => new Promise<VaultEntry[]>((r) => (late = r)));
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('Vaultwarden');
+    await act(async () => keyButton().click());
+    await act(async () => late(VAULT));
+    await flush();
+    await act(async () => keyButton().click());
+    await tab('Vaultwarden');
+    await flush();
+    expect(api.vaultEntries).toHaveBeenCalledTimes(2);
+    expect($$('.secret-menu [role="option"]').length).toBe(3);
+  });
+
+  it('shows the lists at the composer’s level, out of the draft’s scroll box, at the control', async () => {
+    const { app } = setup({ vault: true });
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('Vaultwarden');
+    await flush();
+    const menu = $('.secret-menu')!;
+    expect($('.composer-draft')!.contains(menu)).toBe(false);
+    expect(menu.closest('form.composer')).not.toBeNull();
+    expect($('.secret-popups')!.style.getPropertyValue('--secret-at')).toMatch(/^-?\d+(\.\d+)?px$/);
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    const ssh = $('.secret-menu')!;
+    expect($('.composer-draft')!.contains(ssh)).toBe(false);
+    expect(ssh.closest('form.composer')).not.toBeNull();
+  });
+
+  it('closes the lists on a press outside them', async () => {
+    const { app } = setup({ vault: true });
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    expect($('.secret-menu')).not.toBeNull();
+    // On the list itself: it stays.
+    await act(async () => void $('.secret-menu')!.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+    expect($('.secret-menu')).not.toBeNull();
+    await act(async () => void $('.composer-draft')!.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+    expect($('.secret-menu')).toBeNull();
+    await tab('Vaultwarden');
+    await flush();
+    expect($('.secret-menu')).not.toBeNull();
+    await act(async () => void $('.btn-send')!.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+    expect($('.secret-menu')).toBeNull();
+  });
+
+  it('closes the key menu on Choose a file, whatever the dialog does after', async () => {
+    const { app } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await act(async () => $('.secret-chip')!.click());
+    await act(async () => $$('.secret-menu [role="menuitem"]')[0].click());
+    expect($('.secret-menu')).toBeNull();
+  });
+
+  /** A Bash request of the agent waiting in the feed, whose card answers Enter and Esc. */
+  const bashAsked = () =>
+    ev('event.approval.request', 1, (e) => {
+      e.payload.expires_at = new Date(Date.now() + 3_600_000).toISOString();
+    }) as EventOf<'approval.request'>;
+  const waiting = (app: AppState) => app.sessions.set('s1', { ...app.sessions.get('s1')!, state: 'waiting' });
+  const key = (el: Element, k: string) => {
+    const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+    return act(() => void el.dispatchEvent(e)).then(() => e);
+  };
+
+  it('leaves Esc to a menu or dialog open above the chat, and keeps the password', async () => {
+    const { app, api } = setup({ events: [bashAsked()] });
+    waiting(app);
+    await mount(app);
+    await flush();
+    await act(async () => keyButton().click());
+    await typeInto($<HTMLInputElement>('.secret-value')!, PASSWORD);
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    document.body.appendChild(menu);
+    const esc = await key(menu, 'Escape');
+    expect(esc.defaultPrevented).toBe(false);
+    expect($('.composer-draft')).not.toBeNull();
+    expect($<HTMLInputElement>('.secret-value')!.value).toBe(PASSWORD);
+    // The menu open, Esc on the page is the menu's too.
+    await key(document.body, 'Escape');
+    expect($<HTMLInputElement>('.secret-value')!.value).toBe(PASSWORD);
+    menu.remove();
+    // A key aimed at something else than the composer is not ours either.
+    const other = document.createElement('div');
+    document.body.appendChild(other);
+    expect((await key(other, 'Escape')).defaultPrevented).toBe(false);
+    expect($('.composer-draft')).not.toBeNull();
+    other.remove();
+    expect(api.approve).not.toHaveBeenCalled();
+  });
+
+  it('keeps Enter from the request card: on «Choose a key» it opens the list, on the page during a give it does nothing', async () => {
+    const { app, api } = setup({ events: [bashAsked()] });
+    waiting(app);
+    let release!: (g: { note: string; path: string }) => void;
+    api.giveSecret.mockImplementationOnce(() => new Promise((r) => (release = r)) as never);
+    await mount(app);
+    await flush();
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    const chip = $<HTMLButtonElement>('.secret-chip')!;
+    expect(document.activeElement).toBe(chip);
+    expect((await key(chip, 'Enter')).defaultPrevented).toBe(true);
+    expect($('.secret-menu')).not.toBeNull();
+    expect(api.approve).not.toHaveBeenCalled();
+    // A key chosen and given: the chip keeps the focus during the give, the page's Enter is ours.
+    await chooseFile('pi-lab', openSshKey('none'));
+    await key(chip, 'Enter');
+    expect(api.giveSecret).toHaveBeenCalledTimes(1);
+    expect(chip.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(chip);
+    chip.blur();
+    const enter = await key(document.body, 'Enter');
+    expect(enter.defaultPrevented).toBe(true);
+    expect(api.giveSecret).toHaveBeenCalledTimes(1);
+    expect(api.approve).not.toHaveBeenCalled();
+    await act(async () => release({ note: 'done', path: 'x' }));
+    await flush();
+  });
+
+  it('switches the tab on Enter and keeps it from the request card', async () => {
+    const { app, api } = setup({ events: [bashAsked()] });
+    waiting(app);
+    await mount(app);
+    await flush();
+    await act(async () => keyButton().click());
+    const ssh = $$('[role="radio"]').find((b) => b.textContent === 'SSH key')!;
+    // The focus on the tab, as Tab puts it there: the card leaves alone an Enter typed in a field.
+    ssh.focus();
+    expect((await key(ssh, 'Enter')).defaultPrevented).toBe(true);
+    expect(ssh.getAttribute('aria-checked')).toBe('true');
+    expect(api.approve).not.toHaveBeenCalled();
+  });
+
+  it('leaves Enter on the checkbox and Send to them', async () => {
+    const { app } = setup();
+    await mount(app);
+    await act(async () => keyButton().click());
+    await tab('SSH key');
+    await chooseFile('pi-lab', openSshKey('none'));
+    for (const el of [$<HTMLInputElement>('.secret-remember input')!, send()]) {
+      expect((await key(el, 'Enter')).defaultPrevented, el.className || el.tagName).toBe(false);
+    }
+  });
+
+  it('shows no slash commands in the key mode', async () => {
+    const { app, api } = setup();
+    api.session.mockImplementation(async () => ({ ...app.sessions.get('s1')!, commands: ['help', 'compact'] }));
+    await mount(app);
+    await typeInto(area(), '/he');
+    expect($('#composer-commands')).not.toBeNull();
+    await act(async () => keyButton().click());
+    expect($('#composer-commands')).toBeNull();
   });
 });
 
@@ -288,7 +807,6 @@ describe('the agent’s hqc_secret card', () => {
     expect(card.textContent).toContain('The agent asks for a secret: WIFI_PASS');
     expect(card.textContent).toContain('The Wi-Fi password to write into the camera config');
     // Name and kind are the agent's.
-    expect($('.secret-name')).toBeNull();
     expect(buttonByText('SSH key')).toBeUndefined();
     await typeInto($<HTMLInputElement>('.secret-value')!, PASSWORD);
     await act(async () => buttonByText('Give')!.click());

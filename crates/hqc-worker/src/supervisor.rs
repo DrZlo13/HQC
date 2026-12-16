@@ -129,12 +129,14 @@ use hqc_proto::frame::{
     HubFrame, InputNowResult, InputWithdrawnResult, LockedBy, LongRuns, PermissionMode,
     ProcessState, RequestResult, ResultBody, Runtime, SecretOutcome, SecretPut, SecretPutResult,
     SecretValue, SessionInput, StartMode, SubagentHistoryResult, SubagentLeftovers, TitleRequest,
-    TitleResult, WireError, WorkerFrame, WorkspaceKeyDeleteResult, WorkspaceKeysResult,
-    MAX_SUBAGENT_TASK,
+    TitleResult, VaultListResult, WireError, WorkerFrame, WorkspaceKeyDeleteResult,
+    WorkspaceKeysResult, MAX_SUBAGENT_TASK,
 };
 
 /// Why `secret.put` and the workspace keys are refused on a worker without them (SPEC 0.147).
 const SECRETS_OFF: &str = "this worker takes no secrets: session_secrets is off in its worker.toml";
+/// Why a read of Vaultwarden or its list is refused on a worker that has `vault` off.
+const VAULT_OFF: &str = "this worker reads no Vaultwarden: vault is off in its worker.toml";
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -1124,6 +1126,32 @@ impl Supervisor {
                             ),
                         }),
                     );
+                });
+                return;
+            }
+            // The entries `secret.put` with `vault` can name, listed for the owner to pick one:
+            // off the loop, a locked `rbw` waits for the owner to unlock it. Never with
+            // `session_secrets` or `vault` off, whatever the hub sends.
+            HubFrame::VaultList(r) => {
+                let (link, cfg) = (self.link.clone(), self.cfg.clone());
+                tokio::spawn(async move {
+                    let frame = if !cfg.session_secrets {
+                        wire_error(error_code::INVALID_FRAME, SECRETS_OFF, false)
+                    } else if !cfg.vault {
+                        wire_error(error_code::INVALID_FRAME, VAULT_OFF, false)
+                    } else {
+                        match crate::vault::list(&cfg.rbw_bin).await {
+                            Ok(vault_entries) => WorkerFrame::Result(RequestResult {
+                                request_id: r.request_id,
+                                body: ResultBody::VaultEntries(VaultListResult { vault_entries }),
+                            }),
+                            Err(e) => {
+                                tracing::info!(request_id = %r.request_id, "vault.list refused: {e:#}");
+                                wire_error(error_code::INVALID_FRAME, format!("{e:#}"), false)
+                            }
+                        }
+                    };
+                    link.reply(&id, frame);
                 });
                 return;
             }
@@ -2325,9 +2353,7 @@ impl Session {
             None => None,
             Some(entry) => {
                 let Some(rbw) = &allowed.rbw else {
-                    anyhow::bail!(
-                        "this worker reads no Vaultwarden: vault is off in its worker.toml"
-                    );
+                    anyhow::bail!(VAULT_OFF);
                 };
                 if put.kind == SecretKind::SshKeygen {
                     anyhow::bail!("ssh_keygen takes no vault entry");

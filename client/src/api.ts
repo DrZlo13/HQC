@@ -285,7 +285,13 @@ export interface WorkerInfo {
   browser?: boolean;
   /** Its `hello.capabilities`: `claude_code.login` (SPEC 0.185) — its Claude Code is signed
    *  in from hqc; `claude_code.transfers`: it takes part in a session's move to another machine. */
-  capabilities?: { claude_code?: { version?: string; login?: boolean; transfers?: boolean }; acp_agents?: AcpAgentInfo[]; codex?: CodexInfo };
+  capabilities?: {
+    claude_code?: { version?: string; login?: boolean; transfers?: boolean };
+    acp_agents?: AcpAgentInfo[];
+    codex?: CodexInfo;
+    /** It lists the entries of its Vaultwarden (`GET /api/sessions/{id}/vault`). */
+    vault_list?: boolean;
+  };
   /** Its `hello.env_bindings` (SPEC §14): the environment of each bound folder. */
   env_bindings?: EnvBinding[];
 }
@@ -350,6 +356,16 @@ export interface SecretFields {
   vault_field?: string;
   passphrase?: string;
   remember?: boolean;
+}
+
+/** One entry of a worker's Vaultwarden, as `GET /api/sessions/{id}/vault` lists it: never a
+ *  value. `id` is what `SecretFields.vault` takes. */
+export interface VaultEntry {
+  id: string;
+  name: string;
+  user?: string;
+  folder?: string;
+  kind: 'secret' | 'ssh_key';
 }
 
 /** The answer: what the agent's side was told, never the value. */
@@ -1165,6 +1181,13 @@ export class Api {
     const r = (await this.req('POST', `/api/sessions/${enc(sessionId)}/secrets`, body)) as Partial<SecretGiven> | null;
     if (typeof r?.note !== 'string') throw new ApiError(500, 'secret: expected a note');
     return r as SecretGiven;
+  }
+
+  /** The entries of the Vaultwarden of the session's worker. */
+  async vaultEntries(sessionId: string): Promise<VaultEntry[]> {
+    const r = (await this.req('GET', `/api/sessions/${enc(sessionId)}/vault`)) as { vault_entries?: VaultEntry[] } | null;
+    if (!Array.isArray(r?.vault_entries)) throw new ApiError(500, 'vault: expected a list of entries');
+    return r.vault_entries;
   }
 
   /** The value of a secret the session's agent shared with `hqc_share_secret` (SPEC 0.346), for

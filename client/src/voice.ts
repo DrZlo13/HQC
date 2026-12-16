@@ -198,7 +198,10 @@ export class Dictation {
    *  the start slower. Where the microphone is already allowed the hub's socket opens alongside
    *  it, and the audio heard before it is open waits in `audio`; where the browser asks first,
    *  the socket opens after the answer, so the hub's idle bound does not run out while the
-   *  owner reads the prompt. */
+   *  owner reads the prompt. The dictation is `recording` only when the worklet says `live`:
+   *  WebKit on a Mac gives the stream at once and then over a second of exact zeros while it
+   *  wakes the device, and words said then never reach the recognizer, so the button must not
+   *  show recording yet. */
   async start(): Promise<void> {
     this.set('starting');
     try {
@@ -228,7 +231,6 @@ export class Dictation {
       const mute = ctx.createGain();
       mute.gain.value = 0;
       (this.source = ctx.createMediaStreamSource(stream)).connect(node).connect(mute).connect(ctx.destination);
-      this.set('recording');
     } catch (e) {
       this.fail(e instanceof DOMException && e.name === 'NotAllowedError' ? 'microphone access was denied' : e instanceof Error ? e.message : String(e));
     }
@@ -254,7 +256,7 @@ export class Dictation {
   /** The speech has ended: what the worklet holds goes to the hub, then the stop; the dictation
    *  ends with the hub's `done`. */
   stop(): void {
-    // Before the microphone is open a stop is a cancel: nothing was heard yet.
+    // Before the microphone's first sound a stop is a cancel: nothing was heard yet.
     if (this.state === 'starting') {
       this.release();
       return this.set('idle');
@@ -275,7 +277,9 @@ export class Dictation {
 
   private frame(data: unknown): void {
     if (this.over) return;
-    if (data === 'flushed') {
+    if (data === 'live') {
+      if (this.state === 'starting') this.set('recording');
+    } else if (data === 'flushed') {
       this.flushed = true;
       if (this.open) this.socket?.send(STOP);
     } else if (data instanceof ArrayBuffer) {

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.366, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
+Version 0.367, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -5044,8 +5044,11 @@ running while the microphone wakes slows the start). Where the Permissions API s
 microphone is already `granted`, `/api/voice` opens alongside the microphone; where the browser
 asks first, or cannot tell, it opens once the microphone is, so the hub's idle bound (below) does
 not run while the owner reads the prompt. With the microphone open the context resumes (at most
-5 s, with the worklet loaded, or the dictation fails) and the button is the red dot, the socket
-open or not; before that a press on the button cancels the dictation. The client keeps every
+5 s, with the worklet loaded, or the dictation fails). The button is the red dot, the socket open
+or not, once the worklet gets the microphone's first sample that is not zero (since 0.367): WebKit
+on a Mac gives the page the microphone at once and then over a second of exact zeros while it
+wakes the device, and words said then never reach the recognizer. Until then the button breathes
+and a press on it cancels the dictation; the zeros go to the hub as any audio. The client keeps every
 audio message of the dictation, in order, until it ends (since 0.355; PCM16 at 24 kHz is about
 2.9 MB a minute), and each socket it opens, the first too, is given all of it from the first
 message when it opens, then the `stop` if the speech has ended, then the live messages and the
@@ -5062,13 +5065,13 @@ the dictation fails ("the hub could not be reached"), and a microphone that open
 after a cancel, is released at once. An `error` frame fails it at once, and a `done` before
 `stop` does too. From the press to
 `done` the field is read-only and no key acts on it (Enter does not send, ArrowUp does not recall a
-message, Tab takes no command), so a message cannot leave half said; while the microphone is open
-and while the dictation finishes Send is on also with nothing in the field yet (the words that come
-count), before the microphone is open it is on only for text or files in the field, and "Compact
+message, Tab takes no command), so a message cannot leave half said; while recording and while
+the dictation finishes Send is on also with nothing in the field yet (the words that come count),
+before the microphone's first sound it is on only for text or files in the field, and "Compact
 and send" is off. A press of Send (since
 0.355) in the recording stops the dictation as the microphone's press does and marks that the field
-goes when it ends; while the dictation finishes it only marks it; before the microphone is open
-nothing was heard, so the press cancels the dictation and sends the field as it is at once. With
+goes when it ends; while the dictation finishes it only marks it; before the microphone's first
+sound nothing was heard, so the press cancels the dictation and sends the field as it is at once. With
 the mark set Send is off and busy (`aria-busy`, "Sending when dictation ends…"), and when the hub's
 `done` comes the field is sent as Send sends it, with the final words. A dictation that fails
 clears the mark: nothing is sent, the words stay in the field and the notice shows. The owner's
@@ -11784,6 +11787,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.366 → 0.367 (the dictation shows recording once the microphone's first sound comes)
+Owner's report: in HQC.app the microphone button turned red at once, the microphone started a
+while later, and the first words of what he said were missing from the text. The macOS log of
+that dictation: microphone granted at 37.760, the page's audio context resumed (which it does only
+once `getUserMedia` has resolved) at 37.814, the built-in microphone's IO running for good at
+38.800, after the voice processing unit had started and stopped it once. A probe page in Safari
+27.2 doing what `Dictation.start` does: every sample the worklet got was exactly zero for 1.27 s
+after the graph was connected, then never all zero, about −62 dBFS in silence; the same start, stop
+and start of the device was in the log, and the short first start gave the page no sound. §6 voice
+input: the worklet posts `live` at its first sample that is not zero, and the dictation is
+`recording` (the red dot) only then; before it the button breathes and a press cancels.
 ### 0.365 → 0.366 (a secret is typed in the composer itself, without a name; Vaultwarden and ssh keys there)
 Owner's report on the composer's secret form: the name field (`WIFI_PASS`) is not needed, and
 the form looks crooked. His design: the key button turns the message field itself into the

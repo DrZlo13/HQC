@@ -182,6 +182,9 @@ class FakeSocket {
 
 class FakeNode {
   static last: FakeNode;
+  /** Whether the microphone gives only zeros once the graph is connected, as a Mac's while it
+   *  wakes: no `live` comes until the test sends it. */
+  static silent = false;
   port: { onmessage: ((e: { data: unknown }) => void) | null; postMessage: (m: unknown) => void } = {
     onmessage: null,
     // The worklet answers `flush` with what is left, then `flushed`.
@@ -196,6 +199,8 @@ class FakeNode {
     FakeNode.last = this;
   }
   connect(n: unknown) {
+    // The worklet says `live` at the first sound of a microphone that is awake.
+    if (!FakeNode.silent) queueMicrotask(() => this.port.onmessage?.({ data: 'live' }));
     return n;
   }
   disconnect() {}
@@ -233,6 +238,7 @@ beforeEach(() => {
   log = [];
   micPermission = 'granted';
   FakeContext.hangResume = false;
+  FakeNode.silent = false;
   FakeSocket.autoOpen = true;
   FakeSocket.all = [];
   vi.stubGlobal('WebSocket', FakeSocket);
@@ -989,6 +995,39 @@ describe('a fast start', () => {
     expect(field().readOnly).toBe(false);
   });
 
+  it('shows starting, not recording, until the microphone gives its first sound; the silence before it still goes to the hub', async () => {
+    FakeNode.silent = true;
+    await press();
+    // The graph is connected: the context resumed.
+    expect(log).toContain('resume');
+    expect(mic()!.classList.contains('is-starting')).toBe(true);
+    expect(mic()!.classList.contains('is-recording')).toBe(false);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('false');
+    expect(mic()!.getAttribute('aria-label')).toBe('Cancel dictation');
+    say(0);
+    expect(bytes(FakeSocket.last.sent)).toEqual([[0, 0]]);
+    await act(async () => FakeNode.last.port.onmessage!({ data: 'live' }));
+    expect(mic()!.classList.contains('is-starting')).toBe(false);
+    expect(mic()!.classList.contains('is-recording')).toBe(true);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
+    say(1);
+    expect(bytes(FakeSocket.last.sent)).toEqual([[0, 0], [1, 1]]);
+  });
+
+  it('cancels on a press before the microphone gives its first sound: everything released, idle, nothing said', async () => {
+    FakeNode.silent = true;
+    const notices = await press();
+    expect(log).toContain('resume');
+    await act(async () => mic()!.click());
+    expect(tracksStopped).toBe(1);
+    expect(FakeSocket.last.readyState).toBe(3);
+    expect(log.at(-1)).toBe('close');
+    expect(mic()!.getAttribute('aria-label')).toBe('Dictate');
+    expect(mic()!.classList.contains('is-starting')).toBe(false);
+    expect(field().readOnly).toBe(false);
+    expect(notices).toEqual([]);
+  });
+
   it('leaks nothing when the field goes away before the microphone or the socket is ready', async () => {
     FakeSocket.autoOpen = false;
     const m = holdMic();
@@ -1024,17 +1063,28 @@ describe('the worklet', () => {
     // 100 Hz to the hub from 200 Hz: a frame is 10 samples, 20 bytes.
     const { node, posts } = await load(100, 200);
     node.process([[new Float32Array(50).fill(0.5)]]);
-    expect(posts.map(bytes)).toEqual([20, 20]);
-    expect(posts[0][1]).toHaveLength(1);
+    expect(posts.map(bytes)).toEqual(['live', 20, 20]);
+    expect(posts[1][1]).toHaveLength(1);
     node.port.onmessage!();
-    expect(posts.map(bytes)).toEqual([20, 20, 10, 'flushed']);
+    expect(posts.map(bytes)).toEqual(['live', 20, 20, 10, 'flushed']);
   });
 
   it('posts only flushed when nothing is left', async () => {
     const { node, posts } = await load(100, 200);
     node.process([[new Float32Array(20).fill(0.5)]]);
-    expect(posts.map(bytes)).toEqual([20]);
+    expect(posts.map(bytes)).toEqual(['live', 20]);
     node.port.onmessage!();
-    expect(posts.map(bytes)).toEqual([20, 'flushed']);
+    expect(posts.map(bytes)).toEqual(['live', 20, 'flushed']);
+  });
+
+  it('posts live once, at the first sample that is not zero, before the frame that holds it; zeros are framed all the same', async () => {
+    const { node, posts } = await load(100, 200);
+    node.process([[new Float32Array(20)]]);
+    expect(posts.map(bytes)).toEqual([20]);
+    const waking = new Float32Array(20);
+    waking[15] = 1e-6;
+    node.process([[waking]]);
+    node.process([[new Float32Array(20).fill(0.5)]]);
+    expect(posts.map(bytes)).toEqual([20, 'live', 20, 20]);
   });
 });

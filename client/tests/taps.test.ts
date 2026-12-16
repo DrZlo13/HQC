@@ -40,14 +40,16 @@ function make(html: string): { el: HTMLElement; clicks: () => number } {
   return { el, clicks: () => n };
 }
 
-/** A touch event on `target` with one finger at `at` (none: no finger left on the screen). */
-function touch(target: EventTarget, type: string, at?: { x: number; y: number }, cancelable = true): Event {
+/** A touch event on `target` with one finger at `at` (none: no finger left on the screen), made at
+ *  `stamp` (by default when the page sees it). */
+function touch(target: EventTarget, type: string, at?: { x: number; y: number }, cancelable = true, stamp = now): Event {
   const finger = at ? [{ clientX: at.x, clientY: at.y }] : [];
   const lift = type === 'touchend' || type === 'touchcancel';
   const e = Object.assign(new Event(type, { bubbles: true, cancelable }), {
     touches: lift ? [] : finger,
     changedTouches: finger,
   });
+  Object.defineProperty(e, 'timeStamp', { value: stamp });
   target.dispatchEvent(e);
   return e;
 }
@@ -117,6 +119,19 @@ describe('listenForTaps', () => {
     touch(el, 'touchmove', { x: 56, y: 28 });
     now += 500;
     touch(el, 'touchend', { x: 56, y: 28 });
+    expect(clicks()).toBe(1);
+  });
+
+  it('times the hold by the touch events, not by the page, busy between them past the finger', () => {
+    const { el, clicks } = make('<button>Send</button>');
+    // Lifted 80 ms after it went down; the page sees the lift 700 ms on.
+    const start = now;
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    now += 700;
+    expect(touch(el, 'touchend', { x: 50, y: 20 }, true, start + 80).defaultPrevented).toBe(true);
+    // Held 600 ms by the events, though the page saw both close together: a long press.
+    touch(el, 'touchstart', { x: 50, y: 20 }, true, now - 600);
+    touch(el, 'touchend', { x: 50, y: 20 });
     expect(clicks()).toBe(1);
   });
 
@@ -197,6 +212,62 @@ describe('listenForTaps', () => {
     now += 200;
     tap(el);
     expect(clicks()).toBe(1);
+  });
+
+  it('presses the answer tapped on what still moves after a drag, not a fling (held 396 ms)', () => {
+    const { el, clicks } = make('<button>Send answer</button>');
+    // A drag of the feed by 31 px; it moves on, scroll events 33 ms apart; the tap 43 ms after the
+    // last of them.
+    touch(doc.body, 'touchstart', { x: 50, y: 300 });
+    now += 396;
+    touch(doc.body, 'touchmove', { x: 50, y: 269 });
+    touch(doc.body, 'touchend', { x: 50, y: 269 });
+    for (let i = 0; i < 4; i++) {
+      now += 33;
+      doc.body.dispatchEvent(new Event('scroll'));
+    }
+    now += 43;
+    expect(tap(el).defaultPrevented).toBe(true);
+    expect(clicks()).toBe(1);
+  });
+
+  it('takes a swipe lifted (or cancelled) within 200 ms by its events for a fling, and none after', () => {
+    const { el, clicks } = make('<button>Fork</button>');
+    // Held 199 ms, cancelled by iOS: a fling, a tap on its momentum stops it.
+    const start = now;
+    touch(doc.body, 'touchstart', { x: 50, y: 300 });
+    touch(doc.body, 'touchmove', { x: 50, y: 200 });
+    now += 400;
+    touch(doc.body, 'touchcancel', undefined, true, start + 199);
+    scrolls(5);
+    expect(tap(el).defaultPrevented).toBe(false);
+    // Held 200 ms: a drag, a tap on what moves after it is a tap.
+    now += 200;
+    touch(doc.body, 'touchstart', { x: 50, y: 300 });
+    touch(doc.body, 'touchmove', { x: 50, y: 200 });
+    now += 200;
+    touch(doc.body, 'touchend', { x: 50, y: 200 });
+    scrolls(5);
+    expect(tap(el).defaultPrevented).toBe(true);
+    // Lifted 80 ms after it went down by its events, though the page, busy, sees the lift 400 ms
+    // on: a fling.
+    now += 200;
+    const down = now;
+    touch(doc.body, 'touchstart', { x: 50, y: 300 });
+    touch(doc.body, 'touchmove', { x: 50, y: 200 });
+    now += 400;
+    touch(doc.body, 'touchend', { x: 50, y: 200 }, true, down + 80);
+    scrolls(5);
+    expect(tap(el).defaultPrevented).toBe(false);
+    // Held 300 ms, cancelled by iOS: a drag, a tap on what moves after it is a tap.
+    now += 200;
+    touch(doc.body, 'touchstart', { x: 50, y: 300 });
+    touch(doc.body, 'touchmove', { x: 50, y: 200 });
+    now += 300;
+    touch(doc.body, 'touchcancel');
+    scrolls(5);
+    expect(tap(el).defaultPrevented).toBe(true);
+    expect(clicks()).toBe(2);
   });
 
   it('presses a button outside what coasts (Send under a feed still coasting after a swipe)', () => {

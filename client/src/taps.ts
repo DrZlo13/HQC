@@ -24,9 +24,17 @@ const TYPED = 'input, textarea, select, [contenteditable]';
 const SLOP_PX = 10;
 /** A touch held longer is a long press: no press, iOS and the page handle it as before. A phone row
  *  opens its menu at 450 ms; a lift between 450 and 500 ms presses the row, whose own click then
- *  sees its menu open and does not open the session. */
+ *  sees its menu open and does not open the session. Measured between the touch events' own
+ *  times: a page busy between the two runs its own clock past the finger's (a 79 ms tap read
+ *  710 ms by `performance.now()` in the iOS simulator with the page stalled 700 ms). */
 const HOLD_MS = 500;
-/** Scroll events no farther apart than this after a swipe are its momentum (in the iOS simulator a
+/** A swipe whose finger was on the screen shorter than this, by the touch events' own times, is a
+ *  fling: what it scrolled coasts on. After a drag held longer a tap on what still moves aims at
+ *  what is under it and is pressed, which iOS does not do itself: on an iPhone a tap on a question
+ *  card's answer 180 ms after a 31 px drag held 396 ms got no click from iOS, while the taps that
+ *  reached the page on a feed still moving after a fling came after flings held 70–96 ms. */
+const FLING_MS = 200;
+/** Scroll events no farther apart than this after a fling are its momentum (in the iOS simulator a
  *  feed's come every 16 ms, 50–80 ms apart as it slows down); a finger that comes down in them on
  *  what scrolls stops the scroll, which iOS does not take for a tap: no press. */
 const COAST_GAP_MS = 100;
@@ -36,19 +44,22 @@ const COAST_GAP_MS = 100;
 export function listenForTaps(doc: Document = document): void {
   // The touch in progress: where it went down, when, and the pressable element it went down on
   // (none for a touch that stops a scroll).
-  let down: { x: number; y: number; at: number; el: Element | null; moved: boolean } | null = null;
+  type Down = { x: number; y: number; at: number; el: Element | null; moved: boolean };
+  let down: Down | null = null;
   // Whether the last pointerdown was prevented (the buttons of a message keep the input's focus so):
   // seen here in the bubble phase, after the element's own handlers; read and cleared on the
   // touchend, by which the touch's pointerdown has come whatever their order.
   let pointerKept = false;
-  // Whether scroll events have followed the last swipe without a pause, when the last came, and
+  // Whether scroll events have followed the last fling without a pause, when the last came, and
   // what it scrolled (the document or an element).
   let coasting = false;
   let scrolledAt = -Infinity;
   let scrolled: EventTarget | null = null;
-  const lifted = (moved: boolean) => {
+  // The touch `d` ends, lifted or cancelled, at `at` (its event's time); a fling leaves what it
+  // scrolled coasting.
+  const lifted = (d: Down | null, at: number) => {
     down = null;
-    if (!moved) return;
+    if (!d?.moved || at - d.at >= FLING_MS) return;
     coasting = true;
     scrolledAt = performance.now();
   };
@@ -84,7 +95,7 @@ export function listenForTaps(doc: Document = document): void {
         return;
       }
       const el = !stops && e.target instanceof Element ? e.target.closest(PRESSABLE) : null;
-      down = { x: t.clientX, y: t.clientY, at: now, el, moved: false };
+      down = { x: t.clientX, y: t.clientY, at: e.timeStamp, el, moved: false };
     },
     { passive: true },
   );
@@ -97,14 +108,14 @@ export function listenForTaps(doc: Document = document): void {
     },
     { passive: true },
   );
-  doc.addEventListener('touchcancel', () => lifted(down?.moved ?? false), { passive: true });
+  doc.addEventListener('touchcancel', (e) => lifted(down, e.timeStamp), { passive: true });
   // Not passive: its preventDefault is what cancels the click of iOS.
   doc.addEventListener('touchend', (e) => {
     const pointerHeld = pointerKept;
     pointerKept = false;
     const d = down;
     if (!d) return;
-    lifted(d.moved);
+    lifted(d, e.timeStamp);
     const el = d.el;
     const t = e.changedTouches[0];
     if (d.moved || !el || !t || e.touches.length > 0) return;
@@ -112,7 +123,7 @@ export function listenForTaps(doc: Document = document): void {
     if (e.defaultPrevented || !e.cancelable) return;
     // Held for a long press, or disabled. (An element rendered away during the touch gets no end
     // here: the end goes to the node the touch went down on, inside it, and leaves the page.)
-    if (performance.now() - d.at > HOLD_MS || el.matches(':disabled')) return;
+    if (e.timeStamp - d.at > HOLD_MS || el.matches(':disabled')) return;
     // Lifted off the element (it moved from under the finger, or the finger slid off it).
     const r = el.getBoundingClientRect();
     if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) return;

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.365, 2026-12-17. Status: the architecture agreed after six reviews and a survey of
+Version 0.366, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1754,6 +1754,12 @@ MCP calls (worker → hub → worker):
   0.147) — the ssh keys the worker keeps for the workspace at `path` (a folder inside
   `allowed_roots`, after resolving symlinks), with `session_secrets` only, else `error
   {invalid_frame}`. `key_deleted: false`: the workspace has no such key.
+- `vault.list` {request_id} → `result {request_id, vault_entries[{id, name, user?, folder?,
+  kind}]}` (since 0.366) — the entries of the Vaultwarden the worker reads (§14), for the
+  composer's key mode (§6): `rbw list --fields id,name,user,folder,type` under the same lock,
+  25 s and unlock as a read; names only, no value is read. `kind` is `ssh_key` for an entry of
+  Bitwarden's type "SSH key", else `secret`; an empty user or folder is absent. Only with
+  `session_secrets` and `vault`.
 - `provider.probe` {request_id, base_url} → `result {request_id, provider_probe {models[{id,
   context_tokens?}], error?}}` (since 0.236) — the models the endpoint at `base_url` lists: `GET
   /v1/models` (vLLM's `max_model_len`, llama.cpp's `meta.n_ctx_train`, `context_length`), then
@@ -1899,6 +1905,9 @@ MCP calls (worker → hub → worker):
   workers. `vault: true` (since 0.216) — its
   `worker.toml` has both `session_secrets` and `vault` (§14): `secret.put` may name a Vaultwarden
   entry instead of the value (§5.3); the hub keeps it with the rest of `capabilities`.
+  `vault_list: true` (since 0.366), sent with `vault` — the worker answers `vault.list` (§5.3);
+  the hub lists the entries (§6), and the client offers the composer's Vaultwarden tab, only for
+  such a worker.
   `vault_fields: true` (since 0.243), sent with `vault` — the worker reads a field of the entry
   (`secret.put.vault_field`): an older worker ignores the field and would give the password, so
   the hub offers the field, and `reads_vault` on a card, only to a worker that sends it.
@@ -2572,7 +2581,13 @@ the rest is marked "later"):
   /api/workspaces/{id}/keys/{name}` (`204`, `404` for a key the workspace has not): the keys the
   workspace's worker keeps for it (`workspace.keys`, `workspace.key_delete`, §5.3); the worker
   must be online (`409 worker_offline`). `GET /api/workers` has `session_secrets` in the worker
-  object.
+  object, and `vault_list` in its `capabilities`.
+  `GET /api/sessions/{id}/vault` (since 0.366) → `{vault_entries: [{id, name, user?, folder?,
+  kind}]}`, the worker's answer to `vault.list` (§5.3): the entries of the Vaultwarden the
+  session's worker reads, names only, for the composer's key mode. The worker must have
+  `session_secrets` and `vault_list` (`409 unavailable`) and be online (`409 worker_offline`);
+  its refusal (`rbw` locked and not unlocked, missing) is `422 secret_refused` with its reason,
+  no answer in 30 s `504 worker_timeout`. An agent does not read it with `hqc_api` (§7).
   The worker's own Claude Code (since 0.185, only the worker's owner, the worker online with
   `capabilities.claude_code.login`, else `409 worker_offline` or `422 unsupported`): `GET
   /api/workers/{id}/claude` (`claude.auth`, §5.3); `POST /api/workers/{id}/claude/login` →
@@ -3801,15 +3816,41 @@ after another. The Settings section (since 0.255; Settings → Messages since 0.
 editor over the user's list: it reads `GET /api/me` and sends the whole list in `PATCH /api/me`.
 The messages cannot be reordered and have no names.
 
-Secrets (since 0.147, §14). The composer of a session whose worker has `session_secrets` has a
-key button beside the attach one (on a phone, with a text of four lines and more, over it, since
-0.279): a form above the composer with the kind (Password, SSH key), a
-name and the value — a password field (`autocomplete="current-password"`, so a phone's password
-manager fills it), a key a text area without spelling help, with an optional passphrase and
-"Remember for this workspace". "Give" sends `POST /api/sessions/{id}/secrets`; on success the
-answer's `note` goes on a line of its own into the message being written and the form closes; on
-an error the form keeps what was typed and shows the reason. The value lives only in the form
-while it is open: never in the draft, the feed, `localStorage` or `sessionStorage`. A secret the
+Secrets (since 0.147, §14; the key mode since 0.366). The composer of a session whose worker has
+`session_secrets` has a key button beside the attach one (on a phone, with a text of four lines
+and more, over it, since 0.279). It turns the composer into a key mode: the tabs Password,
+Vaultwarden (only for a worker with `vault_list`, §5.4) and SSH key stand before the field (on a
+phone, a row of their own over it), the text being written shows as it is, read-only, and the
+secret's own control stands right after it. Password: a password field named `secret` with
+`autocomplete="off"`, as the `hqc_secret` card's, which asks a password manager not to take it
+for the hub's sign-in (offer to save the value as the hub's password, or fill that password in);
+a manager may still do so, `autocomplete="off"` being a hint. Vaultwarden: a
+search field over the list of the worker's entries (`GET /api/sessions/{id}/vault`, loaded when
+the tab first opens), filtered by name, folder and user as typed; the arrows and Enter, or a
+click, pick one, which then stands as a chip; an entry of kind `ssh_key` is given as a key, and
+the client sends the entry's id. SSH key: "Choose a key" opens a menu with "Choose a file…" and,
+in the macOS app, "SSH keys on this Mac" — the app's script message handler `hqcSshKeys` (with
+a reply, answered only for the server's own page, as `hqcOpen`) lists the regular files of
+`~/.ssh` of at most 16 KiB whose first line is a PEM header of a private key, with the comment of
+the `.pub` beside each, and gives the text of one it lists only once the user clicks Give in
+the app's own alert ("Give the ssh key "<name>" to <host>?"; Give is no default button, so a
+Return meant for the composer does not press it); on Cancel or Escape it answers no text and
+the composer stays as it was. The page only names a key: a script of the page cannot take one
+by itself. A chosen key stands as a chip, with a
+"Passphrase" field when the key is encrypted (a PEM header that says so, or an OpenSSH key whose
+cipher is not `none`) and "Remember for this workspace". There is no name to type: the client
+names a typed password with six random lowercase letters and digits, and an entry after its name
+and a key after its file: every character outside `[A-Za-z0-9_.-]` made `-`, runs of `-` made one,
+a leading `.` or `-` dropped, then `-` and four random lowercase letters and digits (at most 64 in
+all; nothing left of the name — the six random ones alone), so a second entry or key file of the
+same name neither replaces the first secret's file nor is refused as a key the workspace already
+remembers. Enter (or Send)
+sends `POST /api/sessions/{id}/secrets` and, on success, the message: the text written, a space
+and the answer's `note`, with the attached files; the key mode then closes. On an error it stays,
+keeps what was typed and shows the reason under the row. Esc or the key button closes it and
+wipes the secret; the text written stays. The microphone is off while it is open. The value
+lives only in the key mode while it is open: never in the draft, the feed, `localStorage` or
+`sessionStorage`. A secret the
 agent shares (`system secret_shared`, §4) is a card in the feed: "The agent shares a secret:
 <name>", its purpose and Copy. The click fetches the value (§6) and writes it to the clipboard,
 with a `ClipboardItem` of the promise of the request where the browser has one (so the click's
@@ -3819,7 +3860,9 @@ session, §6 `POST /api/sessions/{id}/fork`, carries the card, the value stays w
 another error as it is. The value is in no state, storage or the history kept on the device (§6).
 The hub's
 `hqc_secret` card (`approval.request` with `tool: hqc_secret` and `secret`) shows "The agent
-asks for a secret / an ssh key: <name>", the agent's purpose and the same fields, with "Give"
+asks for a secret / an ssh key: <name>", the agent's purpose and a password field, or for an ssh
+key a text area without spelling help with an optional passphrase and "Remember for this
+workspace", with "Give"
 and "Decline"; it is answered once the hub's `approval.response` with `give` or `deny` comes,
 and on the requests screen it has the same form. When the worker reads
 Vaultwarden and its fields (`secret.reads_vault`, since 0.243) the card has "Vaultwarden | Type it": it opens on
@@ -5859,8 +5902,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   or `..` segment, no `%`, no `//`, with an optional query (no `#`); `{id}` is one segment;
   `method` is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `body` is a JSON object, only for
   `POST`, `PUT` and `PATCH`. Else `invalid_args`. Reads: every `GET` under `/api/` except
-  `/api/artifacts/{id}/url`, `/api/mcp/oauth/callback`, `/api/ws` and anything under
-  `/api/native/` (`unavailable`); no card. Changes are what the owner does with the web client's
+  `/api/artifacts/{id}/url`, `/api/mcp/oauth/callback`, `/api/ws`, anything under
+  `/api/native/` and (since 0.366) `/api/sessions/{id}/vault`, which would show the agent the
+  owner's Vaultwarden entries and could raise the unlock prompt on the worker's machine
+  (`unavailable`); no card. Changes are what the owner does with the web client's
   buttons, a table of method and route in the hub (`crates/hqc-hub/src/agent_api.rs`). These
   follow the session's mode: in `ask`, and in a
   session with an approver, the owner is asked; in `auto` and `allow_all` the call runs at once:
@@ -10469,7 +10514,10 @@ read opens the vault to every process of that user, and `rbw-agent` (1.15) start
 there keeps it open for as long as it reads, without a prompt; a short `lock_timeout` locks it
 only once nothing uses it. The `pinentry` window does not say who asks (an agent's own `rbw get`
 raises the same one).
-`hello.capabilities.vault` tells the hub (§5.4);
+Since 0.366 the composer's key mode lists the entries (`vault.list`, §5.3): ids, names, users,
+folders and types, never a value, through the same lock, 25 s and unlock as a read, so opening
+its Vaultwarden tab while `rbw` is locked asks for the master password there.
+`hello.capabilities.vault` and `vault_list` tell the hub (§5.4);
 `hqc-worker env` shows `vault`.
 
 The task list tools (since 0.223). `task_tools = true` at the top of `worker.toml` (off by default)
@@ -11736,6 +11784,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.365 → 0.366 (a secret is typed in the composer itself, without a name; Vaultwarden and ssh keys there)
+Owner's report on the composer's secret form: the name field (`WIFI_PASS`) is not needed, and
+the form looks crooked. His design: the key button turns the message field itself into the
+place where the password is typed, there is no name — what the secret is follows from the text
+of the message —, and Vaultwarden and ssh keys are given the same way, a key also as a file or,
+in the macOS app, from the Mac's keys. Of the variants shown he took tabs in the field, and
+Enter giving the secret and sending the message at once. §6 the key mode replaces the form
+(Password, Vaultwarden, SSH key; the names set by the client; the message is the text, a space
+and the `note`); `GET /api/sessions/{id}/vault` and §5.3 `vault.list` list the entries the
+worker reads, names only, with the capability `vault_list` (§5.4), and §7 keeps it out of
+`hqc_api`; the macOS app gives the page `hqcSshKeys`, whose key text leaves the app only after
+the user clicks Give in the app's alert. The password fields of the key mode and of the
+`hqc_secret` card ask a password manager not to take them for the hub's sign-in
+(`autocomplete="off"`, the name `secret`); the card is otherwise unchanged.
+
 ### 0.364 → 0.365 (a delivered input with no turn of its own stops waiting at the bottom)
 An input typed during a turn before the hub wrote the `joined` mark and taken into that turn has no
 mark: the end of that turn names the input it ran for, so the client took it for one waiting for
@@ -11757,6 +11820,7 @@ rules, which read it by their `mcp__<server>` (a card before). The same night a 
 `SIGUSR1` waited its 30 minutes and then stopped 46 agents, three of them in a turn. §17.3: when the
 30 minutes run out with agents working, the restart is called off and a later `SIGUSR1` waits
 afresh.
+
 ### 0.362 → 0.363 (a permission mode switched during a turn of an ACP agent or Codex applies at once)
 Owner's report: the "auto" and "allow all" switches did nothing on an Antigravity CLI session. Antigravity CLI
 1.5.30 takes `session/set_mode` during a turn but keeps asking `session/request_permission` until

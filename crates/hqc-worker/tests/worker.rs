@@ -2279,6 +2279,42 @@ async fn a_refused_switch_down_restarts_the_idle_agent() {
     w.stop().await;
 }
 
+// SPEC 0.364: after a refused switch the switch back to the mode the process was asked for
+// before goes to the process all the same: the adapter learns from it which mode hqc asks for.
+#[tokio::test]
+async fn a_switch_back_after_a_refused_one_reaches_the_runtime() {
+    use PermissionMode::{Ask, Auto};
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    turn_of(&mut c, &env, &adapters, sid, Uuid::now_v7()).await;
+    adapters.set_refuse_modes(true);
+    let mode = |m: &str| json!({"session_id": sid, "permission_mode": m});
+    c.frame("session.permission_mode", mode("auto")).await;
+    adapters
+        .wait_for("refused", has_call(FakeCall::PermissionMode(sid, Auto)))
+        .await;
+    adapters.set_refuse_modes(false);
+    c.frame("session.permission_mode", mode("ask")).await;
+    adapters
+        .wait_for("asked again", has_call(FakeCall::PermissionMode(sid, Ask)))
+        .await;
+    // Taken: the next switch to it is skipped as before.
+    c.frame("session.permission_mode", mode("ask")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asks = adapters
+        .calls()
+        .iter()
+        .filter(|call| **call == FakeCall::PermissionMode(sid, Ask))
+        .count();
+    assert_eq!(asks, 1);
+    w.stop().await;
+}
+
 // SPEC 0.363: a switch with `restart_turn` during a turn of a runtime that keeps the turn's mode
 // stops that turn as a plain Stop does; until it ends nothing is written into it or handed over
 // (Send now is `not_now`), and the input after the end starts the next turn.

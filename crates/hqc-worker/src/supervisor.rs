@@ -551,7 +551,7 @@ impl Supervisor {
                     if draining.is_some() {
                         tracing::info!("asked to stop once no agent works: already waiting");
                     } else {
-                        tracing::info!("asked to stop once no agent works (at most {} min)", max.as_secs() / 60);
+                        tracing::info!("asked to stop once no agent works (at most {max:?})");
                         draining = Some(tokio::time::Instant::now());
                     }
                 }
@@ -565,7 +565,7 @@ impl Supervisor {
                     if since.elapsed() >= max {
                         // Stopping now would cut turns and background work (SPEC 0.364): the
                         // restart is called off; another request waits afresh.
-                        tracing::warn!("agents still work after {} min: restart cancelled, the worker keeps running", max.as_secs() / 60);
+                        tracing::warn!("agents still work after {max:?}: restart cancelled, the worker keeps running");
                         draining = None;
                     }
                 }
@@ -1393,6 +1393,7 @@ impl Supervisor {
             wake_at: None,
             permission_mode: None,
             asked_mode: spec.permission_mode,
+            ask_refused: false,
             moving: None,
             process_decider: false,
             released: false,
@@ -1661,6 +1662,9 @@ struct Session {
     /// The mode last asked of the running process: its start flag or our last switch. The
     /// session's own mode is `spec.permission_mode`; they differ after a refused switch.
     asked_mode: PermissionMode,
+    /// The last switch was refused: the next ask goes to the process even for `asked_mode`,
+    /// since the adapter may have taken the refused mode as the one asked for (SPEC 0.364).
+    ask_refused: bool,
     /// A `session.start` with another folder that came while the agent ran (a move, SPEC
     /// §5.3): the next process starts with it.
     moving: Option<Box<StartSpec>>,
@@ -2632,20 +2636,27 @@ impl Session {
         Ok(())
     }
 
-    /// Asks the running process for `mode` unless it was asked for it last. A refusal or a
-    /// runtime that cannot switch leaves it in its mode; `session.state` says which.
+    /// Asks the running process for `mode` unless it was asked for it last and took it. A
+    /// refusal or a runtime that cannot switch leaves it in its mode; `session.state` says
+    /// which.
     async fn ask_runtime(&mut self, mode: PermissionMode) -> bool {
-        if self.asked_mode == mode {
+        if self.asked_mode == mode && !self.ask_refused {
             return true;
         }
         let before = self.asked_mode;
         self.asked_mode = mode;
         match self.adapter.set_permission_mode(mode).await {
-            Ok(()) => true,
+            Ok(()) => {
+                self.ask_refused = false;
+                true
+            }
             Err(e) => {
                 // The process is still in the mode it was asked for before: the next ask
-                // tries again, and a refusal there restarts it.
+                // tries again, and a refusal there restarts it. The next ask goes to the
+                // process even for that mode: a switch back to it after the refusal is how the
+                // adapter learns the mode hqc asks for (SPEC 0.364).
                 self.asked_mode = before;
+                self.ask_refused = true;
                 tracing::warn!(session_id = %self.id, mode = mode.as_str(), "permission mode not switched: {e:#}");
                 false
             }
@@ -3880,6 +3891,7 @@ impl Session {
                 // What the process was started with, until it reports otherwise.
                 self.permission_mode = Some(mode);
                 self.asked_mode = mode;
+                self.ask_refused = false;
                 // Its MCP server is accepted only from inside this process (SPEC §7.2).
                 // With its start stamp: its number after it exits proves nothing.
                 let agent = self.adapter.pid().and_then(crate::mcp::procs::Proc::of);

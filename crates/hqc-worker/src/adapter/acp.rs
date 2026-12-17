@@ -261,10 +261,14 @@ struct Shared {
     config_options: Vec<Value>,
     /// The mode the session runs in, as last set or told.
     mode: PermissionMode,
-    /// The mode hqc asked for last (the session's, as the agent's table can run it), taken
-    /// or not: the worker answers permission requests itself only while both are Allow all
+    /// The mode hqc asked for last (the session's, as the agent's table can run it); after a
+    /// refused switch or a start that fell back, the lower of it and the one before: the worker
+    /// answers permission requests itself only while both are Allow all
     /// ([`Shared::allow_all`]), so a switch down stops that at once, refused or not.
     wanted: PermissionMode,
+    /// `mode` comes from an id of the agent its table does not name (taken as Allow all): never
+    /// one the worker answers requests in.
+    unknown_mode: bool,
     /// The process started with the agent's `allow_all_args`: it runs Allow all whatever the
     /// agent says it is in (Antigravity CLI reports `default`) and leaves it only by a restart.
     allow_all_flag: bool,
@@ -731,6 +735,7 @@ impl Shared {
             self.confirmed = false;
         }
         self.mode = mode;
+        self.unknown_mode = !self.names_mode(id);
         out.push(AdapterEvent::PermissionMode(mode));
     }
 
@@ -878,7 +883,22 @@ impl Shared {
     /// The session runs Allow all: hqc asked for it and the agent is in it
     /// ([`Shared::wanted`]).
     fn allow_all(&self) -> bool {
-        self.mode == PermissionMode::AllowAll && self.wanted == PermissionMode::AllowAll
+        self.mode == PermissionMode::AllowAll
+            && self.wanted == PermissionMode::AllowAll
+            && !self.unknown_mode
+    }
+
+    /// Whether the agent's table names `id` for a mode.
+    fn names_mode(&self, id: &str) -> bool {
+        let m = &self.agent.modes;
+        m.ask_also.iter().any(|a| a == id)
+            || [
+                PermissionMode::Ask,
+                PermissionMode::Auto,
+                PermissionMode::AllowAll,
+            ]
+            .into_iter()
+            .any(|x| m.id(x) == Some(id))
     }
 
     /// `session/request_permission`: answered here when the worker's rules decide it (the
@@ -997,9 +1017,10 @@ impl Shared {
         // Allow all (SPEC 0.364): the worker answers, past the deny rules above, whatever the
         // agent asks: an agent may ask in Allow all all the same (Antigravity's browser
         // subagent asks for every step). Not an `execute` call whose command cannot be read:
-        // no deny rule could be checked on it.
+        // no deny rule could be checked on it. Only `allow_once`: an "always" of the agent's
+        // would outlive a switch down.
         if self.allow_all() && !(execute && command.is_none() && mcp.is_none()) {
-            if let Some(id) = pick(&["allow_once", "allow_always"]) {
+            if let Some(id) = pick(&["allow_once"]) {
                 tracing::info!(session_id = %self.session_id, option = %id, "ACP permission request allowed: Allow all");
                 return (
                     Some(json!({"outcome": {"outcome": "selected", "optionId": id}})),
@@ -1735,6 +1756,7 @@ impl AcpAdapter {
             config_options: vec![],
             mode: PermissionMode::Ask,
             wanted: mode,
+            unknown_mode: false,
             allow_all_flag: mode == PermissionMode::AllowAll && !agent.allow_all_args.is_empty(),
             confirmed: false,
             context: None,
@@ -1952,8 +1974,11 @@ impl AcpAdapter {
                     .map(str::to_owned)
                     .or_else(|| mode_option_value(&s.config_options, None)),
             };
-            if let Some(m) = current.and_then(|id| s.hqc_mode(&id)) {
-                s.mode = m;
+            if let Some(id) = current {
+                if let Some(m) = s.hqc_mode(&id) {
+                    s.mode = m;
+                    s.unknown_mode = !s.names_mode(&id);
+                }
             }
             s.confirmed = false;
         }
@@ -2044,12 +2069,50 @@ impl AcpAdapter {
         Ok(true)
     }
 
+    /// [`Adapter::set_permission_mode`] of `target`, the agent being in `now`.
+    async fn switch_mode(
+        &self,
+        agent: &AcpAgent,
+        now: PermissionMode,
+        confirmed: bool,
+        flagged: bool,
+        target: PermissionMode,
+    ) -> anyhow::Result<()> {
+        // A process started with `allow_all_args` leaves Allow all only by a restart: no mode
+        // set later is known to undo the flag.
+        if flagged && target != PermissionMode::AllowAll {
+            bail!(
+                "the agent {} leaves Allow all only by a restart",
+                agent.name
+            );
+        }
+        if target == now && confirmed {
+            self.reached(now).await;
+            return Ok(());
+        }
+        // Only a mode the agent took is reported; anything else is an error, and the
+        // supervisor starts the process again in the mode asked for (SPEC §8.2).
+        match self.send_mode(target).await {
+            Ok(true) => {
+                self.reached(target).await;
+                Ok(())
+            }
+            Ok(false) => bail!(
+                "the agent {} cannot switch to {} while it runs",
+                agent.name,
+                target.as_str()
+            ),
+            Err(e) => bail!("the agent {} refused {}: {e}", agent.name, target.as_str()),
+        }
+    }
+
     /// The agent took `mode`: kept, confirmed and reported.
     async fn reached(&self, mode: PermissionMode) {
         if let Some(run) = &self.run {
             let mut s = run.shared.lock().unwrap();
             s.mode = mode;
             s.confirmed = true;
+            s.unknown_mode = false;
         }
         let _ = self.events.send(AdapterEvent::PermissionMode(mode)).await;
     }
@@ -2082,6 +2145,9 @@ impl AcpAdapter {
             }
             Ok(false) | Err(_) => {
                 tracing::warn!(session_id = %self.session_id, agent = %agent.name, ?mode, "mode not set: trying Ask");
+                if let Some(run) = &self.run {
+                    run.shared.lock().unwrap().wanted = PermissionMode::Ask;
+                }
                 match self.send_mode(PermissionMode::Ask).await {
                     Ok(true) => {
                         self.reached(PermissionMode::Ask).await;
@@ -2477,44 +2543,30 @@ impl Adapter for AcpAdapter {
         let Some(run) = &self.run else {
             return Ok(());
         };
-        let (agent, now, confirmed, flagged, target) = {
+        let (agent, now, confirmed, flagged, target, before) = {
             let mut s = run.shared.lock().unwrap();
             let target = s.agent.mode_for(mode);
-            s.wanted = target;
+            let before = std::mem::replace(&mut s.wanted, target);
             (
                 s.agent.clone(),
                 s.mode,
                 s.confirmed,
                 s.allow_all_flag,
                 target,
+                before,
             )
         };
-        // A process started with `allow_all_args` leaves Allow all only by a restart: no mode
-        // set later is known to undo the flag.
-        if flagged && target != PermissionMode::AllowAll {
-            bail!(
-                "the agent {} leaves Allow all only by a restart",
-                agent.name
-            );
-        }
-        if target == now && confirmed {
-            self.reached(now).await;
-            return Ok(());
-        }
-        // Only a mode the agent took is reported; anything else is an error, and the
-        // supervisor starts the process again in the mode asked for (SPEC §8.2).
-        match self.send_mode(target).await {
-            Ok(true) => {
-                self.reached(target).await;
-                Ok(())
+        let r = self
+            .switch_mode(&agent, now, confirmed, flagged, target)
+            .await;
+        if r.is_err() {
+            // Refused: the agent runs on in its mode; the worker answers for it only if both
+            // the mode before and the one refused allow it (SPEC 0.364).
+            if let Some(run) = &self.run {
+                run.shared.lock().unwrap().wanted = before.min(target);
             }
-            Ok(false) => bail!(
-                "the agent {} cannot switch to {} while it runs",
-                agent.name,
-                target.as_str()
-            ),
-            Err(e) => bail!("the agent {} refused {}: {e}", agent.name, target.as_str()),
         }
+        r
     }
 
     async fn set_model(&mut self, model: &str) -> anyhow::Result<()> {

@@ -1494,7 +1494,7 @@ fn browser(tool: &str) -> Value {
 }
 
 /// SPEC 0.364: in Allow all the worker answers every request itself (Antigravity's browser
-/// subagent asks all the same), `allow_once` or else `allow_always`, after the deny rules; an
+/// subagent asks all the same) with `allow_once`, after the deny rules; an
 /// `execute` call whose command it cannot read is still a card. A switch down, refused by a
 /// flagged process, stops that at once.
 #[tokio::test]
@@ -1531,9 +1531,10 @@ async fn allow_all_answers_every_request_past_the_deny_rules() {
         asked(f, &mut ad, r, "ask", browser("evaluate_script")).await,
         Ok("yes".into())
     );
+    // No `allow_once`: a card, since the agent's "always" would outlive a switch down.
     assert_eq!(
         asked(f, &mut ad, r, "ask-always", browser("navigate_page")).await,
-        Ok("always".into())
+        Err("mcp_chrome_devtools_navigate_page".into())
     );
     assert_eq!(
         asked(f, &mut ad, r, "ask", browser("new_page")).await,
@@ -1605,6 +1606,71 @@ async fn allow_all_by_a_mode_answers_only_while_asked_and_taken() {
     assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
         .await
         .is_err());
+    ad.kill().await.unwrap();
+}
+
+/// SPEC 0.364 (review): Allow all that the agent refused, at the start or by a switch, leaves
+/// the worker asking even when the agent then moves to its Allow all id by itself; a move to an
+/// id its table does not name never makes the worker answer, a known one again does.
+#[tokio::test]
+async fn a_refused_or_unknown_allow_all_never_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let modes = |all: &str| AcpModes {
+        ask: Some("default".into()),
+        auto: None,
+        allow_all: Some(all.into()),
+        ask_also: vec![],
+    };
+    let mut s = spec(dir.path(), agent(modes("broken")));
+    s.permission_mode = PermissionMode::AllowAll;
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| {
+        *e == AdapterEvent::PermissionMode(PermissionMode::Ask)
+    })
+    .await;
+    let (f, r) = (&fake, &mut rx);
+    let moved =
+        async |ad: &mut Box<dyn Adapter>, r: &mut mpsc::Receiver<AdapterEvent>, id: &str| {
+            ad.input(&input(&format!("selfmode {id}"))).await.unwrap();
+            until(r, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        };
+    moved(&mut ad, r, "broken").await;
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    moved(&mut ad, r, "default").await;
+    assert!(ad
+        .set_permission_mode(PermissionMode::AllowAll)
+        .await
+        .is_err());
+    moved(&mut ad, r, "broken").await;
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    ad.kill().await.unwrap();
+
+    let fake = FakeAgent::default();
+    let s = spec(dir.path(), agent(modes("accept-edits")));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    let (f, r) = (&fake, &mut rx);
+    ad.set_permission_mode(PermissionMode::AllowAll)
+        .await
+        .unwrap();
+    moved(&mut ad, r, "yolo").await;
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    moved(&mut ad, r, "accept-edits").await;
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("evaluate_script")).await,
+        Ok("yes".into())
+    );
     ad.kill().await.unwrap();
 }
 
@@ -1857,6 +1923,7 @@ async fn options_the_agent_tells_later_are_reported() {
         config_options: vec![],
         mode: PermissionMode::Ask,
         wanted: PermissionMode::Ask,
+        unknown_mode: false,
         allow_all_flag: false,
         confirmed: true,
         context: None,

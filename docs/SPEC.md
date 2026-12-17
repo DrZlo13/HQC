@@ -8445,13 +8445,17 @@ are the boundary for any mode it moves to by itself. A permission request that n
 is ACP's `other`: a card. Allow all (since 0.364): an agent may ask all the same (Antigravity CLI
 1.5.30's browser subagent asks for every step in Allow all, by the flag or after a restart with
 it), so while the session runs Allow all the worker answers every `session/request_permission`
-itself, without a card, with the agent's `allow_once` option, else its `allow_always`
-(neither: a card), after the `deny` rules as below (an `execute` call's command as `Bash`, an MCP
-tool by its name); an `execute` call whose command it cannot read stays a card, since no deny
-rule could be checked on it. "Runs Allow all" is both the mode hqc asked for last and the one the
-agent is in by the rules above: a switch down stops these answers at once, also when a flagged
-process refuses it and runs on until its restart, and a mode the agent moved to by itself (an
-unknown id) does not start them. The model (`session.model`) goes through a config option of category
+itself, without a card, with the agent's `allow_once` option (none: a card; never its
+`allow_always`, whose grant would outlive a switch down), after the `deny` rules as below (an
+`execute` call's command as `Bash`, an MCP tool by its name); an `execute` call whose command it
+cannot read stays a card, since no deny rule could be checked on it. "Runs Allow all" is both the
+mode hqc asked for last and the one the agent is in by the rules above, and that mode not an id
+the agent's table does not name: a switch down stops these answers at once, also when a flagged
+process refuses it and runs on until its restart. A refused switch, or a start that fell back to
+Ask, leaves as "asked for" the lower of the mode before and the one refused, so an agent that
+then moves to its Allow all id by itself is still asked; and after a refused switch the
+supervisor sends the next switch to the process even when it names the mode the process was
+asked for before (a switch back), so the adapter learns which mode hqc asks for. The model (`session.model`) goes through a config option of category
 `model` offering it, and (since 0.281) the thinking level (`agent_config.thought_level`,
 `session.agent_config`) through one of category `thought_level`, both after the mode at the
 start, flat or grouped values alike; a value the agent does not offer is not sent (logged). The
@@ -8583,6 +8587,9 @@ name. Where the server's name ends is not told, so the rules read the name by th
 `mcp__<server>` and `mcp__<server>__*` cover every `mcp_<server>_<tool>`, `mcp__<server>__<tool>`
 the name `mcp_<server>_<tool>` alone (an owner allows the browser once with
 `mcp__chrome_devtools`); a rule for `mcp__chrome` covers `mcp_chrome_devtools_navigate_page` too.
+The match is by the characters as written: a rule with Claude Code's name of the same server,
+`mcp__chrome-devtools`, does not cover agy's `mcp_chrome_devtools_*`, so such a deny rule does not
+stop them, in Allow all neither; a deny rule for agy's tools is written with agy's spelling.
 The card offers the agent's options only: no "all tools of the server" option, since the server is
 not known. A `tool_call` of such a tool (since 0.299), by the
 same rules (kind, precise place, one unambiguous name), is a `tool.call` whose `tool` is the
@@ -11730,8 +11737,10 @@ From a night's log of an Antigravity CLI 1.5.30 session: the owner answered 160 
 32 minutes, all of the agent's built-in browser subagent (`Run mcp_chrome_devtools_…`, kind
 `other`), 132 of them while the session ran Allow all: that subagent asks whatever the agent's mode.
 §8.2: while the session runs Allow all (the mode hqc asked for last and the one the agent is in) the
-worker answers every permission request itself with `allow_once`, else `allow_always`, after the
-`deny` rules; an `execute` call whose command cannot be read stays a card. A tool of a server of
+worker answers every permission request itself with `allow_once` (none: a card), after the `deny`
+rules; an `execute` call whose command cannot be read stays a card; a refused switch or a start
+that fell back to Ask counts as the lower mode, an id the agent's table does not name never as
+Allow all, and the switch back after a refused one reaches the process. A tool of a server of
 the agent's own, `Run mcp_<server>_<tool>`, goes by that name through the deny, allow and folder
 rules, which read it by their `mcp__<server>` (a card before). The same night a worker update by
 `SIGUSR1` waited its 30 minutes and then stopped 46 agents, three of them in a turn. §17.3: when the

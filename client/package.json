@@ -34,8 +34,11 @@
     "happy-dom": "^21.0.4",
     "playwright": "1.65.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vitest": "^5.0.5",
     "ws": "^8.22.0"
+  },
+  "overrides": {
+    "css-what": "^8.1.0"
   }
 }

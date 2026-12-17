@@ -325,7 +325,7 @@ async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
             quota_retry: hqc_worker::mirror::QUOTA_RETRY,
         }
     });
-    let drain = CancellationToken::new();
+    let drain = hqc_worker::supervisor::Drain::default();
     let worker = Worker {
         mirror,
         config,
@@ -354,15 +354,17 @@ async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
 
 /// SIGUSR1 (#220, SPEC 0.256): stop once no agent works, at most
 /// [`hqc_worker::supervisor::DRAIN_MAX`] from now; the service manager starts the worker again
-/// (a new binary, say) and no agent loses a turn or its background work to it.
-async fn wait_for_drain(drain: CancellationToken) {
+/// (a new binary, say) and no agent loses a turn or its background work to it. Agents that
+/// still work then call the restart off, and the next SIGUSR1 waits afresh (SPEC 0.364).
+async fn wait_for_drain(drain: hqc_worker::supervisor::Drain) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
         let mut usr1 = signal(SignalKind::user_defined1()).expect("SIGUSR1 handler");
-        usr1.recv().await;
-        tracing::info!("SIGUSR1 received: stopping once no agent works");
-        drain.cancel();
+        while usr1.recv().await.is_some() {
+            tracing::info!("SIGUSR1 received: stopping once no agent works");
+            drain.request();
+        }
     }
     #[cfg(not(unix))]
     {

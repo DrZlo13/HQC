@@ -1256,6 +1256,11 @@ impl Policy {
     }
 }
 
+/// A tool rule and a tool's name: the name, or (`mcp__srv`) any tool of that MCP server. A
+/// tool of an ACP agent's own server is named as the agent names it, `mcp_<server>_<tool>`
+/// with no mark where the server ends (SPEC 0.364): `mcp__srv` and `mcp__srv__*` cover every
+/// such name that starts `mcp_srv_`, `mcp__srv__tool` the name `mcp_srv_tool` alone. A rule for
+/// `mcp__chrome` so covers `mcp_chrome_devtools_navigate_page` too.
 fn tool_matches(r: &Rule, tool: &str) -> bool {
     match r {
         Rule::Tool(name) => {
@@ -1264,8 +1269,26 @@ fn tool_matches(r: &Rule, tool: &str) -> bool {
                     && tool
                         .strip_prefix(name.as_str())
                         .is_some_and(|rest| rest.starts_with("__")))
+                || flat_mcp_matches(name, tool)
         }
         _ => false,
+    }
+}
+
+/// [`tool_matches`] of a rule `mcp__<server>[__<tool>]` and a name `mcp_<server>_<tool>`.
+fn flat_mcp_matches(rule: &str, tool: &str) -> bool {
+    let (Some(rule), Some(flat)) = (rule.strip_prefix("mcp__"), tool.strip_prefix("mcp_")) else {
+        return false;
+    };
+    if flat.starts_with('_') || flat.contains("__") || rule.is_empty() {
+        return false;
+    }
+    match rule.split_once("__") {
+        Some((server, t)) => !server.is_empty() && !t.is_empty() && flat == format!("{server}_{t}"),
+        None => flat
+            .strip_prefix(rule)
+            .and_then(|r| r.strip_prefix('_'))
+            .is_some_and(|t| !t.is_empty()),
     }
 }
 
@@ -1466,6 +1489,43 @@ mod tests {
         assert_eq!(s("/bin/zsh -lc 'a' extra"), None);
         assert_eq!(s("a; /bin/sh -c b"), None);
         assert_eq!(s("ls $(pwd)"), None);
+    }
+
+    #[test]
+    fn mcp_rules_cover_an_acp_agents_own_tool_names() {
+        let p = Policy::new(&Permissions {
+            allow: vec!["mcp__chrome_devtools".into(), "mcp__fs__read".into()],
+            deny: vec!["mcp__chrome_devtools__new_page".into(), "mcp__x__*".into()],
+            ..Default::default()
+        });
+        let none = json!({});
+        assert!(p
+            .allowed_by("mcp_chrome_devtools_evaluate_script", &none)
+            .is_some());
+        assert!(p.allowed_by("mcp_fs_read", &none).is_some());
+        assert!(p.allowed_by("mcp_fs_read_all", &none).is_none());
+        assert!(p.allowed_by("mcp_fs_write", &none).is_none());
+        assert!(p.allowed_by("mcp_chrome_devtools", &none).is_none());
+        assert!(p.allowed_by("mcp_chrome_devtools_", &none).is_none());
+        assert!(p.allowed_by("mcp_chrome_devtools__x", &none).is_none());
+        assert!(p.denied_by("mcp_chrome_devtools_new_page", &none).is_some());
+        assert!(p.denied_by("mcp_x_anything", &none).is_some());
+        assert!(p
+            .denied_by("mcp_chrome_devtools_navigate_page", &none)
+            .is_none());
+        // Where the server's name ends is not told: `mcp__chrome` covers `chrome_devtools`.
+        let wide = Policy::new(&Permissions {
+            allow: vec!["mcp__chrome".into()],
+            ..Default::default()
+        });
+        assert!(wide
+            .allowed_by("mcp_chrome_devtools_new_page", &none)
+            .is_some());
+        // Claude Code's names are untouched.
+        assert!(wide
+            .allowed_by("mcp__chrome_devtools__new_page", &none)
+            .is_none());
+        assert!(wide.allowed_by("mcp__chrome__new_page", &none).is_some());
     }
 
     #[test]

@@ -594,10 +594,13 @@ pub fn fast_conn() -> ConnOptions {
     }
 }
 
+/// The longest wait of a test worker's drain.
+pub const DRAIN_MAX: Duration = Duration::from_secs(4);
+
 pub struct RunningWorker {
     pub shutdown: CancellationToken,
-    /// `SIGUSR1` of the daemon (#220).
-    pub drain: CancellationToken,
+    /// `SIGUSR1` of the daemon (#220); waits at most [`DRAIN_MAX`].
+    pub drain: hqc_worker::supervisor::Drain,
     pub status: watch::Receiver<Status>,
     pub task: JoinHandle<anyhow::Result<()>>,
 }
@@ -681,7 +684,7 @@ fn start_worker_opts(
     logs: Option<hqc_worker::worker_log::LogReceiver>,
     conn: ConnOptions,
 ) -> RunningWorker {
-    let drain = CancellationToken::new();
+    let drain = hqc_worker::supervisor::Drain::with_max(DRAIN_MAX);
     let w = Worker {
         config,
         token: Secret::new(TOKEN),

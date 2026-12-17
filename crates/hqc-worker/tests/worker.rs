@@ -3413,7 +3413,7 @@ async fn a_drain_stops_the_worker_once_no_agent_works() {
     let mut c = hub.accept().await;
     c.handshake().await;
     turn_of(&mut c, &env, &adapters, sid, Uuid::now_v7()).await;
-    w.drain.cancel();
+    w.drain.request();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(!w.task.is_finished(), "a turn runs");
     adapters.emit(sid, AdapterEvent::BackgroundTasks(1)).await;
@@ -3424,6 +3424,36 @@ async fn a_drain_stops_the_worker_once_no_agent_works() {
     tokio::time::timeout(WAIT, w.task)
         .await
         .expect("stopped once nothing works")
+        .unwrap()
+        .unwrap();
+}
+
+// SPEC 0.364: a drain whose longest wait runs out while an agent works calls the restart off:
+// the worker keeps running when the work ends later, and another SIGUSR1 waits afresh.
+#[tokio::test]
+async fn a_drain_that_runs_out_is_called_off() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    turn_of(&mut c, &env, &adapters, sid, Uuid::now_v7()).await;
+    w.drain.request();
+    tokio::time::sleep(DRAIN_MAX + Duration::from_millis(1500)).await;
+    assert!(!w.task.is_finished(), "the turn is not cut");
+    assert!(
+        !adapters.calls().iter().any(|call| is_end(call, sid)),
+        "the agent is not stopped"
+    );
+    adapters.end_turn(sid).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!w.task.is_finished(), "the stop was called off");
+    w.drain.request();
+    tokio::time::timeout(WAIT, w.task)
+        .await
+        .expect("a new request stops it once nothing works")
         .unwrap()
         .unwrap();
 }

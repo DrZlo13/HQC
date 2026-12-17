@@ -296,13 +296,44 @@ pub struct Supervisor {
     /// The sign-ins of the worker's Claude Code under way (SPEC 0.185).
     logins: crate::claude_auth::Logins,
     /// `SIGUSR1` (#220, SPEC 0.256): stop once no agent works, see [`Supervisor::run`].
-    drain: Option<CancellationToken>,
+    drain: Option<Drain>,
     /// The conversation files handed out and taken in for a move to another worker.
     transfers: Arc<crate::transfer::Transfers>,
 }
 
-/// The longest a drain waits for the agents' work to end before it stops them anyway.
+/// The longest a drain waits for the agents' work to end; when they still work then, the
+/// restart is called off (SPEC 0.364).
 pub const DRAIN_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// Requests to stop once no agent works (`SIGUSR1`, #220): each [`Drain::request`] starts a
+/// wait of at most `max` unless one runs; a wait that runs out with agents still working ends
+/// the request, so a later one waits afresh (SPEC 0.364).
+#[derive(Clone)]
+pub struct Drain {
+    asked: Arc<tokio::sync::Notify>,
+    max: Duration,
+}
+
+impl Default for Drain {
+    fn default() -> Self {
+        Self::with_max(DRAIN_MAX)
+    }
+}
+
+impl Drain {
+    /// A drain that waits at most `max` (tests: [`DRAIN_MAX`] otherwise).
+    pub fn with_max(max: Duration) -> Self {
+        Self {
+            asked: Arc::new(tokio::sync::Notify::new()),
+            max,
+        }
+    }
+
+    /// Stop once no agent works, at most [`Drain::with_max`] from now; nothing while a wait runs.
+    pub fn request(&self) {
+        self.asked.notify_one();
+    }
+}
 
 struct SessionHandle {
     tx: mpsc::UnboundedSender<Cmd>,
@@ -491,9 +522,10 @@ impl Supervisor {
         self
     }
 
-    /// Cancelled: stop as on `shutdown` once no session's agent works ([`Session::working`]),
-    /// or after [`DRAIN_MAX`]; a restart then loses nothing an agent was doing (#220).
-    pub fn with_drain(mut self, drain: CancellationToken) -> Self {
+    /// On [`Drain::request`]: stop as on `shutdown` once no session's agent works
+    /// ([`Session::working`]); a restart then loses nothing an agent was doing (#220). Agents
+    /// still working after the drain's longest wait call the stop off (SPEC 0.364).
+    pub fn with_drain(mut self, drain: Drain) -> Self {
         self.drain = Some(drain);
         self
     }
@@ -508,15 +540,20 @@ impl Supervisor {
     /// Runs until `shutdown`, then kills every agent (SPEC §17.3: on worker restart all
     /// agents are `stopped`) and returns once their final events are in the outbox.
     pub async fn run(mut self, mut rx: mpsc::Receiver<Inbound>, shutdown: CancellationToken) {
-        let drain = self.drain.clone().unwrap_or_default();
+        let drain = self.drain.clone();
         let mut draining: Option<tokio::time::Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                _ = drain.cancelled(), if draining.is_none() && self.drain.is_some() => {
-                    tracing::info!("asked to stop once no agent works (at most {} min)", DRAIN_MAX.as_secs() / 60);
-                    draining = Some(tokio::time::Instant::now());
+                _ = async { drain.as_ref().expect("a drain").asked.notified().await }, if drain.is_some() => {
+                    let max = drain.as_ref().expect("a drain").max;
+                    if draining.is_some() {
+                        tracing::info!("asked to stop once no agent works: already waiting");
+                    } else {
+                        tracing::info!("asked to stop once no agent works (at most {} min)", max.as_secs() / 60);
+                        draining = Some(tokio::time::Instant::now());
+                    }
                 }
                 _ = tick.tick(), if draining.is_some() => {
                     let since = draining.expect("draining");
@@ -524,9 +561,12 @@ impl Supervisor {
                         tracing::info!("no agent works: stopping");
                         break;
                     }
-                    if since.elapsed() >= DRAIN_MAX {
-                        tracing::warn!("agents still work after {} min: stopping anyway", DRAIN_MAX.as_secs() / 60);
-                        break;
+                    let max = drain.as_ref().map_or(DRAIN_MAX, |d| d.max);
+                    if since.elapsed() >= max {
+                        // Stopping now would cut turns and background work (SPEC 0.364): the
+                        // restart is called off; another request waits afresh.
+                        tracing::warn!("agents still work after {} min: restart cancelled, the worker keeps running", max.as_secs() / 60);
+                        draining = None;
                     }
                 }
                 m = rx.recv() => match m {

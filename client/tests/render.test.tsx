@@ -996,6 +996,46 @@ describe("an input that waits for a turn of its own (SPEC §6, §17.2)", () => {
     expect(order(t)).toEqual(["e1", "e2", "e5", "e6", "e3", "e4", "e7", "e8", "e9"]);
   });
 
+  it("delivered with no turn of its own, stands before the next input that opens a turn", () => {
+    // Before the `joined` mark: E3 was typed during the turn of E1 and the runtime took it into
+    // that turn (delivered at 4.5), so the end of that turn names E1. The later turns each start
+    // from an input of their own; E3 must not wait at the bottom for a turn that never comes.
+    const t = new Timeline();
+    t.applyAll([
+      input(1, 1.2),
+      call(2, "a", "Bash", { command: "make" }),
+      input(3, 4.5),
+      result(4, "a"),
+      final(5, 1),
+      idle(6, 1),
+      input(7, 7.1),
+      final(8, 7),
+      idle(9, 7),
+      input(10, 10.1),
+      call(11, "b", "Bash", { command: "ls" }),
+      result(12, "b"),
+      final(13, 10),
+      idle(14, 10),
+    ]);
+    expect(order(t)).toEqual(["e1", "e2", "e4", "e5", "e6", "e3", "e7", "e8", "e9", "e10", "e11", "e12", "e13", "e14"]);
+    show(t);
+    expect(time(3)).toBe(formatTime(at(3)));
+    // Still pending, it keeps waiting at the bottom past the later turns.
+    const pending = new Timeline();
+    pending.applyAll([
+      input(1, 1.2),
+      call(2, "a", "Bash", { command: "make" }),
+      input(3),
+      result(4, "a"),
+      final(5, 1),
+      idle(6, 1),
+      input(7, 7.1),
+      final(8, 7),
+      idle(9, 7),
+    ]);
+    expect(order(pending)).toEqual(["e1", "e2", "e4", "e5", "e6", "e7", "e8", "e9", "e3"]);
+  });
+
   it("a joined input that went past a waiting one stands at its own place", () => {
     // X waited for a turn of its own and was delivered at 7.1; P1 joined the running turn at 4.5.
     const t = new Timeline();

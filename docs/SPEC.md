@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.364, 2026-12-17. Status: the architecture agreed after six reviews and a survey of
+Version 0.365, 2026-12-17. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4781,7 +4781,11 @@ own or one the runtime ran by itself, which `turn_lost` does not name. Inputs wa
 another take the turns in `seq` order: the first delivered one starts at the agent's first event of
 work after the end of the turn before, or before the end of its own turn when that comes
 first, an end that names it or, with no turn opened since the end before, one that names no
-input and is no `status` (a `status` there closes the same turn as the end before it). A
+input and is no `status` (a `status` there closes the same turn as the end before it). Since
+0.365 an input that opens a turn and does not wait takes along, in front of it, the waiting ones
+that were delivered at or before its `delivered_at`: the hub delivers in order, so those were
+taken already, into a turn or the one running then (an input taken into the running turn before
+the `joined` mark has none), and no later turn is theirs. A
 `joined` input stored behind waiting ones joined a turn after the last of them that was delivered
 before it (since 0.174 an input may join past a waiting one, §17.2): it stays right behind that
 one and is taken with it; if each of them was still pending when it was delivered (or is now) it
@@ -11732,6 +11736,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.364 → 0.365 (a delivered input with no turn of its own stops waiting at the bottom)
+An input typed during a turn before the hub wrote the `joined` mark and taken into that turn has no
+mark: the end of that turn names the input it ran for, so the client took it for one waiting for
+a turn of its own, and since every later turn starts from an input of its own, it stood at the
+bottom of the feed under every later answer, as an input still waiting. §6: an input that opens a
+turn and does not wait takes along, in front of it, the waiting ones delivered at or before it.
+
 ### 0.363 → 0.364 (ACP: the worker answers in Allow all, an agent's own MCP tools go by the rules; a drain that runs out is called off)
 From a night's log of an Antigravity CLI 1.5.30 session: the owner answered 160 requests by hand in
 32 minutes, all of the agent's built-in browser subagent (`Run mcp_chrome_devtools_…`, kind

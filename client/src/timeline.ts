@@ -1037,7 +1037,9 @@ function agentWork(e: HqcEvent): boolean {
  *  no `status` closing that same turn; one whose turn has not started stands at the bottom. In
  *  `seq` order a turn runs from an input that does not wait, or from the agent's work, to an
  *  event that `endsTurn`. A delivered input waited only if the first end of a turn after it is
- *  not its own and, when that end is a `system turn_lost`, came before its delivery. A `joined`
+ *  not its own and, when that end is a `system turn_lost`, came before its delivery. An input
+ *  that opens a turn and does not wait takes the waiting ones delivered by then along in front
+ *  of it (SPEC 0.365): the hub delivers in order, so no later turn is theirs. A `joined`
  *  input behind waiting ones went into one of the later turns after the last of them that was
  *  delivered before it: it stays right behind that one; if each was still
  *  pending when it was delivered it went past them all, into the turn running then, and stands
@@ -1089,8 +1091,15 @@ function placeQueued(items: Item[]): Item[] {
         waiting.push(it);
         return;
       }
+      if (e.delivery !== "failed" && !joined(e)) {
+        // The hub delivers in order: a waiting input delivered before this one was taken
+        // before it, into a turn or the one running then, though no turn showed it.
+        let n = 0;
+        while (n < waiting.length && deliveredBy(waiting[n].event, e)) n++;
+        take(n);
+        open = true;
+      }
       out.push(it);
-      if (e.delivery !== "failed" && !joined(e)) open = true;
       return;
     }
     if (endsTurn(e)) {
@@ -1110,6 +1119,16 @@ function placeQueued(items: Item[]): Item[] {
   });
   take(waiting.length);
   return out;
+}
+
+/** `w` was delivered no later than the delivered `e`. */
+function deliveredBy(w: HqcEvent, e: HqcEvent): boolean {
+  return (
+    w.delivery === "delivered" &&
+    w.delivered_at !== undefined &&
+    e.delivered_at !== undefined &&
+    Date.parse(w.delivered_at) <= Date.parse(e.delivered_at)
+  );
 }
 
 /** Where the joined input `e` stands in `waiting`: the index of the last waiting input delivered

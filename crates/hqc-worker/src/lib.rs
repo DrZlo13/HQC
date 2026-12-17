@@ -84,8 +84,8 @@ pub struct Worker {
     /// The socket of the hqc MCP servers (`$HQC_HOME/mcp.sock`, SPEC §7.2); `None`: not
     /// served.
     pub mcp_socket: Option<PathBuf>,
-    /// Cancelled (`SIGUSR1`): stop once no agent works (#220, [`Supervisor::with_drain`]).
-    pub drain: Option<CancellationToken>,
+    /// `SIGUSR1`: stop once no agent works (#220, [`Supervisor::with_drain`]).
+    pub drain: Option<supervisor::Drain>,
 }
 
 pub struct MirrorOptions {

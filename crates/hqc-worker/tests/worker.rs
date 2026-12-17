@@ -2279,6 +2279,42 @@ async fn a_refused_switch_down_restarts_the_idle_agent() {
     w.stop().await;
 }
 
+// SPEC 0.364: after a refused switch the switch back to the mode the process was asked for
+// before goes to the process all the same: the adapter learns from it which mode hqc asks for.
+#[tokio::test]
+async fn a_switch_back_after_a_refused_one_reaches_the_runtime() {
+    use PermissionMode::{Ask, Auto};
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    turn_of(&mut c, &env, &adapters, sid, Uuid::now_v7()).await;
+    adapters.set_refuse_modes(true);
+    let mode = |m: &str| json!({"session_id": sid, "permission_mode": m});
+    c.frame("session.permission_mode", mode("auto")).await;
+    adapters
+        .wait_for("refused", has_call(FakeCall::PermissionMode(sid, Auto)))
+        .await;
+    adapters.set_refuse_modes(false);
+    c.frame("session.permission_mode", mode("ask")).await;
+    adapters
+        .wait_for("asked again", has_call(FakeCall::PermissionMode(sid, Ask)))
+        .await;
+    // Taken: the next switch to it is skipped as before.
+    c.frame("session.permission_mode", mode("ask")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asks = adapters
+        .calls()
+        .iter()
+        .filter(|call| **call == FakeCall::PermissionMode(sid, Ask))
+        .count();
+    assert_eq!(asks, 1);
+    w.stop().await;
+}
+
 // SPEC 0.363: a switch with `restart_turn` during a turn of a runtime that keeps the turn's mode
 // stops that turn as a plain Stop does; until it ends nothing is written into it or handed over
 // (Send now is `not_now`), and the input after the end starts the next turn.
@@ -3413,7 +3449,7 @@ async fn a_drain_stops_the_worker_once_no_agent_works() {
     let mut c = hub.accept().await;
     c.handshake().await;
     turn_of(&mut c, &env, &adapters, sid, Uuid::now_v7()).await;
-    w.drain.cancel();
+    w.drain.request();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(!w.task.is_finished(), "a turn runs");
     adapters.emit(sid, AdapterEvent::BackgroundTasks(1)).await;
@@ -3424,6 +3460,36 @@ async fn a_drain_stops_the_worker_once_no_agent_works() {
     tokio::time::timeout(WAIT, w.task)
         .await
         .expect("stopped once nothing works")
+        .unwrap()
+        .unwrap();
+}
+
+// SPEC 0.364: a drain whose longest wait runs out while an agent works calls the restart off:
+// the worker keeps running when the work ends later, and another SIGUSR1 waits afresh.
+#[tokio::test]
+async fn a_drain_that_runs_out_is_called_off() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    turn_of(&mut c, &env, &adapters, sid, Uuid::now_v7()).await;
+    w.drain.request();
+    tokio::time::sleep(DRAIN_MAX + Duration::from_millis(1500)).await;
+    assert!(!w.task.is_finished(), "the turn is not cut");
+    assert!(
+        !adapters.calls().iter().any(|call| is_end(call, sid)),
+        "the agent is not stopped"
+    );
+    adapters.end_turn(sid).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!w.task.is_finished(), "the stop was called off");
+    w.drain.request();
+    tokio::time::timeout(WAIT, w.task)
+        .await
+        .expect("a new request stops it once nothing works")
         .unwrap()
         .unwrap();
 }

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.363, 2026-12-16. Status: the architecture agreed after six reviews and a survey of
+Version 0.364, 2026-12-17. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -8442,7 +8442,20 @@ restarts it in the mode asked for (at once when idle, else at the end of the tur
 the agent's own included). An agent
 without `modes` is assumed to run Ask: hqc sees no mode of it, so its own sandbox and settings
 are the boundary for any mode it moves to by itself. A permission request that names no `kind`
-is ACP's `other`: a card. The model (`session.model`) goes through a config option of category
+is ACP's `other`: a card. Allow all (since 0.364): an agent may ask all the same (Antigravity CLI
+1.5.30's browser subagent asks for every step in Allow all, by the flag or after a restart with
+it), so while the session runs Allow all the worker answers every `session/request_permission`
+itself, without a card, with the agent's `allow_once` option (none: a card; never its
+`allow_always`, whose grant would outlive a switch down), after the `deny` rules as below (an
+`execute` call's command as `Bash`, an MCP tool by its name); an `execute` call whose command it
+cannot read stays a card, since no deny rule could be checked on it. "Runs Allow all" is both the
+mode hqc asked for last and the one the agent is in by the rules above, and that mode not an id
+the agent's table does not name: a switch down stops these answers at once, also when a flagged
+process refuses it and runs on until its restart. A refused switch, or a start that fell back to
+Ask, leaves as "asked for" the lower of the mode before and the one refused, so an agent that
+then moves to its Allow all id by itself is still asked; and after a refused switch the
+supervisor sends the next switch to the process even when it names the mode the process was
+asked for before (a switch back), so the adapter learns which mode hqc asks for. The model (`session.model`) goes through a config option of category
 `model` offering it, and (since 0.281) the thinking level (`agent_config.thought_level`,
 `session.agent_config`) through one of category `thought_level`, both after the mode at the
 start, flat or grouped values alike; a value the agent does not offer is not sent (logged). The
@@ -8561,7 +8574,24 @@ hqc's folder rules name are answered with `allow_once` without a card, as its th
 lets `hqc` for Codex (§8.6): an ACP agent has no classifier to give `hqc_card`, `hqc_api`,
 `hqc_spawn` and `hqc_room` to as Claude Code's `auto` does (since 0.333, §8.1), and a card for each would be
 the per-call card the owner turns off; else a card whose tool is the normalized name. A name of a server the worker did not
-give is the agent's own: a card as before. A `tool_call` of such a tool (since 0.299), by the
+give is the agent's own (since 0.364; before, a card always): Antigravity CLI 1.5.30's built-in
+browser asks `kind: "other"`, `title: "Run mcp_chrome_devtools_evaluate_script"` (`navigate_page`,
+`new_page` …), `rawInput` with `background`, `toolSummary`, `url`, options `allow_once` and
+`reject_once` only. Such a request, of kind `other` or none, whose `title` is the name or one verb
+and the name, the name `mcp_<server>_<tool>` with single underscores (letters, digits, `_` and
+`-`, no `__`, not starting or ending with `_`, at least one `_` after `mcp_`) that reads as no tool
+of a server the worker gave, with no `rawInput.ServerName`, the only word starting `mcp_` anywhere
+in the request, and `_meta.toolName`/`tool_name`, if any, the same, goes by that name as it is
+through the `deny` rules, the allow rules and hqc's folder rules as above; the card's tool is that
+name. Where the server's name ends is not told, so the rules read the name by their own server:
+`mcp__<server>` and `mcp__<server>__*` cover every `mcp_<server>_<tool>`, `mcp__<server>__<tool>`
+the name `mcp_<server>_<tool>` alone (an owner allows the browser once with
+`mcp__chrome_devtools`); a rule for `mcp__chrome` covers `mcp_chrome_devtools_navigate_page` too.
+The match is by the characters as written: a rule with Claude Code's name of the same server,
+`mcp__chrome-devtools`, does not cover agy's `mcp_chrome_devtools_*`, so such a deny rule does not
+stop them, in Allow all neither; a deny rule for agy's tools is written with agy's spelling.
+The card offers the agent's options only: no "all tools of the server" option, since the server is
+not known. A `tool_call` of such a tool (since 0.299), by the
 same rules (kind, precise place, one unambiguous name), is a `tool.call` whose `tool` is the
 normalized name and whose `args_preview` is built as Claude Code's (§4): for a tool of hqc's own
 server only the keys of its input schema (hqc-proto's tool list), so the agent's bookkeeping in
@@ -11159,8 +11189,11 @@ sent now until that worker is connected (§6).
 - A worker that gets `SIGUSR1` (since 0.256) stops as on `SIGTERM`, but only once no session's
   agent works: no turn (its own or one hqc started), no input waiting for it, no background
   subagent or command, no side question, no mode switch under way; armed wakeups and cron jobs do
-  not count. It waits at most 30 minutes, then stops anyway. The service manager (`KeepAlive`,
-  `Restart=always`) starts it again: an update then loses nothing an agent was doing.
+  not count. It waits at most 30 minutes; when agents still work then, the restart is called off
+  (since 0.364; before, it stopped anyway and cut their turns): a warning is logged, the worker
+  keeps running and forgets the request, and a later `SIGUSR1` waits afresh (one during a wait
+  changes nothing). The service manager (`KeepAlive`, `Restart=always`) starts it again: an
+  update then loses nothing an agent was doing.
 - An agent process that exits within 500 ms of launch is a failed
   start: the adapter's `start`/`resume` returns an error (the worker replies
   `agent_start_failed`, retryable, §5.2), not "process exited"; otherwise a worker with a
@@ -11699,6 +11732,20 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.363 → 0.364 (ACP: the worker answers in Allow all, an agent's own MCP tools go by the rules; a drain that runs out is called off)
+From a night's log of an Antigravity CLI 1.5.30 session: the owner answered 160 requests by hand in
+32 minutes, all of the agent's built-in browser subagent (`Run mcp_chrome_devtools_…`, kind
+`other`), 132 of them while the session ran Allow all: that subagent asks whatever the agent's mode.
+§8.2: while the session runs Allow all (the mode hqc asked for last and the one the agent is in) the
+worker answers every permission request itself with `allow_once` (none: a card), after the `deny`
+rules; an `execute` call whose command cannot be read stays a card; a refused switch or a start
+that fell back to Ask counts as the lower mode, an id the agent's table does not name never as
+Allow all, and the switch back after a refused one reaches the process. A tool of a server of
+the agent's own, `Run mcp_<server>_<tool>`, goes by that name through the deny, allow and folder
+rules, which read it by their `mcp__<server>` (a card before). The same night a worker update by
+`SIGUSR1` waited its 30 minutes and then stopped 46 agents, three of them in a turn. §17.3: when the
+30 minutes run out with agents working, the restart is called off and a later `SIGUSR1` waits
+afresh.
 ### 0.362 → 0.363 (a permission mode switched during a turn of an ACP agent or Codex applies at once)
 Owner's report: the "auto" and "allow all" switches did nothing on an Antigravity CLI session. Antigravity CLI
 1.5.30 takes `session/set_mode` during a turn but keeps asking `session/request_permission` until

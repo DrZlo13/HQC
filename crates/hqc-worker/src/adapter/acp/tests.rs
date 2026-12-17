@@ -304,6 +304,16 @@ impl Spawner for FakeAgent {
                                             {"optionId": "always", "name": "Allow for this session", "kind": "allow_always"},
                                             {"optionId": "no", "name": "Deny", "kind": "reject_once"}]}})).await;
                                 prompt = Some((id.clone(), "permission"));
+                            } else if let Some(tc) = text.strip_prefix("ask-always ") {
+                                // A permission request that offers no `allow_once`.
+                                let tc: Value = serde_json::from_str(tc).unwrap();
+                                send(&mut out, json!({"jsonrpc": "2.0", "id": 900,
+                                    "method": "session/request_permission",
+                                    "params": {"sessionId": "s1", "toolCall": tc,
+                                        "options": [
+                                            {"optionId": "always", "name": "Allow always", "kind": "allow_always"},
+                                            {"optionId": "no", "name": "Deny", "kind": "reject_once"}]}})).await;
+                                prompt = Some((id.clone(), "permission"));
                             } else if let Some(tc) = text.strip_prefix("ask ") {
                                 // A permission request with this `toolCall`, as an agent sends it.
                                 let tc: Value = serde_json::from_str(tc).unwrap();
@@ -1442,6 +1452,318 @@ async fn an_antigravity_command_goes_through_the_rules() {
     ad.kill().await.unwrap();
 }
 
+/// One permission request `tc` of a turn (`ask` or `ask-always`): the option the worker
+/// answered (`Ok`), or the card's tool name (`Err`), which is then denied.
+async fn asked(
+    fake: &FakeAgent,
+    ad: &mut Box<dyn Adapter>,
+    rx: &mut mpsc::Receiver<AdapterEvent>,
+    how: &str,
+    tc: Value,
+) -> Result<String, String> {
+    ad.input(&input(&format!("{how} {tc}"))).await.unwrap();
+    let seen = until(rx, |e| {
+        matches!(e, AdapterEvent::TurnEnded { .. })
+            || matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ApprovalRequest { .. }))
+    })
+    .await;
+    if let Some(EventKind::ApprovalRequest {
+        request_id, tool, ..
+    }) = kinds(&seen).into_iter().last().cloned()
+    {
+        ad.answer_approval(&request_id, "no", None).await.unwrap();
+        until(rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        return Err(tool);
+    }
+    let answer = fake
+        .got()
+        .into_iter()
+        .rev()
+        .find(|v| v["id"] == 900)
+        .unwrap();
+    Ok(answer["result"]["outcome"]["optionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned())
+}
+
+/// A request of Antigravity 1.5.30's browser subagent for its own MCP server's tool.
+fn browser(tool: &str) -> Value {
+    json!({"toolCallId": "b", "title": format!("Run mcp_chrome_devtools_{tool}"), "kind": "other",
+        "rawInput": {"background": "", "toolSummary": "Open the page", "url": "https://example.com/"}})
+}
+
+/// SPEC 0.364: in Allow all the worker answers every request itself (Antigravity's browser
+/// subagent asks all the same) with `allow_once`, after the deny rules; an
+/// `execute` call whose command it cannot read is still a card. A switch down, refused by a
+/// flagged process, stops that at once.
+#[tokio::test]
+async fn allow_all_answers_every_request_past_the_deny_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let perms = crate::permissions::Permissions {
+        deny: vec![
+            "Bash(sudo:*)".into(),
+            "mcp__chrome_devtools__new_page".into(),
+        ],
+        ..Default::default()
+    };
+    let mut a = (*agent(AcpModes {
+        ask: Some("default".into()),
+        auto: None,
+        allow_all: None,
+        ask_also: vec![],
+    }))
+    .clone();
+    a.allow_all_args = vec!["--yolo".into()];
+    let mut s = spec(dir.path(), Arc::new(a));
+    s.environment = Arc::new(crate::config::Environment::default_of(&perms));
+    s.permission_mode = PermissionMode::AllowAll;
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| {
+        *e == AdapterEvent::PermissionMode(PermissionMode::AllowAll)
+    })
+    .await;
+    let (f, r) = (&fake, &mut rx);
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("evaluate_script")).await,
+        Ok("yes".into())
+    );
+    // No `allow_once`: a card, since the agent's "always" would outlive a switch down.
+    assert_eq!(
+        asked(f, &mut ad, r, "ask-always", browser("navigate_page")).await,
+        Err("mcp_chrome_devtools_navigate_page".into())
+    );
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("new_page")).await,
+        Ok("no".into())
+    );
+    let cmd = |c: &str| json!({"toolCallId": "c", "title": c, "kind": "execute", "rawInput": {"command": c, "cwd": "/"}});
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", cmd("cargo build")).await,
+        Ok("yes".into())
+    );
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", cmd("sudo ls")).await,
+        Ok("no".into())
+    );
+    let unread = json!({"toolCallId": "u", "title": "Run it", "kind": "execute", "rawInput": {}});
+    assert!(asked(f, &mut ad, r, "ask", unread).await.is_err());
+    let edit = json!({"toolCallId": "e", "title": "Edit a.rs", "kind": "edit"});
+    assert_eq!(asked(f, &mut ad, r, "ask", edit).await, Ok("yes".into()));
+    // Down to Ask: the process keeps its flag until a restart, the worker asks at once.
+    assert!(ad.set_permission_mode(PermissionMode::Ask).await.is_err());
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("evaluate_script")).await,
+        Err("mcp_chrome_devtools_evaluate_script".into())
+    );
+    ad.kill().await.unwrap();
+}
+
+/// SPEC 0.364: an agent that switches modes itself: the worker answers only while the agent is
+/// in Allow all and hqc asked for it; not in a mode hqc did not ask for (an unknown mode the
+/// agent moved to counts as Allow all), not after a switch down.
+#[tokio::test]
+async fn allow_all_by_a_mode_answers_only_while_asked_and_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let s = spec(
+        dir.path(),
+        agent(AcpModes {
+            ask: Some("default".into()),
+            auto: None,
+            allow_all: Some("accept-edits".into()),
+            ask_also: vec![],
+        }),
+    );
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| {
+        *e == AdapterEvent::PermissionMode(PermissionMode::Ask)
+    })
+    .await;
+    let (f, r) = (&fake, &mut rx);
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    ad.set_permission_mode(PermissionMode::AllowAll)
+        .await
+        .unwrap();
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("evaluate_script")).await,
+        Ok("yes".into())
+    );
+    ad.set_permission_mode(PermissionMode::Auto).await.unwrap();
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    ad.input(&input("selfmode yolo")).await.unwrap();
+    let seen = until(r, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(seen.contains(&AdapterEvent::PermissionMode(PermissionMode::AllowAll)));
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    ad.kill().await.unwrap();
+}
+
+/// SPEC 0.364 (review): Allow all that the agent refused, at the start or by a switch, leaves
+/// the worker asking even when the agent then moves to its Allow all id by itself; a move to an
+/// id its table does not name never makes the worker answer, a known one again does.
+#[tokio::test]
+async fn a_refused_or_unknown_allow_all_never_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let modes = |all: &str| AcpModes {
+        ask: Some("default".into()),
+        auto: None,
+        allow_all: Some(all.into()),
+        ask_also: vec![],
+    };
+    let mut s = spec(dir.path(), agent(modes("broken")));
+    s.permission_mode = PermissionMode::AllowAll;
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| {
+        *e == AdapterEvent::PermissionMode(PermissionMode::Ask)
+    })
+    .await;
+    let (f, r) = (&fake, &mut rx);
+    let moved =
+        async |ad: &mut Box<dyn Adapter>, r: &mut mpsc::Receiver<AdapterEvent>, id: &str| {
+            ad.input(&input(&format!("selfmode {id}"))).await.unwrap();
+            until(r, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        };
+    moved(&mut ad, r, "broken").await;
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    moved(&mut ad, r, "default").await;
+    assert!(ad
+        .set_permission_mode(PermissionMode::AllowAll)
+        .await
+        .is_err());
+    moved(&mut ad, r, "broken").await;
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    ad.kill().await.unwrap();
+
+    let fake = FakeAgent::default();
+    let s = spec(dir.path(), agent(modes("accept-edits")));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    let (f, r) = (&fake, &mut rx);
+    ad.set_permission_mode(PermissionMode::AllowAll)
+        .await
+        .unwrap();
+    moved(&mut ad, r, "yolo").await;
+    assert!(asked(f, &mut ad, r, "ask", browser("evaluate_script"))
+        .await
+        .is_err());
+    moved(&mut ad, r, "accept-edits").await;
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("evaluate_script")).await,
+        Ok("yes".into())
+    );
+    ad.kill().await.unwrap();
+}
+
+/// SPEC 0.364: a tool of a server of the agent's own (`Run mcp_<server>_<tool>`) goes through
+/// the worker's deny and allow rules and hqc's of the folder by that name, `mcp__<server>`
+/// rules covering it; the card names it.
+#[tokio::test]
+async fn an_own_mcp_tool_goes_through_the_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let perms = crate::permissions::Permissions {
+        allow: vec!["mcp__chrome_devtools__*".into()],
+        deny: vec!["mcp__chrome_devtools__new_page".into()],
+        ..Default::default()
+    };
+    let mut s = spec(dir.path(), agent(AcpModes::default()));
+    s.environment = Arc::new(crate::config::Environment::default_of(&perms));
+    let folder = crate::permissions::FolderRules::default();
+    folder.set(&["mcp__fs".into()]);
+    s.folder_rules = Some(folder);
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    let (f, r) = (&fake, &mut rx);
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("evaluate_script")).await,
+        Ok("yes".into())
+    );
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", browser("new_page")).await,
+        Ok("no".into())
+    );
+    let other = |title: &str| json!({"toolCallId": "o", "title": title, "kind": "other"});
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", other("Run mcp_fs_read_file")).await,
+        Ok("yes".into())
+    );
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", other("Run mcp_gh_list_issues")).await,
+        Err("mcp_gh_list_issues".into())
+    );
+    // Two names in one request: not read as either.
+    let mut two = browser("evaluate_script");
+    two["rawInput"]["url"] = json!("mcp_gh_list_issues");
+    assert_eq!(
+        asked(f, &mut ad, r, "ask", two).await,
+        Err("Run mcp_chrome_devtools_evaluate_script".into())
+    );
+    ad.kill().await.unwrap();
+}
+
+#[test]
+fn own_mcp_tools_are_read_from_a_precise_title_only() {
+    let servers = vec!["hqc".to_string(), "gh".to_string()];
+    let read = |tc: Value| own_mcp_tool(&tc, &servers);
+    let tc = |title: &str| json!({"title": title, "kind": "other"});
+    assert_eq!(
+        read(tc("Run mcp_chrome_devtools_evaluate_script")).as_deref(),
+        Some("mcp_chrome_devtools_evaluate_script")
+    );
+    assert_eq!(
+        read(json!({"title": "mcp_fs_read"})).as_deref(),
+        Some("mcp_fs_read")
+    );
+    // A worker-given server's tool, a kind that carries what the model wrote, other shapes.
+    assert_eq!(read(tc("Run mcp_hqc_hqc_read")), None);
+    assert_eq!(read(tc("Run mcp_gh_list")), None);
+    assert_eq!(
+        read(json!({"title": "Run mcp_fs_read", "kind": "execute"})),
+        None
+    );
+    for bad in [
+        "Run mcp__fs__read",
+        "Run mcp_fs",
+        "Run mcp_fs_",
+        "Run mcp__fs_read",
+        "Run mcp_fs__read",
+        "Please run mcp_fs_read",
+        "Run mcp_fs_read now",
+        "Run: mcp_fs_read",
+        "Run fs_read",
+    ] {
+        assert_eq!(read(tc(bad)), None, "{bad}");
+    }
+    let mut meta = tc("Run mcp_fs_read");
+    meta["_meta"] = json!({"toolName": "mcp_fs_write"});
+    assert_eq!(read(meta), None);
+    let mut raw = tc("Run mcp_fs_read");
+    raw["rawInput"] = json!({"ServerName": "fs", "ToolName": "read"});
+    assert_eq!(read(raw), None);
+}
+
 /// Security re-review: a mode the agent moved to itself that its table does not name counts as
 /// Allow all, and a switch to the mode hqc last set is not skipped after it.
 #[tokio::test]
@@ -1600,6 +1922,8 @@ async fn options_the_agent_tells_later_are_reported() {
         mode_ids: vec![],
         config_options: vec![],
         mode: PermissionMode::Ask,
+        wanted: PermissionMode::Ask,
+        unknown_mode: false,
         allow_all_flag: false,
         confirmed: true,
         context: None,

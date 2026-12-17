@@ -261,6 +261,14 @@ struct Shared {
     config_options: Vec<Value>,
     /// The mode the session runs in, as last set or told.
     mode: PermissionMode,
+    /// The mode hqc asked for last (the session's, as the agent's table can run it); after a
+    /// refused switch or a start that fell back, the lower of it and the one before: the worker
+    /// answers permission requests itself only while both are Allow all
+    /// ([`Shared::allow_all`]), so a switch down stops that at once, refused or not.
+    wanted: PermissionMode,
+    /// `mode` comes from an id of the agent its table does not name (taken as Allow all): never
+    /// one the worker answers requests in.
+    unknown_mode: bool,
     /// The process started with the agent's `allow_all_args`: it runs Allow all whatever the
     /// agent says it is in (Antigravity CLI reports `default`) and leaves it only by a restart.
     allow_all_flag: bool,
@@ -727,6 +735,7 @@ impl Shared {
             self.confirmed = false;
         }
         self.mode = mode;
+        self.unknown_mode = !self.names_mode(id);
         out.push(AdapterEvent::PermissionMode(mode));
     }
 
@@ -871,6 +880,27 @@ impl Shared {
         (ids, out)
     }
 
+    /// The session runs Allow all: hqc asked for it and the agent is in it
+    /// ([`Shared::wanted`]).
+    fn allow_all(&self) -> bool {
+        self.mode == PermissionMode::AllowAll
+            && self.wanted == PermissionMode::AllowAll
+            && !self.unknown_mode
+    }
+
+    /// Whether the agent's table names `id` for a mode.
+    fn names_mode(&self, id: &str) -> bool {
+        let m = &self.agent.modes;
+        m.ask_also.iter().any(|a| a == id)
+            || [
+                PermissionMode::Ask,
+                PermissionMode::Auto,
+                PermissionMode::AllowAll,
+            ]
+            .into_iter()
+            .any(|x| m.id(x) == Some(id))
+    }
+
     /// `session/request_permission`: answered here when the worker's rules decide it (the
     /// answer), else an `approval.request` for the person (the events).
     fn permission(&mut self, rpc_id: Value, req: &Value) -> (Option<Value>, Vec<AdapterEvent>) {
@@ -950,11 +980,16 @@ impl Shared {
         // `mcp__<server>__<tool>` (SPEC §8.2): hqc's own server runs without a card, since an
         // ACP agent has no classifier to give `hqc_card` and the like to (SPEC 0.333); any
         // server's tool goes through the worker's deny and allow rules and hqc's of the folder.
+        // So does a tool of a server of the agent's own, by its name as the agent gives it
+        // (`mcp_chrome_devtools_evaluate_script`, SPEC 0.364).
         let mcp = command
             .is_none()
             .then(|| mcp_tool(tc, &self.mcp_names))
             .flatten();
-        if let Some((server, tool)) = &mcp {
+        let own_mcp = (command.is_none() && mcp.is_none())
+            .then(|| own_mcp_tool(tc, &self.mcp_names))
+            .flatten();
+        if let Some(tool) = mcp.as_ref().map(|(_, t)| t).or(own_mcp.as_ref()) {
             let input = json!({});
             if let Some(rule) = self.policy.denied_by(tool, &input) {
                 out.push(self.system(
@@ -963,7 +998,7 @@ impl Shared {
                 ));
                 return (Some(reject()), out);
             }
-            let allowed = server == HQC_SERVER
+            let allowed = mcp.as_ref().is_some_and(|(server, _)| server == HQC_SERVER)
                 || self.policy.allowed_by(tool, &input).is_some()
                 || self.folder_rules.as_ref().is_some_and(|f| {
                     self.policy
@@ -977,6 +1012,20 @@ impl Shared {
                         out,
                     );
                 }
+            }
+        }
+        // Allow all (SPEC 0.364): the worker answers, past the deny rules above, whatever the
+        // agent asks: an agent may ask in Allow all all the same (Antigravity's browser
+        // subagent asks for every step). Not an `execute` call whose command cannot be read:
+        // no deny rule could be checked on it. Only `allow_once`: an "always" of the agent's
+        // would outlive a switch down.
+        if self.allow_all() && !(execute && command.is_none() && mcp.is_none()) {
+            if let Some(id) = pick(&["allow_once"]) {
+                tracing::info!(session_id = %self.session_id, option = %id, "ACP permission request allowed: Allow all");
+                return (
+                    Some(json!({"outcome": {"outcome": "selected", "optionId": id}})),
+                    out,
+                );
             }
         }
         let request_id = Uuid::now_v7().to_string();
@@ -1004,7 +1053,7 @@ impl Shared {
                 (tool, args)
             }
             None => (
-                tool_name(&title, kind),
+                own_mcp.unwrap_or_else(|| tool_name(&title, kind)),
                 execute_preview(kind, raw.as_ref())
                     .unwrap_or_else(|| args_preview(&title, raw.as_ref())),
             ),
@@ -1109,6 +1158,16 @@ fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
         }
     };
     // Every name of a known server the request mentions anywhere: one tool, or a card.
+    let distinct = request_words(tc)
+        .into_iter()
+        .flat_map(|w| mcp_names(w, servers))
+        .all(|(_, n)| n == found.1);
+    distinct.then_some(found)
+}
+
+/// The words of a request's title, `_meta` and `rawInput`: runs of ASCII letters, digits, `_`
+/// and `-`.
+fn request_words(tc: &Value) -> Vec<&str> {
     fn strings<'a>(v: &'a Value, depth: u8, out: &mut Vec<&'a str>) {
         match v {
             Value::String(s) => out.push(s),
@@ -1117,15 +1176,58 @@ fn mcp_tool(tc: &Value, servers: &[String]) -> Option<(String, String)> {
             _ => {}
         }
     }
-    let mut texts = vec![title];
-    strings(meta, 8, &mut texts);
+    let mut texts = vec![tc["title"].as_str().unwrap_or("")];
+    strings(&tc["_meta"], 8, &mut texts);
     strings(&tc["rawInput"], 8, &mut texts);
-    let distinct = texts
-        .iter()
+    texts
+        .into_iter()
         .flat_map(|t| t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')))
-        .flat_map(|w| mcp_names(w, servers))
-        .all(|(_, n)| n == found.1);
-    distinct.then_some(found)
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// A tool of an MCP server of the agent's own, none of `servers` (Antigravity 1.5.30's
+/// built-in browser: kind `other`, title `Run mcp_chrome_devtools_evaluate_script`), by its
+/// name as the agent gives it, `mcp_<server>_<tool>` (SPEC §8.2, 0.364). Where the server's
+/// name ends is not told; the worker's rules read it as `mcp__<server>` rules say
+/// (`permissions::tool_matches`). Only a call of kind `other` or none whose title is the name,
+/// or a verb and the name, without `rawInput.ServerName`; the name has no `__`, reads as no
+/// tool of `servers`, and is the only `mcp_` word of the request; a `_meta` tool name, when
+/// there is one, is the same.
+fn own_mcp_tool(tc: &Value, servers: &[String]) -> Option<String> {
+    if !matches!(tc["kind"].as_str(), None | Some("other"))
+        || rawinput_mcp(&tc["rawInput"]).is_some()
+    {
+        return None;
+    }
+    let words: Vec<&str> = tc["title"]
+        .as_str()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect();
+    let name = match words.as_slice() {
+        [name] => *name,
+        [verb, name] if verb.chars().all(|c| c.is_ascii_alphabetic()) => *name,
+        _ => return None,
+    };
+    let rest = name.strip_prefix("mcp_")?;
+    if rest.starts_with('_')
+        || rest.ends_with('_')
+        || rest.contains("__")
+        || !rest.contains('_')
+        || !plain_tool_name(rest)
+        || !mcp_names(name, servers).is_empty()
+    {
+        return None;
+    }
+    let meta_ok = ["toolName", "tool_name"]
+        .iter()
+        .all(|k| tc["_meta"][*k].as_str().is_none_or(|n| n.trim() == name));
+    let one = request_words(tc)
+        .into_iter()
+        .filter(|w| w.starts_with("mcp_"))
+        .all(|w| w == name);
+    (meta_ok && one).then(|| name.to_string())
 }
 
 /// The arguments of a call of MCP tool `tool` (`mcp__<server>__<tool>`) from the agent's
@@ -1653,6 +1755,8 @@ impl AcpAdapter {
             mode_ids: vec![],
             config_options: vec![],
             mode: PermissionMode::Ask,
+            wanted: mode,
+            unknown_mode: false,
             allow_all_flag: mode == PermissionMode::AllowAll && !agent.allow_all_args.is_empty(),
             confirmed: false,
             context: None,
@@ -1870,8 +1974,11 @@ impl AcpAdapter {
                     .map(str::to_owned)
                     .or_else(|| mode_option_value(&s.config_options, None)),
             };
-            if let Some(m) = current.and_then(|id| s.hqc_mode(&id)) {
-                s.mode = m;
+            if let Some(id) = current {
+                if let Some(m) = s.hqc_mode(&id) {
+                    s.mode = m;
+                    s.unknown_mode = !s.names_mode(&id);
+                }
             }
             s.confirmed = false;
         }
@@ -1962,12 +2069,50 @@ impl AcpAdapter {
         Ok(true)
     }
 
+    /// [`Adapter::set_permission_mode`] of `target`, the agent being in `now`.
+    async fn switch_mode(
+        &self,
+        agent: &AcpAgent,
+        now: PermissionMode,
+        confirmed: bool,
+        flagged: bool,
+        target: PermissionMode,
+    ) -> anyhow::Result<()> {
+        // A process started with `allow_all_args` leaves Allow all only by a restart: no mode
+        // set later is known to undo the flag.
+        if flagged && target != PermissionMode::AllowAll {
+            bail!(
+                "the agent {} leaves Allow all only by a restart",
+                agent.name
+            );
+        }
+        if target == now && confirmed {
+            self.reached(now).await;
+            return Ok(());
+        }
+        // Only a mode the agent took is reported; anything else is an error, and the
+        // supervisor starts the process again in the mode asked for (SPEC §8.2).
+        match self.send_mode(target).await {
+            Ok(true) => {
+                self.reached(target).await;
+                Ok(())
+            }
+            Ok(false) => bail!(
+                "the agent {} cannot switch to {} while it runs",
+                agent.name,
+                target.as_str()
+            ),
+            Err(e) => bail!("the agent {} refused {}: {e}", agent.name, target.as_str()),
+        }
+    }
+
     /// The agent took `mode`: kept, confirmed and reported.
     async fn reached(&self, mode: PermissionMode) {
         if let Some(run) = &self.run {
             let mut s = run.shared.lock().unwrap();
             s.mode = mode;
             s.confirmed = true;
+            s.unknown_mode = false;
         }
         let _ = self.events.send(AdapterEvent::PermissionMode(mode)).await;
     }
@@ -2000,6 +2145,9 @@ impl AcpAdapter {
             }
             Ok(false) | Err(_) => {
                 tracing::warn!(session_id = %self.session_id, agent = %agent.name, ?mode, "mode not set: trying Ask");
+                if let Some(run) = &self.run {
+                    run.shared.lock().unwrap().wanted = PermissionMode::Ask;
+                }
                 match self.send_mode(PermissionMode::Ask).await {
                     Ok(true) => {
                         self.reached(PermissionMode::Ask).await;
@@ -2395,37 +2543,30 @@ impl Adapter for AcpAdapter {
         let Some(run) = &self.run else {
             return Ok(());
         };
-        let (agent, now, confirmed, flagged) = {
-            let s = run.shared.lock().unwrap();
-            (s.agent.clone(), s.mode, s.confirmed, s.allow_all_flag)
+        let (agent, now, confirmed, flagged, target, before) = {
+            let mut s = run.shared.lock().unwrap();
+            let target = s.agent.mode_for(mode);
+            let before = std::mem::replace(&mut s.wanted, target);
+            (
+                s.agent.clone(),
+                s.mode,
+                s.confirmed,
+                s.allow_all_flag,
+                target,
+                before,
+            )
         };
-        let target = agent.mode_for(mode);
-        // A process started with `allow_all_args` leaves Allow all only by a restart: no mode
-        // set later is known to undo the flag.
-        if flagged && target != PermissionMode::AllowAll {
-            bail!(
-                "the agent {} leaves Allow all only by a restart",
-                agent.name
-            );
-        }
-        if target == now && confirmed {
-            self.reached(now).await;
-            return Ok(());
-        }
-        // Only a mode the agent took is reported; anything else is an error, and the
-        // supervisor starts the process again in the mode asked for (SPEC §8.2).
-        match self.send_mode(target).await {
-            Ok(true) => {
-                self.reached(target).await;
-                Ok(())
+        let r = self
+            .switch_mode(&agent, now, confirmed, flagged, target)
+            .await;
+        if r.is_err() {
+            // Refused: the agent runs on in its mode; the worker answers for it only if both
+            // the mode before and the one refused allow it (SPEC 0.364).
+            if let Some(run) = &self.run {
+                run.shared.lock().unwrap().wanted = before.min(target);
             }
-            Ok(false) => bail!(
-                "the agent {} cannot switch to {} while it runs",
-                agent.name,
-                target.as_str()
-            ),
-            Err(e) => bail!("the agent {} refused {}: {e}", agent.name, target.as_str()),
         }
+        r
     }
 
     async fn set_model(&mut self, model: &str) -> anyhow::Result<()> {

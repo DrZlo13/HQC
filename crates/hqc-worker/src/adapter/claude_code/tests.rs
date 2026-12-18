@@ -3815,7 +3815,7 @@ fn an_mcp_servers_link_and_a_form_hqc_cannot_ask() {
     }
 }
 
-/// SPEC 0.366: a string of titled values (`oneOf` or `anyOf` of `{const, title, description}`)
+/// SPEC 0.367: a string of titled values (`oneOf` or `anyOf` of `{const, title, description}`)
 /// is a question of the titles with their descriptions, an array of values (`items` with `enum`
 /// or titled values) a `multi` one; each option chosen goes back as its value, a text that is no
 /// option's label as it is.

@@ -3317,15 +3317,30 @@ describe('mute and unread from the row menu (SPEC 0.344)', () => {
     expect(badge()!.textContent).toBe('3');
   });
 
-  it('Mark as unread, only with no unread events and not for the open chat: the count the hub gives shows at once', async () => {
+  it('Mark as unread on the open chat closes it: its project opens with no session, the hub marks it', async () => {
+    const api = hubApi();
+    api.markSessionUnread.mockResolvedValueOnce({ last_read_seq: 0, unread: 1 });
+    const app = makeApp(LIST, api);
+    localStorage.setItem('hqc.lastSession', JSON.stringify({ p1: 'prof', p0: 'notes' }));
+    location.hash = '#/s/prof';
+    await rows(app, 'prof');
+    await menuOf('Collision profiling');
+    expect(menuItems()).toContain('Mark as unread');
+    await click(root.querySelector('.menu .btn-mark-unread'));
+    // On screen its next event would read it again; the project would reopen its last session.
+    expect(location.hash).toBe('#/p/p1');
+    expect(JSON.parse(localStorage.getItem('hqc.lastSession')!)).toEqual({ p0: 'notes' });
+    expect(api.markSessionUnread).toHaveBeenCalledWith('prof');
+    expect(app.sessions.get('prof')).toMatchObject({ unread: 1, last_read_seq: 0 });
+    location.hash = '';
+  });
+
+  it('Mark as unread, only with no unread events: the count the hub gives shows at once, the open chat stays', async () => {
     const api = hubApi();
     api.markSessionUnread.mockResolvedValueOnce({ last_read_seq: 0, unread: 2 });
     const app = makeApp(LIST, api);
+    location.hash = '#/s/prof';
     await rows(app, 'prof');
-    // The open chat is on screen and its next event would read it again: no item there.
-    await menuOf('Collision profiling');
-    expect(menuItems()).not.toContain('Mark as unread');
-    await click(document.body);
     await menuOf('Cave scene port');
     expect(menuItems()).toContain('Mark as unread');
     expect(menuItems()).not.toContain('Mark as read');
@@ -3333,6 +3348,8 @@ describe('mute and unread from the row menu (SPEC 0.344)', () => {
     expect(api.markSessionUnread).toHaveBeenCalledWith('cave');
     expect(app.sessions.get('cave')).toMatchObject({ unread: 2, last_read_seq: 0 });
     expect(rowOf('Cave scene port').querySelector('.badge')!.textContent).toBe('2');
+    expect(location.hash).toBe('#/s/prof');
+    location.hash = '';
   });
 
   it('Mark as unread with nothing that counts, or refused, goes to the notice', async () => {

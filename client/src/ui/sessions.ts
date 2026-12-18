@@ -59,6 +59,17 @@ export function rememberSession(projectId: string, sessionId: string) {
   }
 }
 
+/** The project opens with no session on a desktop until another one is open in it. */
+export function forgetSession(projectId: string) {
+  const last = lastSessions();
+  delete last[projectId];
+  try {
+    localStorage.setItem(LAST_KEY, JSON.stringify(last));
+  } catch {
+    // Not kept: the project may open the session again.
+  }
+}
+
 /** The session a project opens on a desktop: the one last open in it, while it is still in
  *  the project and not archived. */
 export function reopenedSession(app: AppState, projectId: string): string | undefined {

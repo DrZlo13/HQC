@@ -5048,7 +5048,9 @@ not run while the owner reads the prompt. With the microphone open the context r
 or not, once the worklet gets the microphone's first sample that is not zero (since 0.367): WebKit
 on a Mac gives the page the microphone at once and then over a second of exact zeros while it
 wakes the device, and words said then never reach the recognizer. Until then the button breathes
-and a press on it cancels the dictation; the zeros go to the hub as any audio. The client keeps every
+and a press on it cancels the dictation; the zeros go to the hub as any audio. A microphone that
+gives no such sample for 5 s once the audio runs (muted, or silent in hardware) fails the dictation
+("the microphone gives no sound"). The client keeps every
 audio message of the dictation, in order, until it ends (since 0.355; PCM16 at 24 kHz is about
 2.9 MB a minute), and each socket it opens, the first too, is given all of it from the first
 message when it opens, then the `stop` if the speech has ended, then the live messages and the
@@ -11797,7 +11799,8 @@ once `getUserMedia` has resolved) at 37.814, the built-in microphone's IO runnin
 after the graph was connected, then never all zero, about −62 dBFS in silence; the same start, stop
 and start of the device was in the log, and the short first start gave the page no sound. §6 voice
 input: the worklet posts `live` at its first sample that is not zero, and the dictation is
-`recording` (the red dot) only then; before it the button breathes and a press cancels.
+`recording` (the red dot) only then; before it the button breathes and a press cancels. A
+microphone that gives only zeros for 5 s once the audio runs fails the dictation with a notice.
 ### 0.365 → 0.366 (a secret is typed in the composer itself, without a name; Vaultwarden and ssh keys there)
 Owner's report on the composer's secret form: the name field (`WIFI_PASS`) is not needed, and
 the form looks crooked. His design: the key button turns the message field itself into the

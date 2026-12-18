@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { parseMe } from '../src/proto';
 import { Composer } from '../src/ui/Chat';
 import { Resampler, pcm16le } from '../src/voice-dsp';
-import { AUDIO_START_BOUND_MS, GIVE_UP_MS, QUIET_MS, RECONNECT_FIRST_MS, RECONNECT_LONGEST_MS, Transcript, STOP_PHRASE_SETTLE_MS, cutStopPhrase, findStopPhrase, insertSaid, stopPhraseClosed, voiceSocketUrl } from '../src/voice';
+import { AUDIO_START_BOUND_MS, FIRST_SOUND_BOUND_MS, GIVE_UP_MS, QUIET_MS, RECONNECT_FIRST_MS, RECONNECT_LONGEST_MS, Transcript, STOP_PHRASE_SETTLE_MS, cutStopPhrase, findStopPhrase, insertSaid, stopPhraseClosed, voiceSocketUrl } from '../src/voice';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 
@@ -1026,6 +1026,34 @@ describe('a fast start', () => {
     expect(mic()!.classList.contains('is-starting')).toBe(false);
     expect(field().readOnly).toBe(false);
     expect(notices).toEqual([]);
+  });
+
+  it('fails with a notice and releases everything when the microphone gives no sound in time', async () => {
+    FakeNode.silent = true;
+    useFakeTimers();
+    const notices = await pressFake();
+    await tick(FIRST_SOUND_BOUND_MS - 1);
+    expect(notices).toEqual([]);
+    expect(mic()!.classList.contains('is-starting')).toBe(true);
+    await tick(2);
+    expect(notices).toEqual(['Voice input failed: the microphone gives no sound']);
+    expect(tracksStopped).toBe(1);
+    expect(FakeSocket.last.readyState).toBe(3);
+    expect(log.at(-1)).toBe('close');
+    expect(mic()!.getAttribute('aria-label')).toBe('Dictate');
+    expect(field().readOnly).toBe(false);
+  });
+
+  it('keeps recording past that bound once the microphone has given its first sound', async () => {
+    FakeNode.silent = true;
+    useFakeTimers();
+    const notices = await pressFake();
+    await tick(FIRST_SOUND_BOUND_MS - 1);
+    await act(async () => FakeNode.last.port.onmessage!({ data: 'live' }));
+    await tick(FIRST_SOUND_BOUND_MS);
+    expect(notices).toEqual([]);
+    expect(tracksStopped).toBe(0);
+    expect(mic()!.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('leaks nothing when the field goes away before the microphone or the socket is ready', async () => {

@@ -30,6 +30,7 @@ pub mod db;
 pub mod delivery;
 pub mod error;
 pub mod events;
+pub mod fcm;
 pub mod fork;
 pub mod icons;
 pub mod leftovers;
@@ -257,6 +258,12 @@ pub fn router(app: AppState) -> Router {
                 .post(api::apns_register)
                 .delete(api::apns_unregister),
         )
+        .route(
+            "/api/push/fcm",
+            get(api::fcm_status)
+                .post(api::fcm_register)
+                .delete(api::fcm_unregister),
+        )
         .route("/worker/push/relay", post(apns::relay))
         .route(
             "/api/push/subscribe",
@@ -342,6 +349,17 @@ pub async fn start_with_apns(
     apns: Option<Arc<dyn apns::ApnsSender>>,
 ) -> AppState {
     run(AppState::with_apns(db, config, push, apns)).await
+}
+
+/// As [`start_with_apns`] with the FCM sender given too (tests record instead of sending).
+pub async fn start_with_senders(
+    db: PgPool,
+    config: Config,
+    push: Arc<dyn push::PushSender>,
+    apns: Option<Arc<dyn apns::ApnsSender>>,
+    fcm: Option<Arc<dyn fcm::FcmSender>>,
+) -> AppState {
+    run(AppState::with_senders(db, config, push, apns, fcm)).await
 }
 
 async fn run(app: AppState) -> AppState {

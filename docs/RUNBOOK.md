@@ -93,6 +93,7 @@ The hub is configured by environment variables only; it takes a single command-l
 | `HQC_AGENT_API` | no | `1`: an agent calls the hub's own REST API, the one the web client uses, as its session's owner, with the `hqc_api` tool (SPEC §7, §20). Reads at once; changes of the owner's sessions, projects, folders and schedules by the session's permission mode, in Ask with a card; adding a folder, enrolling a worker and the owner's MCP servers always with a card. Off by default |
 | `HQC_APNS_RELAY_URL` | no | a hub that sends Apple push to native clients for this one, e.g. `https://iospush.hqc.one` (§1.10); `https://`, `http://` only to a loopback host. With `HQC_APNS_KEY*` the hub does not start |
 | `HQC_APNS_KEY`, `HQC_APNS_KEY_FILE`, `HQC_APNS_KEY_ID`, `HQC_APNS_TEAM_ID`, `HQC_APNS_TOPIC` | no | the hub's own APNs key (§1.10): the `.p8` PEM (`HQC_APNS_KEY`, `\n` for line breaks) or a file with it, its key id, the team id and the app's bundle id; all or none, otherwise the hub does not start |
+| `HQC_FCM_CREDENTIALS_FILE`, `HQC_FCM_CREDENTIALS` | no | the JSON key of a Google service account of the Android app's Firebase project (§1.10): a file with it or the JSON itself, not both; the hub sends notices to the Android app over FCM |
 | `HQC_APNS_RELAY` | no | `1`: with its own key, the hub also relays other hubs' Apple push at `/worker/push/relay` (§1.10); without the key the hub does not start |
 | `HQC_CLIENT_DIR` | no | directory of the built client (`client/dist`). If set, the hub serves the client at `/` on the same domain; without an `index.html` in it the hub does not start. If unset, the hub serves only `/api/*`, `/worker/*` and `/health` |
 | `HQC_DEV` | no | `1`: dev mode **without Access**; all `/api/*` requests come from `HQC_DEV_USER`. For local development only: the hub refuses to start if any `HQC_ACCESS_*` is also set or `HQC_HUB_LISTEN` is not loopback (`127.0.0.0/8`, `[::1]`, `localhost`). Do not use in the DMZ |
@@ -772,6 +773,31 @@ own key instead of the relay:
 A debug build from Xcode registers as `sandbox` and is sent through APNs' sandbox host; a
 TestFlight or App Store build through the production host. The hub that holds the key needs
 outbound HTTPS (HTTP/2) to `api.push.apple.com` and `api.sandbox.push.apple.com`.
+
+#### Notices to the Android app (FCM)
+
+The Android app (`android/`) gets notices over Firebase Cloud Messaging, from a Firebase project
+of whoever builds the app: its `google-services.json` goes into `android/app/` before the build.
+The hub sends with a service account of the same project:
+
+1. console.firebase.google.com → the project → ⚙ Project settings → **Service accounts** →
+   **Generate new private key**. A JSON file downloads; it is a secret, keep it only on the hub.
+2. In `hub.env`, with the file as a read-only file in the container:
+
+   ```sh
+   HQC_FCM_CREDENTIALS_FILE=/run/secrets/fcm.json
+   ```
+
+   ```yaml
+   # compose.yml, service hqc-hub
+   volumes:
+     - ./fcm.json:/run/secrets/fcm.json:ro
+   ```
+
+The app registers its token and a key of its own on start; the hub seals every notice with that
+key, so Google sees only ciphertext. A file that is not a service account's key keeps the hub
+from starting; one Google refuses logs `FCM push failed`. The hub needs outbound HTTPS to
+`oauth2.googleapis.com` and `fcm.googleapis.com`.
 
 ## 2. Worker on macOS
 

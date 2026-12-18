@@ -704,3 +704,101 @@ async fn native_sign_in_works_in_oidc_and_access_modes() {
     );
     access_hub.finish().await;
 }
+
+/// SPEC §16: a registered Android device gets the notice over FCM as a data message sealed with
+/// its key, held back only while a native app shows the session, as with APNs; a device without
+/// a key, or someone else's token, is refused.
+#[tokio::test]
+async fn fcm_device_gets_the_sealed_notice() {
+    use base64::engine::general_purpose::STANDARD;
+    let hub = TestHub::start().await;
+    let key = [9u8; 32];
+    let device = format!("fcm-token:APA91b{}", "x_-".repeat(40));
+    let (s, v) = hub.get("/api/push/fcm").await;
+    assert_eq!((s, v["enabled"].as_bool()), (200, Some(true)));
+    let (s, _) = hub.post("/api/push/fcm", json!({"token": device})).await;
+    assert_eq!(s, 400, "a device without a key");
+    let (s, _) = hub
+        .post(
+            "/api/push/fcm",
+            json!({"token": "has spaces in it, not a token at all", "key": STANDARD.encode(key)}),
+        )
+        .await;
+    assert_eq!(s, 400);
+    let (s, _) = hub
+        .post(
+            "/api/push/fcm",
+            json!({"token": device, "key": STANDARD.encode(key)}),
+        )
+        .await;
+    assert_eq!(s, 201);
+
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("fcm").await;
+    ack_start(&mut w, &sid).await;
+    let ask = |n: u32| {
+        agent_event(
+            &sid,
+            "clarify.request",
+            json!({
+                "request_id": format!("req-{n}"),
+                "questions": [{"id": "q", "text": "Which port?"}],
+                "expires_at": "2099-01-01T00:00:00Z",
+            }),
+        )
+    };
+    let sent = |hub: &TestHub| hub.fcm.sent.lock().unwrap().len();
+
+    // A web tab shows the session: the phone is still told.
+    let mut web = FakeClient::connect(&hub).await;
+    web.subscribe(&sid, 0).await;
+    w.event(ask(1)).await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while sent(&hub) < 1 {
+        assert!(tokio::time::Instant::now() < deadline, "no FCM push");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (tok, collapse, data) = hub.fcm.sent.lock().unwrap()[0].clone();
+    assert_eq!(tok, device);
+    assert_eq!(
+        collapse,
+        hqc_hub::apns::sealed_collapse_id(&key, &format!("{sid}:req-1"))
+    );
+    assert_eq!(data["tag"], collapse.as_str());
+    assert_eq!(data["v"], "1");
+    // Google sees nothing of it.
+    assert!(!data.to_string().contains(&sid));
+    assert!(!data.to_string().contains("Which port"));
+    let inner = open_sealed(&data, &key);
+    assert_eq!(inner["category"], "QUESTION");
+    assert_eq!(inner["session_id"], sid.as_str());
+    assert_eq!(inner["request_id"], "req-1");
+
+    // A native app shows it: nothing more over FCM.
+    let mut native_app = FakeClient::connect_native(&hub).await;
+    native_app.subscribe(&sid, 0).await;
+    w.event(ask(2)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        sent(&hub),
+        1,
+        "FCM went out while the native app showed the session"
+    );
+
+    // Deleted: the device takes no more notices.
+    let r = hub
+        .http
+        .delete(format!("{}/api/push/fcm", hub.base))
+        .json(&json!({ "token": device }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM fcm_devices")
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    hub.finish().await;
+}

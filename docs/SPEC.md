@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.365, 2026-12-17. Status: the architecture agreed after six reviews and a survey of
+Version 0.366, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3181,6 +3181,12 @@ the rest is marked "later"):
   {id}`; `400` for another token or without a valid key; the limit and the rules of a push
   subscription apply (`409 push_limit`, someone else's token `409 conflict`); `DELETE {token}` →
   `204`, the device takes no more notices.
+- `/api/push/fcm` (since 0.366, §16): Firebase Cloud Messaging to the Android app. `GET` →
+  `{enabled}` (the hub has `HQC_FCM_CREDENTIALS*`); `POST {token, key}` stores the registration
+  token the app got from Firebase (32 to 4096 characters of letters, digits, `-_:.`) with the
+  device's notice key (32 bytes in base64, required) → `201 {id}`; `400` for another token or
+  without a valid key; the limit and the rules of a push subscription apply (`409 push_limit`,
+  someone else's token `409 conflict`); `DELETE {token}` → `204`.
 - Native client sign-in (since 0.301, `crates/hqc-hub/src/native.rs`), only with
   `HQC_NATIVE_SIGN_IN=1`; without it neither route is served. A native app cannot read the
   session cookies of the system browser, and identity providers such as Google refuse a login
@@ -10716,6 +10722,21 @@ the clear: before 0.305 a device that registered no key got the notice itself in
 where Apple and a relay could read it. APNs answering `410`, `BadDeviceToken`, `Unregistered` or
 `DeviceTokenNotForTopic` deletes the device, as a gone Web Push subscription is deleted.
 
+Since 0.366 the same notices go over Firebase Cloud Messaging to the user's Android devices
+(`/api/push/fcm`, §6) when the hub has the JSON key of a Google service account of the app's
+Firebase project (`HQC_FCM_CREDENTIALS_FILE`, or `HQC_FCM_CREDENTIALS` with the JSON; RUNBOOK
+§1.10), under the APNs rule: skipped only while a native app socket shows the session. The
+Android app is a WebView around this client, whose socket is no native one, so it hides on the
+device a notice of the session it shows in front. The hub sends with the FCM HTTP v1 API
+(`POST https://fcm.googleapis.com/v1/projects/<project>/messages:send`, an OAuth access token
+traded for the service account's RS256 assertion, kept 50 minutes) a data message only, high
+priority, an hour to live: `data: {enc, tag, v: "1"}`, `enc` sealed as for APNs (the same JSON
+object, the body cut until `enc` is at most 3600 bytes), `tag` and `android.collapse_key` the
+HMAC of the push body's `tag` as the APNs collapse id. Google sees only those, the token and
+when a notice is sent. The app opens `enc`, shows the notice (`tag` as the notification's tag,
+so one of a request replaces itself), and a tap opens `open_session_id` or `session_id`. FCM
+answering `404`, `UNREGISTERED` or `SENDER_ID_MISMATCH` deletes the device.
+
 A hub without a key sends through another hub that has one (`HQC_APNS_RELAY_URL`; for the
 published iOS app its publisher's relay, `https://iospush.hqc.one`): `POST
 <relay>/worker/push/relay {token, sandbox, collapse_id, payload}` with the APNs payload above.
@@ -11736,6 +11757,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.365 → 0.366 (notices to the Android app over FCM)
+The Android app (a WebView around the client, `android/`) had no notices: a WebView has no Web
+Push. §6 `/api/push/fcm`, §16: the hub sends the notices over Firebase Cloud Messaging, sealed
+with the device's key as for APNs and under the APNs rule, as data messages the app opens and
+shows itself; `HQC_FCM_CREDENTIALS*` (RUNBOOK §1.10); migration `0083_fcm_devices`.
+
 ### 0.364 → 0.365 (a delivered input with no turn of its own stops waiting at the bottom)
 An input typed during a turn before the hub wrote the `joined` mark and taken into that turn has no
 mark: the end of that turn names the input it ran for, so the client took it for one waiting for

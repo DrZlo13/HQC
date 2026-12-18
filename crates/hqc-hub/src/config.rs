@@ -17,6 +17,9 @@ pub struct Config {
     pub apns_relay_url: Option<String>,
     /// `HQC_APNS_RELAY=1`: this hub, which has the key, relays other hubs' Apple push.
     pub apns_relay_serve: bool,
+    /// Firebase Cloud Messaging to the Android app (SPEC §16): the service account of
+    /// `HQC_FCM_CREDENTIALS_FILE` (or `HQC_FCM_CREDENTIALS`, its JSON).
+    pub fcm: Option<FcmConfig>,
     /// `HQC_NATIVE_SIGN_IN=1`: the routes of the native client's sign-in
     /// (`/api/native/login`, `/worker/native/token`, SPEC §6). Off by default: the exchange hands
     /// the front proxy's credential to an app.
@@ -445,6 +448,62 @@ impl std::fmt::Debug for ApnsConfig {
     }
 }
 
+/// A Google service account allowed to send FCM messages for the Firebase project (SPEC §16):
+/// the fields of its JSON key the hub uses.
+#[derive(Clone)]
+pub struct FcmConfig {
+    pub project_id: String,
+    pub client_email: String,
+    pub private_key: String,
+    pub token_uri: String,
+}
+
+impl std::fmt::Debug for FcmConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FcmConfig")
+            .field("project_id", &self.project_id)
+            .field("client_email", &self.client_email)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The service account's JSON key as Google hands it out.
+pub fn fcm_from(json: &str) -> anyhow::Result<FcmConfig> {
+    let v: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| anyhow::anyhow!("the FCM credentials are not JSON: {e}"))?;
+    let field = |k: &str| {
+        v[k].as_str()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the FCM credentials have no {k}: use the service account's JSON key"
+                )
+            })
+    };
+    if v["type"].as_str() != Some("service_account") {
+        bail!("the FCM credentials are not a service account's JSON key");
+    }
+    let token_uri =
+        field("token_uri").unwrap_or_else(|_| "https://oauth2.googleapis.com/token".into());
+    if !token_uri.starts_with("https://") {
+        bail!("the FCM credentials' token_uri must be https://");
+    }
+    let project_id = field("project_id")?;
+    if !project_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        bail!("the FCM credentials' project_id is not a project id");
+    }
+    Ok(FcmConfig {
+        project_id,
+        client_email: field("client_email")?,
+        private_key: field("private_key")?,
+        token_uri,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Timing {
     /// WebSocket ping interval to workers and clients (SPEC §5: heartbeat 20 s).
@@ -683,6 +742,18 @@ impl Config {
             None => None,
         };
         let apns_relay_serve = var("HQC_APNS_RELAY").as_deref() == Some("1");
+        let fcm = match (var("HQC_FCM_CREDENTIALS"), var("HQC_FCM_CREDENTIALS_FILE")) {
+            (Some(_), Some(_)) => {
+                bail!("set HQC_FCM_CREDENTIALS or HQC_FCM_CREDENTIALS_FILE, not both")
+            }
+            (Some(j), None) => Some(fcm_from(&j)?),
+            (None, Some(f)) => {
+                Some(fcm_from(&std::fs::read_to_string(&f).map_err(|e| {
+                    anyhow::anyhow!("HQC_FCM_CREDENTIALS_FILE {f}: {e}")
+                })?)?)
+            }
+            (None, None) => None,
+        };
         let native_sign_in = var("HQC_NATIVE_SIGN_IN").as_deref() == Some("1");
         let agent_api = var("HQC_AGENT_API").as_deref() == Some("1");
         let session_titles = var("HQC_SESSION_TITLES").as_deref() != Some("0");
@@ -741,6 +812,7 @@ impl Config {
             apns,
             apns_relay_url,
             apns_relay_serve,
+            fcm,
             native_sign_in,
             agent_api,
             session_titles,

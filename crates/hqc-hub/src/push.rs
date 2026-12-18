@@ -388,6 +388,38 @@ async fn send_to_user(app: &AppState, user: Uuid, payload: &Value, web: bool, ap
     if let (true, Some(sender)) = (apns, &app.apns) {
         send_apns(app, sender.as_ref(), user, payload).await;
     }
+    // The Android app goes by the native rule too: the app hides a notice of the session it
+    // shows, and a web tab left open must not keep the phone quiet.
+    if let (true, Some(sender)) = (apns, &app.fcm) {
+        send_fcm(app, sender.as_ref(), user, payload).await;
+    }
+}
+
+/// The same notice over FCM to the user's Android devices (SPEC §16), sealed for each.
+async fn send_fcm(app: &AppState, fcm: &dyn crate::fcm::FcmSender, user: Uuid, payload: &Value) {
+    let devices = match db::fcm_devices_of(&app.db, user).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::error!(error = %e, "FCM devices query");
+            return;
+        }
+    };
+    let tag = payload["tag"].as_str().unwrap_or_default();
+    for d in devices {
+        let collapse = crate::apns::sealed_collapse_id(&d.notice_key, tag);
+        let Some(data) = crate::fcm::data(payload, &d.notice_key, &collapse) else {
+            tracing::warn!(%user, "FCM device has no usable notice key, skipped");
+            continue;
+        };
+        match fcm.send(&d.token, &collapse, &data).await {
+            Ok(()) => tracing::debug!(%user, "FCM push sent"),
+            Err(PushError::Gone) => {
+                tracing::info!(%user, "FCM device gone, deleting");
+                let _ = db::delete_fcm_device(&app.db, None, &d.token).await;
+            }
+            Err(PushError::Other(e)) => tracing::warn!(%user, error = %e, "FCM push failed"),
+        }
+    }
 }
 
 async fn send_web(app: &AppState, user: Uuid, payload: &Value) {

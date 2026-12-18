@@ -4861,6 +4861,69 @@ pub async fn apns_devices_of(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<ApnsDe
         .await
 }
 
+#[derive(Debug, sqlx::FromRow)]
+pub struct FcmDeviceRow {
+    pub token: String,
+    /// The device's key for sealing its notices (SPEC §16).
+    pub notice_key: Vec<u8>,
+}
+
+/// Store an Android device, or refresh the user's own one, as [`upsert_apns_device`] does.
+pub async fn upsert_fcm_device(
+    db: &PgPool,
+    user: Uuid,
+    token: &str,
+    notice_key: &[u8],
+    max: i64,
+) -> sqlx::Result<PushUpsert> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    let others: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM fcm_devices WHERE user_id = $1 AND token <> $2")
+            .bind(user)
+            .bind(token)
+            .fetch_one(&mut *tx)
+            .await?;
+    if others >= max {
+        return Ok(PushUpsert::Limit);
+    }
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO fcm_devices (id, user_id, token, notice_key) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (token) DO UPDATE SET notice_key = EXCLUDED.notice_key, updated_at = now()
+           WHERE fcm_devices.user_id = EXCLUDED.user_id
+         RETURNING id",
+    )
+    .bind(new_id())
+    .bind(user)
+    .bind(token)
+    .bind(notice_key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id.map_or(PushUpsert::Foreign, PushUpsert::Stored))
+}
+
+pub async fn delete_fcm_device(db: &PgPool, user: Option<Uuid>, token: &str) -> sqlx::Result<bool> {
+    let r = sqlx::query(
+        "DELETE FROM fcm_devices WHERE token = $1 AND ($2::uuid IS NULL OR user_id = $2)",
+    )
+    .bind(token)
+    .bind(user)
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+pub async fn fcm_devices_of(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<FcmDeviceRow>> {
+    sqlx::query_as("SELECT token, notice_key FROM fcm_devices WHERE user_id = $1")
+        .bind(user)
+        .fetch_all(db)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

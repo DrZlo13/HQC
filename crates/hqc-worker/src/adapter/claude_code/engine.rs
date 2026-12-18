@@ -409,12 +409,18 @@ enum Pending {
 }
 
 /// The type of a property of an MCP server's form, by which its answer goes back.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Field {
     Text,
     Integer,
     Number,
     Boolean,
+    /// A string of titled values (`oneOf`/`anyOf` of `{const, title}`): each option's label and
+    /// the value it stands for, in the order of the card's options.
+    Choice(Vec<(String, String)>),
+    /// An array of values (`items` with `enum`, or `anyOf`/`oneOf` of `{const, title}`), asked
+    /// as a `multi` question: each option's label and value, in order.
+    Choices(Vec<(String, String)>),
 }
 
 /// The properties of an MCP server's form by position: each one's name and type.
@@ -4746,11 +4752,14 @@ pub(crate) fn parse_questions(input: &Value) -> Option<(Vec<ClarifyQuestion>, Ve
 
 /// The questions of an MCP server's form (`elicitation` `requested_schema.properties`, in
 /// `property_order`, then any it leaves out), with each one's type: an `enum` gives its values
-/// as options, a boolean Yes and No, a string, number or integer free text (an integer's and a
-/// number's with that `input`); a property the schema's `required` lists is `required`; `title`
-/// is the question's header and `description` its text (the title, or the name, without one),
-/// each cut to [`QUESTION_TEXT_LIMIT`]; names and values are kept whole. `None`:
-/// a property of another type (an object, an array), which the card cannot ask.
+/// as options, a `oneOf` or `anyOf` of `{const, title?, description?}` its titles (the value
+/// without one) with their descriptions, an array of such values (`items` with `enum`, `anyOf`
+/// or `oneOf`) the same as a `multi` question, a boolean Yes and No, a string, number or integer
+/// free text (an integer's and a number's with that `input`); a property the schema's
+/// `required` lists is `required`; `title` is the question's header and `description` its text
+/// (the title, or the name, without one), each cut to [`QUESTION_TEXT_LIMIT`]; names and values
+/// are kept whole. `None`: a property of another type (an object, an array of anything else),
+/// which the card cannot ask.
 pub fn form_fields(req: &Value) -> Option<(Vec<ClarifyQuestion>, Fields)> {
     let props = match &req["requested_schema"]["properties"] {
         Value::Null => return Some((vec![], vec![])),
@@ -4779,14 +4788,39 @@ pub fn form_fields(req: &Value) -> Option<(Vec<ClarifyQuestion>, Fields)> {
     let mut fields = Vec::new();
     for (i, name) in names.into_iter().enumerate() {
         let p = &props[name];
+        let mut descriptions = None;
+        let mut multi = None;
         let (field, options) = match p["type"].as_str()? {
             "boolean" => (Field::Boolean, Some(vec!["Yes".into(), "No".into()])),
             "integer" => (Field::Integer, None),
             "number" => (Field::Number, None),
-            "string" if p["enum"].is_null() => (Field::Text, None),
-            "string" => {
-                let values = p["enum"].as_array()?.iter().map(|v| v.as_str().map(text));
-                (Field::Text, Some(values.collect::<Option<Vec<_>>>()?))
+            "string" => match (enum_values(p)?, titled_values(p)?) {
+                (Some(values), _) => (Field::Text, Some(values)),
+                (None, Some((pairs, described))) => {
+                    descriptions = described;
+                    let labels = pairs.iter().map(|(l, _)| l.clone()).collect();
+                    (Field::Choice(pairs), Some(labels))
+                }
+                (None, None) => (Field::Text, None),
+            },
+            "array" => {
+                let items = &p["items"];
+                if items["type"].as_str().is_some_and(|t| t != "string") {
+                    return None;
+                }
+                multi = Some(true);
+                match (enum_values(items)?, titled_values(items)?) {
+                    (Some(values), _) => {
+                        let pairs = values.iter().map(|v| (v.clone(), v.clone())).collect();
+                        (Field::Choices(pairs), Some(values))
+                    }
+                    (None, Some((pairs, described))) => {
+                        descriptions = described;
+                        let labels = pairs.iter().map(|(l, _)| l.clone()).collect();
+                        (Field::Choices(pairs), Some(labels))
+                    }
+                    (None, None) => return None,
+                }
             }
             _ => return None,
         };
@@ -4799,14 +4833,14 @@ pub fn form_fields(req: &Value) -> Option<(Vec<ClarifyQuestion>, Fields)> {
                 .filter(|_| description.is_some())
                 .map(|t| preview(t, QUESTION_TEXT_LIMIT)),
             options,
-            option_descriptions: None,
+            option_descriptions: descriptions,
             option_previews: None,
-            multi: None,
+            multi,
             required: required.contains(&name),
             input: match field {
                 Field::Integer => Some(AnswerInput::Integer),
                 Field::Number => Some(AnswerInput::Number),
-                Field::Text | Field::Boolean => None,
+                _ => None,
             },
         });
         fields.push((name.to_owned(), field));
@@ -4814,14 +4848,71 @@ pub fn form_fields(req: &Value) -> Option<(Vec<ClarifyQuestion>, Fields)> {
     Some((questions, fields))
 }
 
-/// `content` of an accepted MCP server's request ([`Core::answer_elicitation`]).
+/// The string values of schema `s`'s `enum`: `Some(None)` without one, `None` for one that is
+/// not a list of strings.
+fn enum_values(s: &Value) -> Option<Option<Vec<String>>> {
+    match &s["enum"] {
+        Value::Null => Some(None),
+        Value::Array(values) => values
+            .iter()
+            .map(|v| v.as_str().map(text))
+            .collect::<Option<Vec<_>>>()
+            .map(Some),
+        _ => None,
+    }
+}
+
+/// The titled values of schema `s` (`oneOf`, else `anyOf`, of `{const, title?, description?}`):
+/// each one's label (its title, else the value) and value, and the descriptions (`""` for a
+/// value without one; `None` when no value has one). `Some(None)` without either list, `None`
+/// for an empty list or one with an entry that is no string `const`.
+#[allow(clippy::type_complexity)]
+fn titled_values(s: &Value) -> Option<Option<(Vec<(String, String)>, Option<Vec<String>>)>> {
+    let Some(list) = s["oneOf"].as_array().or(s["anyOf"].as_array()) else {
+        return Some(None);
+    };
+    let mut pairs = Vec::new();
+    let mut descriptions = Vec::new();
+    for o in list {
+        let value = o["const"].as_str()?;
+        let title = o["title"].as_str().filter(|t| !t.trim().is_empty());
+        pairs.push((text(title.unwrap_or(value)), value.to_owned()));
+        descriptions.push(text(o["description"].as_str().unwrap_or("")));
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let described = descriptions.iter().any(|d| !d.is_empty());
+    Some(Some((pairs, described.then_some(descriptions))))
+}
+
+/// `content` of an accepted MCP server's request ([`Core::answer_elicitation`]). The answer to
+/// a question of titled values goes back as the value of the option whose label it is (the
+/// first such), a text that is no option's label as it is.
 pub fn content(
     fields: &[(String, Field)],
     answers: &BTreeMap<String, ClarifyAnswer>,
 ) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
     for (i, (name, field)) in fields.iter().enumerate() {
-        let s = match answers.get(&(i + 1).to_string()) {
+        let answer = answers.get(&(i + 1).to_string());
+        if let Field::Choices(pairs) = field {
+            let picked: Vec<&String> = match answer {
+                Some(ClarifyAnswer::Many(v)) => v.iter().collect(),
+                Some(ClarifyAnswer::One(s)) => vec![s],
+                None => continue,
+            };
+            let picked: Vec<Value> = picked
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| Value::String(value_of(pairs, s)))
+                .collect();
+            if !picked.is_empty() {
+                out.insert(name.clone(), Value::Array(picked));
+            }
+            continue;
+        }
+        let s = match answer {
             Some(ClarifyAnswer::One(s)) => s.clone(),
             Some(ClarifyAnswer::Many(v)) => v.join(", "),
             None => continue,
@@ -4839,11 +4930,42 @@ pub fn content(
                 .ok()
                 .and_then(serde_json::Number::from_f64)
                 .map_or(Value::String(s), Value::Number),
+            Field::Choice(pairs) => Value::String(value_of(pairs, &s)),
             _ => Value::String(s),
         };
         out.insert(name.clone(), v);
     }
     out
+}
+/// The answer to an MCP server's form or link: `accept` with the answers typed by its schema
+/// (a link's without `content`), `decline`, or, for empty `answers` without `action` (the hub
+/// cancelled the card), `cancel` — as the Claude Code adapter answers one (Codex, ACP).
+pub fn elicitation_answer(
+    fields: &Fields,
+    link: bool,
+    answers: &BTreeMap<String, ClarifyAnswer>,
+    action: Option<ClarifyAction>,
+) -> Value {
+    let accept = match action {
+        Some(ClarifyAction::Accept) => true,
+        None => !answers.is_empty(),
+        Some(_) => false,
+    };
+    match action {
+        Some(ClarifyAction::Decline) => json!({"action": "decline"}),
+        _ if accept && link => json!({"action": "accept"}),
+        _ if accept => json!({"action": "accept", "content": content(fields, answers)}),
+        _ => json!({"action": "cancel"}),
+    }
+}
+
+/// The value of the option labelled `answer` among `pairs` (label, value), the first such;
+/// `answer` itself when no option has it.
+fn value_of(pairs: &[(String, String)], answer: &str) -> String {
+    pairs
+        .iter()
+        .find(|(label, _)| label == answer)
+        .map_or_else(|| answer.to_owned(), |(_, value)| value.clone())
 }
 
 /// [`text`] of an option's preview, cut to [`OPTION_PREVIEW_LIMIT`] with

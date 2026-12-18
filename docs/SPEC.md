@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.365, 2026-12-17. Status: the architecture agreed after six reviews and a survey of
+Version 0.366, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -887,7 +887,7 @@ the client renders only them. The "source" column is the component that produces
 | `transcript_missing` | worker (adapter) | since 0.100: a session with `session.start.has_history` has no transcript to resume (Claude Code deletes transcripts older than its `cleanupPeriodDays`, 30 days by default), so the agent starts without the earlier conversation (§8.1); the feed before it stays |
 | `worker_log` | worker | a warn/error line of the worker's log in its service session, the level is in the `level` field (§10.2); not counted as unread (§6), no push (§16) |
 | `script_call` | hub (the text from the worker) | since 0.321: a script of the agent or a live card's script called a tool of a hub MCP server and the session let it run (§7.2 "Calls from scripts"); `text` names who called, the tool, why it ran and the arguments cut to 300 bytes, stored when the hub sends the call to the server; not counted as unread (§6), no push (§16), not seen by the turn watchdog, does not move the session's `updated_at`; the client folds a run of them into one line "N script calls" |
-| `elicitation_unsupported` | worker (adapter) | since 0.180: an MCP server asked for input the card cannot ask (a property that is an object or an array, a link without a URL) or one too large (a `clarify.request` over 256 KiB of JSON); the adapter declined to show it and answered the runtime `cancel` (§8.1); `text` names the server and, for a request too large, says so |
+| `elicitation_unsupported` | worker (adapter) | since 0.180: an MCP server (since 0.366 also an ACP agent, §8.2) asked for input the card cannot ask (a property that is an object or an array, a link without a URL) or one too large (a `clarify.request` over 256 KiB of JSON); the adapter declined to show it and answered the runtime `cancel` (§8.1); `text` names the server and, for a request too large, says so |
 | `workspace_unknown` | hub (0.16 migration) | an iteration 1 session without a workspace whose worker did not report a folder: archived when the hub was upgraded |
 | `worker_replaced` | hub | in the service session: the worker was re-enrolled with replacement (§5.1); extra fields `old_name`, `new_name` |
 | `worker_revoked` | hub | in the service session: the worker's token was revoked, the session archived (§5.1, §10.2) |
@@ -7287,7 +7287,10 @@ An MCP server asks for input (since 0.180, **[verify]** on a live CLI): `control
 `requested_schema?`, `property_order?`) → `clarify.request` with `server`, `message` and, for
 `mode: url`, `url` and no questions. A form's questions are `requested_schema.properties` in
 `property_order` (then any it leaves out), ids `1`, `2`, …: a string with `enum` gives its
-values as options, a boolean the options Yes and No, a string, a number or an integer free text;
+values as options, since 0.366 a string with `oneOf` or `anyOf` of `{const, title?,
+description?}` the titles (the value without one) as options with the descriptions as
+`option_descriptions`, and an array whose `items` have `enum` or such a list a `multi: true`
+question of them, a boolean the options Yes and No, a string, a number or an integer free text;
 `title` is the question's `header` and `description` its `text` (the title, else the property's
 name, without one); a property the schema's `required` lists gives `required: true`, an integer's
 question `input: integer` and a number's `input: number`, by which the card holds back an answer
@@ -7297,13 +7300,14 @@ type and `required` (`minimum`, `maxLength`, `format`, `pattern`) are not checke
 shown is cut: `server` to 256 bytes, `message` to 4 KB and
 then ended with "…", a question's `text` and `header` to 1024 bytes; what goes back to the server or is opened is kept
 whole: the property names (the keys of the answer), the `enum` values and `url`. For a property
-of another type (an object, an array), a link without `url`, or a request whose `clarify.request`
+of another type (an object, an array of anything else), a link without `url`, or a request whose `clarify.request`
 is over 256 KiB of JSON (the `enum` values are not cut, and the hub drops a worker's connection
 on a message over 1 MiB, §20, which the worker would resend from its outbox on every reconnect)
 the adapter answers `{action: cancel}` at once and writes `system elicitation_unsupported` (§4).
 The answer goes back as the `control_response` `{action: accept, content}` — the answers by
 property name, a Yes/No as `true`/`false`, an integer's or a number's text as a number when it
-reads as one (else as typed), an empty one left out, no `content` without questions —,
+reads as one (else as typed), a titled option as its value (other text as typed), a `multi`
+question's answers as an array, an empty one left out, no `content` without questions —,
 `{action: decline}` for `clarify.response.action: decline`, `{action: cancel}` for the hub's
 cancel (empty `answers`, no `action`). The request names no agent, so the turn's end does not
 cancel it; its withdrawal does. Before 0.180 the adapter answered every `control_request` but
@@ -8394,7 +8398,7 @@ home folder and names the ones that answered in `hello.capabilities.acp_agents` 
 missing binary is in the log, and the agent is not offered.
 
 Start: `initialize` with `clientCapabilities.fs` and `terminal` **unavailable** (the agent uses
-its own tools) and no elicitation; then, for a session with a `runtime_session_id`,
+its own tools) and, since 0.366, `elicitation: {form: {}}` (no `url`); then, for a session with a `runtime_session_id`,
 `session/resume` when the agent offers it (no replay: hqc has the history), else `session/load`
 with its replayed updates dropped, else, or when either fails, `session/new` and
 `system acp_conversation_lost`; a new session's id goes to the hub as `runtime_session_id`.
@@ -8531,6 +8535,21 @@ whose connection ended (`-32099`) means the same: the process, if it still runs,
 input goes back to the head of the queue (within the usual bound of requeues), and the agent is
 started again for it once its exit is in; the input is never retried on the dead connection. The
 Codex adapter (§8.6) starts a new process after such an exit the same way.
+
+Questions (since 0.366): an agent that asks the person through `elicitation/create` (`mode:
+form`, ACP's unstable elicitation; MiniMax Code 0.8.2 sends its `ask_user` questionnaire so, the
+tool itself answering the model that the questionnaire waits for the user, verified on 0.8.2)
+gets a `clarify.request` with `server` = the agent's name (`[acp_agents.<name>]`), its `message`
+and the questions of `requestedSchema`, read as an MCP server's form is (§8.1, the same limits and
+`system elicitation_unsupported` with `cancel` for one the card cannot ask or one too large); the
+card's answer goes back as the elicitation's action, `accept` with `content` typed by the schema,
+`decline` or `cancel`. MiniMax Code puts an "Other" of a question as a property of its own
+(`<id>__other`): a free-text question of the card. The form holds the agent's `session/prompt`
+open: MiniMax Code goes on in the same prompt once answered (its continuation turns stream into it),
+and gives the prompt up after 10 minutes with the form open; the end of a turn, as Stop and the
+end of the process, closes the card (`clarify.cancel`) and answers the agent `cancel`. Before
+0.366 no elicitation was offered and MiniMax Code's questionnaire waited unseen in the agent until
+its prompt ended.
 
 Permissions: on `session/request_permission` the worker reads the command of an `execute` call
 (or one that names no kind) from `rawInput.command` or `rawInput.cmd` (a string, or an array of
@@ -11736,6 +11755,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.365 → 0.366 (an ACP agent's questions are question cards; titled and multiple choices in forms)
+MiniMax Code's `ask_user` answered the model at once that its questionnaire waited for the local
+user, and nobody saw it: the worker offered ACP agents no elicitation, and MiniMax Code asks
+through `elicitation/create` only when the client offers `elicitation.form` (0.8.2). §8.2: the
+worker offers it and shows the form as a question card of the agent (`server` = the agent's name),
+answered with the elicitation's action; the end of a turn, Stop and the end of the process
+close it and answer `cancel`. §8.1: a form's property of titled values (`oneOf` or `anyOf` of
+`{const, title, description}`, as MCP's elicitation schema has them and MiniMax Code sends) is a
+question of the titles with their descriptions, an array of values (`items` with `enum` or titled
+values) a `multi` question; an option chosen goes back as its value, any other text as it is. It
+applies to MCP servers' forms of Claude Code and Codex as well, which before took such a string as
+free text and cancelled such an array.
+
 ### 0.364 → 0.365 (a delivered input with no turn of its own stops waiting at the bottom)
 An input typed during a turn before the hub wrote the `joined` mark and taken into that turn has no
 mark: the end of that turn names the input it ran for, so the client took it for one waiting for

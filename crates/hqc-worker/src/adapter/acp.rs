@@ -27,6 +27,9 @@
 //! - `session/request_permission`: the worker's `deny` (a reject without a card), its allow
 //!   rules and hqc's folder rules (allowed once without a card), else `approval.request` with
 //!   the agent's own options. The worker sees only what the agent asks (SPEC §8.2).
+//! - `elicitation/create` (form mode, offered in `clientCapabilities.elicitation`): the agent
+//!   asks the person → `clarify.request` with the agent's name as `server`, the questions of
+//!   its form, answered with the elicitation's action, as an MCP server's form is.
 //! - An auth-required error (`-32000`) is `system agent_signed_out`: the agent is signed in on the
 //!   machine (RUNBOOK).
 
@@ -50,7 +53,10 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
-use super::claude_code::engine::{preview, PREVIEW_LIMIT};
+use super::claude_code::engine::{
+    elicitation_answer, form_fields, preview, Fields, ELICITATION_LIMIT, ELICITATION_UNSUPPORTED,
+    PREVIEW_LIMIT,
+};
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
 use super::jsonrpc::{answer_of, read_loop, Handler, NoHandler, Rpc, RpcError, METHOD_NOT_FOUND};
@@ -222,10 +228,12 @@ impl Caps {
 fn initialize_params() -> Value {
     json!({
         "protocolVersion": 1,
-        // The worker reads and writes no file and runs no terminal for the agent (SPEC §8.2).
+        // The worker reads and writes no file and runs no terminal for the agent (SPEC §8.2);
+        // the agent's questions come as forms (`elicitation/create`), not links.
         "clientCapabilities": {
             "fs": {"readTextFile": false, "writeTextFile": false},
             "terminal": false,
+            "elicitation": {"form": {}},
         },
         "clientInfo": {"name": "hqc", "version": env!("CARGO_PKG_VERSION")},
     })
@@ -234,10 +242,28 @@ fn initialize_params() -> Value {
 // ----------------------------------------------------------------------------------------------
 // The session.
 
-/// A permission request waiting for the person.
+/// A request of the agent's waiting for the person.
 struct Asked {
     rpc_id: Value,
-    options: Vec<Value>,
+    kind: AskedKind,
+}
+
+enum AskedKind {
+    /// `session/request_permission` with the agent's options.
+    Permission { options: Vec<Value> },
+    /// `elicitation/create`: the properties of its form by position, as the questions.
+    Elicitation { fields: Fields },
+}
+
+impl Asked {
+    /// The answer when the request is closed without one: a permission request `cancelled`, a
+    /// form `cancel`.
+    fn cancelled(&self) -> Value {
+        match self.kind {
+            AskedKind::Permission { .. } => json!({"outcome": {"outcome": "cancelled"}}),
+            AskedKind::Elicitation { .. } => json!({"action": "cancel"}),
+        }
+    }
 }
 
 /// What the reader and the adapter share.
@@ -256,6 +282,9 @@ struct Shared {
     replaying: bool,
     turn: Option<Turn>,
     asked: BTreeMap<String, Asked>,
+    /// Forms the end of a turn closed ([`Shared::end_turn`]): their JSON-RPC ids and answers,
+    /// sent by the handler that ended it.
+    unanswered: Vec<(Value, Value)>,
     /// The agent's modes (`session/set_mode`) and config options as last told.
     mode_ids: Vec<String>,
     config_options: Vec<Value>,
@@ -850,7 +879,20 @@ impl Shared {
                 cache_ttl_s: None,
             }));
         }
-        out.extend(self.cancel_asked(CancelReason::Stopped).1);
+        // A form outlives the agent's prompt (MiniMax Code ends one after 10 minutes with its
+        // questionnaire open): it is answered `cancel`, as its card closes. A permission
+        // request is left as it was.
+        let (asked, cancels) = self.cancel_asked(CancelReason::Stopped);
+        self.unanswered.extend(
+            asked
+                .into_iter()
+                .filter(|a| matches!(a.kind, AskedKind::Elicitation { .. }))
+                .map(|a| {
+                    let answer = a.cancelled();
+                    (a.rpc_id, answer)
+                }),
+        );
+        out.extend(cancels);
         out.push(self.event(EventKind::Status {
             state: SessionState::Idle,
             detail: None,
@@ -867,17 +909,79 @@ impl Shared {
         out
     }
 
-    /// The open permission requests, closed: the JSON-RPC ids to answer `cancelled` and the
-    /// `approval.cancel` events.
-    fn cancel_asked(&mut self, reason: CancelReason) -> (Vec<Value>, Vec<AdapterEvent>) {
+    /// The open requests, closed: the requests, to answer ([`Asked::cancelled`]), and the
+    /// `approval.cancel` and `clarify.cancel` events.
+    fn cancel_asked(&mut self, reason: CancelReason) -> (Vec<Asked>, Vec<AdapterEvent>) {
         let asked = std::mem::take(&mut self.asked);
-        let mut ids = Vec::new();
+        let mut closed = Vec::new();
         let mut out = Vec::new();
         for (request_id, a) in asked {
-            ids.push(a.rpc_id);
-            out.push(self.event(EventKind::ApprovalCancel { request_id, reason }));
+            out.push(self.event(match a.kind {
+                AskedKind::Permission { .. } => EventKind::ApprovalCancel { request_id, reason },
+                AskedKind::Elicitation { .. } => EventKind::ClarifyCancel { request_id, reason },
+            }));
+            closed.push(a);
         }
-        (ids, out)
+        (closed, out)
+    }
+
+    /// `elicitation/create`: the agent asks the person (MiniMax Code's questionnaire) →
+    /// `clarify.request` with the agent's name as `server`, the questions of its form
+    /// ([`form_fields`]) and its `message`. A form the card cannot ask (a link, a property that
+    /// is an object), or one too large, is answered `cancel` with a `system
+    /// elicitation_unsupported` line.
+    fn elicitation(&mut self, rpc_id: Value, p: &Value) -> (Option<Value>, Vec<AdapterEvent>) {
+        let agent = self.agent.name.clone();
+        let form = match p["mode"].as_str() {
+            Some("form") | None => form_fields(&json!({"requested_schema": p["requestedSchema"]})),
+            _ => None,
+        };
+        let cancelled = |s: &Self, why: &str| {
+            tracing::warn!(session_id = %s.session_id, %agent, "agent's question {why}; cancelled");
+            (
+                Some(json!({"action": "cancel"})),
+                vec![s.system(
+                    ELICITATION_UNSUPPORTED,
+                    format!("The agent {agent} asked a question {why}; it was cancelled."),
+                )],
+            )
+        };
+        let Some((questions, fields)) = form.filter(|(q, _)| !q.is_empty()) else {
+            return cancelled(self, "that hqc cannot show");
+        };
+        let request_id = Uuid::now_v7().to_string();
+        let kind = EventKind::ClarifyRequest {
+            request_id: request_id.clone(),
+            questions,
+            server: Some(agent.clone()),
+            message: p["message"]
+                .as_str()
+                .filter(|m| !m.trim().is_empty())
+                .map(|m| {
+                    // The person answers in their own name: a cut text says it was cut.
+                    let shown = preview(m, PREVIEW_LIMIT);
+                    if shown.len() < hqc_proto::replace_nul(m).len() {
+                        format!("{shown}…")
+                    } else {
+                        shown
+                    }
+                }),
+            url: None,
+            subagent: None,
+        };
+        if serde_json::to_vec(&kind).map_or(0, |v| v.len()) > ELICITATION_LIMIT {
+            return cancelled(self, "too large for hqc to show");
+        }
+        tracing::info!(session_id = %self.session_id, %agent, questions = fields.len(), "agent's question");
+        let ev = self.event(kind);
+        self.asked.insert(
+            request_id,
+            Asked {
+                rpc_id,
+                kind: AskedKind::Elicitation { fields },
+            },
+        );
+        (None, vec![ev])
     }
 
     /// The session runs Allow all: hqc asked for it and the agent is in it
@@ -1082,7 +1186,13 @@ impl Shared {
             approver: None,
             handover: None,
         }));
-        self.asked.insert(request_id, Asked { rpc_id, options });
+        self.asked.insert(
+            request_id,
+            Asked {
+                rpc_id,
+                kind: AskedKind::Permission { options },
+            },
+        );
         (None, out)
     }
 }
@@ -1523,13 +1633,18 @@ impl SessionHandler {
 #[async_trait]
 impl Handler for SessionHandler {
     async fn request(&self, rpc: &Arc<Rpc>, id: Value, method: &str, params: Value) {
-        if method != "session/request_permission" {
-            // No `fs`, no `terminal`, no elicitation were offered.
-            rpc.respond_error(id, METHOD_NOT_FOUND, "not supported by this client")
-                .await;
-            return;
-        }
-        let (answer, events) = self.shared.lock().unwrap().permission(id.clone(), &params);
+        let (answer, events) = match method {
+            "session/request_permission" => {
+                self.shared.lock().unwrap().permission(id.clone(), &params)
+            }
+            "elicitation/create" => self.shared.lock().unwrap().elicitation(id.clone(), &params),
+            _ => {
+                // No `fs`, no `terminal` were offered.
+                rpc.respond_error(id, METHOD_NOT_FOUND, "not supported by this client")
+                    .await;
+                return;
+            }
+        };
         self.send(events).await;
         if let Some(a) = answer {
             rpc.respond(id, a).await;
@@ -1549,7 +1664,14 @@ impl Handler for SessionHandler {
             .as_u64()
             .and_then(|id| self.shared.lock().unwrap().prompt_ids.remove(&id));
         if let Some(seq) = seq {
-            let events = self.shared.lock().unwrap().answered(seq, answer_of(v));
+            let (events, unanswered) = {
+                let mut s = self.shared.lock().unwrap();
+                let events = s.answered(seq, answer_of(v));
+                (events, std::mem::take(&mut s.unanswered))
+            };
+            for (id, answer) in unanswered {
+                rpc.respond(id, answer).await;
+            }
             self.send(events).await;
         }
         rpc.resolve(v);
@@ -1752,6 +1874,7 @@ impl AcpAdapter {
             replaying: false,
             turn: None,
             asked: BTreeMap::new(),
+            unanswered: Vec::new(),
             mode_ids: vec![],
             config_options: vec![],
             mode: PermissionMode::Ask,
@@ -2446,20 +2569,19 @@ impl Adapter for AcpAdapter {
         let Some(run) = &self.run else {
             return Ok(());
         };
-        let (session, stopping, ids, cancels) = {
+        let (session, stopping, asked, cancels) = {
             let mut s = run.shared.lock().unwrap();
-            let (ids, mut cancels) = s.cancel_asked(CancelReason::Stopped);
+            let (asked, mut cancels) = s.cancel_asked(CancelReason::Stopped);
             // A turn of the agent's own has no prompt to answer `cancelled`: it ends here.
             if s.turn.as_ref().is_some_and(|t| t.prompt.is_none()) {
                 cancels.extend(s.end_turn(Ok(json!({"stopReason": "cancelled"}))));
             }
             let stopping = s.turn.as_ref().and_then(|t| t.prompt);
-            (s.acp_session.clone(), stopping, ids, cancels)
+            (s.acp_session.clone(), stopping, asked, cancels)
         };
-        for id in ids {
-            run.rpc
-                .respond(id, json!({"outcome": {"outcome": "cancelled"}}))
-                .await;
+        for a in asked {
+            let answer = a.cancelled();
+            run.rpc.respond(a.rpc_id, answer).await;
         }
         for e in cancels {
             let _ = self.events.send(e).await;
@@ -2591,17 +2713,29 @@ impl Adapter for AcpAdapter {
     ) -> anyhow::Result<()> {
         let run = self.run.as_ref().context("no agent process")?;
         let asked = run.shared.lock().unwrap().asked.remove(request_id);
-        let Some(asked) = asked else {
-            tracing::info!(session_id = %self.session_id, request_id, "approval answer for no open request");
-            return Ok(());
+        let options = match asked {
+            Some(Asked {
+                rpc_id,
+                kind: AskedKind::Permission { options },
+            }) => (rpc_id, options),
+            Some(a) => {
+                // A form's card answered as an approval: not one, closed.
+                let answer = a.cancelled();
+                run.rpc.respond(a.rpc_id, answer).await;
+                return Ok(());
+            }
+            None => {
+                tracing::info!(session_id = %self.session_id, request_id, "approval answer for no open request");
+                return Ok(());
+            }
         };
-        let answer = if asked.options.iter().any(|o| o["optionId"] == option_id) {
+        let (rpc_id, options) = options;
+        let answer = if options.iter().any(|o| o["optionId"] == option_id) {
             json!({"outcome": {"outcome": "selected", "optionId": option_id}})
         } else {
             // Not one of the agent's options (the hub's own deny): the agent's first reject,
             // else a cancel.
-            match asked
-                .options
+            match options
                 .iter()
                 .find(|o| o["kind"] == "reject_once" || o["kind"] == "reject_always")
             {
@@ -2611,17 +2745,34 @@ impl Adapter for AcpAdapter {
                 _ => json!({"outcome": {"outcome": "cancelled"}}),
             }
         };
-        run.rpc.respond(asked.rpc_id, answer).await;
+        run.rpc.respond(rpc_id, answer).await;
         Ok(())
     }
 
+    /// The answer to the agent's question (`elicitation/create`): `accept` with the answers
+    /// typed by its form, `decline`, or `cancel` ([`elicitation_answer`]).
     async fn answer_clarify(
         &mut self,
-        _request_id: &str,
-        _answers: &BTreeMap<String, ClarifyAnswer>,
-        _action: Option<ClarifyAction>,
+        request_id: &str,
+        answers: &BTreeMap<String, ClarifyAnswer>,
+        action: Option<ClarifyAction>,
     ) -> anyhow::Result<()> {
-        // No elicitation is offered to ACP agents.
+        let run = self.run.as_ref().context("no agent process")?;
+        let asked = run.shared.lock().unwrap().asked.remove(request_id);
+        let answer = match &asked {
+            Some(Asked {
+                kind: AskedKind::Elicitation { fields },
+                ..
+            }) => elicitation_answer(fields, false, answers, action),
+            Some(a) => a.cancelled(),
+            None => {
+                tracing::info!(session_id = %self.session_id, request_id, "clarify answer for no open request");
+                return Ok(());
+            }
+        };
+        if let Some(a) = asked {
+            run.rpc.respond(a.rpc_id, answer).await;
+        }
         Ok(())
     }
 }

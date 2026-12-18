@@ -1447,6 +1447,8 @@ beside the session modes `default` and `plan`, which are not permission modes: w
 rest; what it runs without asking never reaches hqc. The account's own settings (`~/.minimax/config.yaml`, its
 `permissionMode` included) are what the process starts with; hqc sets the mode of its session on top. `steer` is left off:
 input waits for the end of the turn.
+Its questions (the `ask_user` questionnaire) come as question cards headed with the table's name; the agent waits in the same
+turn for the answer, up to MiniMax Code's 10 minutes, after which the card closes and the questionnaire is cancelled (SPEC §8.2).
 
 When a session says "The agent … is not signed in on this machine", sign the agent in on the
 machine as above; the next message starts it again.

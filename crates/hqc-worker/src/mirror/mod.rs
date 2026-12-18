@@ -992,5 +992,7 @@ async fn emit(out: Vec<Output>, link: &HubLink, supervisor: &mpsc::Sender<Inboun
     }
 }
 
+// Some tests are Unix only (their fixtures are), and so are the helpers they share.
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #[cfg(test)]
 mod tests;

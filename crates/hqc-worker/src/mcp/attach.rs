@@ -17,6 +17,7 @@
 //! [`Attacher::prepare_files`]), and the files of a reply to `hqc_ask` are downloaded into the
 //! session's own inbox before the agent gets the result ([`Attacher::reply_files`]).
 
+use crate::sys::Canonical;
 use std::path::{Path, PathBuf};
 
 use hqc_proto::event::ArtifactKind;
@@ -210,7 +211,7 @@ pub fn resolve(roots: &[PathBuf], f: &Folders, path: &str) -> Result<PathBuf, Mc
     if !lexical(&joined).starts_with(&f.workspace) {
         return Err(outside());
     }
-    let real = joined.canonicalize().map_err(|e| {
+    let real = joined.canonical().map_err(|e| {
         let code = if e.kind() == std::io::ErrorKind::NotFound {
             error_code::NOT_FOUND
         } else {
@@ -247,12 +248,26 @@ fn lexical(p: &Path) -> PathBuf {
 
 /// The file opened for reading, with its size: a regular file of at most `max` bytes.
 pub fn open_regular(real: &Path, max: u64) -> Result<(std::fs::File, u64), McpError> {
-    use std::os::unix::fs::OpenOptionsExt;
     // No symlink in the last component (it was resolved a moment ago: one now is a swap);
-    // non-blocking so that a FIFO put there cannot hang the open.
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    // non-blocking so that a FIFO put there cannot hang the open. On Windows the reparse point
+    // itself is opened, not what it points to, and is then not a regular file.
+    #[cfg(unix)]
+    let flags = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .clone()
+    };
+    #[cfg(windows)]
+    let flags = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+            .clone()
+    };
+    let f = flags
         .open(real)
         .map_err(|e| invalid(format!("{}: {e}", real.display())))?;
     let m = f
@@ -277,7 +292,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Vec<PathBuf>, Folders) {
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap().join("root");
+        let root = t.path().canonical().unwrap().join("root");
         let ws = root.join("ws");
         std::fs::create_dir_all(ws.join("sub")).unwrap();
         std::fs::write(ws.join("a.png"), b"png").unwrap();
@@ -328,12 +343,13 @@ mod tests {
 
         // A workspace outside allowed_roots (the hub said so; the worker does not trust it).
         let other = Folders {
-            workspace: t.path().canonicalize().unwrap(),
-            workdir: t.path().canonicalize().unwrap(),
+            workspace: t.path().canonical().unwrap(),
+            workdir: t.path().canonical().unwrap(),
         };
         assert_eq!(code(resolve(&roots, &other, "beyond.txt")), "invalid_args");
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlinks_are_resolved() {
         let (t, roots, f) = setup();
@@ -354,6 +370,7 @@ mod tests {
         assert!(open_regular(&swapped, 100).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn regular_files_under_the_cap() {
         let (_t, _roots, f) = setup();

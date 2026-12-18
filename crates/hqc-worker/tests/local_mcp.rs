@@ -3,6 +3,7 @@
 //! (the worker runs in process with the fake adapter, which reports the test process as the
 //! agent), starts a fake stdio server (a shell script) in the session's working folder with its
 //! own environment, and passes its messages through.
+#![cfg(unix)]
 
 mod common;
 

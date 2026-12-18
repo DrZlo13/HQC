@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.365, 2026-12-17. Status: the architecture agreed after six reviews and a survey of
+Version 0.366, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -999,7 +999,7 @@ another address).
 the user confirms the code in the web UI under their own login, and the worker gets a long-lived
 token. Token storage: on macOS — Keychain (generic password, service `hqc-worker`,
 account = the hub URL); on other OSes in the first version — a file `$HQC_HOME/token` with mode
-0600 (directory 0700, written through a temporary file and rename); libsecret and DPAPI — later.
+0600 (directory 0700, written through a temporary file and rename); on Windows, which has no modes, `HQC_HOME` and everything in it carry a protected DACL with one entry, for the worker's user, which the worker applies when it starts and when it enrolls, after it has checked that each of them belongs to that user (§2.1); a fresh `HQC_HOME` is made 0700 on Unix; libsecret and DPAPI — later.
 The token is revoked from the UI. In `hello` the worker sends
 `protocol_version`; the hub answers `hello.ack {protocol_version, worker_id, server_time,
 system_session_id?}` (the worker's service session, §10.2)
@@ -6624,17 +6624,23 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   results, runtime logs or files (§7).
 - Forwards every call to the worker daemon over a Unix socket `$HQC_HOME/mcp.sock` (mode
   0600, one per daemon: a second daemon with the same `HQC_HOME` does not start; a peer of
-  another OS user is refused) with this token; the daemon sends it to the hub in an
+  another OS user is refused) with this token; on Windows (since 0.339) over a named pipe
+  `\\.\pipe\hqc-mcp-<hash of that path>` (first instance only, so again one per daemon; local
+  clients only), where both ends check the other's user, because pipe names are one namespace for
+  every user of the machine: the daemon takes a client only from a process of its own user's SID,
+  and the MCP server talks only to a pipe whose server process runs as its own user; every end opens the pipe at the identification level (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so a pipe another user created first under the name cannot impersonate the worker's user, and the probe that asks whether a daemon serves the pipe checks the server's user too; the daemon sends it to the hub in an
   `mcp.call` frame (§5.2). Keeps no state of its own except its open calls (since 0.35 not
   the `chain` either: the hub sets it, §7.1).
 - The daemon accepts on the socket (but for the tokenless hello of a script, below) only the token a running agent of one of its sessions was
   started with, and since 0.39 (T36) only from a process that descends from that session's
   agent process: the peer's pid comes from the kernel (`LOCAL_PEEREPID` on macOS,
-  `SO_PEERCRED` on Linux) when the connection is accepted, and its parents are walked
-  (`proc_pidinfo` / `/proc/<pid>/stat`, at most 32 levels) up to the pid the adapter started
+  `SO_PEERCRED` on Linux, `GetNamedPipeClientProcessId` on Windows) when the connection is
+  accepted, and its parents are walked (`proc_pidinfo` / `/proc/<pid>/stat` / a Toolhelp
+  snapshot, at most 32 levels) up to the pid the adapter started
   (since 0.326 a process is its pid with its start stamp: on macOS the kernel's unique id of
   the process, `p_uniqueid` of `PROC_PIDUNIQIDENTIFIERINFO`, a counter never reused until
-  reboot and unmoved by the wall clock, on Linux `starttime`; read when the connection is
+  reboot and unmoved by the wall clock, on Linux `starttime`, on Windows the creation time of
+  `GetProcessTimes`; read when the connection is
   accepted and when the agent is recorded, and compared each time the daemon trusts the pid:
   at the hello, on every call, for a script's connection; a peer that is gone or whose pid now
   has another stamp is refused, an agent pid reused after its exit is no ancestor, and the walk
@@ -11682,7 +11688,12 @@ is not asked, does not see the question or the answer, and does not work on it.
   the `env` of its environment, whose values never leave the worker (§14), the outbox is a 0700
   directory, files 0600. The ssh key store `$HQC_HOME/keys/` is 0700 with 0600 files and the
   agent sockets live in `$HQC_HOME/agents/` (0700); wider modes, links or another owner stop the
-  worker at start (since 0.57, T44); a process gets `SSH_AUTH_SOCK` only of its own ssh-agent,
+  worker at start (since 0.57, T44); on Windows, where there are no modes, `HQC_HOME` and
+  everything in it carry a protected DACL with one entry, for the worker's user, applied at start
+  and whenever a store is made, and the worker does not start when it cannot close it or when any
+  of them belongs to another user (its owner could open it again, as `C:\hqc` made by another
+  user first); a process
+  gets `SSH_AUTH_SOCK` only of its own ssh-agent,
   and only with `ssh_keys` (§14).
 - Users' `api_keys` are encrypted with a master key from the hub's env.
 - Cloudflare Tunnel: request body limit ~100 MB (matches the artifact limit),
@@ -11736,6 +11747,55 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.365 → 0.366 (the worker on Windows)
+The worker builds and runs on Windows (§20 planned it). §7.2: the daemon and the hqc MCP server
+talk over a named pipe there, both ends checking the other's user, the peer's pid from
+`GetNamedPipeClientProcessId` and its parents from a Toolhelp snapshot. Not on Windows in this
+version: live cards (`hqc_card` scripts, §7; the worker does not run them), the link `hqc-mcp`
+(a script runs `hqc-worker mcp call`, which reaches the daemon over the pipe), `ssh_keys` of
+environments (§14 said so already). Paths the worker reports (roots, workspaces, cwd) are plain
+drive paths, `C:\x`, without the `\\?\` prefix; the hub's checks of a clone's or worktree's
+path are still POSIX ones, so on a Windows worker a project's folder is added as an existing one.
+Worker: `src/mcp/ipc.rs`, `src/sys.rs`, Windows parts in `mcp/procs.rs`, `mirror/holders.rs`,
+`permissions.rs` (a Git Bash path such as `/c/x` or `C:\x` is absolute), `adapter/claude_code.rs`
+(the agent keeps `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `TEMP`, `PATHEXT` and the like, matched
+without case); `.gitattributes` keeps LF, which the fixtures' byte offsets need. Client: a folder
+typed with `\` (§13.4) goes as `cwd` with `/`, a leading `\` meaning the workspace's root.
+Checked on 2026-12-04 on Windows 11 with Claude Code 2.1.336 against a hub in Docker: enrollment, a
+session's turn in a folder of `allowed_roots`, and the sign-in of the worker's Claude Code from the
+hub (§5.3). Claude Code 2.1.195 does not start (no `--permission-prompts`).
+Review of the PR: the probe that asks whether a daemon serves the pipe (`served`) opens it at the
+identification level and counts only a pipe whose server process runs as its own user (§7.2); on
+Windows `HQC_HOME` and everything in it get a protected DACL with one entry, for the worker's user,
+which what is made in it later inherits, applied when the worker starts and enrolls and whenever a
+store is made, so the token, the ssh keys and the outbox stay closed to other local users wherever
+`HQC_HOME` lies (§2.1, §5.1). Worker: `src/sys.rs` (`owner_only`, `private_home`), `src/main.rs`,
+`src/ssh.rs` (`private`), `src/mcp/ipc.rs` (`served`).
+Checked on 2026-12-06 on Windows 11: `cargo fmt`, `cargo clippy -p hqc-worker --all-targets` and
+`cargo test -p hqc-worker --lib` (228 of 229; `workspaces::tests::timeout_kills_and_removes` fails
+without these changes too), the DACL of a folder, a subfolder, a file in it and a file made
+afterwards (`sys::acl_tests`), and the pipe probe of a listener of this process (`mcp::ipc`).
+Rebased onto 0.338 (2026-12-09), with the second review: on Windows a process is its pid with
+its creation time (`GetProcessTimes`), the parent from a Toolhelp snapshot, which lists no process
+that has exited, the time read before and after it (§7.2, as on macOS and Linux since 0.326);
+`HQC_HOME` and every entry under it must belong to the worker's user before the DACL is
+rewritten, or the worker does not start (`sys::win::owner`, as the owner check on Unix); on Unix
+a fresh `HQC_HOME` is made 0700 again (`sys::private_home`), as the first `enroll` made it.
+`hqc-worker mcp call` (0.321) reaches the daemon over the pipe on Windows (`ipc::connect_blocking`,
+at the identification level, served by a process of the same user); the link `hqc-mcp` is not
+made there. Checked on Windows 11: `cargo fmt`, `cargo clippy -p hqc-worker --all-targets`,
+`cargo test -p hqc-worker` (all pass); on Linux in the `rust:1` image the same.
+Rebased onto 0.365 (2026-12-18), with the third review: `hqc_proto::disk::free_bytes` (0.341,
+the free space checked before a moved conversation is taken in) reads `statvfs` on Unix and
+`GetDiskFreeSpaceExW` on Windows; a Codex command's `cwd` is resolved as the other paths
+(`sys::canonical`, no `\\?\` prefix); a card's script code of 0.364 (close-on-exec past its
+channel where there is no `pipe2`) is in `cards/script.rs`. A conversation taken in from another
+worker (0.341) resolves its folder the same way, so it is inside `allowed_roots` on Windows too,
+and a file there is known by its size, creation and last write time (no stable inode on
+`Metadata`). Checked on Windows 11: `cargo test -p hqc-worker -p hqc-proto` all pass (the hub's
+`worktree_environment_lookup`, POSIX paths, is Unix-only); on Linux in the `rust` image the same
+with `clippy -D warnings`.
+
 ### 0.364 → 0.365 (a delivered input with no turn of its own stops waiting at the bottom)
 An input typed during a turn before the hub wrote the `joined` mark and taken into that turn has no
 mark: the end of that turn names the input it ran for, so the client took it for one waiting for

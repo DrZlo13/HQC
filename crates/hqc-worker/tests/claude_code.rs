@@ -1,6 +1,7 @@
 //! T4 integration: the supervisor (T3) drives the Claude Code adapter, whose `claude` is a
 //! script replaying the T0 `permission-allow` run. A fake hub starts the session, sends the
 //! input and answers the approval.
+#![cfg(unix)]
 
 mod common;
 

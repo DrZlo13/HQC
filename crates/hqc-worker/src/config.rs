@@ -66,6 +66,7 @@
 //! # api_key = { vault = "zai key", field = "password" }   # or read from Vaultwarden (rbw) at every agent start; `field` optional
 //! ```
 
+use crate::sys::Canonical;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -89,8 +90,8 @@ pub fn hqc_home() -> anyhow::Result<PathBuf> {
     if let Some(p) = std::env::var_os("HQC_HOME") {
         return Ok(PathBuf::from(p));
     }
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    Ok(PathBuf::from(home).join(".hqc"))
+    let home = crate::sys::home_dir().context("HOME is not set")?;
+    Ok(home.join(".hqc"))
 }
 
 /// `$HQC_WORKER_CONFIG`, default `$HQC_HOME/worker.toml`.
@@ -1183,10 +1184,10 @@ impl StartSpec {
 /// [`StartSpec::recheck_workdir`] for the canonical `workspace` and `workdir` of a session.
 pub fn recheck_workdir(workspace: &Path, workdir: &Path) -> anyhow::Result<()> {
     let ws = workspace
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("workspace {}", workspace.display()))?;
     let real = workdir
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("working directory {}", workdir.display()))?;
     if real != workdir || !real.starts_with(&ws) || !real.is_dir() {
         bail!(
@@ -1618,7 +1619,7 @@ impl Config {
             .iter()
             .map(|b| EnvBinding {
                 path: Path::new(&b.path)
-                    .canonicalize()
+                    .canonical()
                     .ok()
                     .and_then(|p| p.to_str().map(String::from))
                     .unwrap_or_else(|| b.path.clone()),
@@ -1667,7 +1668,7 @@ impl Config {
             return Err(format!("workspace_path {} is not absolute", ws.display()));
         }
         let ws = ws
-            .canonicalize()
+            .canonical()
             .map_err(|e| format!("workspace {}: {e}", ws.display()))?;
         if !self.inside_roots(&ws) {
             return Err(format!(
@@ -1689,7 +1690,7 @@ impl Config {
         }
         let workdir = ws
             .join(rel)
-            .canonicalize()
+            .canonical()
             .map_err(|e| format!("cwd {cwd:?}: {e}"))?;
         // A symlink inside the workspace must not lead out of it.
         if !workdir.starts_with(&ws) {
@@ -1711,9 +1712,14 @@ impl Config {
     /// as written: the hub learns nothing of the disk outside the roots.
     pub fn gone_inside_roots(&self, path: &str) -> bool {
         let p = Path::new(path);
+        // A drive (`C:`) is a `Prefix` on Windows; Unix has none.
         p.is_absolute()
-            && p.components()
-                .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+            && p.components().all(|c| {
+                matches!(
+                    c,
+                    Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+                )
+            })
             && self.inside_roots(p)
             && !p.is_dir()
     }
@@ -1761,7 +1767,7 @@ fn absolute(p: &Path) -> anyhow::Result<PathBuf> {
     if !p.is_absolute() {
         bail!("{} is not an absolute path", p.display());
     }
-    Ok(p.canonicalize().unwrap_or_else(|_| normalize(p)))
+    Ok(p.canonical().unwrap_or_else(|_| normalize(p)))
 }
 
 /// Lexical normalization: drops `.`, resolves `..` against the preceding component.
@@ -1794,6 +1800,8 @@ pub fn auto_off_provider(
     mode
 }
 
+// Some tests are Unix only (their fixtures are), and so are the helpers they share.
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1828,6 +1836,8 @@ mod tests {
     /// SPEC 0.323: a session in a worktree this worker made runs in its origin's environment
     /// (local MCP servers included), unless a binding at or inside the worktree names one; a
     /// binding above the worktree does not take it from its origin.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn worktree_takes_its_origins_environment() {
         let dir = tempfile::tempdir().unwrap();
@@ -1941,6 +1951,8 @@ environment = "lab"
 
     /// SPEC §8.2, iteration 10: `[acp_agents]` checked at load; a configured agent runs in
     /// every folder (SPEC 0.338).
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn acp_agents_are_checked_at_load() {
         let dir = tempfile::tempdir().unwrap();
@@ -2020,6 +2032,8 @@ environment = "lab"
 
     /// SPEC 0.338: a file that still gives an agent `environments` loads, the key ignored, and
     /// the agent runs in a folder of an environment the old list left out.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn an_old_agent_environments_list_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
@@ -2064,7 +2078,7 @@ environment = "lab"
         let on = Config::parse(&toml("session_secrets = true\n")).unwrap();
         let s = start(&ws);
         let got = on.check_start(&s).unwrap().secrets.unwrap();
-        let canonical = ws.canonicalize().unwrap();
+        let canonical = ws.canonical().unwrap();
         assert_eq!(got.workspace, Some(on.secrets.workspace(&canonical)));
     }
 
@@ -2124,6 +2138,8 @@ environment = "lab"
     }
 
     /// SPEC 0.148: the browser only with `browser = true`, for a Claude Code session; otherwise the session starts without it and says why.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn the_browser_only_where_the_worker_gives_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2160,6 +2176,8 @@ environment = "lab"
 
     /// SPEC 0.243: a provider's `api_key` is the key, or a Vaultwarden entry (and field) the
     /// session's provider carries with the worker's `rbw`.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn a_providers_key_is_a_value_or_a_vault_entry() {
         let toml = |key: &str| {
@@ -2432,6 +2450,8 @@ environment = "lab"
         assert!(!format!("{spec:?}").contains("very_secret"));
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn hub_url_is_https_unless_loopback_or_insecure() {
         for ok in [
@@ -2473,6 +2493,8 @@ environment = "lab"
         .is_err());
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn permissions_block() {
         use crate::permissions::{PermissionMode, DEFAULT_DENY};
@@ -2521,6 +2543,8 @@ environment = "lab"
 
     /// T38: the mode a session runs in is hqc's choice, else `mode`; `auto` only with
     /// `allow_auto`.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn session_permission_mode() {
         use crate::permissions::PermissionMode::{Ask, Auto};
@@ -2552,6 +2576,8 @@ environment = "lab"
     /// `allow_auto`: without it a session hqc asks to run in `allow_all` runs in the highest
     /// mode the worker allows (`auto` with `allow_auto`, else `ask`), and `mode = "allow_all"`
     /// is a config error, as `mode = "auto"` is with `allow_auto = false`.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn allow_all_permission_mode() {
         use crate::permissions::PermissionMode::{AllowAll, Ask, Auto};
@@ -2610,6 +2636,8 @@ environment = "lab"
         assert!(Config::parse("hub_url = \"https://h\"\nallowed_roots = []\n").is_err());
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn iteration1_workspace_block_is_ignored() {
         let old = "hub_url = \"https://h\"\nallowed_roots = [\"/a\"]\n[workspace]\npath = \"/b\"\n";
@@ -2651,10 +2679,12 @@ environment = "default"
     }
 
     /// T43: the longest binding wins, by components; anything else is `default`.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn binding_lookup() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let c = envs(&root);
         let env = |p: &str| c.environment(&root.join(p)).name.clone();
         assert_eq!(env("a/b"), "infra");
@@ -2675,6 +2705,8 @@ environment = "default"
 
     /// An environment no binding names is reported: here the permissions table names
     /// another environment than the one with the keys.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn unbound_environment() {
         let c = Config::parse(
@@ -2695,6 +2727,8 @@ environment = "infra"
     }
 
     /// `project_settings` is per environment and off unless set, `default` included.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn project_settings_per_environment() {
         let c = Config::parse(
@@ -2722,6 +2756,8 @@ environment = "lab"
 
     /// #162: `remote_unblock` is read per host and reaches the environment's permissions; a
     /// rule that is not one of its deny rules is an error at load.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn remote_unblock_in_worker_toml() {
         let toml = |rule: &str| {
@@ -2749,7 +2785,7 @@ environment = "lab"
     #[test]
     fn the_hubs_mcp_servers_only_where_hub_mcp_is_on() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         for d in ["on", "off"] {
             std::fs::create_dir(root.join(d)).unwrap();
         }
@@ -2783,6 +2819,8 @@ environment = "mcp"
     }
 
     /// Iteration 9: `[environments.<env>.mcp_servers.<name>]`, checked at load.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn local_mcp_servers_are_parsed_and_checked() {
         let parse = |servers: &str| {
@@ -2873,7 +2911,7 @@ environment = "mcp"
     #[test]
     fn local_mcp_servers_on_the_terms_of_the_hubs() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         for d in ["fw", "other"] {
             std::fs::create_dir(root.join(d)).unwrap();
         }
@@ -2921,7 +2959,7 @@ environment = "fw"
     #[test]
     fn the_hubs_skills_only_where_hub_skills_is_on() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         for d in ["on", "off"] {
             std::fs::create_dir(root.join(d)).unwrap();
         }
@@ -2982,7 +3020,7 @@ environment = "sk"
     #[test]
     fn binding_through_symlinks() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::create_dir_all(root.join("real/infra")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         // The binding names the folder through a link, the session comes by the real path…
@@ -3017,6 +3055,8 @@ environment = "sk"
         assert_eq!(c.environment(&root.join("other")).name, "default");
     }
 
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn environment_config_errors() {
         let base = "hub_url = \"https://h\"\nallowed_roots = [\"/a\"]\n";
@@ -3055,6 +3095,8 @@ environment = "sk"
     }
 
     /// T44: a key named in `ssh_keys` must be in the store when the config is loaded.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn ssh_keys_must_be_in_the_store() {
         let home = tempfile::tempdir().unwrap();
@@ -3078,10 +3120,12 @@ environment = "sk"
 
     /// T43: `hello` carries names, bound paths and rules, never the values of `env`; neither
     /// does a `StartSpec` printed in a log.
+    // Unix only: Unix paths in TOML.
+    #[cfg(unix)]
     #[test]
     fn env_values_stay_on_the_worker() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let c = envs(&root);
         let infos: Vec<_> = c.environments.iter().map(|e| e.info()).collect();
         let hello = serde_json::to_string(&(infos, &c.env_bindings)).unwrap();

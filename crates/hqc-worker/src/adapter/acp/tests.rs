@@ -416,6 +416,42 @@ impl Spawner for FakeAgent {
                                 )
                                 .await;
                                 send(&mut out, reply(json!({"stopReason": "refusal"}))).await;
+                            } else if let Some(shape) = text.strip_prefix("question") {
+                                // MiniMax Code's questionnaire as `elicitation/create` (0.8.2):
+                                // a single choice with "Other" as a field of its own, and a
+                                // multiple one. "question-gone": the prompt ends with the form
+                                // open, as MiniMax Code's does after 10 minutes. "question-odd":
+                                // a property the card cannot ask.
+                                let schema = if shape == "-odd" {
+                                    json!({"type": "object", "properties": {
+                                        "where": {"type": "object", "title": "Where?"}}})
+                                } else {
+                                    json!({"type": "object", "properties": {
+                                        "color": {"type": "string", "title": "Which color?",
+                                            "oneOf": [
+                                                {"const": "red", "title": "Red", "description": "Warm"},
+                                                {"const": "blue", "title": "Blue"}]},
+                                        "color__other": {"type": "string",
+                                            "title": "Which color? \u{2014} Other"},
+                                        "parts": {"type": "array", "title": "Which parts?",
+                                            "items": {"anyOf": [
+                                                {"const": "a", "title": "Lid"},
+                                                {"const": "b", "title": "Base"}]}}},
+                                        "required": ["parts"]})
+                                };
+                                send(
+                                    &mut out,
+                                    json!({"jsonrpc": "2.0", "id": 901,
+                                    "method": "elicitation/create",
+                                    "params": {"mode": "form", "sessionId": "s1",
+                                        "message": "Before I start", "requestedSchema": schema}}),
+                                )
+                                .await;
+                                if shape == "-gone" {
+                                    send(&mut out, reply(json!({"stopReason": "end_turn"}))).await;
+                                } else {
+                                    prompt = Some((id.clone(), "question"));
+                                }
                             } else if text == "wait" {
                                 prompt = Some((id.clone(), "cancel"));
                             } else if text == "bye" {
@@ -470,6 +506,23 @@ impl Spawner for FakeAgent {
                                     &mut out,
                                     json!({"jsonrpc": "2.0", "id": pid,
                                     "result": {"stopReason": "cancelled"}}),
+                                )
+                                .await;
+                            }
+                        }
+                        None if id == json!(901) => {
+                            // The answer to the form, as the turn's final message.
+                            if let Some((pid, _)) = prompt.take() {
+                                send(
+                                    &mut out,
+                                    update(json!({"sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": v["result"].to_string()}})),
+                                )
+                                .await;
+                                send(
+                                    &mut out,
+                                    json!({"jsonrpc": "2.0", "id": pid,
+                                    "result": {"stopReason": "end_turn"}}),
                                 )
                                 .await;
                             }
@@ -693,6 +746,11 @@ async fn a_turn_streams_and_ends_with_the_final_message() {
         .find(|v| v["method"] == "initialize")
         .unwrap();
     assert_eq!(init["params"]["clientCapabilities"]["terminal"], false);
+    // The agent's questions come as forms, not links.
+    assert_eq!(
+        init["params"]["clientCapabilities"]["elicitation"],
+        json!({"form": {}})
+    );
     let cmd = fake.commands.lock().unwrap()[0].clone();
     assert_eq!(cmd.args, vec!["acp".to_string()]);
 
@@ -1919,6 +1977,7 @@ async fn options_the_agent_tells_later_are_reported() {
         replaying: false,
         turn: None,
         asked: BTreeMap::new(),
+        unanswered: Vec::new(),
         mode_ids: vec![],
         config_options: vec![],
         mode: PermissionMode::Ask,
@@ -2658,5 +2717,189 @@ async fn the_final_message_is_the_text_after_the_last_tool_call() {
     let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
     assert!(kinds(&seen).iter().any(|k| matches!(k,
         EventKind::AgentMessage { r#final: true, refusal: true, text, .. } if text == "I can't help with that.")));
+    ad.kill().await.unwrap();
+}
+
+/// The answer the fake agent got to its form (`id` 901), once it came.
+async fn form_answer(fake: &FakeAgent) -> Value {
+    for _ in 0..500 {
+        if let Some(v) = fake.got().into_iter().find(|v| v["id"] == 901) {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no answer to the form: {:#?}", fake.got())
+}
+
+/// The `clarify.request` among `seen`.
+fn clarify(seen: &[AdapterEvent]) -> EventKind {
+    kinds(seen)
+        .into_iter()
+        .find(|k| matches!(k, EventKind::ClarifyRequest { .. }))
+        .cloned()
+        .expect("no clarify.request")
+}
+
+async fn asked_a_question(
+    fake: &FakeAgent,
+    text: &str,
+) -> (
+    Box<dyn Adapter>,
+    mpsc::Receiver<AdapterEvent>,
+    Vec<AdapterEvent>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path(), agent(AcpModes::default()));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    ad.input(&input(text)).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ClarifyRequest { .. }))
+    })
+    .await;
+    (ad, rx, seen)
+}
+
+#[tokio::test]
+async fn an_agents_form_becomes_clarify_and_its_answer_goes_back() {
+    let fake = FakeAgent::default();
+    let (mut ad, mut rx, seen) = asked_a_question(&fake, "question").await;
+    let EventKind::ClarifyRequest {
+        request_id,
+        questions,
+        server,
+        message,
+        url,
+        ..
+    } = clarify(&seen)
+    else {
+        unreachable!()
+    };
+    assert_eq!(server.as_deref(), Some("fake"));
+    assert_eq!(message.as_deref(), Some("Before I start"));
+    assert_eq!(url, None);
+    assert_eq!(questions.len(), 3);
+    assert_eq!(questions[0].text, "Which color?");
+    assert_eq!(
+        questions[0].options.as_deref(),
+        Some(&["Red".to_string(), "Blue".to_string()][..])
+    );
+    assert_eq!(
+        questions[0].option_descriptions.as_deref(),
+        Some(&["Warm".to_string(), String::new()][..])
+    );
+    assert_eq!(questions[0].multi, None);
+    assert_eq!(questions[1].text, "Which color? \u{2014} Other");
+    assert_eq!(questions[1].options, None);
+    assert_eq!(
+        questions[2].options.as_deref(),
+        Some(&["Lid".to_string(), "Base".to_string()][..])
+    );
+    assert_eq!(questions[2].multi, Some(true));
+    assert!(questions[2].required && !questions[0].required);
+    let answers = BTreeMap::from([
+        ("1".to_string(), ClarifyAnswer::One("Red".into())),
+        (
+            "3".to_string(),
+            ClarifyAnswer::Many(vec!["Lid".into(), "Base".into()]),
+        ),
+    ]);
+    ad.answer_clarify(&request_id, &answers, Some(ClarifyAction::Accept))
+        .await
+        .unwrap();
+    // Each option goes back as its value.
+    assert_eq!(
+        form_answer(&fake).await["result"],
+        json!({"action": "accept", "content": {"color": "red", "parts": ["a", "b"]}})
+    );
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::AgentMessage { r#final: true, .. })));
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_declined_form_is_declined() {
+    let fake = FakeAgent::default();
+    let (mut ad, mut rx, seen) = asked_a_question(&fake, "question").await;
+    let EventKind::ClarifyRequest { request_id, .. } = clarify(&seen) else {
+        unreachable!()
+    };
+    ad.answer_clarify(&request_id, &BTreeMap::new(), Some(ClarifyAction::Decline))
+        .await
+        .unwrap();
+    assert_eq!(
+        form_answer(&fake).await["result"],
+        json!({"action": "decline"})
+    );
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_closes_an_open_form_and_cancels_it() {
+    let fake = FakeAgent::default();
+    let (mut ad, mut rx, seen) = asked_a_question(&fake, "question").await;
+    let EventKind::ClarifyRequest { request_id, .. } = clarify(&seen) else {
+        unreachable!()
+    };
+    ad.stop().await.unwrap();
+    assert_eq!(
+        form_answer(&fake).await["result"],
+        json!({"action": "cancel"})
+    );
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen).iter().any(|k| matches!(k,
+        EventKind::ClarifyCancel { request_id: r, reason: CancelReason::Stopped } if *r == request_id)));
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_with_a_form_open_cancels_it() {
+    let fake = FakeAgent::default();
+    let (mut ad, mut rx, seen) = asked_a_question(&fake, "question-gone").await;
+    let EventKind::ClarifyRequest { request_id, .. } = clarify(&seen) else {
+        unreachable!()
+    };
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    assert!(kinds(&seen).iter().any(|k| matches!(k,
+        EventKind::ClarifyCancel { request_id: r, .. } if *r == request_id)));
+    assert_eq!(
+        form_answer(&fake).await["result"],
+        json!({"action": "cancel"})
+    );
+    // A late answer goes nowhere.
+    ad.answer_clarify(&request_id, &BTreeMap::new(), Some(ClarifyAction::Accept))
+        .await
+        .unwrap();
+    assert_eq!(fake.got().iter().filter(|v| v["id"] == 901).count(), 1);
+    ad.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_form_the_card_cannot_ask_is_cancelled_with_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::default();
+    let s = spec(dir.path(), agent(AcpModes::default()));
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut ad = adapters(&fake).create(&s, tx);
+    ad.start(&s).await.unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::PermissionMode(_))).await;
+    ad.input(&input("question-odd")).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(&ev.kind, EventKind::System { code, .. } if code == ELICITATION_UNSUPPORTED))
+    })
+    .await;
+    assert!(!kinds(&seen)
+        .iter()
+        .any(|k| matches!(k, EventKind::ClarifyRequest { .. })));
+    assert_eq!(
+        form_answer(&fake).await["result"],
+        json!({"action": "cancel"})
+    );
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
     ad.kill().await.unwrap();
 }

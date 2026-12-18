@@ -3815,6 +3815,55 @@ fn an_mcp_servers_link_and_a_form_hqc_cannot_ask() {
     }
 }
 
+/// SPEC 0.367: a string of titled values (`oneOf` or `anyOf` of `{const, title, description}`)
+/// is a question of the titles with their descriptions, an array of values (`items` with `enum`
+/// or titled values) a `multi` one; each option chosen goes back as its value, a text that is no
+/// option's label as it is.
+#[test]
+fn an_mcp_servers_titled_and_multiple_choices() {
+    let mut core = Core::new(Uuid::now_v7());
+    let form = json!({
+        "requested_schema": {"type": "object", "properties": {
+            "size": {"type": "string", "title": "Size", "anyOf": [
+                {"const": "s", "title": "Small", "description": "1 GB"},
+                {"const": "l", "title": "Large", "description": "8 GB"}]},
+            "zone": {"type": "string", "oneOf": [{"const": "a"}, {"const": "b", "title": "B zone"}]},
+            "tags": {"type": "array", "items": {"type": "string", "enum": ["x", "y"]}},
+            "parts": {"type": "array", "items": {"anyOf": [
+                {"const": "p1", "title": "Lid"}, {"const": "p2", "title": "Base"}]}}}},
+        "property_order": ["size", "zone", "tags", "parts"]});
+    let p = clarify_wire(&core.on_line(&elicitation("e1", form)));
+    assert_eq!(
+        p["questions"],
+        json!([
+            {"id": "1", "text": "Size", "options": ["Small", "Large"],
+                "option_descriptions": ["1 GB", "8 GB"]},
+            {"id": "2", "text": "zone", "options": ["a", "B zone"]},
+            {"id": "3", "text": "tags", "options": ["x", "y"], "multi": true},
+            {"id": "4", "text": "parts", "options": ["Lid", "Base"], "multi": true}
+        ])
+    );
+    let answers = BTreeMap::from([
+        ("1".to_string(), ClarifyAnswer::One("Large".into())),
+        ("2".to_string(), ClarifyAnswer::One("c".into())),
+        ("3".to_string(), ClarifyAnswer::Many(vec!["y".into()])),
+        (
+            "4".to_string(),
+            ClarifyAnswer::Many(vec!["Base".into(), "Lid".into()]),
+        ),
+    ]);
+    let w = writes(
+        &core
+            .answer_clarify("e1", &answers, Some(ClarifyAction::Accept))
+            .unwrap(),
+    );
+    assert_eq!(
+        w[0]["response"]["response"],
+        json!({"action": "accept", "content":
+            {"size": "l", "zone": "c", "tags": ["y"], "parts": ["p2", "p1"]}})
+    );
+}
+
 /// SPEC 0.180: what an MCP server's request only shows is cut: a 10 KB `message` arrives as its
 /// first `PREVIEW_LIMIT` bytes and "…", the server's name as 256 bytes, a field's title and
 /// description as 1024; the field's name, the key of the answer, is kept whole.

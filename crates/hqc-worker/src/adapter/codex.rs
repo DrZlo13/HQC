@@ -53,9 +53,9 @@ use uuid::Uuid;
 
 use super::acp::{AGENT_SIGNED_OUT, CONVERSATION_LOST, POLICY_DENIED};
 use super::claude_code::engine::{
-    content, form_fields, preview, text, Fields, CONTEXT_COMPACTED, CONTEXT_COMPACTED_TEXT,
-    ELICITATION_LIMIT, ELICITATION_UNSUPPORTED, MODEL_FALLBACK, PREVIEW_LIMIT, RUNTIME_NOTICE,
-    SERVER_NAME_LIMIT, TASK_NOTIFICATION,
+    elicitation_answer, form_fields, preview, text, Fields, CONTEXT_COMPACTED,
+    CONTEXT_COMPACTED_TEXT, ELICITATION_LIMIT, ELICITATION_UNSUPPORTED, MODEL_FALLBACK,
+    PREVIEW_LIMIT, RUNTIME_NOTICE, SERVER_NAME_LIMIT, TASK_NOTIFICATION,
 };
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
@@ -1696,28 +1696,6 @@ impl Shared {
             },
         );
         (None, vec![ev])
-    }
-}
-
-/// The answer to an MCP server's form or link: `accept` with the answers typed by its schema
-/// (a link's without `content`), `decline`, or, for empty `answers` without `action` (the hub
-/// cancelled the card), `cancel` — as the Claude Code adapter answers one.
-fn elicitation_answer(
-    fields: &Fields,
-    link: bool,
-    answers: &BTreeMap<String, ClarifyAnswer>,
-    action: Option<ClarifyAction>,
-) -> Value {
-    let accept = match action {
-        Some(ClarifyAction::Accept) => true,
-        None => !answers.is_empty(),
-        Some(_) => false,
-    };
-    match action {
-        Some(ClarifyAction::Decline) => json!({"action": "decline"}),
-        _ if accept && link => json!({"action": "accept"}),
-        _ if accept => json!({"action": "accept", "content": content(fields, answers)}),
-        _ => json!({"action": "cancel"}),
     }
 }
 

@@ -2806,19 +2806,43 @@ async fn holding_conn(
 
 /// A request about an input to the worker connection `conn` (SPEC 0.219): a worker's answer of
 /// `error` comes back as `502` with the worker's own code and message, not as the `400
-/// invalid_path` the shared [`ask_worker_for`] makes of it.
+/// invalid_path` the shared [`ask_worker_for`] makes of it. The `fs.*` slot is held until the
+/// answer.
 async fn ask_input(
     conn: &crate::worker_ws::WorkerConn,
     frame: impl FnOnce(String) -> HubFrame,
 ) -> ApiResult<ResultBody> {
-    let offline = || ApiError::Conflict("worker_offline", "the worker is offline".into());
-    let Ok(_slot) = conn.fs_slots.try_acquire() else {
+    let (_slot, sent) = send_input_request(conn, frame)?;
+    input_answer(conn, sent).await
+}
+
+/// The first half of [`ask_input`]: the frame is queued on `conn` when this returns, and the
+/// `fs.*` slot that the request holds comes with it, to be kept until the answer is in; with no
+/// slot free nothing is sent (`worker_busy`).
+fn send_input_request(
+    conn: &crate::worker_ws::WorkerConn,
+    frame: impl FnOnce(String) -> HubFrame,
+) -> ApiResult<(
+    tokio::sync::OwnedSemaphorePermit,
+    crate::worker_ws::SentRequest,
+)> {
+    let Ok(slot) = conn.fs_slots.clone().try_acquire_owned() else {
         return Err(ApiError::Limited(
             "worker_busy",
             "too many requests to this worker in flight, retry later".into(),
         ));
     };
-    match conn.request(frame, WORKER_REQUEST_TIMEOUT).await {
+    Ok((slot, conn.send_request(frame)))
+}
+
+/// The second half of [`ask_input`]: the worker's answer to a request sent by
+/// [`send_input_request`].
+async fn input_answer(
+    conn: &crate::worker_ws::WorkerConn,
+    sent: crate::worker_ws::SentRequest,
+) -> ApiResult<ResultBody> {
+    let offline = || ApiError::Conflict("worker_offline", "the worker is offline".into());
+    match conn.answer_to(sent, WORKER_REQUEST_TIMEOUT).await {
         Ok(body) => Ok(body),
         Err(RequestError::Offline) => Err(offline()),
         Err(RequestError::Timeout) => Err(ApiError::WorkerTimeout),
@@ -2832,8 +2856,10 @@ async fn ask_input(
 /// `session.withdraw` for `event_id` asked of `conn` by a task of its own, which settles the
 /// answer ([`withdraw_settle`]) and sends the outcome on the channel, so that a handler dropped
 /// at any point (the owner's connection broke) leaves no message half done. The caller has put
-/// the id in `withdrawing` already. An answer after [`WORKER_REQUEST_TIMEOUT`] is not waited
-/// for: the owner gets `504` (SPEC 0.219, §6 limitations).
+/// the id in `withdrawing` already. The frame is queued on `conn` when this returns, ahead of
+/// any frame sent after it, unless no `fs.*` slot is free (the outcome is then `worker_busy`).
+/// An answer after [`WORKER_REQUEST_TIMEOUT`] is not waited for: the owner's take-back gets `504`
+/// (SPEC 0.219, §6 limitations), a Stop's only logs it.
 fn ask_withdraw(
     app: &AppState,
     conn: &std::sync::Arc<crate::worker_ws::WorkerConn>,
@@ -2841,16 +2867,20 @@ fn ask_withdraw(
     event_id: Uuid,
 ) -> tokio::sync::oneshot::Receiver<ApiResult<()>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let sent = send_input_request(conn, |request_id| {
+        HubFrame::SessionWithdraw(InputRef {
+            request_id,
+            session_id,
+            event_id,
+        })
+    });
     let (app, conn) = (app.clone(), conn.clone());
     tokio::spawn(async move {
-        let answer = ask_input(&conn, |request_id| {
-            HubFrame::SessionWithdraw(InputRef {
-                request_id,
-                session_id,
-                event_id,
-            })
-        })
-        .await;
+        let answer = match sent {
+            // The slot is held until the answer is in.
+            Ok((_slot, sent)) => input_answer(&conn, sent).await,
+            Err(e) => Err(e),
+        };
         let _ = tx.send(withdraw_settle(&app, &conn, session_id, event_id, answer).await);
     });
     rx
@@ -2971,6 +3001,20 @@ async fn ask_and_withdraw(
     id: Uuid,
     event_id: Uuid,
 ) -> ApiResult<()> {
+    let rx = start_withdraw(app, conn, id, event_id).await?;
+    withdraw_outcome(conn, id, event_id, rx).await
+}
+
+/// The first half of [`ask_and_withdraw`]: `id` goes into `withdrawing` (`409 withdrawing` when
+/// it is there already) and the `session.withdraw` is queued on `conn` when this returns, ahead
+/// of any frame sent after it, unless no `fs.*` slot is free ([`ask_withdraw`]). The receiver
+/// gets the outcome, settled by a task of its own.
+async fn start_withdraw(
+    app: &AppState,
+    conn: &std::sync::Arc<crate::worker_ws::WorkerConn>,
+    id: Uuid,
+    event_id: Uuid,
+) -> ApiResult<tokio::sync::oneshot::Receiver<ApiResult<()>>> {
     let first = conn
         .st
         .lock()
@@ -2986,7 +3030,17 @@ async fn ask_and_withdraw(
             "this message is being taken back already".into(),
         ));
     }
-    match ask_withdraw(app, conn, id, event_id).await {
+    Ok(ask_withdraw(app, conn, id, event_id))
+}
+
+/// The second half of [`ask_and_withdraw`]: the outcome of the task [`start_withdraw`] started.
+async fn withdraw_outcome(
+    conn: &crate::worker_ws::WorkerConn,
+    id: Uuid,
+    event_id: Uuid,
+    rx: tokio::sync::oneshot::Receiver<ApiResult<()>>,
+) -> ApiResult<()> {
+    match rx.await {
         Ok(outcome) => outcome,
         // The task is gone with no word: nothing is outstanding.
         Err(_) => {
@@ -3042,8 +3096,8 @@ pub async fn input_now(
 /// `stopped`. The runtime's (approvals, questions) are the worker's to close: it cancels those
 /// of the interrupted turn when the turn ends, and a background subagent's stay open, since the
 /// subagent goes on (SPEC §8.1, since 0.161). With no worker connected the hub cancels them too.
-/// A note of a permission mode switch that waits for the agent is taken back first, which may
-/// wait for the worker's answer ([`stop_session`]). Of a room, its agents' turns (SPEC §7.1.1).
+/// A note of a permission mode switch that waits for the agent is taken back first, without
+/// waiting for the worker's answer ([`stop_session`]). Of a room, its agents' turns (SPEC §7.1.1).
 pub async fn stop(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -3061,7 +3115,7 @@ pub async fn stop(
 }
 
 /// Stop of session `s`: the notes of a permission mode switch that wait for the agent taken back
-/// ([`take_back_mode_notes`], which may wait for the worker's answer), its open requests other
+/// ([`take_back_mode_notes`], which does not wait for the worker's answer), its open requests other
 /// than the runtime's cancelled with `stopped`, `session.stop` to its worker, and the runtime's
 /// approvals and questions cancelled too only when the worker is not connected (a connected
 /// worker keeps those of background subagents open, SPEC §10.1); `true` when the frame went out.
@@ -3075,7 +3129,7 @@ pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) ->
             !matches!(r, crate::worker_ws::Reply::ModeCut { session_id, .. } if *session_id == s.id)
         });
     }
-    take_back_mode_notes(app, s).await?;
+    take_back_mode_notes(app, s).await;
     let runtime_requests = cancel_hub_requests(app, s.id).await?;
     let sent = send_to_worker(
         app,
@@ -3095,22 +3149,46 @@ pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) ->
 
 /// A Stop takes back the notes of a permission mode switch the agent has not taken (SPEC 0.363),
 /// so that they do not start a turn after it: one the hub has not handed to the worker is
-/// withdrawn on the hub, one it handed is asked back from the worker, and the answer is awaited
-/// (up to the worker request timeout) so that the `session.withdraw` goes before `session.stop`
-/// on the connection. A note the agent took already stays. A refusal, a timeout or no connection
-/// leaves a handed note with the worker; it is only logged and the Stop goes on.
-async fn take_back_mode_notes(app: &AppState, s: &SessionRow) -> ApiResult<()> {
-    for event_id in db::waiting_mode_notes(&app.db, s.id).await? {
-        if withdraw_unhanded(app, s.id, event_id).await? {
-            continue;
+/// withdrawn on the hub, one it handed is asked back from the worker. The `session.withdraw` is
+/// queued on the connection ahead of the `session.stop`, and the worker hands the frames of one
+/// session to that session's task, which takes them one at a time in the order they came, so the
+/// answer is not waited for: a task of its own settles it. A note the agent took already stays.
+/// A database error, a refusal, a timeout or no connection leaves a note where it is; it is only
+/// logged and the Stop goes on.
+async fn take_back_mode_notes(app: &AppState, s: &SessionRow) {
+    let notes = match db::waiting_mode_notes(&app.db, s.id).await {
+        Ok(notes) => notes,
+        Err(e) => {
+            tracing::warn!(session_id = %s.id, error = %e, "the mode notes could not be listed at the Stop");
+            return;
         }
-        if let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) {
-            if let Err(e) = ask_and_withdraw(app, &conn, s.id, event_id).await {
-                tracing::info!(session_id = %s.id, %event_id, error = %e, "the mode note was not taken back at the Stop");
+    };
+    for event_id in notes {
+        match withdraw_unhanded(app, s.id, event_id).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(session_id = %s.id, %event_id, error = %e, "the mode note could not be withdrawn at the Stop");
+                continue;
+            }
+        }
+        let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) else {
+            continue;
+        };
+        let id = s.id;
+        match start_withdraw(app, &conn, id, event_id).await {
+            Ok(rx) => {
+                tokio::spawn(async move {
+                    if let Err(e) = withdraw_outcome(&conn, id, event_id, rx).await {
+                        tracing::info!(session_id = %id, %event_id, error = %e, "the mode note was not taken back at the Stop");
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::info!(session_id = %id, %event_id, error = %e, "the mode note was not taken back at the Stop");
             }
         }
     }
-    Ok(())
 }
 
 /// Cancels the session's open requests other than the runtime's (`approval`, `clarify`) with

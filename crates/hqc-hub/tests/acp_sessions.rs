@@ -498,7 +498,8 @@ async fn session_with_a_note_the_worker_holds(
 
 /// SPEC 0.369 (§17.2): a Stop after the worker's `ack {turn_cut}` takes back the note the agent has
 /// not taken: the worker, which holds it, is asked to let go of it (`session.withdraw`) before
-/// `session.stop`, so the note starts no turn after the Stop.
+/// `session.stop`, so the note starts no turn after the Stop. `session.stop` follows without
+/// waiting for the worker's answer, which is settled after the Stop returned.
 #[tokio::test]
 async fn a_stop_takes_back_the_note_the_worker_holds() {
     let hub = TestHub::start().await;
@@ -508,26 +509,30 @@ async fn a_stop_takes_back_the_note_the_worker_holds() {
     let answer = async {
         let f = w.expect("session.withdraw").await;
         assert_eq!(f["payload"]["event_id"], note_id);
+        w.expect("session.stop").await;
         w.reply(
             &f["id"],
             "result",
             json!({"request_id": f["id"], "withdrawn": true}),
         )
         .await;
-        w.expect("session.stop").await;
     };
     let ((s, r), ()) = tokio::join!(hub.post(&path, json!({})), answer);
     assert_eq!((s, r["sent"].as_bool()), (200, Some(true)), "{r}");
-    assert_eq!(
-        delivery_of(&hub, &note_id).await.as_deref(),
-        Some("withdrawn")
-    );
+    let settled = async {
+        while delivery_of(&hub, &note_id).await.as_deref() != Some("withdrawn") {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, settled)
+        .await
+        .expect("the note is withdrawn once the worker answered");
     hub.finish().await;
 }
 
 /// A worker that does not let go of the note (the agent took it already, or an `error`) does not
-/// hold the Stop back: it answers `sent`, `session.stop` follows the `session.withdraw`, and the
-/// note stays.
+/// hold the Stop back: it answers `sent`, `session.stop` follows the `session.withdraw` without
+/// waiting for the answer, and the note stays.
 async fn a_stop_the_worker_does_not_let_the_note_go_for(answer: &str, payload: Value) {
     let hub = TestHub::start().await;
     let (mut w, pid, ws) = setup(&hub).await;
@@ -538,10 +543,40 @@ async fn a_stop_the_worker_does_not_let_the_note_go_for(answer: &str, payload: V
         assert_eq!(f["payload"]["event_id"], note_id);
         let mut payload = payload;
         payload["request_id"] = f["id"].clone();
-        w.reply(&f["id"], answer, payload).await;
         w.expect("session.stop").await;
+        w.reply(&f["id"], answer, payload).await;
     };
     let ((s, r), ()) = tokio::join!(hub.post(&path, json!({})), reply);
+    assert_eq!((s, r["sent"].as_bool()), (200, Some(true)), "{r}");
+    // The answer is settled by a task of its own: give it a moment.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        delivery_of(&hub, &note_id).await.as_deref(),
+        Some("pending")
+    );
+    hub.finish().await;
+}
+
+/// A worker that does not answer the `session.withdraw` does not hold the Stop back either: it
+/// answers `sent` well within the worker request timeout, `session.stop` arrives, and the note
+/// stays.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_worker_that_does_not_answer() {
+    let hub = TestHub::start().await;
+    let (mut w, pid, ws) = setup(&hub).await;
+    let (sid, note_id) = session_with_a_note_the_worker_holds(&hub, &mut w, &pid, &ws).await;
+    let path = format!("/api/sessions/{sid}/stop");
+    let silent = async {
+        let f = w.expect("session.withdraw").await;
+        assert_eq!(f["payload"]["event_id"], note_id);
+        w.expect("session.stop").await;
+    };
+    let stopped = tokio::time::timeout(WAIT, async {
+        tokio::join!(hub.post(&path, json!({})), silent)
+    })
+    .await
+    .expect("the Stop does not wait for the worker's answer");
+    let ((s, r), ()) = stopped;
     assert_eq!((s, r["sent"].as_bool()), (200, Some(true)), "{r}");
     assert_eq!(
         delivery_of(&hub, &note_id).await.as_deref(),

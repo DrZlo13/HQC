@@ -143,7 +143,14 @@ pub struct WorkerConn {
     /// the connection's close has taken them: a question that comes later is not sent here.
     open_side: std::sync::Mutex<Option<HashSet<(Uuid, Uuid)>>>,
     /// `fs.*` requests of the API in flight (SPEC §20: `worker_fs_concurrency`).
-    pub fs_slots: tokio::sync::Semaphore,
+    pub fs_slots: Arc<tokio::sync::Semaphore>,
+}
+
+/// A request frame queued on a connection whose answer is not awaited yet
+/// ([`WorkerConn::send_request`]).
+pub struct SentRequest {
+    id: String,
+    rx: oneshot::Receiver<Result<ResultBody, WireError>>,
 }
 
 /// Why [`WorkerConn::request`] has no result.
@@ -185,12 +192,29 @@ impl WorkerConn {
         build: impl FnOnce(String) -> HubFrame,
         timeout: std::time::Duration,
     ) -> Result<ResultBody, RequestError> {
+        let sent = self.send_request(build);
+        self.answer_to(sent, timeout).await
+    }
+
+    /// The first half of [`WorkerConn::request`]: the frame is queued on the connection when
+    /// this returns, ahead of every frame sent after it.
+    pub fn send_request(&self, build: impl FnOnce(String) -> HubFrame) -> SentRequest {
         let id = self.next_frame_id();
         let (tx, rx) = oneshot::channel();
         self.requests.lock().unwrap().insert(id.clone(), tx);
         self.reply(&id, build(id.clone()));
-        let r = tokio::time::timeout(timeout, rx).await;
-        self.requests.lock().unwrap().remove(&id);
+        SentRequest { id, rx }
+    }
+
+    /// The second half of [`WorkerConn::request`]: wait up to `timeout` for the worker's answer
+    /// to a request [`WorkerConn::send_request`] sent.
+    pub async fn answer_to(
+        &self,
+        sent: SentRequest,
+        timeout: std::time::Duration,
+    ) -> Result<ResultBody, RequestError> {
+        let r = tokio::time::timeout(timeout, sent.rx).await;
+        self.requests.lock().unwrap().remove(&sent.id);
         match r {
             Ok(Ok(Ok(body))) => Ok(body),
             Ok(Ok(Err(e))) => Err(RequestError::Worker(e)),
@@ -353,7 +377,9 @@ async fn run(app: AppState, worker_id: Uuid, owner_id: Uuid, socket: WebSocket) 
         st: Default::default(),
         requests: Default::default(),
         open_side: std::sync::Mutex::new(Some(HashSet::new())),
-        fs_slots: tokio::sync::Semaphore::new(app.config.limits.worker_fs_concurrency),
+        fs_slots: Arc::new(tokio::sync::Semaphore::new(
+            app.config.limits.worker_fs_concurrency,
+        )),
     });
     tracing::info!(%worker_id, "worker connected");
 

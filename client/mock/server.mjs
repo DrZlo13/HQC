@@ -987,6 +987,17 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   const workspaceKeys = new Map();
   const SECRET_NAME = /^(?![.-])[A-Za-z0-9_.-]{1,64}$/;
   const fingerprint = (seed) => `SHA256:${Buffer.from(seed).toString('base64').replace(/=+$/, '').slice(0, 43)}`;
+  // The entries of the worker's Vaultwarden: names and ids, never a value.
+  route('GET', '/api/sessions/:id/vault', (p) => {
+    sessionOr404(p.id);
+    return {
+      vault_entries: [
+        { id: 'b1f4c2a0-0001', name: 'home-wifi', user: 'admin', folder: 'Home', kind: 'secret' },
+        { id: 'b1f4c2a0-0002', name: 'router', user: 'root', kind: 'secret' },
+        { id: 'b1f4c2a0-0003', name: 'pi-lab', folder: 'Keys', kind: 'ssh_key' },
+      ],
+    };
+  });
   route('POST', '/api/sessions/:id/secrets', (p, body) => {
     const s = sessionOr404(p.id);
     const extra = Object.keys(body ?? {}).filter((k) => !['kind', 'name', 'value', 'vault', 'vault_field', 'passphrase', 'remember', 'request_id'].includes(k));
@@ -1770,7 +1781,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   route('GET', '/api/mock/artifacts/:id', (p) => ({ artifact_id: p.id, note: 'mock artifact' }));
   // Workers as the hub lists them (SPEC §6): `revoked` only with `include_revoked=1`.
   const allWorkers = () =>
-    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, acp_agents: [{ name: 'agy', version: '1.5.20', config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
+    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, vault_list: true, acp_agents: [{ name: 'agy', version: '1.5.20', config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
       revoked.has(w.id) ? { ...w, status: 'revoked', revoked_at: new Date().toISOString() } : w,
     );
   route('GET', '/api/workers', (_, __, q) => ({

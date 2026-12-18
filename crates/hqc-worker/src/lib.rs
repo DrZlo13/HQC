@@ -116,6 +116,8 @@ impl Worker {
                 // A worker that reads fields of an entry says so; an older one would ignore
                 // `vault_field` and give the password.
                 o.insert("vault_fields".into(), true.into());
+                // A worker that lists the entries of the vault for the owner to pick one.
+                o.insert("vault_list".into(), true.into());
             }
         }
         // A new worktree's branch starts from `base` (SPEC 0.265); an older worker would ignore

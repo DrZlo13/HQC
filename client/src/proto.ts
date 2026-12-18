@@ -1460,6 +1460,9 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     str(p, 'path');
     str(p, 'name');
   },
+  'vault.list': (p) => {
+    str(p, 'request_id');
+  },
   // T30: an agent's hqc MCP tool call and its answer (SPEC §5.2).
   'mcp.call': (p) => {
     str(p, 'request_id');

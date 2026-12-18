@@ -665,15 +665,17 @@ fn write_script(path: &std::path::Path, body: &str) {
 
 /// A fake `rbw` in `dir`: it touches [`rbw_marker`] on every call and [`rbw_get_marker`] on
 /// every `get`; `unlocked` and `list` fail while `locked` exists (the unlock `list` asks for is
-/// not answered); `list` has two entries, `home-wifi` with the id `id-wifi` and `pi-lab`, an SSH
-/// Key, with the id `id-ssh`; `get -- id-wifi` prints `vaulted-pass`, `get --raw -- id-wifi`
-/// prints the entry as JSON with the username `vaulted-user`, `get` of any other id fails.
+/// not answered); `list` has two entries, `home-wifi` with the id `id-wifi` (user `wifi-user`,
+/// folder `Home`) and `pi-lab`, an SSH Key, with the id `id-ssh` (no user, no folder), and
+/// prints the user and folder columns when asked for them; `get -- id-wifi` prints
+/// `vaulted-pass`, `get --raw -- id-wifi` prints the entry as JSON with the username
+/// `vaulted-user`, `get` of any other id fails.
 fn fake_rbw(dir: &std::path::Path, locked: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("rbw");
     write_script(
         &path,
         &format!(
-            "#!/bin/sh\ntouch {}\ncase \"$1\" in unlocked) [ -e {l} ] && exit 1; exit 0;; list) [ -e {l} ] && {{ echo 'pinentry cancelled' >&2; exit 1; }}; printf 'id-wifi\\thome-wifi\\tLogin\\nid-ssh\\tpi-lab\\tSSH Key\\n';; get) touch {g}; if [ \"$2\" = --raw ]; then [ \"$4\" = id-wifi ] || {{ echo 'no entry found' >&2; exit 1; }}; echo '{{\"data\":{{\"username\":\"vaulted-user\",\"password\":\"vaulted-pass\"}},\"fields\":[],\"notes\":null}}'; else [ \"$3\" = id-wifi ] || {{ echo 'no entry found' >&2; exit 1; }}; echo vaulted-pass; fi;; esac\n",
+            "#!/bin/sh\ntouch {}\ncase \"$1\" in unlocked) [ -e {l} ] && exit 1; exit 0;; list) [ -e {l} ] && {{ echo 'pinentry cancelled' >&2; exit 1; }}; if [ \"$3\" = id,name,type ]; then printf 'id-wifi\\thome-wifi\\tLogin\\nid-ssh\\tpi-lab\\tSSH Key\\n'; else printf 'id-wifi\\thome-wifi\\twifi-user\\tHome\\tLogin\\nid-ssh\\tpi-lab\\t\\t\\tSSH Key\\n'; fi;; get) touch {g}; if [ \"$2\" = --raw ]; then [ \"$4\" = id-wifi ] || {{ echo 'no entry found' >&2; exit 1; }}; echo '{{\"data\":{{\"username\":\"vaulted-user\",\"password\":\"vaulted-pass\"}},\"fields\":[],\"notes\":null}}'; else [ \"$3\" = id-wifi ] || {{ echo 'no entry found' >&2; exit 1; }}; echo vaulted-pass; fi;; esac\n",
             rbw_marker(dir).display(),
             g = rbw_get_marker(dir).display(),
             l = locked.display()
@@ -729,6 +731,10 @@ async fn secrets_and_keys_reach_the_running_agent() {
     assert_eq!(hello["payload"]["capabilities"]["vault"], true, "{hello}");
     assert_eq!(
         hello["payload"]["capabilities"]["vault_fields"], true,
+        "{hello}"
+    );
+    assert_eq!(
+        hello["payload"]["capabilities"]["vault_list"], true,
         "{hello}"
     );
 
@@ -1004,6 +1010,25 @@ async fn secrets_and_keys_reach_the_running_agent() {
         "{listed}"
     );
     assert!(!std::path::Path::new(&dir2).join("WIFI_PASS").exists());
+
+    // The entries of the vault, by name only.
+    c.send(json!({"id": "v-1", "type": "vault.list", "payload": {"request_id": "v-1"}}))
+        .await;
+    let r = loop {
+        let f = c.recv().await;
+        if f["id"] == "v-1" {
+            break f;
+        }
+    };
+    assert_eq!(
+        r["payload"]["vault_entries"],
+        json!([
+            {"id": "id-wifi", "name": "home-wifi", "user": "wifi-user", "folder": "Home", "kind": "secret"},
+            {"id": "id-ssh", "name": "pi-lab", "kind": "ssh_key"},
+        ]),
+        "{r}"
+    );
+    assert!(!r.to_string().contains("vaulted-pass"), "{r}");
 
     // The keys of the workspace, and one forgotten.
     let path = env.workspace().display().to_string();

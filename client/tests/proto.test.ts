@@ -649,6 +649,7 @@ const API_EXAMPLES: Record<string, ApiUse> = {
   'api.side_question.request.json': 'sent',
   'api.subagent_history.json': parseSubagentHistory,
   'api.vapid.json': parseVapidKey,
+  'api.vault.json': 'inline',
   'api.workspace.clone.json': parseWorkspace,
   'api.workspace.clone.request.json': 'sent',
   'api.workspace.conflict.json': (v) => parseWorkspaceConflict(v) ?? fail('not a workspace_conflict'),

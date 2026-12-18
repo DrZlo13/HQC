@@ -18,6 +18,10 @@
 //!   may name the field (`vault_field`, the password when absent). The owner gives the entry
 //!   in place of a value; the worker reads it with `rbw` and the value does not pass through
 //!   the hub. Elsewhere the agent's `vault` and `vault_field` are dropped.
+//! - `GET /api/sessions/{id}/vault` ([`vault_entries`]): the entries of that Vaultwarden by
+//!   name, for the owner to pick the `vault` of a give; only on a worker that lists them
+//!   (`capabilities.vault_list`). Not for an agent's `hqc_api` (it would learn the owner's
+//!   entries and could make the worker ask for the unlock).
 //! - `hqc_ssh_keygen(name, comment?)` ([`keygen`]): the worker makes an ed25519 key for the
 //!   session's workspace and loads it; the agent gets the public half. No card: the agent gets
 //!   nothing it could not make with `ssh-keygen`, and the private half stays out of the
@@ -38,11 +42,11 @@ use axum::{
     Json,
 };
 use hqc_proto::{
-    api::{SecretGiven, SecretRequest, SharedSecretValue, WorkspaceKeyList},
+    api::{SecretGiven, SecretRequest, SharedSecretValue, VaultEntryList, WorkspaceKeyList},
     frame::{
         check_vault_entry, check_vault_field, shown_line, HubFrame, McpCall, McpError, McpResult,
-        ResultBody, SecretKind, SecretOutcome, SecretPut, SecretValue, WorkspaceKeyDelete,
-        WorkspaceKeysRequest, MAX_SECRET,
+        ResultBody, SecretKind, SecretOutcome, SecretPut, SecretValue, VaultListRequest,
+        WorkspaceKeyDelete, WorkspaceKeysRequest, MAX_SECRET,
     },
     mcp::error_code,
 };
@@ -122,6 +126,11 @@ fn reads_vault(w: &WorkerRow) -> bool {
 /// would ignore `vault_field` and give the password.
 fn reads_vault_fields(w: &WorkerRow) -> bool {
     w.capabilities["vault_fields"] == true
+}
+
+/// The worker lists the entries of Vaultwarden (`vault_list` of its `hello`).
+fn lists_vault(w: &WorkerRow) -> bool {
+    w.capabilities["vault_list"] == true
 }
 
 /// `secret.put` on the worker; the worker's refusal is `Err(Some(message))`, offline
@@ -704,15 +713,16 @@ pub async fn shared_value(
     }
 }
 
-/// The workspace's worker, online; the hub asks it for the keys it keeps.
-async fn ask_keys(
+/// A request to the worker `worker`, online, with the errors of a secret's request: offline
+/// `409 worker_offline`, no answer `504`, the worker's refusal `422 secret_refused`.
+async fn ask_worker(
     app: &AppState,
-    ws: &db::WorkspaceRow,
+    worker: Uuid,
     build: impl FnOnce(String) -> HubFrame,
 ) -> ApiResult<ResultBody> {
     let conn = app
         .workers
-        .get(ws.worker_id)
+        .get(worker)
         .ok_or_else(|| ApiError::Conflict("worker_offline", "the worker is offline".into()))?;
     match conn.request(build, PUT_TIMEOUT).await {
         Ok(b) => Ok(b),
@@ -725,6 +735,47 @@ async fn ask_keys(
     }
 }
 
+/// `GET /api/sessions/{id}/vault`: the entries of the Vaultwarden the session's worker reads
+/// (`{vault_entries: [{id, name, user?, folder?, kind}]}`, never a value), for the owner to pick
+/// one as the `vault` of [`give`]. The session owner's, a session that takes secrets as `give`
+/// asks (not a system or an archived one); `409 unavailable` on a worker that does not list the
+/// entries, `409 worker_offline`, `422 secret_refused` with the worker's reason (Vaultwarden
+/// locked and not unlocked, `rbw` missing), `504 worker_timeout`.
+pub async fn vault_entries(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<VaultEntryList>> {
+    let s = api::session_for(&app, &user, id).await?;
+    api::not_system(&s)?;
+    if s.archived {
+        return Err(ApiError::Conflict(
+            "archived",
+            "the session is archived".into(),
+        ));
+    }
+    let worker = secrets_worker(&app, &s)
+        .await
+        .map_err(|m| ApiError::Conflict("unavailable", m))?;
+    if !lists_vault(&worker) {
+        return Err(ApiError::Conflict(
+            "unavailable",
+            format!(
+                "worker {} lists no Vaultwarden entries: vault is off in its worker.toml, or update it",
+                worker.name
+            ),
+        ));
+    }
+    match ask_worker(&app, worker.id, |request_id| {
+        HubFrame::VaultList(VaultListRequest { request_id })
+    })
+    .await?
+    {
+        ResultBody::VaultEntries(r) => Ok(Json(r)),
+        _ => Err(anyhow::anyhow!("vault.list answered with another result").into()),
+    }
+}
+
 /// `GET /api/workspaces/{id}/keys` (SPEC §6): the names and fingerprints of the ssh keys the
 /// worker keeps for the owner's workspace.
 pub async fn keys(
@@ -734,7 +785,7 @@ pub async fn keys(
 ) -> ApiResult<Json<WorkspaceKeyList>> {
     let ws = api::workspace_for(&app, &user, id).await?;
     let path = ws.path.clone();
-    match ask_keys(&app, &ws, |request_id| {
+    match ask_worker(&app, ws.worker_id, |request_id| {
         HubFrame::WorkspaceKeys(WorkspaceKeysRequest { request_id, path })
     })
     .await?
@@ -755,7 +806,7 @@ pub async fn delete_key(
         return Err(ApiError::NotFound);
     }
     let path = ws.path.clone();
-    match ask_keys(&app, &ws, |request_id| {
+    match ask_worker(&app, ws.worker_id, |request_id| {
         HubFrame::WorkspaceKeyDelete(WorkspaceKeyDelete {
             request_id,
             path,

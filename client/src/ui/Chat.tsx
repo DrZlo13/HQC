@@ -2867,8 +2867,8 @@ export function Composer({
     const d = dictation.current;
     if (d) {
       // Send during a dictation: it stops, and the field goes when it ends with `done`. Before
-      // the microphone is open nothing was heard, and the stop is a cancel: the field goes as it
-      // is.
+      // the microphone's first sound nothing was heard, and the stop is a cancel: the field goes
+      // as it is.
       if (voiceState === 'recording' || voiceState === 'finishing') {
         markSend(true);
         if (voiceState === 'recording') d.stop();
@@ -3006,7 +3006,7 @@ export function Composer({
     <button
       key="mic"
       type="button"
-      class={`icon-btn btn-mic ${voiceState === 'recording' ? 'is-recording' : ''} ${voiceState === 'finishing' ? 'is-finishing' : ''}`}
+      class={`icon-btn btn-mic ${voiceState === 'starting' ? 'is-starting' : ''} ${voiceState === 'recording' ? 'is-recording' : ''} ${voiceState === 'finishing' ? 'is-finishing' : ''}`}
       aria-label={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'starting' ? 'Cancel dictation' : voiceState === 'finishing' ? 'Finishing dictation' : 'Dictate'}
       title={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'starting' ? 'Cancel dictation' : voiceState === 'finishing' ? 'Finishing dictation…' : 'Dictate the message'}
       aria-pressed={voiceState === 'recording'}

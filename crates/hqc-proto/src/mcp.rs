@@ -1043,8 +1043,8 @@ pub const TOOLS: &[Tool] = &[
             POST /api/sessions/{id}/move\n\
             - PATCH /api/sessions/{id} with any other field (permission mode, auto-approval, \
             approver, browser, agent settings); PATCH /api/me with `reactions`, \
-            `agent_reactions`, `agent_reactions_enabled`, `task_tools`, `dictation_stop_phrase` or \
-            `quick_messages`, PATCH \
+            `agent_reactions`, `agent_reactions_enabled`, `task_tools`, `dictation_stop_phrase`, \
+            `models` or `quick_messages`, PATCH \
             /api/projects/{id} with `quick_messages`, PATCH /api/schedules/{id} with `message` \
             (texts that later go to agents in the user's name, or into every agent's hqc_react \
             description; `task_tools` gives the user's Claude Code agents the task tools from \

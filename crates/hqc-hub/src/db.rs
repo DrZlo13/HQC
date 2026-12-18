@@ -3574,6 +3574,19 @@ pub async fn pending_inputs(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<I
     .await
 }
 
+/// The hub's notes after a permission mode switch (`payload.mode_note`, SPEC 0.363) of a
+/// session that still wait for the agent, in `seq` order.
+pub async fn waiting_mode_notes(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT event_id FROM events
+         WHERE session_id = $1 AND type = 'user.message' AND delivery = 'pending'
+           AND payload->>'mode_note' = 'true' ORDER BY seq",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await
+}
+
 /// Mark delivered; `None` if it was not pending (already delivered, failed, unknown).
 /// `joined`: the worker took the input into the turn already running (SPEC §17.2). Kept on
 /// the message as `payload.joined`, only on an input that may join (SPEC §17.2): a person's

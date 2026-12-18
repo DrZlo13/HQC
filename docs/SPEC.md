@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.368, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
+Version 0.369, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -263,7 +263,8 @@ user keeps, in his order, `text[]`: the names of models a gateway behind Claude 
 other vendors' models. Every Claude model menu (§6) lists each between the families and "Another
 model…", and picking one does what typing it under "Another model…" does. Each name passes the
 check of a session's `model` (§6 `POST /api/sessions`), none is listed twice and there are at most
-50, else `400` with nothing of the request stored. `PATCH /api/me`, the same on every device (§6).
+50, else `400` with nothing of the request stored. `PATCH /api/me`, the same on every device (§6);
+it changes the owner's menus, so the hub's `hqc_api` asks the owner for it in every mode (§7).
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -1480,7 +1481,8 @@ MCP calls (worker → hub → worker):
   it in the row's `long_run_notes` with the next list. A worker older than 0.362 answers `error
   {invalid_frame}`, a runtime that sends no such notes (Codex) an `error`.
 - `session.withdraw` {request_id, session_id, event_id} → `result {request_id, withdrawn}`
-  (since 0.219) — the owner takes back the input `event_id`, which the hub sent as
+  (since 0.219) — the owner takes back the input `event_id` (a Stop takes back the hub's note of a
+  permission mode switch the same way, since 0.369, §17.2), which the hub sent as
   `session.input` and the worker has not acked. `withdrawn: true`: the input is gone, the agent
   will never see it, and the worker sends no `ack` and no `error` for it (nor "cancelled by
   Stop"); `false`: the agent has taken it already (§17.2). A session the worker does not run, and an
@@ -5956,11 +5958,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   turn's chain, §7.1); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
   `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`,
-  `quick_messages` or (since 0.355) `dictation_stop_phrase`, and a `PATCH /api/projects/{id}` with
-  `quick_messages`, and (since 0.352) a `PATCH /api/schedules/{id}` with `message` (a text that
-  later goes to agents in the user's name, or into every agent's `hqc_react` description;
-  `task_tools` gives every agent of the user the task tools; the stop phrase decides which of the
-  owner's dictated words are sent and when); `POST
+  `quick_messages`, (since 0.355) `dictation_stop_phrase` or (since 0.369) `models`, and a
+  `PATCH /api/projects/{id}` with `quick_messages`, and (since 0.352) a `PATCH
+  /api/schedules/{id}` with `message` (a text that later goes to agents in the user's name, or
+  into every agent's `hqc_react` description; `task_tools` gives every agent of the user the task
+  tools; the stop phrase decides which of the owner's dictated words are sent and when; `models`
+  changes what the owner's model menus offer); `POST
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
   `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
   `DELETE /api/mcp/servers/{id}` (a `PATCH` may change `url`), `POST` and `DELETE
@@ -11095,7 +11098,18 @@ runtime's approvals and questions are the worker's to cancel as the turn ends (�
 owner's Stop (also a pause or a room's stop) that comes after the switch and before the ack
 drops the hub's wait for it, so the ack stores no note and the agent stays stopped; so does a
 worker's connection that drops between the cut and the hub taking its ack: the turn stays cut,
-and the owner's next message continues.
+and the owner's next message continues. A Stop (also a pause, a room's stop or a move to another
+worker) that comes after the ack takes back the note the agent has not taken (since 0.369): a note
+the hub has not handed to the worker is withdrawn on the hub, one it handed is asked back with
+`session.withdraw`. That frame is queued on the worker's connection ahead of `session.stop`, and the
+worker handles the frames of a session in the order they came, so the note is let go of before
+the stop; the answer is not waited for. A note the agent took already stays: its turn is the one
+the Stop stops. A refusal (`worker_busy`), a timeout or an absent worker leaves a handed note with
+the worker, and it may still start a turn after the Stop; a database error in the take-back is
+logged. None of these holds the Stop back. The
+ack and a Stop do not pass each other unseen: the hub keeps the ack's reply until the note is
+stored, and a Stop that took the reply meanwhile makes the hub take the stored note back, unless
+another delivery of the session has handed it to the worker in between.
 
 Since 0.219 the owner may take a message of theirs back, or send it in at once, while it waits
 for the agent: it shows `queued` or `awaiting delivery` and, beside its Copy button,
@@ -11790,6 +11804,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.368 → 0.369 (a Stop takes back a mode switch's note; `models` asks the owner)
+Colleague's review of the mode switch during a turn (0.363): (1) a Stop that came after the worker's
+`ack {turn_cut}` was too late to drop the hub's wait, the note was stored and delivered already, and
+the agent started a new turn after the Stop. §17.2: `stop_session` (a Stop, a pause, a room's stop,
+a move to another worker) also takes back the session's `mode_note` inputs that are still pending:
+withdrawn on the hub when never handed, else `session.withdraw` queued on the worker's connection
+ahead of `session.stop`, which the worker's task of the session takes after it, and its answer not
+waited for; a refusal, a timeout or no worker leaves the note with the worker, which may still start
+a turn, and a database error in the take-back is logged; none of them holds the Stop back. The
+worker's ack no longer drops its reply before the note is stored, so a Stop between the two leaves
+the note to be delivered after `session.stop` only if another delivery of the session hands it to
+the worker in between. (2) The approver's switch to Ask (`restart_turn: false`) was questioned for
+ACP and Codex: an approver and a session with one are Claude Code only, which applies a mode in the
+running turn, so nothing changes; the code says so. (3) §3 User `models`, §7 `hqc_api`
+(`PATCH /api/me` with `models` asks the owner in every mode, as the other fields that change what
+the owner's menus offer do), and the tool's description.
 ### 0.367 → 0.368 (Mark as unread on the chat open now)
 Owner's report: Mark as unread was missing from the menu of the row of the chat open now, and that
 was not obvious. Owner's decision: the item is there too, and it closes that chat. §6: picking it

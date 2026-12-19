@@ -776,8 +776,9 @@ outbound HTTPS (HTTP/2) to `api.push.apple.com` and `api.sandbox.push.apple.com`
 
 #### Notices to the Android app (FCM)
 
-The Android app (`android/`) gets notices over Firebase Cloud Messaging, from a Firebase project
-of whoever builds the app: its `google-services.json` goes into `android/app/` before the build.
+The Android app (https://github.com/Erop1928/hqc-android) gets notices over Firebase Cloud
+Messaging, from a Firebase project of whoever builds the app: its `google-services.json` goes into
+the app's `app/` before the build.
 The hub sends with a service account of the same project:
 
 1. console.firebase.google.com → the project → ⚙ Project settings → **Service accounts** →

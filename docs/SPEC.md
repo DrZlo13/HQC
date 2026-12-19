@@ -52,8 +52,9 @@ for Hermes and any agent from the ACP registry, the hqc MCP server, the VS Code 
 workspace operations, a local config with restrictions and environments.
 
 **Client** — a web app, later Tauri. Talks only to the hub. Native clients kept outside this
-repository (an iOS app) use the same API, with a sign-in and Apple push of their own (§6, §16,
-since 0.301).
+repository use the same API: an iOS app, with a sign-in and Apple push of its own (§6, §16,
+since 0.301), and an Android app (https://github.com/Erop1928/hqc-android), a WebView around
+this client that gets the notices over Firebase Cloud Messaging (§6, §16, since 0.370).
 
 Deployment: the hub sits in the home DMZ behind Cloudflare Tunnel. People sign in through
 Cloudflare Access (SSO), workers through a separate route with their own tokens (§6, §20).
@@ -11826,8 +11827,8 @@ without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
 ### 0.369 → 0.370 (notices to the Android app over FCM)
-The Android app (a WebView around the client, `android/`) had no notices: a WebView has no Web
-Push. §6 `/api/push/fcm`, §16: the hub sends the notices over Firebase Cloud Messaging, sealed
+The Android app (a WebView around the client, a native client kept outside this repository,
+https://github.com/Erop1928/hqc-android) had no notices: a WebView has no Web Push. §6 `/api/push/fcm`, §16: the hub sends the notices over Firebase Cloud Messaging, sealed
 with the device's key as for APNs and under the APNs rule, as data messages the app opens and
 shows itself; `HQC_FCM_CREDENTIALS*` (RUNBOOK §1.10); migration `0083_fcm_devices`.
 ### 0.368 → 0.369 (a Stop takes back a mode switch's note; `models` asks the owner)

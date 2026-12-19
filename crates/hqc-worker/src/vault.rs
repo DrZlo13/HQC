@@ -2,18 +2,21 @@
 //! card's `secret.put` with `vault` (only with `vault = true` and `session_secrets` in
 //! `worker.toml`), and a provider's `api_key = { vault = ... }` at every start of an agent. The
 //! value goes from `rbw` to the caller here: it does not pass through the hub, and nothing but
-//! the entry's and the field's names is ever logged or put into an error. An error is the
-//! reason and what to do about `rbw`; what the caller can offer instead (typing the value) is
-//! the caller's to add.
+//! the entry's and the field's names is ever logged or put into an error. The entries
+//! themselves, by name and never a value, are listed for the owner to pick one ([`list`]); a
+//! list is a read like any other: one at a time, within the same limit, unlocking the same
+//! way. An error is the reason and what to do about `rbw`; what the caller can offer instead
+//! (typing the value) is the caller's to add.
 
+use std::future::Future;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context};
-use hqc_proto::frame::MAX_SECRET;
+use hqc_proto::frame::{VaultEntry, VaultEntryKind, MAX_SECRET};
 use tokio::process::Command;
 
 /// How long all the `rbw` calls of one read may take together. A locked `rbw` asks its owner
@@ -97,14 +100,60 @@ async fn read_within(
     as_ssh_key: bool,
     limit: Duration,
 ) -> anyhow::Result<String> {
+    within(limit, |was_locked| async move {
+        read_entry(rbw, entry, field, as_ssh_key, &was_locked).await
+    })
+    .await
+}
+
+/// The entries of the Vaultwarden `rbw` reads, by id, name, user, folder and type, never a
+/// value; an entry of type SSH Key is [`VaultEntryKind::SshKey`], any other a plain secret. A
+/// locked `rbw` is unlocked and the errors are [`read_for`]'s.
+pub async fn list(rbw: &Path) -> anyhow::Result<Vec<VaultEntry>> {
+    within(READ_TIMEOUT, |was_locked| async move {
+        let listing = list_fields(rbw, "id,name,user,folder,type", &was_locked).await?;
+        Ok(listing
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                let (id, name) = (f.next()?, f.next()?);
+                let (user, folder) = (f.next()?, f.next()?);
+                let present = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+                Some(VaultEntry {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    user: present(user),
+                    folder: present(folder),
+                    kind: if f.next()? == SSH_KEY {
+                        VaultEntryKind::SshKey
+                    } else {
+                        VaultEntryKind::Secret
+                    },
+                })
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Runs `run` as the one read on this machine ([`READS`]) within `limit`; `run` is given the flag
+/// that tells whether the vault was locked when it looked (see [`list_fields`]). A timeout says
+/// what the read was waiting for.
+async fn within<T, Fut>(
+    limit: Duration,
+    run: impl FnOnce(Arc<AtomicBool>) -> Fut,
+) -> anyhow::Result<T>
+where
+    Fut: Future<Output = anyhow::Result<T>>,
+{
     // Set by the first call, so that a timeout later knows whether it waited for an unlock.
-    let was_locked = AtomicBool::new(false);
+    let was_locked = Arc::new(AtomicBool::new(false));
     // Until this read holds [`READS`]: a timeout before that waited for another read.
     let queued = AtomicBool::new(true);
     let read = async {
         let _one_at_a_time = READS.lock().await;
         queued.store(false, Ordering::Relaxed);
-        read_entry(rbw, entry, field, as_ssh_key, &was_locked).await
+        run(was_locked.clone()).await
     };
     tokio::time::timeout(limit, read).await.map_err(|_| {
         if queued.load(Ordering::Relaxed) {
@@ -130,13 +179,10 @@ fn rbw_cmd(rbw: &Path) -> Command {
     c
 }
 
-async fn read_entry(
-    rbw: &Path,
-    entry: &str,
-    field: Option<&str>,
-    as_ssh_key: bool,
-    was_locked: &AtomicBool,
-) -> anyhow::Result<String> {
+/// What `rbw list --fields <fields>` prints: tab-separated, one entry per line. `rbw list`
+/// unlocks a locked vault, so whether it was locked is told to `was_locked` first. Errors: `rbw`
+/// is missing, too old, or the vault is locked and was not unlocked.
+async fn list_fields(rbw: &Path, fields: &str, was_locked: &AtomicBool) -> anyhow::Result<String> {
     // Only to learn whether `rbw list` below is going to ask for an unlock.
     let unlocked = rbw_cmd(rbw)
         .arg("unlocked")
@@ -147,7 +193,7 @@ async fn read_entry(
         .map_err(|_| anyhow::anyhow!("rbw is not installed on this machine"))?;
     was_locked.store(!unlocked.success(), Ordering::Relaxed);
     let list = rbw_cmd(rbw)
-        .args(["list", "--fields", "id,name,type"])
+        .args(["list", "--fields", fields])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -166,8 +212,18 @@ async fn read_entry(
         }
         bail!("rbw list failed: {line}");
     }
+    Ok(String::from_utf8_lossy(&list.stdout).into_owned())
+}
+
+async fn read_entry(
+    rbw: &Path,
+    entry: &str,
+    field: Option<&str>,
+    as_ssh_key: bool,
+    was_locked: &AtomicBool,
+) -> anyhow::Result<String> {
+    let listing = list_fields(rbw, "id,name,type", was_locked).await?;
     // Tab-separated `id, name, type`, one entry per line: the lines named, or numbered, `entry`.
-    let listing = String::from_utf8_lossy(&list.stdout);
     let found: Vec<(&str, &str)> = listing
         .lines()
         .filter_map(|l| {
@@ -428,6 +484,84 @@ mod tests {
             "{e}"
         );
         assert!(!e.contains("second line") && !e.contains("leaked"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn the_list_is_the_entries_without_a_value() {
+        let dir = tempfile::tempdir().unwrap();
+        // Columns in the order asked: id, name, user, folder, type. An empty user or folder is
+        // absent; only the type SSH Key is an ssh key.
+        let rbw = fake(
+            dir.path(),
+            r#"case "$1" in unlocked) exit 0;; list) [ "$3" = id,name,user,folder,type ] && printf 'id-1\thome-wifi\tadmin\tHome\tLogin\nid-2\tgitea\tvvzvlad\t\tLogin\nid-3\tpi-lab\t\t\tSSH Key\nid-4\tnote\t\tHome\tSecure Note\n';; get) echo leaked;; esac"#,
+        );
+        let got = list(&rbw).await.unwrap();
+        let entry =
+            |id: &str, name: &str, user: Option<&str>, folder: Option<&str>, kind| VaultEntry {
+                id: id.into(),
+                name: name.into(),
+                user: user.map(Into::into),
+                folder: folder.map(Into::into),
+                kind,
+            };
+        assert_eq!(
+            got,
+            [
+                entry(
+                    "id-1",
+                    "home-wifi",
+                    Some("admin"),
+                    Some("Home"),
+                    VaultEntryKind::Secret
+                ),
+                entry(
+                    "id-2",
+                    "gitea",
+                    Some("vvzvlad"),
+                    None,
+                    VaultEntryKind::Secret
+                ),
+                entry("id-3", "pi-lab", None, None, VaultEntryKind::SshKey),
+                entry("id-4", "note", None, Some("Home"), VaultEntryKind::Secret),
+            ]
+        );
+        assert!(!format!("{got:?}").contains("leaked"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_vault_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let rbw = vault(dir.path(), "", "echo leaked");
+        assert!(list(&rbw).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_list_unlocks_and_tells_the_errors_a_read_tells() {
+        let dir = tempfile::tempdir().unwrap();
+        // `unlocked` says locked; `list` (which unlocks) works.
+        let rbw = fake(
+            dir.path(),
+            r#"case "$1" in unlocked) exit 1;; list) printf 'id-1\tx\t\t\tLogin\n';; esac"#,
+        );
+        assert_eq!(list(&rbw).await.unwrap().len(), 1);
+        let rbw = fake(
+            dir.path(),
+            r#"case "$1" in unlocked) exit 1;; list) echo "pinentry cancelled" >&2; exit 1;; esac"#,
+        );
+        assert_eq!(
+            list(&rbw).await.unwrap_err().to_string(),
+            "Vaultwarden is locked on this machine and rbw could not unlock it: pinentry cancelled"
+        );
+        let rbw = fake(
+            dir.path(),
+            r#"case "$1" in unlocked) exit 0;; list) echo "rbw list: unknown field type" >&2; exit 1;; esac"#,
+        );
+        assert_eq!(
+            list(&rbw).await.unwrap_err().to_string(),
+            "this machine's rbw is older than 1.15: update it"
+        );
+        let e = list(&dir.path().join("nope")).await.unwrap_err();
+        assert!(e.to_string().contains("not installed"), "{e}");
     }
 
     #[tokio::test]

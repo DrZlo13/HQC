@@ -180,7 +180,8 @@ const CHANGES: &[(&str, &str, Class)] = &[
 /// or in every agent's tool description (the user's reactions, agent reactions and quick
 /// messages, a project's quick messages, a schedule's text); the switch that gives every
 /// Claude Code agent of the user the task tools (`task_tools`); the phrase that ends the
-/// owner's dictation (`dictation_stop_phrase`), which sends what he said.
+/// owner's dictation (`dictation_stop_phrase`), which sends what he said; the model names of
+/// the owner's menus (`models`).
 fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
     let has_any = |keys: &[&str]| {
         body.and_then(Value::as_object)
@@ -198,6 +199,7 @@ fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
             "task_tools",
             "quick_messages",
             "dictation_stop_phrase",
+            "models",
         ]),
         ("PATCH", "/api/projects/{id}") => has_any(&["quick_messages"]),
         ("PATCH", "/api/schedules/{id}") => has_any(&["message"]),
@@ -284,11 +286,15 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
     if method == "GET" {
         let excluded = matches!(
             &segs[1..],
-            ["native", ..] | ["ws"] | ["mcp", "oauth", "callback"] | ["artifacts", _, "url"]
+            ["native", ..]
+                | ["ws"]
+                | ["mcp", "oauth", "callback"]
+                | ["artifacts", _, "url"]
+                | ["sessions", _, "vault"]
         );
         if excluded {
             return Err(unavailable(format!(
-                "{what}: this read is not for an agent (a signed link, a socket or a sign-in)"
+                "{what}: this read is not for an agent (a signed link, a socket, a sign-in or the vault)"
             )));
         }
         return Ok(Checked {
@@ -742,13 +748,14 @@ mod tests {
     }
 
     #[test]
-    fn reads_skip_the_links_the_sockets_and_the_sign_ins() {
+    fn reads_skip_the_links_the_sockets_the_sign_ins_and_the_vault() {
         for bad in [
             "/api/artifacts/x/url",
             "/api/mcp/oauth/callback?code=1",
             "/api/ws",
             "/api/native/login",
             "/api/native/x/y",
+            "/api/sessions/x/vault",
         ] {
             assert!(class("GET", bad).is_err(), "{bad}");
         }
@@ -880,6 +887,7 @@ mod tests {
             "task_tools",
             "quick_messages",
             "dictation_stop_phrase",
+            "models",
         ] {
             let mut b = json!({"theme": "warm"});
             b[k] = json!([]);

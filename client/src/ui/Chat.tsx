@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type WorkerLimits } from '../api';
+import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type VaultEntry, type WorkerLimits } from '../api';
 import type { AppState } from '../app';
 import { ArtifactStore, formatSize, sharedLinks } from '../artifacts';
 import { copyText } from '../clipboard';
@@ -23,7 +23,7 @@ import { useNow, useReached, useSubscription } from './hooks';
 import { ApproverPicker, type ApproverCandidate } from './ApproverPicker';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { homeOf, vscodeHref } from './vscode';
-import { ComposerSecret } from './secrets';
+import { KeyControl, KeyTabs, useKeyMode } from './secrets';
 import {
   IconArchive,
   IconAttach,
@@ -56,7 +56,7 @@ import { ReactionPanel } from './ReactionPanel';
 import { listenForSwipeQuote } from './swipequote';
 import { toEnd } from './scrollend';
 import { feedSelectionText, firstSentences, selectedText, useQuoteSelection, withoutQuoteLines, type QuoteSelection } from './selection';
-import { PermissionBlock, SECRET_GIVEN } from './permission';
+import { OPEN_POPUP, PermissionBlock, SECRET_GIVEN } from './permission';
 import { MoveSession } from './ProjectSettings';
 import { WaitedRequests } from './requests';
 import { SchedulesList } from './Schedules';
@@ -1619,6 +1619,7 @@ export function Chat({
               : undefined
           }
           giveSecret={!system && app.takesSecrets(info?.worker_id) ? (f) => app.api.giveSecret(sessionId, f) : undefined}
+          vaultEntries={!system && app.readsVault(info?.worker_id) ? () => app.api.vaultEntries(sessionId) : undefined}
           voice={app.me?.voice_input}
           dictationStopPhrase={app.me?.dictation_stop_phrase}
           onNotice={setNotice}
@@ -2510,6 +2511,7 @@ export function Composer({
   autoFocus = false,
   wait,
   giveSecret,
+  vaultEntries,
   quick,
   onCompactSend,
   voice,
@@ -2556,9 +2558,12 @@ export function Composer({
   /** Sending waits for this (a new session being created): send is disabled with it as its
    *  title, Enter sends nothing, the text stays. */
   wait?: string;
-  /** "Secret" beside attach (SPEC 0.147): only where the session's worker takes secrets. The
-   *  answer's `note` goes into the text; the value goes nowhere else. */
+  /** The key beside attach (SPEC 0.147), which turns the composer into the key mode: only where
+   *  the session's worker takes secrets. The answer's `note` goes after the text, in the message
+   *  sent with it; the value goes nowhere else. */
   giveSecret?: (f: SecretFields) => Promise<SecretGiven>;
+  /** The entries of the worker's Vaultwarden: with it the key mode has a Vaultwarden tab. */
+  vaultEntries?: () => Promise<VaultEntry[]>;
   /** The quick messages (the user's own, then the project's): a button beside the field opens
    *  them, one press of a message sends it (`send`) and leaves the field's text and files as they
    *  are. `settingsHref` is where the user's own list is edited, `projectSettingsHref` the
@@ -2744,25 +2749,36 @@ export function Composer({
     area.current?.setSelectionRange(caret, caret);
   }, [voiceState]);
   const picker = useRef<HTMLInputElement>(null);
-  const [secretOpen, setSecretOpen] = useState(false);
-  const addNote = (note: string) => {
-    caretToEnd.current = true;
-    setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, '')}\n${note}` : note));
+  const secret = useKeyMode({ give: giveSecret, vaultEntries });
+  // The caret goes back to the field once the key mode is gone and the field shows again.
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (secret.open || !refocus.current) return;
+    refocus.current = false;
     area.current?.focus();
+  }, [secret.open]);
+  const leaveKey = () => {
+    // A give in flight is not taken back: the mode stays until it ends.
+    if (secret.busy) return;
+    refocus.current = true;
+    secret.close();
   };
   // While the dictation runs Send is on with nothing in the field yet: the words that come count.
   const dictating = voiceState === 'recording' || voiceState === 'finishing';
-  const canSend = !wait && reading === 0 && !sendWhenDone && (text.trim() !== '' || files.length > 0 || dictating);
+  // In the key mode the secret decides: the message may be only the note.
+  const canSend =
+    !wait && reading === 0 && !sendWhenDone && (secret.open ? secret.ready && !secret.busy : text.trim() !== '' || files.length > 0 || dictating);
   // "Compact and send" shows for a message and not for a `/` command. A boolean of its own, since
   // the layout effects below measure the column it stands in.
-  const compactShown = !!onCompactSend && canSend && voiceState === 'idle' && !text.trimStart().startsWith('/');
+  const compactShown = !!onCompactSend && canSend && !secret.open && voiceState === 'idle' && !text.trimStart().startsWith('/');
   // The slash command popup (T27): the matches, the highlighted one, and the text Esc closed
   // it at (typing on reopens it).
   const [pick, setPick] = useState(0);
   const [closedAt, setClosedAt] = useState<string | null>(null);
   const matches = closedAt === text ? [] : matchCommands(commands, text);
   const about = useMemo(() => new Map((commandInfo ?? []).map((c) => [c.name, c])), [commandInfo]);
-  const popup = matches.length > 0;
+  // Not in the key mode: there the field is hidden, and the secret's own popups use the place.
+  const popup = !secret.open && matches.length > 0;
   const active = Math.min(pick, matches.length - 1);
   const list = useRef<HTMLUListElement>(null);
   useLayoutEffect(() => {
@@ -2793,6 +2809,33 @@ export function Composer({
       doc.removeEventListener('keydown', esc, true);
     };
   }, [quickOpen]);
+  // In the key mode Esc aimed at the composer or the page leaves the mode, unless the key is
+  // already taken, the quick messages are open, or a menu or dialog stands above the chat (Esc is
+  // theirs). Enter aimed at the page, where the focus sits when a control that was disabled lets
+  // it go, is swallowed: a request card in the feed does not take it for Allow. Enter on a
+  // control of the composer is left to it; the key mode's tabs and «Choose a key», which a
+  // request card would take it from, handle it themselves.
+  useEffect(() => {
+    if (!secret.open) return;
+    const doc = area.current?.ownerDocument ?? document;
+    const key = (e: KeyboardEvent) => {
+      if ((e.key !== 'Escape' && e.key !== 'Enter') || e.defaultPrevented || e.isComposing) return;
+      const at = e.target as Node;
+      const onPage = at === doc.body || at === doc.documentElement;
+      if (e.key === 'Enter') {
+        if (onPage) e.preventDefault();
+        return;
+      }
+      const form = area.current?.closest('form');
+      if (!(onPage || form?.contains(at))) return;
+      if (quickOpen || [...doc.querySelectorAll(OPEN_POPUP)].some((m) => !form?.contains(m))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      leaveKey();
+    };
+    doc.addEventListener('keydown', key, true);
+    return () => doc.removeEventListener('keydown', key, true);
+  }, [secret.open, secret.busy, quickOpen]);
   const edit = (t: string) => {
     // Typing makes a recalled message an ordinary draft.
     walk.current = null;
@@ -2817,11 +2860,15 @@ export function Composer({
   /** `pressed`: sent by the Send button, not by Enter. `compact`: by Compact and send. */
   const submit = (pressed = false, compact = false) => {
     if (!canSend) return;
+    if (secret.open) {
+      void sendSecret(pressed);
+      return;
+    }
     const d = dictation.current;
     if (d) {
       // Send during a dictation: it stops, and the field goes when it ends with `done`. Before
-      // the microphone is open nothing was heard, and the stop is a cancel: the field goes as it
-      // is.
+      // the microphone's first sound nothing was heard, and the stop is a cancel: the field goes
+      // as it is.
       if (voiceState === 'recording' || voiceState === 'finishing') {
         markSend(true);
         if (voiceState === 'recording') d.stop();
@@ -2830,6 +2877,17 @@ export function Composer({
       d.stop();
     }
     deliver(text, pressed, compact);
+  };
+  /** Gives the secret, then sends the text with the note of it after: the note stands where the
+   *  text ends, on its line. A refused secret stays in the key mode, with its error. */
+  const sendSecret = async (pressed: boolean) => {
+    refocus.current = !(phone && pressed);
+    const note = await secret.give();
+    if (note === null) {
+      refocus.current = false;
+      return;
+    }
+    deliver(`${text.trimEnd()}${text.trim() ? ' ' : ''}${note}`, pressed);
   };
   /** Sends `all`, the field's text. */
   const deliver = (all: string, pressed = false, compact = false) => {
@@ -2882,7 +2940,8 @@ export function Composer({
   }, [text, phone, !!giveSecret, rowWidth]);
   useLayoutEffect(() => {
     const el = area.current;
-    if (!el) return;
+    // Hidden in the key mode: there is nothing to measure.
+    if (!el || secret.open) return;
     // The form keeps its height while the field is measured at one line: a composer shorter
     // for that moment let the feed above clamp its scroll, and the feed's bottom went under the
     // composer on every key. It is held a pixel above its height, from the computed height and
@@ -2930,7 +2989,7 @@ export function Composer({
       if (end < value.length) el.value = value;
       el.scrollTop = bottom - el.clientHeight;
     }
-  }, [text, shape, rowWidth, compactShown]);
+  }, [text, shape, rowWidth, compactShown, secret.open]);
   const attach = (
     <button
       key="attach"
@@ -2947,12 +3006,12 @@ export function Composer({
     <button
       key="mic"
       type="button"
-      class={`icon-btn btn-mic ${voiceState === 'recording' ? 'is-recording' : ''} ${voiceState === 'finishing' ? 'is-finishing' : ''}`}
+      class={`icon-btn btn-mic ${voiceState === 'starting' ? 'is-starting' : ''} ${voiceState === 'recording' ? 'is-recording' : ''} ${voiceState === 'finishing' ? 'is-finishing' : ''}`}
       aria-label={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'starting' ? 'Cancel dictation' : voiceState === 'finishing' ? 'Finishing dictation' : 'Dictate'}
       title={voiceState === 'recording' ? 'Stop dictation' : voiceState === 'starting' ? 'Cancel dictation' : voiceState === 'finishing' ? 'Finishing dictation…' : 'Dictate the message'}
       aria-pressed={voiceState === 'recording'}
       aria-busy={voiceState === 'starting' || voiceState === 'finishing'}
-      disabled={voiceState === 'finishing'}
+      disabled={voiceState === 'finishing' || secret.open}
       onClick={toggleDictation}
     >
       {voiceState === 'recording' ? <span class="mic-dot" aria-hidden="true" /> : <IconMic />}
@@ -2962,11 +3021,12 @@ export function Composer({
     <button
       key="secret"
       type="button"
-      class={`icon-btn btn-secret ${secretOpen ? 'is-on' : ''}`}
+      class={`icon-btn btn-secret ${secret.open ? 'is-on' : ''}`}
       aria-label="Secret for the agent"
       title="Give the agent a password or an ssh key"
-      aria-expanded={secretOpen}
-      onClick={() => setSecretOpen(!secretOpen)}
+      aria-pressed={secret.open}
+      disabled={secret.busy || (!secret.open && voiceState !== 'idle')}
+      onClick={() => (secret.open ? leaveKey() : secret.enter())}
     >
       <IconKey />
     </button>
@@ -3026,6 +3086,7 @@ export function Composer({
       placeholder={placeholder ?? (phone ? 'Message' : 'Message · Enter to send, Shift+Enter for a new line')}
       value={text}
       readOnly={voiceState !== 'idle'}
+      hidden={secret.open}
       onInput={(e) => edit((e.currentTarget as HTMLTextAreaElement).value)}
       onPaste={(e) => {
         const pasted = [...(e.clipboardData?.files ?? [])];
@@ -3113,11 +3174,16 @@ export function Composer({
       Quote
     </button>
   );
+  const keyTabs = secret.open && <KeyTabs key="tabs" mode={secret} vault={!!vaultEntries} />;
+  // The draft as it is, with what the secret needs right after it, in place of the field.
+  const keyBox = secret.open && (
+    <div key="draft" class="composer-draft">
+      {text && <span class="composer-draft-text">{text}</span>}
+      <KeyControl mode={secret} onEnter={() => submit()} />
+    </div>
+  );
   return (
     <div class="composer-wrap">
-      {giveSecret && secretOpen && (
-        <ComposerSecret give={giveSecret} onNote={addNote} onClose={() => setSecretOpen(false)} />
-      )}
       <form
         class={`composer ${phone ? 'composer-phone' : ''}`}
         // A press on a button of the composer (send, attach, remove a file) leaves the focus in
@@ -3132,6 +3198,8 @@ export function Composer({
           submit(true);
         }}
       >
+        {/* On a phone the tabs are a row of their own; on a computer they stand in the row. */}
+        {phone && keyTabs}
         {popup && (
           <ul class="cmd-popup" id="composer-commands" role="listbox" aria-label="Commands" ref={list}>
             {matches.map((c, i) => (
@@ -3153,6 +3221,7 @@ export function Composer({
             ))}
           </ul>
         )}
+        {secret.open && <div class="secret-popups" ref={secret.setHost} />}
         {quick && quickOpen && (
           <ul class="cmd-popup quick-popup" id="composer-quick" aria-label="Quick messages" ref={quickList}>
             {quick.messages.map((m, i) => (
@@ -3226,6 +3295,7 @@ export function Composer({
             <>
               {shape === 'col' && secretButton}
               {textarea}
+              {keyBox}
               {quote}
               <div key="stack" class="composer-stack" ref={stackEl}>
                 {shape === 'col-key' && secretButton}
@@ -3241,7 +3311,9 @@ export function Composer({
               {micButton}
               {secretButton}
               {(!phone || nothingToSend) && quickButtonEl}
+              {!phone && keyTabs}
               {textarea}
+              {keyBox}
               {quote}
               {compactButton}
               {send}
@@ -3251,6 +3323,7 @@ export function Composer({
             <textarea key="mirror" ref={mirror} class="composer-mirror" aria-hidden="true" tabIndex={-1} readOnly rows={1} />
           )}
         </div>
+        {secret.open && secret.error && <div class="error-text composer-key-error">{secret.error}</div>}
       </form>
     </div>
   );

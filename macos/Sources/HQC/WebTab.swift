@@ -86,6 +86,8 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
         // With a reply, so the page can say why a click opened nothing.
         contentController.addScriptMessageHandler(WeakReplyMessageHandler(self), contentWorld: .page,
                                                   name: Self.openHandlerName)
+        contentController.addScriptMessageHandler(WeakReplyMessageHandler(self), contentWorld: .page,
+                                                  name: Self.sshKeysHandlerName)
 
         webView.autoresizingMask = [.width, .height]
         webView.allowsBackForwardNavigationGestures = true
@@ -201,6 +203,7 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
             contentController.removeScriptMessageHandler(forName: name, contentWorld: .page)
         }
         contentController.removeScriptMessageHandler(forName: Self.openHandlerName, contentWorld: .page)
+        contentController.removeScriptMessageHandler(forName: Self.sshKeysHandlerName, contentWorld: .page)
         onChromeChanged = nil
         historyObservations.forEach { $0.invalidate() }
         historyObservations = []
@@ -282,6 +285,10 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
             replyHandler(nil, "not the server's page")
             return
         }
+        if message.name == Self.sshKeysHandlerName {
+            replySshKeys(message.body, replyHandler)
+            return
+        }
         guard let path = message.body as? String, path.hasPrefix("/"),
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             replyHandler(nil, "not an absolute path")
@@ -310,6 +317,85 @@ final class WebTab: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessag
             NSWorkspace.shared.open([url], withApplicationAt: app,
                                     configuration: NSWorkspace.OpenConfiguration()) { _, error in
                 DispatchQueue.main.async { replyHandler(error == nil ? "opened" : "failed", nil) }
+            }
+        }
+    }
+
+    // The private keys in ~/.ssh, for the composer's "SSH key" tab (client/src/ui/secrets.tsx):
+    // `{op: "list"}` answers `[{name, comment?}]`, `{op: "read", name}` the text of one key of
+    // that list once the user clicks Give in the app's own alert, no text when they cancel. The
+    // page only names the key: a script of the page cannot take one by itself. Nothing else of
+    // the folder is reachable.
+    static let sshKeysHandlerName = "hqcSshKeys"
+
+    // A file of this size or less can be a key; a larger one is something else kept in ~/.ssh.
+    private static let sshKeyMaxBytes = 16 * 1024
+
+    private static var sshDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh", isDirectory: true)
+    }
+
+    // The text of a regular file of at most `sshKeyMaxBytes` directly in ~/.ssh; nil for a link,
+    // a larger file or one that is not UTF-8.
+    private static func sshFileText(_ name: String) -> String? {
+        let url = sshDirectory.appendingPathComponent(name)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              (attrs[.size] as? Int ?? .max) <= sshKeyMaxBytes,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    // The keys of ~/.ssh by name: a file whose first line is a `-----BEGIN ... PRIVATE KEY-----`
+    // header, with the comment of its `.pub` (the third field) when it has one.
+    private static func sshKeys() -> [(name: String, text: String, comment: String?)] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: sshDirectory.path)) ?? []
+        return names.sorted().compactMap { name in
+            guard let text = sshFileText(name) else { return nil }
+            let first = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+                .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            guard first.hasPrefix("-----BEGIN"), first.contains("PRIVATE KEY") else { return nil }
+            let fields = sshFileText(name + ".pub")?.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
+            let comment = fields.flatMap { $0.count >= 3 ? String($0[2]) : nil }
+            return (name, text, comment)
+        }
+    }
+
+    private func replySshKeys(_ body: Any, _ replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let m = body as? [String: Any], let op = m["op"] as? String else {
+            replyHandler(nil, "not a request")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let keys = Self.sshKeys()
+            switch op {
+            case "list":
+                let list = keys.map { k -> [String: String] in
+                    var item = ["name": k.name]
+                    if let c = k.comment { item["comment"] = c }
+                    return item
+                }
+                DispatchQueue.main.async { replyHandler(list, nil) }
+            case "read":
+                guard let name = m["name"] as? String, let key = keys.first(where: { $0.name == name }) else {
+                    DispatchQueue.main.async { replyHandler(nil, "not a key of ~/.ssh") }
+                    return
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return replyHandler(nil, "the tab is closed") }
+                    let alert = NSAlert()
+                    alert.messageText = "Give the ssh key “\(name)” to \(self.server.url.host ?? self.server.name)?"
+                    alert.informativeText = "The hub gets the private key for the session's agent."
+                    // Give is no default button: the page can raise the alert just as the user
+                    // presses Return in the composer, and that Return would give the key.
+                    alert.addButton(withTitle: "Give").keyEquivalent = ""
+                    alert.addButton(withTitle: "Cancel")
+                    self.present(alert, in: self.webView) { response in
+                        replyHandler(response == .alertFirstButtonReturn ? key.text : nil, nil)
+                    }
+                }
+            default:
+                DispatchQueue.main.async { replyHandler(nil, "unknown op") }
             }
         }
     }

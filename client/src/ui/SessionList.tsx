@@ -51,6 +51,7 @@ import {
   canPause,
   collapsedSections,
   countsUnread,
+  forgetSession,
   groupSessions,
   inputAt,
   isSectionToken,
@@ -149,8 +150,14 @@ function markRead(app: AppState, s: SessionInfo): void {
     .catch((e: Error) => app.setListNotice(`Not marked as read: ${e.message}`));
 }
 
-/** Makes the session's last unread event unread again; a refusal goes to the list's notice. */
-function markUnread(app: AppState, s: SessionInfo): void {
+/** Makes the session's last unread event unread again; a refusal goes to the list's notice. The
+ *  chat open now is closed first, back to its project with no session open there (the project
+ *  would reopen it), as on screen its next event would read it again. */
+function markUnread(app: AppState, s: SessionInfo, open: boolean): void {
+  if (open) {
+    forgetSession(s.project_id);
+    goUp(`#/p/${s.project_id}`);
+  }
   app.markSessionUnread(s.id).catch((e: Error) =>
     app.setListNotice(e instanceof ApiError && e.code === 'nothing_unread' ? `Nothing to mark unread: ${e.message}` : `Not marked unread: ${e.message}`),
   );
@@ -758,8 +765,8 @@ export function roomTip(app: AppState, s: SessionInfo): string | undefined {
 }
 
 /** A session's menu, the same on a desktop row and a phone row: Open in new tab, favorites,
- *  Mark as read (with unread events) or Mark as unread (with none, and not for the chat open
- *  now, which is on screen and whose next event would read it again), Mute or Unmute, then Rename, Move to project… (not for a room) and Move to section… (a step of its own), then Restart session (`restartableSession`),
+ *  Mark as read (with unread events) or Mark as unread (with none; it closes the chat open now,
+ *  `markUnread`), Mute or Unmute, then Rename, Move to project… (not for a room) and Move to section… (a step of its own), then Restart session (`restartableSession`),
  *  Pause session while the agent works (`canPause`, as in the chat's header) or Resume session for
  *  a paused one, Archive and Delete… (a step of its own). A folder's rules are in the chat's
  *  "More". */
@@ -779,9 +786,7 @@ function sessionMenu(
     },
     ...(s.unread > 0
       ? [{ label: 'Mark as read', icon: <IconCheck />, cls: 'btn-mark-read', onSelect: () => markRead(app, s) }]
-      : open
-        ? []
-        : [{ label: 'Mark as unread', icon: <IconUnread />, cls: 'btn-mark-unread', onSelect: () => markUnread(app, s) }]),
+      : [{ label: 'Mark as unread', icon: <IconUnread />, cls: 'btn-mark-unread', onSelect: () => markUnread(app, s, open) }]),
     {
       label: s.muted_at ? 'Unmute' : 'Mute',
       icon: s.muted_at ? <IconBellOff /> : <IconBell />,

@@ -125,6 +125,10 @@ export const RECONNECT_LONGEST_MS = 5_000;
  *  open. */
 export const AUDIO_START_BOUND_MS = 5_000;
 
+/** How long the microphone may give only exact zeros once the audio runs: a Mac wakes its
+ *  built-in one in about a second, and a muted or dead one never gives a sound. */
+export const FIRST_SOUND_BOUND_MS = 5_000;
+
 /** Whether the microphone is already allowed to this page; `false` where the browser would ask,
  *  or cannot tell (no Permissions API, or no `microphone` in it). */
 async function micAllowed(): Promise<boolean> {
@@ -188,6 +192,7 @@ export class Dictation {
   private quietTimer?: ReturnType<typeof setTimeout>;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private giveUpTimer?: ReturnType<typeof setTimeout>;
+  private silentTimer?: ReturnType<typeof setTimeout>;
   private state: VoiceState = 'idle';
   private over = false;
 
@@ -198,7 +203,11 @@ export class Dictation {
    *  the start slower. Where the microphone is already allowed the hub's socket opens alongside
    *  it, and the audio heard before it is open waits in `audio`; where the browser asks first,
    *  the socket opens after the answer, so the hub's idle bound does not run out while the
-   *  owner reads the prompt. */
+   *  owner reads the prompt. The dictation is `recording` only when the worklet says `live`:
+   *  WebKit on a Mac gives the stream at once and then over a second of exact zeros while it
+   *  wakes the device, and words said then never reach the recognizer, so the button must not
+   *  show recording yet. A microphone that gives no sound for `FIRST_SOUND_BOUND_MS` once the
+   *  audio runs fails the dictation. */
   async start(): Promise<void> {
     this.set('starting');
     try {
@@ -228,7 +237,7 @@ export class Dictation {
       const mute = ctx.createGain();
       mute.gain.value = 0;
       (this.source = ctx.createMediaStreamSource(stream)).connect(node).connect(mute).connect(ctx.destination);
-      this.set('recording');
+      this.silentTimer = setTimeout(() => this.fail('the microphone gives no sound'), FIRST_SOUND_BOUND_MS);
     } catch (e) {
       this.fail(e instanceof DOMException && e.name === 'NotAllowedError' ? 'microphone access was denied' : e instanceof Error ? e.message : String(e));
     }
@@ -254,7 +263,7 @@ export class Dictation {
   /** The speech has ended: what the worklet holds goes to the hub, then the stop; the dictation
    *  ends with the hub's `done`. */
   stop(): void {
-    // Before the microphone is open a stop is a cancel: nothing was heard yet.
+    // Before the microphone's first sound a stop is a cancel: nothing was heard yet.
     if (this.state === 'starting') {
       this.release();
       return this.set('idle');
@@ -275,7 +284,10 @@ export class Dictation {
 
   private frame(data: unknown): void {
     if (this.over) return;
-    if (data === 'flushed') {
+    if (data === 'live') {
+      clearTimeout(this.silentTimer);
+      if (this.state === 'starting') this.set('recording');
+    } else if (data === 'flushed') {
       this.flushed = true;
       if (this.open) this.socket?.send(STOP);
     } else if (data instanceof ArrayBuffer) {
@@ -382,6 +394,7 @@ export class Dictation {
     this.over = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.giveUpTimer);
+    clearTimeout(this.silentTimer);
     this.detach();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.node?.disconnect();

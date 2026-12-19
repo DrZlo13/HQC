@@ -209,6 +209,7 @@ pub fn router(app: AppState) -> Router {
             post(api::answer_request),
         )
         .route("/api/sessions/{id}/secrets", post(secrets::give))
+        .route("/api/sessions/{id}/vault", get(secrets::vault_entries))
         .route(
             "/api/sessions/{id}/secrets/{secret_id}/value",
             post(secrets::shared_value),

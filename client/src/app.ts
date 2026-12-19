@@ -1731,6 +1731,8 @@ export class AppState {
 
   /** The workers that take secrets for their owner's sessions (SPEC 0.147), by id. */
   secretWorkers = new Set<string>();
+  /** The workers that list their Vaultwarden (`capabilities.vault_list`). */
+  vaultWorkers = new Set<string>();
   /** The workers that give a session the user's Chrome (`browser`, SPEC 0.148), by id. */
   browserWorkers = new Set<string>();
 
@@ -1742,6 +1744,7 @@ export class AppState {
   async loadWorkers(): Promise<void> {
     const ws = await this.api.workers();
     this.secretWorkers = new Set(ws.filter((w) => w.session_secrets).map((w) => w.id));
+    this.vaultWorkers = new Set(ws.filter((w) => w.capabilities?.vault_list).map((w) => w.id));
     this.browserWorkers = new Set(ws.filter((w) => w.browser).map((w) => w.id));
     // An agent's menus (SPEC 0.281) as far as they read.
     this.acpAgents = new Map(
@@ -1779,6 +1782,11 @@ export class AppState {
   /** Whether worker `workerId` takes secrets. */
   takesSecrets(workerId: string | undefined): boolean {
     return !!workerId && this.secretWorkers.has(workerId);
+  }
+
+  /** Whether worker `workerId` lists its Vaultwarden. */
+  readsVault(workerId: string | undefined): boolean {
+    return !!workerId && this.vaultWorkers.has(workerId);
   }
 
   /** The owner's model providers (SPEC 0.144), as the hub last listed them. */

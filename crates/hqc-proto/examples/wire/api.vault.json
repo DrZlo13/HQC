@@ -1,0 +1,7 @@
+{
+  "vault_entries": [
+    { "id": "7c1f0a3e-5d2b-4e8a-9a41-0b6c2d9e1f55", "name": "home-wifi", "user": "admin", "folder": "Home", "kind": "secret" },
+    { "id": "d4a86b72-1f03-49c5-8e2a-6b9c0f7d3a18", "name": "gitea", "user": "vvzvlad", "kind": "secret" },
+    { "id": "b92e4d10-83a7-4c6f-a1d5-3e7f8a0c4b21", "name": "pi-kitchen", "kind": "ssh_key" }
+  ]
+}

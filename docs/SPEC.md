@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.366, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
+Version 0.370, 2026-12-19. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -263,7 +263,8 @@ user keeps, in his order, `text[]`: the names of models a gateway behind Claude 
 other vendors' models. Every Claude model menu (§6) lists each between the families and "Another
 model…", and picking one does what typing it under "Another model…" does. Each name passes the
 check of a session's `model` (§6 `POST /api/sessions`), none is listed twice and there are at most
-50, else `400` with nothing of the request stored. `PATCH /api/me`, the same on every device (§6).
+50, else `400` with nothing of the request stored. `PATCH /api/me`, the same on every device (§6);
+it changes the owner's menus, so the hub's `hqc_api` asks the owner for it in every mode (§7).
 
 `timezone` (since 0.38, T35) — an IANA name, `UTC` until set; the default zone of new
 schedules (§16). The client sets it to the browser's zone (`PATCH /api/me`, §6) when it starts
@@ -1480,7 +1481,8 @@ MCP calls (worker → hub → worker):
   it in the row's `long_run_notes` with the next list. A worker older than 0.362 answers `error
   {invalid_frame}`, a runtime that sends no such notes (Codex) an `error`.
 - `session.withdraw` {request_id, session_id, event_id} → `result {request_id, withdrawn}`
-  (since 0.219) — the owner takes back the input `event_id`, which the hub sent as
+  (since 0.219) — the owner takes back the input `event_id` (a Stop takes back the hub's note of a
+  permission mode switch the same way, since 0.369, §17.2), which the hub sent as
   `session.input` and the worker has not acked. `withdrawn: true`: the input is gone, the agent
   will never see it, and the worker sends no `ack` and no `error` for it (nor "cancelled by
   Stop"); `false`: the agent has taken it already (§17.2). A session the worker does not run, and an
@@ -1754,6 +1756,12 @@ MCP calls (worker → hub → worker):
   0.147) — the ssh keys the worker keeps for the workspace at `path` (a folder inside
   `allowed_roots`, after resolving symlinks), with `session_secrets` only, else `error
   {invalid_frame}`. `key_deleted: false`: the workspace has no such key.
+- `vault.list` {request_id} → `result {request_id, vault_entries[{id, name, user?, folder?,
+  kind}]}` (since 0.366) — the entries of the Vaultwarden the worker reads (§14), for the
+  composer's key mode (§6): `rbw list --fields id,name,user,folder,type` under the same lock,
+  25 s and unlock as a read; names only, no value is read. `kind` is `ssh_key` for an entry of
+  Bitwarden's type "SSH key", else `secret`; an empty user or folder is absent. Only with
+  `session_secrets` and `vault`.
 - `provider.probe` {request_id, base_url} → `result {request_id, provider_probe {models[{id,
   context_tokens?}], error?}}` (since 0.236) — the models the endpoint at `base_url` lists: `GET
   /v1/models` (vLLM's `max_model_len`, llama.cpp's `meta.n_ctx_train`, `context_length`), then
@@ -1899,6 +1907,9 @@ MCP calls (worker → hub → worker):
   workers. `vault: true` (since 0.216) — its
   `worker.toml` has both `session_secrets` and `vault` (§14): `secret.put` may name a Vaultwarden
   entry instead of the value (§5.3); the hub keeps it with the rest of `capabilities`.
+  `vault_list: true` (since 0.366), sent with `vault` — the worker answers `vault.list` (§5.3);
+  the hub lists the entries (§6), and the client offers the composer's Vaultwarden tab, only for
+  such a worker.
   `vault_fields: true` (since 0.243), sent with `vault` — the worker reads a field of the entry
   (`secret.put.vault_field`): an older worker ignores the field and would give the password, so
   the hub offers the field, and `reads_vault` on a card, only to a worker that sends it.
@@ -2572,7 +2583,13 @@ the rest is marked "later"):
   /api/workspaces/{id}/keys/{name}` (`204`, `404` for a key the workspace has not): the keys the
   workspace's worker keeps for it (`workspace.keys`, `workspace.key_delete`, §5.3); the worker
   must be online (`409 worker_offline`). `GET /api/workers` has `session_secrets` in the worker
-  object.
+  object, and `vault_list` in its `capabilities`.
+  `GET /api/sessions/{id}/vault` (since 0.366) → `{vault_entries: [{id, name, user?, folder?,
+  kind}]}`, the worker's answer to `vault.list` (§5.3): the entries of the Vaultwarden the
+  session's worker reads, names only, for the composer's key mode. The worker must have
+  `session_secrets` and `vault_list` (`409 unavailable`) and be online (`409 worker_offline`);
+  its refusal (`rbw` locked and not unlocked, missing) is `422 secret_refused` with its reason,
+  no answer in 30 s `504 worker_timeout`. An agent does not read it with `hqc_api` (§7).
   The worker's own Claude Code (since 0.185, only the worker's owner, the worker online with
   `capabilities.claude_code.login`, else `409 worker_offline` or `422 unsupported`): `GET
   /api/workers/{id}/claude` (`claude.auth`, §5.3); `POST /api/workers/{id}/claude/login` →
@@ -3181,7 +3198,7 @@ the rest is marked "later"):
   {id}`; `400` for another token or without a valid key; the limit and the rules of a push
   subscription apply (`409 push_limit`, someone else's token `409 conflict`); `DELETE {token}` →
   `204`, the device takes no more notices.
-- `/api/push/fcm` (since 0.366, §16): Firebase Cloud Messaging to the Android app. `GET` →
+- `/api/push/fcm` (since 0.370, §16): Firebase Cloud Messaging to the Android app. `GET` →
   `{enabled}` (the hub has `HQC_FCM_CREDENTIALS*`); `POST {token, key}` stores the registration
   token the app got from Firebase (32 to 4096 characters of letters, digits, `-_:.`) with the
   device's notice key (32 bytes in base64, required) → `201 {id}`; `400` for another token or
@@ -3498,8 +3515,9 @@ card or tooltip: Archive archives the row as its menu's Archive does; the star, 
 favorite, adds the session to the favorites or takes it out as its menu's item does. A right
 click on a row (the menu key; on a phone a long press or a right click) opens its menu: Open in
 new tab, Add to (Remove from) favorites, (since 0.344) Mark as read while it has unread events
-(`read_cursor` to its last event, no navigation) or Mark as unread when it has none and is not
-the chat open now (it is on screen, and its next event would read it again), and Mute or Unmute, Rename, Move
+(`read_cursor` to its last event, no navigation) or Mark as unread when it has none (since 0.368
+also on the chat open now, which it closes first: it goes back to its project, and the project
+opens with no session on a desktop, as on screen the chat's next event would read it again), and Mute or Unmute, Rename, Move
 to project… (not for a room), Restart
 session (not for an archived, a service, a VS Code-driven or a paused session, a room or one whose
 worker is offline), (since 0.160) Pause session while the agent works, as in the chat's header
@@ -3807,15 +3825,41 @@ after another. The Settings section (since 0.255; Settings → Messages since 0.
 editor over the user's list: it reads `GET /api/me` and sends the whole list in `PATCH /api/me`.
 The messages cannot be reordered and have no names.
 
-Secrets (since 0.147, §14). The composer of a session whose worker has `session_secrets` has a
-key button beside the attach one (on a phone, with a text of four lines and more, over it, since
-0.279): a form above the composer with the kind (Password, SSH key), a
-name and the value — a password field (`autocomplete="current-password"`, so a phone's password
-manager fills it), a key a text area without spelling help, with an optional passphrase and
-"Remember for this workspace". "Give" sends `POST /api/sessions/{id}/secrets`; on success the
-answer's `note` goes on a line of its own into the message being written and the form closes; on
-an error the form keeps what was typed and shows the reason. The value lives only in the form
-while it is open: never in the draft, the feed, `localStorage` or `sessionStorage`. A secret the
+Secrets (since 0.147, §14; the key mode since 0.366). The composer of a session whose worker has
+`session_secrets` has a key button beside the attach one (on a phone, with a text of four lines
+and more, over it, since 0.279). It turns the composer into a key mode: the tabs Password,
+Vaultwarden (only for a worker with `vault_list`, §5.4) and SSH key stand before the field (on a
+phone, a row of their own over it), the text being written shows as it is, read-only, and the
+secret's own control stands right after it. Password: a password field named `secret` with
+`autocomplete="off"`, as the `hqc_secret` card's, which asks a password manager not to take it
+for the hub's sign-in (offer to save the value as the hub's password, or fill that password in);
+a manager may still do so, `autocomplete="off"` being a hint. Vaultwarden: a
+search field over the list of the worker's entries (`GET /api/sessions/{id}/vault`, loaded when
+the tab first opens), filtered by name, folder and user as typed; the arrows and Enter, or a
+click, pick one, which then stands as a chip; an entry of kind `ssh_key` is given as a key, and
+the client sends the entry's id. SSH key: "Choose a key" opens a menu with "Choose a file…" and,
+in the macOS app, "SSH keys on this Mac" — the app's script message handler `hqcSshKeys` (with
+a reply, answered only for the server's own page, as `hqcOpen`) lists the regular files of
+`~/.ssh` of at most 16 KiB whose first line is a PEM header of a private key, with the comment of
+the `.pub` beside each, and gives the text of one it lists only once the user clicks Give in
+the app's own alert ("Give the ssh key "<name>" to <host>?"; Give is no default button, so a
+Return meant for the composer does not press it); on Cancel or Escape it answers no text and
+the composer stays as it was. The page only names a key: a script of the page cannot take one
+by itself. A chosen key stands as a chip, with a
+"Passphrase" field when the key is encrypted (a PEM header that says so, or an OpenSSH key whose
+cipher is not `none`) and "Remember for this workspace". There is no name to type: the client
+names a typed password with six random lowercase letters and digits, and an entry after its name
+and a key after its file: every character outside `[A-Za-z0-9_.-]` made `-`, runs of `-` made one,
+a leading `.` or `-` dropped, then `-` and four random lowercase letters and digits (at most 64 in
+all; nothing left of the name — the six random ones alone), so a second entry or key file of the
+same name neither replaces the first secret's file nor is refused as a key the workspace already
+remembers. Enter (or Send)
+sends `POST /api/sessions/{id}/secrets` and, on success, the message: the text written, a space
+and the answer's `note`, with the attached files; the key mode then closes. On an error it stays,
+keeps what was typed and shows the reason under the row. Esc or the key button closes it and
+wipes the secret; the text written stays. The microphone is off while it is open. The value
+lives only in the key mode while it is open: never in the draft, the feed, `localStorage` or
+`sessionStorage`. A secret the
 agent shares (`system secret_shared`, §4) is a card in the feed: "The agent shares a secret:
 <name>", its purpose and Copy. The click fetches the value (§6) and writes it to the clipboard,
 with a `ClipboardItem` of the promise of the request where the browser has one (so the click's
@@ -3825,7 +3869,9 @@ session, §6 `POST /api/sessions/{id}/fork`, carries the card, the value stays w
 another error as it is. The value is in no state, storage or the history kept on the device (§6).
 The hub's
 `hqc_secret` card (`approval.request` with `tool: hqc_secret` and `secret`) shows "The agent
-asks for a secret / an ssh key: <name>", the agent's purpose and the same fields, with "Give"
+asks for a secret / an ssh key: <name>", the agent's purpose and a password field, or for an ssh
+key a text area without spelling help with an optional passphrase and "Remember for this
+workspace", with "Give"
 and "Decline"; it is answered once the hub's `approval.response` with `give` or `deny` comes,
 and on the requests screen it has the same form. When the worker reads
 Vaultwarden and its fields (`secret.reads_vault`, since 0.243) the card has "Vaultwarden | Type it": it opens on
@@ -5007,8 +5053,13 @@ running while the microphone wakes slows the start). Where the Permissions API s
 microphone is already `granted`, `/api/voice` opens alongside the microphone; where the browser
 asks first, or cannot tell, it opens once the microphone is, so the hub's idle bound (below) does
 not run while the owner reads the prompt. With the microphone open the context resumes (at most
-5 s, with the worklet loaded, or the dictation fails) and the button is the red dot, the socket
-open or not; before that a press on the button cancels the dictation. The client keeps every
+5 s, with the worklet loaded, or the dictation fails). The button is the red dot, the socket open
+or not, once the worklet gets the microphone's first sample that is not zero (since 0.367): WebKit
+on a Mac gives the page the microphone at once and then over a second of exact zeros while it
+wakes the device, and words said then never reach the recognizer. Until then the button breathes
+and a press on it cancels the dictation; the zeros go to the hub as any audio. A microphone that
+gives no such sample for 5 s once the audio runs (muted, or silent in hardware) fails the dictation
+("the microphone gives no sound"). The client keeps every
 audio message of the dictation, in order, until it ends (since 0.355; PCM16 at 24 kHz is about
 2.9 MB a minute), and each socket it opens, the first too, is given all of it from the first
 message when it opens, then the `stop` if the speech has ended, then the live messages and the
@@ -5025,13 +5076,13 @@ the dictation fails ("the hub could not be reached"), and a microphone that open
 after a cancel, is released at once. An `error` frame fails it at once, and a `done` before
 `stop` does too. From the press to
 `done` the field is read-only and no key acts on it (Enter does not send, ArrowUp does not recall a
-message, Tab takes no command), so a message cannot leave half said; while the microphone is open
-and while the dictation finishes Send is on also with nothing in the field yet (the words that come
-count), before the microphone is open it is on only for text or files in the field, and "Compact
+message, Tab takes no command), so a message cannot leave half said; while recording and while
+the dictation finishes Send is on also with nothing in the field yet (the words that come count),
+before the microphone's first sound it is on only for text or files in the field, and "Compact
 and send" is off. A press of Send (since
 0.355) in the recording stops the dictation as the microphone's press does and marks that the field
-goes when it ends; while the dictation finishes it only marks it; before the microphone is open
-nothing was heard, so the press cancels the dictation and sends the field as it is at once. With
+goes when it ends; while the dictation finishes it only marks it; before the microphone's first
+sound nothing was heard, so the press cancels the dictation and sends the field as it is at once. With
 the mark set Send is off and busy (`aria-busy`, "Sending when dictation ends…"), and when the hub's
 `done` comes the field is sent as Send sends it, with the final words. A dictation that fails
 clears the mark: nothing is sent, the words stay in the field and the notice shows. The owner's
@@ -5865,8 +5916,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   or `..` segment, no `%`, no `//`, with an optional query (no `#`); `{id}` is one segment;
   `method` is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `body` is a JSON object, only for
   `POST`, `PUT` and `PATCH`. Else `invalid_args`. Reads: every `GET` under `/api/` except
-  `/api/artifacts/{id}/url`, `/api/mcp/oauth/callback`, `/api/ws` and anything under
-  `/api/native/` (`unavailable`); no card. Changes are what the owner does with the web client's
+  `/api/artifacts/{id}/url`, `/api/mcp/oauth/callback`, `/api/ws`, anything under
+  `/api/native/` and (since 0.366) `/api/sessions/{id}/vault`, which would show the agent the
+  owner's Vaultwarden entries and could raise the unlock prompt on the worker's machine
+  (`unavailable`); no card. Changes are what the owner does with the web client's
   buttons, a table of method and route in the hub (`crates/hqc-hub/src/agent_api.rs`). These
   follow the session's mode: in `ask`, and in a
   session with an approver, the owner is asked; in `auto` and `allow_all` the call runs at once:
@@ -5911,11 +5964,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   turn's chain, §7.1); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
   `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`,
-  `quick_messages` or (since 0.355) `dictation_stop_phrase`, and a `PATCH /api/projects/{id}` with
-  `quick_messages`, and (since 0.352) a `PATCH /api/schedules/{id}` with `message` (a text that
-  later goes to agents in the user's name, or into every agent's `hqc_react` description;
-  `task_tools` gives every agent of the user the task tools; the stop phrase decides which of the
-  owner's dictated words are sent and when); `POST
+  `quick_messages`, (since 0.355) `dictation_stop_phrase` or (since 0.369) `models`, and a
+  `PATCH /api/projects/{id}` with `quick_messages`, and (since 0.352) a `PATCH
+  /api/schedules/{id}` with `message` (a text that later goes to agents in the user's name, or
+  into every agent's `hqc_react` description; `task_tools` gives every agent of the user the task
+  tools; the stop phrase decides which of the owner's dictated words are sent and when; `models`
+  changes what the owner's model menus offer); `POST
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
   `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
   `DELETE /api/mcp/servers/{id}` (a `PATCH` may change `url`), `POST` and `DELETE
@@ -10475,7 +10529,10 @@ read opens the vault to every process of that user, and `rbw-agent` (1.15) start
 there keeps it open for as long as it reads, without a prompt; a short `lock_timeout` locks it
 only once nothing uses it. The `pinentry` window does not say who asks (an agent's own `rbw get`
 raises the same one).
-`hello.capabilities.vault` tells the hub (§5.4);
+Since 0.366 the composer's key mode lists the entries (`vault.list`, §5.3): ids, names, users,
+folders and types, never a value, through the same lock, 25 s and unlock as a read, so opening
+its Vaultwarden tab while `rbw` is locked asks for the master password there.
+`hello.capabilities.vault` and `vault_list` tell the hub (§5.4);
 `hqc-worker env` shows `vault`.
 
 The task list tools (since 0.223). `task_tools = true` at the top of `worker.toml` (off by default)
@@ -10722,7 +10779,7 @@ the clear: before 0.305 a device that registered no key got the notice itself in
 where Apple and a relay could read it. APNs answering `410`, `BadDeviceToken`, `Unregistered` or
 `DeviceTokenNotForTopic` deletes the device, as a gone Web Push subscription is deleted.
 
-Since 0.366 the same notices go over Firebase Cloud Messaging to the user's Android devices
+Since 0.370 the same notices go over Firebase Cloud Messaging to the user's Android devices
 (`/api/push/fcm`, §6) when the hub has the JSON key of a Google service account of the app's
 Firebase project (`HQC_FCM_CREDENTIALS_FILE`, or `HQC_FCM_CREDENTIALS` with the JSON; RUNBOOK
 §1.10), under the APNs rule: skipped only while a native app socket shows the session. The
@@ -11062,7 +11119,18 @@ runtime's approvals and questions are the worker's to cancel as the turn ends (�
 owner's Stop (also a pause or a room's stop) that comes after the switch and before the ack
 drops the hub's wait for it, so the ack stores no note and the agent stays stopped; so does a
 worker's connection that drops between the cut and the hub taking its ack: the turn stays cut,
-and the owner's next message continues.
+and the owner's next message continues. A Stop (also a pause, a room's stop or a move to another
+worker) that comes after the ack takes back the note the agent has not taken (since 0.369): a note
+the hub has not handed to the worker is withdrawn on the hub, one it handed is asked back with
+`session.withdraw`. That frame is queued on the worker's connection ahead of `session.stop`, and the
+worker handles the frames of a session in the order they came, so the note is let go of before
+the stop; the answer is not waited for. A note the agent took already stays: its turn is the one
+the Stop stops. A refusal (`worker_busy`), a timeout or an absent worker leaves a handed note with
+the worker, and it may still start a turn after the Stop; a database error in the take-back is
+logged. None of these holds the Stop back. The
+ack and a Stop do not pass each other unseen: the hub keeps the ack's reply until the note is
+stored, and a Stop that took the reply meanwhile makes the hub take the stored note back, unless
+another delivery of the session has handed it to the worker in between.
 
 Since 0.219 the owner may take a message of theirs back, or send it in at once, while it waits
 for the agent: it shows `queued` or `awaiting delivery` and, beside its Copy button,
@@ -11757,11 +11825,59 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
-### 0.365 → 0.366 (notices to the Android app over FCM)
+### 0.369 → 0.370 (notices to the Android app over FCM)
 The Android app (a WebView around the client, `android/`) had no notices: a WebView has no Web
 Push. §6 `/api/push/fcm`, §16: the hub sends the notices over Firebase Cloud Messaging, sealed
 with the device's key as for APNs and under the APNs rule, as data messages the app opens and
 shows itself; `HQC_FCM_CREDENTIALS*` (RUNBOOK §1.10); migration `0083_fcm_devices`.
+### 0.368 → 0.369 (a Stop takes back a mode switch's note; `models` asks the owner)
+Colleague's review of the mode switch during a turn (0.363): (1) a Stop that came after the worker's
+`ack {turn_cut}` was too late to drop the hub's wait, the note was stored and delivered already, and
+the agent started a new turn after the Stop. §17.2: `stop_session` (a Stop, a pause, a room's stop,
+a move to another worker) also takes back the session's `mode_note` inputs that are still pending:
+withdrawn on the hub when never handed, else `session.withdraw` queued on the worker's connection
+ahead of `session.stop`, which the worker's task of the session takes after it, and its answer not
+waited for; a refusal, a timeout or no worker leaves the note with the worker, which may still start
+a turn, and a database error in the take-back is logged; none of them holds the Stop back. The
+worker's ack no longer drops its reply before the note is stored, so a Stop between the two leaves
+the note to be delivered after `session.stop` only if another delivery of the session hands it to
+the worker in between. (2) The approver's switch to Ask (`restart_turn: false`) was questioned for
+ACP and Codex: an approver and a session with one are Claude Code only, which applies a mode in the
+running turn, so nothing changes; the code says so. (3) §3 User `models`, §7 `hqc_api`
+(`PATCH /api/me` with `models` asks the owner in every mode, as the other fields that change what
+the owner's menus offer do), and the tool's description.
+### 0.367 → 0.368 (Mark as unread on the chat open now)
+Owner's report: Mark as unread was missing from the menu of the row of the chat open now, and that
+was not obvious. Owner's decision: the item is there too, and it closes that chat. §6: picking it
+on the open chat goes back to its project (as Delete does) and forgets the session as the last
+one open in the project on this device, so a desktop's project page opens with no session instead
+of reopening it and reading it again; then `PUT /api/sessions/{id}/unread` as on any other row.
+### 0.366 → 0.367 (the dictation shows recording once the microphone's first sound comes)
+Owner's report: in HQC.app the microphone button turned red at once, the microphone started a
+while later, and the first words of what he said were missing from the text. The macOS log of
+that dictation: microphone granted at 37.760, the page's audio context resumed (which it does only
+once `getUserMedia` has resolved) at 37.814, the built-in microphone's IO running for good at
+38.800, after the voice processing unit had started and stopped it once. A probe page in Safari
+27.2 doing what `Dictation.start` does: every sample the worklet got was exactly zero for 1.27 s
+after the graph was connected, then never all zero, about −62 dBFS in silence; the same start, stop
+and start of the device was in the log, and the short first start gave the page no sound. §6 voice
+input: the worklet posts `live` at its first sample that is not zero, and the dictation is
+`recording` (the red dot) only then; before it the button breathes and a press cancels. A
+microphone that gives only zeros for 5 s once the audio runs fails the dictation with a notice.
+### 0.365 → 0.366 (a secret is typed in the composer itself, without a name; Vaultwarden and ssh keys there)
+Owner's report on the composer's secret form: the name field (`WIFI_PASS`) is not needed, and
+the form looks crooked. His design: the key button turns the message field itself into the
+place where the password is typed, there is no name — what the secret is follows from the text
+of the message —, and Vaultwarden and ssh keys are given the same way, a key also as a file or,
+in the macOS app, from the Mac's keys. Of the variants shown he took tabs in the field, and
+Enter giving the secret and sending the message at once. §6 the key mode replaces the form
+(Password, Vaultwarden, SSH key; the names set by the client; the message is the text, a space
+and the `note`); `GET /api/sessions/{id}/vault` and §5.3 `vault.list` list the entries the
+worker reads, names only, with the capability `vault_list` (§5.4), and §7 keeps it out of
+`hqc_api`; the macOS app gives the page `hqcSshKeys`, whose key text leaves the app only after
+the user clicks Give in the app's alert. The password fields of the key mode and of the
+`hqc_secret` card ask a password manager not to take them for the hub's sign-in
+(`autocomplete="off"`, the name `secret`); the card is otherwise unchanged.
 
 ### 0.364 → 0.365 (a delivered input with no turn of its own stops waiting at the bottom)
 An input typed during a turn before the hub wrote the `joined` mark and taken into that turn has no
@@ -11784,6 +11900,7 @@ rules, which read it by their `mcp__<server>` (a card before). The same night a 
 `SIGUSR1` waited its 30 minutes and then stopped 46 agents, three of them in a turn. §17.3: when the
 30 minutes run out with agents working, the restart is called off and a later `SIGUSR1` waits
 afresh.
+
 ### 0.362 → 0.363 (a permission mode switched during a turn of an ACP agent or Codex applies at once)
 Owner's report: the "auto" and "allow all" switches did nothing on an Antigravity CLI session. Antigravity CLI
 1.5.30 takes `session/set_mode` during a turn but keeps asking `session/request_permission` until
@@ -12119,7 +12236,7 @@ choice). Its unread count is grey in its row
 and its title not emphasised, and it is out of the project bar's dot, the phone's project count,
 the tab's icon and the Dock badge. §6: the row's menu has Mark as read (`read_cursor` to its last
 event), Mark as unread (`PUT /api/sessions/{id}/unread`: the read cursor goes back to just before
-the last event that counts as unread, never forward; `409 nothing_unread`; not for the open chat)
+the last event that counts as unread, never forward; `409 nothing_unread`; since 0.368 on the open chat too, which it closes, §6)
 and Mute or Unmute, next to the favorites item; the three routes are changes an agent's `hqc_api`
 makes by the session's mode (§7 `hqc_api`). A client whose summary brings a read cursor behind the
 one it knew forgets what its chat reported as read, so opening the chat on any of the user's

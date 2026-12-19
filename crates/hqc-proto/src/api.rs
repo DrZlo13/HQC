@@ -1189,6 +1189,9 @@ pub struct SharedSecretValue {
 /// `GET /api/workspaces/{id}/keys` (since SPEC 0.147): the ssh keys its worker keeps for it.
 pub type WorkspaceKeyList = crate::frame::WorkspaceKeysResult;
 
+/// `GET /api/sessions/{id}/vault`: the entries of the Vaultwarden of the session's worker.
+pub type VaultEntryList = crate::frame::VaultListResult;
+
 /// `GET /api/workspaces/{id}/permissions?command=|tool=`: the worker's
 /// `permissions.inspect` (SPEC §5.3, §6).
 pub type WorkspacePermissions = crate::frame::InspectResult;
@@ -2154,6 +2157,8 @@ mod tests {
             roundtrip(include_str!("../examples/wire/api.secret.value.json"));
         assert!(!format!("{sv:?}").contains("q7Jb"));
         roundtrip::<WorkspaceKeyList>(include_str!("../examples/wire/api.workspace.keys.json"));
+        let v: VaultEntryList = roundtrip(include_str!("../examples/wire/api.vault.json"));
+        assert_eq!(v.vault_entries.len(), 3);
         let a: Artifact = roundtrip(include_str!("../examples/wire/api.artifact.json"));
         assert_eq!(a.kind, crate::event::ArtifactKind::Image);
         assert_eq!(a.public_url, None);

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.369, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
+Version 0.370, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -9895,7 +9895,8 @@ the input with `artifact_ids` (the text may be empty); retrying a failed send do
 what is already uploaded. The worker puts them into `.hqc/inbox/` and substitutes the paths
 (§8.1); for runtimes with vision, images are also passed as images. In the feed, attachments
 of `user.message` and `attachment` events render the same way: image — inline, diff — a code
-block with added and removed lines highlighted (up to 512 KB, larger as a card), html — an
+block with added and removed lines highlighted (up to 512 KB, larger as a card; since 0.370 its
+lines at most 360 px tall, as an image, scrolling inside the block under its bar), html — an
 iframe from the artifacts domain or an "Open" link, text and file — a card with the name,
 size and "Open" (except file) and "Download" buttons. Since 0.322 an audio file (kind file,
 named `.wav`, `.mp3`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.flac` or `.weba`, or typed
@@ -11804,6 +11805,10 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.369 → 0.370 (an attached diff no longer fills the screen)
+Owner's report: a large attached diff was drawn at its full length and took the whole feed. §12
+(client): its lines are at most 360 px tall, the height of an image or an HTML page in the feed,
+and scroll inside the block; the bar with its name, Download and Copy stays above them.
 ### 0.368 → 0.369 (a Stop takes back a mode switch's note; `models` asks the owner)
 Colleague's review of the mode switch during a turn (0.363): (1) a Stop that came after the worker's
 `ack {turn_cut}` was too late to drop the hub's wait, the note was stored and delivered already, and

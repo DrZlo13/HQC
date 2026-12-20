@@ -9199,6 +9199,13 @@ button.ps-look {
   padding: 10px 12px;
 }
 
+/* An attached diff's lines are as tall as an image or an HTML page at most: they scroll inside
+   the block, and the bar with its name, Download and Copy stays above them. */
+.attachment-kind-diff .md-code pre {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
 .attachment-html {
   width: 100%;
   height: 360px;

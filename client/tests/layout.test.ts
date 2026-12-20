@@ -87,6 +87,10 @@ describe('layout widths', () => {
     expect(rule('.md-table')['overflow-x']).toBe('auto');
     expect(rule('.md-table th, .md-table td')['overflow-wrap']).toBe('normal');
     expect(rule('.pre')['overflow']).toBe('auto');
+    // An attached diff's lines stop at an image's height and scroll inside its block.
+    const diff = rule('.attachment-kind-diff .md-code pre');
+    expect([diff['max-height'], diff['overflow-y']]).toEqual(['360px', 'auto']);
+    expect(rule('.attachment-image img')['max-height']).toBe('360px');
     // SPEC 0.199: an option's preview is never wrapped and its question does not grow with it.
     expect(rule('.choice-preview')['white-space']).toBe('pre');
     expect(rule('.choice-preview')['overflow-x']).toBe('auto');

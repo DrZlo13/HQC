@@ -72,7 +72,7 @@ it('the base URL comes first; a pasted one fills the models, the model, its cont
   const names = [...root.querySelectorAll<HTMLInputElement>('.provider-form input')].map((i) => i.name);
   expect(names).toEqual(['provider_base_url', 'provider_model', 'provider_context_tokens', 'provider_name', 'provider_label']);
   await paste(input('base_url'), 'http://192.168.1.229:8082');
-  expect(probeProvider).toHaveBeenCalledWith('http://192.168.1.229:8082', undefined);
+  expect(probeProvider).toHaveBeenCalledWith('http://192.168.1.229:8082');
   expect(status()).toBe('2 models');
   // A free-text input with the models offered.
   const model = input('model');
@@ -99,7 +99,7 @@ it('the base URL comes first; a pasted one fills the models, the model, its cont
   });
 });
 
-it('keeps what the owner typed and sends the typed name to the probe', async () => {
+it('keeps what the owner typed', async () => {
   const probeProvider = vi.fn(async () => PROBED);
   const { app } = stubApp({ probeProvider });
   await mount(app);
@@ -108,7 +108,7 @@ it('keeps what the owner typed and sends the typed name to the probe', async () 
   await type(input('model'), 'my-model');
   await type(input('context_tokens'), '64000');
   await paste(input('base_url'), 'http://192.168.1.229:8082/');
-  expect(probeProvider).toHaveBeenCalledWith('http://192.168.1.229:8082/', 'qwen-local');
+  expect(probeProvider).toHaveBeenCalledWith('http://192.168.1.229:8082/');
   expect(options()).toHaveLength(2);
   expect(input('model').value).toBe('my-model');
   expect(input('context_tokens').value).toBe('64000');
@@ -131,7 +131,7 @@ it('a typed base URL is checked once typing settles, on blur at once', async () 
   await act(async () => void input('base_url').dispatchEvent(new Event('blur')));
   await settle();
   expect(probeProvider).toHaveBeenCalledTimes(2);
-  expect(probeProvider).toHaveBeenLastCalledWith('http://192.168.1.229:8083', 'qwen3-8-27b');
+  expect(probeProvider).toHaveBeenLastCalledWith('http://192.168.1.229:8083');
 });
 
 it('says when no worker is online, and what the endpoint answered', async () => {
@@ -159,7 +159,6 @@ it('an edit keeps every field the provider has', async () => {
     label: 'Qwen (local)',
     base_url: 'http://192.168.1.229:8082',
     model: 'old-model',
-    workers: [],
   } as unknown as ModelProvider;
   const { app } = stubApp({ probeProvider }, [p]);
   await mount(app);
@@ -188,19 +187,18 @@ const SOURCE = {
   base_url: 'http://llm.example:8082/a/very/long/path/that/would/not/fit/on/one/line',
   model: 'qwen3.8-27b',
   context_tokens: 131072,
-  workers: ['w1'],
 } as unknown as ModelProvider;
 
-it('a row: its label, model and workers; opened, the URL in full and Edit, Clone, Delete', async () => {
+it('a row: its label and model, no workers or worker.toml line; opened, the URL in full and Edit, Clone, Delete', async () => {
   const { app } = stubApp({}, [SOURCE]);
-  (app as unknown as { workerName: (id: string) => string }).workerName = (id) => (id === 'w1' ? 'home-mac' : id);
   await mount(app);
   const row = $('.provider-row')!;
-  expect([...row.querySelectorAll('.provider-text > span')].map((c) => c.textContent)).toEqual(['Qwen (local)', 'qwen3.8-27b', 'on home-mac']);
+  expect([...row.querySelectorAll('.provider-text > span')].map((c) => c.textContent)).toEqual(['Qwen (local)', 'qwen3.8-27b']);
   expect(row.querySelector('.lrow-body')).toBeNull();
   await open();
   expect(row.querySelector('.provider-meta')!.textContent).toBe(`qwen3.8-27b · ${SOURCE.base_url}`);
   expect([...row.querySelectorAll('.lrow-actions button')].map((b) => b.textContent)).toEqual(['Edit', 'Clone', 'Delete']);
+  expect(row.textContent).not.toContain('worker.toml');
 });
 
 it('Clone opens a new provider prefilled from it, checks its URL at once and saves a new one', async () => {
@@ -217,10 +215,10 @@ it('Clone opens a new provider prefilled from it, checks its URL at once and sav
   expect(input('context_tokens').value).toBe('131072');
   expect(input('name').value).toBe('qwen-local-copy');
   expect(input('label').value).toBe('Qwen (local) copy');
-  // The URL is read at once, by a worker that allows the source (it holds the key).
+  // The URL is read at once.
   await settle();
   await settle();
-  expect(probeProvider).toHaveBeenCalledWith(SOURCE.base_url, 'qwen-local');
+  expect(probeProvider).toHaveBeenCalledWith(SOURCE.base_url);
   expect(options()).toEqual(['qwen3.8-27b', 'Qwen3.8 Flash/Next']);
   expect(input('model').value).toBe('qwen3.8-27b');
 
@@ -232,7 +230,7 @@ it('Clone opens a new provider prefilled from it, checks its URL at once and sav
 
   await act(async () => $<HTMLButtonElement>('.btn-save-provider')!.click());
   expect(saveProvider).toHaveBeenCalledTimes(1);
-  // A new provider with the provider fields only (no id, no workers).
+  // A new provider with the provider fields only (no id).
   expect(saveProvider).toHaveBeenCalledWith(undefined, {
     name: 'qwen3-8-flash-next',
     label: 'Qwen3.8 Flash/Next',

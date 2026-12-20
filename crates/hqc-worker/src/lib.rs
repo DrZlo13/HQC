@@ -148,13 +148,6 @@ impl Worker {
             env_bindings: self.config.env_bindings.clone(),
             allowed_roots: Config::path_strings(&self.config.allowed_roots),
             local_models: vec![],
-            // Names only, never `base_url` or a key (SPEC §14).
-            providers: self
-                .config
-                .providers
-                .iter()
-                .map(|p| p.name.clone())
-                .collect(),
             session_secrets: self.config.session_secrets,
             browser: self.config.browser,
             machine_id: self.machine_id.clone(),

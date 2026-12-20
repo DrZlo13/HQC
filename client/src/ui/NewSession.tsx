@@ -774,7 +774,7 @@ export function NewSessionChips({
       const items = modelMenuItems({
         model: values.model,
         provider: values.provider_id,
-        // The providers the workspace's worker allows (SPEC 0.144).
+        // The providers, once a workspace gives a worker (SPEC 0.144, 0.370).
         providers: app.providersFor(workspace?.worker_id),
         models: app.me?.models ?? [],
         onPick: (c) => onChange('provider' in c ? { provider_id: c.provider } : { model: c.model, provider_id: undefined }),

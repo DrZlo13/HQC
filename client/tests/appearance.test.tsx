@@ -781,7 +781,7 @@ it('picks the web search of selected text in "Settings → This device"', async 
   await until('google', () => app.webSearch.id === 'google');
 });
 
-it('adds a model provider in "Settings → Models" and lists the workers that allow it', async () => {
+it('adds a model provider in "Settings → Models"', async () => {
   location.hash = '#/settings/models';
   (await until('add a provider', () => $<HTMLButtonElement>('.btn-add-provider')))!.click();
   const input = (name: string) => $<HTMLInputElement>(`input[name=${name}]`)!;
@@ -799,12 +799,10 @@ it('adds a model provider in "Settings → Models" and lists the workers that al
   $('.btn-save-provider')!.click();
   const row = await until('the provider', () => $('.provider-row'));
   expect(row.querySelector('.provider-label')!.textContent).toBe('Qwen 3.8 (local)');
-  expect(row.querySelector('.provider-on')!.textContent).toMatch(/^on /);
   expect(app.providers.map((p) => p.name)).toEqual(['qwen-local']);
   openRow('.provider-row', 0);
   await until('opened', () => row.querySelector('.provider-meta'));
   expect(row.querySelector('.provider-meta')!.textContent).toContain('qwen3.8-27b · http://192.168.1.229:8082');
-  expect(row.querySelector('.provider-workers')!.textContent).toMatch(/^on /);
 
   // Edited: the form starts from the whole provider, and only its fields go to the hub.
   row.querySelector<HTMLButtonElement>('.btn-edit-provider')!.click();

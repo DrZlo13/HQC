@@ -426,16 +426,14 @@ async fn spawns_are_limited_per_chain_and_per_hour() {
 }
 
 /// SPEC 0.144: `hqc_spawn(provider)` names a provider of the owner; without `model` and
-/// `provider` the new session runs on the caller's provider, or, when its workspace's machine
-/// does not allow that one, on the runtime's own endpoint; both at once, or an unknown name,
-/// is refused.
+/// `provider` the new session runs on the caller's provider (on any machine since 0.370); both
+/// at once, or an unknown name, is refused.
 #[tokio::test]
 async fn spawn_on_a_provider() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let mut w = FakeWorker::connect(&hub, &t).await.expect("worker connect");
-    w.hello_with(WS_PATH, hub.boot_id, json!({"providers": ["qwen-local"]}))
-        .await;
+    w.hello(WS_PATH, hub.boot_id).await;
     let pid = hub.personal_project().await;
     let (s, v) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
     assert_eq!(s, 201, "{v}");
@@ -486,17 +484,12 @@ async fn spawn_on_a_provider() {
             json!({"project": "personal", "provider": "nope", "prompt": "x"}),
             "unknown",
         ),
-        (
-            json!({"project": "personal", "provider": "zai", "prompt": "x"}),
-            "not allowed",
-        ),
     ] {
         let (r, _) = spawn(&mut w, &ta, args).await;
         assert_eq!(code(&r), "invalid_args", "{why}: {r}");
     }
 
-    // A session on a provider passes it on; one on a provider its machine no longer allows
-    // spawns on the runtime's own endpoint.
+    // A session on a provider passes it on.
     sqlx::query("UPDATE sessions SET provider_id = $2 WHERE id = $1")
         .bind(Uuid::parse_str(&b).unwrap())
         .bind(Uuid::parse_str(glm["id"].as_str().unwrap()).unwrap())
@@ -514,10 +507,12 @@ async fn spawn_on_a_provider() {
     )
     .await;
     let c = session_at(&hub, address(&r).trim_start_matches("personal/")).await;
-    assert!(hub.session(&c).await["agent"].get("provider").is_none());
-    if let Some(f) = start_of(before) {
-        assert!(f["payload"].get("provider").is_none(), "{f}");
-    }
+    assert_eq!(hub.session(&c).await["agent"]["provider"]["id"], glm["id"]);
+    let start = match start_of(before) {
+        Some(f) => f,
+        None => w.expect("session.start").await,
+    };
+    assert_eq!(start["payload"]["provider"]["name"], "zai", "{start}");
     hub.finish().await;
 }
 
@@ -557,12 +552,8 @@ async fn spawn_on_codex_and_an_acp_agent() {
     let capabilities = json!({"claude_code": {"version": "2.1.307"},
         "codex": {"version": "0.172.0", "signed_in": true, "models": []},
         "acp_agents": [{"name": "agy", "version": "1.5.22"}]});
-    w.hello_with(
-        WS_PATH,
-        hub.boot_id,
-        json!({"capabilities": capabilities, "providers": ["qwen-local"]}),
-    )
-    .await;
+    w.hello_with(WS_PATH, hub.boot_id, json!({"capabilities": capabilities}))
+        .await;
     let pid = hub.personal_project().await;
     let (s, v) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
     assert_eq!(s, 201, "{v}");

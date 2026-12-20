@@ -47,7 +47,8 @@ pub const TRANSCRIPT_MISSING_TEXT: &str = "The Claude Code transcript of this se
     (Claude Code deletes transcripts older than its cleanupPeriodDays setting, 30 days by \
     default): the agent continues without the earlier conversation";
 
-/// `system.code` of a session whose provider this worker does not allow (SPEC §4, §8.1).
+/// `system.code` of a session whose provider's description this worker cannot run: a model
+/// that is not a model name, a `base_url` that is not http(s) (SPEC §4, §8.1).
 pub const PROVIDER_REFUSED: &str = "provider_refused";
 /// `system.code` of a session that asked for the browser this worker does not give (SPEC 0.148).
 pub const BROWSER_REFUSED: &str = "browser_refused";

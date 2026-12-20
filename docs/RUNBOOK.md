@@ -1086,14 +1086,21 @@ rm /tmp/infra_ed25519                                              # the store h
 **Model providers** (SPEC §3 Provider, §14, since 0.144). A provider is an Anthropic-compatible
 endpoint with one model (a local model behind gpu-arbiter, a GLM at z.ai, an Anthropic API key),
 picked per session in the model menu. Describe it once in the client (Settings → Models: name,
-label, base URL, model, context window), then allow it on each worker that should run it:
+label, base URL, model, context window); every worker runs it, and the model menus offer it at
+once. A keyless endpoint (a local model) needs nothing more. For an endpoint that needs a key,
+give the key on each worker that should use it (since SPEC 0.370 this is the only thing
+`[providers.*]` does):
 
 ```toml
-[providers.qwen-local]                  # the provider's name in Settings → Models
-base_url = "http://192.168.1.229:8082"  # must equal the base URL there (a trailing / does not count)
-# api_key = "..."                       # for an endpoint that needs one; stays on this machine
-# api_key = { vault = "zai key" }       # or a Vaultwarden entry (optional `field = "..."`), read by rbw at every agent start
+[providers.zai]                             # the provider's name in Settings → Models
+base_url = "https://api.z.ai/api/anthropic" # must equal the base URL there (a trailing / does not count)
+api_key = "..."                             # stays on this machine; sent only to this base_url
+# api_key = { vault = "zai key" }           # or a Vaultwarden entry (optional `field = "..."`), read by rbw at every agent start
 ```
+
+- The key goes only to a provider with both this name and this `base_url`: a provider renamed or
+  pointed elsewhere in Settings runs without it. Without a key the agent gets a placeholder
+  token, and an endpoint that needs a key answers with its own auth error in the chat.
 
 - A key from Vaultwarden needs [`rbw`](https://github.com/doy/rbw) 1.15 or newer, signed in, on
   the worker's `PATH`; `vault = true` is not needed (it gates only the `hqc_secret` card). The
@@ -1103,13 +1110,10 @@ base_url = "http://192.168.1.229:8082"  # must equal the base URL there (a trail
   `rbw` cannot give the key, the agent does not start, once and not three times (no retries:
   they would stack pinentry windows), and the chat says why; unlock `rbw` (or answer the prompt
   still open there) and send again.
-- Restart the worker; Settings → Models then lists it among the workers that allow the
-  provider, and the model menus of sessions on this worker offer it.
+- Restart the worker after adding or changing a key.
 - A session on a provider: every model name of Claude Code (subagents and the small fast model
   too) goes to the provider's one model; the session's title is still made with Haiku on the
   subscription; the chat header shows the provider, not a cost.
-- A provider this worker does not allow, or allows with another `base_url`, is not run: the
-  session starts on Claude Code's own endpoint and its feed says why (`provider_refused`).
 - A session without a provider runs as before: an `ANTHROPIC_BASE_URL` of the worker's own
   environment or of an environment's `env` (a gateway of yours) passes unchanged.
 - On macOS a provider on the local network needs Local Network access for the worker: System

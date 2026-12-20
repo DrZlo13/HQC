@@ -676,8 +676,8 @@ pub fn cancelled(request_id: &str, reason: CancelReason) -> Value {
 /// An error of [`move_session`] as the tool's (SPEC §7), after `spawn`'s: a folder the worker
 /// refuses or cannot make and a project that does not fit the folder are `invalid_args` with
 /// the reason, an overlap `invalid_args` naming `workspace_conflict`, an unknown project
-/// `not_found`, a session or worker that cannot move now, a provider the new worker does not
-/// allow and a worker that is busy or does not answer `unavailable` with the reason.
+/// `not_found`, a session or worker that cannot move now and a worker that refuses, is busy or
+/// does not answer `unavailable` with the reason.
 pub(crate) fn tool_error(e: ApiError) -> McpError {
     match e {
         ApiError::NotFound => McpError::new(error_code::NOT_FOUND, "no such project"),
@@ -690,7 +690,7 @@ pub(crate) fn tool_error(e: ApiError) -> McpError {
         ApiError::Conflict(_, m) | ApiError::ConflictWith(_, m, _) => {
             McpError::new(error_code::UNAVAILABLE, m)
         }
-        // A provider the new worker does not allow, a worker's busy queue and a worker that does
+        // A refusal of the new worker, a worker's busy queue and a worker that does
         // not answer are the state of the machines, with a message the agent can tell the user.
         ApiError::Unprocessable(_, m) | ApiError::Limited(_, m) => {
             McpError::new(error_code::UNAVAILABLE, m)
@@ -1053,10 +1053,6 @@ mod tests {
     #[test]
     fn the_refusals_of_a_move_across_machines_keep_their_messages() {
         let cases = [
-            (
-                ApiError::Unprocessable("provider_not_allowed", "no provider there".into()),
-                "no provider there",
-            ),
             (
                 ApiError::Limited("worker_busy", "too many requests".into()),
                 "too many requests",

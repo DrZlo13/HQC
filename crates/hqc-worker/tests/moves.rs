@@ -1177,7 +1177,6 @@ async fn bare_connection(
         env_bindings: vec![],
         allowed_roots: vec![],
         local_models: vec![],
-        providers: vec![],
         session_secrets: false,
         browser: false,
         machine_id: None,

@@ -1,8 +1,8 @@
 // "Models" of Settings: the user's own model names (SPEC §3 User), listed in every Claude model
 // menu, and (SPEC 0.144) the owner's model providers, an Anthropic-compatible
 // endpoint with one model each, which a session picks in its model menu. The hub keeps these
-// descriptions; a worker runs one only if its worker.toml allows the name with the same
-// base_url, and keeps the key, so each row says which workers allow it and, opened, what to add.
+// descriptions and any worker runs one (SPEC 0.370); a key, if the endpoint needs one, stays in
+// a worker's worker.toml.
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type ProviderFields, type ProviderProbe } from '../api';
@@ -38,7 +38,6 @@ export function ProvidersSection({ app }: { app: AppState }) {
     if (!confirm(`Delete the provider “${p.label}”?`)) return;
     void act(() => app.deleteProvider(p.id));
   };
-  const workersOf = (p: ModelProvider) => p.workers.map((w) => app.workerName(w) ?? w).join(', ');
   return (
     <>
       <div class="settings-block settings-model-names">
@@ -53,8 +52,8 @@ export function ProvidersSection({ app }: { app: AppState }) {
         </ListHead>
         {app.providers.length === 0 && editing !== 'new' && (
           <p class="list-empty">
-            An Anthropic-compatible endpoint with one model, picked in a session’s model menu. A worker offers it once that machine’s own
-            settings allow it; the key stays on the machine.
+            An Anthropic-compatible endpoint with one model, picked in a session’s model menu. Every worker runs it; a key, if the endpoint
+            needs one, stays in that machine’s own settings.
           </p>
         )}
         {(app.providers.length > 0 || editing === 'new') && (
@@ -75,7 +74,6 @@ export function ProvidersSection({ app }: { app: AppState }) {
                   <span class="lrow-text provider-text">
                     <span class="provider-label">{p.label}</span>
                     <span class="provider-model mono">{p.model}</span>
-                    <span class={`provider-on ${p.workers.length ? '' : 'is-waiting'}`}>{p.workers.length ? `on ${workersOf(p)}` : 'on no worker yet'}</span>
                   </span>
                 }
               >
@@ -92,23 +90,11 @@ export function ProvidersSection({ app }: { app: AppState }) {
                     }
                   />
                 ) : editing === `clone:${p.id}` ? (
-                  <ProviderForm app={app} initial={cloneFields(p)} cloneOf={p.name} onCancel={() => setEditing(null)} onSave={create} />
+                  <ProviderForm app={app} initial={cloneFields(p)} clone onCancel={() => setEditing(null)} onSave={create} />
                 ) : (
                   <>
                     <div class="lrow-line provider-meta mono">
                       {p.model} · {p.base_url}
-                    </div>
-                    <div class="lrow-line provider-workers">
-                      {p.workers.length ? (
-                        `on ${workersOf(p)}`
-                      ) : (
-                        <>
-                          no worker allows it yet: add to a worker.toml{' '}
-                          <code class="mono">
-                            [providers.{p.name}] base_url = "{p.base_url}"
-                          </code>
-                        </>
-                      )}
                     </div>
                     <div class="lrow-actions">
                       <button type="button" class="btn btn-small btn-ghost btn-edit-provider" onClick={() => setEditing(p.id)}>
@@ -383,16 +369,15 @@ function probeText(r: ProviderProbe): Probe {
 function ProviderForm({
   app,
   initial,
-  cloneOf,
+  clone = false,
   onSave,
   onCancel,
 }: {
   app: AppState;
   initial: ProviderFields;
-  /** The name of the provider this one is cloned from: the URL is checked at once (the model
-   *  list) as that provider, and the fields other than the URL and the model follow a model
-   *  picked. */
-  cloneOf?: string;
+  /** A clone of another provider: the URL is checked at once (the model list), and the fields
+   *  other than the URL and the model follow a model picked. */
+  clone?: boolean;
   onSave: (f: ProviderFields) => void;
   onCancel: () => void;
 }) {
@@ -401,7 +386,7 @@ function ProviderForm({
   const [probe, setProbe] = useState<Probe | null>(null);
   // The fields the owner typed in: a probe fills only the others. An edit starts with all.
   const touched = useRef(
-    new Set<Key>(cloneOf !== undefined ? ['base_url', 'model'] : initial === EMPTY ? [] : ['name', 'label', 'base_url', 'model', 'context_tokens']),
+    new Set<Key>(clone ? ['base_url', 'model'] : initial === EMPTY ? [] : ['name', 'label', 'base_url', 'model', 'context_tokens']),
   );
   const listId = useMemo(() => `provider-models-${Math.random().toString(36).slice(2)}`, []);
 
@@ -418,10 +403,8 @@ function ProviderForm({
 
   const urlProbe = useUrlProbe(f.base_url, (url, current) => {
     setProbe({ state: 'busy' });
-    // A clone's endpoint is read first by a worker that allows its source: it holds the key.
-    const name = (cloneOf !== undefined && !touched.current.has('name') ? cloneOf : f.name.trim()) || undefined;
     // Through a promise: an api without the call (a stub) is a failed check, not a throw.
-    Promise.resolve(url).then((x) => app.api.probeProvider(x, name)).then(
+    Promise.resolve(url).then((x) => app.api.probeProvider(x)).then(
       (r) => {
         if (!current()) return;
         setModels(r.models);
@@ -441,7 +424,7 @@ function ProviderForm({
         });
       },
     );
-  }, cloneOf !== undefined);
+  }, clone);
 
   const set = (key: Key, v: string) => {
     touched.current.add(key);

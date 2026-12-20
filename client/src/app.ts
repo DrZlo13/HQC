@@ -1614,7 +1614,7 @@ export class AppState {
     const acpModel = agent?.config?.find((o) => o.category === 'model')?.values.find((v) => v.value === d.model)?.value;
     const codexInfo = this.codexFor(worker);
     const codex = !acp && !!d.codex && !!codexInfo;
-    // A provider the chosen workspace's worker does not allow is left out, as its chip does.
+    // Without a workspace's worker, no provider, as its chip shows.
     const provider = acp || codex ? undefined : this.providersFor(worker).find((p) => p.id === d.provider_id)?.id;
     const s = await this.api.createSession(d.projectId, undefined, {
       workspace_id: workspaceId,
@@ -1797,14 +1797,15 @@ export class AppState {
     this.changed();
   }
 
-  /** The providers worker `workerId` allows: the ones a session there may run on. */
+  /** The providers a session on worker `workerId` may run on: all of them (SPEC 0.370), once
+   *  there is a worker to run one. */
   providersFor(workerId: string | undefined): ModelProvider[] {
-    return workerId ? this.providers.filter((p) => p.workers.includes(workerId)) : [];
+    return workerId ? this.providers : [];
   }
 
   async saveProvider(id: string | undefined, f: ProviderFields): Promise<void> {
     // Only the fields: the form of an existing provider starts from the whole object, and the
-    // hub refuses its `id`, `workers` and times.
+    // hub refuses its `id` and times.
     const fields: ProviderFields = { name: f.name, label: f.label, base_url: f.base_url, model: f.model };
     if (f.context_tokens !== undefined) fields.context_tokens = f.context_tokens;
     const p = id ? await this.api.updateProvider(id, fields) : await this.api.createProvider(fields);

@@ -612,7 +612,7 @@ pub const TOOLS: &[Tool] = &[
                     "model": {"type": "string", "description": "The new agent's model."},
                     "provider": {
                         "type": "string",
-                        "description": "A model provider of your owner by its name (Settings → Models), e.g. a local model; the workspace's machine must allow it. Not together with `model`."
+                        "description": "A model provider of your owner by its name (Settings → Models), e.g. a local model. Not together with `model`."
                     },
                     "prompt": {"type": "string", "description": "The new agent's first task."},
                     "isolation": {
@@ -680,7 +680,7 @@ pub const TOOLS: &[Tool] = &[
                                 "model": {"type": "string", "description": "The agent's model."},
                                 "provider": {
                                     "type": "string",
-                                    "description": "A model provider of your owner by its name (Settings → Models); the workspace's machine must allow it. Not together with `model`."
+                                    "description": "A model provider of your owner by its name (Settings → Models). Not together with `model`."
                                 },
                                 "prompt": {"type": "string", "description": "The agent's system prompt."},
                                 "runtime": {

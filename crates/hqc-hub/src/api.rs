@@ -4126,6 +4126,75 @@ pub async fn apns_unregister(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `GET /api/push/fcm`: whether the hub sends FCM to the Android app (SPEC §16).
+pub async fn fcm_status(State(app): State<AppState>, _user: CurrentUser) -> Json<Value> {
+    Json(json!({ "enabled": app.fcm.is_some() }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FcmDevice {
+    pub token: String,
+    /// The device's 32-byte key for its notices, in base64: a notice is only ever sent sealed.
+    /// An `Option` so that a missing key gets our 400, not the extractor's 422.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// `POST /api/push/fcm`: the Android app's registration token and its key for notices.
+pub async fn fcm_register(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Json(b): Json<FcmDevice>,
+) -> ApiResult<impl IntoResponse> {
+    let token = b.token.trim();
+    if !crate::fcm::valid_token(token) {
+        return Err(ApiError::BadRequest(
+            "token must be the FCM registration token".into(),
+        ));
+    }
+    let key = {
+        use base64::Engine as _;
+        b.key
+            .as_deref()
+            .and_then(|k| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(k.trim())
+                    .ok()
+            })
+            .filter(|v| v.len() == crate::apns::NOTICE_KEY_LEN)
+            .ok_or_else(|| {
+                ApiError::BadRequest("key must be the device's 32-byte notice key in base64".into())
+            })?
+    };
+    let max = app.config.limits.push_subs_per_user;
+    match db::upsert_fcm_device(&app.db, user.id, token, &key, max).await? {
+        db::PushUpsert::Stored(id) => Ok((StatusCode::CREATED, Json(json!({ "id": id })))),
+        db::PushUpsert::Foreign => Err(ApiError::Conflict(
+            "conflict",
+            "this registration token belongs to another user".into(),
+        )),
+        db::PushUpsert::Limit => Err(ApiError::Conflict(
+            "push_limit",
+            format!("at most {max} devices per user; remove one first"),
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FcmDeviceToken {
+    pub token: String,
+}
+
+/// `DELETE /api/push/fcm`: the device signs out of notices.
+pub async fn fcm_unregister(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Json(b): Json<FcmDeviceToken>,
+) -> ApiResult<StatusCode> {
+    db::delete_fcm_device(&app.db, Some(user.id), b.token.trim()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Push services of the browsers (SPEC §20): the hub POSTs to the endpoint, so anything else
 /// would let a user point it into the hub's network.
 const PUSH_HOSTS: &[&str] = &["fcm.googleapis.com", "updates.push.services.mozilla.com"];

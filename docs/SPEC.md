@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.370, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
+Version 0.371, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -52,8 +52,9 @@ for Hermes and any agent from the ACP registry, the hqc MCP server, the VS Code 
 workspace operations, a local config with restrictions and environments.
 
 **Client** — a web app, later Tauri. Talks only to the hub. Native clients kept outside this
-repository (an iOS app) use the same API, with a sign-in and Apple push of their own (§6, §16,
-since 0.301).
+repository use the same API: an iOS app, with a sign-in and Apple push of its own (§6, §16,
+since 0.301), and an Android app (https://github.com/Erop1928/hqc-android), a WebView around
+this client that gets the notices over Firebase Cloud Messaging (§6, §16, since 0.371).
 
 Deployment: the hub sits in the home DMZ behind Cloudflare Tunnel. People sign in through
 Cloudflare Access (SSO), workers through a separate route with their own tokens (§6, §20).
@@ -3209,6 +3210,12 @@ the rest is marked "later"):
   {id}`; `400` for another token or without a valid key; the limit and the rules of a push
   subscription apply (`409 push_limit`, someone else's token `409 conflict`); `DELETE {token}` →
   `204`, the device takes no more notices.
+- `/api/push/fcm` (since 0.371, §16): Firebase Cloud Messaging to the Android app. `GET` →
+  `{enabled}` (the hub has `HQC_FCM_CREDENTIALS*`); `POST {token, key}` stores the registration
+  token the app got from Firebase (32 to 4096 characters of letters, digits, `-_:.`) with the
+  device's notice key (32 bytes in base64, required) → `201 {id}`; `400` for another token or
+  without a valid key; the limit and the rules of a push subscription apply (`409 push_limit`,
+  someone else's token `409 conflict`); `DELETE {token}` → `204`.
 - Native client sign-in (since 0.301, `crates/hqc-hub/src/native.rs`), only with
   `HQC_NATIVE_SIGN_IN=1`; without it neither route is served. A native app cannot read the
   session cookies of the system browser, and identity providers such as Google refuse a login
@@ -10803,6 +10810,25 @@ the clear: before 0.305 a device that registered no key got the notice itself in
 where Apple and a relay could read it. APNs answering `410`, `BadDeviceToken`, `Unregistered` or
 `DeviceTokenNotForTopic` deletes the device, as a gone Web Push subscription is deleted.
 
+Since 0.371 the same notices go over Firebase Cloud Messaging to the user's Android devices
+(`/api/push/fcm`, §6) when the hub has the JSON key of a Google service account of the app's
+Firebase project (`HQC_FCM_CREDENTIALS_FILE`, or `HQC_FCM_CREDENTIALS` with the JSON; RUNBOOK
+§1.10), under the APNs rule: skipped only while a native app socket shows the session. The
+Android app is a WebView around this client, whose socket is no native one, so it hides on the
+device a notice of the session it shows in front. The hub sends with the FCM HTTP v1 API
+(`POST https://fcm.googleapis.com/v1/projects/<project>/messages:send`, an OAuth access token
+traded at `https://oauth2.googleapis.com/token`, fixed whatever the key's `token_uri` says, for
+the service account's RS256 assertion, kept 50 minutes) a data message only, high
+priority, an hour to live: `data: {enc, tag, v: "1"}`, `enc` sealed as for APNs (the same JSON
+object, the body cut until `enc` is at most 3600 bytes, down to no text; a notice still over
+that is not sent), `tag` and `android.collapse_key` the
+HMAC of the push body's `tag` as the APNs collapse id. Google sees only those, the token and
+when a notice is sent. The app opens `enc`, shows the notice (`tag` as the notification's tag,
+so one of a request replaces itself), and a tap opens `open_session_id` or `session_id`. FCM's
+error code `UNREGISTERED` or `SENDER_ID_MISMATCH` deletes the device; a `404` alone does not, as
+it also comes for a wrong or deleted project. Credentials that are no service account's JSON key,
+or whose `private_key` is no RSA key in PEM, stop the hub at start.
+
 A hub without a key sends through another hub that has one (`HQC_APNS_RELAY_URL`; for the
 published iOS app its publisher's relay, `https://iospush.hqc.one`): `POST
 <relay>/worker/push/relay {token, sandbox, collapse_id, payload}` with the APNs payload above.
@@ -11834,6 +11860,11 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.370 → 0.371 (notices to the Android app over FCM)
+The Android app (a WebView around the client, a native client kept outside this repository,
+https://github.com/Erop1928/hqc-android) had no notices: a WebView has no Web Push. §6 `/api/push/fcm`, §16: the hub sends the notices over Firebase Cloud Messaging, sealed
+with the device's key as for APNs and under the APNs rule, as data messages the app opens and
+shows itself; `HQC_FCM_CREDENTIALS*` (RUNBOOK §1.10); migration `0083_fcm_devices`.
 ### 0.369 → 0.370 (the worker runs any model provider; `worker.toml` only keeps keys)
 Owner's decision: a worker ran a session's model provider only if its `worker.toml` had
 `[providers.<name>]` with the same `base_url`, so every new model needed a manual edit there; the

@@ -85,6 +85,27 @@ impl hqc_hub::apns::ApnsSender for RecordingApns {
     }
 }
 
+/// Records FCM messages instead of sending them: (registration token, collapse key, data).
+#[derive(Default)]
+pub struct RecordingFcm {
+    pub sent: Mutex<Vec<(String, String, Value)>>,
+}
+
+impl hqc_hub::fcm::FcmSender for RecordingFcm {
+    fn send<'a>(
+        &'a self,
+        token: &'a str,
+        collapse_key: &'a str,
+        data: &'a Value,
+    ) -> BoxFuture<'a, Result<(), PushError>> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((token.to_string(), collapse_key.to_string(), data.clone()));
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// Serves `app` on a free local port; its address.
 async fn serve(app: &AppState) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -101,6 +122,7 @@ pub struct TestHub {
     pub http: reqwest::Client,
     pub push: Arc<RecordingPush>,
     pub apns: Arc<RecordingApns>,
+    pub fcm: Arc<RecordingFcm>,
     pub email: String,
     /// `boot_id` of [`FakeWorker::online`].
     pub boot_id: Uuid,
@@ -303,6 +325,7 @@ impl TestHub {
             apns: None,
             apns_relay_url: None,
             apns_relay_serve: false,
+            fcm: None,
             native_sign_in: true,
             agent_api: false,
             session_titles: true,
@@ -321,7 +344,15 @@ impl TestHub {
         std::fs::create_dir_all(&config.artifacts.dir).unwrap();
         let push = Arc::new(RecordingPush::default());
         let apns = Arc::new(RecordingApns::default());
-        let app = hqc_hub::start_with_apns(pool, config, push.clone(), Some(apns.clone())).await;
+        let fcm = Arc::new(RecordingFcm::default());
+        let app = hqc_hub::start_with_senders(
+            pool,
+            config,
+            push.clone(),
+            Some(apns.clone()),
+            Some(fcm.clone()),
+        )
+        .await;
         let addr = serve(&app).await;
         TestHub {
             app,
@@ -330,6 +361,7 @@ impl TestHub {
             http: reqwest::Client::new(),
             push,
             apns,
+            fcm,
             email,
             boot_id: Uuid::new_v4(),
             schema,
@@ -343,11 +375,13 @@ impl TestHub {
     pub async fn restart(&self) -> TestHub {
         let push = Arc::new(RecordingPush::default());
         let apns = Arc::new(RecordingApns::default());
-        let app = hqc_hub::start_with_apns(
+        let fcm = Arc::new(RecordingFcm::default());
+        let app = hqc_hub::start_with_senders(
             self.app.db.clone(),
             self.app.config.clone(),
             push.clone(),
             Some(apns.clone()),
+            Some(fcm.clone()),
         )
         .await;
         let addr = serve(&app).await;
@@ -358,6 +392,7 @@ impl TestHub {
             http: reqwest::Client::new(),
             push,
             apns,
+            fcm,
             email: self.email.clone(),
             boot_id: self.boot_id,
             schema: self.schema.clone(),

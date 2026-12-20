@@ -41,6 +41,8 @@ pub struct Inner {
     pub push: Arc<dyn PushSender>,
     /// Apple push to a native client (SPEC §16), when `HQC_APNS_*` is set.
     pub apns: Option<Arc<dyn crate::apns::ApnsSender>>,
+    /// Firebase Cloud Messaging to the Android app (SPEC §16).
+    pub fcm: Option<Arc<dyn crate::fcm::FcmSender>>,
     /// One-time codes of the native client's sign-in, until exchanged ([`crate::native`]).
     pub native_codes: Mutex<HashMap<String, crate::native::NativeCode>>,
     /// The secrets agents shared with `hqc_share_secret`, by the id on the card, until the hub
@@ -230,6 +232,24 @@ impl AppState {
         push: Arc<dyn PushSender>,
         apns: Option<Arc<dyn crate::apns::ApnsSender>>,
     ) -> Self {
+        let fcm = match crate::fcm::from_config(&config) {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::error!(error = %e, "HQC_FCM_*: Android push disabled");
+                None
+            }
+        };
+        Self::with_senders(db, config, push, apns, fcm)
+    }
+
+    /// As [`AppState::with_apns`] with the FCM sender given too (tests pass a fake).
+    pub fn with_senders(
+        db: PgPool,
+        config: Config,
+        push: Arc<dyn PushSender>,
+        apns: Option<Arc<dyn crate::apns::ApnsSender>>,
+        fcm: Option<Arc<dyn crate::fcm::FcmSender>>,
+    ) -> Self {
         let auth = Auth::from_config(&config.auth);
         let (bus, _) = broadcast::channel(1024);
         AppState(Arc::new(Inner {
@@ -239,6 +259,7 @@ impl AppState {
             bus,
             push,
             apns,
+            fcm,
             native_codes: Mutex::new(HashMap::new()),
             shared_secrets: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),

@@ -273,38 +273,70 @@ pub const SEALED_TITLE: &str = "hqc";
 pub const SEALED_BODY: &str = "New notice. Open hqc to read it.";
 
 fn sealed(web: &Value, cipher: &aes_gcm::Aes256Gcm) -> Vec<u8> {
-    use aes_gcm::aead::{Aead, AeadCore, OsRng};
-    use base64::Engine as _;
     let n = notice(web);
     fitting(|body_len| {
-        // Everything the notice says goes inside; outside only what APNs needs to deliver it
-        // and wake the extension.
-        let mut inner = json!({
-            "title": crate::push::clip(web["title"].as_str().unwrap_or("hqc"), 80),
-            "body": crate::push::clip(web["body"].as_str().unwrap_or_default(), body_len),
-            "category": n.category,
-        });
-        fields(web, &n, &mut inner);
-        let nonce = aes_gcm::Aes256Gcm::generate_nonce(&mut OsRng);
-        let Ok(ct) = cipher.encrypt(
-            &nonce,
-            serde_json::to_vec(&inner).unwrap_or_default().as_slice(),
-        ) else {
+        let Some(enc) = sealed_box(web, &n, cipher, body_len) else {
             return Vec::new();
         };
-        let mut boxed = nonce.to_vec();
-        boxed.extend_from_slice(&ct);
+        // Everything the notice says is in `enc`; outside only what APNs needs to deliver it
+        // and wake the extension.
         let m = json!({
             "aps": {
                 "alert": { "title": SEALED_TITLE, "body": SEALED_BODY },
                 "sound": "default",
                 "mutable-content": 1,
             },
-            "enc": base64::engine::general_purpose::STANDARD.encode(boxed),
+            "enc": enc,
             "v": 1,
         });
         serde_json::to_vec(&m).unwrap_or_default()
     })
+}
+
+/// What a notice says (title, text, category and the fields the app reads), sealed with the
+/// device's key: base64 of the 12-byte nonce and the AES-256-GCM ciphertext.
+fn sealed_box(
+    web: &Value,
+    n: &Notice,
+    cipher: &aes_gcm::Aes256Gcm,
+    body_len: usize,
+) -> Option<String> {
+    use aes_gcm::aead::{Aead, AeadCore, OsRng};
+    use base64::Engine as _;
+    let mut inner = json!({
+        "title": crate::push::clip(web["title"].as_str().unwrap_or("hqc"), 80),
+        "body": crate::push::clip(web["body"].as_str().unwrap_or_default(), body_len),
+        "category": n.category,
+    });
+    fields(web, n, &mut inner);
+    let nonce = aes_gcm::Aes256Gcm::generate_nonce(&mut OsRng);
+    let ct = cipher
+        .encrypt(&nonce, serde_json::to_vec(&inner).ok()?.as_slice())
+        .ok()?;
+    let mut boxed = nonce.to_vec();
+    boxed.extend_from_slice(&ct);
+    Some(base64::engine::general_purpose::STANDARD.encode(boxed))
+}
+
+/// A notice sealed with the device's key as [`payload`] seals it, for a push service other than
+/// APNs (FCM, SPEC §16): only the sealed box, with the text shortened until the box is at most
+/// `max` bytes, down to no text at all. `None` when `key` is not an AES-256 key or the box is
+/// still over `max` with no text: a payload the push service would refuse is not sent.
+pub fn sealed_notice(web: &Value, key: &[u8], max: usize) -> Option<String> {
+    use aes_gcm::aead::KeyInit;
+    let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).ok()?;
+    let n = notice(web);
+    let mut body_len = 400;
+    loop {
+        let enc = sealed_box(web, &n, &cipher, body_len)?;
+        if enc.len() <= max {
+            return Some(enc);
+        }
+        if body_len == 0 {
+            return None;
+        }
+        body_len /= 2;
+    }
 }
 
 /// The hub's own key, else the relay it was given, else no Apple push.

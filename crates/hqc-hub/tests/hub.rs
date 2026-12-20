@@ -122,9 +122,6 @@ async fn worker_event_reaches_client() {
     hub.finish().await;
 }
 
-/// SPEC §4, §6: `tasks` is stored like any worker event, and a subscriber whose `after_seq` is
-/// past the latest one gets that one with the backlog, so it has the list although it loaded
-/// only the newest page of history; one the backlog sends is not sent twice.
 /// The hub's settings of the file sizes (`HQC_ARTIFACT_MAX_MB`, `HQC_INPUT_FILES_MAX_MB`,
 /// `HQC_PUBLISH_MAX_FILES`, `HQC_PUBLISH_MAX_MIB`) and its timeout of an ask reach the worker in
 /// `session.start`; off is the type's largest value.
@@ -149,6 +146,9 @@ async fn session_start_carries_the_hubs_limits() {
     assert_eq!(p["publish_max_unpacked_bytes"], u64::MAX);
 }
 
+/// SPEC §4, §6: `tasks` is stored like any worker event, and a subscriber whose `after_seq` is
+/// past the latest one gets that one with the backlog, so it has the list although it loaded
+/// only the newest page of history; one the backlog sends is not sent twice.
 #[tokio::test]
 async fn a_subscriber_past_the_latest_tasks_gets_it() {
     let hub = TestHub::start().await;

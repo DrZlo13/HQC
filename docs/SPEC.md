@@ -2145,7 +2145,7 @@ MCP calls (worker → hub → worker):
   `workspace.list_candidates`, `title.request`, `permissions.inspect`, `workspace.inspect`,
   `workspace.delete`, §5.3), with the request's `id`.
 - Artifact upload: HTTP PUT `/worker/artifacts` with the worker's token, not over WebSocket.
-  Artifact limit **100 MB**, no chunking. Since 0.34 (T31), for `hqc_attach` (§7, §12): the
+  Artifact limit **100 MB** (the default; `HQC_ARTIFACT_MAX_MB`, §20), no chunking. Since 0.34 (T31), for `hqc_attach` (§7, §12): the
   body is the file, streamed, with `Content-Length`; `x-hqc-session-id` — the session it is
   for, which must be one the hub has on this worker (else `404`; the service session too);
   `x-hqc-artifact-name` — the name, percent-encoded as in the download; `x-hqc-artifact-kind?`
@@ -5256,7 +5256,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   (`invalid_args`). The worker daemon does the file part itself, trusting neither the hub nor
   the agent's path (§2.1): `path` is absolute or relative to the session's working directory;
   its canonical form (symlinks resolved) must lie inside the session's workspace and inside
-  `allowed_roots`; only a regular file of at most 100 MB, opened without following a symlink
+  `allowed_roots`; only a regular file of at most 100 MB (the default; `HQC_ARTIFACT_MAX_MB`, §20), opened without following a symlink
   in the last component and checked again on the open handle, and exactly the size seen there
   is sent. Refusals come from the worker: `invalid_args` (outside, not a regular file, over the
   limit, a bad `kind`), `not_found` (no such file). Then the daemon uploads it (`PUT
@@ -5798,11 +5798,14 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   0.226) an entry whose canonical path has such a component below the folder (a link `repo ->
   .git` or `cfg -> .git/config`), and the hub
   refuses an archive with such a component in a name, only regular files and
-  folders, at most 10 000 files of at most 500 MiB together, each path at most 512 bytes (the
-  hub's limits, §20); a folder without `index.html` is `invalid_args`. One file becomes the
+  folders, at most 10 000 files of at most 500 MiB together (the defaults; `HQC_PUBLISH_MAX_FILES`,
+  `HQC_PUBLISH_MAX_MIB`, §20; a plain zip holds at most 65 535 entries of at most 4 GiB − 1 byte
+  each, and the worker refuses what passes that before it writes a byte), each path at most 512
+  bytes (the hub's limits, §20); a folder without `index.html` is `invalid_args`. One file becomes the
   archive of that file under its name. The zip is deterministic — entries by path, deflated, one
   fixed time, mode 0644 — written to an unlinked temporary file of mode 0600 and cut at the
-  artifact limit (100 MB) while it is written (`invalid_args`). The daemon uploads it (`PUT /worker/artifacts`, `kind: site`, §5.4) and only
+  artifact limit (100 MB, the default; `HQC_ARTIFACT_MAX_MB`, §20; at most 4 GiB − 1 byte, the
+  size a plain zip archive holds) while it is written (`invalid_args`). The daemon uploads it (`PUT /worker/artifacts`, `kind: site`, §5.4) and only
   then sends the `mcp.call` with `{artifact_id, path, caption?}`
   (`hqc_proto::mcp::PublishCall`), `path` — the canonical path it packed. Without
   `HQC_PUBLISH_BASE` (§12) the hub answers `unavailable` before anything else. It accepts only an
@@ -6104,7 +6107,7 @@ Queues (two different ones):
   start a turn; the hub accumulates such messages and passes them in the `peer_prefix` of the
   next `session.input`; the worker prepends them to the input text as a "Messages from other
   sessions" block. The buffer is cleared by the `ack` of the input that carried it. Buffer
-  limit: 50 messages or 64 KB; the oldest are evicted with a `system` event. With
+  limit: 50 messages or 64 KB (the defaults; `HQC_PEER_BUFFER_MESSAGES`, `HQC_PEER_BUFFER_KB`, §20); the oldest are evicted with a `system` event. With
   `wake_on_send: true`, a send goes to the input queue like an ask that waits for no reply.
   Since 0.35 (T32): a buffered send is stored without `delivery` and kept in the table
   `peer_buffer` (migration `0015`; 64 KB is the sum of the texts in bytes; files do not
@@ -9842,7 +9845,7 @@ nothing supports. People sign in through Cloudflare Access, its JWT checked, or 
 Storage: the hub's disk (`HQC_ARTIFACT_DIR`, file `<dir>/<sha256[0..2]>/<sha256>`; S3 —
 later), keyed by sha256, one content per hash. Kinds: file, image, diff, html, text; since
 0.209 site (below).
-Artifact limit 100 MB (the stream is written to a temporary file while sha256 is computed;
+Artifact limit 100 MB (the default; `HQC_ARTIFACT_MAX_MB`, §20; the stream is written to a temporary file while sha256 is computed;
 exceeding it gives `413 too_large` and the file is deleted). Record: §3 Artifact; uploading
 the same file again by the same user under the same name returns the existing record, which
 since 0.128 takes the `kind` the upload names (an agent's second `hqc_attach` of a file with
@@ -11777,7 +11780,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | memory of a trigger (`hqc_trigger_memory`, since 0.354) | up to 16 KiB | `error invalid_args`, the memory stays |
   | `POST /worker/hook/{token}` (§16, since 0.354) | the token `hqct_` + 43 base64url characters, checked before the database; 20 tokens of no trigger per minute and address (`ws_auth_failures_per_min`), in a count of their own; 60 calls per minute and address, good tokens too; at most 4 lookups at once, on permits of their own (not the worker tokens' `ws_auth_concurrency`); only the call that makes the wake pending writes the row, the body not read | `404` / `429` without a lookup / `503` without a permit |
   | searches (§15) | 30 per owner and minute (since 0.331 `HQC_SEARCHES_PER_OWNER_MIN`, from 1), 10 of them fuzzy; 4 at once on the hub (since 0.331 `HQC_SEARCH_CONCURRENCY`, from 1) | `429 search_limit` / `503 busy`; `error limit_exceeded` / `unavailable` |
-  | `PUT /worker/artifacts` per worker | 2 GB per hour (since 0.374 `HQC_WORKER_UPLOAD_MB_PER_HOUR`, MB, from 1, `0` or `off` no limit; sliding; `Content-Length` checked against what is left, the body counted once read); an archived session takes none | `429 upload_limit` (the worker's tool: `limit_exceeded`) / `404` |
+  | `PUT /worker/artifacts` per worker | 2 GB per hour (since 0.374 `HQC_WORKER_UPLOAD_MB_PER_HOUR`, MB, from 1, `0` or `off` no limit; sliding; `Content-Length` checked against what is left, the body counted once read); an archived session takes none; a file announced as larger than the whole hour's budget never fits | `429 upload_limit` (the worker's tool: `limit_exceeded`) / `413 too_large` for a file over the whole budget, naming it / `404` |
   | `chain`, `delivery`, `delivered_at` of a worker's `event` (§5.2) | dropped: only the hub writes inputs | stored without them |
   | `delivery` of a `mirror.event` (§9.2) | `delivered` on a `user.message`, none otherwise, whatever the worker sent | — |
   | the worker's MCP socket (§7.2, since 0.39) | a session's token only from a process inside that session's agent | the connection is refused (`unauthorized`) |
@@ -11785,7 +11788,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `files` of `hqc_send`/`hqc_ask` (§7, since 0.46) | at most 32; each path by the rules of `hqc_attach` (above), on the sender's worker | `error invalid_args` / `not_found` from the worker, no call is sent |
   | `artifact_ids` of `hqc_send`/`hqc_ask` on the hub | at most 32, each an artifact of the owner linked to the calling session | `error invalid_args` / `not_found`, nothing is stored |
   | files of an `hqc_ask` reply (§7.1) | at most 32, artifacts of the target's owner only; downloaded by the asking worker with the limits of an input (100 MB each, 500 MB per reply, the settings above) | the rest left out (warn in the hub's log) / that file reported with an `error` |
-  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files (since 0.374 `HQC_PUBLISH_MAX_FILES`, from 1, `0` or `off` no limit), 500 MiB together (since 0.374 `HQC_PUBLISH_MAX_MIB`, the same), paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to the artifact limit (100 MB) | `error invalid_args`, nothing is uploaded |
+  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files (since 0.374 `HQC_PUBLISH_MAX_FILES`, 1–65 535, the entries a plain zip holds; `0` or `off` is 65 535), 500 MiB together (since 0.374 `HQC_PUBLISH_MAX_MIB`, the same), paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to the artifact limit (100 MB), and never past 4 GiB − 1 byte or an entry past that: the hub reads no zip64 | `error invalid_args` naming the limit, nothing is uploaded |
   | `hqc_publish` archive on the hub (the same two settings) | the file ends with its end record (no comment, not zip64) right after its central directory, whose records the hub walks itself before the zip reader opens it (and the reader must open that directory): at most 10 000, names up to 512 bytes, no extra field, no comment, stored or deflated; 500 MiB unpacked by the sizes the entries declare; names relative, without an empty, `.` or `..` component, a control character or a bidirectional control, each once (the records walked against the names the reader keeps); not encrypted, no links; `index.html` at the top or a single file; `path` 1–4096 bytes, showable | `error invalid_args`, no card |
   | open `hqc_publish` requests per session | 1 | `error unavailable` |
   | a published entry served (§12) | no more than the size its archive declares | the rest is not sent |
@@ -11817,8 +11820,8 @@ is not asked, does not see the question or the answer, and does not work on it.
   worker at start (since 0.57, T44); a process gets `SSH_AUTH_SOCK` only of its own ssh-agent,
   and only with `ssh_keys` (§14).
 - Users' `api_keys` are encrypted with a master key from the hub's env.
-- Cloudflare Tunnel: request body limit ~100 MB (matches the artifact limit),
-  long-lived connections need heartbeats and reconnects.
+- Cloudflare Tunnel: request body limit ~100 MB; a proxy in front of the hub may cut uploads
+  whatever `HQC_ARTIFACT_MAX_MB` is. Long-lived connections need heartbeats and reconnects.
 - Backup: Postgres and the artifact store; workers' outboxes survive a hub restart.
 
 ## 21. Risks
@@ -11878,7 +11881,13 @@ at; all of them become settings, each with the default it had. §20: `HQC_ASK_DE
 `HQC_WORKER_UPLOAD_MB_PER_HOUR` (2000), `HQC_MIRROR_SESSIONS_PER_WORKSPACE` (2000),
 `HQC_ARTIFACT_MAX_MB` (100), `HQC_INPUT_FILES_MAX_MB` (500), `HQC_PUBLISH_MAX_FILES` (10 000) and
 `HQC_PUBLISH_MAX_MIB` (500). A whole number from 1; `0` or `off` (any case) is no limit; blank is
-the default; anything else stops the hub at start and names the variable. `HQC_ASK_TIMEOUT_S`
+the default; anything else stops the hub at start and names the variable. Publishing never writes
+zip64 (the hub reads none): `HQC_PUBLISH_MAX_FILES` is 1–65 535 and `0` or `off` is 65 535, and the
+worker cuts a published archive, and refuses an entry, at 4 GiB − 1 byte whatever
+`HQC_ARTIFACT_MAX_MB` is. A file announced as larger than `HQC_WORKER_UPLOAD_MB_PER_HOUR` gets
+`413 too_large`, not `429`, as waiting never helps. The walk up a chain of waits for the owner's
+list of requests goes as deep as `HQC_ASK_DEPTH` allows. The descriptions of the hqc tools no
+longer state a size, a timeout or a schedule gap: the hub's limit applies and a refusal names it. `HQC_ASK_TIMEOUT_S`
 (600, whole seconds from 1) cannot be off: the runtime's tool timeout is it plus a minute. The
 limits the worker enforces (artifact size, an input's files, files and size of a published
 archive) go to it in `session.start` (§5.3) as four optional fields; a `session.start` without

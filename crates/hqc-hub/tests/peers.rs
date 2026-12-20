@@ -866,6 +866,61 @@ async fn a_full_buffer_drops_the_oldest() {
     assert!(prefix.iter().all(|x| x["text"] != "m0"));
 }
 
+/// The eviction notice names the limits that are on, and only those.
+#[tokio::test]
+async fn the_eviction_notice_names_only_the_limit_that_is_on() {
+    for (limits, sends, size, want) in [
+        (
+            hqc_hub::config::Limits {
+                peer_buffer_bytes: u64::MAX,
+                ..Default::default()
+            },
+            51,
+            1,
+            "at most 50 messages until its next input",
+        ),
+        (
+            hqc_hub::config::Limits {
+                peer_buffer_messages: i64::MAX,
+                ..Default::default()
+            },
+            2,
+            40 * 1024,
+            "at most 64 KB until its next input",
+        ),
+    ] {
+        let hub = TestHub::start_limited(hqc_hub::config::Limits {
+            peer_messages_per_session_min: 1000,
+            ..limits
+        })
+        .await;
+        let (_, t) = hub.enroll("one").await;
+        let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+        let (_, ta) = started(&hub, &mut w, "Asker", None).await;
+        let (b, _) = started(&hub, &mut w, "Helper", None).await;
+        hub.buffer_sends(&b).await;
+        for _ in 0..sends {
+            fast(
+                &mut w,
+                &ta,
+                "hqc_send",
+                json!({"text": "x".repeat(size), "session": "personal/helper"}),
+            )
+            .await;
+        }
+        let text = hub
+            .events(&b)
+            .await
+            .into_iter()
+            .find(|e| e["type"] == "system" && e["payload"]["code"] == "peer_evicted")
+            .map(|e| e["payload"]["text"].as_str().unwrap().to_string())
+            .expect("a peer_evicted notice");
+        assert!(text.ends_with(want), "{text}");
+        assert!(!text.contains(" / "), "{text}");
+        hub.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn a_send_wakes_its_target() {
     let hub = TestHub::start().await;

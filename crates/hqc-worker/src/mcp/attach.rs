@@ -358,6 +358,29 @@ mod tests {
         assert!(open_regular(&swapped, 100).is_err());
     }
 
+    /// The size limit of the session's `session.start` is the one `hqc_attach` applies: the
+    /// refusal comes before any request to the hub, so the client points nowhere.
+    #[tokio::test]
+    async fn hqc_attach_refuses_a_file_over_the_limit_of_the_session() {
+        let (_t, roots, mut f) = setup();
+        std::fs::write(f.workspace.join("two.txt"), b"ab").unwrap();
+        f.limits.max_artifact_bytes = 1;
+        let attacher = Attacher {
+            allowed_roots: roots,
+            client: ArtifactClient::new("http://127.0.0.1:1", crate::token::Secret::new("t")),
+        };
+        let e = attacher
+            .prepare(
+                Uuid::new_v4(),
+                &f,
+                serde_json::json!({"path": "../two.txt"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("more than 1"), "{}", e.message);
+    }
+
     #[test]
     fn regular_files_under_the_cap() {
         let (_t, _roots, f) = setup();

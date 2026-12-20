@@ -727,6 +727,23 @@ pub fn usize_limit_from(name: &str, default: usize, v: Option<&str>) -> anyhow::
     })
 }
 
+/// `HQC_PUBLISH_MAX_FILES`: a whole number from 1 to 65535, the entries a plain zip archive holds
+/// (the hub reads no zip64); `0` or `off` is that ceiling.
+pub fn publish_files_from(name: &str, default: usize, v: Option<&str>) -> anyhow::Result<usize> {
+    limit_value(
+        name,
+        default,
+        hqc_proto::mcp::ZIP_MAX_ENTRIES,
+        "a whole number from 1 to 65535",
+        v,
+        |v| {
+            v.parse::<usize>()
+                .ok()
+                .filter(|n| (1..=hqc_proto::mcp::ZIP_MAX_ENTRIES).contains(n))
+        },
+    )
+}
+
 /// A limit of a chain from the variable `name` (`HQC_PEER_HOPS_PER_CHAIN`, `HQC_ASK_DEPTH`): a
 /// whole number from 1 to 254; `0` or `off` is no limit, `u8::MAX`: a chain's `hops` and `depth`
 /// stop growing at 255, so they never pass it.
@@ -944,7 +961,7 @@ impl Config {
             MB,
             var("HQC_INPUT_FILES_MAX_MB").as_deref(),
         )?;
-        artifacts.publish_max_files = usize_limit_from(
+        artifacts.publish_max_files = publish_files_from(
             "HQC_PUBLISH_MAX_FILES",
             artifacts.publish_max_files,
             var("HQC_PUBLISH_MAX_FILES").as_deref(),
@@ -1412,11 +1429,6 @@ AAAA
             ),
             ("HQC_AGENT_REACTIONS_PER_MIN", d.agent_reactions_per_min, 30),
             ("HQC_LIST_SESSIONS_MAX", d.list_sessions_max, 200),
-            (
-                "HQC_PUBLISH_MAX_FILES",
-                hqc_proto::mcp::DEFAULT_SITE_FILES,
-                10_000,
-            ),
         ] {
             let from = |v| usize_limit_from(name, default, v);
             assert_eq!(from(None).unwrap(), want, "{name}");
@@ -1455,6 +1467,22 @@ AAAA
         assert_eq!(a.max_input_bytes, 500 * MB);
         assert_eq!(a.publish_max_files, 10_000);
         assert_eq!(a.publish_max_unpacked_bytes, 500 * MIB);
+    }
+
+    #[test]
+    fn publish_files_variable_stops_at_the_zip_ceiling() {
+        let d = hqc_proto::mcp::DEFAULT_SITE_FILES;
+        let from = |v| publish_files_from("HQC_PUBLISH_MAX_FILES", d, v);
+        assert_eq!(from(None).unwrap(), 10_000);
+        assert_eq!(from(Some(" 9 ")).unwrap(), 9);
+        assert_eq!(from(Some("65535")).unwrap(), 65_535);
+        for off in ["0", "off"] {
+            assert_eq!(from(Some(off)).unwrap(), 65_535, "{off}");
+        }
+        for bad in ["65536", "-1", "lots"] {
+            let e = from(Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_PUBLISH_MAX_FILES"), "{bad}: {e}");
+        }
     }
 
     #[test]

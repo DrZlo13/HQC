@@ -1405,7 +1405,7 @@ impl Supervisor {
             events: ev_rx,
             events_open: true,
             link: self.link.clone(),
-            artifacts: self.artifacts.for_session(&spec.file_limits),
+            artifacts: self.artifacts.clone(),
             skills: self.skills.clone(),
             roots: self.cfg.allowed_roots.clone(),
             mirror: self.mirror.clone(),
@@ -1659,6 +1659,8 @@ struct Session {
     events: mpsc::Receiver<AdapterEvent>,
     events_open: bool,
     link: HubLink,
+    /// The worker's client, under no session's limits: [`Session::artifacts`] and
+    /// [`inbox::prepare`] put the spec's on.
     artifacts: ArtifactClient,
     skills: Arc<crate::hub_skills::HubSkills>,
     /// `allowed_roots` of the worker config: `.hqc/` is added to a git exclude file only
@@ -1900,8 +1902,6 @@ impl Session {
                 }
                 self.moving = None;
                 self.spec = *spec;
-                // The hub's limits may have changed since the session's last start.
-                self.artifacts = self.artifacts.for_session(&self.spec.file_limits);
                 self.resume_requested = mode == StartMode::Resume;
                 // A takeover (SPEC §9.3): the hub decided this worker runs the session again.
                 self.released = false;
@@ -2609,6 +2609,11 @@ impl Session {
         }
     }
 
+    /// The artifact client under the file limits of the session's current spec.
+    fn artifacts(&self) -> ArtifactClient {
+        self.artifacts.for_session(&self.spec.file_limits)
+    }
+
     /// The spec of a waiting move becomes the session's, with what changed since that start
     /// (token, mode, model, agent settings) kept.
     fn take_move(&mut self) {
@@ -3297,7 +3302,7 @@ impl Session {
         };
         if let Some(text) = files.text {
             match self
-                .artifacts
+                .artifacts()
                 .upload_bytes(
                     self.id,
                     text.into_bytes(),
@@ -3319,7 +3324,7 @@ impl Session {
                 img.media_type.rsplit('/').next().unwrap_or_default()
             );
             match self
-                .artifacts
+                .artifacts()
                 .upload_bytes(
                     self.id,
                     img.data,
@@ -3550,7 +3555,7 @@ impl Session {
             AdapterEvent::Limits(l) => self.link.send(WorkerFrame::WorkerLimits(l)),
             // Uploaded beside the session's loop, which goes on meanwhile.
             AdapterEvent::TaskOutput(path) => {
-                let (link, artifacts, id) = (self.link.clone(), self.artifacts.clone(), self.id);
+                let (link, artifacts, id) = (self.link.clone(), self.artifacts(), self.id);
                 tokio::spawn(async move { attach_task_output(&link, &artifacts, id, &path).await });
             }
             // As the count: the commands of a process already stopped stopped with it.

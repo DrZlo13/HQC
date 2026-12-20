@@ -336,8 +336,8 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: ATTACH,
         description: "Show a file from your workspace to the user in the hqc chat: an image \
-            inline, a diff as a diff, anything else as a file to open or download. At most \
-            100 MB. `path` is absolute or relative to your working directory and must lie \
+            inline, a diff as a diff, anything else as a file to open or download. The hub \
+            limits a file's size; a larger one is refused with the limit. `path` is absolute or relative to your working directory and must lie \
             inside the session's workspace. The result's `artifact_id` can go in `files` of \
             hqc_send and hqc_ask; a file attached during a turn that answers an hqc_ask goes \
             back to the asker with the reply (so do the files of an hqc_send to the asker \
@@ -378,8 +378,8 @@ pub const TOOLS: &[Tool] = &[
             its answer or a file back to go on, use hqc_ask instead. Do not send only to thank \
             or acknowledge: every send costs the other session a turn. `session` is an address \
             from hqc_list_sessions (<project-slug>/<session-slug>) or a session id. To hand \
-            over files, list them in `files` (paths in your workspace, at most 100 MB each, or \
-            artifact ids from hqc_attach); never paste a file's content into `text`. The other \
+            over files, list them in `files` (paths in your workspace, each within the hub's file \
+            size limit, or artifact ids from hqc_attach); never paste a file's content into `text`. The other \
             agent gets each file as a local path on its own machine. While you answer an \
             hqc_ask, a send to the asker goes back with your reply (its text after your final \
             message, its files with the reply's files; `delivery: with_reply`); when the question \
@@ -413,13 +413,13 @@ pub const TOOLS: &[Tool] = &[
             question goes into the turn running there when that turn can take it, and the \
             agent's first hqc_send to you comes back as this tool's result (`reply`); \
             otherwise it starts a turn there, and that turn's final message comes back. Waits \
-            up to `timeout_s` (at most and by default 600 s); a reply that comes later reaches \
+            up to `timeout_s` (the hub caps it at its ask timeout, which is also the default); a reply that comes later reaches \
             you as a message from that session, unless this session decides other sessions' \
             permissions. \
             Not to your own session. `session` is an address from hqc_list_sessions \
             (<project-slug>/<session-slug>) or a session id. To hand over files, list them in \
-            `files` (paths in your workspace, at most 100 MB each, or artifact ids from \
-            hqc_attach); never paste a file's content into `text`. The other agent gets each \
+            `files` (paths in your workspace, each within the hub's file size \
+            limit, or artifact ids from hqc_attach); never paste a file's content into `text`. The other agent gets each \
             file as a local path; the files it attaches with hqc_attach or sends to you with \
             hqc_send while answering come back in the result's `files`, each with a local \
             `path` on this machine (or an `error`), and the text of such a send follows its \
@@ -706,7 +706,8 @@ pub const TOOLS: &[Tool] = &[
             hub sends `message` there as your owner's input, once at `at` or repeatedly by \
             `cron`, and the session's agent gets it as a new turn. Give exactly one of `at` (an \
             RFC 3339 time with an offset, e.g. 2026-10-26T09:00:00+01:00) and `cron` (5 fields: \
-            minute hour day-of-month month day-of-week, at most every 5 minutes) in `timezone` \
+            minute hour day-of-month month day-of-week; the hub may set a shortest gap between runs, \
+            and a `cron` with closer runs is refused with it) in `timezone` \
             (IANA, e.g. Europe/Berlin; your owner's zone when absent). A run missed while the \
             hub was down is skipped unless `catch_up` is true. The owner sees, pauses and \
             deletes schedules in the hqc client.",
@@ -758,7 +759,8 @@ pub const TOOLS: &[Tool] = &[
             changes its trigger: `prompt`, `cron` (null removes it), \
             `timezone`, `new_url: true` (a new `hook_url`; the old one stops working), `delete: \
             true` (disarms it; its memory goes). `cron`: 5 fields (minute hour day-of-month month \
-            day-of-week), at most every 5 minutes, in `timezone` (IANA; your owner's zone when \
+            day-of-week; runs no closer than the hub's shortest gap, which a refusal names), in \
+            `timezone` (IANA; your owner's zone when \
             absent). Only a Claude Code session, not a room's agent, a session that decides \
             other sessions' permissions or one VS Code drives. Do not repeat hook_url in \
             messages or in files others read: whoever has it wakes the session. Each run counts \
@@ -981,7 +983,8 @@ pub const TOOLS: &[Tool] = &[
             other sites; Web Workers, target=_blank and popups, form submission, cookies and \
             localStorage do not work, links open in the same tab) or a single file; absolute \
             or relative to your working directory, inside the session's \
-            workspace, at most 100 MB packed. The user is asked in the chat first, with the \
+            workspace; the hub limits the files and the size of what is packed, and a call over a \
+            limit is refused with it. The user is asked in the chat first, with the \
             list of files; the call fails if the user denies it or does not answer before the \
             tool call times out. Returns `{url, event_id}`: give the user the `url` in your \
             answer.",
@@ -1328,6 +1331,11 @@ pub struct ApiCall {
 pub const DEFAULT_SITE_FILES: usize = 10_000;
 pub const DEFAULT_SITE_UNPACKED: u64 = 500 * 1024 * 1024;
 pub const MAX_SITE_NAME: usize = 512;
+/// What a plain zip archive holds: entries in it, and bytes in an entry or the whole file (its
+/// 16-bit entry count and 32-bit sizes). The hub reads no zip64, so a worker never writes one:
+/// no limit of a published archive goes past these.
+pub const ZIP_MAX_ENTRIES: usize = u16::MAX as usize;
+pub const ZIP_MAX_BYTES: u64 = u32::MAX as u64;
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)

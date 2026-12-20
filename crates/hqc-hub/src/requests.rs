@@ -772,9 +772,11 @@ pub async fn expiry_loop(app: AppState) {
 
 // ---------------------------------------------------------------- the user's open requests
 
-/// How far along a chain of asks the waiting sessions are looked for. A chain nests at most
-/// [`crate::config::Limits::ask_depth`] asks; asks of separate chains can join into a longer line or
-/// a cycle, which this bounds.
+/// The fewest steps along a chain of asks the waiting sessions are looked for. A chain nests at
+/// most [`crate::config::Limits::ask_depth`] asks and the walk takes at least that many steps, so
+/// it reaches the top of any chain; asks of separate chains can join into a longer line or a
+/// cycle, and this many steps bound the walk when that limit is lower (or the walk, with the
+/// limit off, ends where the sessions repeat).
 const MAX_WAIT_DEPTH: i32 = 8;
 
 #[derive(Debug, sqlx::FromRow)]
@@ -806,7 +808,7 @@ async fn waits(app: &AppState, owner: Uuid) -> anyhow::Result<HashMap<Uuid, Vec<
          ORDER BY w.session_id, min(w.depth), w.waiter",
     )
     .bind(owner)
-    .bind(MAX_WAIT_DEPTH)
+    .bind(i32::from(app.config.limits.ask_depth).max(MAX_WAIT_DEPTH))
     .fetch_all(&app.db)
     .await?;
     let mut m: HashMap<Uuid, Vec<WaitingSession>> = HashMap::new();

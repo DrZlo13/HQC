@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use hqc_proto::event::ArtifactKind;
 use hqc_proto::frame::{FileLimits, McpError};
-use hqc_proto::mcp::{error_code, PublishCall, MAX_SITE_NAME};
+use hqc_proto::mcp::{error_code, PublishCall, MAX_SITE_NAME, ZIP_MAX_BYTES, ZIP_MAX_ENTRIES};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -112,8 +112,31 @@ impl Attacher {
     }
 }
 
+/// The files and the archive size `limits` allow, cut at what a plain zip archive holds (the hub
+/// reads no zip64): the limit of the hub where it is lower, the format's ceiling where the hub's
+/// limit is off or higher.
+fn zip_limits(limits: &FileLimits) -> (usize, u64) {
+    (
+        limits.publish_max_files.min(ZIP_MAX_ENTRIES),
+        limits.max_artifact_bytes.min(ZIP_MAX_BYTES),
+    )
+}
+
+/// Refuses a file that does not fit in a plain zip entry (its size is a 32-bit number), before
+/// anything is written.
+fn check_entry_size(given: &str, rel: &str, len: u64) -> Result<(), McpError> {
+    if len > ZIP_MAX_BYTES {
+        return Err(invalid(format!(
+            "{given}/{rel} is {len} bytes: a published file is at most {ZIP_MAX_BYTES} bytes, \
+             the most a zip entry holds"
+        )));
+    }
+    Ok(())
+}
+
 /// Packs `real` (the canonical path of `given`, inside `roots`) into an archive of at most
-/// `limits.max_artifact_bytes` bytes: a folder with its files (at most `limits.publish_max_files`,
+/// `limits.max_artifact_bytes` bytes (and no more than a plain zip archive holds, see
+/// [`zip_limits`]): a folder with its files (at most `limits.publish_max_files`,
 /// `limits.publish_max_unpacked_bytes` together), or one file under its name.
 pub fn pack(
     roots: &[PathBuf],
@@ -122,6 +145,7 @@ pub fn pack(
     limits: &FileLimits,
 ) -> Result<Packed, McpError> {
     let md = std::fs::metadata(real).map_err(|e| invalid(format!("{given}: {e}")))?;
+    let (max_files, max_archive) = zip_limits(limits);
     let (name, files) = if md.is_dir() {
         let mut files = Vec::new();
         let mut walk = Walk {
@@ -129,6 +153,7 @@ pub fn pack(
             root: real,
             given,
             limits,
+            max_files,
             files: &mut files,
             unpacked: 0,
             stack: vec![real.to_path_buf()],
@@ -150,11 +175,12 @@ pub fn pack(
         if name.is_empty() || name.len() > MAX_SITE_NAME {
             return Err(invalid(format!("{given}: the file's name does not fit")));
         }
+        check_entry_size(given, &name, md.len())?;
         (name.clone(), vec![(name, real.to_path_buf())])
     } else {
         return Err(invalid(format!("{given} is not a regular file or folder")));
     };
-    write_zip(&files, &name, given, limits.max_artifact_bytes)
+    write_zip(&files, &name, given, max_archive)
 }
 
 /// The last component of a canonical path, `site` when it has none.
@@ -171,6 +197,8 @@ struct Walk<'a> {
     root: &'a Path,
     given: &'a str,
     limits: &'a FileLimits,
+    /// `limits.publish_max_files`, cut at what a plain zip archive holds.
+    max_files: usize,
     files: &'a mut Vec<(String, PathBuf)>,
     unpacked: u64,
     /// The canonical folders from the root down to the one being walked.
@@ -245,12 +273,13 @@ impl Walk<'_> {
                 self.dir(&real, &format!("{rel}/"))?;
                 self.stack.pop();
             } else if md.is_file() {
-                if self.files.len() >= self.limits.publish_max_files {
+                if self.files.len() >= self.max_files {
                     return Err(invalid(format!(
                         "{given} has more than {} files",
-                        self.limits.publish_max_files
+                        self.max_files
                     )));
                 }
+                check_entry_size(given, &rel, md.len())?;
                 self.unpacked = self.unpacked.saturating_add(md.len());
                 if self.unpacked > self.limits.publish_max_unpacked_bytes {
                     return Err(invalid(format!(
@@ -315,7 +344,7 @@ fn temp_file() -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
-/// The zip of `files` (sorted), at most `max` bytes.
+/// The zip of `files` (sorted), at most `max` bytes, which is no more than [`ZIP_MAX_BYTES`].
 fn write_zip(
     files: &[(String, PathBuf)],
     name: &str,
@@ -531,6 +560,25 @@ mod tests {
             e.message
         );
         assert!(pack(&roots, &site, "site", &max_bytes(100_000)).is_ok());
+    }
+
+    #[test]
+    fn a_plain_zip_archive_is_the_ceiling_of_an_unlimited_session() {
+        let off = FileLimits {
+            publish_max_files: usize::MAX,
+            max_artifact_bytes: u64::MAX,
+            ..FileLimits::default()
+        };
+        assert_eq!(zip_limits(&off), (65_535, u64::from(u32::MAX)));
+        assert_eq!(zip_limits(&FileLimits::default()), (10_000, 100_000_000));
+        assert!(check_entry_size("site", "a.bin", u64::from(u32::MAX)).is_ok());
+        let e = check_entry_size("site", "a.bin", u64::from(u32::MAX) + 1).unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(
+            e.message.contains("site/a.bin") && e.message.contains("4294967295"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]

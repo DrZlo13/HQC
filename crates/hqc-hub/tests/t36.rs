@@ -815,6 +815,13 @@ async fn worker_uploads_have_an_hourly_budget() {
     assert_eq!(put(&hub, &t, &a, b"xy").await, 201);
     assert_eq!(put(&hub, &t, &a, b"z").await, 429, "nothing left");
 
+    // A file over the whole hour's budget never fits: `413`, not `429 try later`.
+    assert_eq!(
+        put(&hub, &t, &a, b"12345678901").await,
+        413,
+        "11 bytes of 10"
+    );
+
     // An archived session takes no uploads.
     let (_, t2) = hub.enroll("two").await;
     let (mut w2, _) = FakeWorker::online(&hub, &t2, OTHER_PATH).await;

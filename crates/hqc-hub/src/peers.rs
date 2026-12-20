@@ -1871,6 +1871,15 @@ mod tests {
         // The limit is the hub's setting: under a higher one the same chain goes on.
         let further = next_chain(Some(long), false, HOPS + 1).unwrap();
         assert_eq!(further.hops, HOPS + 1);
+        // Off (`u8::MAX`): a chain whose hops have stopped growing still goes on.
+        let last = Chain {
+            hops: u8::MAX,
+            ..further
+        };
+        assert_eq!(
+            next_chain(Some(last), false, u8::MAX).unwrap().hops,
+            u8::MAX
+        );
     }
 
     #[test]

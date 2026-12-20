@@ -790,6 +790,16 @@ async fn runtime_line(
     Ok(())
 }
 
+/// The posts of a conversation that may follow the owner's or a non-member's message: the hub's
+/// hops limit, where `u8::MAX` is the limit turned off (`HQC_PEER_HOPS_PER_CHAIN=off`) — a
+/// chain's hops stop growing there, but a count of posts does not.
+fn posts_limit(hops: u8) -> i64 {
+    match hops {
+        u8::MAX => i64::MAX,
+        m => i64::from(m),
+    }
+}
+
 /// The speaker `s`'s post `post` in conversation `room`, at the end of its turn ([`decide`]): it
 /// wakes the next agent after `s`, with its files, while at most the hub's hops limit
 /// (`peer_hops_per_chain`) of posts follow the owner's or a non-member's last message before it;
@@ -822,12 +832,7 @@ async fn after_post(
     .bind(since)
     .fetch_one(&app.db)
     .await?;
-    // `u8::MAX` is the limit turned off (`HQC_PEER_HOPS_PER_CHAIN=off`): a chain's hops stop
-    // growing there, but this count of posts does not.
-    let max = match app.config.limits.peer_hops_per_chain {
-        u8::MAX => i64::MAX,
-        m => i64::from(m),
-    };
+    let max = posts_limit(app.config.limits.peer_hops_per_chain);
     if n > max {
         let whose = match sender {
             Some(from) => format!("{from}'s"),
@@ -1312,7 +1317,7 @@ pub(crate) fn turn_chain(session_id: Uuid, input: &EventRow) -> Chain {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_name, escape};
+    use super::{clean_name, escape, posts_limit};
 
     #[test]
     fn escapes_the_mark_in_any_case() {
@@ -1326,5 +1331,12 @@ mod tests {
     fn a_name_has_no_hub_character() {
         assert_eq!(clean_name("  Opt\u{3000}imist \n "), "Opt imist");
         assert_eq!(clean_name("a|b[c]d\"e"), "a b c d e");
+    }
+
+    #[test]
+    fn the_posts_limit_follows_the_hops_limit() {
+        assert_eq!(posts_limit(20), 20);
+        assert_eq!(posts_limit(254), 254);
+        assert_eq!(posts_limit(u8::MAX), i64::MAX, "off");
     }
 }

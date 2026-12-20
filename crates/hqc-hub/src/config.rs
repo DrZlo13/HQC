@@ -685,7 +685,8 @@ impl Config {
     /// `HQC_ARTIFACT_DIR`, `HQC_ARTIFACT_PUBLIC_BASE`, `HQC_ARTIFACT_KEY`,
     /// `HQC_ARTIFACT_RETENTION_DAYS`, `HQC_PUBLISH_BASE`, `HQC_PUBLIC_ORIGINS`,
     /// `HQC_CLIENT_IP_HEADER`, `HQC_MIRROR_SESSIONS_PER_DAY`, `HQC_PEER_MESSAGES_PER_CHAIN`,
-    /// `HQC_PEER_HOPS_PER_CHAIN`, `HQC_LIMIT_NOTICE_PERCENT`, `HQC_MCP_CALLS_PER_SESSION_MIN`,
+    /// `HQC_PEER_HOPS_PER_CHAIN`, `HQC_SPAWNS_PER_CHAIN`, `HQC_SPAWNS_PER_HOUR`,
+    /// `HQC_LIMIT_NOTICE_PERCENT`, `HQC_MCP_CALLS_PER_SESSION_MIN`,
     /// `HQC_MCP_CALLS_PER_WORKER_MIN`, `HQC_SEARCHES_PER_OWNER_MIN`, `HQC_SEARCH_CONCURRENCY`,
     /// `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`, `HQC_ASR_MODEL`, `HQC_ASR_KEY`.
     pub fn from_env() -> anyhow::Result<Self> {
@@ -1134,7 +1135,9 @@ AAAA
         assert_eq!(from(Some("0")).unwrap(), i64::MAX);
         let e = from(Some("-3")).unwrap_err().to_string();
         assert!(e.contains("HQC_SPAWNS_PER_CHAIN"), "{e}");
-        assert_eq!(Limits::default().spawns_per_hour, DEFAULT_SPAWNS_PER_HOUR);
+        let hour = |v| count_limit_from("HQC_SPAWNS_PER_HOUR", DEFAULT_SPAWNS_PER_HOUR, v);
+        assert_eq!(hour(None).unwrap(), 20);
+        assert_eq!(hour(Some("OFF")).unwrap(), i64::MAX);
     }
 
     #[test]

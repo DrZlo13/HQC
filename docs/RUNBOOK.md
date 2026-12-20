@@ -70,6 +70,13 @@ createdb hqc
 `crates/hqc-hub/migrations`, table `_sqlx_migrations`). There is no separate command;
 `sqlx-cli` is not needed. Before upgrading the hub, back up: `pg_dump -Fc hqc > hqc-$(date +%F).dump`.
 
+Upgrading to SPEC 0.370 (no provider allowlist on workers): upgrade the workers before the hub,
+or together with it. The new hub gives a provider session only to a worker that runs any
+provider; an older worker gets `422 provider_not_allowed` ("too old to run a model provider")
+for a new provider session, a switch to a provider, a room agent on one, `hqc_spawn` onto it and
+a move to it. A provider session it already had was allowed by its `worker.toml` when it was
+made, and keeps running there as before.
+
 ### 1.2 Hub environment variables
 
 The hub is configured by environment variables only; it takes a single command-line argument,
@@ -1101,6 +1108,10 @@ api_key = "..."                             # stays on this machine; sent only t
 - The key goes only to a provider with both this name and this `base_url`: a provider renamed or
   pointed elsewhere in Settings runs without it. Without a key the agent gets a placeholder
   token, and an endpoint that needs a key answers with its own auth error in the chat.
+- A session on a provider gets none of the worker's own `ANTHROPIC_*` variables (a gateway's
+  `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_CUSTOM_HEADERS` included), nor its Claude OAuth tokens,
+  client certificate or `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`/`_FOUNDRY`: the hub names the URL,
+  so only the key above goes there. A live card's script of such a session gets none either.
 
 - A key from Vaultwarden needs [`rbw`](https://github.com/doy/rbw) 1.15 or newer, signed in, on
   the worker's `PATH`; `vault = true` is not needed (it gates only the `hqc_secret` card). The

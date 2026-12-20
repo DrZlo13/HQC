@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::{
     app::AppState,
     auth::CurrentUser,
-    db::{self, ProviderFields, ProviderRow, WorkerRow},
+    db::{self, ProviderFields, ProviderRow, SessionRow, WorkerRow},
     error::{ApiError, ApiResult},
 };
 
@@ -246,11 +246,35 @@ fn json_error(m: &str) -> serde_json::Value {
     serde_json::json!({"models": [], "error": m})
 }
 
-/// Provider `id` may run sessions of `owner`: it is the owner's. Any worker runs it (SPEC
-/// 0.370).
-pub async fn check(app: &AppState, owner: Uuid, id: Uuid) -> ApiResult<()> {
+/// Provider `id` may run sessions of `owner` on `worker`: it is the owner's, and the worker runs
+/// any provider (`capabilities.claude_code.providers`, SPEC 0.370). A worker from before would
+/// run the session on Claude Code's own endpoint unless its `worker.toml` allowed the provider,
+/// so the agent's context would go to the subscription instead of the provider: refused.
+pub async fn check(app: &AppState, owner: Uuid, worker: &WorkerRow, id: Uuid) -> ApiResult<()> {
     match db::provider(&app.db, id).await? {
-        Some(p) if p.owner_id == owner => Ok(()),
-        _ => Err(bad("unknown provider")),
+        Some(p) if p.owner_id == owner => {}
+        _ => return Err(bad("unknown provider")),
     }
+    if worker.capabilities["claude_code"]["providers"] != true {
+        return Err(ApiError::Unprocessable(
+            "provider_not_allowed",
+            format!(
+                "worker {} is too old to run a model provider: update it",
+                worker.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// [`check`] for a session's owner and worker.
+pub async fn check_for_session(app: &AppState, s: &SessionRow, id: Uuid) -> ApiResult<()> {
+    let worker = match s.worker_id {
+        Some(w) => db::worker(&app.db, w).await?,
+        None => None,
+    };
+    let Some(worker) = worker else {
+        return Err(bad("the session has no worker to run a provider"));
+    };
+    check(app, s.owner_id, &worker, id).await
 }

@@ -549,7 +549,7 @@ async fn spawn_on_codex_and_an_acp_agent() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let mut w = FakeWorker::connect(&hub, &t).await.expect("worker connect");
-    let capabilities = json!({"claude_code": {"version": "2.1.307"},
+    let capabilities = json!({"claude_code": {"version": "2.1.307", "providers": true},
         "codex": {"version": "0.172.0", "signed_in": true, "models": []},
         "acp_agents": [{"name": "agy", "version": "1.5.22"}]});
     w.hello_with(WS_PATH, hub.boot_id, json!({"capabilities": capabilities}))

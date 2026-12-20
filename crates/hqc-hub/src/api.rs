@@ -1600,7 +1600,7 @@ pub(crate) async fn session_place<'b>(
     };
     check_runtime(&worker, b)?;
     if let Some(p) = b.provider_id {
-        crate::providers::check(app, owner, p).await?;
+        crate::providers::check(app, owner, &worker, p).await?;
     }
     let approver = match &b.approver {
         Some(a) => {
@@ -1887,7 +1887,7 @@ pub async fn new_room(
     for (req, _) in &agents[1..] {
         check_runtime(&worker, req)?;
         if let Some(p) = req.provider_id {
-            crate::providers::check(app, owner, p).await?;
+            crate::providers::check(app, owner, &worker, p).await?;
         }
     }
     let id = db::create_room(&app.db, project.id, owner, title.as_deref(), b.mode, spawn).await?;
@@ -2117,7 +2117,7 @@ pub async fn patch_session(
     }
     if let Some(p) = b.provider_id {
         if let Some(p) = p {
-            crate::providers::check(&app, s.owner_id, p).await?;
+            crate::providers::check_for_session(&app, &s, p).await?;
         }
         if p != s.provider_id {
             db::set_session_provider(&app.db, id, p).await?;

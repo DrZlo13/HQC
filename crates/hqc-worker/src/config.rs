@@ -1532,7 +1532,10 @@ impl Config {
     pub fn provider(&self, p: &hqc_proto::frame::Provider) -> Result<SessionProvider, String> {
         let base_url = p.base_url.trim_end_matches('/');
         if !valid_base_url(base_url) {
-            return Err(format!("{:?} is not an http(s) URL", p.base_url));
+            return Err(format!(
+                "{:?} is not an http(s) URL with a host and no password",
+                p.base_url
+            ));
         }
         if !valid_model(&p.model) {
             return Err(format!("{:?} is not a model name", p.model));
@@ -1720,13 +1723,19 @@ impl Config {
     }
 }
 
-/// `^[A-Za-z0-9._:-]{1,64}$` without a leading `-` (the hub checks the same, SPEC §20).
-/// An http(s) URL without whitespace or control characters: a provider's `base_url`.
+/// A provider's `base_url`: an http(s) URL with a host and no user or password, without
+/// whitespace or control characters (as `provider.probe` takes one).
 fn valid_base_url(u: &str) -> bool {
-    (u.starts_with("http://") || u.starts_with("https://"))
-        && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+    !u.chars().any(|c| c.is_whitespace() || c.is_control())
+        && reqwest::Url::parse(u).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some_and(|h| !h.is_empty())
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
 }
 
+/// `^[A-Za-z0-9._:-]{1,64}$` without a leading `-` (the hub checks the same, SPEC §20).
 pub(crate) fn valid_model(m: &str) -> bool {
     (1..=64).contains(&m.len())
         && !m.starts_with('-')
@@ -2246,11 +2255,14 @@ environment = "lab"
         std::fs::create_dir_all(dir.path().join("ws")).unwrap();
         let c = Config::parse(&format!(
             "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\n\
-             [providers.zai]\nbase_url = \"https://api.z.ai/api/anthropic/\"\napi_key = \"sk-zai-secret\"\n",
+             [providers.zai]\nbase_url = \"https://api.z.ai/api/anthropic/\"\napi_key = \"sk-zai-secret\"\n\
+             [providers.kimi]\nbase_url = \"https://api.kimi.example/anthropic\"\n\
+             api_key = {{ vault = \"kimi key\" }}\n",
             dir.path().display().to_string(),
         ))
         .unwrap();
-        assert_eq!(c.providers[0].base_url, "https://api.z.ai/api/anthropic");
+        let zai = c.providers.iter().find(|p| p.name == "zai").unwrap();
+        assert_eq!(zai.base_url, "https://api.z.ai/api/anthropic");
         assert!(!format!("{c:?}").contains("sk-zai-secret"));
 
         let described = |name: &str, base_url: &str| hqc_proto::frame::Provider {
@@ -2275,10 +2287,19 @@ environment = "lab"
         s.provider = Some(described("zai", "https://api.z.ai/api/anthropic/"));
         let p = c.check_start(&s).unwrap().provider.unwrap();
         assert_eq!(p.api_key.unwrap().expose(), "sk-zai-secret");
-        // The same name at another URL runs without the key; so does the URL under another name.
+        // A key in Vaultwarden goes the same way: the entry, to be read at the start.
+        s.provider = Some(described("kimi", "https://api.kimi.example/anthropic"));
+        let p = c.check_start(&s).unwrap().provider.unwrap();
+        assert!(p.api_key.is_none());
+        assert_eq!(p.api_key_vault.unwrap().entry, "kimi key");
+        // The same name at another URL runs without the key, a plain one or a Vaultwarden one;
+        // so does the URL under another name.
         for (name, url) in [
             ("zai", "http://evil.example/anthropic"),
             ("other", "https://api.z.ai/api/anthropic"),
+            ("kimi", "http://evil.example/anthropic"),
+            ("other", "https://api.kimi.example/anthropic"),
+            ("zai", "https://api.kimi.example/anthropic"),
         ] {
             s.provider = Some(described(name, url));
             let spec = c.check_start(&s).unwrap();
@@ -2299,6 +2320,8 @@ environment = "lab"
             ),
             ("qwen", "file:///etc/passwd", "not an http(s) URL"),
             ("qwen", "http://a b", "not an http(s) URL"),
+            ("qwen", "http://", "not an http(s) URL"),
+            ("qwen", "https://user:pw@10.0.0.2", "not an http(s) URL"),
         ] {
             s.provider = Some(hqc_proto::frame::Provider {
                 model: model.into(),
@@ -2315,6 +2338,7 @@ environment = "lab"
         for bad in [
             "[providers.\"a b\"]\nbase_url = \"http://x\"\n",
             "[providers.x]\nbase_url = \"ftp://x\"\n",
+            "[providers.x]\nbase_url = \"http://\"\n",
             "[providers.x]\nbase_url = \"http://x\"\nkey = \"k\"\n",
             "[providers.x]\napi_key = \"k\"\n",
         ] {

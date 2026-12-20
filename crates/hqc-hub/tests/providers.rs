@@ -203,3 +203,66 @@ async fn a_session_runs_on_any_provider_of_its_owner() {
     assert_eq!(s, 400, "{v}");
     hub.finish().await;
 }
+
+/// SPEC 0.370: a worker from before (no `capabilities.claude_code.providers`) would run a
+/// provider its `worker.toml` does not allow on the subscription instead, so the hub gives it no
+/// provider session: neither a new one, nor a switch, nor a room's agent; a session on a provider
+/// it already has runs only once the worker is updated.
+#[tokio::test]
+async fn a_worker_too_old_to_run_any_provider_gets_no_provider_session() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let mut w = FakeWorker::connect(&hub, &token)
+        .await
+        .expect("worker connect");
+    w.hello_with(
+        WS_PATH,
+        hub.boot_id,
+        json!({"capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": []},
+               "providers": ["qwen-local"]}),
+    )
+    .await;
+    let pid = hub.personal_project().await;
+    let (s, v) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
+    assert_eq!(s, 201, "{v}");
+    let (_, p) = hub.post("/api/providers", qwen()).await;
+    let project = hub.personal_project().await;
+    let too_old = |(s, v): (u16, Value)| {
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (422, Some("provider_not_allowed")),
+            "{v}"
+        );
+        assert!(v["message"].as_str().unwrap().contains("update it"), "{v}");
+    };
+    too_old(
+        hub.post(
+            &format!("/api/projects/{project}/sessions"),
+            json!({"title": "qwen", "provider_id": p["id"]}),
+        )
+        .await,
+    );
+    too_old(
+        hub.post(
+            &format!("/api/projects/{project}/rooms"),
+            json!({"mode": "council", "agents": [{"model": "opus"}, {"provider_id": p["id"]}]}),
+        )
+        .await,
+    );
+    let (s, v) = hub
+        .post(
+            &format!("/api/projects/{project}/sessions"),
+            json!({"title": "plain"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    too_old(
+        hub.patch(
+            &format!("/api/sessions/{sid}"),
+            json!({"provider_id": p["id"]}),
+        )
+        .await,
+    );
+    hub.finish().await;
+}

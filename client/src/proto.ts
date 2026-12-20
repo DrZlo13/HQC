@@ -2178,8 +2178,8 @@ export interface ProviderRef {
   label: string;
 }
 
-/** A model provider of the owner (SPEC §3 Provider, since 0.144): `GET /api/providers`.
- *  `workers`: the owner's workers whose `worker.toml` allows it. */
+/** A model provider of the owner (SPEC §3 Provider, since 0.144): `GET /api/providers`. Any
+ *  worker runs it (SPEC 0.370). */
 export interface ModelProvider {
   id: Uuid;
   name: string;

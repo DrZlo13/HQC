@@ -567,19 +567,30 @@ async fn a_card_script_gets_the_anthropic_credentials_only_off_a_provider() {
 }
 
 /// The list of credentials dropped for a provider session, the agent's own: the worker's Anthropic
-/// ones go, the rest stays.
+/// ones go — every `ANTHROPIC_*`, a gateway's headers and client certificate among them (SPEC
+/// 0.370) —, the rest stays.
 #[test]
 fn a_provider_session_script_gets_no_anthropic_credentials() {
     let mut env: Vec<(String, String)> = [
         ("ANTHROPIC_API_KEY", "a"),
+        ("ANTHROPIC_AUTH_TOKEN", "gw"),
+        ("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Key: k"),
+        ("ANTHROPIC_BASE_URL", "http://gw.local"),
         ("CLAUDE_CODE_OAUTH_TOKEN", "b"),
+        ("CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "r"),
+        ("CLAUDE_CODE_CLIENT_CERT", "/c.pem"),
+        ("CLAUDE_CODE_CLIENT_KEY", "/k.pem"),
+        ("CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "p"),
+        ("CLAUDE_CODE_USE_BEDROCK", "1"),
+        ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "8000"),
         ("PATH", "/bin"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
     crate::adapter::claude_code::drop_provider_credentials(&mut env);
-    assert_eq!(env, [("PATH".to_string(), "/bin".to_string())]);
+    let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["CLAUDE_CODE_MAX_OUTPUT_TOKENS", "PATH"]);
 }
 
 /// SPEC 0.321: the shell of a live card's script is its session's proof for `hqc-mcp` while it

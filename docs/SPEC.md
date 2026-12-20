@@ -11831,7 +11831,7 @@ auth error). §4 `provider_refused` stays only for a description the worker cann
 that is not a model name, a `base_url` that is not http(s)). §5.4 `hello.providers`, §6 the
 provider object's `workers[]`, `422 provider_not_allowed` (on creating or patching a session, a
 room's agents, a move to another worker) and `name` of `POST /api/providers/probe` (taken,
-ignored) are gone; hub migration `0083` drops `workers.providers`. §7 `hqc_spawn` and `hqc_room`
+ignored) are gone; hub migration `0084` drops `workers.providers`. §7 `hqc_spawn` and `hqc_room`
 pass the caller's provider on to any machine. §6 client: the Providers list shows no workers and
 no `worker.toml` line, and the model menus offer every provider. §8.1 the CLI's variables and the
 worker's own Anthropic credentials left out are unchanged; §2.1, §3 Provider, §19 say so.

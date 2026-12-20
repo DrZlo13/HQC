@@ -83,7 +83,7 @@ export function NewRoom({
   // As for a new session: the one picked, else the project's default, else its first.
   const draft = { projectId, ...chosen };
   const ws = app.newSessionWorkspace(draft);
-  // The providers its worker allows, in each agent's model menu.
+  // The providers, in each agent's model menu once there is a worker.
   const workerId = app.workspaces.get(projectId)?.find((w) => w.id === ws)?.worker_id;
   const providers = app.providersFor(workerId);
   // Codex and the ACP agents of that worker, as a new session's Agent chip offers them.

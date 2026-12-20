@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.369, 2026-12-18. Status: the architecture agreed after six reviews and a survey of
+Version 0.370, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -155,6 +155,11 @@ chain's permission cap (T39, T40), which held a turn one session started in anot
 mode up the chain. Everyone runs in `auto`, so it held nothing there, while it cost a mode switch
 per turn, restarts of ACP agents and a second set of rules for joining a turn.
 
+Cut in 0.370: the worker's allowlist of model providers (`[providers.<name>]` naming each one a
+session may run on, §14). It kept a compromised hub from sending an agent's context to a URL of
+its choosing, which such a hub already does through the agent. A provider's key still goes only
+to the `base_url` its `worker.toml` entry names.
+
 Cut in 0.337, as there is no second person on a hub to hold off: restricted sessions, foreign
 sessions and `allow_foreign_sessions`, the hub's checks that a session runs on its owner's
 worker, and the planned grants (§11).
@@ -272,7 +277,7 @@ and the two differ.
 
 ### Worker
 `owner_id`, `name`, `os`, `token_hash`, `status` (online/offline), `last_seen`,
-`protocol_version`, `boot_id` (from the last `hello`, §5.2), `capabilities` (`claude_code: {version, sessions_registry?, moves?, login?}`, `codex?: {version, signed_in, models[]}` (since 0.266, §8.6), `acp_agents[{name,
+`protocol_version`, `boot_id` (from the last `hello`, §5.2), `capabilities` (`claude_code: {version, sessions_registry?, moves?, login?, providers?}`, `codex?: {version, signed_in, models[]}` (since 0.266, §8.6), `acp_agents[{name,
 version, load_session, resume, image, config?}]` (since 0.266) — the result of each agent's `initialize`
 when the worker starts (the `environments` a worker before 0.338 sends in either are ignored); `config` (since 0.281) is not the worker's: the hub keeps there what the
 agent offered for its model and thinking level in its last session on this worker
@@ -341,17 +346,16 @@ project keeps at most 100. The personal project has them too.
 Since 0.144 (iteration 5): a model provider of a user, an Anthropic-compatible endpoint
 (`<base_url>/v1/messages`) with one model behind it: a local model behind a proxy such as
 gpu-arbiter, a GLM at z.ai, an Anthropic API key. `owner_id`, `name` (letters, digits, `-` and
-`_`, unique per owner; the `[providers.<name>]` a worker allows, §14), `label` (shown in the model
+`_`, unique per owner; the `[providers.<name>]` that holds a worker's key for it, §14), `label` (shown in the model
 menus), `base_url` (`http://` or `https://`, stored without a trailing `/`), `model` (every model
 name of the runtime goes to it), `context_tokens?` (the model's window, for the runtime's
 compaction; absent — the runtime's own assumption), `created_at`, `updated_at`; hub migration
 `0043`. Nothing in it is secret: a key, if the endpoint needs one, is only in the worker's
 `worker.toml`. A session's `provider_id` (nullable) names the provider its agent runs on; null —
 the runtime's own endpoint and `model`. The hub keeps a provider in use (`409 provider_in_use`
-on delete) and hands its description to the worker in `session.start.provider` (§5.3); the
-worker runs it only if its `worker.toml` allows the name with the same `base_url` (§14), since an
-endpoint sees the agent's whole context and decides its tool calls. The worker's `providers[]`
-from `hello` (§5.4) are the names it allows.
+on delete) and hands its description to the worker in `session.start.provider` (§5.3); any
+worker runs it (since 0.370; from 0.144 only one whose `worker.toml` allowed the name with the
+same `base_url`), with the key its `worker.toml` has for that name and `base_url`, if any (§14).
 
 ### Workspace
 `project_id`, `worker_id`, `path`, `label`, `environment` (a name; a display of the binding
@@ -873,7 +877,7 @@ the client renders only them. The "source" column is the component that produces
 | `transcript_not_dropped` | hub | since 0.340: after a move to another worker the old worker did not delete its copy of the conversation (changed or held since it was handed over, the worker restarted or did not answer in 30 s), or after a failed move the new worker did not delete the copy it had taken in; `text` names the worker, the path and why. The hub does not try again: the owner deletes the copy (§8.1) |
 | `session_released` | hub | the session was continued or opened outside hqc (VS Code, `claude` in a terminal): the worker stopped the agent at once, interrupting a turn in progress (since 0.30), `pending` inputs became `failed`; field `reason`: `vscode_open` — a live foreign process holds the transcript, `foreign_write` — the file was written from outside (§9.3) |
 | `session_forked` | worker (mirror) | a fork in the transcript: the writer continued from an earlier record, and the other line's turns did not get into its context; fields `at_uuid` (the record with two lines), `branch_from` (`vscode` \| `hqc` — who started the new line), `orphaned_turns` (turns in the other line). The client draws it as a line with a warning (§9.3) |
-| `provider_refused` | worker (adapter) | since 0.144: `session.start.provider` names a provider this worker's `worker.toml` does not allow, or allows with another `base_url`; the agent starts on the runtime's own endpoint, and the text says which (§8.1, §14) |
+| `provider_refused` | worker (adapter) | since 0.144: `session.start.provider` cannot be run: since 0.370 only a `model` that is not a model name or a `base_url` that is not http(s) (the hub refuses both already; until 0.369 also a provider the worker's `worker.toml` did not allow); the agent starts on the runtime's own endpoint, and the text says why (§8.1, §14) |
 | `secret_given` | hub | since 0.147: a secret or an ssh key reached the session's agent (`POST /api/sessions/{id}/secrets`, `hqc_ssh_keygen`, §6, §7): the text names it and a key's fingerprint, never the value |
 | `secret_shared` | hub | since 0.346: the agent made a secret and handed it to the owner (`hqc_share_secret`, §7): the text names it, `shared_secret {secret_id, name, purpose}` gives the card its id and what it is for, never the value (§6) |
 | `trigger_run_dropped` | hub | since 0.354: a wake of the session's trigger came with the owner's runs per hour of schedules and triggers used up (§16, §20); no run starts and the wake is not kept. At most one such line per trigger and hour: the wakes dropped after it in the hour are dropped without one |
@@ -1328,9 +1332,10 @@ MCP calls (worker → hub → worker):
   session's feed has an `agent.message`, absent otherwise: the runtime should have a transcript
   to resume (§8.1 `transcript_missing`); `provider` (since 0.144) — {name, base_url, model,
   context_tokens?} of the session's provider (§3 Provider), absent without one; the worker runs
-  it only if `[providers.<name>]` of its `worker.toml` has the same `base_url` (a trailing `/`
-  does not count), and otherwise starts the agent without it and writes `system
-  provider_refused` (§4, §8.1); `browser` (since 0.148) — `true` when the owner gave the session
+  it as described (since 0.370), with the key of `[providers.<name>]` of its `worker.toml` only
+  when that entry has the same `base_url` (a trailing `/` does not count), else without a key; a
+  `model` that is not a model name or a `base_url` that is not http(s) it does not run: it starts
+  the agent without the provider and writes `system provider_refused` (§4, §8.1); `browser` (since 0.148) — `true` when the owner gave the session
   their browser: the worker runs Claude Code with `--chrome` only if its `worker.toml` has
   `browser = true`, and otherwise starts the
   agent with `--no-chrome` and writes `system browser_refused` (§4, §8.1, §14); absent — off;
@@ -1890,10 +1895,12 @@ MCP calls (worker → hub → worker):
 
 ### 5.4 Worker → hub frames
 - `hello` {protocol_version, boot_id, capabilities, environments[], env_bindings[],
-  allowed_roots[], local_models[], providers[]?,
+  allowed_roots[], local_models[],
   session_secrets?, browser?, machine_id?, worktrees[]?}
-  — `providers` (since 0.144): the names of the `[providers.*]` its `worker.toml` allows, never
-  a `base_url` or a key; absent — none; `session_secrets` (since 0.147): `true` when its
+  — `providers` (0.144 to 0.369, the names a worker allowed) is gone, and a hub ignores it from
+  an older worker; instead `capabilities.claude_code.providers: true` (since 0.370) says the
+  worker runs any provider, and the hub gives a provider session only to such a worker (§6
+  `422 provider_not_allowed`); `session_secrets` (since 0.147): `true` when its
   `worker.toml` has `session_secrets = true` (§14), absent — false; `browser` (since 0.148): `true`
   when its `worker.toml` has `browser = true` (§14), absent — false; `boot_id`: a uuid, new on every start of the worker process, the same in every `hello`
   of that process (§5.2, §17.3); `machine_id` — the machine fingerprint (since 0.23, §5.1). `capabilities` — `{claude_code?: {version,
@@ -2419,8 +2426,11 @@ the rest is marked "later"):
   `permission_mode` (since 0.42, T38): `ask` | `auto` | `allow_all` (since 0.129; anything else:
   `422`, the body cannot be read); absent — the worker's default. `PATCH /api/sessions/{id}` {title?, auto_approve?, permission_mode?, approver?, model?, provider_id?}:
   `provider_id` (since 0.144) — absent: unchanged, `null`: the runtime's own endpoint; a provider
-  of the session's owner that the session's worker allows (its last `hello.providers`), else
-  `400` (not the owner's) or `422 provider_not_allowed`, both on creation too; a change restarts a
+  of the session's owner, else `400`, on creation too; a worker without
+  `capabilities.claude_code.providers` (from before 0.370, §5.4) gets `422 provider_not_allowed`
+  ("too old to run a model provider"), since it would run a provider its `worker.toml` does not
+  allow on the subscription (until 0.369 the same code was for a provider the worker's last
+  `hello.providers` did not name); a change restarts a
   running agent (`session.kill`, then `session.start` with the new description, the transcript
   resumed), a stopped one starts on it; a session on a provider keeps the provider's model,
   `session.model` does not reach its runtime; `permission_mode: auto` for a session with a
@@ -2446,11 +2456,12 @@ the rest is marked "later"):
   /api/providers/{id}` (§3 Provider; `PATCH` replaces every field; `409 provider_exists` for a
   name the owner has, `409 provider_in_use` on deleting one sessions run on): {name, label,
   base_url, model, context_tokens?} (`context_tokens` 1000 to 10 000 000); a provider object has
-  `workers[]`, the owner's workers whose last `hello` allowed it.
-  `POST /api/providers/probe {base_url, name?}` (since 0.236) → `{models[{id, context_tokens?}],
+  no `workers[]` since 0.370.
+  `POST /api/providers/probe {base_url}` (since 0.236) → `{models[{id, context_tokens?}],
   error?, worker_id?}`: what the endpoint lists, as one of the owner's online workers reads it
-  (`provider.probe`, §5.3), a worker that allows `name` first, then the others until one answers
-  with models; `409 worker_offline` when none is online. The client's provider form starts with
+  (`provider.probe`, §5.3), each in turn until one answers with models (`name`, which picked a
+  worker that allowed it first until 0.369, is taken and ignored); `409 worker_offline` when none
+  is online. The client's provider form starts with
   the base URL and fills from it the model (a list it can type over), the context window, the
   name and the label, each only while the owner has not edited it.
   Remote MCP servers (since 0.235, `docs/ITERATION-7.md`): `GET/POST /api/mcp/servers`
@@ -2644,8 +2655,8 @@ the rest is marked "later"):
   `system_prompt` is at most 32 KiB (`400` otherwise: the worker passes it to the CLI as one
   argument, and Linux refuses an argument over 128 KiB), a NUL in it replaced as in a title.
   Checked as `POST .../sessions` checks a session before anything is stored: the owner's
-  project, each model, each provider (the owner's, else `400`; one the workspace's worker
-  allows, else `422 provider_not_allowed`), since 0.327 each agent's `runtime` and `acp_agent`
+  project, each model, each provider (the owner's, else `400`; a worker too old to run one, else
+  `422 provider_not_allowed`), since 0.327 each agent's `runtime` and `acp_agent`
   (absent: Claude Code; `acp` with an ACP agent or `codex` the workspace's worker named, else
   `422 acp_agent_unavailable` — whose message lists the agents it has — or `codex_unavailable`; a provider
   with either, or `acp_agent` without `acp`, `400`), the title and each agent's `name` (as a title), the workspace (`workspace_id`, else the project's default;
@@ -2950,8 +2961,8 @@ the rest is marked "later"):
   overwrites nor takes it; more than one there is `409 unavailable` with their number);
   `409 no_space` (the new worker's free space is less than the file);
   `409 exists` (another session of the owner runs this conversation on either worker); `409 moving`
-  (a move of the session is under way); `422 provider_not_allowed` (the session's model provider,
-  §3, is not allowed on the new worker); `429 worker_busy`, `504 worker_timeout`. A subagent or a
+  (a move of the session is under way); `422 provider_not_allowed` (the session is on a model
+  provider, §3, and the new worker is too old to run one, §5.4); `429 worker_busy`, `504 worker_timeout`. A subagent or a
   background command does not refuse it: they end with the agent's process, and the agent is told
   so. The window below and `hqc_move` with `worker` (§7) start it.
   The client offers it as "Move to
@@ -3364,18 +3375,17 @@ adds it. A change reads the hub's list first and sends it whole with the one cha
 /api/me`), as the quick messages' editor does: a rename finds its name there, a delete of a name
 already gone sends nothing, and a refusal of the hub shows under the list. With no name a line
 says what one is. Then "Providers" lists the user's providers (§3 Provider): a row is the label,
-the model and the workers that allow it ("on <worker>", or in amber "on no worker yet"); opened,
-`model · base_url` in full, the workers that allow it or the `[providers.<name>] base_url = "…"`
-line a `worker.toml` needs when none does, and Edit, Clone and Delete; with no provider a line
-says what one is. Clone opens the form of a new provider in the opened row, filled from it (the
-key stays in the workers' `worker.toml`, the hub has none): the URL, the model and the context
-window, the name and the label as a copy's, which follow another model picked; the URL is read at
-once, by a worker that allows the source first, for the model list. The model menus of a session
+the label and the model (since 0.370 no workers: every worker runs it); opened, `model ·
+base_url` in full, and Edit, Clone and Delete; with no provider a line says what one is. Clone
+opens the form of a new provider in the opened row, filled from it (a key stays in the workers'
+`worker.toml`, the hub has none): the URL, the model and the context window, the name and the
+label as a copy's, which follow another model picked; the URL is read at once for the model
+list. The model menus of a session
 (the new session's model chip and the chat header's model pill) list, below the Claude models
 (Claude Code's default; since 0.206 a family each — Opus, Sonnet, Haiku, Fable — whose item picks
 its alias and whose submenu holds its versions, the versions since 0.168; then, since 0.358, a
 name each of the user's `models` (§3 User) as typed, and "Another model…"), the
-providers its worker allows; picking one in a chat asks once ("The agent restarts on …"), and a
+owner's providers (since 0.370 all of them, once the session has a workspace's worker); picking one in a chat asks once ("The agent restarts on …"), and a
 Claude model picked there leaves the provider in the same `PATCH`; a provider session's chat
 header names the provider instead of the model and shows no cost, which the CLI computes at a
 made-up rate for a model it does not know. This device (since 0.240): "Web search" (since 0.142)
@@ -5324,11 +5334,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   hour (§20, `limit_exceeded`). A worker that is offline gets the session when it connects,
   as for the API.
   Since 0.144: `hqc_spawn(project, workspace?, runtime?, model?, provider?, prompt, isolation?,
-  branch?)`: `provider` — a provider of the owner by its name (§3 Provider), which the new
-  session's worker must allow (else `invalid_args`, as for an unknown name or `model` and
-  `provider` together); without `model` and `provider` the new session takes the caller's model
-  and the caller's provider, and with a workspace whose machine does not allow that provider it
-  runs on the runtime's own endpoint instead of failing the call. So an agent hands a part of its
+  branch?)`: `provider` — a provider of the owner by its name (§3 Provider; an unknown name, or
+  `model` and `provider` together, is `invalid_args`, and so is a workspace whose machine is too
+  old to run a provider, §6); without `model` and `provider` the new session takes the caller's
+  model and the caller's provider, on any machine that runs providers (since 0.370). So an agent hands a part of its
   work to another model as a session of its own (a subagent of a process runs on that process's
   endpoint, §8.1).
   Since 0.61 (T47): `hqc_spawn(project, workspace?, runtime?, model?, prompt, isolation?,
@@ -5381,9 +5390,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `hqc_spawn`; `mode` `conversation` (absent) or `council`; `agents` (at least one) each
   `{name?, model?, provider?, prompt?, runtime?, acp_agent?}`, `prompt` its system prompt (as `system_prompt` of the
   API), `model` and `provider` as for `hqc_spawn` (both: `invalid_args`; neither: the caller's
-  model and provider, since 0.343 only from a caller on Claude Code, else Claude Code's default;
-  a workspace whose machine does not allow that provider runs them on the runtime's own
-  endpoint); since 0.327 `runtime` `claude_code` (absent), `acp` with `acp_agent` or `codex`,
+  model and provider, since 0.343 only from a caller on Claude Code, else Claude Code's
+  default); since 0.327 `runtime` `claude_code` (absent), `acp` with `acp_agent` or `codex`,
   checked as the API checks it (another value, or `provider` with `acp` or `codex`:
   `invalid_args`; since 0.343 `hqc_spawn` starts either as well, §7.1.1), and an agent on `acp`
   or `codex` takes only its own `model`, never the caller's model or provider; the agents'
@@ -5633,8 +5641,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   session's own is no move across; no worker of that name or id is `not_found`, a name two workers
   carry `invalid_args` naming their ids. `path` is a folder there, which must exist (none is made).
   Such a move never goes at once: after the refusals of the endpoint with `worker_id` (§6), its
-  `409 moving` among them (`unavailable` with the reason; a provider the new worker does not allow
-  and a busy or silent worker too), the call waits for the owner's card as above, whose description
+  `409 moving` among them (`unavailable` with the reason; a provider the new worker is too old to
+  run and a busy or silent worker too), the call waits for the owner's card as above, whose description
   says the machine and its system, where the session lands, the canonical path on a line of its
   own, that only the conversation moves (its files and task list stay on the old machine, and the
   folder on the new one must be as the agent expects) and that the old file, with the subagents'
@@ -6909,8 +6917,8 @@ carries at most 10 GB (`MAX_TRANSFER_BYTES`). The hub keeps the move in memory, 
      anywhere under `projects/` (`409 copy_exists` with its path, left as it is: it is another
      conversation or the rest of an earlier move; more than one is `409 unavailable` with their
      number) and room for the file (`409 no_space`);
-   - the session's model provider, if any, is allowed on the new worker (`422
-     provider_not_allowed`, §14);
+   - the session's model provider, if any, can run on the new worker: it has
+     `capabilities.claude_code.providers` (§5.4; `422 provider_not_allowed`);
    - `fs.stat` of the folder on the new worker, without `create` (`400 path_not_found` "the
      folder does not exist on <B>");
    - the hub has no session of this conversation on the new worker, nor another one on the old
@@ -7190,15 +7198,22 @@ whose start has `trigger` (since 0.354, §5.3) has `HQC_TRIGGER=1` for its hqc M
 `mcp__claude-in-chrome__upload_image` in `--disallowedTools`, and `--no-chrome` for every other
 one, so the CLI's own default (`/chrome`'s "enabled by default") never gives a session the
 browser; the browser tools take the session's mode and the approvals as any other tool. A session on a provider (since 0.144, §3 Provider) gets on top of the environment's
-`env`: `ANTHROPIC_BASE_URL` (its `base_url`), `ANTHROPIC_AUTH_TOKEN` (the `api_key` of
-`worker.toml`, which since 0.243 may be a Vaultwarden entry read at every start of the agent
-(§14), else a placeholder, so the CLI sends no OAuth token of the subscription there),
+`env`: `ANTHROPIC_BASE_URL` (its `base_url`), `ANTHROPIC_AUTH_TOKEN` (the `api_key` of the
+`[providers.<name>]` of `worker.toml` with the same `base_url`, which since 0.243 may be a
+Vaultwarden entry read at every start of the agent (§14), else a placeholder, so the CLI sends
+no OAuth token of the subscription there; an endpoint that needs a key answers the placeholder
+with its own auth error, which the session shows as any API error),
 `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL`,
 `ANTHROPIC_SMALL_FAST_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` all set to its `model`, so that a
 server which swaps models on one GPU is never asked for another, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
 from `context_tokens`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and `--model` its `model`;
 the worker's own `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` do not pass then, so they
-never reach another endpoint. A session without a provider gets the environment exactly as
+never reach another endpoint; since 0.370, when the hub names that endpoint, no other
+`ANTHROPIC_*` of the worker or the environment passes either (a gateway's `ANTHROPIC_AUTH_TOKEN`
+or `ANTHROPIC_CUSTOM_HEADERS`), nor `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`, the client certificate
+`CLAUDE_CODE_CLIENT_CERT`, `_KEY`, `_KEY_PASSPHRASE`, or `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`,
+`_FOUNDRY`, which would send the agent to another cloud; a live card's script of the session gets
+the same environment without them. A session without a provider gets the environment exactly as
 above: an `ANTHROPIC_BASE_URL` of the worker's own environment or of an environment's `env` (an
 owner's gateway) passes unchanged. The session's title is still made by the worker's own
 `claude` with the worker's environment (§8.1 titles), not by the provider. The worker
@@ -10313,9 +10328,9 @@ remote_unblock = { "pi@bench.local" = ["Bash(sudo:*)"] }  # since 0.246: lifted 
 path = "/Users/drzlo/work/lab/infra"
 environment = "infra"
 
-[providers.qwen-local]                # since 0.144: a provider of the hub it may run
-base_url = "http://192.168.1.229:8082" # must equal the hub's description
-# api_key = "..."                     # for an endpoint that needs one; never leaves the machine
+[providers.zai]                       # since 0.370 only a key: the worker runs any provider of the hub
+base_url = "https://api.z.ai/api/anthropic" # the key goes only to a provider with this base_url
+api_key = "..."                       # never leaves the machine but to that URL
 # api_key = { vault = "zai key", field = "password" }  # since 0.243: read from Vaultwarden at every agent start; `field` is optional
 ```
 
@@ -10562,6 +10577,21 @@ notes at all. With the 1-hour prompt cache it is below the hour the cache lives 
 agent's last request, so that the turn of the note reads the cache; a value of an hour or more
 makes that turn miss it, and is not refused; with the 5-minute cache or on a provider that turn
 misses it at any value. `hqc-worker env` shows `long_run_note`.
+
+Model providers (§3 Provider). Since 0.370 the worker runs any provider the hub describes in
+`session.start.provider`: its `base_url`, `model` and `context_tokens`; from 0.144 to 0.369 it
+ran only a name `[providers.<name>]` allowed with the same `base_url`, and wrote `system
+provider_refused` for any other. That allowlist was cut: it kept a compromised hub from sending
+the agent's context to a URL of its choosing, but with one owner per hub and agents in `auto`
+such a hub can tell the agent to send anything anywhere, so it only cost a `worker.toml` edit per
+model. `[providers.<name>]` is optional now and only holds a key: `base_url` (required, http(s),
+compared without a trailing `/`) and `api_key` (a string or a Vaultwarden entry, below; an entry
+without one has no effect). A session on a provider gets the key only when both its name and its
+`base_url` match an entry, so a key never goes to a URL the worker's owner did not name: the hub
+renaming a provider or pointing it elsewhere runs it without the key. With no matching entry the
+agent runs without a key: a keyless local endpoint just works, one that needs a key fails with
+its own auth error. `hello` lists no providers (§5.4). `provider.probe` (§5.3) sends the key an
+entry has for that same `base_url`. `hqc-worker env` lists the entries as "provider keys".
 
 A provider's key from Vaultwarden (since 0.243). The `api_key` of a `[providers.<name>]` is
 either a string or a table `{ vault = "<entry name or id>", field = "<optional field>" }`, the
@@ -11465,8 +11495,8 @@ is not asked, does not see the question or the answer, and does not work on it.
    Closed on 2026-11-03.
 5. Model providers (since 0.144): an Anthropic-compatible endpoint with one model, picked per
    session in the model menu; the hub keeps the owner's providers, a worker runs only those its
-   `worker.toml` allows with the same `base_url`, keys stay on the worker; Claude Code stays the
-   harness. Tasks: `docs/ITERATION-5.md`.
+   `worker.toml` allows with the same `base_url` (any of them since 0.370), keys stay on the
+   worker; Claude Code stays the harness. Tasks: `docs/ITERATION-5.md`.
 6. Secrets in a session (since 0.147): the owner gives a running agent a password or an ssh key
    from the chat, and the agent asks for one (`hqc_secret`) or makes a key for its workspace
    (`hqc_ssh_keygen`); the value reaches the agent's process, not the model, the transcript or
@@ -11804,6 +11834,29 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.369 → 0.370 (the worker runs any model provider; `worker.toml` only keeps keys)
+Owner's decision: a worker ran a session's model provider only if its `worker.toml` had
+`[providers.<name>]` with the same `base_url`, so every new model needed a manual edit there; the
+check (§2.1) kept a compromised hub from sending the agent's context to an arbitrary URL, which
+with one owner per hub and agents in `auto` it can do through the agent anyway. Cut, as the
+other rails of 0.334–0.337 were. §14: the worker runs whatever `session.start.provider`
+describes; `[providers.<name>]` is optional and only supplies an `api_key`, given only when the
+entry's `base_url` matches the hub's, so a key never goes to a URL the worker's owner did not
+name; with none the agent runs without a key (a keyless endpoint works, another fails with its own
+auth error). §4 `provider_refused` stays only for a description the worker cannot run (a model
+that is not a model name, a `base_url` that is not an http(s) URL with a host and no password).
+§5.4 `hello.providers`, §6 the provider object's `workers[]` and `name` of `POST
+/api/providers/probe` (taken, ignored) are gone; hub migration `0084` drops `workers.providers`.
+A worker from before would run a provider it does not allow on the subscription, so §5.4
+`capabilities.claude_code.providers: true` marks one that runs any, and §6 `422
+provider_not_allowed` now refuses a provider session (created, patched, a room's agent, a spawn,
+a move to it) on a worker without it; RUNBOOK: upgrade workers before or with the hub. §8.1: a
+provider session drops every `ANTHROPIC_*` of the worker's environment (a gateway's token or
+`ANTHROPIC_CUSTOM_HEADERS` would now reach a URL the hub names), the Claude OAuth tokens, the
+client certificate and the Bedrock, Vertex and Foundry switches; so does its card script's.
+§7 `hqc_spawn` and `hqc_room` pass the caller's provider on to any machine that runs providers. §6 client: the Providers list shows no workers and
+no `worker.toml` line, and the model menus offer every provider. §8.1 the CLI's variables and the
+worker's own Anthropic credentials left out are unchanged; §2.1, §3 Provider, §19 say so.
 ### 0.368 → 0.369 (a Stop takes back a mode switch's note; `models` asks the owner)
 Colleague's review of the mode switch during a turn (0.363): (1) a Stop that came after the worker's
 `ack {turn_cut}` was too late to drop the hub's wait, the note was stored and delivered already, and

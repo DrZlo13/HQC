@@ -142,8 +142,8 @@ pub fn summary(cfg: &Config) -> String {
         let _ = writeln!(out, "  {} -> {}", b.path, b.environment);
     }
     acp_agents(&mut out, cfg);
-    // SPEC 0.144: a session runs on one only when the hub describes it with this base_url.
-    out.push_str("providers:\n");
+    // SPEC 0.370: the keys of providers, each given only to a session on its base_url.
+    out.push_str("provider keys:\n");
     if cfg.providers.is_empty() {
         out.push_str("  none\n");
     }

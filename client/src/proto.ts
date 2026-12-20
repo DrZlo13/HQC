@@ -1270,7 +1270,6 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     }
     strArr(p, 'allowed_roots');
     arr(p, 'local_models');
-    optStrArr(p, 'providers');
     // SPEC 0.147: the worker takes secrets for its owner's sessions.
     optBool(p, 'session_secrets');
     // SPEC 0.148: a session of the owner may run with the user's Chrome there.
@@ -2179,8 +2178,8 @@ export interface ProviderRef {
   label: string;
 }
 
-/** A model provider of the owner (SPEC §3 Provider, since 0.144): `GET /api/providers`.
- *  `workers`: the owner's workers whose `worker.toml` allows it. */
+/** A model provider of the owner (SPEC §3 Provider, since 0.144): `GET /api/providers`. Any
+ *  worker runs it (SPEC 0.370). */
 export interface ModelProvider {
   id: Uuid;
   name: string;
@@ -2188,7 +2187,6 @@ export interface ModelProvider {
   base_url: string;
   model: string;
   context_tokens?: number;
-  workers: Uuid[];
 }
 
 export function parseModelProvider(v: unknown): ModelProvider {
@@ -2200,7 +2198,6 @@ export function parseModelProvider(v: unknown): ModelProvider {
     base_url: str(o, 'base_url'),
     model: str(o, 'model'),
     context_tokens: optNum(o, 'context_tokens'),
-    workers: optStrArr(o, 'workers') ?? [],
   };
 }
 

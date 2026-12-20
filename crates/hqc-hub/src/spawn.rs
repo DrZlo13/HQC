@@ -226,10 +226,10 @@ async fn create(
         peers::admit(app, caller, chain).await?;
     }
     let runtime = runtime_of(a.runtime.as_deref(), a.provider.is_some())?;
-    let (model, provider_id, inherited) = match runtime {
+    let (model, provider_id) = match runtime {
         None => model_of(app, caller, a.model.as_deref(), a.provider.as_deref()).await?,
         // An agent on another runtime takes only what the call names for it.
-        Some(_) => (a.model.clone(), None, false),
+        Some(_) => (a.model.clone(), None),
     };
     let req = CreateSessionRequest {
         workspace_id,
@@ -256,7 +256,6 @@ async fn create(
                 chain_id,
             },
             number,
-            inherited,
             start: true,
         },
     )
@@ -297,7 +296,7 @@ pub(crate) async fn create_idle(
         return Ok(s);
     }
     limits(app, caller.owner_id, chain.chain_id, 1).await?;
-    let (model, provider_id, inherited) = model_of(app, caller, None, None).await?;
+    let (model, provider_id) = model_of(app, caller, None, None).await?;
     let req = CreateSessionRequest {
         model,
         provider_id,
@@ -317,7 +316,6 @@ pub(crate) async fn create_idle(
                 chain_id: chain.chain_id,
             },
             number: None,
-            inherited,
             start: false,
         },
     )
@@ -330,8 +328,6 @@ struct Child {
     spawn: db::Spawn,
     /// The N of its default title, chosen with its worktree's branch (T47).
     number: Option<i64>,
-    /// `req.provider_id` is the caller's, not one the call asked for ([`model_of`]).
-    inherited: bool,
     /// Its agent starts now; otherwise on its first input.
     start: bool,
 }
@@ -353,9 +349,8 @@ impl Child {
     }
 }
 
-/// Creates the session `c` in `project`, without an inherited provider the workspace's machine
-/// does not allow, and puts it in the caller's section of the owner's list when it is in one of
-/// the same project.
+/// Creates the session `c` in `project`, and puts it in the caller's section of the owner's list
+/// when it is in one of the same project.
 async fn child(
     app: &AppState,
     caller: &SessionRow,
@@ -363,17 +358,10 @@ async fn child(
     c: Child,
 ) -> Result<SessionRow, McpError> {
     let owner = caller.owner_id;
-    let s = match c.open(app, owner, project, &c.req).await {
-        Ok(s) => s,
-        Err(ApiError::Unprocessable("provider_not_allowed", _)) if c.inherited => {
-            let req = CreateSessionRequest {
-                provider_id: None,
-                ..c.req.clone()
-            };
-            c.open(app, owner, project, &req).await.map_err(api_error)?
-        }
-        Err(e) => return Err(api_error(e)),
-    };
+    let s = c
+        .open(app, owner, project, &c.req)
+        .await
+        .map_err(api_error)?;
     if s.project_id == caller.project_id {
         db::place_in_section_of(&app.db, owner, s.project_id, caller.id, s.id)
             .await
@@ -383,15 +371,13 @@ async fn child(
 }
 
 /// The model and provider of a new Claude Code agent: the caller's model, or its provider, unless
-/// the call names one (SPEC 0.144) or the caller runs on another runtime; and whether they are
-/// the caller's. Inherited, not asked for: a workspace whose machine does not allow the provider
-/// runs the new agent on the runtime's own endpoint instead of failing the call.
+/// the call names one (SPEC 0.144) or the caller runs on another runtime.
 async fn model_of(
     app: &AppState,
     caller: &SessionRow,
     model: Option<&str>,
     provider: Option<&str>,
-) -> Result<(Option<String>, Option<Uuid>, bool), McpError> {
+) -> Result<(Option<String>, Option<Uuid>), McpError> {
     Ok(match (model, provider) {
         (Some(_), Some(_)) => {
             return Err(err(
@@ -399,7 +385,7 @@ async fn model_of(
                 "give model or provider, not both",
             ))
         }
-        (Some(m), None) => (Some(m.to_string()), None, false),
+        (Some(m), None) => (Some(m.to_string()), None),
         (None, Some(name)) => {
             let p = db::provider_by_name(&app.db, caller.owner_id, name)
                 .await
@@ -410,16 +396,14 @@ async fn model_of(
                         format!("no model provider named {name:?}"),
                     )
                 })?;
-            (None, Some(p.id), false)
+            (None, Some(p.id))
         }
         // A caller on Codex or an ACP agent has a model of its runtime, which Claude Code
         // does not run: the new agent takes Claude Code's default then.
-        (None, None) if caller.runtime == "claude_code" => (
-            caller.model.clone(),
-            caller.provider_id,
-            caller.provider_id.is_some(),
-        ),
-        (None, None) => (None, None, false),
+        (None, None) if caller.runtime == "claude_code" => {
+            (caller.model.clone(), caller.provider_id)
+        }
+        (None, None) => (None, None),
     })
 }
 
@@ -545,15 +529,13 @@ async fn create_room(
     limits(app, caller.owner_id, chain.chain_id, a.agents.len() as i64).await?;
     peers::admit(app, caller, chain).await?;
     let mut agents = Vec::new();
-    let mut inherited = false;
     for x in &a.agents {
         let runtime = runtime_of(x.runtime.as_deref(), x.provider.is_some())?;
         // An agent on another runtime takes only what the call names for it.
-        let (model, provider_id, inherits) = match runtime {
+        let (model, provider_id) = match runtime {
             None => model_of(app, caller, x.model.as_deref(), x.provider.as_deref()).await?,
-            Some(_) => (x.model.clone(), None, false),
+            Some(_) => (x.model.clone(), None),
         };
-        inherited |= inherits;
         agents.push(RoomAgent {
             name: x.name.clone(),
             model,
@@ -576,23 +558,9 @@ async fn create_room(
         by: caller.id,
         chain_id: chain.chain_id,
     };
-    match api::new_room(app, caller.owner_id, &project, &req, Some(spawn)).await {
-        Ok(s) => Ok(s),
-        // The caller's provider is not allowed on the workspace's machine: its agents run on the
-        // runtime's own endpoint, as a spawned session does.
-        Err(ApiError::Unprocessable("provider_not_allowed", _)) if inherited => {
-            let mut req = req;
-            for (agent, x) in req.agents.iter_mut().zip(&a.agents) {
-                if x.model.is_none() && x.provider.is_none() {
-                    agent.provider_id = None;
-                }
-            }
-            api::new_room(app, caller.owner_id, &project, &req, Some(spawn))
-                .await
-                .map_err(api_error)
-        }
-        Err(e) => Err(api_error(e)),
-    }
+    api::new_room(app, caller.owner_id, &project, &req, Some(spawn))
+        .await
+        .map_err(api_error)
 }
 
 /// `message` as the room's first message from the caller ([`peers::into_room`], once per call),

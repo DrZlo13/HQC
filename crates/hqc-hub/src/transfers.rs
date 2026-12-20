@@ -497,7 +497,8 @@ pub async fn clear(
 /// Whether moving session `s` to worker `to`, into folder `path` and `project`, would work, the
 /// checks that change nothing: both workers on line and able, the conversation file on the old
 /// one, still and small enough, no copy on the new one and room for it, the folder there, no
-/// session of this conversation on either worker, the provider the session runs on allowed there.
+/// session of this conversation on either worker, the provider the session runs on runnable
+/// there.
 /// Checked again when a move begins ([`begin`]).
 pub async fn check(
     app: &AppState,
@@ -526,8 +527,8 @@ pub async fn check(
             "the session is on that worker already".into(),
         ));
     }
-    // Without it the new worker would start the agent on its own address after the old copy is
-    // gone.
+    // A worker from before SPEC 0.370 would start the agent on its own endpoint after the old
+    // copy is gone.
     if let Some(p) = s.provider_id {
         crate::providers::check(app, s.owner_id, &to, p).await?;
     }

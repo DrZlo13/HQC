@@ -47,7 +47,8 @@ pub const TRANSCRIPT_MISSING_TEXT: &str = "The Claude Code transcript of this se
     (Claude Code deletes transcripts older than its cleanupPeriodDays setting, 30 days by \
     default): the agent continues without the earlier conversation";
 
-/// `system.code` of a session whose provider this worker does not allow (SPEC §4, §8.1).
+/// `system.code` of a session whose provider's description this worker cannot run: a model
+/// that is not a model name, a `base_url` that is not http(s) (SPEC §4, §8.1).
 pub const PROVIDER_REFUSED: &str = "provider_refused";
 /// `system.code` of a session that asked for the browser this worker does not give (SPEC 0.148).
 pub const BROWSER_REFUSED: &str = "browser_refused";
@@ -151,14 +152,29 @@ const TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// `hqc_attach` and `hqc_publish`, as the hqc chat expects.
 const ARTIFACT_OFF_ENV: &str = "CLAUDE_CODE_DISABLE_ARTIFACT";
 
-/// Credentials of the worker's own environment that a session with a provider does not get:
-/// the CLI would send them to the provider's endpoint.
-const PROVIDER_DROPS: &[&str] = &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+/// Variables of the worker's own environment besides every `ANTHROPIC_*` one that a session with
+/// a provider does not get (SPEC §8.1): the CLI would send these credentials to the provider's
+/// endpoint, which since 0.370 is any URL the hub names (the subscription's OAuth tokens, the
+/// client certificate of a gateway with mutual TLS), or they would send the agent to another
+/// cloud instead of the provider (Bedrock, Vertex, Foundry).
+const PROVIDER_DROPS: &[&str] = &[
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "CLAUDE_CODE_CLIENT_CERT",
+    "CLAUDE_CODE_CLIENT_KEY",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
 
-/// Takes the worker's own Anthropic credentials out of the environment of a process of a session
-/// on a model provider: the agent's, and the script of a live card's (SPEC 0.313).
+/// Takes the worker's own Anthropic credentials and settings out of the environment of a process
+/// of a session on a model provider: the agent's, and the script of a live card's (SPEC 0.313).
+/// Every `ANTHROPIC_*` goes (`ANTHROPIC_API_KEY`, a gateway's `ANTHROPIC_AUTH_TOKEN` and
+/// `ANTHROPIC_CUSTOM_HEADERS`, its `ANTHROPIC_BASE_URL`): the agent's are the provider's own
+/// ([`provider_env`]).
 pub fn drop_provider_credentials(env: &mut Vec<(String, String)>) {
-    env.retain(|(k, _)| !PROVIDER_DROPS.contains(&k.as_str()));
+    env.retain(|(k, _)| !k.starts_with("ANTHROPIC_") && !PROVIDER_DROPS.contains(&k.as_str()));
 }
 
 /// The CLI's variables for a provider (SPEC §8.1, since 0.144), on top of the environment's:
@@ -1323,8 +1339,8 @@ impl ClaudeCodeAdapter {
             browser = spec.browser,
             "claude started"
         );
-        // A provider the hub asked for that this worker does not allow: the agent runs on the
-        // runtime's own endpoint, and the feed says why (SPEC §8.1).
+        // The browser the hub asked for that this worker does not give: the agent runs without
+        // it, and the feed says why (SPEC 0.148).
         if let Some(why) = &spec.browser_refused {
             tracing::warn!(session_id = %self.session_id, reason = %why, "browser refused; the agent starts without it");
             let ev = crate::adapter::new_event(
@@ -1348,6 +1364,8 @@ impl ClaudeCodeAdapter {
             );
             let _ = self.events.send(AdapterEvent::Event(ev)).await;
         }
+        // A provider whose description this worker cannot run: the agent runs on the runtime's
+        // own endpoint, and the feed says why (SPEC §8.1).
         if let Some(why) = &spec.provider_refused {
             tracing::warn!(session_id = %self.session_id, reason = %why, "provider refused; the agent starts without it");
             let ev = crate::adapter::new_event(

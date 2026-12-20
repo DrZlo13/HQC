@@ -1838,10 +1838,6 @@ pub struct Hello {
     pub allowed_roots: Vec<String>,
     #[serde(default)]
     pub local_models: Vec<serde_json::Value>,
-    /// The model providers `worker.toml` allows (`[providers.<name>]`, since SPEC 0.144):
-    /// their names only, never `base_url` or a key. Absent — none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub providers: Vec<String>,
     /// `session_secrets = true` in `worker.toml` (since SPEC 0.147): the worker takes
     /// `secret.put` for its owner's sessions. Absent — false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2276,11 +2272,12 @@ pub struct AgentReactions {
 
 /// A model provider (SPEC §3 Provider, since 0.144): an Anthropic-compatible endpoint with one
 /// model behind it. Nothing in it is secret; a key, if the endpoint needs one, is only in the
-/// worker's `worker.toml`.
+/// worker's `worker.toml`, and any worker runs it (since 0.370).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Provider {
-    /// The owner's name of it, the `[providers.<name>]` a worker allows.
+    /// The owner's name of it; a worker's `[providers.<name>]` with the same `base_url` gives
+    /// its key.
     pub name: String,
     /// The endpoint's root (`…/v1/messages` is under it), as `ANTHROPIC_BASE_URL` takes it.
     pub base_url: String,

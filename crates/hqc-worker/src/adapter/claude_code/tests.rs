@@ -1258,7 +1258,7 @@ async fn command_line_of_a_provider() {
         r#"hub_url = "https://h"
 allowed_roots = [{root:?}]
 [environments.gw]
-env = {{ ANTHROPIC_BASE_URL = "http://gw.local:8787", ANTHROPIC_API_KEY = "sk-ant-own" }}
+env = {{ ANTHROPIC_BASE_URL = "http://gw.local:8787", ANTHROPIC_API_KEY = "sk-ant-own", ANTHROPIC_CUSTOM_HEADERS = "X-Gateway-Key: gw-secret" }}
 [[env_bindings]]
 path = "{}"
 environment = "gw"
@@ -1298,6 +1298,7 @@ environment = "gw"
         Some("sk-ant-own")
     );
     assert_eq!(var(&plain.env, "ANTHROPIC_MODEL"), None);
+    assert!(var(&plain.env, "ANTHROPIC_CUSTOM_HEADERS").is_some());
     assert_eq!(model(&plain.args).as_deref(), Some("claude-opus-5-5"));
 
     s.provider = Some(crate::config::SessionProvider {
@@ -1317,6 +1318,11 @@ environment = "gw"
         var(&on.env, "ANTHROPIC_API_KEY"),
         None,
         "the worker's key stays"
+    );
+    assert_eq!(
+        var(&on.env, "ANTHROPIC_CUSTOM_HEADERS"),
+        None,
+        "the gateway's headers stay"
     );
     assert_eq!(var(&on.env, "ANTHROPIC_AUTH_TOKEN").as_deref(), Some("hqc"));
     for k in [

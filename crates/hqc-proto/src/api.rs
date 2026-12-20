@@ -347,8 +347,8 @@ pub struct ProviderRef {
 }
 
 /// A model provider of the owner (SPEC §3 Provider, §6, since 0.144): `GET /api/providers`,
-/// the reply to `POST` and `PATCH`. A worker runs it only if its `worker.toml` allows `name`
-/// with this `base_url`; `workers` are the owner's workers whose last `hello` allowed it.
+/// the reply to `POST` and `PATCH`. Any worker runs it (since 0.370); one whose `worker.toml`
+/// has `[providers.<name>]` with this `base_url` gives it the key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ModelProvider {
@@ -359,8 +359,6 @@ pub struct ModelProvider {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
-    #[serde(default)]
-    pub workers: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -680,8 +678,7 @@ pub struct CreateSessionRequest {
     /// worker owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
-    /// A provider of the owner the session's worker allows (since SPEC 0.144); absent — the
-    /// runtime's own endpoint.
+    /// A provider of the owner (since SPEC 0.144); absent — the runtime's own endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<Uuid>,
     /// `worktree` (since SPEC 0.265): the session works in a new ephemeral worktree.

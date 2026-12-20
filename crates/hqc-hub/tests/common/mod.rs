@@ -783,7 +783,7 @@ impl FakeWorker {
         let mut payload = json!({
             "protocol_version": hqc_proto::PROTOCOL_VERSION,
             "boot_id": boot_id,
-            "capabilities": {"claude_code": {"version": "2.1.307"}, "acp_agents": [], "triggers": true},
+            "capabilities": {"claude_code": {"version": "2.1.307", "providers": true}, "acp_agents": [], "triggers": true},
             "environments": ["default"],
             "env_bindings": [],
             "allowed_roots": [root],

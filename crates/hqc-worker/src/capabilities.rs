@@ -1,6 +1,7 @@
-//! `hello.capabilities` (SPEC §3 Worker, §5.4): `{claude_code?: {version, moves?}, acp_agents:
-//! [], vault?}`; `moves`: the worker moves a session's transcript into its new folder (SPEC
-//! §8.1); `vault: true` (added by `Worker::hello`, with `session_secrets` and `vault` on): an
+//! `hello.capabilities` (SPEC §3 Worker, §5.4): `{claude_code?: {version, moves?, providers},
+//! acp_agents: [], vault?}`; `moves`: the worker moves a session's transcript into its new folder
+//! (SPEC §8.1); `providers` (since 0.370): it runs any model provider the hub describes, with no
+//! allowlist in `worker.toml`; `vault: true` (added by `Worker::hello`, with `session_secrets` and `vault` on): an
 //! `hqc_secret` may take its value from Vaultwarden through the worker's `rbw`.
 
 use std::path::{Path, PathBuf};
@@ -24,8 +25,10 @@ pub async fn detect(claude_bin: Option<&Path>) -> Value {
 pub fn build(claude_version: Option<&str>) -> Value {
     let mut caps = json!({ "acp_agents": [] });
     if let Some(v) = claude_version {
-        // `login`: the worker signs its Claude Code in from hqc (SPEC 0.185).
-        caps["claude_code"] = json!({ "version": v, "login": true });
+        // `login`: the worker signs its Claude Code in from hqc (SPEC 0.185). `providers`: it
+        // runs any model provider (SPEC 0.370); the hub gives a provider session only to such a
+        // worker, as an older one would run the session on the subscription instead.
+        caps["claude_code"] = json!({ "version": v, "login": true, "providers": true });
     }
     caps
 }
@@ -218,6 +221,7 @@ mod tests {
         assert_eq!(parse_version("nope"), None);
         assert_eq!(build(None), json!({"acp_agents": []}));
         assert_eq!(build(Some("1.2"))["claude_code"]["version"], "1.2");
+        assert_eq!(build(Some("1.2"))["claude_code"]["providers"], true);
         assert!(build(Some("1.2"))["claude_code"].get("moves").is_none());
         let dir = tempfile::tempdir().unwrap();
         let mut none = build(None);

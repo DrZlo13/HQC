@@ -1050,8 +1050,8 @@ export class Api {
   }
 
   /** The models at `base_url`; `409 worker_offline` when no worker of the owner is online. */
-  async probeProvider(base_url: string, name?: string): Promise<ProviderProbe> {
-    const v = (await this.req('POST', '/api/providers/probe', name ? { base_url, name } : { base_url })) as Record<string, unknown>;
+  async probeProvider(base_url: string): Promise<ProviderProbe> {
+    const v = (await this.req('POST', '/api/providers/probe', { base_url })) as Record<string, unknown>;
     const models = Array.isArray(v?.models)
       ? v.models.flatMap((m: unknown) => {
           const o = m as { id?: unknown; context_tokens?: unknown };

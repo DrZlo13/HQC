@@ -631,8 +631,8 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
   };
 
   route('GET', '/api/me', () => me);
-  // SPEC 0.144: the owner's model providers; the mock's one worker allows each it keeps, so
-  // the model menus offer them.
+  // SPEC 0.144: the owner's model providers; every worker runs them (SPEC 0.370), so the model
+  // menus offer them.
   const providers = new Map();
   const providerFields = (body) => {
     // As the hub's `ProviderRequest`: no other field.
@@ -643,21 +643,20 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     if (body?.context_tokens !== undefined) f.context_tokens = body.context_tokens;
     return f;
   };
-  const providerView = (p) => ({ ...p, workers: allWorkers().filter((w) => w.status !== "revoked").map((w) => w.id) });
-  route('GET', '/api/providers', () => ({ providers: [...providers.values()].map(providerView) }));
+  route('GET', '/api/providers', () => ({ providers: [...providers.values()] }));
   route('POST', '/api/providers', (_, body) => {
     const f = providerFields(body);
     if ([...providers.values()].some((p) => p.name === f.name)) throw fail(409, 'provider_exists', `you have a provider named "${f.name}"`);
     const p = { id: randomUUID(), ...f, created_at: now(), updated_at: now() };
     providers.set(p.id, p);
-    return withStatus(201, providerView(p));
+    return withStatus(201, p);
   });
   route('PATCH', '/api/providers/:id', (p, body) => {
     const old = providers.get(p.id);
     if (!old) throw fail(404, 'not_found', 'unknown provider');
     const next = { ...old, ...providerFields(body), updated_at: now() };
     providers.set(p.id, next);
-    return providerView(next);
+    return next;
   });
   // SPEC 0.236: the models at a base URL, as the mock's one worker reads them.
   route('POST', '/api/providers/probe', (_, body) => {

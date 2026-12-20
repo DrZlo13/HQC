@@ -4753,31 +4753,30 @@ describe('a room', () => {
       expect(location.hash).toBe('#/s/room');
     });
 
-    it("an agent's model menu has the providers the workspace's worker allows; a provider the newly chosen workspace's worker does not allow is neither shown nor sent", async () => {
+    it("an agent's model menu has the owner's providers, and one picked stays on another workspace (SPEC 0.370)", async () => {
       const { app, api } = roomApp();
       app.providers = [
-        { id: 'pr1', name: 'qwen-local', label: 'Qwen 3.8 (local)', base_url: 'http://192.168.1.229:8082', model: 'qwen3.8-27b', workers: ['wk1'] },
-        { id: 'pr2', name: 'zai', label: 'GLM', base_url: 'https://api.z.ai/api/anthropic', model: 'glm-5', workers: ['wk2'] },
+        { id: 'pr1', name: 'qwen-local', label: 'Qwen 3.8 (local)', base_url: 'http://192.168.1.229:8082', model: 'qwen3.8-27b' },
+        { id: 'pr2', name: 'zai', label: 'GLM', base_url: 'https://api.z.ai/api/anthropic', model: 'glm-5' },
       ];
       location.hash = '#/p/p1/new-room';
       await mount(<App app={app} />);
       await settle();
-      // The project's first workspace, on home-mac: its provider only, under the Claude models.
+      // Every provider, under the Claude models.
       await openAgent(0);
       const options = [...menuField<HTMLSelectElement>('select[name=model]').options].map((o) => o.textContent);
-      expect(options.slice(-1)).toEqual(['Qwen 3.8 (local)']);
-      expect(options).not.toContain('GLM');
+      expect(options.slice(-2)).toEqual(['Qwen 3.8 (local)', 'GLM']);
       await set(menuField('select[name=model]'), 'provider:pr1', ['change']);
       expect(chips()[0]).toBe('Qwen 3.8 (local)');
       await pressKey('Escape');
-      // drzlo-mac's workspace: home-mac's provider is not there.
+      // Another machine's workspace runs it too.
       await click(root.querySelector('.btn-chip-workspace'));
       await click(root.querySelectorAll('.ctx-menu .btn-pick-workspace')[1]);
-      expect(chips()[0]).toBe('default');
+      expect(chips()[0]).toBe('Qwen 3.8 (local)');
       await typeMessage('Hi');
       await sendMessage();
       await settle();
-      expect(api.createRoom.mock.calls).toEqual([['p1', { mode: 'conversation', workspace_id: 'w2', agents: [{}, {}] }]]);
+      expect(api.createRoom.mock.calls).toEqual([['p1', { mode: 'conversation', workspace_id: 'w2', agents: [{ provider_id: 'pr1' }, {}] }]]);
     });
 
     it("an agent's model field lists the user's own model names before \"Another model…\"; one picked is sent as the agent's model, and without it in the list the same model is a typed one", async () => {

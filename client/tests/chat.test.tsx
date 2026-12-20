@@ -449,19 +449,18 @@ describe('model', () => {
     expect($('.ctx-menu .btn-model-listed')).toBeNull();
   });
 
-  it('switches to a provider the session\'s worker allows, after a confirmation, and back to a Claude model', async () => {
+  it('switches to a provider, after a confirmation, and back to a Claude model', async () => {
     const { app, api } = setup('running');
     app.providers = [
-      { id: 'pr1', name: 'qwen-local', label: 'Qwen 3.8 (local)', base_url: 'http://192.168.1.229:8082', model: 'qwen3.8-27b', workers: ['wk1'] },
-      { id: 'pr2', name: 'zai', label: 'GLM', base_url: 'https://api.z.ai/api/anthropic', model: 'glm-5', workers: ['wk2'] },
+      { id: 'pr1', name: 'qwen-local', label: 'Qwen 3.8 (local)', base_url: 'http://192.168.1.229:8082', model: 'qwen3.8-27b' },
+      { id: 'pr2', name: 'zai', label: 'GLM', base_url: 'https://api.z.ai/api/anthropic', model: 'glm-5' },
     ];
     const confirm = vi.fn(() => false);
     vi.stubGlobal('confirm', confirm);
     await mount(app);
     await open();
-    // Only the worker's providers, under the Claude models.
-    expect(labels().slice(-1)).toEqual(['Qwen 3.8 (local)']);
-    expect(labels()).not.toContain('GLM');
+    // Every provider, under the Claude models (SPEC 0.370).
+    expect(labels().slice(-2)).toEqual(['Qwen 3.8 (local)', 'GLM']);
     // Declined: nothing changes.
     await pick('.btn-model-provider');
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -903,7 +902,7 @@ describe('a refusal of the model', () => {
   it('a provider switches the session to it after the confirmation, and the line names it', async () => {
     const { app, api } = setup('idle', { history: [HISTORY[0], reply(2)] });
     app.providers = [
-      { id: 'pr1', name: 'qwen-local', label: 'Qwen 3.8 (local)', base_url: 'http://192.168.1.229:8082', model: 'qwen3.8-27b', workers: ['wk1'] },
+      { id: 'pr1', name: 'qwen-local', label: 'Qwen 3.8 (local)', base_url: 'http://192.168.1.229:8082', model: 'qwen3.8-27b' },
     ];
     vi.stubGlobal('confirm', vi.fn(() => true));
     try {

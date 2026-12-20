@@ -457,27 +457,16 @@ pub struct WorkerRow {
     pub updated_at: DateTime<Utc>,
     /// The machine fingerprint of its last `hello` or enrollment (SPEC §5.1, T21).
     pub machine_hash: Option<String>,
-    /// The provider names its `worker.toml` allows, from its last `hello` (SPEC 0.144).
-    pub providers: Value,
     /// Its last `hello` had `session_secrets` (SPEC 0.147).
     pub session_secrets: bool,
     /// Its last `hello` had `browser` (SPEC 0.148).
     pub browser: bool,
 }
 
-impl WorkerRow {
-    /// Whether its last `hello` allowed provider `name`.
-    pub fn allows_provider(&self, name: &str) -> bool {
-        self.providers
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name)))
-    }
-}
-
 const WORKER_COLS: &str = "id, owner_id, name, os, revoked_at, last_seen, protocol_version, \
     capabilities, environments, env_bindings, allowed_roots, local_models, \
     system_session_id, created_at, updated_at, machine_hash, \
-    providers, session_secrets, browser";
+    session_secrets, browser";
 
 pub async fn worker(db: &PgPool, id: Uuid) -> sqlx::Result<Option<WorkerRow>> {
     sqlx::query_as(&format!("SELECT {WORKER_COLS} FROM workers WHERE id = $1"))
@@ -526,8 +515,8 @@ pub async fn worker_hello(
         "WITH old AS (SELECT boot_id FROM workers WHERE id = $1)
          UPDATE workers SET protocol_version = $2, capabilities = $3, environments = $4,
             env_bindings = $5, allowed_roots = $6, local_models = $7, boot_id = $8,
-            last_seen = now(), machine_hash = COALESCE($9, machine_hash), providers = $10,
-            session_secrets = $11, browser = $12, worktrees = $13, hub_url = $14,
+            last_seen = now(), machine_hash = COALESCE($9, machine_hash),
+            session_secrets = $10, browser = $11, worktrees = $12, hub_url = $13,
             updated_at = now()
          WHERE id = $1 AND revoked_at IS NULL
          RETURNING (SELECT boot_id FROM old)",
@@ -541,7 +530,6 @@ pub async fn worker_hello(
     .bind(serde_json::to_value(&h.local_models).unwrap_or_default())
     .bind(h.boot_id)
     .bind(h.machine_id.as_deref().and_then(machine_hash))
-    .bind(serde_json::to_value(&h.providers).unwrap_or_default())
     .bind(h.session_secrets)
     .bind(h.browser)
     .bind(serde_json::to_value(valid_worktrees(&h.worktrees)).unwrap_or_default())

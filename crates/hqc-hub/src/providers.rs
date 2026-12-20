@@ -1,7 +1,8 @@
 //! Model providers of an owner (SPEC §3 Provider, §6, since 0.144): an Anthropic-compatible
 //! endpoint with one model, picked per session. The hub keeps the descriptions in one place;
-//! a worker runs one only if its `worker.toml` allows the name with the same `base_url`, and
-//! keeps the key (SPEC §14). `GET/POST /api/providers`, `PATCH/DELETE /api/providers/{id}`.
+//! any worker runs one (since 0.370), and a key, if the endpoint needs one, is only in a
+//! worker's `worker.toml` (SPEC §14). `GET/POST /api/providers`, `PATCH/DELETE
+//! /api/providers/{id}`.
 
 use axum::{
     extract::{Path, State},
@@ -89,13 +90,8 @@ async fn own(app: &AppState, owner: Uuid, id: Uuid) -> ApiResult<ProviderRow> {
     }
 }
 
-fn view(p: ProviderRow, workers: &[WorkerRow]) -> ModelProvider {
+fn view(p: ProviderRow) -> ModelProvider {
     ModelProvider {
-        workers: workers
-            .iter()
-            .filter(|w| w.allows_provider(&p.name))
-            .map(|w| w.id)
-            .collect(),
         context_tokens: p.context_tokens.and_then(|n| u32::try_from(n).ok()),
         id: p.id,
         name: p.name,
@@ -107,17 +103,11 @@ fn view(p: ProviderRow, workers: &[WorkerRow]) -> ModelProvider {
     }
 }
 
-async fn reply(app: &AppState, owner: Uuid, p: ProviderRow) -> ApiResult<Json<ModelProvider>> {
-    let workers = db::workers_of(&app.db, owner).await?;
-    Ok(Json(view(p, &workers)))
-}
-
 pub async fn list(State(app): State<AppState>, user: CurrentUser) -> ApiResult<Json<ProviderList>> {
-    let workers = db::workers_of(&app.db, user.id).await?;
     let providers = db::providers_of(&app.db, user.id)
         .await?
         .into_iter()
-        .map(|p| view(p, &workers))
+        .map(view)
         .collect();
     Ok(Json(ProviderList { providers }))
 }
@@ -134,7 +124,7 @@ pub async fn create(
             format!("you have a provider named {:?}", f.name),
         ));
     };
-    Ok((StatusCode::CREATED, reply(&app, user.id, p).await?))
+    Ok((StatusCode::CREATED, Json(view(p))))
 }
 
 /// Replaces every field. Its sessions get the new description with their next start; a
@@ -156,7 +146,7 @@ pub async fn update(
     for s in db::sessions_on_provider(&app.db, id).await? {
         app.session_changed(s);
     }
-    reply(&app, user.id, p).await
+    Ok(Json(view(p)))
 }
 
 pub async fn delete(
@@ -179,15 +169,16 @@ pub async fn delete(
 #[serde(deny_unknown_fields)]
 pub struct ProbeBody {
     base_url: String,
-    /// The provider's name as typed: a worker that allows it is asked first.
-    #[serde(default)]
-    name: Option<String>,
+    /// Ignored since SPEC 0.370 (it picked a worker that allowed the provider); a client from
+    /// before still sends it.
+    #[serde(default, rename = "name")]
+    _name: Option<String>,
 }
 
 /// `POST /api/providers/probe {base_url, name?}` (SPEC 0.236): the models the endpoint lists,
 /// as one of the owner's online workers reads them (the endpoint is usually in the owner's own
-/// network, which the hub does not reach). A worker that allows `name` is asked first, then the
-/// others, until one answers with models. `{models[{id, context_tokens?}], error?, worker_id?}`.
+/// network, which the hub does not reach), each in turn until one answers with models.
+/// `{models[{id, context_tokens?}], error?, worker_id?}`.
 pub async fn probe(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -203,7 +194,7 @@ pub async fn probe(
     {
         return Err(bad("base_url must be an http:// or https:// URL"));
     }
-    let mut workers: Vec<WorkerRow> = db::workers_of(&app.db, user.id)
+    let workers: Vec<WorkerRow> = db::workers_of(&app.db, user.id)
         .await?
         .into_iter()
         .filter(|w| w.revoked_at.is_none() && app.workers.get(w.id).is_some())
@@ -214,8 +205,6 @@ pub async fn probe(
             "no worker of yours is online to read the endpoint".into(),
         ));
     }
-    let name = b.name.as_deref().unwrap_or_default();
-    workers.sort_by_key(|w| !w.allows_provider(name));
     let mut last = json_error("no worker answered");
     for w in workers.iter().take(3) {
         let Some(conn) = app.workers.get(w.id) else {
@@ -257,19 +246,21 @@ fn json_error(m: &str) -> serde_json::Value {
     serde_json::json!({"models": [], "error": m})
 }
 
-/// Provider `id` may run sessions of `owner` on `worker`: it is the owner's, and the worker's
-/// last `hello` allowed it (SPEC §14). The worker checks its `base_url` itself at the start.
+/// Provider `id` may run sessions of `owner` on `worker`: it is the owner's, and the worker runs
+/// any provider (`capabilities.claude_code.providers`, SPEC 0.370). A worker from before would
+/// run the session on Claude Code's own endpoint unless its `worker.toml` allowed the provider,
+/// so the agent's context would go to the subscription instead of the provider: refused.
 pub async fn check(app: &AppState, owner: Uuid, worker: &WorkerRow, id: Uuid) -> ApiResult<()> {
-    let p = match db::provider(&app.db, id).await? {
-        Some(p) if p.owner_id == owner => p,
+    match db::provider(&app.db, id).await? {
+        Some(p) if p.owner_id == owner => {}
         _ => return Err(bad("unknown provider")),
-    };
-    if !worker.allows_provider(&p.name) {
+    }
+    if worker.capabilities["claude_code"]["providers"] != true {
         return Err(ApiError::Unprocessable(
             "provider_not_allowed",
             format!(
-                "worker {} does not allow the provider {:?}: add [providers.{}] to its worker.toml",
-                worker.name, p.name, p.name
+                "worker {} is too old to run a model provider: update it",
+                worker.name
             ),
         ));
     }

@@ -2084,8 +2084,7 @@ async fn a_room_agent_on_a_provider_runs_on_it() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let mut w = FakeWorker::connect(&hub, &t).await.expect("worker connect");
-    w.hello_with(WS_PATH, hub.boot_id, json!({"providers": ["qwen-local"]}))
-        .await;
+    w.hello(WS_PATH, hub.boot_id).await;
     let pid = hub.personal_project().await;
     let (s, v) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
     assert_eq!(s, 201, "{v}");
@@ -2097,27 +2096,15 @@ async fn a_room_agent_on_a_provider_runs_on_it() {
         )
         .await;
     assert_eq!(s, 201, "{qwen}");
-    let (s, glm) = hub
-        .post(
-            "/api/providers",
-            json!({"name": "zai", "label": "GLM", "base_url": "https://api.z.ai/api/anthropic",
-                   "model": "glm-5"}),
-        )
-        .await;
-    assert_eq!(s, 201, "{glm}");
 
-    // A provider the worker does not allow, on any agent, stores nothing.
+    // A provider that is not the owner's, on any agent, stores nothing.
     let (s, v) = hub
         .post(
             &format!("/api/projects/{pid}/rooms"),
-            json!({"mode": "council", "agents": [{"model": "opus"}, {"provider_id": glm["id"]}]}),
+            json!({"mode": "council", "agents": [{"model": "opus"}, {"provider_id": Uuid::now_v7()}]}),
         )
         .await;
-    assert_eq!(
-        (s, v["error"].as_str()),
-        (422, Some("provider_not_allowed")),
-        "{v}"
-    );
+    assert_eq!(s, 400, "{v}");
     let (_, list) = hub.get(&format!("/api/projects/{pid}/sessions")).await;
     assert!(
         !list["sessions"]
@@ -3448,15 +3435,14 @@ async fn the_agents_of_a_room_count_in_the_spawn_limits() {
     hub.finish().await;
 }
 
-/// SPEC 0.144: the caller's provider, which the workspace's machine does not allow, is not the
-/// agents': they run on the runtime's own endpoint; an agent that names a provider keeps it.
+/// SPEC 0.144: an agent without `model` and `provider` takes the caller's provider (on any
+/// machine since 0.370); an agent that names a provider keeps it.
 #[tokio::test]
-async fn a_room_agent_inheriting_a_refused_provider_runs_without_it() {
+async fn a_room_agent_inherits_the_callers_provider() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let mut w = FakeWorker::connect(&hub, &t).await.expect("worker connect");
-    w.hello_with(WS_PATH, hub.boot_id, json!({"providers": ["qwen-local"]}))
-        .await;
+    w.hello(WS_PATH, hub.boot_id).await;
     let pid = hub.personal_project().await;
     let (s, v) = hub.add_workspace(&mut w, &pid, WS_PATH).await;
     assert_eq!(s, 201, "{v}");
@@ -3498,9 +3484,10 @@ async fn a_room_agent_inheriting_a_refused_provider_runs_without_it() {
         titled(&members, "Own")["agent"]["provider"]["label"],
         "Qwen"
     );
-    assert!(titled(&members, "Inherits")["agent"]
-        .get("provider")
-        .is_none());
+    assert_eq!(
+        titled(&members, "Inherits")["agent"]["provider"]["label"],
+        "GLM"
+    );
     hub.finish().await;
 }
 

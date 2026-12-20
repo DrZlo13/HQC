@@ -1057,7 +1057,6 @@ export type Hello = {
   env_bindings: Array<EnvBinding>,
   allowed_roots: Array<string>,
   local_models: Array<JsonValue>,
-  providers?: Array<string>,
   session_secrets?: boolean,
   browser?: boolean,
   machine_id?: string | null,
@@ -1527,7 +1526,6 @@ export type ModelProvider = {
   base_url: string,
   model: string,
   context_tokens?: number | null,
-  workers: Array<string>,
   created_at: string,
   updated_at: string,
 };

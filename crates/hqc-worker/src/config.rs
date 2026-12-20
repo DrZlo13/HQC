@@ -60,9 +60,9 @@
 //! path = "/Users/me/work/lab/infra"
 //! environment = "infra"
 //!
-//! [providers.qwen-local]         # SPEC 0.144: a model provider of the hub this worker runs
-//! base_url = "http://192.168.1.229:8082"   # must equal the hub's description
-//! # api_key = "..."              # for an endpoint that needs one; never in `hello` or logs
+//! [providers.zai]                # SPEC 0.370: the key of a model provider of the hub; optional
+//! base_url = "https://api.z.ai/api/anthropic"   # the key goes only to this URL
+//! api_key = "..."                # never in `hello` or logs
 //! # api_key = { vault = "zai key", field = "password" }   # or read from Vaultwarden (rbw) at every agent start; `field` optional
 //! ```
 
@@ -560,7 +560,7 @@ impl Environment {
     }
 }
 
-fn parse_provider(name: &str, raw: RawProvider) -> anyhow::Result<AllowedProvider> {
+fn parse_provider(name: &str, raw: RawProvider) -> anyhow::Result<ProviderKey> {
     if name.is_empty()
         || !name
             .chars()
@@ -569,11 +569,7 @@ fn parse_provider(name: &str, raw: RawProvider) -> anyhow::Result<AllowedProvide
         bail!("a provider's name is letters, digits, '-' and '_'");
     }
     let base_url = raw.base_url.trim_end_matches('/').to_string();
-    if !(base_url.starts_with("http://") || base_url.starts_with("https://"))
-        || base_url
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if !valid_base_url(&base_url) {
         bail!("base_url must be an http:// or https:// URL");
     }
     let (api_key, api_key_vault) = match raw.api_key {
@@ -593,7 +589,7 @@ fn parse_provider(name: &str, raw: RawProvider) -> anyhow::Result<AllowedProvide
         }
         _ => (None, None),
     };
-    Ok(AllowedProvider {
+    Ok(ProviderKey {
         name: name.to_string(),
         base_url,
         api_key,
@@ -842,13 +838,14 @@ fn is_loopback(u: &reqwest::Url) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// A model provider `worker.toml` allows (`[providers.<name>]`, SPEC §14, since 0.144): a
-/// session the hub starts with a provider of this name and this `base_url` runs on it. The
-/// hub keeps the description; the worker decides, and keeps the key.
+/// The key of a model provider (`[providers.<name>]` of `worker.toml`, SPEC §14, since 0.370;
+/// an allowlist from 0.144 to 0.369): a session the hub starts with a provider of this name and
+/// this `base_url` gets the key. The hub keeps the description; the worker keeps the key, and
+/// never sends it to a URL its owner did not name.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AllowedProvider {
+pub struct ProviderKey {
     pub name: String,
-    /// Without a trailing `/`, as it is compared.
+    /// Without a trailing `/`, as it is compared: the only URL the key goes to.
     pub base_url: String,
     /// `ANTHROPIC_AUTH_TOKEN` for an endpoint that needs one; never in `hello` or logs.
     pub api_key: Option<Secret>,
@@ -922,8 +919,8 @@ pub struct VaultKey {
     pub rbw: PathBuf,
 }
 
-/// A provider a session runs on: the hub's description, checked against the worker's
-/// [`AllowedProvider`] ([`Config::check_start`]).
+/// A provider a session runs on: the hub's description, checked, with the worker's
+/// [`ProviderKey`] for it when it has one ([`Config::check_start`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionProvider {
     pub name: String,
@@ -1007,8 +1004,8 @@ pub struct Config {
     pub skills_root: PathBuf,
     /// The key store `$HQC_HOME/keys` and the agent sockets `$HQC_HOME/agents` (T44).
     pub ssh: crate::ssh::Store,
-    /// `[providers.*]` by name.
-    pub providers: Vec<AllowedProvider>,
+    /// `[providers.*]` by name: the keys of providers.
+    pub providers: Vec<ProviderKey>,
     /// `[acp_agents.*]` by name (SPEC §8.2, §14).
     pub acp_agents: Vec<Arc<AcpAgent>>,
     /// `[codex]` (SPEC §8.6, §14); `None`: no Codex sessions here.
@@ -1130,10 +1127,11 @@ pub struct StartSpec {
     /// `session.start.has_history` (SPEC §5.3): the session has had a conversation, so a
     /// missing transcript is reported, not just started anew.
     pub has_history: bool,
-    /// `session.start.provider` as this worker allows it; `None`: the runtime's own endpoint.
+    /// `session.start.provider`, with this worker's key for it; `None`: the runtime's own
+    /// endpoint.
     pub provider: Option<SessionProvider>,
-    /// Why `session.start.provider` was not run (SPEC §8.1 `provider_refused`): the session
-    /// starts without it.
+    /// Why `session.start.provider` was not run (SPEC §8.1 `provider_refused`): its model or
+    /// `base_url` cannot be run; the session starts without it.
     pub provider_refused: Option<String>,
     /// `session_secrets` is on, and the session is a Claude Code one (SPEC §14): the process gets `HQC_SECRETS`, an ssh-agent and the workspace's
     /// kept keys. `None`: none of it.
@@ -1527,36 +1525,38 @@ impl Config {
         })
     }
 
-    /// The hub's description of a provider as this worker allows it (SPEC §14): its name in
-    /// `[providers.*]` with the same `base_url`, and a model that may go on a command line.
-    /// `Err` is the reason the session starts without it.
+    /// The hub's description of a provider as this worker runs it (SPEC §14, since 0.370): any
+    /// provider with an http(s) `base_url` and a model that may go on a command line, with the
+    /// key of `[providers.<name>]` only when that entry names the same `base_url`. `Err` is the
+    /// reason the session starts without it.
     pub fn provider(&self, p: &hqc_proto::frame::Provider) -> Result<SessionProvider, String> {
-        let Some(allowed) = self.providers.iter().find(|a| a.name == p.name) else {
+        let base_url = p.base_url.trim_end_matches('/');
+        if !valid_base_url(base_url) {
             return Err(format!(
-                "this worker does not allow the provider {:?}",
-                p.name
-            ));
-        };
-        if p.base_url.trim_end_matches('/') != allowed.base_url {
-            return Err(format!(
-                "the provider {:?} is allowed on this worker with another base_url",
-                p.name
+                "{:?} is not an http(s) URL with a host and no password",
+                p.base_url
             ));
         }
         if !valid_model(&p.model) {
             return Err(format!("{:?} is not a model name", p.model));
         }
+        let key = self
+            .providers
+            .iter()
+            .find(|k| k.name == p.name && k.base_url == base_url);
         Ok(SessionProvider {
-            name: allowed.name.clone(),
-            base_url: allowed.base_url.clone(),
+            name: p.name.clone(),
+            base_url: base_url.to_string(),
             model: p.model.clone(),
             context_tokens: p.context_tokens,
-            api_key: allowed.api_key.clone(),
-            api_key_vault: allowed.api_key_vault.as_ref().map(|v| VaultKey {
-                entry: v.entry.clone(),
-                field: v.field.clone(),
-                rbw: self.rbw_bin.clone(),
-            }),
+            api_key: key.and_then(|k| k.api_key.clone()),
+            api_key_vault: key
+                .and_then(|k| k.api_key_vault.as_ref())
+                .map(|v| VaultKey {
+                    entry: v.entry.clone(),
+                    field: v.field.clone(),
+                    rbw: self.rbw_bin.clone(),
+                }),
         })
     }
 
@@ -1721,6 +1721,18 @@ impl Config {
     pub fn path_strings(paths: &[PathBuf]) -> Vec<String> {
         paths.iter().map(|p| p.display().to_string()).collect()
     }
+}
+
+/// A provider's `base_url`: an http(s) URL with a host and no user or password, without
+/// whitespace or control characters (as `provider.probe` takes one).
+fn valid_base_url(u: &str) -> bool {
+    !u.chars().any(|c| c.is_whitespace() || c.is_control())
+        && reqwest::Url::parse(u).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some_and(|h| !h.is_empty())
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
 }
 
 /// `^[A-Za-z0-9._:-]{1,64}$` without a leading `-` (the hub checks the same, SPEC §20).
@@ -2234,23 +2246,23 @@ environment = "lab"
         );
     }
 
-    /// SPEC 0.144: a provider runs only by its name in `[providers.*]` with the same
-    /// `base_url`; any other description starts the session without it and says why. The
-    /// key is never in `hello` or in `Debug`.
+    /// SPEC 0.370: any provider the hub describes runs; `[providers.*]` only gives its key, and
+    /// only to the `base_url` it names. A description the worker cannot run starts the session
+    /// without it and says why. The key is never in `hello` or in `Debug`.
     #[test]
-    fn providers_are_allowed_by_name_and_base_url() {
+    fn providers_run_as_the_hub_describes_them_with_a_key_only_for_its_base_url() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("ws")).unwrap();
         let c = Config::parse(&format!(
             "hub_url = \"http://127.0.0.1:1/\"\nallowed_roots = [{:?}]\n\
-             [providers.qwen-local]\nbase_url = \"http://192.168.1.229:8082/\"\n\
-             [providers.zai]\nbase_url = \"https://api.z.ai/api/anthropic\"\napi_key = \"sk-zai-secret\"\n",
+             [providers.zai]\nbase_url = \"https://api.z.ai/api/anthropic/\"\napi_key = \"sk-zai-secret\"\n\
+             [providers.kimi]\nbase_url = \"https://api.kimi.example/anthropic\"\n\
+             api_key = {{ vault = \"kimi key\" }}\n",
             dir.path().display().to_string(),
         ))
         .unwrap();
-        let names: Vec<&str> = c.providers.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["qwen-local", "zai"]);
-        assert_eq!(c.providers[0].base_url, "http://192.168.1.229:8082");
+        let zai = c.providers.iter().find(|p| p.name == "zai").unwrap();
+        assert_eq!(zai.base_url, "https://api.z.ai/api/anthropic");
         assert!(!format!("{c:?}").contains("sk-zai-secret"));
 
         let described = |name: &str, base_url: &str| hqc_proto::frame::Provider {
@@ -2260,42 +2272,75 @@ environment = "lab"
             context_tokens: Some(200_000),
         };
         let mut s = start(&ws(&c));
-        // A trailing `/` is the same endpoint.
-        s.provider = Some(described("qwen-local", "http://192.168.1.229:8082/"));
+        // A provider worker.toml does not name runs, without a key.
+        s.provider = Some(described("qwen-local", "http://10.0.0.2:8082/"));
         let spec = c.check_start(&s).unwrap();
         let p = spec.provider.unwrap();
         assert_eq!(
-            (p.name.as_str(), p.model.as_str()),
-            ("qwen-local", "qwen3.8-27b")
+            (p.name.as_str(), p.base_url.as_str(), p.model.as_str()),
+            ("qwen-local", "http://10.0.0.2:8082", "qwen3.8-27b")
         );
         assert_eq!(p.context_tokens, Some(200_000));
-        assert!(p.api_key.is_none());
+        assert!(p.api_key.is_none() && p.api_key_vault.is_none());
         assert!(spec.provider_refused.is_none());
-        // The key comes from `worker.toml`, never from the hub.
-        s.provider = Some(described("zai", "https://api.z.ai/api/anthropic"));
+        // The key comes from `worker.toml`, never from the hub; a trailing `/` is the same URL.
+        s.provider = Some(described("zai", "https://api.z.ai/api/anthropic/"));
         let p = c.check_start(&s).unwrap().provider.unwrap();
         assert_eq!(p.api_key.unwrap().expose(), "sk-zai-secret");
-        assert!(p.api_key_vault.is_none());
-
-        for (name, url, why) in [
-            ("other", "http://192.168.1.229:8082", "does not allow"),
-            ("qwen-local", "http://evil.example:8082", "another base_url"),
+        // A key in Vaultwarden goes the same way: the entry, to be read at the start.
+        s.provider = Some(described("kimi", "https://api.kimi.example/anthropic"));
+        let p = c.check_start(&s).unwrap().provider.unwrap();
+        assert!(p.api_key.is_none());
+        assert_eq!(p.api_key_vault.unwrap().entry, "kimi key");
+        // The same name at another URL runs without the key, a plain one or a Vaultwarden one;
+        // so does the URL under another name.
+        for (name, url) in [
+            ("zai", "http://evil.example/anthropic"),
+            ("other", "https://api.z.ai/api/anthropic"),
+            ("kimi", "http://evil.example/anthropic"),
+            ("other", "https://api.kimi.example/anthropic"),
+            ("zai", "https://api.kimi.example/anthropic"),
         ] {
             s.provider = Some(described(name, url));
             let spec = c.check_start(&s).unwrap();
-            assert!(spec.provider.is_none(), "{name} {url}");
-            assert!(spec.provider_refused.unwrap().contains(why));
+            let p = spec.provider.unwrap();
+            assert_eq!(p.base_url, url, "{name}");
+            assert!(
+                p.api_key.is_none() && p.api_key_vault.is_none(),
+                "{name} {url}"
+            );
+            assert!(spec.provider_refused.is_none());
         }
-        s.provider = Some(hqc_proto::frame::Provider {
-            model: "--dangerously-skip-permissions".into(),
-            ..described("qwen-local", "http://192.168.1.229:8082")
-        });
-        assert!(c.check_start(&s).unwrap().provider.is_none());
+        // What cannot be run is refused, and the session starts without it.
+        for (model, url, why) in [
+            (
+                "--dangerously-skip-permissions",
+                "http://10.0.0.2:8082",
+                "not a model name",
+            ),
+            ("qwen", "file:///etc/passwd", "not an http(s) URL"),
+            ("qwen", "http://a b", "not an http(s) URL"),
+            ("qwen", "http://", "not an http(s) URL"),
+            ("qwen", "https://user:pw@10.0.0.2", "not an http(s) URL"),
+        ] {
+            s.provider = Some(hqc_proto::frame::Provider {
+                model: model.into(),
+                ..described("qwen-local", url)
+            });
+            let spec = c.check_start(&s).unwrap();
+            assert!(spec.provider.is_none(), "{model} {url}");
+            assert!(
+                spec.provider_refused.unwrap().contains(why),
+                "{model} {url}"
+            );
+        }
 
         for bad in [
             "[providers.\"a b\"]\nbase_url = \"http://x\"\n",
             "[providers.x]\nbase_url = \"ftp://x\"\n",
+            "[providers.x]\nbase_url = \"http://\"\n",
             "[providers.x]\nbase_url = \"http://x\"\nkey = \"k\"\n",
+            "[providers.x]\napi_key = \"k\"\n",
         ] {
             let text = format!("hub_url = \"https://h\"\nallowed_roots = [\"/a\"]\n{bad}");
             assert!(Config::parse(&text).is_err(), "{bad}");

@@ -337,7 +337,6 @@ async fn a_delta_goes_before_a_stored_event_queued_after_it() {
         env_bindings: vec![],
         allowed_roots: vec![],
         local_models: vec![],
-        providers: vec![],
         session_secrets: false,
         browser: false,
         machine_id: None,
@@ -2108,7 +2107,8 @@ async fn allow_auto_false_runs_ask() {
 }
 
 // #194, SPEC 0.246: Auto's safety check does not pass through a model provider, so a session on
-// one runs Ask where Auto is asked, at the start and on a switch; Allow all stays.
+// one runs Ask where Auto is asked, at the start and on a switch; Allow all stays. Since SPEC
+// 0.370 the provider runs without a `[providers.*]` entry in `worker.toml`.
 #[tokio::test]
 async fn auto_on_a_provider_runs_ask() {
     use hqc_proto::frame::PermissionMode::{AllowAll, Ask};
@@ -2116,8 +2116,7 @@ async fn auto_on_a_provider_runs_ask() {
     let adapters = FakeAdapters::new();
     let mut hub = FakeHub::start().await;
     let cfg = hqc_worker::config::Config::parse(&format!(
-        "{}[permissions]\nallow_all = true\n\
-         [providers.qwen]\nbase_url = \"http://192.168.1.229:8082\"\n",
+        "{}[permissions]\nallow_all = true\n",
         env.config_toml(&hub.url())
     ))
     .unwrap();
@@ -2692,8 +2691,8 @@ async fn environments_in_hello_and_inspect() {
     );
     assert!(!hello.to_string().contains("ghp_t43_secret"));
     assert!(!hello.to_string().contains("GITHUB_TOKEN"));
-    // SPEC 0.144: a provider by name only.
-    assert_eq!(p["providers"], json!(["zai"]));
+    // SPEC 0.370: providers are not in `hello` at all, nor their keys.
+    assert!(p.get("providers").is_none());
     assert!(!hello.to_string().contains("sk-zai-secret"));
     assert!(!hello.to_string().contains("api.z.ai"));
 

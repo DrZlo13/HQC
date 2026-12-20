@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.372, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
+Version 0.373, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -11738,12 +11738,12 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `mcp.call.args` (§5.2, since 0.33) | 64 KB serialized; the worker refuses a bigger call before sending it, the hub checks again | `mcp.result` `error invalid_args` |
   | `mcp.call.session_token` (§5.2) | `hqcs_` + 43 base64url characters, checked before the database | `mcp.result` `error unauthorized` |
   | send buffer of a session (§7.1, since 0.35) | the newest 50 messages and 64 KB of their texts | the oldest dropped, `system peer_evicted` in the target |
-  | chain of peer messages (§7.1) | `depth` ≤ 3 nested asks, `hops` ≤ 20 messages (since 0.190 `HQC_PEER_HOPS_PER_CHAIN`, 1–254); the posts of a room's conversation after the owner's message the same number (§7.1.1) | `mcp.result` `error limit_exceeded`; a room's post: `system room_stopped` in the room |
+  | chain of peer messages (§7.1) | `depth` ≤ 3 nested asks, `hops` ≤ 20 messages (since 0.190 `HQC_PEER_HOPS_PER_CHAIN`, 1–254; since 0.373 `0` or `off` is no limit, and a room's conversation then does not stop on its own); the posts of a room's conversation after the owner's message the same number (§7.1.1) | `mcp.result` `error limit_exceeded`; a room's post: `system room_stopped` in the room |
   | `hqc_ask.timeout_s` (§7) | 1 … `ask_timeout_s` (600 s), larger cut to it | `0`: `error invalid_args` |
   | `hqc_list_sessions` (§7) | 200 sessions per call | `truncated: true` |
   | search query (§15, since 0.36): `GET /api/search`, `hqc_search_history` | `q` 1–200 characters, no U+0000 (since 0.119), fuzzy at least 3; 50 hits per page (the tool 20); 5 s `statement_timeout` | `400 bad_request` / `mcp.result` `error invalid_args` |
-  | `hqc_spawn` (§7, since 0.37): sessions spawned in one chain (§7.1; a human's turn is one chain); since 0.61 (T47) the owner's ephemeral worktrees still being made count in both spawn limits, in every chain, as the sessions they will get (no limit of their own); since 0.172 each agent of a room made with `hqc_room` counts as a session (the room does not), in both spawn limits | 5 | `mcp.result` `error limit_exceeded`, nothing is created |
-  | … sessions spawned per owner | 20 in the last hour (sliding, by `created_at`; deleted sessions no longer count); since 0.39 counted and created under a per-owner lock, so parallel calls cannot overshoot | same |
+  | `hqc_spawn` (§7, since 0.37): sessions spawned in one chain (§7.1; a human's turn is one chain); since 0.61 (T47) the owner's ephemeral worktrees still being made count in both spawn limits, in every chain, as the sessions they will get (no limit of their own); since 0.172 each agent of a room made with `hqc_room` counts as a session (the room does not), in both spawn limits | 5 (since 0.373 `HQC_SPAWNS_PER_CHAIN`, from 1, `0` or `off` no limit) | `mcp.result` `error limit_exceeded`, nothing is created |
+  | … sessions spawned per owner | 20 in the last hour (since 0.373 `HQC_SPAWNS_PER_HOUR`, from 1, `0` or `off` no limit; sliding, by `created_at`; deleted sessions no longer count); since 0.39 counted and created under a per-owner lock, so parallel calls cannot overshoot | same |
   | `hqc_attach` file (§7, since 0.34) | a regular file of at most 100 MB, inside the session's workspace and `allowed_roots` after resolving symlinks; streamed, exactly the size of the open handle | `mcp.result` `error invalid_args` from the worker, nothing is uploaded |
   | `PUT /worker/artifacts` (§5.4) | 100 MB (`Content-Length` checked first, then the stream); a session of this worker | `413 too_large` / `404` |
   | the worker's MCP socket (§7.2) | a line up to 64 KB + 4 KB; peers of the same OS user only | the connection is closed |
@@ -11757,7 +11757,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `mcp.call` of an archived session | refused | `error unavailable` |
   | open `hqc_ask`s per session (§7.1) | 5 | `error limit_exceeded`, nothing is stored |
   | peer messages a session sends (`hqc_send`, `hqc_ask`, the prompt of `hqc_spawn`) | 20 a minute | same |
-  | peer messages in one chain (§7.1) | 50 in all (since 0.190 `HQC_PEER_MESSAGES_PER_CHAIN`) | same |
+  | peer messages in one chain (§7.1) | 50 in all (since 0.190 `HQC_PEER_MESSAGES_PER_CHAIN`; since 0.373 `0` or `off` is no limit) | same |
   | `hqc_schedule` from an agent (§7.1, §16) | moves the chain on like a send; refused at the chain's limits | `error limit_exceeded` |
   | runs of scheduled messages (§16) | 60 per owner and hour (since 0.354 together with the runs of triggers) | the run is skipped, warn in the hub's log |
   | runs of triggers (§16, since 0.354) | the same 60 per owner and hour as the runs of schedules, spent together; a wake while the session is paused or driven from VS Code spends none (it waits) | the wake starts no run and is not kept: `system trigger_run_dropped` and a warn in the hub's log, at most once per trigger and hour |
@@ -11861,6 +11861,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.372 → 0.373 (the spawn limits from the hub's environment, and chain limits that can be off)
+Owner's report: an agent that spawns a session for each of its questions, each answering it with
+`hqc_send`, stopped after five and waited for a person's message, because the two spawn limits
+were constants of the hub. §20: `HQC_SPAWNS_PER_CHAIN` (default 5) and `HQC_SPAWNS_PER_HOUR`
+(default 20) set them, a whole number from 1. In these two and in `HQC_PEER_HOPS_PER_CHAIN`
+and `HQC_PEER_MESSAGES_PER_CHAIN`, `0` or `off` turns the limit off; with the hops limit off a
+room's conversation does not stop on its own (§7.1.1). A value out of range stops the hub at
+start, as before.
 ### 0.371 → 0.372 (an attached diff no longer fills the screen)
 Owner's report: a large attached diff was drawn at its full length and took the whole feed. §12
 (client): its lines are at most 360 px tall, the height of an image or an HTML page in the feed,

@@ -822,7 +822,12 @@ async fn after_post(
     .bind(since)
     .fetch_one(&app.db)
     .await?;
-    let max = i64::from(app.config.limits.peer_hops_per_chain);
+    // `u8::MAX` is the limit turned off (`HQC_PEER_HOPS_PER_CHAIN=off`): a chain's hops stop
+    // growing there, but this count of posts does not.
+    let max = match app.config.limits.peer_hops_per_chain {
+        u8::MAX => i64::MAX,
+        m => i64::from(m),
+    };
     if n > max {
         let whose = match sender {
             Some(from) => format!("{from}'s"),

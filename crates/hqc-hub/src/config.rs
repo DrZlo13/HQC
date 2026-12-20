@@ -324,15 +324,16 @@ pub struct Limits {
     /// Peer messages (`hqc_send`, `hqc_ask`, the prompt of `hqc_spawn`) a session sends per
     /// minute.
     pub peer_messages_per_session_min: usize,
-    /// Peer messages in one chain, in total (SPEC §7.1); `HQC_PEER_MESSAGES_PER_CHAIN`.
+    /// Peer messages in one chain, in total (SPEC §7.1); `HQC_PEER_MESSAGES_PER_CHAIN`,
+    /// `i64::MAX` when it is off.
     pub peer_messages_per_chain: i64,
     /// Peer messages one after another in one chain (its `hops`), and posts of a room's
     /// conversation after the owner's or a non-member's message (SPEC §7.1, §7.1.1);
-    /// `HQC_PEER_HOPS_PER_CHAIN`.
+    /// `HQC_PEER_HOPS_PER_CHAIN`, `u8::MAX` when it is off.
     pub peer_hops_per_chain: u8,
-    /// Sessions spawned in one chain (SPEC §7.1) ...
+    /// Sessions spawned in one chain (SPEC §7.1); `HQC_SPAWNS_PER_CHAIN` ...
     pub spawns_per_chain: i64,
-    /// ... and per owner in the last hour.
+    /// ... and per owner in the last hour; `HQC_SPAWNS_PER_HOUR`. Both `i64::MAX` when off.
     pub spawns_per_hour: i64,
     /// Searches (`GET /api/search`, `hqc_search_history`) per owner and minute;
     /// `HQC_SEARCHES_PER_OWNER_MIN` ...
@@ -370,8 +371,8 @@ impl Default for Limits {
             peer_messages_per_session_min: 20,
             peer_messages_per_chain: DEFAULT_PEER_MESSAGES_PER_CHAIN,
             peer_hops_per_chain: DEFAULT_PEER_HOPS_PER_CHAIN,
-            spawns_per_chain: 5,
-            spawns_per_hour: 20,
+            spawns_per_chain: DEFAULT_SPAWNS_PER_CHAIN,
+            spawns_per_hour: DEFAULT_SPAWNS_PER_HOUR,
             searches_per_owner_min: DEFAULT_SEARCHES_PER_OWNER_MIN,
             fuzzy_searches_per_owner_min: 10,
             search_concurrency: DEFAULT_SEARCH_CONCURRENCY,
@@ -617,40 +618,48 @@ pub fn limit_from(name: &str, default: usize, v: Option<&str>) -> anyhow::Result
     }
 }
 
-pub const DEFAULT_PEER_MESSAGES_PER_CHAIN: i64 = 50;
+/// Whether a limit's variable turns it off: `0` or `off` in any case.
+fn limit_off(v: &str) -> bool {
+    v == "0" || v.eq_ignore_ascii_case("off")
+}
 
-/// `HQC_PEER_MESSAGES_PER_CHAIN`: a whole number of messages from 1, unset =
-/// [`DEFAULT_PEER_MESSAGES_PER_CHAIN`].
-pub fn peer_messages_per_chain_from(v: Option<&str>) -> anyhow::Result<i64> {
+pub const DEFAULT_PEER_MESSAGES_PER_CHAIN: i64 = 50;
+pub const DEFAULT_SPAWNS_PER_CHAIN: i64 = 5;
+pub const DEFAULT_SPAWNS_PER_HOUR: i64 = 20;
+
+/// A count limit from the variable `name` (`HQC_PEER_MESSAGES_PER_CHAIN`, `HQC_SPAWNS_PER_CHAIN`,
+/// `HQC_SPAWNS_PER_HOUR`): a whole number from 1; `0` or `off` is no limit, `i64::MAX`, which no
+/// count reaches; unset or blank = `default`.
+pub fn count_limit_from(name: &str, default: i64, v: Option<&str>) -> anyhow::Result<i64> {
     match v.map(str::trim).filter(|v| !v.is_empty()) {
-        None => Ok(DEFAULT_PEER_MESSAGES_PER_CHAIN),
+        None => Ok(default),
+        Some(v) if limit_off(v) => Ok(i64::MAX),
         Some(v) => v
             .parse::<u32>()
             .ok()
             .filter(|n| *n > 0)
             .map(i64::from)
-            .with_context(|| {
-                format!(
-                    "HQC_PEER_MESSAGES_PER_CHAIN={v}: expected a whole number of messages from 1"
-                )
-            }),
+            .with_context(|| format!("{name}={v}: expected a whole number from 1, or 0 or off")),
     }
 }
 
 pub const DEFAULT_PEER_HOPS_PER_CHAIN: u8 = 20;
 
-/// `HQC_PEER_HOPS_PER_CHAIN`: a whole number from 1 to 254, unset =
-/// [`DEFAULT_PEER_HOPS_PER_CHAIN`]. A chain's `hops` stops growing at 255, so a limit of 255
-/// would never be passed.
+/// `HQC_PEER_HOPS_PER_CHAIN`: a whole number from 1 to 254, unset or blank =
+/// [`DEFAULT_PEER_HOPS_PER_CHAIN`]; `0` or `off` is no limit, `u8::MAX`: a chain's `hops` stops
+/// growing at 255, so it never passes it, and a room's conversation does not stop on its own.
 pub fn peer_hops_per_chain_from(v: Option<&str>) -> anyhow::Result<u8> {
     match v.map(str::trim).filter(|v| !v.is_empty()) {
         None => Ok(DEFAULT_PEER_HOPS_PER_CHAIN),
+        Some(v) if limit_off(v) => Ok(u8::MAX),
         Some(v) => v
             .parse::<u8>()
             .ok()
             .filter(|n| (1..=254).contains(n))
             .with_context(|| {
-                format!("HQC_PEER_HOPS_PER_CHAIN={v}: expected a whole number from 1 to 254")
+                format!(
+                    "HQC_PEER_HOPS_PER_CHAIN={v}: expected a whole number from 1 to 254, or 0 or off"
+                )
             }),
     }
 }
@@ -824,11 +833,23 @@ impl Config {
                 mirror_sessions_per_day: mirror_sessions_per_day_from(
                     var("HQC_MIRROR_SESSIONS_PER_DAY").as_deref(),
                 )?,
-                peer_messages_per_chain: peer_messages_per_chain_from(
+                peer_messages_per_chain: count_limit_from(
+                    "HQC_PEER_MESSAGES_PER_CHAIN",
+                    DEFAULT_PEER_MESSAGES_PER_CHAIN,
                     var("HQC_PEER_MESSAGES_PER_CHAIN").as_deref(),
                 )?,
                 peer_hops_per_chain: peer_hops_per_chain_from(
                     var("HQC_PEER_HOPS_PER_CHAIN").as_deref(),
+                )?,
+                spawns_per_chain: count_limit_from(
+                    "HQC_SPAWNS_PER_CHAIN",
+                    DEFAULT_SPAWNS_PER_CHAIN,
+                    var("HQC_SPAWNS_PER_CHAIN").as_deref(),
+                )?,
+                spawns_per_hour: count_limit_from(
+                    "HQC_SPAWNS_PER_HOUR",
+                    DEFAULT_SPAWNS_PER_HOUR,
+                    var("HQC_SPAWNS_PER_HOUR").as_deref(),
                 )?,
                 mcp_calls_per_session_min: limit_from(
                     "HQC_MCP_CALLS_PER_SESSION_MIN",
@@ -1078,18 +1099,42 @@ AAAA
 
     #[test]
     fn peer_chain_variables() {
-        assert_eq!(peer_messages_per_chain_from(None).unwrap(), 50);
-        assert_eq!(peer_messages_per_chain_from(Some(" ")).unwrap(), 50);
-        assert_eq!(peer_messages_per_chain_from(Some("200")).unwrap(), 200);
-        for bad in ["0", "-1", "1k"] {
-            assert!(peer_messages_per_chain_from(Some(bad)).is_err(), "{bad}");
+        let from = |v| count_limit_from("HQC_PEER_MESSAGES_PER_CHAIN", 50, v);
+        assert_eq!(from(None).unwrap(), 50);
+        assert_eq!(from(Some(" ")).unwrap(), 50);
+        assert_eq!(from(Some("200")).unwrap(), 200);
+        for off in ["0", " off ", "OFF"] {
+            assert_eq!(from(Some(off)).unwrap(), i64::MAX, "{off}");
+        }
+        for bad in ["-1", "1k", "00x"] {
+            let e = from(Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_PEER_MESSAGES_PER_CHAIN"), "{bad}: {e}");
         }
         assert_eq!(peer_hops_per_chain_from(None).unwrap(), 20);
         assert_eq!(peer_hops_per_chain_from(Some(" 80 ")).unwrap(), 80);
         assert_eq!(peer_hops_per_chain_from(Some("254")).unwrap(), 254);
-        for bad in ["0", "255", "300", "-1", "1k"] {
+        for off in ["0", "off", "Off"] {
+            assert_eq!(
+                peer_hops_per_chain_from(Some(off)).unwrap(),
+                u8::MAX,
+                "{off}"
+            );
+        }
+        for bad in ["255", "300", "-1", "1k"] {
             assert!(peer_hops_per_chain_from(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn spawn_limit_variables() {
+        let from = |v| count_limit_from("HQC_SPAWNS_PER_CHAIN", DEFAULT_SPAWNS_PER_CHAIN, v);
+        assert_eq!(from(None).unwrap(), 5);
+        assert_eq!(from(Some(" 40 ")).unwrap(), 40);
+        assert_eq!(from(Some("off")).unwrap(), i64::MAX);
+        assert_eq!(from(Some("0")).unwrap(), i64::MAX);
+        let e = from(Some("-3")).unwrap_err().to_string();
+        assert!(e.contains("HQC_SPAWNS_PER_CHAIN"), "{e}");
+        assert_eq!(Limits::default().spawns_per_hour, DEFAULT_SPAWNS_PER_HOUR);
     }
 
     #[test]

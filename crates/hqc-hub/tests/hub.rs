@@ -124,7 +124,7 @@ async fn worker_event_reaches_client() {
 
 /// The hub's settings of the file sizes (`HQC_ARTIFACT_MAX_MB`, `HQC_INPUT_FILES_MAX_MB`,
 /// `HQC_PUBLISH_MAX_FILES`, `HQC_PUBLISH_MAX_MIB`) and its timeout of an ask reach the worker in
-/// `session.start`; off is the type's largest value.
+/// `session.start`.
 #[tokio::test]
 async fn session_start_carries_the_hubs_limits() {
     let hub = TestHub::start_config(|c| {

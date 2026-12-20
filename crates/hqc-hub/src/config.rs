@@ -170,7 +170,8 @@ pub struct ArtifactConfig {
     /// `HQC_INPUT_FILES_MAX_MB`, `u64::MAX` when it is off. Only the workers check it.
     pub max_input_bytes: u64,
     /// The most files in a published archive (SPEC §20), checked by the worker that packs it and
-    /// by the hub that opens it; `HQC_PUBLISH_MAX_FILES`, `usize::MAX` when it is off.
+    /// by the hub that opens it; `HQC_PUBLISH_MAX_FILES`, the zip ceiling
+    /// ([`hqc_proto::mcp::ZIP_MAX_ENTRIES`]) when it is off.
     pub publish_max_files: usize,
     /// The most bytes of a published archive, unpacked; `HQC_PUBLISH_MAX_MIB`, `u64::MAX` when it
     /// is off.
@@ -690,8 +691,9 @@ const MB: u64 = 1_000_000;
 const MIB: u64 = 1 << 20;
 
 /// The value of the variable `name` of a limit that can be off: unset or blank = `default`; `0` or
-/// `off` = `off`, the largest value of the type, which no count reaches; else what `parse` reads,
-/// and when it reads nothing, an error that names the variable and says what is `expected`.
+/// `off` = `off`, the value of no limit (mostly the largest value of the type); else what `parse`
+/// reads, and when it reads nothing, an error that names the variable and says what is
+/// `expected`.
 fn limit_value<T>(
     name: &str,
     default: T,
@@ -727,14 +729,17 @@ pub fn usize_limit_from(name: &str, default: usize, v: Option<&str>) -> anyhow::
     })
 }
 
-/// `HQC_PUBLISH_MAX_FILES`: a whole number from 1 to 65535, the entries a plain zip archive holds
-/// (the hub reads no zip64); `0` or `off` is that ceiling.
+/// `HQC_PUBLISH_MAX_FILES`: a whole number from 1 to [`hqc_proto::mcp::ZIP_MAX_ENTRIES`], the
+/// entries a plain zip archive takes (the hub reads no zip64); `0` or `off` is that ceiling.
 pub fn publish_files_from(name: &str, default: usize, v: Option<&str>) -> anyhow::Result<usize> {
     limit_value(
         name,
         default,
         hqc_proto::mcp::ZIP_MAX_ENTRIES,
-        "a whole number from 1 to 65535",
+        &format!(
+            "a whole number from 1 to {}",
+            hqc_proto::mcp::ZIP_MAX_ENTRIES
+        ),
         v,
         |v| {
             v.parse::<usize>()
@@ -1475,11 +1480,11 @@ AAAA
         let from = |v| publish_files_from("HQC_PUBLISH_MAX_FILES", d, v);
         assert_eq!(from(None).unwrap(), 10_000);
         assert_eq!(from(Some(" 9 ")).unwrap(), 9);
-        assert_eq!(from(Some("65535")).unwrap(), 65_535);
+        assert_eq!(from(Some("65534")).unwrap(), 65_534);
         for off in ["0", "off"] {
-            assert_eq!(from(Some(off)).unwrap(), 65_535, "{off}");
+            assert_eq!(from(Some(off)).unwrap(), 65_534, "{off}");
         }
-        for bad in ["65536", "-1", "lots"] {
+        for bad in ["65535", "65536", "-1", "lots"] {
             let e = from(Some(bad)).unwrap_err().to_string();
             assert!(e.contains("HQC_PUBLISH_MAX_FILES"), "{bad}: {e}");
         }

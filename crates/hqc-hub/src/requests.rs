@@ -775,8 +775,8 @@ pub async fn expiry_loop(app: AppState) {
 /// The fewest steps along a chain of asks the waiting sessions are looked for. A chain nests at
 /// most [`crate::config::Limits::ask_depth`] asks and the walk takes at least that many steps, so
 /// it reaches the top of any chain; asks of separate chains can join into a longer line or a
-/// cycle, and this many steps bound the walk when that limit is lower (or the walk, with the
-/// limit off, ends where the sessions repeat).
+/// cycle, and the walk stops after this many steps when that limit is lower, after 255 (the
+/// deepest a chain gets) when it is off.
 const MAX_WAIT_DEPTH: i32 = 8;
 
 #[derive(Debug, sqlx::FromRow)]

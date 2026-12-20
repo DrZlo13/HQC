@@ -1403,7 +1403,8 @@ MCP calls (worker → hub → worker):
   `publish_max_files` and `publish_max_unpacked_bytes` (since 0.374) — the hub's size limits of
   files (§20: `HQC_ARTIFACT_MAX_MB`, `HQC_INPUT_FILES_MAX_MB`, `HQC_PUBLISH_MAX_FILES`,
   `HQC_PUBLISH_MAX_MIB`), which the worker checks `hqc_attach`, `hqc_publish` and the download of
-  an input by; a limit that is off is the largest number, and a field the hub leaves out (a hub
+  an input by; a limit that is off is the largest number (`publish_max_files` the zip ceiling,
+  65 534), and a field the hub leaves out (a hub
   before 0.374) is the default of §20 (100 MB, 500 MB, 10 000 files, 500 MiB), the same on every
   start of the session; without `model` the worker uses the runtime's default
   model. `workspace_path` is the `path` from the session's workspace record; the worker accepts
@@ -5799,8 +5800,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   .git` or `cfg -> .git/config`), and the hub
   refuses an archive with such a component in a name, only regular files and
   folders, at most 10 000 files of at most 500 MiB together (the defaults; `HQC_PUBLISH_MAX_FILES`,
-  `HQC_PUBLISH_MAX_MIB`, §20; a plain zip holds at most 65 535 entries of at most 4 GiB − 1 byte
-  each, and the worker refuses what passes that before it writes a byte), each path at most 512
+  `HQC_PUBLISH_MAX_MIB`, §20; a plain zip takes at most 65 534 entries, each under 4 GiB − 1
+  byte, and the worker refuses what passes that before it writes a byte), each path at most 512
   bytes (the hub's limits, §20); a folder without `index.html` is `invalid_args`. One file becomes the
   archive of that file under its name. The zip is deterministic — entries by path, deflated, one
   fixed time, mode 0644 — written to an unlinked temporary file of mode 0600 and cut at the
@@ -7554,9 +7555,10 @@ one). Since 0.181 a non-empty `output_file` (the file the task wrote its output 
 line to the worker, which uploads it as `hqc_attach` uploads a file (§7, §12); the path is the one
 the CLI names, not checked against the workspace or `allowed_roots` (the CLI's tasks folder lies
 outside them), only opened as `hqc_attach` opens one: a regular file whose last component is no
-symlink, `text`, named as the file, its last 2 MB when it is larger (a failed build says why at the
-end; the CLI gives the model the tail of a command's output too), the caption then "The last 2 MB
-of <size> bytes"; the worker writes the `attachment` event itself
+symlink, `text`, named as the file, its last 2 MB when it is larger (or the session's artifact
+limit, `HQC_ARTIFACT_MAX_MB`, if that is lower; a failed build says why at the end; the CLI gives
+the model the tail of a command's output too), the caption then "The last <sent> of <size>
+bytes"; the worker writes the `attachment` event itself
 (§4) once the upload is in, beside the session's loop, so it comes after the line — since 0.186
 the client draws it inside that line, under its text once the line is opened, not as a block
 of its own (§4, §6) —, and a file that
@@ -11788,8 +11790,8 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `files` of `hqc_send`/`hqc_ask` (§7, since 0.46) | at most 32; each path by the rules of `hqc_attach` (above), on the sender's worker | `error invalid_args` / `not_found` from the worker, no call is sent |
   | `artifact_ids` of `hqc_send`/`hqc_ask` on the hub | at most 32, each an artifact of the owner linked to the calling session | `error invalid_args` / `not_found`, nothing is stored |
   | files of an `hqc_ask` reply (§7.1) | at most 32, artifacts of the target's owner only; downloaded by the asking worker with the limits of an input (100 MB each, 500 MB per reply, the settings above) | the rest left out (warn in the hub's log) / that file reported with an `error` |
-  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files (since 0.374 `HQC_PUBLISH_MAX_FILES`, 1–65 535, the entries a plain zip holds; `0` or `off` is 65 535), 500 MiB together (since 0.374 `HQC_PUBLISH_MAX_MIB`, the same), paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to the artifact limit (100 MB), and never past 4 GiB − 1 byte or an entry past that: the hub reads no zip64 | `error invalid_args` naming the limit, nothing is uploaded |
-  | `hqc_publish` archive on the hub (the same two settings) | the file ends with its end record (no comment, not zip64) right after its central directory, whose records the hub walks itself before the zip reader opens it (and the reader must open that directory): at most 10 000, names up to 512 bytes, no extra field, no comment, stored or deflated; 500 MiB unpacked by the sizes the entries declare; names relative, without an empty, `.` or `..` component, a control character or a bidirectional control, each once (the records walked against the names the reader keeps); not encrypted, no links; `index.html` at the top or a single file; `path` 1–4096 bytes, showable | `error invalid_args`, no card |
+  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files (since 0.374 `HQC_PUBLISH_MAX_FILES`, 1–65 534, the entries a plain zip holds; `0` or `off` is 65 534), 500 MiB together (since 0.374 `HQC_PUBLISH_MAX_MIB`, the same), paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to the artifact limit (100 MB), and never past 4 GiB − 1 byte, or an entry of that size or more: the hub reads no zip64 | `error invalid_args` naming the limit, nothing is uploaded |
+  | `hqc_publish` archive on the hub (the same two settings) | at most 4 GiB − 1 byte (refused before anything in it is read); the file ends with its end record (no comment, not zip64) right after its central directory, whose records the hub walks itself before the zip reader opens it (and the reader must open that directory): at most 10 000, names up to 512 bytes, no extra field, no comment, stored or deflated; 500 MiB unpacked by the sizes the entries declare; names relative, without an empty, `.` or `..` component, a control character or a bidirectional control, each once (the records walked against the names the reader keeps); not encrypted, no links; `index.html` at the top or a single file; `path` 1–4096 bytes, showable | `error invalid_args`, no card |
   | open `hqc_publish` requests per session | 1 | `error unavailable` |
   | a published entry served (§12) | no more than the size its archive declares | the rest is not sent |
   | published files streamed at once (§12, `hqc_hub::publish::MAX_STREAMS`) | 32, each on a blocking thread until its reader has it | `503` with `Retry-After: 5` |
@@ -11882,16 +11884,18 @@ at; all of them become settings, each with the default it had. §20: `HQC_ASK_DE
 `HQC_ARTIFACT_MAX_MB` (100), `HQC_INPUT_FILES_MAX_MB` (500), `HQC_PUBLISH_MAX_FILES` (10 000) and
 `HQC_PUBLISH_MAX_MIB` (500). A whole number from 1; `0` or `off` (any case) is no limit; blank is
 the default; anything else stops the hub at start and names the variable. Publishing never writes
-zip64 (the hub reads none): `HQC_PUBLISH_MAX_FILES` is 1–65 535 and `0` or `off` is 65 535, and the
+zip64 (the hub reads none): `HQC_PUBLISH_MAX_FILES` is 1–65 534 and `0` or `off` is 65 534, and the
 worker cuts a published archive, and refuses an entry, at 4 GiB − 1 byte whatever
-`HQC_ARTIFACT_MAX_MB` is. A file announced as larger than `HQC_WORKER_UPLOAD_MB_PER_HOUR` gets
-`413 too_large`, not `429`, as waiting never helps. The walk up a chain of waits for the owner's
-list of requests goes as deep as `HQC_ASK_DEPTH` allows. The descriptions of the hqc tools no
-longer state a size, a timeout or a schedule gap: the hub's limit applies and a refusal names it. `HQC_ASK_TIMEOUT_S`
-(600, whole seconds from 1) cannot be off: the runtime's tool timeout is it plus a minute. The
-limits the worker enforces (artifact size, an input's files, files and size of a published
-archive) go to it in `session.start` (§5.3) as four optional fields; a `session.start` without
-them (a hub before 0.374) means the defaults.
+`HQC_ARTIFACT_MAX_MB` is; the hub refuses a larger archive before reading it. A file announced as
+larger than `HQC_WORKER_UPLOAD_MB_PER_HOUR` gets `413 too_large`, not `429`, as waiting never helps.
+The walk up a chain of waits for the owner's list of requests goes as deep as `HQC_ASK_DEPTH`
+allows. The descriptions of the hqc tools no longer state a size, a timeout or a schedule gap: the
+hub's limit applies and a refusal names it. A background task's output (§8.1) is cut at the
+session's artifact limit too where that is lower than 2 MB, and the caption says how many bytes
+went. `HQC_ASK_TIMEOUT_S` (600, whole seconds from 1) cannot be off: the runtime's tool timeout is
+it plus a minute. The limits the worker enforces (artifact size, an input's files, files and size of
+a published archive) go to it in `session.start` (§5.3) as four optional fields; a `session.start`
+without them (a hub before 0.374) means the defaults.
 ### 0.372 → 0.373 (the spawn limits from the hub's environment, and chain limits that can be off)
 Owner's report: an agent that spawns a session for each of its questions, each answering it with
 `hqc_send`, stopped after five and waited for a person's message, because the two spawn limits

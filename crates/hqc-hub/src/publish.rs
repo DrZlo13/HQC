@@ -38,7 +38,7 @@ use axum::{
 use hqc_proto::{
     event::CancelReason,
     frame::{worker_approval, FileLimits, McpCall, McpError, McpResult},
-    mcp::{error_code, PublishCall, MAX_SITE_NAME, PUBLISH},
+    mcp::{error_code, PublishCall, MAX_SITE_NAME, PUBLISH, ZIP_MAX_BYTES},
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -200,8 +200,11 @@ const NOT_PLAIN: &str =
 /// uploads is checked here first, and the same reader then runs on every request for a
 /// published link.
 ///
-/// The end record must be the last 22 bytes of the file (no comment, one disk, no zip64: the
-/// reader's search for it then finds this one, and never takes the zip64 path), the directory
+/// The file must be no larger than a plain zip archive ([`ZIP_MAX_BYTES`]: a larger one can put
+/// `0xFFFFFFFF` in the directory's offset, which sends the reader to the zip64 path, and a worker
+/// never packs one). The end record must be the last 22 bytes of the file (no comment, one disk,
+/// no zip64: the reader's search for it then finds this one, and never takes the zip64 path;
+/// `max_files` is below `0xFFFF`, the count that would), the directory
 /// must end right where it starts and be no larger than [`max_directory`], and each of its
 /// records must have a name of at most [`MAX_SITE_NAME`] bytes, no extra field, no comment and
 /// a stored or deflated method: the reader then has nothing in the directory to fail on, as an
@@ -216,6 +219,11 @@ fn check_directory(path: &Path, max_files: usize) -> Result<(usize, u64), String
     let not_zip = |e: io::Error| format!("not a zip archive: {e}");
     if len < END {
         return Err("not a zip archive: shorter than an end record".into());
+    }
+    if len > ZIP_MAX_BYTES {
+        return Err(format!(
+            "larger than a plain zip archive holds, {ZIP_MAX_BYTES} bytes"
+        ));
     }
     f.seek(SeekFrom::Start(len - END)).map_err(not_zip)?;
     let mut end = [0u8; END as usize];
@@ -1147,9 +1155,27 @@ mod tests {
         assert!(e.contains("more than 1 entries"), "{e}");
         let e = inspect(&z.0, &at(2, 6)).unwrap_err();
         assert!(e.contains("more than 6 bytes unpacked"), "{e}");
-        // Off is the type's largest value, and nothing computed from it overflows.
-        assert!(inspect(&z.0, &at(usize::MAX, u64::MAX)).is_ok());
-        assert_eq!(max_directory(usize::MAX), u64::MAX);
+        // Off: the zip ceiling for the files, no limit for the bytes.
+        let off = at(hqc_proto::mcp::ZIP_MAX_ENTRIES, u64::MAX);
+        assert!(inspect(&z.0, &off).is_ok());
+        assert_eq!(max_directory(usize::MAX), u64::MAX, "no overflow");
+        // An end record counting 0xFFFF entries, which would send the reader to the zip64 path,
+        // is refused before the reader runs, even with the limit off.
+        let mut bytes = std::fs::read(&z.0).unwrap();
+        let end = bytes.len() - 22;
+        bytes[end + 8..end + 12].copy_from_slice(&[0xFF; 4]);
+        let ffff = tempfile_path::Path::new();
+        std::fs::write(&ffff.0, &bytes).unwrap();
+        let e = inspect(&ffff.0, &off).unwrap_err();
+        assert!(e.contains("more than 65534 entries"), "{e}");
+        // A file past a plain zip archive is refused before anything in it is read (sparse).
+        let huge = tempfile_path::Path::new();
+        std::fs::File::create(&huge.0)
+            .unwrap()
+            .set_len(ZIP_MAX_BYTES + 1)
+            .unwrap();
+        let e = inspect(&huge.0, &off).unwrap_err();
+        assert!(e.contains("larger than a plain zip archive"), "{e}");
         assert_eq!(max_directory(10_000), 10_000 * (46 + 512));
     }
 

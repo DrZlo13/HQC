@@ -122,13 +122,13 @@ fn zip_limits(limits: &FileLimits) -> (usize, u64) {
     )
 }
 
-/// Refuses a file that does not fit in a plain zip entry (its size is a 32-bit number), before
-/// anything is written.
+/// Refuses a file that does not fit in a plain zip entry (its size is a 32-bit number, and the
+/// zip writer stops at [`ZIP_MAX_BYTES`] written), before anything is written.
 fn check_entry_size(given: &str, rel: &str, len: u64) -> Result<(), McpError> {
-    if len > ZIP_MAX_BYTES {
+    if len >= ZIP_MAX_BYTES {
         return Err(invalid(format!(
-            "{given}/{rel} is {len} bytes: a published file is at most {ZIP_MAX_BYTES} bytes, \
-             the most a zip entry holds"
+            "{given}/{rel} is {len} bytes: a published file is less than {ZIP_MAX_BYTES} bytes, \
+             what a zip entry holds"
         )));
     }
     Ok(())
@@ -569,10 +569,10 @@ mod tests {
             max_artifact_bytes: u64::MAX,
             ..FileLimits::default()
         };
-        assert_eq!(zip_limits(&off), (65_535, u64::from(u32::MAX)));
+        assert_eq!(zip_limits(&off), (65_534, u64::from(u32::MAX)));
         assert_eq!(zip_limits(&FileLimits::default()), (10_000, 100_000_000));
-        assert!(check_entry_size("site", "a.bin", u64::from(u32::MAX)).is_ok());
-        let e = check_entry_size("site", "a.bin", u64::from(u32::MAX) + 1).unwrap_err();
+        assert!(check_entry_size("site", "a.bin", u64::from(u32::MAX) - 1).is_ok());
+        let e = check_entry_size("site", "a.bin", u64::from(u32::MAX)).unwrap_err();
         assert_eq!(e.code, "invalid_args");
         assert!(
             e.message.contains("site/a.bin") && e.message.contains("4294967295"),

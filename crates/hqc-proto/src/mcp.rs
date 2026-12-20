@@ -1333,8 +1333,10 @@ pub const DEFAULT_SITE_UNPACKED: u64 = 500 * 1024 * 1024;
 pub const MAX_SITE_NAME: usize = 512;
 /// What a plain zip archive holds: entries in it, and bytes in an entry or the whole file (its
 /// 16-bit entry count and 32-bit sizes). The hub reads no zip64, so a worker never writes one:
-/// no limit of a published archive goes past these.
-pub const ZIP_MAX_ENTRIES: usize = u16::MAX as usize;
+/// no limit of a published archive goes past these. The entries stop one short of `u16::MAX`:
+/// an end record that counts `0xFFFF` entries sends the zip reader looking for a zip64 locator
+/// in the bytes before it, which an agent can shape with a file's name.
+pub const ZIP_MAX_ENTRIES: usize = u16::MAX as usize - 1;
 pub const ZIP_MAX_BYTES: u64 = u32::MAX as u64;
 
 pub fn tool(name: &str) -> Option<&'static Tool> {

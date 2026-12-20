@@ -2284,7 +2284,8 @@ pub const DEFAULT_ARTIFACT_BYTES: u64 = 100 * 1000 * 1000;
 pub const DEFAULT_INPUT_BYTES: u64 = 500 * 1000 * 1000;
 
 /// The size limits of the files a session moves, as `session.start` gives them; a hub older
-/// than these fields gets the defaults. A limit that is off is the type's largest value.
+/// than these fields gets the defaults. A limit that is off is the type's largest value; the
+/// files of a published archive stop at the zip ceiling, [`crate::mcp::ZIP_MAX_ENTRIES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileLimits {
     /// The largest artifact uploaded or downloaded, and the largest archive `hqc_publish` packs.

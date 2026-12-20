@@ -1405,7 +1405,7 @@ impl Supervisor {
             events: ev_rx,
             events_open: true,
             link: self.link.clone(),
-            artifacts: self.artifacts.clone(),
+            worker_artifacts: self.artifacts.clone(),
             skills: self.skills.clone(),
             roots: self.cfg.allowed_roots.clone(),
             mirror: self.mirror.clone(),
@@ -1661,7 +1661,7 @@ struct Session {
     link: HubLink,
     /// The worker's client, under no session's limits: [`Session::artifacts`] and
     /// [`inbox::prepare`] put the spec's on.
-    artifacts: ArtifactClient,
+    worker_artifacts: ArtifactClient,
     skills: Arc<crate::hub_skills::HubSkills>,
     /// `allowed_roots` of the worker config: `.hqc/` is added to a git exclude file only
     /// inside them (SPEC §14).
@@ -2611,7 +2611,7 @@ impl Session {
 
     /// The artifact client under the file limits of the session's current spec.
     fn artifacts(&self) -> ArtifactClient {
-        self.artifacts.for_session(&self.spec.file_limits)
+        self.worker_artifacts.for_session(&self.spec.file_limits)
     }
 
     /// The spec of a waiting move becomes the session's, with what changed since that start
@@ -2912,7 +2912,7 @@ impl Session {
         q: &Queued,
         joined: bool,
     ) -> Option<(SessionInput, Vec<InboxFile>)> {
-        match inbox::prepare(&self.artifacts, &self.spec, &q.input, &self.roots).await {
+        match inbox::prepare(&self.worker_artifacts, &self.spec, &q.input, &self.roots).await {
             Ok((input, files)) => {
                 let mut input = crate::peer::runtime_input(&input, joined);
                 // An input that is no slash command (the runtime would not read it as one)
@@ -4235,8 +4235,9 @@ const MAX_TASK_OUTPUT: u64 = 2 * 1024 * 1024;
 /// The output file `path` of a background task that ended ([`AdapterEvent::TaskOutput`]) as an
 /// `attachment` of session `id` (SPEC §8.1): a regular file, opened as `hqc_attach` opens one
 /// (no symlink in its last component), is uploaded as `hqc_attach` uploads, its last
-/// [`MAX_TASK_OUTPUT`] bytes when it is larger (where a failed build says why; the CLI gives
-/// the model the tail too), which the caption then says; the event is the agent's, `text`,
+/// [`MAX_TASK_OUTPUT`] bytes, or the session's artifact limit if that is lower, when it is
+/// larger (where a failed build says why; the CLI gives the model the tail too), which the
+/// caption then says; the event is the agent's, `text`,
 /// named as the file. A file that is not there, not regular or empty, or an upload the hub
 /// refuses, gives no event.
 async fn attach_task_output(link: &HubLink, artifacts: &ArtifactClient, id: Uuid, path: &Path) {
@@ -4257,7 +4258,8 @@ async fn attach_task_output(link: &HubLink, artifacts: &ArtifactClient, id: Uuid
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let sent = size.min(MAX_TASK_OUTPUT);
+    // The session's artifact limit can be lower than the tail (`HQC_ARTIFACT_MAX_MB=1`).
+    let sent = size.min(MAX_TASK_OUTPUT).min(artifacts.max_artifact());
     if let Err(e) = file.seek(SeekFrom::Start(size - sent)) {
         tracing::warn!(session_id = %id, path = %path.display(), "task output not attached: {e}");
         return;
@@ -4280,7 +4282,7 @@ async fn attach_task_output(link: &HubLink, artifacts: &ArtifactClient, id: Uuid
             artifact_id,
             kind: ArtifactKind::Text,
             name,
-            caption: (sent < size).then(|| format!("The last 2 MB of {size} bytes")),
+            caption: (sent < size).then(|| format!("The last {sent} of {size} bytes")),
         },
     );
     if let Err(e) = link.event(ev) {

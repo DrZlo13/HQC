@@ -10787,13 +10787,17 @@ Firebase project (`HQC_FCM_CREDENTIALS_FILE`, or `HQC_FCM_CREDENTIALS` with the 
 Android app is a WebView around this client, whose socket is no native one, so it hides on the
 device a notice of the session it shows in front. The hub sends with the FCM HTTP v1 API
 (`POST https://fcm.googleapis.com/v1/projects/<project>/messages:send`, an OAuth access token
-traded for the service account's RS256 assertion, kept 50 minutes) a data message only, high
+traded at `https://oauth2.googleapis.com/token`, fixed whatever the key's `token_uri` says, for
+the service account's RS256 assertion, kept 50 minutes) a data message only, high
 priority, an hour to live: `data: {enc, tag, v: "1"}`, `enc` sealed as for APNs (the same JSON
-object, the body cut until `enc` is at most 3600 bytes), `tag` and `android.collapse_key` the
+object, the body cut until `enc` is at most 3600 bytes, down to no text; a notice still over
+that is not sent), `tag` and `android.collapse_key` the
 HMAC of the push body's `tag` as the APNs collapse id. Google sees only those, the token and
 when a notice is sent. The app opens `enc`, shows the notice (`tag` as the notification's tag,
-so one of a request replaces itself), and a tap opens `open_session_id` or `session_id`. FCM
-answering `404`, `UNREGISTERED` or `SENDER_ID_MISMATCH` deletes the device.
+so one of a request replaces itself), and a tap opens `open_session_id` or `session_id`. FCM's
+error code `UNREGISTERED` or `SENDER_ID_MISMATCH` deletes the device; a `404` alone does not, as
+it also comes for a wrong or deleted project. Credentials that are no service account's JSON key,
+or whose `private_key` is no RSA key in PEM, stop the hub at start.
 
 A hub without a key sends through another hub that has one (`HQC_APNS_RELAY_URL`; for the
 published iOS app its publisher's relay, `https://iospush.hqc.one`): `POST

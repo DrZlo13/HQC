@@ -455,7 +455,6 @@ pub struct FcmConfig {
     pub project_id: String,
     pub client_email: String,
     pub private_key: String,
-    pub token_uri: String,
 }
 
 impl std::fmt::Debug for FcmConfig {
@@ -484,11 +483,6 @@ pub fn fcm_from(json: &str) -> anyhow::Result<FcmConfig> {
     if v["type"].as_str() != Some("service_account") {
         bail!("the FCM credentials are not a service account's JSON key");
     }
-    let token_uri =
-        field("token_uri").unwrap_or_else(|_| "https://oauth2.googleapis.com/token".into());
-    if !token_uri.starts_with("https://") {
-        bail!("the FCM credentials' token_uri must be https://");
-    }
     let project_id = field("project_id")?;
     if !project_id
         .bytes()
@@ -496,11 +490,15 @@ pub fn fcm_from(json: &str) -> anyhow::Result<FcmConfig> {
     {
         bail!("the FCM credentials' project_id is not a project id");
     }
+    let private_key = field("private_key")?;
+    // Checked here, so a bad key stops the hub at start as malformed JSON does.
+    jsonwebtoken::EncodingKey::from_rsa_pem(private_key.as_bytes()).map_err(|e| {
+        anyhow::anyhow!("the FCM service account's private_key is not an RSA key in PEM: {e}")
+    })?;
     Ok(FcmConfig {
         project_id,
         client_email: field("client_email")?,
-        private_key: field("private_key")?,
-        token_uri,
+        private_key,
     })
 }
 
@@ -1003,6 +1001,31 @@ pub fn normalize_team_domain(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fcm_credentials_are_checked_at_start() {
+        let pem = include_str!("../tests/fixtures/test-access-key.pem");
+        let key = |private_key: &str| {
+            serde_json::json!({
+                "type": "service_account",
+                "project_id": "hqc-test",
+                "client_email": "hub@hqc-test.iam.gserviceaccount.com",
+                "private_key": private_key,
+                "token_uri": "https://elsewhere.example/token",
+            })
+            .to_string()
+        };
+        let c = fcm_from(&key(pem)).unwrap();
+        assert_eq!(c.project_id, "hqc-test");
+        // Malformed JSON and a key that is no RSA PEM both stop the hub at start.
+        assert!(fcm_from("{not json").is_err());
+        let bad = fcm_from(&key("-----BEGIN PRIVATE KEY-----
+AAAA
+-----END PRIVATE KEY-----
+"))
+        .unwrap_err();
+        assert!(bad.to_string().contains("private_key"), "{bad}");
+    }
 
     #[test]
     fn dev_mode_listens_on_loopback_only() {

@@ -21,6 +21,9 @@ pub const MAX_SEALED: usize = 3600;
 /// Google's access token lives an hour; renew it well before.
 const TOKEN_LIFETIME: Duration = Duration::from_secs(50 * 60);
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
+/// Google's OAuth token endpoint, also the assertion's `aud`. Fixed rather than read from the
+/// credentials, so the key's assertion goes nowhere else.
+const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
 pub trait FcmSender: Send + Sync {
     /// `data`: the message's data (string values only, as FCM takes them).
@@ -35,7 +38,6 @@ pub trait FcmSender: Send + Sync {
 pub struct FcmClient {
     key: EncodingKey,
     client_email: String,
-    token_uri: String,
     send_url: String,
     http: reqwest::Client,
     token: Mutex<Option<(String, Instant)>>,
@@ -49,7 +51,6 @@ impl FcmClient {
         Ok(Self {
             key,
             client_email: c.client_email.clone(),
-            token_uri: c.token_uri.clone(),
             send_url: format!(
                 "https://fcm.googleapis.com/v1/projects/{}/messages:send",
                 c.project_id
@@ -68,7 +69,7 @@ impl FcmClient {
         let claims = json!({
             "iss": self.client_email,
             "scope": SCOPE,
-            "aud": self.token_uri,
+            "aud": TOKEN_URI,
             "iat": now,
             "exp": now + 3600,
         });
@@ -92,7 +93,7 @@ impl FcmClient {
         );
         let resp = self
             .http
-            .post(&self.token_uri)
+            .post(TOKEN_URI)
             .header("content-type", "application/x-www-form-urlencoded")
             .body(body)
             .send()
@@ -138,7 +139,7 @@ impl FcmSender for FcmClient {
             }
             let v: Value = resp.json().await.unwrap_or_default();
             let code = error_code(&v);
-            if gone(status, &code) {
+            if gone(&code) {
                 Err(PushError::Gone)
             } else {
                 Err(PushError::Other(format!(
@@ -177,9 +178,11 @@ fn error_code(v: &Value) -> String {
         .to_string()
 }
 
-/// The registration token is no longer valid for this app: delete it.
-fn gone(status: u16, code: &str) -> bool {
-    status == 404 || matches!(code, "UNREGISTERED" | "SENDER_ID_MISMATCH")
+/// The registration token is no longer valid for this app: delete it. Only FCM's own error
+/// code says so: a `404` alone also comes for a wrong or deleted project, which must not delete
+/// every device it is sent to.
+fn gone(code: &str) -> bool {
+    matches!(code, "UNREGISTERED" | "SENDER_ID_MISMATCH")
 }
 
 /// A registration token as FCM hands it to the app.
@@ -191,7 +194,7 @@ pub fn valid_token(t: &str) -> bool {
 
 /// The data of a notice to a device: the notice sealed with the device's key (`enc`), the
 /// sealed tag the app replaces an older notice by (`tag`), and the format (`v`). `None` when the
-/// key is not an AES-256 key.
+/// key is not an AES-256 key or the notice does not fit even with no text.
 pub fn data(web: &Value, key: &[u8], tag: &str) -> Option<Value> {
     let enc = crate::apns::sealed_notice(web, key, MAX_SEALED)?;
     Some(json!({ "enc": enc, "tag": tag, "v": "1" }))
@@ -216,11 +219,13 @@ mod tests {
         assert!(valid_token(&format!("dK3x:APA91b{}", "Ab-_".repeat(30))));
         assert!(!valid_token("short"));
         assert!(!valid_token(&format!("{} {}", "a".repeat(40), "b")));
-        assert!(gone(404, ""));
-        assert!(gone(400, "UNREGISTERED"));
-        assert!(gone(403, "SENDER_ID_MISMATCH"));
-        assert!(!gone(400, "INVALID_ARGUMENT"));
-        assert!(!gone(503, "UNAVAILABLE"));
+        assert!(gone("UNREGISTERED"));
+        assert!(gone("SENDER_ID_MISMATCH"));
+        // A 404 of a wrong or deleted project deletes nothing.
+        assert!(!gone("NOT_FOUND"));
+        assert!(!gone(""));
+        assert!(!gone("INVALID_ARGUMENT"));
+        assert!(!gone("UNAVAILABLE"));
         let v = json!({"error": {"code": 404, "status": "NOT_FOUND", "details": [
             {"@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError", "errorCode": "UNREGISTERED"}
         ]}});
@@ -270,5 +275,9 @@ mod tests {
         assert_eq!(inner["request_id"], "request-secret-1");
         assert_eq!(inner["category"], "QUESTION");
         assert!(data(&web, &[1u8; 16], "t").is_none());
+        // A notice that does not fit even with no text is not sent at all.
+        assert!(crate::apns::sealed_notice(&web, &key, 40).is_none());
+        let short = crate::apns::sealed_notice(&web, &key, 400).unwrap();
+        assert!(short.len() <= 400);
     }
 }

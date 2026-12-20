@@ -320,7 +320,8 @@ fn sealed_box(
 
 /// A notice sealed with the device's key as [`payload`] seals it, for a push service other than
 /// APNs (FCM, SPEC §16): only the sealed box, with the text shortened until the box is at most
-/// `max` bytes. `None` when `key` is not an AES-256 key.
+/// `max` bytes, down to no text at all. `None` when `key` is not an AES-256 key or the box is
+/// still over `max` with no text: a payload the push service would refuse is not sent.
 pub fn sealed_notice(web: &Value, key: &[u8], max: usize) -> Option<String> {
     use aes_gcm::aead::KeyInit;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).ok()?;
@@ -328,8 +329,11 @@ pub fn sealed_notice(web: &Value, key: &[u8], max: usize) -> Option<String> {
     let mut body_len = 400;
     loop {
         let enc = sealed_box(web, &n, &cipher, body_len)?;
-        if enc.len() <= max || body_len <= 20 {
+        if enc.len() <= max {
             return Some(enc);
+        }
+        if body_len == 0 {
+            return None;
         }
         body_len /= 2;
     }

@@ -1323,9 +1323,10 @@ pub struct ApiCall {
 }
 
 /// The limits of a published archive (SPEC §12, §20), the same on the worker that packs it and
-/// on the hub that opens it: files in it, their size unpacked, the length of a name in it.
-pub const MAX_SITE_FILES: usize = 10_000;
-pub const MAX_SITE_UNPACKED: u64 = 500 * 1024 * 1024;
+/// on the hub that opens it: files in it and their size unpacked (the hub's settings, which the
+/// worker gets in `session.start`; these are their defaults), the length of a name in it.
+pub const DEFAULT_SITE_FILES: usize = 10_000;
+pub const DEFAULT_SITE_UNPACKED: u64 = 500 * 1024 * 1024;
 pub const MAX_SITE_NAME: usize = 512;
 
 pub fn tool(name: &str) -> Option<&'static Tool> {

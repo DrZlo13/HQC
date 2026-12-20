@@ -17,8 +17,8 @@
 //! - A target that is archived, or driven from VS Code, takes no input (SPEC §6, §9.3): the
 //!   run is skipped. So is a `cron` run while the target is paused (§17.3); an `at` run is
 //!   stored and waits for the resume.
-//! - Limits (SPEC §20): [`MAX_ACTIVE_PER_OWNER`] (counted and inserted under the owner's
-//!   lock), [`MIN_INTERVAL`], [`MAX_MESSAGE`]; runs sent per owner and hour
+//! - Limits (SPEC §20): `Limits::schedules_per_owner` (counted and inserted under the owner's
+//!   lock), `Limits::schedule_min_interval`, [`MAX_MESSAGE`]; runs sent per owner and hour
 //!   (`Limits::schedule_runs_per_owner_hour`, more are skipped).
 //! - A schedule an agent creates keeps the chain of its call, moved on like a send (SPEC
 //!   §7.1); its runs carry it, so a turn they start continues that chain: an agent cannot
@@ -58,17 +58,13 @@ use crate::{
     mcp::{args, internal, Answer},
 };
 
-/// Schedules of one owner that may still run (`next_run` set, paused ones included).
-pub const MAX_ACTIVE_PER_OWNER: i64 = 100;
-/// The shortest gap between two runs of a `cron`.
-pub const MIN_INTERVAL: TimeDelta = TimeDelta::minutes(5);
 /// A run found this late was missed: the hub was down at its time.
 pub const MISSED_AFTER: TimeDelta = TimeDelta::minutes(2);
 /// Longest `message`, in bytes.
 pub const MAX_MESSAGE: usize = 16 * 1024;
 /// How often the loop looks for due runs.
 pub const TICK: Duration = Duration::from_secs(10);
-/// Runs of a `cron` looked at by the [`MIN_INTERVAL`] check.
+/// Runs of a `cron` looked at by the [`check_cron`] check of the minimum interval.
 const INTERVAL_SAMPLE: usize = 100;
 
 /// The hub's clock for schedules: the system time, or a time a test set.
@@ -124,19 +120,25 @@ pub(crate) fn next_after(
     next_cron(&parse_cron(cron?).ok()?, parse_tz(timezone).ok()?, t)
 }
 
-/// `cron` checked for [`MIN_INTERVAL`] over its next runs; the first run after `now`.
-pub(crate) fn check_cron(cron: &Cron, tz: Tz, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+/// `cron` checked for runs at least `min_interval` apart (`Limits::schedule_min_interval`) over
+/// its next runs; the first run after `now`.
+pub(crate) fn check_cron(
+    cron: &Cron,
+    tz: Tz,
+    now: DateTime<Utc>,
+    min_interval: TimeDelta,
+) -> Result<DateTime<Utc>, String> {
     let first = next_cron(cron, tz, now).ok_or("the cron pattern never runs")?;
     let mut prev = first;
     for _ in 1..INTERVAL_SAMPLE {
         let Some(next) = next_cron(cron, tz, prev) else {
             break;
         };
-        if next - prev < MIN_INTERVAL {
+        if next - prev < min_interval {
             return Err(format!(
                 "runs {} minutes apart; the minimum is {} minutes",
                 (next - prev).num_minutes(),
-                MIN_INTERVAL.num_minutes()
+                min_interval.num_minutes()
             ));
         }
         prev = next;
@@ -218,7 +220,8 @@ async fn create(
     let next_run = match (&n.cron, n.at) {
         (Some(c), None) => {
             let cron = parse_cron(c).map_err(Refused::Invalid)?;
-            check_cron(&cron, tz, now).map_err(Refused::Invalid)?
+            check_cron(&cron, tz, now, app.config.limits.schedule_min_interval)
+                .map_err(Refused::Invalid)?
         }
         (None, Some(at)) if at > now => at,
         (None, Some(at)) => {
@@ -239,9 +242,10 @@ async fn create(
     .bind(owner)
     .fetch_one(&app.db)
     .await?;
-    if active >= MAX_ACTIVE_PER_OWNER {
+    let max_active = app.config.limits.schedules_per_owner;
+    if active >= max_active {
         return Err(Refused::Limit(format!(
-            "at most {MAX_ACTIVE_PER_OWNER} schedules; delete some in the hqc client"
+            "at most {max_active} schedules; delete some in the hqc client"
         )));
     }
     sqlx::query(
@@ -769,6 +773,7 @@ async fn send(app: &AppState, r: &ScheduleRow, due: DateTime<Utc>) -> anyhow::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Limits;
 
     fn utc(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
@@ -832,13 +837,18 @@ mod tests {
     fn minimum_interval() {
         let tz = parse_tz("UTC").unwrap();
         let now = utc("2026-10-25T12:00:00Z");
-        let check = |p: &str| check_cron(&parse_cron(p).unwrap(), tz, now);
+        let min = Limits::default().schedule_min_interval;
+        let check = |p: &str| check_cron(&parse_cron(p).unwrap(), tz, now, min);
         assert!(check("*/5 * * * *").is_ok());
         assert!(check("*/4 * * * *").is_err());
         assert!(check("* * * * *").is_err());
         // Close runs once a day are found too.
         assert!(check("0,1 9 * * *").is_err());
         assert!(check("0 0 30 2 *").is_err(), "never runs");
+        // No minimum (`HQC_SCHEDULE_MIN_INTERVAL_MIN=off`): every minute is allowed.
+        let none = |p: &str| check_cron(&parse_cron(p).unwrap(), tz, now, TimeDelta::zero());
+        assert!(none("* * * * *").is_ok());
+        assert!(none("0 0 30 2 *").is_err(), "never runs");
         assert_eq!(check("0 13 * * *").unwrap(), utc("2026-10-25T13:00:00Z"));
     }
 
@@ -855,7 +865,8 @@ mod tests {
             "59 23 31 12 0".to_string(),
         ] {
             let t = std::time::Instant::now();
-            let _ = parse_cron(&p).map(|c| check_cron(&c, tz, now));
+            let _ = parse_cron(&p)
+                .map(|c| check_cron(&c, tz, now, Limits::default().schedule_min_interval));
             assert!(
                 t.elapsed() < Duration::from_secs(1),
                 "{p}: {:?}",

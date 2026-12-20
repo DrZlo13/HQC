@@ -479,6 +479,7 @@ async fn when(
                 &schedules::parse_cron(c).map_err(invalid)?,
                 tz,
                 app.clock.now(),
+                app.config.limits.schedule_min_interval,
             )
             .map_err(invalid)?,
         ),

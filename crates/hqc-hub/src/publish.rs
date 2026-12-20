@@ -37,8 +37,8 @@ use axum::{
 };
 use hqc_proto::{
     event::CancelReason,
-    frame::{worker_approval, McpCall, McpError, McpResult},
-    mcp::{error_code, PublishCall, MAX_SITE_FILES, MAX_SITE_NAME, MAX_SITE_UNPACKED, PUBLISH},
+    frame::{worker_approval, FileLimits, McpCall, McpError, McpResult},
+    mcp::{error_code, PublishCall, MAX_SITE_NAME, PUBLISH},
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -175,14 +175,17 @@ async fn inspect_blob(
     a: &ArtifactRow,
 ) -> Result<Result<Site, String>, McpError> {
     let path = artifacts::blob_path(cfg, &a.storage_key);
-    tokio::task::spawn_blocking(move || inspect(&path))
+    let limits = cfg.file_limits();
+    tokio::task::spawn_blocking(move || inspect(&path, &limits))
         .await
         .map_err(internal)
 }
 
-/// The most a central directory of [`MAX_SITE_FILES`] records may take: 46 bytes of header and
-/// the name of each (a record carries no extra field and no comment).
-const MAX_DIRECTORY: u64 = (MAX_SITE_FILES * (46 + MAX_SITE_NAME)) as u64;
+/// The most a central directory of `max_files` records may take: 46 bytes of header and the name
+/// of each (a record carries no extra field and no comment).
+fn max_directory(max_files: usize) -> u64 {
+    (max_files as u64).saturating_mul(46 + MAX_SITE_NAME as u64)
+}
 
 /// The refusal for an end record or a directory that is not the plain one a worker writes.
 const NOT_PLAIN: &str =
@@ -199,11 +202,11 @@ const NOT_PLAIN: &str =
 ///
 /// The end record must be the last 22 bytes of the file (no comment, one disk, no zip64: the
 /// reader's search for it then finds this one, and never takes the zip64 path), the directory
-/// must end right where it starts and be no larger than [`MAX_DIRECTORY`], and each of its
+/// must end right where it starts and be no larger than [`max_directory`], and each of its
 /// records must have a name of at most [`MAX_SITE_NAME`] bytes, no extra field, no comment and
 /// a stored or deflated method: the reader then has nothing in the directory to fail on, as an
 /// archive the worker packs has nothing of the kind.
-fn check_directory(path: &Path) -> Result<(usize, u64), String> {
+fn check_directory(path: &Path, max_files: usize) -> Result<(usize, u64), String> {
     const END: u64 = 22;
     let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open it: {e}"))?;
     let len = f
@@ -224,8 +227,8 @@ fn check_directory(path: &Path) -> Result<(usize, u64), String> {
         return Err("not a zip archive: no end record".into());
     }
     let (entries, total) = (usize::from(u16_at(&end, 8)), usize::from(u16_at(&end, 10)));
-    if total > MAX_SITE_FILES {
-        return Err(format!("more than {MAX_SITE_FILES} entries"));
+    if total > max_files {
+        return Err(format!("more than {max_files} entries"));
     }
     let (size, start) = (u64::from(u32_at(&end, 12)), u64::from(u32_at(&end, 16)));
     if u16_at(&end, 4) != 0
@@ -233,7 +236,7 @@ fn check_directory(path: &Path) -> Result<(usize, u64), String> {
         || entries != total
         || u16_at(&end, 20) != 0
         || start.checked_add(size) != Some(len - END)
-        || size > MAX_DIRECTORY
+        || size > max_directory(max_files)
     {
         return Err(NOT_PLAIN.into());
     }
@@ -266,8 +269,9 @@ fn check_directory(path: &Path) -> Result<(usize, u64), String> {
     }
 }
 
-/// Opens a published archive with the limits of SPEC §20: a zip of at most [`MAX_SITE_FILES`]
-/// entries, at most [`MAX_SITE_UNPACKED`] bytes unpacked together (a zip bomb stops here),
+/// Opens a published archive with the limits of SPEC §20: a zip of at most
+/// `limits.publish_max_files` entries, at most `limits.publish_max_unpacked_bytes` bytes unpacked
+/// together (a zip bomb stops here),
 /// names of at most [`MAX_SITE_NAME`] bytes, relative, without `.` or `..` components, without
 /// control characters or bidirectional controls (they are shown on the card), each once;
 /// stored or deflated, not encrypted, no links; `index.html` at the top, or a single file.
@@ -275,8 +279,8 @@ fn check_directory(path: &Path) -> Result<(usize, u64), String> {
 /// only ever reads a bounded, plain directory; a reader that opened a directory starting
 /// elsewhere is refused, and as it keeps one record per name, fewer entries than records means
 /// a name is in the directory more than once.
-pub fn inspect(path: &Path) -> Result<Site, String> {
-    let (records, start) = check_directory(path)?;
+pub fn inspect(path: &Path, limits: &FileLimits) -> Result<Site, String> {
+    let (records, start) = check_directory(path, limits.publish_max_files)?;
     let f = std::fs::File::open(path).map_err(|e| format!("cannot open it: {e}"))?;
     let mut z = zip::ZipArchive::new(f).map_err(|e| format!("not a zip archive: {e}"))?;
     if z.central_directory_start() != start {
@@ -309,8 +313,11 @@ pub fn inspect(path: &Path) -> Result<Site, String> {
             continue;
         }
         unpacked = unpacked.saturating_add(e.size());
-        if unpacked > MAX_SITE_UNPACKED {
-            return Err(format!("more than {MAX_SITE_UNPACKED} bytes unpacked"));
+        if unpacked > limits.publish_max_unpacked_bytes {
+            return Err(format!(
+                "more than {} bytes unpacked",
+                limits.publish_max_unpacked_bytes
+            ));
         }
         files.push((name, e.size()));
     }
@@ -1081,8 +1088,9 @@ mod tests {
 
     #[test]
     fn archives_are_opened_with_limits() {
+        let limits = FileLimits::default();
         let ok = zip_of(&[("css/a.css", b"a"), ("index.html", b"<p>")]);
-        let s = inspect(&ok.0).unwrap();
+        let s = inspect(&ok.0, &limits).unwrap();
         assert_eq!(s.entry, None);
         assert_eq!(s.unpacked, 4);
         assert_eq!(
@@ -1090,7 +1098,10 @@ mod tests {
             [("css/a.css".to_string(), 1), ("index.html".to_string(), 3)]
         );
         let one = zip_of(&[("chart.png", b"png")]);
-        assert_eq!(inspect(&one.0).unwrap().entry.as_deref(), Some("chart.png"));
+        assert_eq!(
+            inspect(&one.0, &limits).unwrap().entry.as_deref(),
+            Some("chart.png")
+        );
         for (entries, why) in [
             (vec![("a.html", &b"a"[..]), ("b.html", b"b")], "index.html"),
             (vec![("sub/a.html", &b"a"[..])], "index.html"),
@@ -1110,15 +1121,36 @@ mod tests {
             (vec![("a\nb", &b"a"[..]), ("index.html", b"i")], "control"),
         ] {
             let z = zip_of(&entries);
-            let e = inspect(&z.0).unwrap_err();
+            let e = inspect(&z.0, &limits).unwrap_err();
             assert!(e.contains(why), "{entries:?}: {e}");
         }
         let long = "a".repeat(MAX_SITE_NAME + 1);
         let z = zip_of(&[(long.as_str(), b"a"), ("index.html", b"i")]);
-        assert!(inspect(&z.0).unwrap_err().contains("over 512 bytes"));
+        assert!(inspect(&z.0, &limits)
+            .unwrap_err()
+            .contains("over 512 bytes"));
         let not = tempfile_path::Path::new();
         std::fs::write(&not.0, b"not a zip").unwrap();
-        assert!(inspect(&not.0).unwrap_err().contains("not a zip"));
+        assert!(inspect(&not.0, &limits).unwrap_err().contains("not a zip"));
+    }
+
+    #[test]
+    fn the_file_limits_are_the_hubs_settings() {
+        let z = zip_of(&[("css/a.css", b"aaaa"), ("index.html", b"<p>")]);
+        let at = |files, unpacked| FileLimits {
+            publish_max_files: files,
+            publish_max_unpacked_bytes: unpacked,
+            ..FileLimits::default()
+        };
+        assert!(inspect(&z.0, &at(2, 7)).is_ok(), "at the limits");
+        let e = inspect(&z.0, &at(1, 7)).unwrap_err();
+        assert!(e.contains("more than 1 entries"), "{e}");
+        let e = inspect(&z.0, &at(2, 6)).unwrap_err();
+        assert!(e.contains("more than 6 bytes unpacked"), "{e}");
+        // Off is the type's largest value, and nothing computed from it overflows.
+        assert!(inspect(&z.0, &at(usize::MAX, u64::MAX)).is_ok());
+        assert_eq!(max_directory(usize::MAX), u64::MAX);
+        assert_eq!(max_directory(10_000), 10_000 * (46 + 512));
     }
 
     #[test]

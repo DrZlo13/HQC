@@ -252,6 +252,30 @@ async fn list_sessions_of_the_owner() {
     }
 }
 
+/// `Limits::list_sessions_max` (`HQC_LIST_SESSIONS_MAX`) is where `hqc_list_sessions` stops, with
+/// `truncated` set only when sessions were left out; off (`usize::MAX`) lists them all.
+#[tokio::test]
+async fn list_sessions_stops_at_the_hubs_limit() {
+    // Three sessions, listed under a limit of 2, of 3 and off.
+    let listed = |max: usize| async move {
+        let hub = TestHub::start_limited(hqc_hub::config::Limits {
+            list_sessions_max: max,
+            ..Default::default()
+        })
+        .await;
+        let (_, t) = hub.enroll("one").await;
+        let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+        let (_, token) = started(&hub, &mut w, "A").await;
+        started(&hub, &mut w, "B").await;
+        started(&hub, &mut w, "C").await;
+        let r = list(&mut w, &token, json!({})).await;
+        (addresses(&r).len(), r["result"]["truncated"].clone())
+    };
+    assert_eq!(listed(2).await, (2, json!(true)));
+    assert_eq!(listed(3).await, (3, json!(false)));
+    assert_eq!(listed(usize::MAX).await, (3, json!(false)));
+}
+
 /// `PUT /worker/artifacts` as the worker's daemon sends it (SPEC §5.4, §12).
 async fn put_artifact(
     hub: &TestHub,

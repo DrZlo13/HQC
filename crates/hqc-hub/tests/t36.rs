@@ -576,7 +576,7 @@ async fn parallel_spawns_and_schedules_stay_within_the_caps() {
     assert_eq!(spawned, 3);
 
     // Schedules: the per-owner count holds the same way.
-    let cap = hqc_hub::schedules::MAX_ACTIVE_PER_OWNER;
+    let cap = hub.app.config.limits.schedules_per_owner;
     let a_id: Uuid = a.parse().unwrap();
     sqlx::query(
         "INSERT INTO scheduled_messages (id, owner_id, session_id, at, timezone, message, next_run)

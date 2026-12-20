@@ -16,7 +16,7 @@
 //!   (`delivery: pending`). Other sends wait in the send buffer (`peer_buffer`, migration
 //!   0015) without `delivery`, and go to the agent in `peer_prefix` of the session's next
 //!   input ([`take_prefix`]); that input's `ack` clears them ([`delivered`]). The buffer
-//!   keeps the newest [`MAX_BUFFER_MESSAGES`] / [`MAX_BUFFER_BYTES`]; the older ones are
+//!   keeps the newest `peer_buffer_messages` / `peer_buffer_bytes` ([`Limits`]); the older ones are
 //!   dropped with a `system peer_evicted` in the target.
 //! - An ask is a `PendingRequest` of the asking session (`kind: ask`, `worker_id` of its
 //!   worker, `payload {target_session_id, event_id, to}`), answered later: the target's
@@ -55,19 +55,12 @@ use uuid::Uuid;
 
 use crate::{
     app::{AppState, Notice},
+    config::Limits,
     db::{self, EventRow, PendingRow, SessionRow, PENDING_COLS},
     delivery, events,
     mcp::{args, internal, Answer},
     requests,
 };
-
-/// The send buffer of one session keeps at most this many messages (SPEC §7.1) ...
-pub const MAX_BUFFER_MESSAGES: i64 = 50;
-/// ... and at most this many bytes of their texts.
-pub const MAX_BUFFER_BYTES: i64 = 64 * 1024;
-/// Asks nested in one chain (SPEC §7.1); the limits of its messages are the hub's
-/// [`crate::config::Limits`] (`peer_hops_per_chain`, `peer_messages_per_chain`).
-pub const MAX_DEPTH: u8 = 3;
 
 /// `system.code` of messages dropped from a full send buffer (SPEC §4).
 pub const PEER_EVICTED: &str = "peer_evicted";
@@ -473,7 +466,7 @@ pub(crate) async fn outgoing_chain(
     ask: bool,
 ) -> Result<Chain, McpError> {
     let turn = call_chain(app, caller, c).await.map_err(internal)?;
-    next_chain(turn, ask, app.config.limits.peer_hops_per_chain)
+    next_chain(turn, ask, &app.config.limits)
 }
 
 /// The mode the session's agent runs in for the rights of its own actions: the lower of the one
@@ -496,21 +489,28 @@ pub(crate) fn asks_owner(caller: &SessionRow) -> bool {
     session_mode(caller) == PermissionMode::Ask || caller.approver_id.is_some()
 }
 
-/// The chain of a new message from a turn with chain `turn`: a human's turn starts one, `hops` grows on every message and `depth` on every
-/// ask; over a limit ([`MAX_DEPTH`] asks, `max_hops` messages: the hub's `peer_hops_per_chain`)
-/// is an error, which only a human's turn gets past (SPEC §7.1).
-pub fn next_chain(turn: Option<Chain>, ask: bool, max_hops: u8) -> Result<Chain, McpError> {
+/// The chain of a new message from a turn with chain `turn`: a human's turn starts one, `hops`
+/// grows on every message and `depth` on every ask; over a limit (`limits.ask_depth` asks,
+/// `limits.peer_hops_per_chain` messages) is an error, which only a human's turn gets past
+/// (SPEC §7.1).
+pub fn next_chain(turn: Option<Chain>, ask: bool, limits: &Limits) -> Result<Chain, McpError> {
     let c = moved_on(turn, ask);
-    if c.depth > MAX_DEPTH {
+    if c.depth > limits.ask_depth {
         return Err(err(
             error_code::LIMIT_EXCEEDED,
-            format!("asks nest at most {MAX_DEPTH} deep in one chain; a person has to continue it"),
+            format!(
+                "asks nest at most {} deep in one chain; a person has to continue it",
+                limits.ask_depth
+            ),
         ));
     }
-    if c.hops > max_hops {
+    if c.hops > limits.peer_hops_per_chain {
         return Err(err(
             error_code::LIMIT_EXCEEDED,
-            format!("one chain carries at most {max_hops} messages between sessions; a person has to continue it"),
+            format!(
+                "one chain carries at most {} messages between sessions; a person has to continue it",
+                limits.peer_hops_per_chain
+            ),
         ));
     }
     Ok(c)
@@ -1001,6 +1001,7 @@ pub(crate) async fn buffer(
     row: &EventRow,
     bytes: usize,
 ) -> anyhow::Result<()> {
+    let limits = &app.config.limits;
     sqlx::query(
         "INSERT INTO peer_buffer (event_id, session_id, seq, bytes) VALUES ($1, $2, $3, $4)
          ON CONFLICT (event_id) DO NOTHING",
@@ -1021,21 +1022,29 @@ pub(crate) async fn buffer(
              (SELECT event_id FROM b WHERE n > $2 OR total > $3)",
     )
     .bind(t.id)
-    .bind(MAX_BUFFER_MESSAGES)
-    .bind(MAX_BUFFER_BYTES)
+    .bind(limits.peer_buffer_messages)
+    .bind(i64::try_from(limits.peer_buffer_bytes).unwrap_or(i64::MAX))
     .execute(&app.db)
     .await?
     .rows_affected();
     if evicted > 0 {
         tracing::info!(session_id = %t.id, evicted, "send buffer full, oldest messages dropped");
+        // A limit that is off is not named.
+        let mut kept = Vec::new();
+        if limits.peer_buffer_messages != i64::MAX {
+            kept.push(format!("{} messages", limits.peer_buffer_messages));
+        }
+        if limits.peer_buffer_bytes != u64::MAX {
+            kept.push(format!("{} KB", limits.peer_buffer_bytes / 1024));
+        }
+        let kept = kept.join(" / ");
         events::system(
             app,
             t,
             PEER_EVICTED,
             &format!(
                 "{evicted} message(s) from other sessions were dropped unread: the session keeps at most \
-                 {MAX_BUFFER_MESSAGES} messages / {} KB until its next input",
-                MAX_BUFFER_BYTES / 1024
+                 {kept} until its next input"
             ),
         )
         .await?;
@@ -1840,7 +1849,8 @@ mod tests {
 
     #[test]
     fn chains() {
-        let next = |turn, ask| next_chain(turn, ask, HOPS);
+        let limits = Limits::default();
+        let next = |turn, ask| next_chain(turn, ask, &limits);
         let first = next(None, false).unwrap();
         assert_eq!((first.depth, first.hops), (0, 1));
         let ask = next(None, true).unwrap();
@@ -1852,7 +1862,7 @@ mod tests {
             "the chain goes on"
         );
         let deep = Chain {
-            depth: MAX_DEPTH,
+            depth: limits.ask_depth,
             ..on.clone()
         };
         assert!(
@@ -1869,17 +1879,24 @@ mod tests {
             error_code::LIMIT_EXCEEDED
         );
         // The limit is the hub's setting: under a higher one the same chain goes on.
-        let further = next_chain(Some(long), false, HOPS + 1).unwrap();
-        assert_eq!(further.hops, HOPS + 1);
-        // Off (`u8::MAX`): a chain whose hops have stopped growing still goes on.
-        let last = Chain {
-            hops: u8::MAX,
-            ..further
+        let higher = Limits {
+            peer_hops_per_chain: HOPS + 1,
+            ..Limits::default()
         };
-        assert_eq!(
-            next_chain(Some(last), false, u8::MAX).unwrap().hops,
-            u8::MAX
-        );
+        let further = next_chain(Some(long), false, &higher).unwrap();
+        assert_eq!(further.hops, HOPS + 1);
+        // Off is `u8::MAX`, which a chain's counts never pass: the deepest, longest chain goes on.
+        let off = Limits {
+            ask_depth: u8::MAX,
+            peer_hops_per_chain: u8::MAX,
+            ..Limits::default()
+        };
+        let deepest = Chain {
+            depth: u8::MAX,
+            hops: u8::MAX,
+            ..ask
+        };
+        assert!(next_chain(Some(deepest), true, &off).is_ok());
     }
 
     #[test]

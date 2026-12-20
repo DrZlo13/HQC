@@ -51,6 +51,11 @@ async fn worker_event_reaches_client() {
     );
     assert_eq!(p["owner_is_worker_owner"], true);
     assert_eq!(p["ask_timeout_s"], 600);
+    // The size limits a worker checks files by.
+    assert_eq!(p["max_artifact_bytes"], 100_000_000);
+    assert_eq!(p["max_input_bytes"], 500_000_000);
+    assert_eq!(p["publish_max_files"], 10_000);
+    assert_eq!(p["publish_max_unpacked_bytes"], 500 * 1024 * 1024);
     assert!(p["session_token"].as_str().unwrap().starts_with("hqcs_"));
     Uuid::parse_str(p["runtime_session_id"].as_str().unwrap()).unwrap();
 
@@ -120,6 +125,30 @@ async fn worker_event_reaches_client() {
 /// SPEC §4, §6: `tasks` is stored like any worker event, and a subscriber whose `after_seq` is
 /// past the latest one gets that one with the backlog, so it has the list although it loaded
 /// only the newest page of history; one the backlog sends is not sent twice.
+/// The hub's settings of the file sizes (`HQC_ARTIFACT_MAX_MB`, `HQC_INPUT_FILES_MAX_MB`,
+/// `HQC_PUBLISH_MAX_FILES`, `HQC_PUBLISH_MAX_MIB`) and its timeout of an ask reach the worker in
+/// `session.start`; off is the type's largest value.
+#[tokio::test]
+async fn session_start_carries_the_hubs_limits() {
+    let hub = TestHub::start_config(|c| {
+        c.artifacts.max_bytes = 1_000;
+        c.artifacts.max_input_bytes = u64::MAX;
+        c.artifacts.publish_max_files = 7;
+        c.artifacts.publish_max_unpacked_bytes = u64::MAX;
+        c.timing.ask_timeout_s = 90;
+    })
+    .await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Limits").await;
+    let p = ack_start(&mut w, &sid).await["payload"].clone();
+    assert_eq!(p["ask_timeout_s"], 90);
+    assert_eq!(p["max_artifact_bytes"], 1_000);
+    assert_eq!(p["max_input_bytes"], u64::MAX);
+    assert_eq!(p["publish_max_files"], 7);
+    assert_eq!(p["publish_max_unpacked_bytes"], u64::MAX);
+}
+
 #[tokio::test]
 async fn a_subscriber_past_the_latest_tasks_gets_it() {
     let hub = TestHub::start().await;

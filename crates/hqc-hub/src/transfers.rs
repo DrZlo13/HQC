@@ -1156,7 +1156,7 @@ struct Switched {
 /// The chain of the note to the agent that asked for the move: the chain of its call, continued
 /// as for a message it sends from that turn; one at its limit is an error.
 fn move_chain(app: &AppState, turn: Option<Chain>) -> Result<Chain, McpError> {
-    crate::peers::next_chain(turn, false, app.config.limits.peer_hops_per_chain)
+    crate::peers::next_chain(turn, false, &app.config.limits)
 }
 
 /// Step 4: the session is the new worker's, in one transaction, with the folder and the project

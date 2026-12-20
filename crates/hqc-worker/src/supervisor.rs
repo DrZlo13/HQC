@@ -1405,7 +1405,7 @@ impl Supervisor {
             events: ev_rx,
             events_open: true,
             link: self.link.clone(),
-            artifacts: self.artifacts.clone(),
+            artifacts: self.artifacts.for_session(&spec.file_limits),
             skills: self.skills.clone(),
             roots: self.cfg.allowed_roots.clone(),
             mirror: self.mirror.clone(),
@@ -1900,6 +1900,8 @@ impl Session {
                 }
                 self.moving = None;
                 self.spec = *spec;
+                // The hub's limits may have changed since the session's last start.
+                self.artifacts = self.artifacts.for_session(&self.spec.file_limits);
                 self.resume_requested = mode == StartMode::Resume;
                 // A takeover (SPEC §9.3): the hub decided this worker runs the session again.
                 self.released = false;
@@ -3844,6 +3846,7 @@ impl Session {
             crate::mcp::attach::Folders {
                 workspace: self.spec.workspace.clone(),
                 workdir: self.spec.workdir.clone(),
+                limits: self.spec.file_limits,
             },
             crate::mcp::card::CardHome {
                 environment: self.spec.environment.clone(),

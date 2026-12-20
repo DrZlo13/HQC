@@ -2434,8 +2434,8 @@ const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)
 /** Images up to this size get a preview before sending. */
 const PREVIEW_MAX = 10 * 1024 * 1024;
 
-/** A file the hub takes at most (SPEC §12, `MAX_ARTIFACT_BYTES`): a larger one is not read
- *  into memory. */
+/** A file up to this size is read into memory before it is sent (see `toOutgoing`); a larger
+ *  one is sent as it is, and the hub's own limit (`HQC_ARTIFACT_MAX_MB`) decides on it. */
 const HELD_MAX = 100 * 1000 * 1000;
 /** iOS draws a canvas of at most this many pixels; a larger photo is scaled down to it. */
 const CANVAS_MAX = 16_000_000;

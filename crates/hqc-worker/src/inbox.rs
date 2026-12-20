@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use hqc_proto::event::ArtifactKind;
-use hqc_proto::frame::SessionInput;
+use hqc_proto::frame::{FileLimits, SessionInput};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
@@ -30,10 +30,6 @@ pub const HQC_DIR: &str = ".hqc";
 const MAX_NAME: usize = 120;
 /// Heading of the block of paths appended to the input text.
 pub const BLOCK_HEADING: &str = "Attachments:";
-/// Largest artifact downloaded, as the hub's own limit (SPEC §12, §20).
-pub const MAX_ARTIFACT_BYTES: u64 = 100 * 1000 * 1000;
-/// Largest sum of the artifacts of one input (SPEC §20).
-pub const MAX_INPUT_BYTES: u64 = 500 * 1000 * 1000;
 
 /// One downloaded artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +51,8 @@ pub enum InboxError {
     /// The hub will not give the artifact (`404`, `401`): retrying does not help.
     #[error("artifact {0} is not available: {1}")]
     Unavailable(Uuid, String),
-    /// Over [`MAX_ARTIFACT_BYTES`] or, with the artifacts before it, [`MAX_INPUT_BYTES`]:
+    /// Over the limit of an artifact or, with the artifacts before it, of an input
+    /// ([`FileLimits`]):
     /// it would be too large again.
     #[error("artifact {0} is too large: {1} bytes are left for it (SPEC §20)")]
     TooLarge(Uuid, u64),
@@ -96,18 +93,23 @@ impl ArtifactClient {
             http,
             hub_url: hub_url.trim_end_matches('/').to_string(),
             token,
-            max_artifact: MAX_ARTIFACT_BYTES,
-            max_input: MAX_INPUT_BYTES,
+            max_artifact: FileLimits::default().max_artifact_bytes,
+            max_input: FileLimits::default().max_input_bytes,
             inboxes: None,
         }
     }
 
-    /// Other limits per artifact and per input than [`MAX_ARTIFACT_BYTES`] and
-    /// [`MAX_INPUT_BYTES`]; tests.
+    /// Other limits per artifact and per input than the defaults of [`FileLimits`].
     pub fn with_limits(mut self, max_artifact: u64, max_input: u64) -> Self {
         self.max_artifact = max_artifact;
         self.max_input = max_input;
         self
+    }
+
+    /// This client under the limits of a session's `session.start`.
+    pub fn for_session(&self, limits: &FileLimits) -> Self {
+        self.clone()
+            .with_limits(limits.max_artifact_bytes, limits.max_input_bytes)
     }
 
     pub fn with_inboxes(mut self, k: std::sync::Arc<crate::known_paths::KnownPaths>) -> Self {

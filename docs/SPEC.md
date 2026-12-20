@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.373, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
+Version 0.374, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1318,7 +1318,8 @@ MCP calls (worker → hub → worker):
   workspace_path | null, cwd, runtime_session_id?, system_prompt?, disallowed_tools[],
   restricted, auto_approve, session_token, owner_is_worker_owner, ask_timeout_s,
   permission_mode?, approver?, allow_rules?[], fork?, has_history?, provider?,
-  browser?, agent_reactions?, agent_api?, trigger?}
+  browser?, agent_reactions?, agent_api?, trigger?, max_artifact_bytes?, max_input_bytes?,
+  publish_max_files?, publish_max_unpacked_bytes?}
   — `mode`: `new` | `resume` (§5.2); `restricted` and `owner_is_worker_owner` are always
   `false` and `true` (since 0.337), sent only because workers before it require them, and ignored;
   `agent_config` (since 0.281) — the session's
@@ -1398,7 +1399,13 @@ MCP calls (worker → hub → worker):
   the worker calls the adapter's `start` or `resume` (§8);
   on `new` the Claude Code adapter still checks for a jsonl with this uuid and, if there is one,
   continues it with `--resume` (§8.1); `ask_timeout_s` — to set the
-  runtime's MCP tool timeout (§7.1); without `model` the worker uses the runtime's default
+  runtime's MCP tool timeout (§7.1); `max_artifact_bytes`, `max_input_bytes`,
+  `publish_max_files` and `publish_max_unpacked_bytes` (since 0.374) — the hub's size limits of
+  files (§20: `HQC_ARTIFACT_MAX_MB`, `HQC_INPUT_FILES_MAX_MB`, `HQC_PUBLISH_MAX_FILES`,
+  `HQC_PUBLISH_MAX_MIB`), which the worker checks `hqc_attach`, `hqc_publish` and the download of
+  an input by; a limit that is off is the largest number, and a field the hub leaves out (a hub
+  before 0.374) is the default of §20 (100 MB, 500 MB, 10 000 files, 500 MiB), the same on every
+  start of the session; without `model` the worker uses the runtime's default
   model. `workspace_path` is the `path` from the session's workspace record; the worker accepts
   it only if the path, with symlinks resolved, is a directory inside `allowed_roots`, and
   checks `cwd` against it (§8.1), otherwise `error {invalid_frame}`. The session's environment
@@ -5421,7 +5428,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
 - `hqc_list_sessions(project?)` — addresses, titles, statuses. Since 0.33 (T30): `project` is
   a slug or an id of the owner's project (another owner's or an unknown one: `not_found`); the
   result is `{sessions: [{address, title, status, subagents?, current?}], truncated}`: the owner's
-  sessions, the most recently active first, at most 200 (`truncated: true` beyond), archived
+  sessions, the most recently active first, at most 200 (since 0.374 `HQC_LIST_SESSIONS_MAX`; `truncated: true` beyond), archived
   sessions and the workers' service sessions left out; `status` is the session's `state`
   (§17.1); `subagents` (since 0.79) the subagents running now, when any, also of an `idle`
   session whose background subagents outlive its turn; `current: true` marks the calling session.
@@ -5776,7 +5783,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   session, not another agent of its room, not driven from VS Code, not an approver
   (`invalid_args`, as for `hqc_send`), the chain moved on within its limits; and sends it a
   `peer.message` of mode `reaction` (§4) that never starts a turn: it waits in the send buffer
-  for every runtime and goes with the next input. At most 30 reactions per session and minute. The result is `{message_seq, emoji,
+  for every runtime and goes with the next input. At most 30 reactions per session and minute (since 0.374 `HQC_AGENT_REACTIONS_PER_MIN`, from 1, `0` or `off` no limit). The result is `{message_seq, emoji,
   meaning}` (`taken_back: true` instead of the emoji), with `{to, delivery: buffered}`
   for another session's message; a call sent again (§5.2) answers as the first did. A room and
   an agent of a room get no `hqc_react` and are refused it.
@@ -11716,7 +11723,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | … `expires_at` | in the future, at most 24 h ahead (before 0.23 it was truncated to a day; §10.2 aligned in 0.24) | `error invalid_frame` |
   | push on worker requests (§16) | 1 per 10 s per worker | the request is written, the push is skipped |
   | `mirror.event` (§9.2): new sessions per worker | 200 per 24 h (sliding window); since 0.85 `HQC_MIRROR_SESSIONS_PER_DAY` | the record of a new transcript is not accepted: `error mirror_quota`, `retryable: true`, warn in the hub's log; the worker removes it from the outbox and rereads the transcript from the start no sooner than an hour later (§9.1, since 0.24) |
-  | … mirror sessions per workspace | 2000 in total | the event is dropped, `ack` without `seq`, warn in the hub's log |
+  | … mirror sessions per workspace | 2000 in total (since 0.374 `HQC_MIRROR_SESSIONS_PER_WORKSPACE`, from 1, `0` or `off` no limit) | the event is dropped, `ack` without `seq`, warn in the hub's log |
   | … `runtime_session_id` | lowercase uuid with hyphens | same |
   | … `cwd` | up to 4096 bytes and inside the workspace path | same |
   | a worker event of type `user.message`, `approval.response`, `clarify.response`, `peer.message`, (since 0.169) `schedules.live`, (since 0.232) `side.question` (§4: only the hub writes them) | forbidden in any session | `error invalid_frame` |
@@ -11733,33 +11740,33 @@ is not asked, does not see the question or the answer, and does not work on it.
   | settings files `permissions.inspect` reads | 1 MB each; only the `permissions.allow/deny/ask` strings leave the worker | the source has `error` |
   | takeover without a registry (§9.3): `locked_by: vscode` without `vscode_active_at` | treated as "written just now" | `409 vscode_active`; the transition to `vscode` sets the time, migration `0012` fills it in for old rows |
   | turn watchdog (§17.3) | a pass every `limit / 10`, at least every 10 s, over the partial index `turn_open` | — |
-  | attachment download by the worker (§12, `.hqc/inbox`) | 100 MB per artifact, 500 MB per input (since 0.46 the files of its buffered messages included); streamed to disk | the download is aborted, the partial file is deleted, `error` on `session.input` without retry |
+  | attachment download by the worker (§12, `.hqc/inbox`) | 100 MB per artifact (since 0.374 `HQC_ARTIFACT_MAX_MB`, from 1, `0` or `off` no limit), 500 MB per input (since 0.374 `HQC_INPUT_FILES_MAX_MB`, the same; since 0.46 the files of its buffered messages included); streamed to disk | the download is aborted, the partial file is deleted, `error` on `session.input` without retry |
   | attachment display by the client (§12) | a diff body is fetched only once `size` is known; text and diffs over 2 MB get "Download" only; a body with `Content-Length` over the display limit is not read | — |
   | `mcp.call.args` (§5.2, since 0.33) | 64 KB serialized; the worker refuses a bigger call before sending it, the hub checks again | `mcp.result` `error invalid_args` |
   | `mcp.call.session_token` (§5.2) | `hqcs_` + 43 base64url characters, checked before the database | `mcp.result` `error unauthorized` |
-  | send buffer of a session (§7.1, since 0.35) | the newest 50 messages and 64 KB of their texts | the oldest dropped, `system peer_evicted` in the target |
-  | chain of peer messages (§7.1) | `depth` ≤ 3 nested asks, `hops` ≤ 20 messages (since 0.190 `HQC_PEER_HOPS_PER_CHAIN`, 1–254; since 0.373 `0` or `off` is no limit, and a room's conversation then does not stop on its own); the posts of a room's conversation after the owner's message the same number (§7.1.1) | `mcp.result` `error limit_exceeded`; a room's post: `system room_stopped` in the room |
-  | `hqc_ask.timeout_s` (§7) | 1 … `ask_timeout_s` (600 s), larger cut to it | `0`: `error invalid_args` |
-  | `hqc_list_sessions` (§7) | 200 sessions per call | `truncated: true` |
+  | send buffer of a session (§7.1, since 0.35) | the newest 50 messages (since 0.374 `HQC_PEER_BUFFER_MESSAGES`, from 1, `0` or `off` no limit) and 64 KB of their texts (since 0.374 `HQC_PEER_BUFFER_KB`, KiB, the same) | the oldest dropped, `system peer_evicted` in the target |
+  | chain of peer messages (§7.1) | `depth` ≤ 3 nested asks (since 0.374 `HQC_ASK_DEPTH`, 1–254, `0` or `off` no limit), `hops` ≤ 20 messages (since 0.190 `HQC_PEER_HOPS_PER_CHAIN`, 1–254; since 0.373 `0` or `off` is no limit, and a room's conversation then does not stop on its own); the posts of a room's conversation after the owner's message the same number (§7.1.1) | `mcp.result` `error limit_exceeded`; a room's post: `system room_stopped` in the room |
+  | `hqc_ask.timeout_s` (§7) | 1 … `ask_timeout_s` (600 s; since 0.374 `HQC_ASK_TIMEOUT_S`, whole seconds from 1, it cannot be off: the runtime's tool timeout is it plus a minute), larger cut to it | `0`: `error invalid_args` |
+  | `hqc_list_sessions` (§7) | 200 sessions per call (since 0.374 `HQC_LIST_SESSIONS_MAX`, from 1, `0` or `off` no limit) | `truncated: true` |
   | search query (§15, since 0.36): `GET /api/search`, `hqc_search_history` | `q` 1–200 characters, no U+0000 (since 0.119), fuzzy at least 3; 50 hits per page (the tool 20); 5 s `statement_timeout` | `400 bad_request` / `mcp.result` `error invalid_args` |
   | `hqc_spawn` (§7, since 0.37): sessions spawned in one chain (§7.1; a human's turn is one chain); since 0.61 (T47) the owner's ephemeral worktrees still being made count in both spawn limits, in every chain, as the sessions they will get (no limit of their own); since 0.172 each agent of a room made with `hqc_room` counts as a session (the room does not), in both spawn limits | 5 (since 0.373 `HQC_SPAWNS_PER_CHAIN`, from 1, `0` or `off` no limit) | `mcp.result` `error limit_exceeded`, nothing is created |
   | … sessions spawned per owner | 20 in the last hour (since 0.373 `HQC_SPAWNS_PER_HOUR`, from 1, `0` or `off` no limit; sliding, by `created_at`; deleted sessions no longer count); since 0.39 counted and created under a per-owner lock, so parallel calls cannot overshoot | same |
-  | `hqc_attach` file (§7, since 0.34) | a regular file of at most 100 MB, inside the session's workspace and `allowed_roots` after resolving symlinks; streamed, exactly the size of the open handle | `mcp.result` `error invalid_args` from the worker, nothing is uploaded |
-  | `PUT /worker/artifacts` (§5.4) | 100 MB (`Content-Length` checked first, then the stream); a session of this worker | `413 too_large` / `404` |
+  | `hqc_attach` file (§7, since 0.34) | a regular file of at most 100 MB (the artifact limit above), inside the session's workspace and `allowed_roots` after resolving symlinks; streamed, exactly the size of the open handle | `mcp.result` `error invalid_args` from the worker, nothing is uploaded |
+  | `PUT /worker/artifacts` (§5.4) | 100 MB (since 0.374 `HQC_ARTIFACT_MAX_MB`, from 1, `0` or `off` no limit; `Content-Length` checked first, then the stream); a session of this worker | `413 too_large` / `404` |
   | the worker's MCP socket (§7.2) | a line up to 64 KB + 4 KB; peers of the same OS user only | the connection is closed |
-  | schedules per owner (§16, since 0.38) | 100 that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules`: `409 schedule_limit` |
-  | `cron` of a schedule (§16) | runs at least 5 minutes apart, checked over its next 100 runs; a pattern that never runs is refused | `error invalid_args` / `400` |
+  | schedules per owner (§16, since 0.38) | 100 (since 0.374 `HQC_SCHEDULES_PER_OWNER`, from 1, `0` or `off` no limit) that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules`: `409 schedule_limit` |
+  | `cron` of a schedule (§16) | runs at least 5 minutes apart (since 0.374 `HQC_SCHEDULE_MIN_INTERVAL_MIN`, whole minutes from 1, `0` or `off` no minimum), checked over its next 100 runs; a pattern that never runs is refused | `error invalid_args` / `400` |
   | `at` of a schedule | in the future | `error invalid_args` / `400` |
   | `message` of a schedule | non-blank, up to 16 KiB | `error invalid_args` / `400` |
   | `mcp.call` per worker (§5.2, since 0.39) | 300 a minute (since 0.331 `HQC_MCP_CALLS_PER_WORKER_MIN`, from 1), counted before the token is looked up | `mcp.result` `error limit_exceeded` |
   | `mcp.call` per calling session | 60 a minute (since 0.331 `HQC_MCP_CALLS_PER_SESSION_MIN`, from 1) | same |
   | `mcp.call.request_id` | 1–128 characters of `A-Z a-z 0-9 . _ : -` | `error invalid_args` |
   | `mcp.call` of an archived session | refused | `error unavailable` |
-  | open `hqc_ask`s per session (§7.1) | 5 | `error limit_exceeded`, nothing is stored |
-  | peer messages a session sends (`hqc_send`, `hqc_ask`, the prompt of `hqc_spawn`) | 20 a minute | same |
+  | open `hqc_ask`s per session (§7.1) | 5 (since 0.374 `HQC_OPEN_ASKS_PER_SESSION`, from 1, `0` or `off` no limit) | `error limit_exceeded`, nothing is stored |
+  | peer messages a session sends (`hqc_send`, `hqc_ask`, the prompt of `hqc_spawn`) | 20 a minute (since 0.374 `HQC_PEER_MESSAGES_PER_SESSION_MIN`, from 1, `0` or `off` no limit) | same |
   | peer messages in one chain (§7.1) | 50 in all (since 0.190 `HQC_PEER_MESSAGES_PER_CHAIN`; since 0.373 `0` or `off` is no limit) | same |
   | `hqc_schedule` from an agent (§7.1, §16) | moves the chain on like a send; refused at the chain's limits | `error limit_exceeded` |
-  | runs of scheduled messages (§16) | 60 per owner and hour (since 0.354 together with the runs of triggers) | the run is skipped, warn in the hub's log |
+  | runs of scheduled messages (§16) | 60 per owner and hour (since 0.374 `HQC_SCHEDULE_RUNS_PER_HOUR`, from 1, `0` or `off` no limit; since 0.354 together with the runs of triggers) | the run is skipped, warn in the hub's log |
   | runs of triggers (§16, since 0.354) | the same 60 per owner and hour as the runs of schedules, spent together; a wake while the session is paused or driven from VS Code spends none (it waits) | the wake starts no run and is not kept: `system trigger_run_dropped` and a warn in the hub's log, at most once per trigger and hour |
   | triggers (§3, since 0.354) | one per session, a Claude Code session that is no room's agent, no approver and not driven from VS Code, that the arming agent made, on a worker that says `capabilities.triggers` (§5.1); disarming is never refused | `hqc_trigger`: `error unavailable` |
   | a trigger's runs in a session that became an approver (§16, since 0.354) | none | the wake is dropped, a debug line in the hub's log |
@@ -11770,16 +11777,16 @@ is not asked, does not see the question or the answer, and does not work on it.
   | memory of a trigger (`hqc_trigger_memory`, since 0.354) | up to 16 KiB | `error invalid_args`, the memory stays |
   | `POST /worker/hook/{token}` (§16, since 0.354) | the token `hqct_` + 43 base64url characters, checked before the database; 20 tokens of no trigger per minute and address (`ws_auth_failures_per_min`), in a count of their own; 60 calls per minute and address, good tokens too; at most 4 lookups at once, on permits of their own (not the worker tokens' `ws_auth_concurrency`); only the call that makes the wake pending writes the row, the body not read | `404` / `429` without a lookup / `503` without a permit |
   | searches (§15) | 30 per owner and minute (since 0.331 `HQC_SEARCHES_PER_OWNER_MIN`, from 1), 10 of them fuzzy; 4 at once on the hub (since 0.331 `HQC_SEARCH_CONCURRENCY`, from 1) | `429 search_limit` / `503 busy`; `error limit_exceeded` / `unavailable` |
-  | `PUT /worker/artifacts` per worker | 2 GB per hour (sliding; `Content-Length` checked against what is left, the body counted once read); an archived session takes none | `429 upload_limit` (the worker's tool: `limit_exceeded`) / `404` |
+  | `PUT /worker/artifacts` per worker | 2 GB per hour (since 0.374 `HQC_WORKER_UPLOAD_MB_PER_HOUR`, MB, from 1, `0` or `off` no limit; sliding; `Content-Length` checked against what is left, the body counted once read); an archived session takes none | `429 upload_limit` (the worker's tool: `limit_exceeded`) / `404` |
   | `chain`, `delivery`, `delivered_at` of a worker's `event` (§5.2) | dropped: only the hub writes inputs | stored without them |
   | `delivery` of a `mirror.event` (§9.2) | `delivered` on a `user.message`, none otherwise, whatever the worker sent | — |
   | the worker's MCP socket (§7.2, since 0.39) | a session's token only from a process inside that session's agent | the connection is refused (`unauthorized`) |
   | `hqc_attach` paths (§7) | a `path` outside the workspace as written is refused before the file system is asked; no refusal names a resolved path | `error invalid_args` |
   | `files` of `hqc_send`/`hqc_ask` (§7, since 0.46) | at most 32; each path by the rules of `hqc_attach` (above), on the sender's worker | `error invalid_args` / `not_found` from the worker, no call is sent |
   | `artifact_ids` of `hqc_send`/`hqc_ask` on the hub | at most 32, each an artifact of the owner linked to the calling session | `error invalid_args` / `not_found`, nothing is stored |
-  | files of an `hqc_ask` reply (§7.1) | at most 32, artifacts of the target's owner only; downloaded by the asking worker with the limits of an input (100 MB each, 500 MB per reply) | the rest left out (warn in the hub's log) / that file reported with an `error` |
-  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files, 500 MiB together, paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to 100 MB | `error invalid_args`, nothing is uploaded |
-  | `hqc_publish` archive on the hub (`hqc_proto::mcp::MAX_SITE_*`) | the file ends with its end record (no comment, not zip64) right after its central directory, whose records the hub walks itself before the zip reader opens it (and the reader must open that directory): at most 10 000, names up to 512 bytes, no extra field, no comment, stored or deflated; 500 MiB unpacked by the sizes the entries declare; names relative, without an empty, `.` or `..` component, a control character or a bidirectional control, each once (the records walked against the names the reader keeps); not encrypted, no links; `index.html` at the top or a single file; `path` 1–4096 bytes, showable | `error invalid_args`, no card |
+  | files of an `hqc_ask` reply (§7.1) | at most 32, artifacts of the target's owner only; downloaded by the asking worker with the limits of an input (100 MB each, 500 MB per reply, the settings above) | the rest left out (warn in the hub's log) / that file reported with an `error` |
+  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files (since 0.374 `HQC_PUBLISH_MAX_FILES`, from 1, `0` or `off` no limit), 500 MiB together (since 0.374 `HQC_PUBLISH_MAX_MIB`, the same), paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to the artifact limit (100 MB) | `error invalid_args`, nothing is uploaded |
+  | `hqc_publish` archive on the hub (the same two settings) | the file ends with its end record (no comment, not zip64) right after its central directory, whose records the hub walks itself before the zip reader opens it (and the reader must open that directory): at most 10 000, names up to 512 bytes, no extra field, no comment, stored or deflated; 500 MiB unpacked by the sizes the entries declare; names relative, without an empty, `.` or `..` component, a control character or a bidirectional control, each once (the records walked against the names the reader keeps); not encrypted, no links; `index.html` at the top or a single file; `path` 1–4096 bytes, showable | `error invalid_args`, no card |
   | open `hqc_publish` requests per session | 1 | `error unavailable` |
   | a published entry served (§12) | no more than the size its archive declares | the rest is not sent |
   | published files streamed at once (§12, `hqc_hub::publish::MAX_STREAMS`) | 32, each on a blocking thread until its reader has it | `503` with `Retry-After: 5` |
@@ -11861,6 +11868,21 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.373 → 0.374 (the limits that stop an agent while its owner is away, from the hub's environment)
+Owner's decision: the limits of 0.373 were not the only constants of the hub an agent can stop
+at; all of them become settings, each with the default it had. §20: `HQC_ASK_DEPTH` (3, 1–254),
+`HQC_OPEN_ASKS_PER_SESSION` (5), `HQC_PEER_MESSAGES_PER_SESSION_MIN` (20),
+`HQC_SCHEDULE_RUNS_PER_HOUR` (60, schedules and triggers together), `HQC_SCHEDULE_MIN_INTERVAL_MIN`
+(5), `HQC_SCHEDULES_PER_OWNER` (100), `HQC_PEER_BUFFER_MESSAGES` (50), `HQC_PEER_BUFFER_KB` (64),
+`HQC_AGENT_REACTIONS_PER_MIN` (30), `HQC_LIST_SESSIONS_MAX` (200),
+`HQC_WORKER_UPLOAD_MB_PER_HOUR` (2000), `HQC_MIRROR_SESSIONS_PER_WORKSPACE` (2000),
+`HQC_ARTIFACT_MAX_MB` (100), `HQC_INPUT_FILES_MAX_MB` (500), `HQC_PUBLISH_MAX_FILES` (10 000) and
+`HQC_PUBLISH_MAX_MIB` (500). A whole number from 1; `0` or `off` (any case) is no limit; blank is
+the default; anything else stops the hub at start and names the variable. `HQC_ASK_TIMEOUT_S`
+(600, whole seconds from 1) cannot be off: the runtime's tool timeout is it plus a minute. The
+limits the worker enforces (artifact size, an input's files, files and size of a published
+archive) go to it in `session.start` (§5.3) as four optional fields; a `session.start` without
+them (a hub before 0.374) means the defaults.
 ### 0.372 → 0.373 (the spawn limits from the hub's environment, and chain limits that can be off)
 Owner's report: an agent that spawns a session for each of its questions, each answering it with
 `hqc_send`, stopped after five and waited for a person's message, because the two spawn limits

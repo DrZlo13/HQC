@@ -16,9 +16,10 @@
 //! - only regular files and folders: anything else is `invalid_args`;
 //! - the packing is deterministic: entries in the byte order of their paths, one fixed time
 //!   (1980-01-01 00:00) and mode (0644) for all, so the same files give the same archive;
-//! - the limits of the hub are applied while walking (at most [`MAX_SITE_FILES`] files of at
-//!   most [`MAX_SITE_UNPACKED`] bytes together, names of at most [`MAX_SITE_NAME`] bytes) and
-//!   the archive is cut at [`crate::inbox::MAX_ARTIFACT_BYTES`] while it is written;
+//! - the limits of the hub are applied while walking (the session's `publish_max_files` files of
+//!   at most `publish_max_unpacked_bytes` bytes together, names of at most [`MAX_SITE_NAME`]
+//!   bytes) and the archive is cut at its `max_artifact_bytes` while it is written
+//!   ([`FileLimits`]);
 //! - the archive is a temporary file unlinked as soon as it is made: nothing is left behind
 //!   when the call is cancelled or the worker stops.
 
@@ -28,8 +29,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use hqc_proto::event::ArtifactKind;
-use hqc_proto::frame::McpError;
-use hqc_proto::mcp::{error_code, PublishCall, MAX_SITE_FILES, MAX_SITE_NAME, MAX_SITE_UNPACKED};
+use hqc_proto::frame::{FileLimits, McpError};
+use hqc_proto::mcp::{error_code, PublishCall, MAX_SITE_NAME};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -78,17 +79,18 @@ impl Attacher {
         })
         .map_err(|e| invalid(e.to_string()))?;
         let real = resolve(&self.allowed_roots, folders, &a.path)?;
-        let (roots, max, given, at) = (
+        let (roots, limits, given, at) = (
             self.allowed_roots.clone(),
-            self.client.max_artifact(),
+            folders.limits,
             a.path.clone(),
             real.clone(),
         );
-        let packed = tokio::task::spawn_blocking(move || pack(&roots, &at, &given, max))
+        let packed = tokio::task::spawn_blocking(move || pack(&roots, &at, &given, &limits))
             .await
             .map_err(|e| McpError::new(error_code::INTERNAL, format!("packing: {e}")))??;
         let artifact_id = self
             .client
+            .for_session(&folders.limits)
             .upload(
                 session_id,
                 packed.file,
@@ -111,8 +113,14 @@ impl Attacher {
 }
 
 /// Packs `real` (the canonical path of `given`, inside `roots`) into an archive of at most
-/// `max` bytes: a folder with its files, or one file under its name.
-pub fn pack(roots: &[PathBuf], real: &Path, given: &str, max: u64) -> Result<Packed, McpError> {
+/// `limits.max_artifact_bytes` bytes: a folder with its files (at most `limits.publish_max_files`,
+/// `limits.publish_max_unpacked_bytes` together), or one file under its name.
+pub fn pack(
+    roots: &[PathBuf],
+    real: &Path,
+    given: &str,
+    limits: &FileLimits,
+) -> Result<Packed, McpError> {
     let md = std::fs::metadata(real).map_err(|e| invalid(format!("{given}: {e}")))?;
     let (name, files) = if md.is_dir() {
         let mut files = Vec::new();
@@ -120,6 +128,7 @@ pub fn pack(roots: &[PathBuf], real: &Path, given: &str, max: u64) -> Result<Pac
             roots,
             root: real,
             given,
+            limits,
             files: &mut files,
             unpacked: 0,
             stack: vec![real.to_path_buf()],
@@ -145,7 +154,7 @@ pub fn pack(roots: &[PathBuf], real: &Path, given: &str, max: u64) -> Result<Pac
     } else {
         return Err(invalid(format!("{given} is not a regular file or folder")));
     };
-    write_zip(&files, &name, given, max)
+    write_zip(&files, &name, given, limits.max_artifact_bytes)
 }
 
 /// The last component of a canonical path, `site` when it has none.
@@ -161,6 +170,7 @@ struct Walk<'a> {
     roots: &'a [PathBuf],
     root: &'a Path,
     given: &'a str,
+    limits: &'a FileLimits,
     files: &'a mut Vec<(String, PathBuf)>,
     unpacked: u64,
     /// The canonical folders from the root down to the one being walked.
@@ -235,15 +245,17 @@ impl Walk<'_> {
                 self.dir(&real, &format!("{rel}/"))?;
                 self.stack.pop();
             } else if md.is_file() {
-                if self.files.len() >= MAX_SITE_FILES {
+                if self.files.len() >= self.limits.publish_max_files {
                     return Err(invalid(format!(
-                        "{given} has more than {MAX_SITE_FILES} files"
+                        "{given} has more than {} files",
+                        self.limits.publish_max_files
                     )));
                 }
                 self.unpacked = self.unpacked.saturating_add(md.len());
-                if self.unpacked > MAX_SITE_UNPACKED {
+                if self.unpacked > self.limits.publish_max_unpacked_bytes {
                     return Err(invalid(format!(
-                        "the files of {given} are more than {MAX_SITE_UNPACKED} bytes"
+                        "the files of {given} are more than {} bytes",
+                        self.limits.publish_max_unpacked_bytes
                     )));
                 }
                 self.files.push((rel, real));
@@ -359,6 +371,14 @@ fn write_zip(
 mod tests {
     use super::*;
 
+    /// The limits of a session whose largest artifact is `max` bytes, the rest the defaults.
+    fn max_bytes(max: u64) -> FileLimits {
+        FileLimits {
+            max_artifact_bytes: max,
+            ..FileLimits::default()
+        }
+    }
+
     /// A workspace `ws` inside the root, with a site `ws/site` and a file outside the root.
     fn setup() -> (tempfile::TempDir, Vec<PathBuf>, PathBuf) {
         let t = tempfile::tempdir().unwrap();
@@ -409,7 +429,7 @@ mod tests {
         std::fs::write(site.join("a/.hqc/y"), b"y").unwrap();
         std::fs::write(site.join(".gitignore"), b"target").unwrap();
         std::fs::write(site.join("a/b.txt"), b"b").unwrap();
-        let p = pack(&roots, &site, "site", 1 << 20).unwrap();
+        let p = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap();
         assert_eq!(p.entries, [".gitignore", "a/b.txt", "index.html"]);
     }
 
@@ -422,14 +442,14 @@ mod tests {
         std::fs::write(site.join(".git/config"), b"url=https://token@host").unwrap();
         std::os::unix::fs::symlink(".git", site.join("repo")).unwrap();
         std::os::unix::fs::symlink(".git/config", site.join("cfg")).unwrap();
-        let p = pack(&roots, &site, "site", 1 << 20).unwrap();
+        let p = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap();
         assert_eq!(p.entries, ["index.html"]);
     }
 
     #[test]
     fn a_folder_packs_the_same_every_time() {
         let (_t, roots, site) = setup();
-        let mut a = pack(&roots, &site, "site", 1 << 20).unwrap();
+        let mut a = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap();
         assert_eq!(a.name, "site");
         assert_eq!(a.entries, ["css/a.css", "img/b.png", "index.html"]);
         let first = bytes(&mut a);
@@ -442,7 +462,7 @@ mod tests {
             std::fs::Permissions::from_mode(0o600),
         )
         .unwrap();
-        let mut b = pack(&roots, &site, "site", 1 << 20).unwrap();
+        let mut b = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap();
         assert_eq!(bytes(&mut b), first);
         let files = names(&first);
         assert_eq!(
@@ -464,7 +484,13 @@ mod tests {
     #[test]
     fn one_file_is_an_archive_of_that_file() {
         let (_t, roots, site) = setup();
-        let mut p = pack(&roots, &site.join("img/b.png"), "img/b.png", 1 << 20).unwrap();
+        let mut p = pack(
+            &roots,
+            &site.join("img/b.png"),
+            "img/b.png",
+            &max_bytes(1 << 20),
+        )
+        .unwrap();
         assert_eq!(p.name, "b.png");
         assert_eq!(
             names(&bytes(&mut p)),
@@ -475,7 +501,7 @@ mod tests {
     #[test]
     fn a_folder_needs_index_html() {
         let (_t, roots, site) = setup();
-        let e = pack(&roots, &site.join("css"), "site/css", 1 << 20).unwrap_err();
+        let e = pack(&roots, &site.join("css"), "site/css", &max_bytes(1 << 20)).unwrap_err();
         assert_eq!(e.code, "invalid_args");
         assert!(e.message.contains("has no index.html"), "{}", e.message);
     }
@@ -497,14 +523,48 @@ mod tests {
         };
         std::fs::write(site.join("noise1.bin"), noise()).unwrap();
         std::fs::write(site.join("noise2.bin"), noise()).unwrap();
-        let e = pack(&roots, &site, "site", 10_000).unwrap_err();
+        let e = pack(&roots, &site, "site", &max_bytes(10_000)).unwrap_err();
         assert_eq!(e.code, "invalid_args");
         assert!(
             e.message.contains("packs to more than 10000"),
             "{}",
             e.message
         );
-        assert!(pack(&roots, &site, "site", 100_000).is_ok());
+        assert!(pack(&roots, &site, "site", &max_bytes(100_000)).is_ok());
+    }
+
+    #[test]
+    fn the_walk_stops_at_the_limits_of_the_session() {
+        let (_t, roots, site) = setup();
+        // The site has three files.
+        let few = FileLimits {
+            publish_max_files: 2,
+            ..FileLimits::default()
+        };
+        let e = pack(&roots, &site, "site", &few).unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("more than 2 files"), "{}", e.message);
+        let exact = FileLimits {
+            publish_max_files: 3,
+            ..FileLimits::default()
+        };
+        assert_eq!(
+            pack(&roots, &site, "site", &exact).unwrap().entries.len(),
+            3
+        );
+        let small = FileLimits {
+            publish_max_unpacked_bytes: 10,
+            ..FileLimits::default()
+        };
+        let e = pack(&roots, &site, "site", &small).unwrap_err();
+        assert!(e.message.contains("more than 10 bytes"), "{}", e.message);
+        let off = FileLimits {
+            publish_max_files: usize::MAX,
+            publish_max_unpacked_bytes: u64::MAX,
+            max_artifact_bytes: u64::MAX,
+            ..FileLimits::default()
+        };
+        assert!(pack(&roots, &site, "site", &off).is_ok());
     }
 
     #[test]
@@ -513,19 +573,19 @@ mod tests {
         let root = &roots[0];
         // Out of the folder (still in the roots), out of the roots.
         std::os::unix::fs::symlink(root.join("secret.env"), site.join("css/env.css")).unwrap();
-        let e = pack(&roots, &site, "site", 1 << 20).unwrap_err();
+        let e = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap_err();
         assert_eq!(e.code, "invalid_args");
         assert!(e.message.contains("site/css/env.css"), "{}", e.message);
         assert!(!e.message.contains("secret"), "{}", e.message);
         std::fs::remove_file(site.join("css/env.css")).unwrap();
         std::fs::write(t.path().join("beyond"), b"x").unwrap();
         std::os::unix::fs::symlink(t.path(), site.join("up")).unwrap();
-        let e = pack(&roots, &site, "site", 1 << 20).unwrap_err();
+        let e = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap_err();
         assert!(e.message.contains("site/up is a link"), "{}", e.message);
         std::fs::remove_file(site.join("up")).unwrap();
         // A broken link is refused without its target.
         std::os::unix::fs::symlink(root.join("gone"), site.join("gone.css")).unwrap();
-        let e = pack(&roots, &site, "site", 1 << 20).unwrap_err();
+        let e = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap_err();
         assert!(e.message.contains("site/gone.css"), "{}", e.message);
         assert!(!e.message.contains("root/gone"), "{}", e.message);
         std::fs::remove_file(site.join("gone.css")).unwrap();
@@ -534,7 +594,7 @@ mod tests {
         // contains the link is left out.
         std::os::unix::fs::symlink(site.join("img/b.png"), site.join("logo.png")).unwrap();
         std::os::unix::fs::symlink(&site, site.join("css/loop")).unwrap();
-        let mut p = pack(&roots, &site, "site", 1 << 20).unwrap();
+        let mut p = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap();
         assert_eq!(
             p.entries,
             ["css/a.css", "img/b.png", "index.html", "logo.png"]
@@ -548,7 +608,7 @@ mod tests {
         let fifo = site.join("pipe");
         let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let e = pack(&roots, &site, "site", 1 << 20).unwrap_err();
+        let e = pack(&roots, &site, "site", &max_bytes(1 << 20)).unwrap_err();
         assert!(
             e.message.contains("site/pipe is not a regular file"),
             "{}",

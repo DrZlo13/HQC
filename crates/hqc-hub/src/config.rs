@@ -3,6 +3,8 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{bail, Context};
+use chrono::TimeDelta;
+use hqc_proto::frame::FileLimits;
 
 #[derive(Clone)]
 pub struct Config {
@@ -161,8 +163,18 @@ pub struct ArtifactConfig {
     /// outside Cloudflare Access. Signed links point there, HTML is shown inline only on it.
     /// `None`: links are relative to the hub and HTML is only downloaded.
     pub public_base: Option<String>,
-    /// Largest artifact (SPEC §12: 100 MB).
+    /// Largest artifact, in bytes (SPEC §12); `HQC_ARTIFACT_MAX_MB`, `u64::MAX` when it is off.
+    /// Sent to the workers in `session.start`.
     pub max_bytes: u64,
+    /// The most bytes of the artifacts of one input a worker downloads (SPEC §20);
+    /// `HQC_INPUT_FILES_MAX_MB`, `u64::MAX` when it is off. Only the workers check it.
+    pub max_input_bytes: u64,
+    /// The most files in a published archive (SPEC §20), checked by the worker that packs it and
+    /// by the hub that opens it; `HQC_PUBLISH_MAX_FILES`, `usize::MAX` when it is off.
+    pub publish_max_files: usize,
+    /// The most bytes of a published archive, unpacked; `HQC_PUBLISH_MAX_MIB`, `u64::MAX` when it
+    /// is off.
+    pub publish_max_unpacked_bytes: u64,
     /// Lifetime of a signed link (SPEC §12: 10 minutes).
     pub link_ttl: Duration,
     /// HMAC key of signed links: `HQC_ARTIFACT_KEY`, else random per process (links of a
@@ -190,23 +202,35 @@ pub fn retention_from(v: Option<&str>) -> anyhow::Result<Option<Duration>> {
     Ok((days > 0).then(|| Duration::from_secs(days * 86_400)))
 }
 
-pub const MAX_ARTIFACT_BYTES: u64 = 100 * 1000 * 1000;
-
 impl ArtifactConfig {
     /// Defaults with a random key.
     pub fn new(dir: PathBuf) -> Self {
+        let files = FileLimits::default();
         let mut key = vec![0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut key);
         Self {
             dir,
             public_base: None,
-            max_bytes: MAX_ARTIFACT_BYTES,
+            max_bytes: files.max_artifact_bytes,
+            max_input_bytes: files.max_input_bytes,
+            publish_max_files: files.publish_max_files,
+            publish_max_unpacked_bytes: files.publish_max_unpacked_bytes,
             link_ttl: Duration::from_secs(600),
             key,
             retention: Some(Duration::from_secs(
                 DEFAULT_ARTIFACT_RETENTION_DAYS * 86_400,
             )),
             publish_base: None,
+        }
+    }
+
+    /// The size limits a worker keeps in `session.start`, and `hqc_publish` is opened by.
+    pub fn file_limits(&self) -> FileLimits {
+        FileLimits {
+            max_artifact_bytes: self.max_bytes,
+            max_input_bytes: self.max_input_bytes,
+            publish_max_files: self.publish_max_files,
+            publish_max_unpacked_bytes: self.publish_max_unpacked_bytes,
         }
     }
 
@@ -309,7 +333,8 @@ pub struct Limits {
     /// Sessions the mirror may create per worker in 24 h (SPEC §9.2, §20);
     /// `HQC_MIRROR_SESSIONS_PER_DAY`.
     pub mirror_sessions_per_day: i64,
-    /// Sessions of a workspace created by the mirror, in total (SPEC §9.2, §20).
+    /// Sessions of a workspace created by the mirror, in total (SPEC §9.2, §20);
+    /// `HQC_MIRROR_SESSIONS_PER_WORKSPACE`, `i64::MAX` when it is off.
     pub mirror_sessions_per_workspace: i64,
     /// `fs.*` requests in flight per worker; more get `429 worker_busy` (SPEC §20).
     pub worker_fs_concurrency: usize,
@@ -319,11 +344,20 @@ pub struct Limits {
     /// `mcp.call` per worker and minute, counted before the token is looked up;
     /// `HQC_MCP_CALLS_PER_WORKER_MIN`.
     pub mcp_calls_per_worker_min: usize,
-    /// Open `hqc_ask`s of one session.
+    /// Open `hqc_ask`s of one session; `HQC_OPEN_ASKS_PER_SESSION`, `i64::MAX` when it is off.
     pub open_asks_per_session: i64,
+    /// Asks nested in one chain (SPEC §7.1); `HQC_ASK_DEPTH`. A chain's `depth` stops growing at
+    /// 255, so `u8::MAX` is the limit turned off.
+    pub ask_depth: u8,
     /// Peer messages (`hqc_send`, `hqc_ask`, the prompt of `hqc_spawn`) a session sends per
-    /// minute.
+    /// minute; `HQC_PEER_MESSAGES_PER_SESSION_MIN`, `usize::MAX` when it is off.
     pub peer_messages_per_session_min: usize,
+    /// The send buffer of one session (SPEC §7.1) keeps at most this many messages;
+    /// `HQC_PEER_BUFFER_MESSAGES`, `i64::MAX` when it is off ...
+    pub peer_buffer_messages: i64,
+    /// ... and at most this many bytes of their texts; `HQC_PEER_BUFFER_KB`, `u64::MAX` when it is
+    /// off.
+    pub peer_buffer_bytes: u64,
     /// Peer messages in one chain, in total (SPEC §7.1); `HQC_PEER_MESSAGES_PER_CHAIN`,
     /// `i64::MAX` when it is off.
     pub peer_messages_per_chain: i64,
@@ -342,9 +376,23 @@ pub struct Limits {
     pub fuzzy_searches_per_owner_min: usize,
     /// Searches running at once on the hub; more are refused; `HQC_SEARCH_CONCURRENCY`.
     pub search_concurrency: usize,
-    /// Runs of scheduled messages sent per owner and hour (SPEC §16); more are skipped.
+    /// Runs of scheduled messages and of triggers sent per owner and hour (SPEC §16); more are
+    /// skipped; `HQC_SCHEDULE_RUNS_PER_HOUR`, `usize::MAX` when it is off.
     pub schedule_runs_per_owner_hour: usize,
-    /// Bytes a worker uploads with `PUT /worker/artifacts` per hour.
+    /// The shortest gap between two runs of a schedule's `cron`; `HQC_SCHEDULE_MIN_INTERVAL_MIN`,
+    /// zero when it is off.
+    pub schedule_min_interval: TimeDelta,
+    /// Schedules of one owner that may still run (`next_run` set, paused ones included);
+    /// `HQC_SCHEDULES_PER_OWNER`, `i64::MAX` when it is off.
+    pub schedules_per_owner: i64,
+    /// Agent reactions (`hqc_react`) a session sends per minute; `HQC_AGENT_REACTIONS_PER_MIN`,
+    /// `usize::MAX` when it is off.
+    pub agent_reactions_per_min: usize,
+    /// Most sessions one `hqc_list_sessions` returns; `HQC_LIST_SESSIONS_MAX`, `usize::MAX` when
+    /// it is off.
+    pub list_sessions_max: usize,
+    /// Bytes a worker uploads with `PUT /worker/artifacts` per hour;
+    /// `HQC_WORKER_UPLOAD_MB_PER_HOUR`, `u64::MAX` when it is off.
     pub worker_upload_bytes_per_hour: u64,
     /// The share of a usage window, in percent, from which the chat shows the limit bar above
     /// the input (`Me::limit_notice_percent`, SPEC §6), `0` no bar; `HQC_LIMIT_NOTICE_PERCENT`.
@@ -368,7 +416,10 @@ impl Default for Limits {
             mcp_calls_per_session_min: DEFAULT_MCP_CALLS_PER_SESSION_MIN,
             mcp_calls_per_worker_min: DEFAULT_MCP_CALLS_PER_WORKER_MIN,
             open_asks_per_session: 5,
+            ask_depth: 3,
             peer_messages_per_session_min: 20,
+            peer_buffer_messages: 50,
+            peer_buffer_bytes: 64 * 1024,
             peer_messages_per_chain: DEFAULT_PEER_MESSAGES_PER_CHAIN,
             peer_hops_per_chain: DEFAULT_PEER_HOPS_PER_CHAIN,
             spawns_per_chain: DEFAULT_SPAWNS_PER_CHAIN,
@@ -377,6 +428,10 @@ impl Default for Limits {
             fuzzy_searches_per_owner_min: 10,
             search_concurrency: DEFAULT_SEARCH_CONCURRENCY,
             schedule_runs_per_owner_hour: 60,
+            schedule_min_interval: TimeDelta::minutes(5),
+            schedules_per_owner: 100,
+            agent_reactions_per_min: 30,
+            list_sessions_max: 200,
             worker_upload_bytes_per_hour: 2_000_000_000,
             limit_notice_percent: DEFAULT_LIMIT_NOTICE_PERCENT,
         }
@@ -517,7 +572,9 @@ pub struct Timing {
     pub expiry_interval: Duration,
     /// Lifetime of an enrollment code (SPEC §5.1).
     pub enroll_ttl: Duration,
-    /// `ask_timeout_s` in `session.start` (SPEC §7.1).
+    /// `ask_timeout_s` in `session.start` (SPEC §7.1): how long an `hqc_ask` and the calls that
+    /// wait for the owner wait, which the worker's MCP tool timeout follows; `HQC_ASK_TIMEOUT_S`,
+    /// it cannot be off.
     pub ask_timeout_s: u32,
     /// A `running` session with no event from its worker for this long loses its turn
     /// (SPEC §17.3); `HQC_TURN_WATCHDOG_S`, `None` (0) turns the watchdog off. Checked every
@@ -626,42 +683,111 @@ fn limit_off(v: &str) -> bool {
 pub const DEFAULT_PEER_MESSAGES_PER_CHAIN: i64 = 50;
 pub const DEFAULT_SPAWNS_PER_CHAIN: i64 = 5;
 pub const DEFAULT_SPAWNS_PER_HOUR: i64 = 20;
+pub const DEFAULT_PEER_HOPS_PER_CHAIN: u8 = 20;
 
-/// A count limit from the variable `name` (`HQC_PEER_MESSAGES_PER_CHAIN`, `HQC_SPAWNS_PER_CHAIN`,
-/// `HQC_SPAWNS_PER_HOUR`): a whole number from 1; `0` or `off` is no limit, `i64::MAX`, which no
-/// count reaches; unset or blank = `default`.
-pub fn count_limit_from(name: &str, default: i64, v: Option<&str>) -> anyhow::Result<i64> {
+const KB: u64 = 1024;
+const MB: u64 = 1_000_000;
+const MIB: u64 = 1 << 20;
+
+/// The value of the variable `name` of a limit that can be off: unset or blank = `default`; `0` or
+/// `off` = `off`, the largest value of the type, which no count reaches; else what `parse` reads,
+/// and when it reads nothing, an error that names the variable and says what is `expected`.
+fn limit_value<T>(
+    name: &str,
+    default: T,
+    off: T,
+    expected: &str,
+    v: Option<&str>,
+    parse: impl Fn(&str) -> Option<T>,
+) -> anyhow::Result<T> {
     match v.map(str::trim).filter(|v| !v.is_empty()) {
         None => Ok(default),
-        Some(v) if limit_off(v) => Ok(i64::MAX),
+        Some(v) if limit_off(v) => Ok(off),
+        Some(v) => {
+            parse(v).with_context(|| format!("{name}={v}: expected {expected}, or 0 or off"))
+        }
+    }
+}
+
+/// A count limit from the variable `name` (`HQC_PEER_MESSAGES_PER_CHAIN`, `HQC_SPAWNS_PER_CHAIN`,
+/// `HQC_SPAWNS_PER_HOUR`, ...): a whole number from 1; `0` or `off` is no limit, `i64::MAX`;
+/// unset or blank = `default`.
+pub fn count_limit_from(name: &str, default: i64, v: Option<&str>) -> anyhow::Result<i64> {
+    limit_value(name, default, i64::MAX, "a whole number from 1", v, |v| {
+        v.parse::<u32>().ok().filter(|n| *n > 0).map(i64::from)
+    })
+}
+
+/// A limit counted in a `usize`, a rate or a number of items, from the variable `name`
+/// (`HQC_PEER_MESSAGES_PER_SESSION_MIN`, `HQC_LIST_SESSIONS_MAX`, ...): as [`count_limit_from`],
+/// off is `usize::MAX`.
+pub fn usize_limit_from(name: &str, default: usize, v: Option<&str>) -> anyhow::Result<usize> {
+    limit_value(name, default, usize::MAX, "a whole number from 1", v, |v| {
+        v.parse::<usize>().ok().filter(|n| *n > 0)
+    })
+}
+
+/// A limit of a chain from the variable `name` (`HQC_PEER_HOPS_PER_CHAIN`, `HQC_ASK_DEPTH`): a
+/// whole number from 1 to 254; `0` or `off` is no limit, `u8::MAX`: a chain's `hops` and `depth`
+/// stop growing at 255, so they never pass it.
+pub fn chain_limit_from(name: &str, default: u8, v: Option<&str>) -> anyhow::Result<u8> {
+    limit_value(
+        name,
+        default,
+        u8::MAX,
+        "a whole number from 1 to 254",
+        v,
+        |v| v.parse::<u8>().ok().filter(|n| (1..=254).contains(n)),
+    )
+}
+
+/// A size limit from the variable `name` (`HQC_ARTIFACT_MAX_MB`, ...), in bytes: a whole number
+/// of `unit` bytes from 1 (`1_000_000` for MB, `1024` for KB, `1 << 20` for MiB); `0` or `off`
+/// is no limit, `u64::MAX`; unset or blank = `default` bytes. A size that does not fit in 64 bits
+/// is refused.
+pub fn size_limit_from(
+    name: &str,
+    default: u64,
+    unit: u64,
+    v: Option<&str>,
+) -> anyhow::Result<u64> {
+    limit_value(name, default, u64::MAX, "a whole number from 1", v, |v| {
+        v.parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .and_then(|n| n.checked_mul(unit))
+    })
+}
+
+/// `HQC_ASK_TIMEOUT_S`: whole seconds from 1, unset or blank = `default`. It cannot be off: the
+/// worker's MCP tool timeout is this plus a minute.
+pub fn ask_timeout_from(default: u32, v: Option<&str>) -> anyhow::Result<u32> {
+    match v.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(default),
         Some(v) => v
             .parse::<u32>()
             .ok()
             .filter(|n| *n > 0)
-            .map(i64::from)
-            .with_context(|| format!("{name}={v}: expected a whole number from 1, or 0 or off")),
+            .with_context(|| format!("HQC_ASK_TIMEOUT_S={v}: expected whole seconds from 1")),
     }
 }
 
-pub const DEFAULT_PEER_HOPS_PER_CHAIN: u8 = 20;
-
-/// `HQC_PEER_HOPS_PER_CHAIN`: a whole number from 1 to 254, unset or blank =
-/// [`DEFAULT_PEER_HOPS_PER_CHAIN`]; `0` or `off` is no limit, `u8::MAX`: a chain's `hops` stops
-/// growing at 255, so it never passes it, and a room's conversation does not stop on its own.
-pub fn peer_hops_per_chain_from(v: Option<&str>) -> anyhow::Result<u8> {
-    match v.map(str::trim).filter(|v| !v.is_empty()) {
-        None => Ok(DEFAULT_PEER_HOPS_PER_CHAIN),
-        Some(v) if limit_off(v) => Ok(u8::MAX),
-        Some(v) => v
-            .parse::<u8>()
-            .ok()
-            .filter(|n| (1..=254).contains(n))
-            .with_context(|| {
-                format!(
-                    "HQC_PEER_HOPS_PER_CHAIN={v}: expected a whole number from 1 to 254, or 0 or off"
-                )
-            }),
-    }
+/// `HQC_SCHEDULE_MIN_INTERVAL_MIN`: whole minutes from 1, unset or blank = `default`; `0` or `off`
+/// is no minimum, a zero gap.
+pub fn min_interval_from(default: TimeDelta, v: Option<&str>) -> anyhow::Result<TimeDelta> {
+    limit_value(
+        "HQC_SCHEDULE_MIN_INTERVAL_MIN",
+        default,
+        TimeDelta::zero(),
+        "whole minutes from 1",
+        v,
+        |v| {
+            v.parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(|n| TimeDelta::minutes(i64::from(n)))
+        },
+    )
 }
 
 pub const DEFAULT_LIMIT_NOTICE_PERCENT: u8 = 70;
@@ -688,7 +814,8 @@ impl Config {
     /// `HQC_PEER_HOPS_PER_CHAIN`, `HQC_SPAWNS_PER_CHAIN`, `HQC_SPAWNS_PER_HOUR`,
     /// `HQC_LIMIT_NOTICE_PERCENT`, `HQC_MCP_CALLS_PER_SESSION_MIN`,
     /// `HQC_MCP_CALLS_PER_WORKER_MIN`, `HQC_SEARCHES_PER_OWNER_MIN`, `HQC_SEARCH_CONCURRENCY`,
-    /// `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`, `HQC_ASR_MODEL`, `HQC_ASR_KEY`.
+    /// `HQC_ASR_URL`, `HQC_ASR_SAMPLE_RATE`, `HQC_ASR_MODEL`, `HQC_ASR_KEY`, and the limits of
+    /// [`Limits`], [`Timing::ask_timeout_s`] and [`ArtifactConfig`] named in their fields.
     pub fn from_env() -> anyhow::Result<Self> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let database_url = var("HQC_DATABASE_URL").context("HQC_DATABASE_URL is not set")?;
@@ -805,6 +932,31 @@ impl Config {
             .transpose()?;
         let public_origins = public_origins(var("HQC_PUBLIC_ORIGINS").as_deref())?;
         check_publish_base(&artifacts, &public_origins)?;
+        artifacts.max_bytes = size_limit_from(
+            "HQC_ARTIFACT_MAX_MB",
+            artifacts.max_bytes,
+            MB,
+            var("HQC_ARTIFACT_MAX_MB").as_deref(),
+        )?;
+        artifacts.max_input_bytes = size_limit_from(
+            "HQC_INPUT_FILES_MAX_MB",
+            artifacts.max_input_bytes,
+            MB,
+            var("HQC_INPUT_FILES_MAX_MB").as_deref(),
+        )?;
+        artifacts.publish_max_files = usize_limit_from(
+            "HQC_PUBLISH_MAX_FILES",
+            artifacts.publish_max_files,
+            var("HQC_PUBLISH_MAX_FILES").as_deref(),
+        )?;
+        artifacts.publish_max_unpacked_bytes = size_limit_from(
+            "HQC_PUBLISH_MAX_MIB",
+            artifacts.publish_max_unpacked_bytes,
+            MIB,
+            var("HQC_PUBLISH_MAX_MIB").as_deref(),
+        )?;
+        let timing = Timing::default();
+        let defaults = Limits::default();
         std::fs::create_dir_all(&artifacts.dir).with_context(|| {
             format!(
                 "HQC_ARTIFACT_DIR={}: cannot create",
@@ -828,7 +980,11 @@ impl Config {
             client_dir,
             timing: Timing {
                 turn_watchdog: turn_watchdog_from(var("HQC_TURN_WATCHDOG_S").as_deref())?,
-                ..Timing::default()
+                ask_timeout_s: ask_timeout_from(
+                    timing.ask_timeout_s,
+                    var("HQC_ASK_TIMEOUT_S").as_deref(),
+                )?,
+                ..timing
             },
             limits: Limits {
                 mirror_sessions_per_day: mirror_sessions_per_day_from(
@@ -839,8 +995,71 @@ impl Config {
                     DEFAULT_PEER_MESSAGES_PER_CHAIN,
                     var("HQC_PEER_MESSAGES_PER_CHAIN").as_deref(),
                 )?,
-                peer_hops_per_chain: peer_hops_per_chain_from(
+                peer_hops_per_chain: chain_limit_from(
+                    "HQC_PEER_HOPS_PER_CHAIN",
+                    DEFAULT_PEER_HOPS_PER_CHAIN,
                     var("HQC_PEER_HOPS_PER_CHAIN").as_deref(),
+                )?,
+                ask_depth: chain_limit_from(
+                    "HQC_ASK_DEPTH",
+                    defaults.ask_depth,
+                    var("HQC_ASK_DEPTH").as_deref(),
+                )?,
+                open_asks_per_session: count_limit_from(
+                    "HQC_OPEN_ASKS_PER_SESSION",
+                    defaults.open_asks_per_session,
+                    var("HQC_OPEN_ASKS_PER_SESSION").as_deref(),
+                )?,
+                peer_messages_per_session_min: usize_limit_from(
+                    "HQC_PEER_MESSAGES_PER_SESSION_MIN",
+                    defaults.peer_messages_per_session_min,
+                    var("HQC_PEER_MESSAGES_PER_SESSION_MIN").as_deref(),
+                )?,
+                peer_buffer_messages: count_limit_from(
+                    "HQC_PEER_BUFFER_MESSAGES",
+                    defaults.peer_buffer_messages,
+                    var("HQC_PEER_BUFFER_MESSAGES").as_deref(),
+                )?,
+                peer_buffer_bytes: size_limit_from(
+                    "HQC_PEER_BUFFER_KB",
+                    defaults.peer_buffer_bytes,
+                    KB,
+                    var("HQC_PEER_BUFFER_KB").as_deref(),
+                )?,
+                schedule_runs_per_owner_hour: usize_limit_from(
+                    "HQC_SCHEDULE_RUNS_PER_HOUR",
+                    defaults.schedule_runs_per_owner_hour,
+                    var("HQC_SCHEDULE_RUNS_PER_HOUR").as_deref(),
+                )?,
+                schedule_min_interval: min_interval_from(
+                    defaults.schedule_min_interval,
+                    var("HQC_SCHEDULE_MIN_INTERVAL_MIN").as_deref(),
+                )?,
+                schedules_per_owner: count_limit_from(
+                    "HQC_SCHEDULES_PER_OWNER",
+                    defaults.schedules_per_owner,
+                    var("HQC_SCHEDULES_PER_OWNER").as_deref(),
+                )?,
+                agent_reactions_per_min: usize_limit_from(
+                    "HQC_AGENT_REACTIONS_PER_MIN",
+                    defaults.agent_reactions_per_min,
+                    var("HQC_AGENT_REACTIONS_PER_MIN").as_deref(),
+                )?,
+                list_sessions_max: usize_limit_from(
+                    "HQC_LIST_SESSIONS_MAX",
+                    defaults.list_sessions_max,
+                    var("HQC_LIST_SESSIONS_MAX").as_deref(),
+                )?,
+                worker_upload_bytes_per_hour: size_limit_from(
+                    "HQC_WORKER_UPLOAD_MB_PER_HOUR",
+                    defaults.worker_upload_bytes_per_hour,
+                    MB,
+                    var("HQC_WORKER_UPLOAD_MB_PER_HOUR").as_deref(),
+                )?,
+                mirror_sessions_per_workspace: count_limit_from(
+                    "HQC_MIRROR_SESSIONS_PER_WORKSPACE",
+                    defaults.mirror_sessions_per_workspace,
+                    var("HQC_MIRROR_SESSIONS_PER_WORKSPACE").as_deref(),
                 )?,
                 spawns_per_chain: count_limit_from(
                     "HQC_SPAWNS_PER_CHAIN",
@@ -1111,18 +1330,32 @@ AAAA
             let e = from(Some(bad)).unwrap_err().to_string();
             assert!(e.contains("HQC_PEER_MESSAGES_PER_CHAIN"), "{bad}: {e}");
         }
-        assert_eq!(peer_hops_per_chain_from(None).unwrap(), 20);
-        assert_eq!(peer_hops_per_chain_from(Some(" 80 ")).unwrap(), 80);
-        assert_eq!(peer_hops_per_chain_from(Some("254")).unwrap(), 254);
+        let hops = |v| chain_limit_from("HQC_PEER_HOPS_PER_CHAIN", DEFAULT_PEER_HOPS_PER_CHAIN, v);
+        assert_eq!(hops(None).unwrap(), 20);
+        assert_eq!(hops(Some(" 80 ")).unwrap(), 80);
+        assert_eq!(hops(Some("254")).unwrap(), 254);
         for off in ["0", "off", "Off"] {
-            assert_eq!(
-                peer_hops_per_chain_from(Some(off)).unwrap(),
-                u8::MAX,
-                "{off}"
-            );
+            assert_eq!(hops(Some(off)).unwrap(), u8::MAX, "{off}");
         }
         for bad in ["255", "300", "-1", "1k"] {
-            assert!(peer_hops_per_chain_from(Some(bad)).is_err(), "{bad}");
+            let e = hops(Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_PEER_HOPS_PER_CHAIN"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn ask_depth_variable() {
+        let from = |v| chain_limit_from("HQC_ASK_DEPTH", Limits::default().ask_depth, v);
+        assert_eq!(from(None).unwrap(), 3);
+        assert_eq!(from(Some(" ")).unwrap(), 3);
+        assert_eq!(from(Some("10")).unwrap(), 10);
+        assert_eq!(from(Some("254")).unwrap(), 254);
+        for off in ["0", "off", "OFF"] {
+            assert_eq!(from(Some(off)).unwrap(), u8::MAX, "{off}");
+        }
+        for bad in ["255", "-1", "deep"] {
+            let e = from(Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_ASK_DEPTH"), "{bad}: {e}");
         }
     }
 
@@ -1138,6 +1371,127 @@ AAAA
         let hour = |v| count_limit_from("HQC_SPAWNS_PER_HOUR", DEFAULT_SPAWNS_PER_HOUR, v);
         assert_eq!(hour(None).unwrap(), 20);
         assert_eq!(hour(Some("OFF")).unwrap(), i64::MAX);
+    }
+
+    #[test]
+    fn count_limits_of_the_hub() {
+        let d = Limits::default();
+        for (name, default, want) in [
+            ("HQC_OPEN_ASKS_PER_SESSION", d.open_asks_per_session, 5),
+            ("HQC_SCHEDULES_PER_OWNER", d.schedules_per_owner, 100),
+            ("HQC_PEER_BUFFER_MESSAGES", d.peer_buffer_messages, 50),
+            (
+                "HQC_MIRROR_SESSIONS_PER_WORKSPACE",
+                d.mirror_sessions_per_workspace,
+                2000,
+            ),
+        ] {
+            let from = |v| count_limit_from(name, default, v);
+            assert_eq!(from(None).unwrap(), want, "{name}");
+            assert_eq!(from(Some(" 7 ")).unwrap(), 7, "{name}");
+            assert_eq!(from(Some("0")).unwrap(), i64::MAX, "{name}");
+            assert_eq!(from(Some("Off")).unwrap(), i64::MAX, "{name}");
+            let e = from(Some("many")).unwrap_err().to_string();
+            assert!(e.contains(name), "{e}");
+        }
+    }
+
+    #[test]
+    fn usize_limits_of_the_hub() {
+        let d = Limits::default();
+        for (name, default, want) in [
+            (
+                "HQC_PEER_MESSAGES_PER_SESSION_MIN",
+                d.peer_messages_per_session_min,
+                20,
+            ),
+            (
+                "HQC_SCHEDULE_RUNS_PER_HOUR",
+                d.schedule_runs_per_owner_hour,
+                60,
+            ),
+            ("HQC_AGENT_REACTIONS_PER_MIN", d.agent_reactions_per_min, 30),
+            ("HQC_LIST_SESSIONS_MAX", d.list_sessions_max, 200),
+            (
+                "HQC_PUBLISH_MAX_FILES",
+                hqc_proto::mcp::DEFAULT_SITE_FILES,
+                10_000,
+            ),
+        ] {
+            let from = |v| usize_limit_from(name, default, v);
+            assert_eq!(from(None).unwrap(), want, "{name}");
+            assert_eq!(from(Some("")).unwrap(), want, "{name}");
+            assert_eq!(from(Some(" 9 ")).unwrap(), 9, "{name}");
+            assert_eq!(from(Some("0")).unwrap(), usize::MAX, "{name}");
+            assert_eq!(from(Some("off")).unwrap(), usize::MAX, "{name}");
+            for bad in ["-1", "1.5", "lots"] {
+                let e = from(Some(bad)).unwrap_err().to_string();
+                assert!(e.contains(name), "{bad}: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn size_limit_variables() {
+        let from = |unit, v| size_limit_from("HQC_ARTIFACT_MAX_MB", 100_000_000, unit, v);
+        assert_eq!(from(MB, None).unwrap(), 100_000_000);
+        assert_eq!(from(MB, Some("  ")).unwrap(), 100_000_000);
+        assert_eq!(from(MB, Some("250")).unwrap(), 250_000_000);
+        assert_eq!(from(KB, Some("64")).unwrap(), 65_536);
+        assert_eq!(from(MIB, Some("500")).unwrap(), 500 * 1024 * 1024);
+        for off in ["0", "off", " OFF "] {
+            assert_eq!(from(MB, Some(off)).unwrap(), u64::MAX, "{off}");
+        }
+        // A size over 64 bits is no number of this variable's unit.
+        for bad in ["-1", "1G", "18446744073709551615", "99999999999999999999"] {
+            let e = from(MB, Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_ARTIFACT_MAX_MB"), "{bad}: {e}");
+        }
+        let d = Limits::default();
+        assert_eq!(d.peer_buffer_bytes, 64 * KB);
+        assert_eq!(d.worker_upload_bytes_per_hour, 2000 * MB);
+        let a = ArtifactConfig::new(PathBuf::from("a"));
+        assert_eq!(a.max_bytes, 100 * MB);
+        assert_eq!(a.max_input_bytes, 500 * MB);
+        assert_eq!(a.publish_max_files, 10_000);
+        assert_eq!(a.publish_max_unpacked_bytes, 500 * MIB);
+    }
+
+    #[test]
+    fn ask_timeout_variable() {
+        let d = Timing::default().ask_timeout_s;
+        assert_eq!(d, 600);
+        assert_eq!(ask_timeout_from(d, None).unwrap(), 600);
+        assert_eq!(ask_timeout_from(d, Some(" ")).unwrap(), 600);
+        assert_eq!(ask_timeout_from(d, Some(" 1800 ")).unwrap(), 1800);
+        // It cannot be off: the worker's tool timeout is this and a minute.
+        for bad in ["0", "off", "-5", "10m"] {
+            let e = ask_timeout_from(d, Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_ASK_TIMEOUT_S"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn schedule_min_interval_variable() {
+        let d = Limits::default().schedule_min_interval;
+        assert_eq!(d, TimeDelta::minutes(5));
+        assert_eq!(min_interval_from(d, None).unwrap(), d);
+        assert_eq!(min_interval_from(d, Some("")).unwrap(), d);
+        assert_eq!(
+            min_interval_from(d, Some(" 15 ")).unwrap(),
+            TimeDelta::minutes(15)
+        );
+        for off in ["0", "off", "OFF"] {
+            assert_eq!(
+                min_interval_from(d, Some(off)).unwrap(),
+                TimeDelta::zero(),
+                "{off}"
+            );
+        }
+        for bad in ["-1", "5m", "0.5"] {
+            let e = min_interval_from(d, Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("HQC_SCHEDULE_MIN_INTERVAL_MIN"), "{bad}: {e}");
+        }
     }
 
     #[test]

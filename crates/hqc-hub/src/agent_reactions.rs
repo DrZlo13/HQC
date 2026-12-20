@@ -45,8 +45,6 @@ pub const MAX_MEANING: usize = 80;
 const MAX_EMOJI: usize = 16;
 /// The quote a session reacted to is cut to this many characters in the message it gets.
 pub const PEER_QUOTE: usize = 100;
-/// Reactions of one session per minute.
-const PER_MINUTE: usize = 30;
 /// How many of the latest messages `user` or a session's address looks through.
 const LOOK_BACK: i64 = 200;
 
@@ -474,7 +472,12 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         Some(from) => Some(peer_target(app, caller, c, &from).await?),
         None => None,
     };
-    if !crate::mcp::per_minute(app, "agent_reactions", caller.id, PER_MINUTE) {
+    if !crate::mcp::per_minute(
+        app,
+        "agent_reactions",
+        caller.id,
+        app.config.limits.agent_reactions_per_min,
+    ) {
         return Err(crate::mcp::too_often("reactions"));
     }
     let from = peers::address(app, caller).await.map_err(internal)?;

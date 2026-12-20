@@ -141,7 +141,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         .map_err(internal)?;
     // The chain moves on as for a schedule; one at its limit moves nothing (SPEC §7.1). The
     // input's chain is built after the move ([`woken`]), from the same turn.
-    crate::peers::next_chain(turn.clone(), false, app.config.limits.peer_hops_per_chain)?;
+    crate::peers::next_chain(turn.clone(), false, &app.config.limits)?;
     // Off the connection's loop: the worker answers `fs.stat` on the connection the call came by.
     let (app, caller, request_id) = (app.clone(), caller.clone(), c.request_id.clone());
     Ok(Answer::Wait(Box::pin(async move {
@@ -291,8 +291,7 @@ async fn woken(
     let address = crate::peers::address(app, &m.session)
         .await
         .map_err(internal)?;
-    let max_hops = app.config.limits.peer_hops_per_chain;
-    let chain = crate::peers::next_chain(turn, false, max_hops)?;
+    let chain = crate::peers::next_chain(turn, false, &app.config.limits)?;
     let chain = serde_json::to_value(chain).map_err(internal)?;
     let text = format!(
         "You moved to {}, project {}; continue the task.",

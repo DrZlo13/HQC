@@ -181,6 +181,7 @@ fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> St
         auto_approve: false,
         session_token: crate::token::Secret::new("st"),
         ask_timeout_s: 600,
+        file_limits: Default::default(),
         permission_mode: crate::permissions::PermissionMode::Ask,
         folder_rules: None,
         has_history: false,

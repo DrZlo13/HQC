@@ -22,7 +22,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError } from '../api';
 import type { AppState } from '../app';
-import { ArtifactStore, sharedLinks } from '../artifacts';
+import { appArtifacts, type ArtifactStore } from '../artifacts';
 import type { HangMarks, LiveCards } from '../livecards';
 import type { CardEnded, CardStarted, CardValues, LiveCard, Project, SessionInfo } from '../proto';
 import { cardTheme, colorHex, themeVars } from '../theme';
@@ -379,7 +379,7 @@ export function HomeCards({ app }: { app: AppState }) {
 function HomeCardsBlock({ app, cards }: { app: AppState; cards: LiveCard[] }) {
   const box = useRef<HTMLDivElement>(null);
   const height = useHostHeight(box, '.session-scroll');
-  const artifacts = useMemo(() => new ArtifactStore(app.api, undefined, undefined, undefined, sharedLinks(app), app.artifactCache), [app]);
+  const artifacts = useMemo(() => appArtifacts(app), [app]);
   return (
     <div class="session-group group-livecards" ref={box}>
       <div class="group-head">

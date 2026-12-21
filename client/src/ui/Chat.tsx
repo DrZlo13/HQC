@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type VaultEntry, type WorkerLimits } from '../api';
 import type { AppState } from '../app';
-import { ArtifactStore, formatSize, sharedLinks } from '../artifacts';
+import { appArtifacts, formatSize } from '../artifacts';
 import { copyText } from '../clipboard';
 import { homeScreenApp, saveLink, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
@@ -116,7 +116,7 @@ export function Chat({
   const [requestsOnly, setRequestsOnly] = useState(false);
   const [schedules, setSchedules] = useState(false);
   const [moving, setMoving] = useState(false);
-  const artifacts = useMemo(() => new ArtifactStore(app.api, undefined, undefined, undefined, sharedLinks(app), app.artifactCache), [app]);
+  const artifacts = useMemo(() => appArtifacts(app), [app]);
   // The image or Markdown text shown in the viewer over the chat.
   const [viewing, setViewing] = useState<ViewedArtifact | null>(null);
   const peerMessage = useMemo(() => peerMessages(app.api), [app]);

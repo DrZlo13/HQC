@@ -27,7 +27,7 @@ export type LinkCache = Map<string, { url: string; expires: number }>;
  *  hub's socket opens: a hub restarted without `HQC_ARTIFACT_KEY` signs with a new key. The
  *  metadata stays per chat opened (a page unpublished elsewhere shows so on the next open). */
 const linkCaches = new WeakMap<AppState, LinkCache>();
-export function sharedLinks(app: AppState): LinkCache {
+function sharedLinks(app: AppState): LinkCache {
   let links = linkCaches.get(app);
   if (!links) {
     const fresh: LinkCache = new Map();
@@ -35,6 +35,15 @@ export function sharedLinks(app: AppState): LinkCache {
     linkCaches.set(app, (links = fresh));
   }
   return links;
+}
+
+/** The store of a chat or a page of the app: its API, links and copies on this device. The
+ *  links are taken first: they are emptied before `onHubOpen` asks for new ones. */
+export function appArtifacts(app: AppState): ArtifactStore {
+  const links = sharedLinks(app);
+  return new ArtifactStore(app.api, undefined, undefined, undefined, links, app.artifactCache, (fn) =>
+    app.socket.onState((s) => s === 'open' && fn()),
+  );
 }
 
 export class ArtifactStore {
@@ -52,6 +61,8 @@ export class ArtifactStore {
     private readonly origin: string = typeof location !== 'undefined' ? location.origin : 'http://localhost',
     private readonly links: LinkCache = new Map(),
     private readonly cache: ArtifactCache = deviceArtifactCache(),
+    /** Calls `fn` each time the hub's socket opens, until the returned function is called. */
+    readonly onHubOpen: (fn: () => void) => () => void = () => () => {},
   ) {}
 
   /** The artifact's record: from memory, then from this device, then from the hub; `fresh`

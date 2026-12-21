@@ -1900,7 +1900,6 @@ pub async fn new_room(
         let member = db::Member {
             room_id: id,
             system_prompt: system_prompt.as_deref(),
-            chain_id: spawn.map(|s| s.chain_id),
         };
         insert_session(app, owner, project, &req, None, Some(member), None).await?;
     }

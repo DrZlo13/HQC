@@ -45,8 +45,6 @@ pub const MAX_MEANING: usize = 80;
 const MAX_EMOJI: usize = 16;
 /// The quote a session reacted to is cut to this many characters in the message it gets.
 pub const PEER_QUOTE: usize = 100;
-/// Reactions of one session per minute.
-const PER_MINUTE: usize = 30;
 /// How many of the latest messages `user` or a session's address looks through.
 const LOOK_BACK: i64 = 200;
 
@@ -371,7 +369,7 @@ pub fn peer_text(quote: &str, emoji: &str, meaning: &str, taken_back: bool) -> S
 
 /// The session `from` whose message the caller reacts to, with the checks of `hqc_send` (SPEC
 /// §7.1): not archived, not a room, not the caller or another agent of its room, not driven from
-/// VS Code, not an approver; the chain of the call moved on and within its limits.
+/// VS Code, not an approver; the chain of the call moved on.
 async fn peer_target(
     app: &AppState,
     caller: &SessionRow,
@@ -387,7 +385,6 @@ async fn peer_target(
     }
     crate::approver::not_an_approver(app, caller, &t, &to).await?;
     let chain = peers::outgoing_chain(app, caller, c, false).await?;
-    peers::admit(app, caller, &chain).await?;
     Ok((t, to, chain))
 }
 
@@ -474,9 +471,6 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         Some(from) => Some(peer_target(app, caller, c, &from).await?),
         None => None,
     };
-    if !crate::mcp::per_minute(app, "agent_reactions", caller.id, PER_MINUTE) {
-        return Err(crate::mcp::too_often("reactions"));
-    }
     let from = peers::address(app, caller).await.map_err(internal)?;
     // The message of the other session first: a repeat after a failure in between finds it and
     // stores the reaction, which marks the call done.

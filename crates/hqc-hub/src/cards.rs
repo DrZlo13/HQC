@@ -224,8 +224,8 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     let event_payload = stored.clone();
     stored["card"]["artifact_id"] = json!(page.id);
     // An agent's turn made the card (a message of another session began it, not a person's
-    // input, whose chain has no hop yet): its failure wakes the agent in that chain, counted in
-    // its limits. Not in the event the owner sees.
+    // input, whose chain has no hop yet): its failure wakes the agent in that chain. Not in the
+    // event the owner sees.
     if let Some(t) = turn.filter(|t| t.hops > 0) {
         stored["card"]["chain"] = serde_json::to_value(t).map_err(internal)?;
     }

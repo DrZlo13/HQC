@@ -4,8 +4,8 @@
 //! with the memory; a run that saved no memory is reminded once, then the feed says so; an input
 //! taken before its turn opens holds the run until its turn ends or is lost after it, and one
 //! that joined a turn does not; a live
-//! wakeup or a background task holds a run, a cron job does not; the runs per hour, archiving,
-//! the limit per address, and the end of an idle process when a session is armed or disarmed;
+//! wakeup or a background task holds a run, a cron job does not; archiving, the limit per
+//! address, and the end of an idle process when a session is armed or disarmed;
 //! where arming is refused, a paused session, a session VS Code drives and an approver; the
 //! length of the prompt; a memory saved outside a run; the chain of the runs; a burst of wakes;
 //! a step waiting on the trigger's row, which holds neither the hub cron nor the worker's frames;
@@ -838,83 +838,6 @@ async fn an_input_that_joined_the_runs_turn_does_not_hold_it() {
     hub.finish().await;
 }
 
-/// Over the owner's runs per hour a wake is dropped, and the feed says so once in the hour: a
-/// burst of calls to the URL makes one line, not one per call.
-#[tokio::test]
-async fn a_wake_over_the_runs_per_hour_is_dropped_with_a_line_once_an_hour() {
-    let hub = TestHub::start_limited(Limits {
-        schedule_runs_per_owner_hour: 1,
-        ..Limits::default()
-    })
-    .await;
-    let mut w = online(&hub).await;
-    let (_, token) = started(&hub, &mut w, "Ops").await;
-    let (sid, url) = create(
-        &hub,
-        &mut w,
-        &token,
-        json!({"title": "Alerts", "prompt": PROMPT}),
-    )
-    .await;
-    settle(&hub);
-    assert_eq!(ring(&hub, &url).await, 202);
-    let start = ack_start(&mut w, &sid).await;
-    let stoken = start["payload"]["session_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let (clear, message) = run_inputs(&mut w, &sid).await;
-    take(&mut w, &sid, &clear).await;
-    remember(&mut w, &stoken, "done").await;
-    take(&mut w, &sid, &message).await;
-    assert_eq!(ring(&hub, &url).await, 202);
-    until("the dropped line", || async {
-        lines(&hub, &sid, "trigger_run_dropped").await == 1
-    })
-    .await;
-    until("the wake looked at", || async { steps_done(&hub) }).await;
-    assert!(!running(&hub, &sid).await);
-    let events = hub.events(&sid).await;
-    let line = events
-        .iter()
-        .find(|e| e["type"] == "system" && e["payload"]["code"] == "trigger_run_dropped")
-        .unwrap();
-    assert!(
-        line["payload"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("1 runs per hour"),
-        "{line}"
-    );
-    assert_eq!(pending(&hub).await, None);
-    // More wakes in the hour: dropped, without another line.
-    assert_eq!(ring(&hub, &url).await, 202);
-    assert_eq!(ring(&hub, &url).await, 202);
-    until("the wakes dropped", || async {
-        steps_done(&hub) && pending(&hub).await.is_none()
-    })
-    .await;
-    w.expect_silence(QUIET).await;
-    assert_eq!(lines(&hub, &sid, "trigger_run_dropped").await, 1);
-
-    // An hour on, the run of the hour is there again, and the hour after it says so once more.
-    hub.app
-        .clock
-        .set(utc(T0) + TimeDelta::minutes(1) + TimeDelta::hours(1));
-    assert_eq!(ring(&hub, &url).await, 202);
-    let (clear, message) = run_inputs(&mut w, &sid).await;
-    take(&mut w, &sid, &clear).await;
-    remember(&mut w, &stoken, "done again").await;
-    take(&mut w, &sid, &message).await;
-    assert_eq!(ring(&hub, &url).await, 202);
-    until("the second dropped line", || async {
-        lines(&hub, &sid, "trigger_run_dropped").await == 2
-    })
-    .await;
-    assert_eq!(runs(&hub, &sid).await, 2);
-    hub.finish().await;
-}
-
 #[tokio::test]
 async fn archiving_the_session_deletes_its_trigger() {
     let hub = TestHub::start().await;
@@ -1255,15 +1178,10 @@ async fn arming_is_refused_where_a_run_could_not_go() {
     hub.finish().await;
 }
 
-/// A paused session stays paused: its wakes wait, spend none of the owner's runs per hour, and
-/// make one run once it is resumed and quiet.
+/// A paused session stays paused: its wakes wait, and make one run once it is resumed and quiet.
 #[tokio::test]
 async fn a_paused_sessions_wake_waits_and_runs_after_the_resume() {
-    let hub = TestHub::start_limited(Limits {
-        schedule_runs_per_owner_hour: 1,
-        ..Limits::default()
-    })
-    .await;
+    let hub = TestHub::start().await;
     let mut w = online(&hub).await;
     let (_, token) = started(&hub, &mut w, "Ops").await;
     let (sid, url) = create(
@@ -1287,7 +1205,6 @@ async fn a_paused_sessions_wake_waits_and_runs_after_the_resume() {
     until("the pass looked at", || async { steps_done(&hub) }).await;
     w.expect_silence(QUIET).await;
     assert_eq!(pending(&hub).await.as_deref(), Some("hook"));
-    assert_eq!(lines(&hub, &sid, "trigger_run_dropped").await, 0);
 
     let (s, r) = hub
         .post(&format!("/api/sessions/{sid}/resume"), json!({}))
@@ -1361,9 +1278,9 @@ async fn an_approver_gets_no_run_and_can_still_be_disarmed() {
 }
 
 /// Arming moves the chain of the call on, as a schedule does, and every input of a run carries
-/// it: a call in the run goes on with that chain, and at its limit nothing is armed or changed.
+/// it: a call in the run goes on with that chain, however long it is.
 #[tokio::test]
-async fn runs_carry_the_chain_of_the_arming_call_and_its_limit_holds() {
+async fn runs_carry_the_chain_of_the_arming_call() {
     let hub = TestHub::start().await;
     let mut w = online(&hub).await;
     let (_, token) = started(&hub, &mut w, "Ops").await;
@@ -1412,7 +1329,7 @@ async fn runs_carry_the_chain_of_the_arming_call_and_its_limit_holds() {
     let changed = chain().await;
     assert_eq!(changed["chain_id"], armed["chain_id"]);
     assert_eq!(changed["hops"], 2);
-    // At the chain's limit: no new prompt and no new armed session.
+    // A long chain goes on: the run's input already carries twenty messages.
     sqlx::query("UPDATE events SET chain = jsonb_set(chain, '{hops}', '20') WHERE event_id = $1")
         .bind(eid.as_str().unwrap().parse::<Uuid>().unwrap())
         .execute(&hub.app.db)
@@ -1424,19 +1341,10 @@ async fn runs_carry_the_chain_of_the_arming_call_and_its_limit_holds() {
         json!({"session": "personal/alerts", "prompt": "Once more."}),
     )
     .await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    let r = trigger(&mut w, &stoken, json!({"title": "Next", "prompt": PROMPT})).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    let prompt: String = sqlx::query_scalar("SELECT prompt FROM triggers")
-        .fetch_one(&hub.app.db)
-        .await
-        .unwrap();
-    assert_eq!(prompt, "Look again.");
-    let next: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE slug = 'next'")
-        .fetch_one(&hub.app.db)
-        .await
-        .unwrap();
-    assert_eq!(next, 0);
+    assert_eq!(r["result"]["session"], "personal/alerts", "{r}");
+    let changed = chain().await;
+    assert_eq!(changed["chain_id"], armed["chain_id"]);
+    assert_eq!(changed["hops"], 21);
     // The run ends without its memory: the reminder carries the trigger's chain too.
     send_event(
         &mut w,
@@ -1452,6 +1360,18 @@ async fn runs_carry_the_chain_of_the_arming_call_and_its_limit_holds() {
         "{reminder}"
     );
     assert_eq!(chain_of(&hub, &reminder).await, changed);
+    // A session the run's turn arms goes on with the chain too.
+    let r = trigger(&mut w, &stoken, json!({"title": "Next", "prompt": PROMPT})).await;
+    assert_eq!(r["result"]["session"], "personal/next", "{r}");
+    let next: Value = sqlx::query_scalar(
+        "SELECT t.chain FROM triggers t JOIN sessions s ON s.id = t.session_id
+         WHERE s.slug = 'next'",
+    )
+    .fetch_one(&hub.app.db)
+    .await
+    .unwrap();
+    assert_eq!(next["chain_id"], armed["chain_id"]);
+    assert_eq!(next["hops"], 21);
     hub.finish().await;
 }
 
@@ -1699,16 +1619,11 @@ async fn a_prompt_longer_than_a_schedules_message_is_refused() {
     hub.finish().await;
 }
 
-/// A session VS Code took over after it was armed: its wakes wait, spend none of the owner's runs
-/// per hour, and its process is not ended for the tools; once hqc drives it again, the process
-/// ends and the run goes.
+/// A session VS Code took over after it was armed: its wakes wait, and its process is not ended
+/// for the tools; once hqc drives it again, the process ends and the run goes.
 #[tokio::test]
 async fn a_wake_of_a_session_vs_code_drives_waits_without_a_kill() {
-    let hub = TestHub::start_limited(Limits {
-        schedule_runs_per_owner_hour: 1,
-        ..Limits::default()
-    })
-    .await;
+    let hub = TestHub::start().await;
     let mut w = online(&hub).await;
     let (ops, token) = started(&hub, &mut w, "Ops").await;
     let (watch, _) = started(&hub, &mut w, "Watch").await;
@@ -1743,7 +1658,6 @@ async fn a_wake_of_a_session_vs_code_drives_waits_without_a_kill() {
     until("the wakes looked at", || async { steps_done(&hub) }).await;
     w.expect_silence(QUIET).await;
     assert_eq!(pending(&hub).await.as_deref(), Some("hook"));
-    assert_eq!(lines(&hub, &watch, "trigger_run_dropped").await, 0);
 
     lock(&held_by).await.unwrap();
     schedules::run_due(&hub.app).await.unwrap();

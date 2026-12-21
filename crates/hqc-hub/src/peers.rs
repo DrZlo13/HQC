@@ -8,7 +8,7 @@
 //!   refused. The calling session itself, another agent of the caller's room, a blank text
 //!   and a target driven from VS Code are refused at once.
 //! - The message is a `peer.message` in the target, authored by the calling agent, with the
-//!   chain of the caller's current turn moved on ([`next_chain`]). Its `event_id` is derived
+//!   chain of the caller's current turn moved on ([`moved_on`]). Its `event_id` is derived
 //!   from the caller and the call's `request_id` ([`message_id`]): a call the worker sends
 //!   again after its answer was lost (SPEC §5.2) finds the message it stored the first time
 //!   and gets the same answer, nothing is stored or delivered twice.
@@ -16,8 +16,8 @@
 //!   (`delivery: pending`). Other sends wait in the send buffer (`peer_buffer`, migration
 //!   0015) without `delivery`, and go to the agent in `peer_prefix` of the session's next
 //!   input ([`take_prefix`]); that input's `ack` clears them ([`delivered`]). The buffer
-//!   keeps the newest [`MAX_BUFFER_MESSAGES`] / [`MAX_BUFFER_BYTES`]; the older ones are
-//!   dropped with a `system peer_evicted` in the target.
+//!   keeps the newest `peer_buffer_messages` / `peer_buffer_bytes` ([`crate::config::Limits`]);
+//!   the older ones are dropped with a `system peer_evicted` in the target.
 //! - An ask is a `PendingRequest` of the asking session (`kind: ask`, `worker_id` of its
 //!   worker, `payload {target_session_id, event_id, to}`), answered later: the target's
 //!   final `agent.message` with `in_reply_to` = the message ([`on_final`]), the timeout
@@ -60,14 +60,6 @@ use crate::{
     mcp::{args, internal, Answer},
     requests,
 };
-
-/// The send buffer of one session keeps at most this many messages (SPEC §7.1) ...
-pub const MAX_BUFFER_MESSAGES: i64 = 50;
-/// ... and at most this many bytes of their texts.
-pub const MAX_BUFFER_BYTES: i64 = 64 * 1024;
-/// Asks nested in one chain (SPEC §7.1); the limits of its messages are the hub's
-/// [`crate::config::Limits`] (`peer_hops_per_chain`, `peer_messages_per_chain`).
-pub const MAX_DEPTH: u8 = 3;
 
 /// `system.code` of messages dropped from a full send buffer (SPEC §4).
 pub const PEER_EVICTED: &str = "peer_evicted";
@@ -426,46 +418,8 @@ async fn call_input(
     last_delivered(app, caller.id).await
 }
 
-/// The caps a new peer message of `caller` in `chain` must fit (SPEC §20): messages per
-/// session and minute, messages per chain.
-pub(crate) async fn admit(
-    app: &AppState,
-    caller: &SessionRow,
-    chain: &Chain,
-) -> Result<(), McpError> {
-    let limits = &app.config.limits;
-    // Without the copies a room makes of a message for its agents' inputs (`payload.room`): a post
-    // counts once, as a send does.
-    let in_chain: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM events
-         WHERE type = 'peer.message' AND chain ->> 'chain_id' = $1 AND NOT (payload ? 'room')",
-    )
-    .bind(chain.chain_id.to_string())
-    .fetch_one(&app.db)
-    .await
-    .map_err(internal)?;
-    if in_chain >= limits.peer_messages_per_chain {
-        return Err(err(
-            error_code::LIMIT_EXCEEDED,
-            format!(
-                "one chain carries at most {} messages between sessions; a person has to continue it",
-                limits.peer_messages_per_chain
-            ),
-        ));
-    }
-    if !crate::mcp::per_minute(
-        app,
-        "peer_messages",
-        caller.id,
-        limits.peer_messages_per_session_min,
-    ) {
-        return Err(crate::mcp::too_often("messages to other sessions"));
-    }
-    Ok(())
-}
-
 /// The chain of a new message, spawn or schedule of session `caller` (SPEC §7.1): its
-/// call's chain moved on ([`next_chain`]).
+/// call's chain moved on ([`moved_on`]).
 pub(crate) async fn outgoing_chain(
     app: &AppState,
     caller: &SessionRow,
@@ -473,7 +427,7 @@ pub(crate) async fn outgoing_chain(
     ask: bool,
 ) -> Result<Chain, McpError> {
     let turn = call_chain(app, caller, c).await.map_err(internal)?;
-    next_chain(turn, ask, app.config.limits.peer_hops_per_chain)
+    Ok(moved_on(turn, ask))
 }
 
 /// The mode the session's agent runs in for the rights of its own actions: the lower of the one
@@ -496,28 +450,9 @@ pub(crate) fn asks_owner(caller: &SessionRow) -> bool {
     session_mode(caller) == PermissionMode::Ask || caller.approver_id.is_some()
 }
 
-/// The chain of a new message from a turn with chain `turn`: a human's turn starts one, `hops` grows on every message and `depth` on every
-/// ask; over a limit ([`MAX_DEPTH`] asks, `max_hops` messages: the hub's `peer_hops_per_chain`)
-/// is an error, which only a human's turn gets past (SPEC §7.1).
-pub fn next_chain(turn: Option<Chain>, ask: bool, max_hops: u8) -> Result<Chain, McpError> {
-    let c = moved_on(turn, ask);
-    if c.depth > MAX_DEPTH {
-        return Err(err(
-            error_code::LIMIT_EXCEEDED,
-            format!("asks nest at most {MAX_DEPTH} deep in one chain; a person has to continue it"),
-        ));
-    }
-    if c.hops > max_hops {
-        return Err(err(
-            error_code::LIMIT_EXCEEDED,
-            format!("one chain carries at most {max_hops} messages between sessions; a person has to continue it"),
-        ));
-    }
-    Ok(c)
-}
-
-/// [`next_chain`] without the limits: what the turn's chain becomes with one more message. A
-/// room's post carries it, as the agent's own `hqc_send` from that turn would (SPEC §7.1.1).
+/// The chain of a new message from a turn with chain `turn`: a human's turn starts one, `hops`
+/// grows on every message and `depth` on every ask (SPEC §7.1). A room's post carries it, as the
+/// agent's own `hqc_send` from that turn would (SPEC §7.1.1).
 pub fn moved_on(turn: Option<Chain>, ask: bool) -> Chain {
     match turn {
         None => Chain {
@@ -637,7 +572,6 @@ pub async fn send(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     let to_approver = crate::approver::not_an_approver(app, caller, &t, &to).await;
     let files = checked_files(app, caller, &a.artifact_ids).await?;
     let chain = outgoing_chain(app, caller, c, false).await?;
-    admit(app, caller, &chain).await?;
     if t.room_mode.is_some() {
         let row = into_room(app, caller, &t, &c.request_id, &a.text, &files, &chain).await?;
         tracing::info!(from = %caller.id, to = %t.id, "peer message sent to a room");
@@ -937,21 +871,6 @@ pub async fn ask(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Ans
     }
     let files = checked_files(app, caller, &a.artifact_ids).await?;
     let chain = outgoing_chain(app, caller, c, true).await?;
-    let open: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pending_requests
-         WHERE kind = 'ask' AND session_id = $1 AND closed_at IS NULL",
-    )
-    .bind(caller.id)
-    .fetch_one(&app.db)
-    .await
-    .map_err(internal)?;
-    let max_open = app.config.limits.open_asks_per_session;
-    if open >= max_open {
-        return Err(err(
-            error_code::LIMIT_EXCEEDED,
-            format!("this session already waits for {open} replies; at most {max_open} at once"),
-        ));
-    }
     // The message is delivered before the request opens, so the id is checked first.
     if db::request_id_held_by_other_kind(&app.db, "ask", caller.id, &c.request_id)
         .await
@@ -959,7 +878,6 @@ pub async fn ask(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Ans
     {
         return Err(err(error_code::UNAVAILABLE, db::REQUEST_ID_TAKEN));
     }
-    admit(app, caller, &chain).await?;
     let m = Message {
         text: &a.text,
         files: &files,
@@ -1001,6 +919,7 @@ pub(crate) async fn buffer(
     row: &EventRow,
     bytes: usize,
 ) -> anyhow::Result<()> {
+    let limits = &app.config.limits;
     sqlx::query(
         "INSERT INTO peer_buffer (event_id, session_id, seq, bytes) VALUES ($1, $2, $3, $4)
          ON CONFLICT (event_id) DO NOTHING",
@@ -1021,21 +940,29 @@ pub(crate) async fn buffer(
              (SELECT event_id FROM b WHERE n > $2 OR total > $3)",
     )
     .bind(t.id)
-    .bind(MAX_BUFFER_MESSAGES)
-    .bind(MAX_BUFFER_BYTES)
+    .bind(limits.peer_buffer_messages)
+    .bind(i64::try_from(limits.peer_buffer_bytes).unwrap_or(i64::MAX))
     .execute(&app.db)
     .await?
     .rows_affected();
     if evicted > 0 {
         tracing::info!(session_id = %t.id, evicted, "send buffer full, oldest messages dropped");
+        // A limit that is off is not named.
+        let mut kept = Vec::new();
+        if limits.peer_buffer_messages != i64::MAX {
+            kept.push(format!("{} messages", limits.peer_buffer_messages));
+        }
+        if limits.peer_buffer_bytes != u64::MAX {
+            kept.push(format!("{} KB", limits.peer_buffer_bytes / 1024));
+        }
+        let kept = kept.join(" / ");
         events::system(
             app,
             t,
             PEER_EVICTED,
             &format!(
                 "{evicted} message(s) from other sessions were dropped unread: the session keeps at most \
-                 {MAX_BUFFER_MESSAGES} messages / {} KB until its next input",
-                MAX_BUFFER_BYTES / 1024
+                 {kept} until its next input"
             ),
         )
         .await?;
@@ -1836,41 +1763,32 @@ pub async fn after_hello(app: &AppState, worker_id: Uuid) -> anyhow::Result<()> 
 mod tests {
     use super::*;
 
-    const HOPS: u8 = crate::config::DEFAULT_PEER_HOPS_PER_CHAIN;
-
     #[test]
     fn chains() {
-        let next = |turn, ask| next_chain(turn, ask, HOPS);
-        let first = next(None, false).unwrap();
+        let first = moved_on(None, false);
         assert_eq!((first.depth, first.hops), (0, 1));
-        let ask = next(None, true).unwrap();
+        let ask = moved_on(None, true);
         assert_eq!((ask.depth, ask.hops), (1, 1));
-        let on = next(Some(ask.clone()), true).unwrap();
+        let on = moved_on(Some(ask.clone()), true);
         assert_eq!(
             (on.chain_id, on.depth, on.hops),
             (ask.chain_id, 2, 2),
             "the chain goes on"
         );
-        let deep = Chain {
-            depth: MAX_DEPTH,
-            ..on.clone()
-        };
-        assert!(
-            next(Some(deep.clone()), false).is_ok(),
+        let send = moved_on(Some(on.clone()), false);
+        assert_eq!(
+            (send.chain_id, send.depth, send.hops),
+            (on.chain_id, 2, 3),
             "a send adds no depth"
         );
-        assert_eq!(
-            next(Some(deep), true).unwrap_err().code,
-            error_code::LIMIT_EXCEEDED
-        );
-        let long = Chain { hops: HOPS, ..on };
-        assert_eq!(
-            next(Some(long.clone()), false).unwrap_err().code,
-            error_code::LIMIT_EXCEEDED
-        );
-        // The limit is the hub's setting: under a higher one the same chain goes on.
-        let further = next_chain(Some(long), false, HOPS + 1).unwrap();
-        assert_eq!(further.hops, HOPS + 1);
+        // The counts stop growing at 255.
+        let deepest = Chain {
+            depth: u8::MAX,
+            hops: u8::MAX,
+            ..ask
+        };
+        let past = moved_on(Some(deepest), true);
+        assert_eq!((past.depth, past.hops), (u8::MAX, u8::MAX));
     }
 
     #[test]

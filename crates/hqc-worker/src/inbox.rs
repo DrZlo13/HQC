@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use hqc_proto::event::ArtifactKind;
-use hqc_proto::frame::SessionInput;
+use hqc_proto::frame::{FileLimits, SessionInput};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
@@ -30,10 +30,6 @@ pub const HQC_DIR: &str = ".hqc";
 const MAX_NAME: usize = 120;
 /// Heading of the block of paths appended to the input text.
 pub const BLOCK_HEADING: &str = "Attachments:";
-/// Largest artifact downloaded, as the hub's own limit (SPEC §12, §20).
-pub const MAX_ARTIFACT_BYTES: u64 = 100 * 1000 * 1000;
-/// Largest sum of the artifacts of one input (SPEC §20).
-pub const MAX_INPUT_BYTES: u64 = 500 * 1000 * 1000;
 
 /// One downloaded artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +51,8 @@ pub enum InboxError {
     /// The hub will not give the artifact (`404`, `401`): retrying does not help.
     #[error("artifact {0} is not available: {1}")]
     Unavailable(Uuid, String),
-    /// Over [`MAX_ARTIFACT_BYTES`] or, with the artifacts before it, [`MAX_INPUT_BYTES`]:
+    /// Over the limit of an artifact or, with the artifacts before it, of an input
+    /// ([`FileLimits`]):
     /// it would be too large again.
     #[error("artifact {0} is too large: {1} bytes are left for it (SPEC §20)")]
     TooLarge(Uuid, u64),
@@ -96,18 +93,23 @@ impl ArtifactClient {
             http,
             hub_url: hub_url.trim_end_matches('/').to_string(),
             token,
-            max_artifact: MAX_ARTIFACT_BYTES,
-            max_input: MAX_INPUT_BYTES,
+            max_artifact: FileLimits::default().max_artifact_bytes,
+            max_input: FileLimits::default().max_input_bytes,
             inboxes: None,
         }
     }
 
-    /// Other limits per artifact and per input than [`MAX_ARTIFACT_BYTES`] and
-    /// [`MAX_INPUT_BYTES`]; tests.
+    /// Other limits per artifact and per input than the defaults of [`FileLimits`].
     pub fn with_limits(mut self, max_artifact: u64, max_input: u64) -> Self {
         self.max_artifact = max_artifact;
         self.max_input = max_input;
         self
+    }
+
+    /// This client under the limits of a session's `session.start`.
+    pub fn for_session(&self, limits: &FileLimits) -> Self {
+        self.clone()
+            .with_limits(limits.max_artifact_bytes, limits.max_input_bytes)
     }
 
     pub fn with_inboxes(mut self, k: std::sync::Arc<crate::known_paths::KnownPaths>) -> Self {
@@ -431,6 +433,8 @@ pub async fn prepare(
     input: &SessionInput,
     allowed_roots: &[PathBuf],
 ) -> Result<(SessionInput, Vec<InboxFile>), InboxError> {
+    // The limits are the session's: `client` is the worker's, under none.
+    let client = &client.for_session(&spec.file_limits);
     let own = distinct(&input.artifact_ids);
     if own.is_empty() && input.peer_prefix.iter().all(|p| p.artifact_ids.is_empty()) {
         exclude_existing(&spec.workspace, allowed_roots);
@@ -906,6 +910,87 @@ mod tests {
             "{:?}",
             entries(d.path())
         );
+    }
+
+    fn spec_in(dir: &Path, limits: FileLimits) -> crate::config::StartSpec {
+        use hqc_proto::frame::{PermissionMode, Runtime};
+        crate::config::StartSpec {
+            agent_config: Default::default(),
+            session_id: Uuid::now_v7(),
+            runtime: Runtime::Codex,
+            model: None,
+            workspace: dir.to_path_buf(),
+            workdir: dir.to_path_buf(),
+            environment: std::sync::Arc::new(crate::config::Environment::default_of(
+                &crate::permissions::Permissions::default(),
+            )),
+            runtime_session_id: None,
+            system_prompt: None,
+            disallowed_tools: vec![],
+            auto_approve: false,
+            session_token: Secret::new("st"),
+            ask_timeout_s: 600,
+            file_limits: limits,
+            permission_mode: PermissionMode::Ask,
+            folder_rules: None,
+            has_history: false,
+            provider: None,
+            provider_refused: None,
+            secrets: None,
+            browser: false,
+            browser_refused: None,
+            mcp_servers: vec![],
+            local_mcp: None,
+            skills: vec![],
+            agent_api: false,
+            trigger: false,
+            task_tools: false,
+            agents: vec![],
+            skill_dir: None,
+            acp_agent: None,
+            fork: None,
+            approver: false,
+            decider: false,
+        }
+    }
+
+    /// The inputs of a session are downloaded under the limits of its `session.start`: one
+    /// over `max_input_bytes` is refused, the same one passes under a larger limit.
+    #[tokio::test]
+    async fn prepare_applies_the_input_limit_of_the_spec() {
+        let art = Uuid::new_v4();
+        let url = fake_hub(vec![(art, 1500, false)]).await;
+        let client = ArtifactClient::new(&url, Secret::new("hqcw_test"));
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().canonicalize().unwrap();
+        let roots = vec![dir.clone()];
+        let input: SessionInput = serde_json::from_value(serde_json::json!({
+            "session_id": Uuid::nil(),
+            "event_id": Uuid::new_v4(),
+            "text": "look",
+            "artifact_ids": [art],
+        }))
+        .unwrap();
+        let small = FileLimits {
+            max_input_bytes: 1000,
+            ..FileLimits::default()
+        };
+        let e = prepare(&client, &spec_in(&dir, small), &input, &roots)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, InboxError::TooLarge(i, 1000) if i == art),
+            "{e}"
+        );
+        let (_, files) = prepare(
+            &client,
+            &spec_in(&dir, FileLimits::default()),
+            &input,
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(files[0].size, 1500);
     }
 
     /// A tool result's text or image over the artifact limit is refused before any request

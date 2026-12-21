@@ -1529,29 +1529,6 @@ async fn the_tool_refuses() {
         assert!(m.contains(text), "{m}");
     }
 
-    // A chain at its hops limit moves nothing (SPEC §7.1).
-    let set_chain = |chain: Option<Value>| {
-        let (db, ev) = (
-            hub.app.db.clone(),
-            turn.as_str().unwrap().parse::<Uuid>().unwrap(),
-        );
-        async move {
-            sqlx::query("UPDATE events SET chain = $2 WHERE event_id = $1")
-                .bind(ev)
-                .bind(chain)
-                .execute(&db)
-                .await
-                .unwrap();
-        }
-    };
-    set_chain(Some(
-        json!({"chain_id": Uuid::now_v7(), "depth": 0, "hops": 20}),
-    ))
-    .await;
-    let (code, _) = refusal(&mut w, &token, &turn, json!({"path": "/w/foo"})).await;
-    assert_eq!(code, "limit_exceeded");
-    set_chain(None).await;
-
     // A subagent still running: refused by the move itself, nothing queued.
     sqlx::query("UPDATE sessions SET subagents = 1 WHERE id = $1")
         .bind(id)
@@ -1933,7 +1910,7 @@ async fn delivered(w: &mut FakeWorker, c: Call) -> Value {
 
 /// A repeat of a move made at once, after the input it queued reached the worker (SPEC §5.2):
 /// the same answer, nothing done again, though that input's turn is the one the repeat is now
-/// said to run in, and its chain is at the hops limit.
+/// said to run in, and its chain is a long one.
 #[tokio::test]
 async fn a_repeat_after_the_input_reached_the_worker() {
     let hub = TestHub::start().await;
@@ -1941,7 +1918,7 @@ async fn a_repeat_after_the_input_reached_the_worker() {
     let pid = hub.personal_project().await;
     let (s, v) = hub.add_workspace(&mut w, &pid, "/w/two").await;
     assert_eq!(s, 201, "{v}");
-    // One hop short of the limit: the move goes, the input after it is at the limit.
+    // A long chain: the input after the move carries it one hop further.
     sqlx::query("UPDATE events SET chain = $2 WHERE event_id = $1")
         .bind(turn.as_str().unwrap().parse::<Uuid>().unwrap())
         .bind(json!({"chain_id": Uuid::now_v7(), "depth": 0, "hops": 19}))

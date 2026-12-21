@@ -14,9 +14,7 @@
 //!   its forks and the owner's history search, until `new_url: true` replaces it: whoever has it
 //!   wakes the session, and the agent is told not to repeat it.
 //! - A wake is marked `pending`, one however many came, and starts a run once the session is
-//!   [`quiet`] and no run is under way. Every run spends one of the owner's runs per hour that
-//!   schedules spend ([`schedules::spend_run`]); over them the wake is dropped, and the feed says
-//!   so once per [`schedules::RUN_WINDOW`]. An approver gets no run: its wakes are dropped.
+//!   [`quiet`] and no run is under way. An approver gets no run: its wakes are dropped.
 //! - A run is two inputs of the owner: `/clear`, then the prompt under the header `[hqc trigger
 //!   run · <hook|cron> · <time>]` with the memory the earlier runs saved with
 //!   `hqc_trigger_memory` ([`memory_tool`]); the prompt and the memory enter it escaped
@@ -148,12 +146,10 @@ struct TriggerRow {
     pending: Option<String>,
     /// The chain every input of its runs carries.
     chain: Value,
-    /// When the feed last said that a wake was dropped over the owner's runs per hour.
-    dropped_at: Option<DateTime<Utc>>,
 }
 
 const COLUMNS: &str = "id, owner_id, prompt, memory, cron, timezone, next_run, run_started_at, \
-    memory_saved, reminded, pending, chain, dropped_at";
+    memory_saved, reminded, pending, chain";
 
 async fn row(db: &PgPool, session_id: Uuid) -> sqlx::Result<Option<TriggerRow>> {
     sqlx::query_as(&format!(
@@ -211,7 +207,7 @@ struct TriggerArgs {
 /// (`{session, armed: false}`). Once per `request_id`: the new session's id and the trigger's are
 /// derived from the call, and a repeat of a call that armed answers a new URL, as the first answer
 /// was lost with the old one. Arming and a new prompt move the call's chain on as a send does
-/// (SPEC §7.1), refused at its limit; the trigger keeps it for its runs.
+/// (SPEC §7.1); the trigger keeps it for its runs.
 pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Answer, McpError> {
     let a: TriggerArgs = args(c.args.clone())?;
     let id = once_id(TRIGGER, caller.id, &c.request_id);
@@ -240,7 +236,7 @@ async fn create(
         .filter(|t| !t.is_empty())
         .ok_or_else(|| invalid("a new session needs `title`"))?;
     let prompt = prompt_of(a.prompt.as_deref())?;
-    // Checked before the session is made: a wrong pattern or a chain at its limit leaves none
+    // Checked before the session is made: a wrong pattern leaves none
     // behind. A repeat of the call runs in the same turn and gets the same chain.
     let when = when(
         app,
@@ -257,16 +253,8 @@ async fn create(
         Some(_) => return Err(internal(format!("session {id} is not the caller's"))),
         None => {
             let project = a.project.unwrap_or_else(|| caller.project_id.to_string());
-            crate::spawn::create_idle(
-                app,
-                caller,
-                id,
-                &chain,
-                &project,
-                a.workspace.as_deref(),
-                title,
-            )
-            .await?
+            crate::spawn::create_idle(app, caller, id, &project, a.workspace.as_deref(), title)
+                .await?
         }
     };
     let to = peers::address(app, &s).await.map_err(internal)?;
@@ -479,6 +467,7 @@ async fn when(
                 &schedules::parse_cron(c).map_err(invalid)?,
                 tz,
                 app.clock.now(),
+                app.config.limits.schedule_min_interval,
             )
             .map_err(invalid)?,
         ),
@@ -768,9 +757,9 @@ pub async fn doorbell(
 }
 
 /// Whether the session is quiet (SPEC §17.3): its worker has been connected for [`SETTLE`] at
-/// least, VS Code does not drive it and the owner has not paused it (a run would wait there, and
-/// must not spend a run of the hour meanwhile), its agent runs no turn, no subagent and no
-/// background task and waits on no wakeup it armed, no input of the session waits on the hub, and
+/// least, VS Code does not drive it and the owner has not paused it (a run would wait there), its
+/// agent runs no turn, no subagent and no background task and waits on no wakeup it armed, no
+/// input of the session waits on the hub, and
 /// none it took in the last 30 s is without the end of its turn. A cron job the agent armed always
 /// has a next time: it does not count.
 ///
@@ -831,8 +820,6 @@ struct Todo {
     unsaved: bool,
     /// The run under way is reminded to save its memory.
     remind: bool,
-    /// A wake was dropped over the owner's runs per hour, and the feed says so.
-    dropped: bool,
     /// A run starts, woken so.
     run: Option<Wake>,
 }
@@ -896,7 +883,7 @@ async fn step(app: &AppState, session_id: Uuid) -> anyhow::Result<()> {
 /// What a quiet session's trigger `t` does next, written to its row through `conn`: the run under
 /// way ends, unless its agent is reminded once to save the memory first; then a pending wake
 /// starts a run, or is dropped in a session that decides other sessions' permissions (it takes no
-/// other work) and over the owner's runs per hour.
+/// other work).
 async fn decide(
     app: &AppState,
     conn: &mut PgConnection,
@@ -907,14 +894,13 @@ async fn decide(
     let mut todo = Todo {
         unsaved: false,
         remind: false,
-        dropped: false,
         run: None,
         t,
     };
     let t = &todo.t;
     let (mut run_started_at, mut memory_saved, mut reminded) =
         (t.run_started_at, t.memory_saved, t.reminded);
-    let (mut pending, mut dropped_at) = (t.pending.clone(), t.dropped_at);
+    let mut pending = t.pending.clone();
     if run_started_at.is_some() && !memory_saved && !reminded {
         reminded = true;
         todo.remind = true;
@@ -931,17 +917,6 @@ async fn decide(
                     session_id = %s.id,
                     "trigger wake dropped: the session decides other sessions' permissions"
                 );
-            } else if !schedules::spend_run(app, t.owner_id, now) {
-                // The warning, like the feed's line, once per window.
-                if dropped_at.is_none_or(|d| now - d >= schedules::RUN_WINDOW) {
-                    tracing::warn!(
-                        session_id = %s.id,
-                        owner_id = %t.owner_id,
-                        "trigger wake dropped: the owner's runs per hour are used up"
-                    );
-                    dropped_at = Some(now);
-                    todo.dropped = true;
-                }
             } else {
                 // The run's own: a save of the memory outside a run does not count for it.
                 (run_started_at, memory_saved, reminded) = (Some(now), false, false);
@@ -952,7 +927,7 @@ async fn decide(
     }
     sqlx::query(
         "UPDATE triggers SET run_started_at = $2, memory_saved = $3, reminded = $4, pending = $5,
-            dropped_at = $6, updated_at = now()
+            updated_at = now()
          WHERE id = $1",
     )
     .bind(t.id)
@@ -960,7 +935,6 @@ async fn decide(
     .bind(memory_saved)
     .bind(reminded)
     .bind(pending)
-    .bind(dropped_at)
     .execute(conn)
     .await?;
     Ok(todo)
@@ -972,14 +946,6 @@ async fn carry_out(app: &AppState, s: &SessionRow, todo: Todo) -> anyhow::Result
     let t = &todo.t;
     if todo.unsaved {
         events::system(app, s, "trigger_memory_unsaved", UNSAVED).await?;
-    }
-    if todo.dropped {
-        let limit = app.config.limits.schedule_runs_per_owner_hour;
-        let text = format!(
-            "A wake of the trigger was dropped: the {limit} runs per hour of schedules and \
-             triggers are used up."
-        );
-        events::system(app, s, "trigger_run_dropped", &text).await?;
     }
     if todo.remind {
         input(app, s, t, format!("{HEADER} · reminder]\n\n{REMINDER}")).await?;
@@ -1226,7 +1192,6 @@ mod tests {
             reminded: false,
             pending: None,
             chain: Value::Null,
-            dropped_at: None,
         }
     }
 

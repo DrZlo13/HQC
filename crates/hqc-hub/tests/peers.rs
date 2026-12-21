@@ -797,12 +797,7 @@ async fn sends_wait_in_the_buffer_for_the_next_input() {
 
 #[tokio::test]
 async fn a_full_buffer_drops_the_oldest() {
-    // More messages in a row than a session may send per minute (T36): the buffer is tested.
-    let hub = TestHub::start_limited(hqc_hub::config::Limits {
-        peer_messages_per_session_min: 1000,
-        ..Default::default()
-    })
-    .await;
+    let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
     let (_, ta) = started(&hub, &mut w, "Asker", None).await;
@@ -864,6 +859,57 @@ async fn a_full_buffer_drops_the_oldest() {
         "the newest stays"
     );
     assert!(prefix.iter().all(|x| x["text"] != "m0"));
+}
+
+/// The eviction notice names the limits that are on, and only those.
+#[tokio::test]
+async fn the_eviction_notice_names_only_the_limit_that_is_on() {
+    for (limits, sends, size, want) in [
+        (
+            hqc_hub::config::Limits {
+                peer_buffer_bytes: u64::MAX,
+                ..Default::default()
+            },
+            51,
+            1,
+            "at most 50 messages until its next input",
+        ),
+        (
+            hqc_hub::config::Limits {
+                peer_buffer_messages: i64::MAX,
+                ..Default::default()
+            },
+            2,
+            40 * 1024,
+            "at most 64 KB until its next input",
+        ),
+    ] {
+        let hub = TestHub::start_limited(limits).await;
+        let (_, t) = hub.enroll("one").await;
+        let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+        let (_, ta) = started(&hub, &mut w, "Asker", None).await;
+        let (b, _) = started(&hub, &mut w, "Helper", None).await;
+        hub.buffer_sends(&b).await;
+        for _ in 0..sends {
+            fast(
+                &mut w,
+                &ta,
+                "hqc_send",
+                json!({"text": "x".repeat(size), "session": "personal/helper"}),
+            )
+            .await;
+        }
+        let text = hub
+            .events(&b)
+            .await
+            .into_iter()
+            .find(|e| e["type"] == "system" && e["payload"]["code"] == "peer_evicted")
+            .map(|e| e["payload"]["text"].as_str().unwrap().to_string())
+            .expect("a peer_evicted notice");
+        assert!(text.ends_with(want), "{text}");
+        assert!(!text.contains(" / "), "{text}");
+        hub.finish().await;
+    }
 }
 
 #[tokio::test]
@@ -1299,8 +1345,10 @@ async fn an_ask_left_open_by_a_restart_before_the_answer_is_closed() {
     w.expect_silence(Duration::from_millis(300)).await;
 }
 
+/// SPEC §7.1: a chain is carried from a turn to the messages it sends and to a person's new turn
+/// starts another; no length or depth of it refuses a call.
 #[tokio::test]
-async fn chains_are_limited() {
+async fn chains_are_carried_and_not_limited() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
@@ -1352,7 +1400,8 @@ async fn chains_are_limited() {
         (&json!(1), &json!(2))
     );
 
-    // At the depth limit an ask is refused, a send still goes; at the hops limit nothing.
+    // A deep, long chain goes on: an ask past the old depth of three and a send past the old
+    // twenty messages each carry it one step further.
     let set = |depth: u8, hops: u8| {
         let chain = json!({"chain_id": first["chain_id"], "depth": depth, "hops": hops});
         let ev = input["payload"]["event_id"].as_str().unwrap().to_string();
@@ -1366,23 +1415,28 @@ async fn chains_are_limited() {
                 .unwrap();
         }
     };
+    let last_sent = || async {
+        let chain: Value = sqlx::query_scalar(
+            "SELECT chain FROM events WHERE type = 'peer.message' AND author->>'id' = $1
+             ORDER BY ts DESC, seq DESC LIMIT 1",
+        )
+        .bind(&b)
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+        chain
+    };
     set(3, 5).await;
-    let r = fast(
+    let (_, asked) = ask_same_worker(
         &mut w,
         &tb,
-        "hqc_ask",
         json!({"text": "q", "session": "personal/third"}),
     )
     .await;
-    assert_eq!(code(&r), "limit_exceeded");
-    let r = fast(
-        &mut w,
-        &tb,
-        "hqc_send",
-        json!({"text": "s", "session": "personal/third"}),
-    )
-    .await;
-    assert!(r.get("result").is_some(), "{r}");
+    ack_input(&mut w, &asked).await;
+    let deep = last_sent().await;
+    assert_eq!(deep["chain_id"], first["chain_id"]);
+    assert_eq!((&deep["depth"], &deep["hops"]), (&json!(4), &json!(6)));
     set(1, 20).await;
     let r = fast(
         &mut w,
@@ -1391,15 +1445,10 @@ async fn chains_are_limited() {
         json!({"text": "s", "session": "personal/third"}),
     )
     .await;
-    assert_eq!(code(&r), "limit_exceeded");
-    let r = fast(
-        &mut w,
-        &tb,
-        "hqc_ask",
-        json!({"text": "q", "session": "personal/asker"}),
-    )
-    .await;
-    assert_eq!(code(&r), "limit_exceeded");
+    assert!(r.get("result").is_some(), "{r}");
+    let long = last_sent().await;
+    assert_eq!(long["chain_id"], first["chain_id"]);
+    assert_eq!((&long["depth"], &long["hops"]), (&json!(1), &json!(21)));
 
     // B answers A; then a human's turn starts a new chain.
     w.send("event", json!({"event": final_answer(&b, &input, "done")}))
@@ -1428,64 +1477,6 @@ async fn chains_are_limited() {
     let last = chain_of(hub.events(&a).await);
     assert_ne!(last["chain_id"], first["chain_id"]);
     assert_eq!((&last["depth"], &last["hops"]), (&json!(0), &json!(1)));
-}
-
-/// SPEC §7.1, §20: the hops limit is the hub's `HQC_PEER_HOPS_PER_CHAIN`: at five, a send from a
-/// turn whose chain has four hops goes, and one from a chain of five is refused, naming five.
-#[tokio::test]
-async fn the_hops_limit_is_the_hub_s_setting() {
-    let hub = TestHub::start_limited(hqc_hub::config::Limits {
-        peer_hops_per_chain: 5,
-        ..Default::default()
-    })
-    .await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (a, ta) = started(&hub, &mut w, "Asker", None).await;
-    let (b, tb) = started(&hub, &mut w, "Helper", None).await;
-    let (c, _) = started(&hub, &mut w, "Third", None).await;
-    for s in [&a, &b, &c] {
-        hub.buffer_sends(s).await;
-    }
-    // A asks B; B's turn runs on that question, so B's sends continue its chain.
-    let (_, input) = ask_same_worker(
-        &mut w,
-        &ta,
-        json!({"text": "q", "session": "personal/helper"}),
-    )
-    .await;
-    ack_input(&mut w, &input).await;
-    hub.wait_session(&b, "B's turn", |v| v["state"] == "running")
-        .await;
-    let set = |hops: i32| {
-        let ev = input["payload"]["event_id"].as_str().unwrap().to_string();
-        let db = hub.app.db.clone();
-        async move {
-            sqlx::query(
-                "UPDATE events SET chain = jsonb_set(chain, '{hops}', to_jsonb($2::int))
-                 WHERE event_id = $1",
-            )
-            .bind(ev.parse::<Uuid>().unwrap())
-            .bind(hops)
-            .execute(&db)
-            .await
-            .unwrap();
-        }
-    };
-    let send = json!({"text": "s", "session": "personal/third"});
-    set(4).await;
-    let r = fast(&mut w, &tb, "hqc_send", send.clone()).await;
-    assert!(r.get("result").is_some(), "{r}");
-    set(5).await;
-    let r = fast(&mut w, &tb, "hqc_send", send).await;
-    assert_eq!(code(&r), "limit_exceeded");
-    assert!(
-        r["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("at most 5 messages"),
-        "{r}"
-    );
 }
 
 /// SPEC §10.1: `hqc_ask` whose call's id an open request of another kind holds is refused at

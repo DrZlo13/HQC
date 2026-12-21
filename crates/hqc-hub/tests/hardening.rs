@@ -181,7 +181,7 @@ async fn worker_cannot_write_hub_events() {
 }
 
 /// `chain` and `delivery` belong to inputs, which only the hub writes (T36): a worker's
-/// event keeps neither, so it can reset no chain limit and queue no input.
+/// event keeps neither, so it can reset no chain and queue no input.
 #[tokio::test]
 async fn worker_events_carry_no_chain_or_delivery() {
     let hub = TestHub::start().await;

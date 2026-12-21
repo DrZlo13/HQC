@@ -764,7 +764,7 @@ async fn a_card_ends_once_and_only_a_failure_wakes_the_agent() {
 }
 
 /// A card made in a turn another session began wakes the agent in that turn's chain, hops and
-/// all, so the limits of the chain go on counting; the wake runs in the session's own mode.
+/// all, so the chain goes on; the wake runs in the session's own mode.
 #[tokio::test]
 async fn the_wake_stays_in_the_chain_of_the_turn_that_made_the_card() {
     for hops in [5u8, 2] {

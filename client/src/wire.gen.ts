@@ -2120,6 +2120,10 @@ export type SessionStart = {
   trigger?: boolean,
   task_tools?: boolean,
   agents?: Array<SkillRef>,
+  max_artifact_bytes?: number | null,
+  max_input_bytes?: number | null,
+  publish_max_files?: number | null,
+  publish_max_unpacked_bytes?: number | null,
 };
 
 export type SessionState = "archived" | "locked_vscode" | "worker_offline" | "waiting" | "error" | "running" | "paused" | "queued" | "idle" | "unknown";

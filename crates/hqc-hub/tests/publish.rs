@@ -498,7 +498,7 @@ async fn the_hub_refuses_what_it_will_not_publish() {
     let hub = hub().await;
     let (worker, mut w, sid, token) = agent(&hub).await;
     let (other_sid, _) = session(&hub, &mut w, "Other").await;
-    let many: Vec<(String, Vec<u8>)> = (0..=hqc_proto::mcp::MAX_SITE_FILES)
+    let many: Vec<(String, Vec<u8>)> = (0..=hqc_proto::mcp::DEFAULT_SITE_FILES)
         .map(|i| (format!("f{i}.txt"), Vec::new()))
         .collect();
     let many: Vec<(&str, &[u8])> = many
@@ -1162,7 +1162,7 @@ fn zip_with_directory(names: &[String], extra: usize) -> Vec<u8> {
 fn inspected_bytes(bytes: &[u8]) -> Result<hqc_hub::publish::Site, String> {
     let path = std::env::temp_dir().join(format!("hqc-inspect-{}.zip", Uuid::new_v4()));
     std::fs::write(&path, bytes).unwrap();
-    let r = hqc_hub::publish::inspect(&path);
+    let r = hqc_hub::publish::inspect(&path, &hqc_proto::frame::FileLimits::default());
     std::fs::remove_file(&path).unwrap();
     r
 }
@@ -1182,12 +1182,12 @@ fn a_directory_that_repeats_a_name_is_refused() {
 
 #[test]
 fn a_directory_of_more_records_than_the_limit_is_refused() {
-    let names = vec!["index.html".to_string(); hqc_proto::mcp::MAX_SITE_FILES + 1];
+    let names = vec!["index.html".to_string(); hqc_proto::mcp::DEFAULT_SITE_FILES + 1];
     let e = inspected(&names).unwrap_err();
     assert!(
         e.contains(&format!(
             "more than {} entries",
-            hqc_proto::mcp::MAX_SITE_FILES
+            hqc_proto::mcp::DEFAULT_SITE_FILES
         )),
         "{e}"
     );
@@ -1224,7 +1224,7 @@ fn an_archive_at_the_limits_is_published() {
         .compression_method(zip::CompressionMethod::Deflated)
         .last_modified_time(zip::DateTime::default())
         .unix_permissions(0o644);
-    let max = hqc_proto::mcp::MAX_SITE_FILES;
+    let max = hqc_proto::mcp::DEFAULT_SITE_FILES;
     for i in 0..max {
         let name = if i == 0 {
             "index.html".to_string()
@@ -1234,7 +1234,7 @@ fn an_archive_at_the_limits_is_published() {
         z.start_file(name, o).unwrap();
     }
     z.finish().unwrap();
-    let site = hqc_hub::publish::inspect(&path).unwrap();
+    let site = hqc_hub::publish::inspect(&path, &hqc_proto::frame::FileLimits::default()).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(site.files.len(), max);
 }

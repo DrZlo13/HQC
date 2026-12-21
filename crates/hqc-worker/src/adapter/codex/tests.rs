@@ -261,6 +261,7 @@ fn spec(workdir: &std::path::Path) -> StartSpec {
         auto_approve: false,
         session_token: crate::token::Secret::new("st"),
         ask_timeout_s: 600,
+        file_limits: Default::default(),
         permission_mode: PermissionMode::Ask,
         folder_rules: None,
         has_history: false,

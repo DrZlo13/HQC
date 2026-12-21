@@ -420,7 +420,7 @@ async fn a_council_posts_its_agents_answers_and_shows_each_the_others_posts() {
 }
 
 #[tokio::test]
-async fn in_a_conversation_a_post_wakes_the_next_agent_until_twenty_follow_the_owner() {
+async fn in_a_conversation_a_post_wakes_the_next_agent_past_twenty_posts_after_the_owner() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
@@ -471,25 +471,18 @@ async fn in_a_conversation_a_post_wakes_the_next_agent_until_twenty_follow_the_o
         json!({"session_id": room["id"], "seq": post["seq"]})
     );
 
-    // Up to twenty posts after the owner's message wake the next agent in turn; the 21st wakes
-    // nobody and the room says once that the agents stopped.
+    // Every post wakes the next agent in turn, the twenty-first and the twenty-fourth too: no count
+    // of posts after the owner's message ends a conversation.
     let (mut speaker, mut next, mut input) = (b, a, ib.clone());
-    for n in 2..=20 {
+    for n in 2..=24 {
         let woken = answer_inputs(&mut w, speaker, &input, &format!("Tabs, {n}."), 1).await;
         assert_eq!(woken[0]["payload"]["session_id"], next["id"], "post {n}");
         (speaker, next, input) = (next, speaker, woken[0].clone());
     }
-    assert_eq!(speaker["id"], a["id"]);
-    for n in 21..=22 {
-        assert!(answer(&mut w, a, &input, &format!("Tabs, {n}."))
-            .await
-            .is_empty());
-    }
     w.expect_silence(Duration::from_millis(200)).await;
     let events = hub.events(id(&room)).await;
-    assert_eq!(posts(&events).len(), 22);
-    // Each post moves the chain of the owner's message on (the 21st and 22nd answer one input):
-    // past the chain limit the posts go on, the posts limit stops the room.
+    assert_eq!(posts(&events).len(), 24);
+    // Each post moves the chain of the owner's message on.
     let hops: Vec<String> = sqlx::query_scalar(
         "SELECT chain ->> 'hops' FROM events
          WHERE session_id = $1::uuid AND type = 'peer.message' ORDER BY seq",
@@ -498,67 +491,8 @@ async fn in_a_conversation_a_post_wakes_the_next_agent_until_twenty_follow_the_o
     .fetch_all(&hub.app.db)
     .await
     .unwrap();
-    assert_eq!(hops.last().map(String::as_str), Some("21"), "{hops:?}");
-    let stopped = lines(&events, "room_stopped");
-    assert_eq!(stopped.len(), 1, "{events:?}");
-    assert_eq!(
-        stopped[0]["seq"].as_i64(),
-        posts(&events)[20]["seq"].as_i64().map(|s| s + 1),
-        "right after the 21st post"
-    );
-
-    // The owner's next message wakes the first agent again, and its post the next one.
-    say(&hub, &room, "Decide.").await;
-    let (_, inputs) = starts_and_inputs(&mut w, 1).await;
-    let ia = of(&inputs, a).clone();
-    let woken = answer_inputs(&mut w, a, &ia, "Tabs, finally.", 1).await;
-    assert_eq!(woken[0]["payload"]["session_id"], b["id"]);
-    w.expect_silence(Duration::from_millis(200)).await;
-    hub.finish().await;
-}
-
-/// SPEC §7.1.1, §20: the posts limit of a conversation is the hub's hops limit
-/// (`HQC_PEER_HOPS_PER_CHAIN`): at three, the fourth post after the owner's message wakes nobody
-/// and the room says the agents posted three times.
-#[tokio::test]
-async fn a_conversation_stops_at_the_hops_limit_of_the_hub() {
-    let hub = TestHub::start_limited(hqc_hub::config::Limits {
-        peer_hops_per_chain: 3,
-        ..Default::default()
-    })
-    .await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (room, members) = room(
-        &hub,
-        json!({"title": "Short", "mode": "conversation",
-               "agents": [{"model": "opus"}, {"model": "sonnet"}]}),
-    )
-    .await;
-    let (a, b) = (titled(&members, "opus"), titled(&members, "sonnet"));
-    say(&hub, &room, "Tabs or spaces?").await;
-    let (_, inputs) = starts_and_inputs(&mut w, 1).await;
-    let ia = of(&inputs, a).clone();
-    ack_input(&mut w, &ia).await;
-    let (mut speaker, mut next, mut input) = (a, b, ia);
-    for n in 1..=3 {
-        let woken = answer_inputs(&mut w, speaker, &input, &format!("Tabs, {n}."), 1).await;
-        assert_eq!(woken[0]["payload"]["session_id"], next["id"], "post {n}");
-        (speaker, next, input) = (next, speaker, woken[0].clone());
-    }
-    assert!(answer(&mut w, speaker, &input, "Tabs, 4.").await.is_empty());
-    w.expect_silence(Duration::from_millis(200)).await;
-    let events = hub.events(id(&room)).await;
-    assert_eq!(posts(&events).len(), 4);
-    let stopped = lines(&events, "room_stopped");
-    assert_eq!(stopped.len(), 1, "{events:?}");
-    assert!(
-        stopped[0]["payload"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("posted 3 times"),
-        "{stopped:?}"
-    );
+    assert_eq!(hops.last().map(String::as_str), Some("24"), "{hops:?}");
+    assert!(lines(&events, "room_stopped").is_empty(), "{events:?}");
     hub.finish().await;
 }
 
@@ -3355,86 +3289,6 @@ async fn a_room_agent_with_a_model_and_a_provider_is_refused() {
     hub.finish().await;
 }
 
-/// SPEC §20: the room's agents are the sessions `hqc_room` spawns, one each in the chain's limit,
-/// and the room is none: at one below the limit two agents are refused with nothing made, one
-/// passes.
-#[tokio::test]
-async fn the_agents_of_a_room_count_in_the_spawn_limits() {
-    let hub = TestHub::start_limited(hqc_hub::config::Limits {
-        spawns_per_chain: 3,
-        spawns_per_hour: 100,
-        ..Default::default()
-    })
-    .await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (me, token) = caller(&hub, &mut w).await;
-    // One human turn is one chain.
-    let (s, v) = hub
-        .post(
-            &format!("/api/sessions/{}/input", id(&me)),
-            json!({"text": "make a room"}),
-        )
-        .await;
-    assert_eq!(s, 201, "{v}");
-    let input = w.expect("session.input").await;
-    ack_input(&mut w, &input).await;
-    hub.wait_session(id(&me), "running", |v| v["state"] == "running")
-        .await;
-    for i in 0..2 {
-        let (r, _) = call(
-            &mut w,
-            &token,
-            "hqc_spawn",
-            json!({"project": "personal", "prompt": "go"}),
-            &format!("spawn-{i}"),
-            0,
-        )
-        .await;
-        assert!(r.get("error").is_none(), "{r}");
-    }
-    let count = || async {
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE NOT system")
-            .fetch_one(&hub.app.db)
-            .await
-            .unwrap()
-    };
-    let before = count().await;
-    let (r, _) = room_call(
-        &mut w,
-        &token,
-        json!({"project": "personal", "agents": [{"model": "opus"}, {"model": "sonnet"}],
-               "message": "Hi."}),
-        "room-2",
-        0,
-    )
-    .await;
-    assert_eq!(r["error"]["code"], "limit_exceeded", "{r}");
-    assert_eq!(count().await, before, "no room, no agent");
-    let (r, _) = room_call(
-        &mut w,
-        &token,
-        json!({"project": "personal", "agents": [{"model": "opus"}], "message": "Hi."}),
-        "room-1",
-        0,
-    )
-    .await;
-    assert!(r.get("error").is_none(), "{r}");
-    // The room's agent is in the chain, the room is not.
-    let (room, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
-    let chains: Vec<(bool, bool)> = sqlx::query_as(
-        "SELECT id = $1::uuid, spawn_chain_id IS NOT NULL FROM sessions
-         WHERE id = $1::uuid OR room_id = $1::uuid ORDER BY 1 DESC",
-    )
-    .bind(id(&room))
-    .fetch_all(&hub.app.db)
-    .await
-    .unwrap();
-    assert_eq!(members.len(), 1);
-    assert_eq!(chains, [(true, false), (false, true)]);
-    hub.finish().await;
-}
-
 /// SPEC 0.144: an agent without `model` and `provider` takes the caller's provider (on any
 /// machine since 0.370); an agent that names a provider keeps it.
 #[tokio::test]
@@ -3491,44 +3345,8 @@ async fn a_room_agent_inherits_the_callers_provider() {
     hub.finish().await;
 }
 
-/// The agents `a` and `b` of a conversation answer in turn with `ib` (an input of `b` just woken
-/// by the post of `a` that followed the message that started the room): twenty posts wake the
-/// next agent, the 21st nobody; the room's `room_stopped` lines, and the notice that went to the
-/// sender of the room's first message, a `session.input`.
-async fn twenty_posts_then_stop(
-    hub: &TestHub,
-    w: &mut FakeWorker,
-    room: &Value,
-    a: &Value,
-    b: &Value,
-    ib: &Value,
-) -> (Vec<Value>, Value) {
-    let (mut speaker, mut next, mut input) = (b, a, ib.clone());
-    for n in 2..=20 {
-        let woken = answer_inputs(w, speaker, &input, &format!("Tabs, {n}."), 1).await;
-        assert_eq!(woken[0]["payload"]["session_id"], next["id"], "post {n}");
-        (speaker, next, input) = (next, speaker, woken[0].clone());
-    }
-    // The 21st post ends the round: the room's sender gets the notice, which is its one input.
-    let frames = answer(w, speaker, &input, "Tabs, 21.").await;
-    let frames = w
-        .until(frames, |fs| !fs.is_empty(), Duration::from_millis(300))
-        .await;
-    assert_eq!(frames.len(), 1, "{frames:?}");
-    assert_eq!(frames[0]["type"], "session.input", "{frames:?}");
-    let events = hub.events(id(room)).await;
-    (
-        lines(&events, "room_stopped")
-            .into_iter()
-            .cloned()
-            .collect(),
-        frames[0].clone(),
-    )
-}
-
-/// SPEC §7.1.1: the creator's message is the room's first message, not an agent's post: the agents
-/// post twenty times after it before the room stops, and the second agent's input carries it under
-/// a line that names its sender.
+/// SPEC §7.1.1: the creator's message is the room's first message, not an agent's post: the second
+/// agent's input carries it under a line that names its sender.
 #[tokio::test]
 async fn the_creators_message_is_no_post() {
     let hub = TestHub::start().await;
@@ -3545,7 +3363,7 @@ async fn the_creators_message_is_no_post() {
         1,
     )
     .await;
-    let (room, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
+    let (_, members) = room_at(&hub, r["result"]["address"].as_str().unwrap()).await;
     let (a, b) = (titled(&members, "A"), titled(&members, "B"));
     let ia = of(&inputs, a).clone();
     ack_input(&mut w, &ia).await;
@@ -3562,28 +3380,19 @@ async fn the_creators_message_is_no_post() {
             room_line("personal/debate", &named(a), "B")
         )
     );
-    let (stopped, _) = twenty_posts_then_stop(&hub, &mut w, &room, a, b, ib).await;
-    assert_eq!(stopped.len(), 1, "{stopped:?}");
-    assert!(
-        stopped[0]["payload"]["text"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("since {}'s message", addr(&me))),
-        "{stopped:?}"
-    );
     hub.finish().await;
 }
 
 /// SPEC §7.1.1: `hqc_send` from a session that is none of a conversation's agents writes in the
-/// room: only the first agent is woken, with the text from the sender; the posts limit counts
-/// from it.
+/// room: only the first agent is woken, with the text from the sender, and its post wakes the
+/// second.
 #[tokio::test]
 async fn an_outside_session_writes_in_a_conversation_room() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
     let (me, token) = caller(&hub, &mut w).await;
-    let (room, members) = room(
+    let (_, members) = room(
         &hub,
         json!({"title": "Debate", "mode": "conversation",
                "agents": [{"name": "A", "model": "opus"}, {"name": "B", "model": "sonnet"}]}),
@@ -3613,15 +3422,7 @@ async fn an_outside_session_writes_in_a_conversation_room() {
     let ia = inputs[0].clone();
     ack_input(&mut w, &ia).await;
     let woken = answer_inputs(&mut w, a, &ia, "Tabs.", 1).await;
-    let (stopped, _) = twenty_posts_then_stop(&hub, &mut w, &room, a, b, &woken[0]).await;
-    assert_eq!(stopped.len(), 1, "{stopped:?}");
-    assert!(
-        stopped[0]["payload"]["text"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("since {}'s message", addr(&me))),
-        "{stopped:?}"
-    );
+    assert_eq!(woken[0]["payload"]["session_id"], b["id"], "{woken:?}");
     hub.finish().await;
 }
 
@@ -3723,9 +3524,10 @@ async fn chain_of_event(hub: &TestHub, event_id: &Value) -> (String, String) {
 }
 
 /// SPEC §7.1: only a person's turn starts a chain. A session that writes in a room and an agent
-/// that answers it by a send go round and round in one chain: the 21st message is refused.
+/// that answers it by a send go round and round in one chain, and no message of it is refused
+/// for the chain's length: the 22nd goes through, carrying 22 hops.
 #[tokio::test]
-async fn a_loop_through_a_room_meets_the_chain_limit() {
+async fn a_loop_through_a_room_goes_on_in_one_chain() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
@@ -3750,7 +3552,7 @@ async fn a_loop_through_a_room_meets_the_chain_limit() {
     let mut ia = got.remove(0);
     ack_input(&mut w, &ia).await;
     let mut ix = Value::Null;
-    for step in 2..=21 {
+    for step in 2..=22 {
         let id = format!("step-{step}");
         if step % 2 == 0 {
             // The agent answers X by a send, from the turn on its input.
@@ -3769,35 +3571,28 @@ async fn a_loop_through_a_room_meets_the_chain_limit() {
             ack_input(&mut w, &ix).await;
         } else {
             // X writes in the room again, from the turn on that message.
-            let wanted = if step == 21 { 0 } else { 1 };
             let (r, mut got, _) = call_in(
                 &mut w,
                 &tx,
                 "hqc_send",
                 json!({"text": "Again.", "session": "personal/loop"}),
                 &id,
-                wanted,
+                1,
                 Some(&ix["payload"]["event_id"]),
             )
             .await;
-            if step == 21 {
-                assert_eq!(r["error"]["code"], "limit_exceeded", "{r}");
-                assert!(
-                    r["error"]["message"].as_str().unwrap().contains("20"),
-                    "{r}"
-                );
-                break;
-            }
             assert!(r.get("error").is_none(), "step {step}: {r}");
             ia = got.remove(0);
             ack_input(&mut w, &ia).await;
         }
     }
+    let (hops, _) = chain_of_event(&hub, &ix["payload"]["event_id"]).await;
+    assert_eq!(hops, "22");
     hub.finish().await;
 }
 
 /// SPEC §7.1.1: an agent's post carries the chain its own send would, and the input made from it
-/// goes on in it; past the chain limit the agent's sends are refused.
+/// goes on in it.
 #[tokio::test]
 async fn a_post_carries_the_chain_on() {
     let hub = TestHub::start().await;
@@ -3868,7 +3663,7 @@ async fn a_post_carries_the_chain_on() {
         chain_of_event(&hub, &ib["payload"]["event_id"]).await,
         ("2".to_string(), chain.clone())
     );
-    // B sends to X from its turn: the chain goes on, and at the limit the send is refused.
+    // B sends to X from its turn: the chain goes on, however long it is.
     ack_input(&mut w, &ib).await;
     let (r, mut got, _) = call_in(
         &mut w,
@@ -3883,8 +3678,9 @@ async fn a_post_carries_the_chain_on() {
     assert!(r.get("error").is_none(), "{r}");
     assert_eq!(
         chain_of_event(&hub, &got.remove(0)["payload"]["event_id"]).await,
-        ("3".to_string(), chain)
+        ("3".to_string(), chain.clone())
     );
+    let chain_after = chain;
     sqlx::query(
         "UPDATE events SET chain = jsonb_set(chain, '{hops}', '20') WHERE event_id = $1::uuid",
     )
@@ -3892,17 +3688,21 @@ async fn a_post_carries_the_chain_on() {
     .execute(&hub.app.db)
     .await
     .unwrap();
-    let (r, _, _) = call_in(
+    let (r, mut got, _) = call_in(
         &mut w,
         &tb,
         "hqc_send",
         json!({"text": "Hello again.", "session": addr(&x)}),
         "b-2",
-        0,
+        1,
         Some(&ib["payload"]["event_id"]),
     )
     .await;
-    assert_eq!(r["error"]["code"], "limit_exceeded", "{r}");
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(
+        chain_of_event(&hub, &got.remove(0)["payload"]["event_id"]).await,
+        ("21".to_string(), chain_after)
+    );
     hub.finish().await;
 }
 
@@ -3986,8 +3786,8 @@ async fn an_own_room_is_refused_by_id_and_an_archived_room_is_not_found() {
 }
 
 /// SPEC §7.1.1: the owner's message that joins the speaker's turn is a person writing: the post
-/// that ends the turn goes on from the chain that message started, so the next agent's send is no
-/// longer refused for the hops before it.
+/// that ends the turn goes on from the chain that message started, not from the older, longer
+/// chain of the turn.
 #[tokio::test]
 async fn the_owners_message_joining_a_turn_restarts_the_chain() {
     let hub = TestHub::start().await;
@@ -4053,63 +3853,6 @@ async fn the_owners_message_joining_a_turn_restarts_the_chain() {
     )
     .await;
     assert!(r.get("error").is_none(), "{r}");
-    hub.finish().await;
-}
-
-/// SPEC §20: a post counts once in the messages of its chain, not again as the input made from it
-/// for the next agent: after eight posts a limit of nine takes one send of an agent and refuses
-/// the next, so the posts count, and once each.
-#[tokio::test]
-async fn a_post_counts_once_in_the_messages_of_a_chain() {
-    let hub = TestHub::start_limited(hqc_hub::config::Limits {
-        peer_messages_per_chain: 9,
-        ..Default::default()
-    })
-    .await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (x, _) = caller(&hub, &mut w).await;
-    let (room, members) = room(
-        &hub,
-        json!({"title": "Count", "mode": "conversation",
-               "agents": [{"name": "A", "model": "opus"}, {"name": "B", "model": "sonnet"}]}),
-    )
-    .await;
-    let (a, b) = (titled(&members, "A"), titled(&members, "B"));
-    say(&hub, &room, "Go.").await;
-    let (starts, inputs) = starts_and_inputs(&mut w, 1).await;
-    let ta = of(&starts, a)["payload"]["session_token"].as_str().unwrap();
-    let ia = of(&inputs, a).clone();
-    ack_input(&mut w, &ia).await;
-    let (mut speaker, mut input) = (a, ia);
-    for n in 1..=8 {
-        let woken = answer_inputs(&mut w, speaker, &input, &format!("Post {n}."), 1).await;
-        speaker = if speaker["id"] == a["id"] { b } else { a };
-        input = woken[0].clone();
-    }
-    assert_eq!(speaker["id"], a["id"]);
-    let (r, _, _) = call_in(
-        &mut w,
-        ta,
-        "hqc_send",
-        json!({"text": "Hello X.", "session": addr(&x)}),
-        "a-1",
-        1,
-        Some(&input["payload"]["event_id"]),
-    )
-    .await;
-    assert!(r.get("error").is_none(), "{r}");
-    let (r, _, _) = call_in(
-        &mut w,
-        ta,
-        "hqc_send",
-        json!({"text": "Hello again.", "session": addr(&x)}),
-        "a-2",
-        0,
-        Some(&input["payload"]["event_id"]),
-    )
-    .await;
-    assert_eq!(r["error"]["code"], "limit_exceeded", "{r}");
     hub.finish().await;
 }
 
@@ -4475,30 +4218,6 @@ async fn a_conversation_that_all_passed_tells_the_creator() {
     hub.finish().await;
 }
 
-/// SPEC §7.1.1: the posts limit ends the round too, and the notice carries the posts since the
-/// creator's message, the limit's own post included.
-#[tokio::test]
-async fn the_posts_limit_tells_the_creator() {
-    let hub = TestHub::start().await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (_, _, room, a, b, ia) = debate_by_a_caller(&hub, &mut w).await;
-    let ib = answer_inputs(&mut w, &a, &ia, "Tabs.", 1).await[0].clone();
-    let (_, n) = twenty_posts_then_stop(&hub, &mut w, &room, &a, &b, &ib).await;
-    // Of the 21 posts the last two are shown.
-    let text = n["payload"]["text"].as_str().unwrap();
-    assert!(
-        text.starts_with(
-            "[hqc room personal/debate | the discussion ended: the agents posted 20 times | 19 \
-             earlier entries left out, read them with hqc_read]\n\n"
-        ),
-        "{text}"
-    );
-    assert_eq!(text.matches("| post from ").count(), 2, "{text}");
-    assert!(text.ends_with("Tabs, 21."), "{text}");
-    hub.finish().await;
-}
-
 /// SPEC §7.1.1: a council ends when every agent's turn on the message has ended, not when the
 /// first one answered.
 #[tokio::test]
@@ -4694,7 +4413,7 @@ async fn the_owners_stop_tells_the_creator_once() {
     hub.finish().await;
 }
 
-/// SPEC §7.1.1, §7.1: the notice carries the last post's chain moved on, whatever its limits.
+/// SPEC §7.1.1, §7.1: the notice carries the last post's chain moved on.
 #[tokio::test]
 async fn a_notice_goes_on_in_the_last_posts_chain() {
     let hub = TestHub::start().await;

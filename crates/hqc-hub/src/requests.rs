@@ -772,9 +772,8 @@ pub async fn expiry_loop(app: AppState) {
 
 // ---------------------------------------------------------------- the user's open requests
 
-/// How far along a chain of asks the waiting sessions are looked for. A chain nests at most
-/// [`crate::peers::MAX_DEPTH`] asks; asks of separate chains can join into a longer line or
-/// a cycle, which this bounds.
+/// How far along a chain of asks the waiting sessions are looked for. Asks of separate chains can
+/// join into a longer line or a cycle, which this bounds.
 const MAX_WAIT_DEPTH: i32 = 8;
 
 #[derive(Debug, sqlx::FromRow)]

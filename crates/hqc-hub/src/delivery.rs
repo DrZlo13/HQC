@@ -391,6 +391,7 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         StartMode::New
     };
     let hub_skills_go = s.runtime == "claude_code";
+    let files = app.config.artifacts.file_limits();
     Ok(SessionStart {
         session_id: s.id,
         mode,
@@ -410,6 +411,10 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         session_token: token,
         legacy_owner_is_worker_owner: true,
         ask_timeout_s: app.config.timing.ask_timeout_s,
+        max_artifact_bytes: Some(files.max_artifact_bytes),
+        max_input_bytes: Some(files.max_input_bytes),
+        publish_max_files: Some(files.publish_max_files as u64),
+        publish_max_unpacked_bytes: Some(files.publish_max_unpacked_bytes),
         permission_mode: s.permission_mode.as_deref().and_then(PermissionMode::parse),
         allow_rules,
         // Every start sends it; the worker forks only while the session has no transcript.

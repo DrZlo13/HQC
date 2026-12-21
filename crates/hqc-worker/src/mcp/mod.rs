@@ -689,6 +689,7 @@ mod tests {
         let folders = attach::Folders {
             workspace: "/w".into(),
             workdir: "/w/sub".into(),
+            limits: Default::default(),
         };
         let home = card::CardHome {
             environment: Arc::new(crate::config::Environment::default_of(&Default::default())),
@@ -747,6 +748,7 @@ mod tests {
         let folders = attach::Folders {
             workspace: "/w".into(),
             workdir: "/w".into(),
+            limits: Default::default(),
         };
         let p = |pid: u32| procs::Proc { pid, start: 1 };
         let (acp, cc) = (Uuid::now_v7(), Uuid::now_v7());
@@ -824,6 +826,7 @@ mod tests {
         let folders = attach::Folders {
             workspace: "/w".into(),
             workdir: "/w".into(),
+            limits: Default::default(),
         };
         let home = card::CardHome {
             environment: Arc::new(crate::config::Environment::default_of(&Default::default())),

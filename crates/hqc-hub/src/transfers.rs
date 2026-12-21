@@ -48,7 +48,7 @@ use hqc_proto::{
     disk::free_bytes,
     event::{Chain, EventKind},
     frame::{
-        transfer_parts, Exported, HubFrame, McpError, ResultBody, TranscriptDrop, TranscriptExport,
+        transfer_parts, Exported, HubFrame, ResultBody, TranscriptDrop, TranscriptExport,
         TranscriptImport, TranscriptSize, TranscriptSizeRequest, WireError, MAX_TRANSFER_BYTES,
         TRANSFER_BYTES_HEADER, TRANSFER_PART_BYTES,
     },
@@ -640,11 +640,6 @@ pub async fn begin(app: &AppState, s: &SessionRow, r: Request) -> ApiResult<Arc<
     let s = db::session(&app.db, s.id)
         .await?
         .ok_or_else(|| moves::unavailable("the session was deleted"))?;
-    // The note to the agent that asked for the move continues its chain, which may be at its
-    // limit: refused before a worker is asked anything, let alone a file goes through the hub.
-    if r.from_agent {
-        move_chain(app, r.turn.clone()).map_err(|e| moves::unavailable(&e.message))?;
-    }
     let plan = check(app, &s, r.to_worker, &r.path, r.project.as_deref()).await?;
     // The folder may have been swapped for a symlink since the owner allowed the agent's move.
     if let Some(d) = r
@@ -1153,12 +1148,6 @@ struct Switched {
     idle: bool,
 }
 
-/// The chain of the note to the agent that asked for the move: the chain of its call, continued
-/// as for a message it sends from that turn; one at its limit is an error.
-fn move_chain(app: &AppState, turn: Option<Chain>) -> Result<Chain, McpError> {
-    crate::peers::next_chain(turn, false, app.config.limits.peer_hops_per_chain)
-}
-
 /// Step 4: the session is the new worker's, in one transaction, with the folder and the project
 /// there when they are new, the line in its feed and the note to its agent. Nothing after the
 /// commit fails the move: from there the new worker holds the only working copy.
@@ -1267,7 +1256,8 @@ async fn switch(
     }
     let address = format!("{}/{slug}", project.slug);
     let chain = if job.from_agent {
-        let c = move_chain(app, job.turn.clone()).map_err(|e| e.message)?;
+        // The chain of the agent's call, continued as for a message it sends from that turn.
+        let c = crate::peers::moved_on(job.turn.clone(), false);
         Some(serde_json::to_value(c).map_err(|e| e.to_string())?)
     } else {
         None

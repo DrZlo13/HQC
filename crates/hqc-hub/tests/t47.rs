@@ -7,7 +7,6 @@
 mod common;
 
 use common::*;
-use hqc_hub::config::Limits;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -317,15 +316,11 @@ async fn refusals_store_and_send_nothing() {
     hub.finish().await;
 }
 
-/// A worktree being made counts as a spawn, the connection keeps reading meanwhile, and
-/// parallel spawns get their own branches.
+/// The connection keeps reading while worktrees are made, and parallel spawns get their own
+/// branches.
 #[tokio::test]
-async fn worktrees_being_made_count_against_the_limits() {
-    let hub = TestHub::start_limited(Limits {
-        spawns_per_hour: 2,
-        ..Default::default()
-    })
-    .await;
+async fn parallel_worktree_spawns_get_their_own_branches() {
+    let hub = TestHub::start().await;
     let (mut w, _, _, token) = setup(&hub).await;
     let isolated = json!({"project": "personal", "prompt": "go", "isolation": "worktree"});
     let (a, b) = (Uuid::now_v7().to_string(), Uuid::now_v7().to_string());
@@ -353,25 +348,17 @@ async fn worktrees_being_made_count_against_the_limits() {
     branches.sort();
     assert_eq!(branches, ["hqc/session-2", "hqc/session-3"]);
 
-    // Both worktrees are still being made: a third spawn is over the limit, and it is
-    // answered while the other two wait.
+    // Both worktrees are still being made: another call is answered while the other two wait.
     let id = w
         .send(
             "mcp.call",
-            call(
-                &token,
-                &Uuid::now_v7().to_string(),
-                json!({"project": "personal", "prompt": "go"}),
-            ),
+            json!({"request_id": Uuid::now_v7().to_string(), "session_token": token,
+                   "tool": "hqc_list_sessions", "args": {}}),
         )
         .await;
     let f = w.expect("mcp.result").await;
     assert_eq!(f["id"], id.as_str());
-    assert_eq!(f["payload"]["error"]["code"], "limit_exceeded", "{f}");
-    assert!(f["payload"]["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("hour"));
+    assert!(f["payload"].get("error").is_none(), "{f}");
 
     // The worker answers both; each call gets its session.
     for c in &creates {

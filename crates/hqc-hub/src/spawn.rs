@@ -11,11 +11,8 @@
 //!   queue of the new one, so it starts its first turn and the new agent knows whom to
 //!   answer with `hqc_send`. The chain of the caller's turn goes on (`hops` + 1).
 //! - The result is `{address}` at once; the turn runs on its own.
-//! - Limits (SPEC §20, `Limits::spawns_per_chain`, `Limits::spawns_per_hour`): sessions
-//!   spawned in one chain and per owner in the last hour; over them `limit_exceeded`. The
-//!   prompt counts as a peer message ([`peers::admit`]). The count and the creation hold the
-//!   owner's lock ([`AppState::owner_lock`]), so parallel calls cannot pass the check
-//!   together.
+//! - The repeat check and the creation hold the owner's lock ([`AppState::owner_lock`]), so a
+//!   call that comes in twice in parallel creates the session once.
 //! - The new session runs in the caller's mode, `allow_all` lowered to `auto` (SPEC 0.349,
 //!   [`child_mode`]); `hqc_spawn` has no argument for the mode.
 //! - Once per `request_id` (SPEC §5.2): the session's id and the message's `event_id` are
@@ -25,7 +22,7 @@
 //!   `branch` is given. The worktree's id is derived from the call too. The call waits until
 //!   the worker made it ([`Answer::Wait`]), then creates the session there and also returns
 //!   the worktree's path and branch. A failed worktree fails the call with the worker's reason
-//!   and leaves neither a session nor the record. A worktree being made counts as a spawn.
+//!   and leaves neither a session nor the record.
 //!   `base` (SPEC 0.265): the new branch starts there instead of the origin's `HEAD`.
 //! - `POST /api/projects/{id}/sessions` with `isolation: "worktree"` (SPEC 0.265,
 //!   [`isolated_session`]): the owner's new session in such a worktree, by the same steps; the
@@ -33,13 +30,12 @@
 //! - `hqc_room(project, workspace?, title?, mode?, agents, message)`: a room (SPEC §7.1.1) by
 //!   [`api::new_room`], the path of `POST /api/projects/{id}/rooms`, and `message` as its first
 //!   message from the caller, a `peer.message` that [`peers::into_room`] hands to the room's
-//!   agents (the first in a conversation, each in a council). Its limits, its id derived from the
-//!   call and its repeats are `hqc_spawn`'s; the room's agents count as spawns, one each, in the
-//!   limits (their `spawn_chain_id` is the caller's chain), the room itself does not (its
-//!   `spawned_by` is the caller); the agents' sessions are the room's and run in the caller's mode as a spawned session does. An agent's model or provider
+//!   agents (the first in a conversation, each in a council). Its id derived from the call and its
+//!   repeats are `hqc_spawn`'s; its `spawned_by` is the caller; the agents' sessions are the
+//!   room's and run in the caller's mode as a spawned session does. An agent's model or provider
 //!   is chosen as `hqc_spawn` chooses it.
-//! - [`create_idle`]: the new session of `hqc_trigger` (SPEC 0.354), checked, counted and created
-//!   as a spawned one, which nothing starts until its trigger wakes it.
+//! - [`create_idle`]: the new session of `hqc_trigger` (SPEC 0.354), checked and created as a
+//!   spawned one, which nothing starts until its trigger wakes it.
 
 use std::time::Duration;
 
@@ -139,7 +135,7 @@ pub async fn spawn(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<A
         None => {}
     }
     if !isolated {
-        let s = create(app, caller, id, &chain, &a, None).await?;
+        let s = create(app, caller, id, &a, None).await?;
         return started(app, caller, c, &a, &s, &chain)
             .await
             .map(Answer::Now);
@@ -148,9 +144,9 @@ pub async fn spawn(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<A
     // `workspace.create` on the connection the call came by.
     let (app, caller, c) = (app.clone(), caller.clone(), c.clone());
     Ok(Answer::Wait(Box::pin(async move {
-        let ws = worktree(&app, &caller, &c, &chain, &a).await?;
+        let ws = worktree(&app, &caller, &c, &a).await?;
         let ws = ready(&app, ws).await.map_err(api_error)?;
-        let s = create(&app, &caller, id, &chain, &a, Some(&ws)).await?;
+        let s = create(&app, &caller, id, &a, Some(&ws)).await?;
         started(&app, &caller, &c, &a, &s, &chain).await.map(Some)
     })))
 }
@@ -198,32 +194,25 @@ fn child_mode(caller: &SessionRow) -> PermissionMode {
     peers::session_mode(caller).min(PermissionMode::Auto)
 }
 
-/// Checks the arguments and the limits, then creates the session `id` in `chain`; in the
-/// worktree `ws` (T47) the limits were checked when it was made.
+/// Checks the arguments, then creates the session `id`; in the worktree `ws` (T47) when given.
 async fn create(
     app: &AppState,
     caller: &SessionRow,
     id: Uuid,
-    chain: &Chain,
     a: &SpawnArgs,
     ws: Option<&db::WorkspaceRow>,
 ) -> Result<SessionRow, McpError> {
-    let chain_id = chain.chain_id;
     let project = project(app, caller, a).await?;
     let workspace_id = match (ws, a.workspace.as_deref()) {
         (Some(ws), _) => Some(ws.id),
         (None, Some(w)) => Some(workspace(app, &project, w).await?),
         (None, None) => None,
     };
-    // Held until the session is created: the next spawn of the owner counts it.
+    // Held until the session is created: a repeat of the call in parallel waits for it.
     let _lock = app.owner_lock("spawn", caller.owner_id).await;
     if let Some(s) = db::session(&app.db, id).await.map_err(internal)? {
         // The same call ran meanwhile (a repeat that came in parallel).
         return Ok(s);
-    }
-    if ws.is_none() {
-        limits(app, caller.owner_id, chain_id, 1).await?;
-        peers::admit(app, caller, chain).await?;
     }
     let runtime = runtime_of(a.runtime.as_deref(), a.provider.is_some())?;
     let (model, provider_id) = match runtime {
@@ -250,11 +239,7 @@ async fn create(
         &project,
         Child {
             req,
-            spawn: db::Spawn {
-                id,
-                by: caller.id,
-                chain_id,
-            },
+            spawn: db::Spawn { id, by: caller.id },
             number,
             start: true,
         },
@@ -263,17 +248,15 @@ async fn create(
 }
 
 /// A Claude Code session of the caller's owner that nothing starts (SPEC 0.354, `hqc_trigger`):
-/// `id` in `chain`, titled `title`, in `project` (slug or id) and its `workspace` (id, label or
+/// `id`, titled `title`, in `project` (slug or id) and its `workspace` (id, label or
 /// path; the project's default when absent), with the caller's model and in its mode
 /// ([`child_mode`]). Refused before it is made when the worker of that workspace does not run
-/// triggers ([`crate::triggers::can_run`]). Checked and counted as a spawn (SPEC §20); its agent
-/// starts on its first input. A session `id` already there (a repeated call) is returned as it
-/// is.
+/// triggers ([`crate::triggers::can_run`]). Its agent starts on its first input. A session `id`
+/// already there (a repeated call) is returned as it is.
 pub(crate) async fn create_idle(
     app: &AppState,
     caller: &SessionRow,
     id: Uuid,
-    chain: &Chain,
     project: &str,
     workspace: Option<&str>,
     title: &str,
@@ -295,7 +278,6 @@ pub(crate) async fn create_idle(
     if let Some(s) = db::session(&app.db, id).await.map_err(internal)? {
         return Ok(s);
     }
-    limits(app, caller.owner_id, chain.chain_id, 1).await?;
     let (model, provider_id) = model_of(app, caller, None, None).await?;
     let req = CreateSessionRequest {
         model,
@@ -310,11 +292,7 @@ pub(crate) async fn create_idle(
         &project,
         Child {
             req,
-            spawn: db::Spawn {
-                id,
-                by: caller.id,
-                chain_id: chain.chain_id,
-            },
+            spawn: db::Spawn { id, by: caller.id },
             number: None,
             start: false,
         },
@@ -499,19 +477,18 @@ pub async fn room(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         // call got that far.
         Some(s) if s.owner_id == caller.owner_id => s,
         Some(_) => return Err(internal(format!("session {id} is not the caller's"))),
-        None => create_room(app, caller, id, &chain, &a, mode).await?,
+        None => create_room(app, caller, id, &a, mode).await?,
     };
     posted(app, caller, c, &a.message, &room, &chain)
         .await
         .map(Answer::Now)
 }
 
-/// Checks the arguments and the limits, then creates the room `id` in `chain` and its agents.
+/// Checks the arguments, then creates the room `id` and its agents.
 async fn create_room(
     app: &AppState,
     caller: &SessionRow,
     id: Uuid,
-    chain: &Chain,
     a: &RoomArgs,
     mode: RoomMode,
 ) -> Result<SessionRow, McpError> {
@@ -520,14 +497,12 @@ async fn create_room(
         Some(w) => Some(workspace(app, &project, w).await?),
         None => None,
     };
-    // Held until the room is created: the next spawn of the owner counts it.
+    // Held until the room is created: a repeat of the call in parallel waits for it.
     let _lock = app.owner_lock("spawn", caller.owner_id).await;
     if let Some(s) = db::session(&app.db, id).await.map_err(internal)? {
         // The same call ran meanwhile (a repeat that came in parallel).
         return Ok(s);
     }
-    limits(app, caller.owner_id, chain.chain_id, a.agents.len() as i64).await?;
-    peers::admit(app, caller, chain).await?;
     let mut agents = Vec::new();
     for x in &a.agents {
         let runtime = runtime_of(x.runtime.as_deref(), x.provider.is_some())?;
@@ -553,11 +528,7 @@ async fn create_room(
         permission_mode: Some(child_mode(caller)),
         agents,
     };
-    let spawn = db::Spawn {
-        id,
-        by: caller.id,
-        chain_id: chain.chain_id,
-    };
+    let spawn = db::Spawn { id, by: caller.id };
     api::new_room(app, caller.owner_id, &project, &req, Some(spawn))
         .await
         .map_err(api_error)
@@ -587,7 +558,6 @@ async fn worktree(
     app: &AppState,
     caller: &SessionRow,
     c: &McpCall,
-    chain: &Chain,
     a: &SpawnArgs,
 ) -> Result<Uuid, McpError> {
     let id = once_id(WORKTREE, caller.id, &c.request_id);
@@ -627,7 +597,7 @@ async fn worktree(
         ..CreateSessionRequest::default()
     };
     api::check_runtime(&worker, &runtime).map_err(api_error)?;
-    // Held until the worktree is stored: the next spawn of the owner counts it.
+    // Held until the worktree is stored: a repeat of the call in parallel waits for it.
     let _lock = app.owner_lock("spawn", caller.owner_id).await;
     if db::workspace(&app.db, id)
         .await
@@ -636,8 +606,6 @@ async fn worktree(
     {
         return Ok(id);
     }
-    limits(app, caller.owner_id, chain.chain_id, 1).await?;
-    peers::admit(app, caller, chain).await?;
     let branch = match a.branch.as_deref().map(str::trim) {
         Some(b) => b.to_string(),
         None => default_branch(app, project.id).await.map_err(internal)?,
@@ -851,41 +819,6 @@ async fn workspace(app: &AppState, project: &db::ProjectRow, w: &str) -> Result<
                 format!("no workspace {w} in project {}", project.slug),
             )
         })
-}
-
-/// The spawn limits of SPEC §20 for a call that creates `n` sessions. A worktree a spawn is
-/// waiting for counts like its session (T47), in every chain of the owner for the seconds it
-/// takes.
-async fn limits(app: &AppState, owner: Uuid, chain_id: Uuid, n: i64) -> Result<(), McpError> {
-    let (per_chain, per_hour) = (
-        app.config.limits.spawns_per_chain,
-        app.config.limits.spawns_per_hour,
-    );
-    let (in_chain, last_hour, making): (i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE spawn_chain_id = $2),
-                count(*) FILTER (WHERE created_at > now() - interval '1 hour'),
-                (SELECT count(*) FROM workspaces
-                 WHERE owner_id = $1 AND ephemeral AND state = 'creating')
-         FROM sessions WHERE owner_id = $1 AND spawn_chain_id IS NOT NULL",
-    )
-    .bind(owner)
-    .bind(chain_id)
-    .fetch_one(&app.db)
-    .await
-    .map_err(internal)?;
-    if in_chain + making + n > per_chain {
-        return Err(err(
-            error_code::LIMIT_EXCEEDED,
-            format!("one chain spawns at most {per_chain} sessions; a person has to continue it"),
-        ));
-    }
-    if last_hour + making + n > per_hour {
-        return Err(err(
-            error_code::LIMIT_EXCEEDED,
-            format!("at most {per_hour} sessions are spawned per hour; try again later"),
-        ));
-    }
-    Ok(())
 }
 
 /// An error of the session creation path as the tool's error.

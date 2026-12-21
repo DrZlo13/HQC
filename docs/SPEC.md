@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.377, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
+Version 0.378, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -9983,6 +9983,10 @@ downloaded again, whatever link the next view gets; its record may take another 
 event naming another kind makes the client ask the hub again, as before. A file's "Download" and a
 text opened in a new tab are not kept; a failure of the browser's storage leaves the client
 downloading as before. They leave the device as the copies of the history do (§6, since 0.240).
+Since 0.378 what an attachment did not get (its record, link or bytes: the hub restarted, the
+network was gone) is asked for again when the client's socket opens, in the feed and in the viewer;
+until then it shows as one that failed to load. A player comes back at its position, not playing.
+What an `<iframe>` loaded is not asked for again: the client sees the page's link fail, not the page.
 Since 0.275, in a web app started from an iPhone's home screen (`navigator.standalone`), which
 downloads nothing (the page a download opens stays blank), "Download" on a card and in the viewer
 loads the file, with "Downloading <name>…" under the feed meanwhile, and hands it to the system's
@@ -11893,6 +11897,11 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.377 → 0.378 (attachments that failed to load while the hub was away load when it is back)
+An image looked at while the hub was being replaced by a new version showed as a file card, with
+"Open" and "Download", until the page was reloaded: the proxy answered `404` for its link, and one
+failure was final. §12: what an attachment did not get is asked for again when the client's socket
+opens. Only the client changes.
 ### 0.376 → 0.377 (a run's images as thumbnails on its line, turned through in the viewer; arguments without the outer braces)
 Owner's request: he opened runs of calls only to look at the images the agent looked at, each run,
 then the row, then the image, one at a time. §6: the images of a call are thumbnails one line high

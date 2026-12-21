@@ -85,6 +85,12 @@ pub enum AdapterEvent {
     /// (SPEC §17.3), and a move tells the agent how many it stopped (SPEC §5.3). Reported when
     /// it changes.
     BackgroundTasks(u32),
+    /// Every subagent and background task of [`AdapterEvent::Subagents`] and
+    /// [`AdapterEvent::BackgroundTasks`] has its long-run notes off, and there is one (Claude
+    /// Code: the owner's switch of each row, SPEC §8.1); sent as
+    /// `session.state.background_quiet`. Reported when it changes. A runtime without such notes
+    /// never sends it.
+    BackgroundQuiet(bool),
     /// The output tokens per second the agent and its subagents spent over the last 20 s
     /// (Claude Code: the main agent's response while it streams, made exact by its
     /// `message_delta`; a subagent's response when its transcript line is written), every 2 s

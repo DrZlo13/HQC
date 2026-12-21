@@ -79,13 +79,29 @@ export function reopenedSession(app: AppState, projectId: string): string | unde
 
 /** Which group of "State" a session is in: it waits for the user (a request or an
  *  error to retry), works (a turn, queued input, a subagent or a background task still at
- *  work after the turn ended, VS Code busy with it) or is free. */
+ *  work after the turn ended unless all of it has its long-run notes off, VS Code busy with it)
+ *  or is free. */
 export type Bucket = 'wait' | 'run' | 'idle';
 
-/** The turn ended and a background subagent or task still works: the session counts as
- *  working. */
-export function atWorkAfterTurn(s: Pick<SessionInfo, 'state' | 'subagents' | 'background_tasks'>): boolean {
+/** The turn ended and the agent's process still runs a background subagent or task, also one
+ *  whose long-run notes the owner turned off: pausing or removing the session stops that work. */
+export function processBusyAfterTurn(s: Pick<SessionInfo, 'state' | 'subagents' | 'background_tasks'>): boolean {
   return s.state === 'idle' && ((s.subagents ?? 0) > 0 || (s.background_tasks ?? 0) > 0);
+}
+
+/** The session is shown working after its turn ([`processBusyAfterTurn`]) unless all of that
+ *  work has its long-run notes off (`background_quiet`): the owner muted it, so it need not be
+ *  watched and the session is shown Idle. Work without such notes (a Monitor) keeps it working. */
+export function atWorkAfterTurn(
+  s: Pick<SessionInfo, 'state' | 'subagents' | 'background_tasks' | 'background_quiet'>,
+): boolean {
+  return processBusyAfterTurn(s) && !s.background_quiet;
+}
+
+/** The subagent count a session's row and its chat header show: none while the session is shown
+ *  Idle with all its background work muted ([`atWorkAfterTurn`]). */
+export function shownSubagents(s: Pick<SessionInfo, 'state' | 'subagents' | 'background_quiet'>): number | undefined {
+  return s.state === 'idle' && s.background_quiet ? undefined : s.subagents;
 }
 
 /** Whether the session's unread events count in the shared marks (the project bar's dot, the
@@ -117,16 +133,17 @@ export function pausingAfterTurn(s: Pick<SessionInfo, 'state' | 'paused_at'>): b
 
 /** "Pause" (SPEC §17.3), in the chat header and in the list's menu: offered while the agent
  *  works — a turn runs, input is queued, it waits on a request, or its turn has ended while a
- *  background subagent or task still works (`atWorkAfterTurn`, shown as Running) — not for one
- *  shown Idle, with nothing at work, whose agent is already free to unload; not for one paused
- *  already, an archived or a service session, nor a room, which has no pause of its own. */
+ *  background subagent or task still runs ([`processBusyAfterTurn`], also when all of it is
+ *  muted and the session is shown Idle) — not for one with nothing running, whose agent is
+ *  already free to unload; not for one paused already, an archived or a service session, nor a
+ *  room, which has no pause of its own. */
 export function canPause(s: SessionInfo): boolean {
   return (
     !s.archived &&
     !s.system &&
     !s.room_mode &&
     !s.paused_at &&
-    (s.state === 'running' || s.state === 'waiting' || s.state === 'queued' || atWorkAfterTurn(s))
+    (s.state === 'running' || s.state === 'waiting' || s.state === 'queued' || processBusyAfterTurn(s))
   );
 }
 
@@ -173,7 +190,8 @@ export function subLabel(s: SessionInfo): string {
       t = 'Archived';
       break;
     case 'idle':
-      // Running, as its group, while a background subagent or task works.
+      // Running, as its group, while a background subagent or task works, unless all of it has
+      // its long-run notes off.
       t = atWorkAfterTurn(s) ? 'Running' : 'Idle';
       break;
     default:

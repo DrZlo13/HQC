@@ -743,6 +743,7 @@ export class AppState {
         approver_for: s.approver_for !== undefined ? s.approver_for : known.approver_for,
         subagents: s.subagents,
         background_tasks: s.background_tasks,
+        background_quiet: s.background_quiet,
         output_per_s: s.output_per_s,
         foreground_calls: s.foreground_calls,
         activity: s.activity,

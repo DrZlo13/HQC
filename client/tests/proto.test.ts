@@ -255,6 +255,10 @@ describe('examples/wire', () => {
     expect(s.background_tasks).toBe(1);
     expect(sys.background_tasks).toBeUndefined();
     expect(one.type === 'session.summary' && one.session.background_tasks).toBe(1);
+    // SPEC 0.374: every subagent and task has its long-run notes off, in the session and its summary.
+    expect(s.background_quiet).toBe(true);
+    expect(sys.background_quiet).toBeUndefined();
+    expect(one.type === 'session.summary' && one.session.background_quiet).toBe(true);
     // SPEC 0.125: the calls the agent runs in the foreground, in the session and its summary.
     expect(s.foreground_calls).toEqual(['toolu_01FoCFY4DmUbVxXAembc44PX']);
     expect(sys.foreground_calls).toBeUndefined();

@@ -157,6 +157,10 @@ pub struct SessionSummary {
     /// agent now; absent — 0.
     #[serde(default, skip_serializing_if = "crate::frame::is_zero")]
     pub background_tasks: u32,
+    /// As in the session object (SPEC 0.374): every subagent and background task has its
+    /// long-run notes off; absent — false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_quiet: bool,
     /// As in the session object: the output tokens per second of the agent and its
     /// subagents; absent — 0.
     #[serde(default, skip_serializing_if = "crate::frame::is_zero")]

@@ -99,6 +99,10 @@ pub struct Inner {
     /// Session -> the calls its agent runs in the foreground, as its worker last reported
     /// them (`session.state.foreground_calls`), unless none ([`AppState::foreground_calls`]).
     foreground_calls: Mutex<HashMap<Uuid, Vec<String>>>,
+    /// Sessions whose agent's subagents and background tasks all have their long-run notes off,
+    /// as their worker last reported it (`session.state.background_quiet`)
+    /// ([`AppState::background_quiet`]).
+    background_quiet: Mutex<std::collections::HashSet<Uuid>>,
     /// Session -> what its agent waits on, as its worker last reported it
     /// (`session.state.activity`), until the turn ends ([`AppState::activity`]).
     activity: Mutex<HashMap<Uuid, hqc_proto::frame::Activity>>,
@@ -282,6 +286,7 @@ impl AppState {
             live_agents: Mutex::default(),
             token_rates: Mutex::default(),
             foreground_calls: Mutex::default(),
+            background_quiet: Mutex::default(),
             activity: Mutex::default(),
             agent_cwd: Mutex::default(),
             agent_options: Mutex::default(),
@@ -504,6 +509,28 @@ impl AppState {
     /// restarted, or the session was deleted.
     pub fn drop_foreground_calls(&self, session_id: Uuid) {
         self.foreground_calls.lock().unwrap().remove(&session_id);
+    }
+
+    /// The session's work has all its long-run notes off, as its worker reported it in
+    /// `session.state`. In memory: a worker that comes back reports it again.
+    pub fn set_background_quiet(&self, session_id: Uuid, quiet: bool) {
+        let mut all = self.background_quiet.lock().unwrap();
+        if quiet {
+            all.insert(session_id);
+        } else {
+            all.remove(&session_id);
+        }
+    }
+
+    /// The session's agent runs no background work any more: its process stopped, its worker
+    /// restarted, or the session was deleted.
+    pub fn drop_background_quiet(&self, session_id: Uuid) {
+        self.set_background_quiet(session_id, false);
+    }
+
+    /// Whether the session's background work has all its long-run notes off.
+    pub fn background_quiet(&self, session_id: Uuid) -> bool {
+        self.background_quiet.lock().unwrap().contains(&session_id)
     }
 
     /// The calls the session's agent runs in the foreground now, by `call_id`.

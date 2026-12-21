@@ -241,8 +241,9 @@ enum NotificationScript {
           };
 
           // A session's state as the client's header pill words it (ui/Chat.tsx StatePill): Running
-          // also while a subagent or a background task works after the turn (ui/sessions.ts
-          // atWorkAfterTurn); waiting for permission while it has an open permission request.
+          // also while a subagent or a background task works after the turn, unless all of it has
+          // its long-run notes off (ui/sessions.ts atWorkAfterTurn); waiting for permission while it
+          // has an open permission request.
           const STATE_LABELS = new Map([
             ['archived', 'Archived'],
             ['locked_vscode', 'In VS Code'],
@@ -259,7 +260,7 @@ enum NotificationScript {
               return s.held_by && s.held_by.entrypoint !== 'claude-vscode' ? 'In Claude Code' : 'In VS Code';
             }
             if (s.state === 'waiting' && asking.has(s.session_id)) return 'Waiting for permission';
-            if (s.state === 'idle' && ((s.subagents || 0) > 0 || (s.background_tasks || 0) > 0)) return 'Running';
+            if (s.state === 'idle' && ((s.subagents || 0) > 0 || (s.background_tasks || 0) > 0) && !s.background_quiet) return 'Running';
             return STATE_LABELS.get(s.state) || 'Unknown';
           };
 

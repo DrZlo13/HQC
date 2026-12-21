@@ -1722,6 +1722,8 @@ export interface SessionSummary {
   subagents?: number;
   /** Background tasks the runtime lists for the agent now; absent is 0. */
   background_tasks?: number;
+  /** Every subagent and background task has its long-run notes off; absent is false. */
+  background_quiet?: boolean;
   /** Output tokens per second of the agent and its subagents; absent is 0. */
   output_per_s?: number;
   /** Calls the agent runs in the foreground now and can move to the background; absent: none. */
@@ -1857,6 +1859,7 @@ export function parseSummary(v: unknown): SessionSummary {
     approver_for: optNum(s, 'approver_for'),
     subagents: optNum(s, 'subagents'),
     background_tasks: optNum(s, 'background_tasks'),
+    background_quiet: optBool(s, 'background_quiet'),
     output_per_s: optNum(s, 'output_per_s'),
     foreground_calls: optStrArr(s, 'foreground_calls'),
     activity: optActivity(s),
@@ -2116,6 +2119,9 @@ export interface SessionInfo {
   /** Background tasks the runtime lists for the agent now (its own and its subagents'
    *  commands, monitors, background subagents), as its worker last reported; absent is 0. */
   background_tasks?: number;
+  /** Every subagent and background task has its long-run notes off, as its worker last reported;
+   *  absent is false. */
+  background_quiet?: boolean;
   /** Output tokens per second of the agent and its subagents, as its worker last sent them;
    *  absent is 0. */
   output_per_s?: number;
@@ -2444,6 +2450,7 @@ export function parseSessionInfo(v: unknown): SessionInfo {
     approver_for: optNum(o, 'approver_for'),
     subagents: optNum(o, 'subagents'),
     background_tasks: optNum(o, 'background_tasks'),
+    background_quiet: optBool(o, 'background_quiet'),
     output_per_s: optNum(o, 'output_per_s'),
     foreground_calls: optStrArr(o, 'foreground_calls'),
     activity: optActivity(o),

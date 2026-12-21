@@ -316,6 +316,7 @@ async fn build(
                     .and_then(PermissionMode::parse),
                 subagents: s.subagents.max(0) as u32,
                 background_tasks: s.background_tasks.max(0) as u32,
+                background_quiet: app.background_quiet(s.id),
                 output_per_s: app.token_rate(s.id),
                 foreground_calls: app.foreground_calls(s.id),
                 activity: app.activity(s.id),

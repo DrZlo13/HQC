@@ -300,6 +300,11 @@ async fn session_in_a_turn(
     assert_eq!(s, 201, "{v}");
     let sid = v["id"].as_str().unwrap().to_string();
     ack_start(w, &sid).await;
+    // The hub reads a worker's frames in order: once this event is acked, the start's ack has
+    // been handled, and the delivery it kicks has run, so an input stored from here on is not
+    // handed by it.
+    w.event(agent_event(&sid, "status", json!({"state": "running"})))
+        .await;
     sqlx::query("UPDATE sessions SET turn_open = true WHERE id = $1")
         .bind(sid.parse::<uuid::Uuid>().unwrap())
         .execute(&hub.app.db)

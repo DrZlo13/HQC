@@ -95,8 +95,8 @@ impl Drop for Live {
 }
 
 /// A transcript the live process wrote before its `/clear`, in [`OwnRecords`] up to its
-/// length at the switch (`until`) until the process ends: the mirror may read what it wrote
-/// there last only after the switch.
+/// length at the switch (`until`): the mirror may read what it wrote there last only after
+/// the switch.
 struct Earlier(Arc<OwnRecords>, Uuid);
 
 impl Earlier {
@@ -2021,6 +2021,10 @@ async fn monitor(
     let info = exited.wait_for(Option::is_some).await.ok().and_then(|i| *i);
     // The process wrote its last record: the mirror may treat what follows as another
     // writer's.
+    if let Some(p) = io.transcript() {
+        let until = tokio::fs::metadata(p).await.map_or(0, |m| m.len());
+        io.own.ended(live.1, until);
+    }
     drop(live);
     drop(earlier);
     drop(clearing);

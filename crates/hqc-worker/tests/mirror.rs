@@ -428,3 +428,56 @@ async fn holder_releases_the_session() {
     assert_eq!(holder_report(&mut c).await, Value::Null);
     w.stop().await;
 }
+
+/// What an agent wrote right before the worker's shutdown (`/compact`, a command record that
+/// stream-json does not name) is read before the worker ends, while it is known as the agent's:
+/// the next worker does not send it as someone else's message.
+#[tokio::test]
+async fn an_input_written_right_before_shutdown_is_not_sent_after_it() {
+    let mut env = Env::with_mirror();
+    let (projects, own) = env.mirror.clone().unwrap();
+    let file = write_transcript(&env);
+    let runtime: Uuid = RUNTIME.parse().unwrap();
+    let ws = env.workspace().display().to_string();
+    let mut hub = FakeHub::start().await;
+    let adapters = FakeAdapters::new();
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    assert_eq!(mirror_set(&mut c, &ws, true).await["type"], "ack");
+    for _ in 0..6 {
+        let f = c.expect("mirror.event").await;
+        c.send(json!({"id": f["id"], "type": "ack",
+            "payload": {"event_id": f["payload"]["event"]["event_id"], "seq": 1}}))
+            .await;
+    }
+
+    own.begin(runtime, None);
+    own.sent(runtime, "/compact");
+    let line = json!({"parentUuid": null, "isSidechain": false, "type": "user",
+        "uuid": Uuid::new_v4(), "timestamp": "2026-12-21T21:04:21.784Z", "cwd": ws,
+        "sessionId": RUNTIME, "message": {"role": "user", "content":
+            "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"}});
+    // No poll between the record and the shutdown.
+    w.shutdown.cancel();
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(&file).unwrap() + &line.to_string() + "\n",
+    )
+    .unwrap();
+    own.ended(runtime, std::fs::metadata(&file).unwrap().len());
+    own.end(runtime, None);
+    w.stop().await;
+
+    // The next worker: the same files, a registry that knows nothing.
+    env.mirror = Some((projects, Default::default()));
+    let w = start_worker(&env, &hub.url(), &FakeAdapters::new());
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    assert_eq!(mirror_set(&mut c, &ws, true).await["type"], "ack");
+    assert!(c
+        .maybe("mirror.event", Duration::from_millis(400))
+        .await
+        .is_none());
+    w.stop().await;
+}

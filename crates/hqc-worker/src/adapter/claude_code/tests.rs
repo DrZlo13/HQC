@@ -12817,6 +12817,13 @@ async fn after_clear_the_process_writes_the_new_transcript() {
     assert!(own.claim(new, Uuid::new_v4(), Some("next")));
     a.kill().await.unwrap();
     assert!(!own.is_live(new));
+    // What it wrote in either stays its own after its end, what is added later does not.
+    for session in [old, new] {
+        let t = super::paths::transcript_path(config.path(), &workdir, &session);
+        let len = std::fs::metadata(&t).unwrap().len();
+        assert!(own.of_own_process(session, len));
+        assert!(!own.of_own_process(session, len + 1));
+    }
 }
 
 /// From `conversation_reset` until the `init` that names the new transcript the folder of the

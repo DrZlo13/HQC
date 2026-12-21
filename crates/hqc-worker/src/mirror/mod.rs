@@ -22,7 +22,7 @@
 //! stream-json does not repeat; and a slash command's output ([`map::is_local_command`]) or a
 //! compaction's summary ([`map::is_compact_summary`]) then: only the adapter writes that
 //! process's stdin, and the adapter reported the compaction; these also in a transcript the
-//! process wrote before its `/clear` ([`OwnRecords::of_live_process`]). A transcript the
+//! process wrote before its `/clear` or its end ([`OwnRecords::of_own_process`]). A transcript the
 //! mirror has not read yet waits while a process of the worker has cleared its conversation in
 //! that folder and not named the new transcript ([`OwnRecords::is_clearing`]): the CLI begins
 //! that one before it names it. Any other main-chain record is someone else's:
@@ -588,10 +588,9 @@ impl Mirror {
             // has another uuid; the record is the CLI's own, not another writer's. So is a
             // message typed during a turn: only the adapter writes that process's stdin, and
             // the hub has the input already; and a goal record, which the adapter's meter read
-            // from the transcript and reported (SPEC 0.218). Also in a transcript that process
-            // wrote before its `/clear`: what it wrote there last may be read only after the
-            // switch.
-            let reported = self.own.of_live_process(runtime, end)
+            // from the transcript and reported (SPEC 0.218). Also in what that process wrote
+            // before its `/clear` or its end, which may be read only after it.
+            let reported = self.own.of_own_process(runtime, end)
                 && (map::is_task_notification(&rec)
                     || map::is_queued_prompt(&rec)
                     || map::is_local_command(&rec)
@@ -879,7 +878,10 @@ pub struct MirrorHandle {
 }
 
 /// The mirror task: a poll every `every` and right after `mirror.set`; events go to the
-/// outbox, foreign writers and holders to the supervisor.
+/// outbox, foreign writers and holders to the supervisor. The commands end, and `stop`
+/// comes, once the agents are down: one more poll then reads what they wrote last, while
+/// [`OwnRecords`] still knows it as theirs; the next worker would take it for another
+/// writer's.
 pub async fn run(
     mut mirror: Mirror,
     mut cmds: mpsc::UnboundedReceiver<MirrorCmd>,
@@ -890,9 +892,10 @@ pub async fn run(
 ) {
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
+    let mut last = false;
+    while !last {
         tokio::select! {
-            _ = stop.cancelled() => break,
+            _ = stop.cancelled() => last = true,
             c = cmds.recv() => match c {
                 Some(MirrorCmd::Set { path, enabled, since }) => mirror.set(path, enabled, since),
                 Some(MirrorCmd::Defer { runtime_session_id }) => {
@@ -937,7 +940,7 @@ pub async fn run(
                     let _ = reply.send(mirror.forget(&path));
                     continue;
                 }
-                None => break,
+                None => last = true,
             },
             _ = tick.tick() => {}
         }

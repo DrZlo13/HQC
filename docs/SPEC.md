@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.375, 2026-12-21. Status: the architecture agreed after six reviews and a survey of
+Version 0.376, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7972,8 +7972,8 @@ as their `origin_runtime` (a fork before one of them cuts the old transcript, §
 own next start of the agent resumes it, and from that line on the records the process reads and
 the inputs it writes go to the registry of own records (§9.2) under the new id, which is live,
 while the old one is not; a holder or another writer of the new transcript releases the session
-(§9.3); the transcript the title is read from (below) is the new one. The old transcript stays
-the process's own until the process ends, so that what the process wrote there last and the
+(§9.3); the transcript the title is read from (below) is the new one. What the process
+wrote in the old transcript stays its own, so that what it wrote there last and the
 mirror reads only after the switch (the output of `/cost` right before `/clear`) is not taken
 for another writer's (§9.2). The CLI writes the new transcript before that `init` (`w1-clear`:
 its first records 12 ms after `conversation_reset` and about 70 ms before `init` on stdout):
@@ -9234,11 +9234,15 @@ process's stdin. Its `timestamp` counts for the first pass's `since_ts` like any
 0.162 the same holds, while the session's hqc process is alive, for a `system` `local_command`
 record (§9.1), which stream-json does not carry, and for a compaction's summary: only hqc writes
 that process's stdin, and the adapter reported the compaction. These four kinds of record are
-own also in a transcript the process wrote before its `/clear` (§8.1), until the process ends:
+own also in a transcript the process wrote before its `/clear` (§8.1):
 the hub has moved the session to the new transcript, and such a record of the old one, read
 after the switch, would make it import the old one as a session of someone else's. Only the
 records within the old transcript's length at the switch are: the CLI no longer writes it, and
-what is added later is another writer's (`--resume` of the old id, `w2-resume-old`). Since 0.162 a
+what is added later is another writer's (`--resume` of the old id, `w2-resume-old`). Since 0.376
+they are own also once the process has ended, within the transcript's length at its end, and a
+worker that shuts down reads the transcripts once more after its agents are down: the registry
+is in memory only, and the next worker would take the last records, such as `/compact`, for
+another writer's. A worker that is killed or crashes reads nothing. Since 0.162 a
 transcript the mirror has not read yet waits while a process of this worker in its folder has
 cleared its conversation (`/clear`, §8.1) and not named the new transcript: the CLI writes that
 one first, and in the gap the mirror took it for a session of someone else's and imported it
@@ -11878,6 +11882,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.375 → 0.376 (a command sent right before a worker's restart is not shown twice)
+Claude Code writes `/compact` into the transcript only when the compaction is over, and the mirror
+reads transcripts every 2 s; a worker stopped in between forgot that the command was its own, and
+the next one sent it to the feed as a second "/compact" with the line "Compacted". §9.2: a worker
+that shuts down reads the transcripts once more after its agents are down, and what an agent's
+process wrote stays its own after the process ends (before, "Compacted" could come also when the
+process ended without a restart of the worker). A worker that is killed or crashes can still do it.
 ### 0.374 → 0.375 (Opus 5.6 and Sonnet 5.6 in the model menus)
 §6 client layout: the versions of the model menus have Opus 5.6 (`claude-opus-5-6`) and Sonnet 5.6
 (`claude-sonnet-5-6`) first of their families; checked on 2026-12-21 to answer as themselves on a

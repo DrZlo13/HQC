@@ -513,13 +513,19 @@ pub struct Env {
     pub dir: tempfile::TempDir,
     /// `Some((projects dir, registry))`: the worker runs the mirror over that folder.
     pub mirror: Option<(PathBuf, Arc<hqc_worker::mirror::OwnRecords>)>,
+    /// The time between the mirror's polls.
+    pub mirror_poll: Duration,
 }
 
 impl Env {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("root/ws/sub")).unwrap();
-        Self { dir, mirror: None }
+        Self {
+            dir,
+            mirror: None,
+            mirror_poll: Duration::from_millis(100),
+        }
     }
 
     /// With the mirror over `<tmp>/claude/projects`.
@@ -707,7 +713,7 @@ fn start_worker_opts(
                 projects_dir: projects,
                 state_dir: env.outbox().with_file_name("mirror"),
                 own_records: own,
-                poll: Duration::from_millis(100),
+                poll: env.mirror_poll,
                 grace: Duration::from_millis(300),
                 quota_retry: Duration::from_millis(800),
             }),

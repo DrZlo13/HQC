@@ -435,6 +435,8 @@ async fn holder_releases_the_session() {
 #[tokio::test]
 async fn an_input_written_right_before_shutdown_is_not_sent_after_it() {
     let mut env = Env::with_mirror();
+    // After the one of `mirror.set` no poll comes by itself.
+    env.mirror_poll = Duration::from_secs(3600);
     let (projects, own) = env.mirror.clone().unwrap();
     let file = write_transcript(&env);
     let runtime: Uuid = RUNTIME.parse().unwrap();
@@ -458,8 +460,6 @@ async fn an_input_written_right_before_shutdown_is_not_sent_after_it() {
         "uuid": Uuid::new_v4(), "timestamp": "2026-12-21T21:04:21.784Z", "cwd": ws,
         "sessionId": RUNTIME, "message": {"role": "user", "content":
             "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"}});
-    // No poll between the record and the shutdown.
-    w.shutdown.cancel();
     std::fs::write(
         &file,
         std::fs::read_to_string(&file).unwrap() + &line.to_string() + "\n",

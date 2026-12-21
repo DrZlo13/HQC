@@ -354,7 +354,7 @@ describe('model', () => {
     expect(item('.btn-model-default').getAttribute('aria-checked')).toBe('true');
     expect($('.ctx-menu .btn-model-claude-opus-4-8')).toBeNull();
     await hover('.btn-model-sonnet');
-    expect(flyout()).toEqual(['Sonnet 5.5', 'Sonnet 5', 'Sonnet 4.6']);
+    expect(flyout()).toEqual(['Sonnet 5.6', 'Sonnet 5.5', 'Sonnet 5', 'Sonnet 4.6']);
     await pick('.btn-model-sonnet');
     expect(api.patchSession).toHaveBeenLastCalledWith('s1', { model: 'sonnet' });
     expect(app.sessions.get('s1')!.model).toBe('sonnet');
@@ -363,7 +363,7 @@ describe('model', () => {
 
     await open();
     await hover('.btn-model-opus');
-    expect(flyout()).toEqual(['Opus 5.5', 'Opus 5', 'Opus 4.8', 'Opus 4.7', 'Opus 4.6']);
+    expect(flyout()).toEqual(['Opus 5.6', 'Opus 5.5', 'Opus 5', 'Opus 4.8', 'Opus 4.7', 'Opus 4.6']);
     await pick('.btn-model-claude-opus-4-8');
     expect(api.patchSession).toHaveBeenLastCalledWith('s1', { model: 'claude-opus-4-8' });
     expect($('.btn-model-pill')!.textContent).toBe('Opus 4.8');

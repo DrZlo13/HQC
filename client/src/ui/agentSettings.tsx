@@ -18,11 +18,13 @@ export const MODEL_ALIASES = ['opus', 'sonnet', 'haiku', 'fable'] as const;
 /** The versions the menus list (SPEC 0.168), newest first in each family: Claude Code's own
  *  catalog gives a subscription only the aliases. */
 export const MODEL_VERSIONS = [
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
   'claude-opus-4-8',
   'claude-opus-4-7',
   'claude-opus-4-6',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-sonnet-4-6',

@@ -2031,59 +2031,6 @@ async fn nothing_after_the_commit_of_the_switch_has_the_new_worker_drop_its_copy
     hub.finish().await;
 }
 
-/// An agent whose chain is at its limit is refused before any worker is asked anything: no
-/// size, no pause, nothing copied.
-#[tokio::test]
-async fn an_agent_over_its_chain_limit_is_refused_before_anything_is_copied() {
-    let hub = TestHub::start().await;
-    let mut f = fleet(&hub, |_| {}).await;
-    let sid = f.sid.clone();
-    let s = hqc_hub::db::session(&hub.app.db, sid.parse().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    let turn = hqc_proto::event::Chain {
-        chain_id: Uuid::now_v7(),
-        depth: 0,
-        hops: hub.app.config.limits.peer_hops_per_chain,
-    };
-    let to: Uuid = f.worker_b(&hub).await.parse().unwrap();
-    let e = f
-        .pump(
-            &hub,
-            hqc_hub::transfers::begin(
-                &hub.app,
-                &s,
-                hqc_hub::transfers::Request {
-                    to_worker: to,
-                    path: DEST.into(),
-                    project: None,
-                    from_agent: true,
-                    turn: Some(turn),
-                    decided: None,
-                },
-            ),
-        )
-        .await
-        .err()
-        .expect("a move over the chain limit began");
-    assert!(e.to_string().contains("one chain carries at most"), "{e}");
-    f.pump(&hub, tokio::time::sleep(Duration::from_millis(300)))
-        .await;
-    assert!(
-        f.s.log
-            .iter()
-            .all(|(_, f)| f["type"] != "session.transcript_size"
-                && f["type"] != "session.kill"
-                && f["type"] != "session.export"),
-        "{:?}",
-        f.s.log
-    );
-    let v = hub.session(&sid).await;
-    assert!(v["paused_at"].is_null() && v["move"].is_null(), "{v}");
-    hub.finish().await;
-}
-
 /// The note to the agent goes before what the owner typed during the move, whatever its place in
 /// the history: the first input the new worker gets is the note. Moved while paused and resumed,
 /// the note goes before the resume note too.

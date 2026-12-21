@@ -5955,7 +5955,7 @@ async fn a_task_output_becomes_an_attachment() {
         attached,
         [
             json!({"artifact_id": uploads[0].id, "kind": "text", "name": "b2st7oc3z.output",
-                   "caption": "The last 2 MB of 2097162 bytes"}),
+                   "caption": "The last 2097152 of 2097162 bytes"}),
             json!({"artifact_id": uploads[1].id, "kind": "text", "name": "bnx80r4bg.output"}),
         ]
     );
@@ -5963,6 +5963,42 @@ async fn a_task_output_becomes_an_attachment() {
         assert_ne!(f["payload"]["event"]["type"], "attachment", "{f}");
     }
     assert_eq!(hub.artifacts.uploads().len(), 2);
+    w.stop().await;
+}
+
+// The tail of a background task's output is cut at the session's artifact limit where that is
+// lower than 2 MB, and the caption says how much of it went.
+#[tokio::test]
+async fn a_task_output_is_cut_at_the_sessions_artifact_limit() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let mut start = env.start_payload(sid);
+    start["max_artifact_bytes"] = json!(1000);
+    let id = c.frame("session.start", start).await;
+    let ack = c.expect("ack").await;
+    assert_eq!(ack["id"], id.as_str(), "session.start must be acked: {ack}");
+    let dir = env.dir.path().join("tasks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("b7qk2m9xa.output");
+    let output: Vec<u8> = (0..5000u32).map(|i| b'a' + (i % 26) as u8).collect();
+    std::fs::write(&out, &output).unwrap();
+    adapters.emit(sid, AdapterEvent::TaskOutput(out)).await;
+    let attached = loop {
+        let f = c.expect("event").await;
+        let e = &f["payload"]["event"];
+        if e["type"] == "attachment" {
+            break e["payload"].clone();
+        }
+    };
+    let uploads = hub.artifacts.uploads();
+    assert_eq!(uploads.len(), 1);
+    assert!(uploads[0].body == output[4000..], "not the last 1000 bytes");
+    assert_eq!(attached["caption"], "The last 1000 of 5000 bytes");
     w.stop().await;
 }
 

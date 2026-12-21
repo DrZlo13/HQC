@@ -294,9 +294,10 @@ impl AppState {
     }
 
     /// Serializes the creations of `what` (spawned sessions, schedules) of one owner, so that
-    /// a cap counted before an insert holds for parallel calls (SPEC §20). The hub is one
-    /// process (SPEC §2), so a lock in memory is enough. Rooms take theirs here too, keyed by
-    /// the room ([`crate::rooms::lock`]).
+    /// a cap counted before an insert (schedules) holds for parallel calls (SPEC §20) and a call
+    /// repeated in parallel creates once (spawned sessions). The hub is one process (SPEC §2),
+    /// so a lock in memory is enough. Rooms take theirs here too, keyed by the room
+    /// ([`crate::rooms::lock`]).
     pub async fn owner_lock(
         &self,
         what: &'static str,

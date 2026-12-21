@@ -2260,6 +2260,70 @@ pub struct SessionStart {
     /// Absent when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<crate::skills::SkillRef>,
+    /// The hub's largest artifact, in bytes: the worker refuses a larger file before it uploads
+    /// or downloads it. Absent (an older hub): [`DEFAULT_ARTIFACT_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_artifact_bytes: Option<u64>,
+    /// The most bytes of the artifacts of one input the worker downloads (the files of its
+    /// buffered messages included). Absent: [`DEFAULT_INPUT_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_bytes: Option<u64>,
+    /// The most files `hqc_publish` packs into one archive. Absent:
+    /// [`crate::mcp::DEFAULT_SITE_FILES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_max_files: Option<u64>,
+    /// The most bytes `hqc_publish` packs, unpacked together. Absent:
+    /// [`crate::mcp::DEFAULT_SITE_UNPACKED`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_max_unpacked_bytes: Option<u64>,
+}
+
+/// The hub's default for [`SessionStart::max_artifact_bytes`] (SPEC §12, §20).
+pub const DEFAULT_ARTIFACT_BYTES: u64 = 100 * 1000 * 1000;
+/// The hub's default for [`SessionStart::max_input_bytes`] (SPEC §20).
+pub const DEFAULT_INPUT_BYTES: u64 = 500 * 1000 * 1000;
+
+/// The size limits of the files a session moves, as `session.start` gives them; a hub older
+/// than these fields gets the defaults. A limit that is off is the type's largest value; the
+/// files of a published archive stop at the zip ceiling, [`crate::mcp::ZIP_MAX_ENTRIES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileLimits {
+    /// The largest artifact uploaded or downloaded, and the largest archive `hqc_publish` packs.
+    pub max_artifact_bytes: u64,
+    /// The most bytes downloaded for one input.
+    pub max_input_bytes: u64,
+    /// The most files in a published archive.
+    pub publish_max_files: usize,
+    /// The most bytes in a published archive, unpacked.
+    pub publish_max_unpacked_bytes: u64,
+}
+
+impl Default for FileLimits {
+    fn default() -> Self {
+        Self {
+            max_artifact_bytes: DEFAULT_ARTIFACT_BYTES,
+            max_input_bytes: DEFAULT_INPUT_BYTES,
+            publish_max_files: crate::mcp::DEFAULT_SITE_FILES,
+            publish_max_unpacked_bytes: crate::mcp::DEFAULT_SITE_UNPACKED,
+        }
+    }
+}
+
+impl FileLimits {
+    /// The limits `s` carries; the default of each it leaves out.
+    pub fn of(s: &SessionStart) -> Self {
+        let d = Self::default();
+        Self {
+            max_artifact_bytes: s.max_artifact_bytes.unwrap_or(d.max_artifact_bytes),
+            max_input_bytes: s.max_input_bytes.unwrap_or(d.max_input_bytes),
+            publish_max_files: s.publish_max_files.map_or(d.publish_max_files, |n| {
+                usize::try_from(n).unwrap_or(usize::MAX)
+            }),
+            publish_max_unpacked_bytes: s
+                .publish_max_unpacked_bytes
+                .unwrap_or(d.publish_max_unpacked_bytes),
+        }
+    }
 }
 
 /// The owner's agent reactions a session's agent may use (SPEC 0.311): the hqc MCP server lists
@@ -4278,5 +4342,49 @@ mod tests {
         };
         assert_eq!(code, crate::event::SESSION_FORKED);
         assert_eq!(fork.as_ref().unwrap().orphaned_turns, 1);
+    }
+
+    #[test]
+    fn session_start_file_limits() {
+        let start: Envelope<HubFrame> =
+            serde_json::from_str(include_str!("../examples/wire/hub.session.start.json")).unwrap();
+        let HubFrame::SessionStart(mut s) = start.body else {
+            panic!("not session.start");
+        };
+        // A hub that sends none of the fields: the defaults.
+        assert_eq!(
+            FileLimits::of(&s),
+            FileLimits {
+                max_artifact_bytes: 100_000_000,
+                max_input_bytes: 500_000_000,
+                publish_max_files: 10_000,
+                publish_max_unpacked_bytes: 500 * 1024 * 1024,
+            }
+        );
+        let keys = [
+            "max_artifact_bytes",
+            "max_input_bytes",
+            "publish_max_files",
+            "publish_max_unpacked_bytes",
+        ];
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(keys.iter().all(|k| v.get(k).is_none()), "absent, not null");
+        // One that sends them, off ones (the type's largest value) included.
+        s.max_artifact_bytes = Some(5);
+        s.max_input_bytes = Some(u64::MAX);
+        s.publish_max_files = Some(7);
+        s.publish_max_unpacked_bytes = Some(9);
+        let back: SessionStart = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(
+            FileLimits::of(&back),
+            FileLimits {
+                max_artifact_bytes: 5,
+                max_input_bytes: u64::MAX,
+                publish_max_files: 7,
+                publish_max_unpacked_bytes: 9,
+            }
+        );
+        s.publish_max_files = Some(u64::MAX);
+        assert_eq!(FileLimits::of(&s).publish_max_files, usize::MAX);
     }
 }

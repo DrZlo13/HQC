@@ -361,9 +361,6 @@ pub(crate) async fn owner_project(app: &AppState, owner: Uuid, p: &str) -> Resul
         .ok_or_else(|| err(error_code::NOT_FOUND, format!("no project {p}")))
 }
 
-/// Most sessions one `hqc_list_sessions` returns, the most recently active first.
-pub const MAX_LISTED: usize = 200;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListArgs {
@@ -384,8 +381,10 @@ async fn list_sessions(app: &AppState, caller: &SessionRow, v: Value) -> ToolRes
         .into_iter()
         .filter(|s| s.owner_id == owner && !s.system && !s.archived)
         .collect();
-    let truncated = rows.len() > MAX_LISTED;
-    let rows: Vec<SessionRow> = rows.into_iter().take(MAX_LISTED).collect();
+    // The most recently active first, at most `Limits::list_sessions_max` of them.
+    let max_listed = app.config.limits.list_sessions_max;
+    let truncated = rows.len() > max_listed;
+    let rows: Vec<SessionRow> = rows.into_iter().take(max_listed).collect();
     let slugs: HashMap<Uuid, String> = db::projects_of(&app.db, owner)
         .await
         .map_err(internal)?

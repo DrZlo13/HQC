@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.372, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
+Version 0.373, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -98,7 +98,7 @@ the same person who owns its workers; another person runs another hub (§11, sin
 - What a worker's token cannot write (§5.2, §20): a worker writes its own sessions' agent events
   and mirrored records only, no event that only the hub writes (`user.message`,
   `approval.response`), nothing in another worker's sessions and no `chain` or `delivery` (the
-  hub drops them, since 0.39), so it neither resets its turns' chain limits nor queues input.
+  hub drops them, since 0.39), so it neither changes a turn's chain nor queues input.
   An approver gets a request under a header its worker writes, and takes no message or schedule
   from another session (§5.3, since 0.300); it decides only a request the hub holds for it, and
   since 0.336 it runs with the decider's tools alone (`hqc_read`, `hqc_decide`) in every mode,
@@ -127,9 +127,10 @@ compromised hub already runs code through it, so neither stops a determined atta
   the same through an agent. `--strict-mcp-config` keeps the user's servers out of Claude Code
   only; an ACP agent's own settings, extensions and hooks are outside hqc (§8.2). With
   `project_settings` (since 0.83) a repository's own hooks run outside `deny` and unasked.
-- Limits (§7, §20, since 0.39, T36): `mcp.call` per session and worker, open asks, peer messages
-  per session, minute and chain, spawned sessions, schedules and their runs, searches, upload
-  bytes. Chains bound loops between agents, and a schedule continues its chain. A turn one
+- Limits (§7, §20, since 0.39, T36): `mcp.call` per session and worker, searches, upload bytes,
+  the sizes and volumes of files, the send buffer of a session, schedules per owner and their
+  shortest gap. A chain (§7.1) records whose turn a message came from; nothing limits how long it
+  grows, and a schedule continues its chain. A turn one
   session starts in another runs in the target's own mode, like any other input (since 0.336);
   `hqc_spawn` and `hqc_room` start new sessions in the caller's own mode, `allow_all` lowered to
   `auto`, and the target worker caps it as any start (since 0.349, §7): no escalation. `allow_subagent_messages` (§8.1, since 0.84) lets an agent reach the account's
@@ -164,6 +165,16 @@ to the `base_url` its `worker.toml` entry names.
 Cut in 0.337, as there is no second person on a hub to hold off: restricted sessions, foreign
 sessions and `allow_foreign_sessions`, the hub's checks that a session runs on its owner's
 worker, and the planned grants (§11).
+
+Cut in 0.373, as guarding nothing an agent cannot do through its shell: the limits that stop an
+agent while its owner is away. They were sessions spawned per chain and per hour, messages and hops
+per chain, the depth of `hqc_ask`, open asks and peer messages per session, a room's posts after
+the owner's message, runs of schedules and triggers per hour and reactions per minute. With one
+owner per hub and agents in `auto`, an agent that wants to do something over and over can do it
+by its shell, and the limits stopped an agent that spawned a session per question and a room an
+agent watched. Runaway work is bounded by the worker's `max_sessions`, the subscription's own
+limits and Stop. The chain stays as a record (§7.1); `HQC_PEER_HOPS_PER_CHAIN` and
+`HQC_PEER_MESSAGES_PER_CHAIN` are gone, and a hub that still sets them ignores them.
 
 ## 3. Data model
 
@@ -457,8 +468,7 @@ transcript has been held; not part of the API session object), `system` (bool: t
 service session, §10.2; the API session object carries only `system: true`), `spawned_by`
 (nullable; since 0.37, T34: the session whose agent created this one with `hqc_spawn`, §7, and
 since 0.172 a room's agent's room, or the session whose agent made a room with `hqc_room`;
-cleared when that session is deleted) and `spawn_chain_id` (nullable: the chain of that call,
-§7.1, kept for the spawn limits of §20; not part of the API session object),
+cleared when that session is deleted),
 `permission_mode` (nullable `ask` | `auto` | `allow_all`; since 0.42, T38, `allow_all` since
 0.129, migration `0042`: the mode hqc asks the worker to run the agent in, chosen on creation
 and switched with `PATCH`; null — the worker's `[permissions] mode`, §14) and
@@ -797,8 +807,7 @@ first), `cron` (5 fields, optional) with `timezone` (IANA, the owner's when not 
 `memory_saved` and `reminded` (of the run under way), `pending` (`hook` or `cron`: a wake not run
 yet, the first of several; it runs at the session's quiet), `chain` (the chain of the call that
 armed it or last changed its prompt, moved on like a send, which every input of its runs carries,
-§7.1), `dropped_at` (when the feed last said that a wake was dropped over the owner's runs per
-hour), `created_by` (the session whose agent made it), `created_at`, `updated_at`. Archiving
+§7.1), `created_by` (the session whose agent made it), `created_at`, `updated_at`. Archiving
 the session deletes its trigger, and so does deleting it. Not an API object of its own: the
 session object carries `trigger` (§6). `workers.hub_url` (same migration) keeps `hello.hub_url`
 (§5.1), the start of the trigger's URL.
@@ -869,7 +878,7 @@ the client renders only them. The "source" column is the component that produces
 | `input_rejected` | hub | the worker rejected an input other than as a failed start; the input became `failed` (§5.2) |
 | `ask_cancelled` | hub | in the asking session: a deferred `hqc_ask` was closed by `mcp.cancel` from the worker (§5.2), since 0.35 |
 | `peer_evicted` | hub | in the target session: the send buffer was over its limit and its oldest messages were dropped unread (§7.1), since 0.35 |
-| `room_stopped` | hub | since 0.172, in a room: the agents stopped waking each other until the owner writes (§7.1.1). In a `conversation`: their posts after the owner's last message (or a non-member's: `hqc_room`'s first message, an `hqc_send` into the room, §7) reached the limit (once per owner's message), the speaker's turn ended without a post ("<agent>'s turn ended without a post; the agents go on when you write") or was lost ("<agent>'s turn was lost (<why>); the agents go on when you write"), or the speaker's runtime wrote its reply itself ("<agent>: <the reply>", the reply cut to 200 characters). In both modes: the owner stopped the room (`POST /stop`, "Stopped"), or an input from the room failed delivery ("<agent> did not get the message: <reason>", §5.2). In a `council`: an agent's runtime wrote its reply itself ("<agent>: <the reply>") |
+| `room_stopped` | hub | since 0.172, in a room: the agents stopped waking each other until the owner writes (§7.1.1). In a `conversation`: the speaker's turn ended without a post ("<agent>'s turn ended without a post; the agents go on when you write") or was lost ("<agent>'s turn was lost (<why>); the agents go on when you write"), or the speaker's runtime wrote its reply itself ("<agent>: <the reply>", the reply cut to 200 characters). In both modes: the owner stopped the room (`POST /stop`, "Stopped"), or an input from the room failed delivery ("<agent> did not get the message: <reason>", §5.2). In a `council`: an agent's runtime wrote its reply itself ("<agent>: <the reply>") |
 | `room_passed` | hub | since 0.172, in a room: an agent answered `NO_REPLY`, "<agent> passed", `from_session_id` the agent (§7.1.1); the client shows it as a quiet line |
 | `session_taken_over` | hub | the session was taken over (`POST /takeover`, §9.3) |
 | `forked_from` | hub | since 0.80: the end of a forked session's copied history (§6 `POST /api/sessions/{id}/fork`); `text` "Forked from <address> before the message of <time>"; since 0.134 the hub also puts it in front of the first input after it, for the agent (§6) |
@@ -881,7 +890,6 @@ the client renders only them. The "source" column is the component that produces
 | `provider_refused` | worker (adapter) | since 0.144: `session.start.provider` cannot be run: since 0.370 only a `model` that is not a model name or a `base_url` that is not http(s) (the hub refuses both already; until 0.369 also a provider the worker's `worker.toml` did not allow); the agent starts on the runtime's own endpoint, and the text says why (§8.1, §14) |
 | `secret_given` | hub | since 0.147: a secret or an ssh key reached the session's agent (`POST /api/sessions/{id}/secrets`, `hqc_ssh_keygen`, §6, §7): the text names it and a key's fingerprint, never the value |
 | `secret_shared` | hub | since 0.346: the agent made a secret and handed it to the owner (`hqc_share_secret`, §7): the text names it, `shared_secret {secret_id, name, purpose}` gives the card its id and what it is for, never the value (§6) |
-| `trigger_run_dropped` | hub | since 0.354: a wake of the session's trigger came with the owner's runs per hour of schedules and triggers used up (§16, §20); no run starts and the wake is not kept. At most one such line per trigger and hour: the wakes dropped after it in the hour are dropped without one |
 | `trigger_memory_unsaved` | hub | since 0.354: a trigger run ended without `hqc_trigger_memory`, also after its reminder (§16); the memory of the earlier runs stays |
 | `waiting_for_slot` | worker | since 0.183: the worker already runs `max_sessions` agents, so the session waits for a slot and starts when one of them stops; its inputs wait with it (§8.1) |
 | `agent_signed_out` | worker | since 0.266: an ACP agent answered `session/new` or `session/prompt` with ACP's auth-required error (`-32000`); the agent is signed in on the machine (RUNBOOK §2.6.1), not from hqc (§8.2) |
@@ -1318,7 +1326,8 @@ MCP calls (worker → hub → worker):
   workspace_path | null, cwd, runtime_session_id?, system_prompt?, disallowed_tools[],
   restricted, auto_approve, session_token, owner_is_worker_owner, ask_timeout_s,
   permission_mode?, approver?, allow_rules?[], fork?, has_history?, provider?,
-  browser?, agent_reactions?, agent_api?, trigger?}
+  browser?, agent_reactions?, agent_api?, trigger?, max_artifact_bytes?, max_input_bytes?,
+  publish_max_files?, publish_max_unpacked_bytes?}
   — `mode`: `new` | `resume` (§5.2); `restricted` and `owner_is_worker_owner` are always
   `false` and `true` (since 0.337), sent only because workers before it require them, and ignored;
   `agent_config` (since 0.281) — the session's
@@ -1398,7 +1407,14 @@ MCP calls (worker → hub → worker):
   the worker calls the adapter's `start` or `resume` (§8);
   on `new` the Claude Code adapter still checks for a jsonl with this uuid and, if there is one,
   continues it with `--resume` (§8.1); `ask_timeout_s` — to set the
-  runtime's MCP tool timeout (§7.1); without `model` the worker uses the runtime's default
+  runtime's MCP tool timeout (§7.1); `max_artifact_bytes`, `max_input_bytes`,
+  `publish_max_files` and `publish_max_unpacked_bytes` (since 0.373) — the hub's size limits of
+  files (§20: `HQC_ARTIFACT_MAX_MB`, `HQC_INPUT_FILES_MAX_MB`, `HQC_PUBLISH_MAX_FILES`,
+  `HQC_PUBLISH_MAX_MIB`), which the worker checks `hqc_attach`, `hqc_publish` and the download of
+  an input by; a limit that is off is the largest number (`publish_max_files` the zip ceiling,
+  65 534), and a field the hub leaves out (a hub
+  before 0.373) is the default of §20 (100 MB, 500 MB, 10 000 files, 500 MiB), the same on every
+  start of the session; without `model` the worker uses the runtime's default
   model. `workspace_path` is the `path` from the session's workspace record; the worker accepts
   it only if the path, with symlinks resolved, is a directory inside `allowed_roots`, and
   checks `cwd` against it (§8.1), otherwise `error {invalid_frame}`. The session's environment
@@ -2138,7 +2154,7 @@ MCP calls (worker → hub → worker):
   `workspace.list_candidates`, `title.request`, `permissions.inspect`, `workspace.inspect`,
   `workspace.delete`, §5.3), with the request's `id`.
 - Artifact upload: HTTP PUT `/worker/artifacts` with the worker's token, not over WebSocket.
-  Artifact limit **100 MB**, no chunking. Since 0.34 (T31), for `hqc_attach` (§7, §12): the
+  Artifact limit **100 MB** (the default; `HQC_ARTIFACT_MAX_MB`, §20), no chunking. Since 0.34 (T31), for `hqc_attach` (§7, §12): the
   body is the file, streamed, with `Content-Length`; `x-hqc-session-id` — the session it is
   for, which must be one the hub has on this worker (else `404`; the service session too);
   `x-hqc-artifact-name` — the name, percent-encoded as in the download; `x-hqc-artifact-kind?`
@@ -2422,8 +2438,7 @@ the rest is marked "later"):
   reason, §5.3), else `409 worktree_failed`, the message "the worktree could not be made: <the
   worker's reason>"; a worker offline is `409 worker_offline` from the `fs.stat`. The wait runs
   on a task of its own, so a client that goes away meanwhile still gets the session in its list.
-  The session is the owner's, not spawned (no `spawned_by`, no chain), and the spawn limits of
-  §20 do not apply to it, though its worktree being made counts in them as any ephemeral one.
+  The session is the owner's, not spawned (no `spawned_by`, no chain).
   `permission_mode` (since 0.42, T38): `ask` | `auto` | `allow_all` (since 0.129; anything else:
   `422`, the body cannot be read); absent — the worker's default. `PATCH /api/sessions/{id}` {title?, auto_approve?, permission_mode?, approver?, model?, provider_id?}:
   `provider_id` (since 0.144) — absent: unchanged, `null`: the runtime's own endpoint; a provider
@@ -5249,7 +5264,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   (`invalid_args`). The worker daemon does the file part itself, trusting neither the hub nor
   the agent's path (§2.1): `path` is absolute or relative to the session's working directory;
   its canonical form (symlinks resolved) must lie inside the session's workspace and inside
-  `allowed_roots`; only a regular file of at most 100 MB, opened without following a symlink
+  `allowed_roots`; only a regular file of at most 100 MB (the default; `HQC_ARTIFACT_MAX_MB`, §20), opened without following a symlink
   in the last component and checked again on the open handle, and exactly the size seen there
   is sent. Refusals come from the worker: `invalid_args` (outside, not a regular file, over the
   limit, a bad `kind`), `not_found` (no such file). Then the daemon uploads it (`PUT
@@ -5337,9 +5352,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   starts the first turn with the header `[hqc peer from <spawner> | mode=send | …]` (§7.1) and the new
   agent knows whom to answer with `hqc_send`; its chain is the caller's moved on (§7.1). The
   result is `{address}` at once; the call does not wait for the turn. The new session
-  records the spawner (`spawned_by`, §3); spawns are limited per chain and per owner and
-  hour (§20, `limit_exceeded`). A worker that is offline gets the session when it connects,
-  as for the API.
+  records the spawner (`spawned_by`, §3). A worker that is offline gets the session when it
+  connects, as for the API.
   Since 0.144: `hqc_spawn(project, workspace?, runtime?, model?, provider?, prompt, isolation?,
   branch?)`: `provider` — a provider of the owner by its name (§3 Provider; an unknown name, or
   `model` and `provider` together, is `invalid_args`, and so is a workspace whose machine is too
@@ -5403,25 +5417,21 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   `invalid_args`; since 0.343 `hqc_spawn` starts either as well, §7.1.1), and an agent on `acp`
   or `codex` takes only its own `model`, never the caller's model or provider; the agents'
   sessions run in the caller's mode, as a spawned session does (`ask` until 0.348). The
-  room records the caller as `spawned_by`; each of its agents counts as a spawned session in
-  the caller's chain in the limits (§20), the room itself does not, and a call over a limit
-  creates nothing. `message` (not blank) is the room's first message: a `peer.message` from the
+  room records the caller as `spawned_by`. `message` (not blank) is the room's first message: a `peer.message` from the
   calling session in the room, with the caller's chain moved on (§7.1), handed to the agents as
   the owner's message is (in a `conversation` the first agent, in a `council` every agent), its
   line naming the caller's address as a session's that is not one of the room's agents
-  (§7.1.1); the posts
-  limit of a conversation counts from it as from the owner's message, and its `room_stopped`
-  line names it. Once per call, as `hqc_spawn`: the room's id and the message's `event_id` are
+  (§7.1.1). Once per call, as `hqc_spawn`: the room's id and the message's `event_id` are
   derived from it, so a repeat answers the same address and completes a hand-on cut short. The
   agents' inputs made from it continue the caller's chain, and their posts the chains of their
-  turns (§7.1.1), so the caller's chain limits reach through the room. When the room's round
+  turns (§7.1.1), so the caller's chain goes on through the room. When the room's round
   ends, the room sends the caller how it ended and its last two entries since its previous
   notice or its first message there (§7.1.1, a room's notice); the tool's description and `hqc_send`'s say so, so the caller does not poll
   the room.
 - `hqc_list_sessions(project?)` — addresses, titles, statuses. Since 0.33 (T30): `project` is
   a slug or an id of the owner's project (another owner's or an unknown one: `not_found`); the
   result is `{sessions: [{address, title, status, subagents?, current?}], truncated}`: the owner's
-  sessions, the most recently active first, at most 200 (`truncated: true` beyond), archived
+  sessions, the most recently active first, at most 200 (since 0.373 `HQC_LIST_SESSIONS_MAX`; `truncated: true` beyond), archived
   sessions and the workers' service sessions left out; `status` is the session's `state`
   (§17.1); `subagents` (since 0.79) the subagents running now, when any, also of an `idle`
   session whose background subagents outlive its turn; `current: true` marks the calling session.
@@ -5509,8 +5519,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   session titled `title` (required) in `project` (a slug or an id; the caller's project when
   absent) and `workspace` (as `hqc_spawn` takes one; the project's default when absent), with the
   caller's model and provider and in the caller's permission mode (Allow all as Auto), as
-  `hqc_spawn` makes one (§20: the same limits of spawned sessions, recorded as the caller's spawn)
-  but without starting it, and arms it; `prompt` (required to arm, at most 16 KiB) is the task of
+  `hqc_spawn` makes one (recorded as the caller's spawn) but without starting it, and arms it; `prompt` (required to arm, at most 16 KiB) is the task of
   every run, `cron` (5 fields, spaced as a schedule's, §20) with `timezone` (IANA, the owner's by
   default) wakes it on its own too. The result is `{session, hook_url, next_run?}`: `session` its
   address, `hook_url` the hub's address the session's worker reached it at (`hello.hub_url`,
@@ -5529,9 +5538,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   trigger's `prompt`, `cron` (`null` removing it), `timezone`, or with `new_url: true` a new token
   that ends the old URL (`{session, next_run?}`, with `hook_url` for `new_url`); with
   `delete: true` alone it disarms the session (`{session, armed: false}`; its memory goes with it).
-  Arming and a new `prompt` move the chain of the call on as a send does and are refused at its
-  limit (`limit_exceeded`, §7.1); the trigger keeps that chain, and every input of its runs carries
-  it, as a schedule's runs carry theirs, so a run that arms or changes a trigger goes on with it.
+  Arming and a new `prompt` move the chain of the call on as a send does (§7.1); the trigger keeps
+  that chain, and every input of its runs carries it, as a schedule's runs carry theirs, so a run
+  that arms or changes a trigger goes on with it.
   `title`, `project` and `workspace` with `session`, and `new_url` or `delete` without it, are
   `invalid_args`, as are a blank or longer `prompt`, a bad pattern or zone. A trigger is for a
   Claude Code session only: a room's agent, a session of another runtime, an approver (§10.1) and a
@@ -5623,14 +5632,12 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   workspace, VS Code or a live holder, a subagent still running, a Claude Code session on a
   worker without `claude_code.moves`, archived), for a
   workspace that is not ready, for a session not run by hqc, and while
-  another move of the session waits for the owner; `limit_exceeded` when the call's chain is at
-  its limit, before anything moves. A move that
+  another move of the session waits for the owner. A move that
   waited for the owner meets the endpoint's refusals again after the answer. Then the hub queues
   the owner's `user.message` "You moved to <path>, project <name>; continue the task." in the
   session, as a run of an agent's `hqc_schedule` does (§16): no `peer`, so it waits for no
   answer as an ask would; its chain is the chain of the call's turn (kept in the request while
-  it waits) moved on (§7.1), built after the move; that turn runs in the session's own mode, and
-  moves after moves end at the hops limit. The worker writes no input into the
+  it waits) moved on (§7.1), built after the move; that turn runs in the session's own mode. The worker writes no input into the
   running turn while a move waits (§17.2), so that input starts the agent's first turn in the
   new folder. Once per `request_id` (§5.2): the input's `event_id` is `once_id("hqc_move wake",
   …)`; a repeat of a move made at once finds that input and answers from where the session is,
@@ -5774,9 +5781,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   the same emoji again changes nothing (`unchanged: true`). For another session's message the
   hub also makes the checks of `hqc_send` (§7.1): the sender not archived, not a room, not this
   session, not another agent of its room, not driven from VS Code, not an approver
-  (`invalid_args`, as for `hqc_send`), the chain moved on within its limits; and sends it a
+  (`invalid_args`, as for `hqc_send`), the chain moved on; and sends it a
   `peer.message` of mode `reaction` (§4) that never starts a turn: it waits in the send buffer
-  for every runtime and goes with the next input. At most 30 reactions per session and minute. The result is `{message_seq, emoji,
+  for every runtime and goes with the next input. The result is `{message_seq, emoji,
   meaning}` (`taken_back: true` instead of the emoji), with `{to, delivery: buffered}`
   for another session's message; a call sent again (§5.2) answers as the first did. A room and
   an agent of a room get no `hqc_react` and are refused it.
@@ -5791,11 +5798,14 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   0.226) an entry whose canonical path has such a component below the folder (a link `repo ->
   .git` or `cfg -> .git/config`), and the hub
   refuses an archive with such a component in a name, only regular files and
-  folders, at most 10 000 files of at most 500 MiB together, each path at most 512 bytes (the
-  hub's limits, §20); a folder without `index.html` is `invalid_args`. One file becomes the
+  folders, at most 10 000 files of at most 500 MiB together (the defaults; `HQC_PUBLISH_MAX_FILES`,
+  `HQC_PUBLISH_MAX_MIB`, §20; a plain zip takes at most 65 534 entries, each under 4 GiB − 1
+  byte, and the worker refuses what passes that before it writes a byte), each path at most 512
+  bytes (the hub's limits, §20); a folder without `index.html` is `invalid_args`. One file becomes the
   archive of that file under its name. The zip is deterministic — entries by path, deflated, one
   fixed time, mode 0644 — written to an unlinked temporary file of mode 0600 and cut at the
-  artifact limit (100 MB) while it is written (`invalid_args`). The daemon uploads it (`PUT /worker/artifacts`, `kind: site`, §5.4) and only
+  artifact limit (100 MB, the default; `HQC_ARTIFACT_MAX_MB`, §20; at most 4 GiB − 1 byte, the
+  size a plain zip archive holds) while it is written (`invalid_args`). The daemon uploads it (`PUT /worker/artifacts`, `kind: site`, §5.4) and only
   then sends the `mcp.call` with `{artifact_id, path, caption?}`
   (`hqc_proto::mcp::PublishCall`), `path` — the canonical path it packed. Without
   `HQC_PUBLISH_BASE` (§12) the hub answers `unavailable` before anything else. It accepts only an
@@ -5894,8 +5904,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   JSON string:` and on the next line the error tail as a JSON string (`signal SIGKILL` or `exit
   unknown` in place of `exit N`), every time it fails; `done`, `stopped` and `lost` wake nobody.
   The message carries the chain of the turn that made the card when an agent's message or
-  schedule began that turn (its chain has a hop; a human's own turn has none), so its hops and
-  `chain_id` count in the chain limits (§7.1).
+  schedule began that turn (its chain has a hop; a human's own turn has none), so the wake goes
+  on in that chain (§7.1).
   Since 0.314 ■ itself (`POST /api/cards/{id}/stop`; not a replacement, an archive, a deletion,
   a worker that stopped or an agent's `hqc_api` call to that route) stores the owner's
   `user.message` `[hqc] The user stopped your live card "<title>" (card <id>) with its ■ button;
@@ -6021,7 +6031,7 @@ Claude Code session whose `session.start` has `trigger` (§5.3)); the list is sh
 server and the hub (`hqc_proto::mcp::TOOLS`), the hub's implementations are a registry next
 to it (`crates/hqc-hub/src/mcp.rs`). Errors have the one shape `{code, message}` (§5.2); the MCP
 server returns them as a tool result with `isError: true` and the text `<code>: <message>`.
-Codes added in 0.35: `timeout` (no reply in time), `limit_exceeded` (a chain limit, §7.1),
+Codes added in 0.35: `timeout` (no reply in time), `limit_exceeded` (a call over a limit of the hub, §20),
 `worker_restart` (the asking worker restarted; never seen by the agent, whose call died).
 Every tool works only on the calling session's owner's own projects and sessions; anything
 else is `not_found`.
@@ -6035,8 +6045,8 @@ Delivery:
   reply needed]`, text `> <quote, at most 100 characters>` then `<emoji> — <meaning>`, the quote
   being the target's own text (§7 `hqc_react`). It never starts a turn: every runtime gets it from
   the send buffer in front of its next input, whatever `wake_on_send` says; it is never written
-  quiet. It moves the chain on as a send does and counts in its limits; it is no
-  reply to an ask. The meaning is the reacting session's, fixed when it reacted.
+  quiet. It moves the chain on as a send does; it is no reply to an ask. The meaning is the
+  reacting session's, fixed when it reacted.
 - A `peer.message` is always delivered to the agent as **input text** with the header
   `[hqc peer from <project>/<session> | mode=ask | request_id=... | reply with your final message]`
   or `... | mode=send]`. This way the agent tells ask from send in any runtime. Since 0.55
@@ -6097,7 +6107,7 @@ Queues (two different ones):
   start a turn; the hub accumulates such messages and passes them in the `peer_prefix` of the
   next `session.input`; the worker prepends them to the input text as a "Messages from other
   sessions" block. The buffer is cleared by the `ack` of the input that carried it. Buffer
-  limit: 50 messages or 64 KB; the oldest are evicted with a `system` event. With
+  limit: 50 messages or 64 KB (the defaults; `HQC_PEER_BUFFER_MESSAGES`, `HQC_PEER_BUFFER_KB`, §20); the oldest are evicted with a `system` event. With
   `wake_on_send: true`, a send goes to the input queue like an ask that waits for no reply.
   Since 0.35 (T32): a buffered send is stored without `delivery` and kept in the table
   `peer_buffer` (migration `0015`; 64 KB is the sum of the texts in bytes; files do not
@@ -6219,8 +6229,7 @@ The reply to an ask:
   send ends at its timeout, at the archive of the target, at its asker's cancel, or at the asking
   worker's restart; no turn end fails it, also one that names the question (the CLI can carry the
   ask alone into a turn). A quiet ack is unchanged: no turn, the ask fails. The reply is a send
-  of the target's chain, so the hop and message limits of the chain (below) apply to it as
-  to any send: a target whose chain is at a limit cannot answer, and the ask ends at its timeout.
+  of the target's chain (below), as any send is.
   An approver (0.300) takes no message of a session, but its own ask that joined the target's
   turn is answered so: the target's `hqc_send` to the approver answers that ask as above, the
   result of its call and no input of it; with no such ask open the send is refused as before. A
@@ -6248,7 +6257,7 @@ The reply to an ask:
   which timed out before the answer came:` and the reply after an empty line, its files linked to
   the asker, delivered as any send is (`wake_on_send`, else the send buffer). It carries the chain
   the target's own `hqc_send` from the answering turn would carry (§7.1: that turn's chain moved
-  on, no chain limit is checked). Its id comes from the asking session and the ask's `request_id`, so it is stored and
+  on). Its id comes from the asking session and the ask's `request_id`, so it is stored and
   buffered once; a final message that finds the ask closed by the timeout only now still forwards.
   An asker that is archived or gone gets nothing, and the wait ends, and so does one that takes no
   message of a session when the reply comes, as a send to it would be refused: an approver (0.300)
@@ -6259,8 +6268,9 @@ The reply to an ask:
 
 Chains:
 - `chain_id` is created on the first `ask`/`send` from a turn started by a human; `depth`
-  grows on every `ask` (limit 3), `hops` on every `peer.message` in the chain
-  (limit 20; since 0.190 the hub's `HQC_PEER_HOPS_PER_CHAIN`, §20). The hub keeps the `chain`
+  grows on every `ask`, `hops` on every `peer.message` in the chain (both stop growing at 255).
+  Nothing limits them: a chain is a record of whose turn a message came from (since 0.373; before,
+  at most 3 nested asks, 20 messages one after another and 50 in all). The hub keeps the `chain`
   on the input that started each turn and sets it on outgoing messages itself (since 0.35, T32;
   the MCP server is not involved): the chain of a
   call is that of the calling session's last `delivered` input (inputs reach the agent one
@@ -6270,7 +6280,7 @@ Chains:
   the `chain_id` started by a human's turn is derived from that turn's input (uuid v5), so
   all calls of one turn share one chain, as the first sentence says (before, each call of a
   human's turn started a chain of its own). `hqc_spawn` moves the chain like a send (`hops`
-  + 1) and counts the sessions it creates per chain (§20). Buffered sends
+  + 1). Buffered sends
   carried in `peer_prefix` do not start a turn and lend it no chain.
 - Since 0.39 (T36): the hub takes the call's chain from the input the worker names in
   `mcp.call.turn_input` (§5.2), if it is an input of the calling session (a `user.message` or a
@@ -6281,24 +6291,22 @@ Chains:
   input whose turn is lost (`system turn_lost`, above). An input's `ack` bypasses the worker's
   outbox and is lost with a dropped connection, so the hub could be a turn behind and give a
   call the previous turn's chain; the worker cannot name an older turn to get a fresh chain.
-- Since 0.39 (T36): `hqc_schedule` moves the chain like a send (`hops` + 1, refused at the
-  limit) and stores it with the schedule; its runs carry it (a `user.message` with a `chain`), so
-  a turn started by an agent's schedule continues the agent's chain instead of starting a
-  human's. A schedule made by a person (the API) carries none. A chain carries at most 50 peer
-  messages in all (§20; since 0.190 the hub's `HQC_PEER_MESSAGES_PER_CHAIN`): `hops` grows only
-  along a path, and one turn could otherwise fan out without end.
+- Since 0.39 (T36): `hqc_schedule` moves the chain like a send (`hops` + 1) and stores it with
+  the schedule; its runs carry it (a `user.message` with a `chain`), so a turn started by an
+  agent's schedule continues the agent's chain instead of starting a human's. A schedule made by
+  a person (the API) carries none.
 - A turn woken by a peer message (`hqc_ask`, `hqc_send` with `wake_on_send`, the prompt of
   `hqc_spawn`), a room's input, a run of an agent's schedule, a failed live card's wake or a
   buffered send runs in the target's own mode, like a person's input (since 0.336; owner's
   decision, 2026-12-06). From 0.43 to 0.334 (T39, T40) the chain carried a permission cap, the
   lowest mode up the chain, and such a turn ran no higher; everyone runs in `auto`, where it held
   nothing, while it cost a mode switch per turn and its own rules for joining a turn. The rails
-  against runaway loops and cost are the chain's limits (above, §20), the spawn and schedule
-  limits, new sessions in no higher mode than the caller's, `allow_all` lowered to `auto`
-  (`hqc_spawn`, `hqc_room`, §7) and the approver (§10.1). A chain
+  against runaway loops and cost are new sessions in no higher mode than the caller's, `allow_all`
+  lowered to `auto` (`hqc_spawn`, `hqc_room`, §7), the approver (§10.1), the worker's
+  `max_sessions` (§8.1), the subscription's own limits and Stop; no limit of the hub stops an agent
+  that sends, asks, spawns or schedules on its own (since 0.373). A chain
   stored before 0.336 keeps its `permission_cap` and `capped_by`, which nothing reads.
-- When a limit is exceeded, the tool returns an error (`limit_exceeded`, since 0.35); only a human's turn can continue the
-  chain. A deadlock (A waits for B, B waits for A) is resolved by the timeout.
+- A deadlock (A waits for B, B waits for A) is resolved by the timeout.
 
 #### 7.1.1 The agents' room (since 0.172)
 
@@ -6312,7 +6320,7 @@ session), nor of `hqc_ask` (`invalid_args`: a room answers no ask, §7). Since 0
 its agents (user decision, 2026-11-17): the message goes into the room as `hqc_room`'s first message does (§7) — a
 `peer.message` from the sender in the room, its chain moved on as a send's, its files with it —
 and the room hands it to its agents as the owner's message (in a `conversation` the speaker, else
-the first agent; in a `council` every agent); the posts limit counts from it, and the room tells
+the first agent; in a `council` every agent), and the room tells
 the sender when the round ends (a room's notice, below). An archived room is
 `not_found` to a send, as an archived session is. An agent of the room sends nothing to its own room (`invalid_args`: its final
 message is posted there). An agent of a room sends nothing to another agent of the
@@ -6452,10 +6460,8 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   the speaker (its first input from the room since another agent was woken, the room stopped or
   the owner wrote last) decides: its latest post that is no aside goes to the next agent after
   it as the owner's message does, from the posting
-  agent (`room.seq` the post's) with the post's files, while at most as many posts as the `hops`
-  limit of a chain (20, `HQC_PEER_HOPS_PER_CHAIN`; above and §20) follow the owner's last
-  message before it (or a non-member's, §7), else the room gets `system room_stopped` instead;
-  without a post, its pass goes on with the room's last post that
+  agent (`room.seq` the post's) with the post's files, however many posts follow the owner's last
+  message (or a non-member's, §7) before it; without a post, its pass goes on with the room's last post that
   is no aside, or owner's message, to the next agent after the passer that is not that message's author, from
   its author (the room for the owner's message), and once every agent but that author passed
   nobody is woken and no other line is written; with neither, `system room_stopped` "<agent's
@@ -6521,21 +6527,19 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   would carry from that turn (the turn's chain moved on), and an input made from a post continues
   it. So a loop through a room with no person in it — an outside session writing in, an agent of
   the room answering it with `hqc_send`, and so on, or a post waking the next agent, which writes
-  to that session — ends at the chain's limits (§7.1, §20) as any loop of sends does. The owner's
+  to that session — goes on in one chain (§7.1) until every agent passes, the runtime answers
+  itself, a delivery fails or someone presses Stop. The owner's
   message that joins an agent's running turn (§17.2) gives that turn's post the chain of the input
   made from it, moved on, not the chain of the input that opened the turn. A post is stored and
-  wakes the next agent whatever its `hops`: only the posts limit stops a conversation, and the
-  chain's limits refuse the agents' own sends, spawns and schedules. A post or a message into a
-  room counts once in its chain's messages (§20): the inputs the room makes from it for its agents
-  are not counted. Every agent runs the inputs of the room in its own mode (since 0.336; until
+  wakes the next agent whatever its `hops`: no count of posts or hops stops a conversation (since
+  0.373; before, the 21st post after the owner's message did). Every agent runs the inputs of the room in its own mode (since 0.336; until
   then a post, a non-member's message and the posts in front of an input carried the cap of
   their author's mode, T39, T40).
 - A room's notice: when a round of the room ends, the room tells every session that wrote in it and
   is none of its agents (`hqc_room`'s first message, an `hqc_send` into the room) how it ended
   (user decision, 2026-11-17: before it, the session that made the room polled it until it was
   quiet). A round ends in a `conversation` when every agent but the last message's author passed
-  ("every agent but <name> passed"), at the posts limit ("the agents posted 20 times", the
-  number the limit's), on any other `room_stopped` (its text) and on the room's Stop ("stopped by
+  ("every agent but <name> passed"), on any `room_stopped` (its text) and on the room's Stop ("stopped by
   the owner", since 0.314 "stopped by an agent through hqc_api" for an agent's `hqc_api` call,
   §7; after the agents are stopped); in a `council` when no agent has a turn open or an input
   from the room pending
@@ -6557,8 +6561,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   since its previous notice is not told again; it is told of every later round with something in
   it, the owner's too; neither is the owner told, who reads the feed, nor an archived or deleted
   session. The notice continues the chain of the last post since that boundary, else of the
-  session's message, moved on, whatever the chain's limits (as a post is stored), so a loop of
-  notices and sends ends at the limits on the session's own sends. It is stored under the room's lock with the end that caused it, once per
+  session's message, moved on. It is stored under the room's lock with the end that caused it, once per
   session and end (its `event_id` derived from the room and `notice_seq`).
 
 ### 7.2 Requirements for the hqc MCP server
@@ -6918,7 +6921,6 @@ carries at most 10 GB (`MAX_TRANSFER_BYTES`). The hub keeps the move in memory, 
    - the session has a conversation (`runtime_session_id`, else `409 no_conversation`);
    - both workers are the owner's and online, and send the flag; a worker name given to
      `hqc_move` must be one worker's;
-   - the hop limit of the agent's chain (§7.1);
    - `session.transcript_size` (§5.3) to both workers. The old worker has the file (`409
      not_found`), not held (`409 held`), within 10 GB (`409 too_large`). The new one has no copy
      anywhere under `projects/` (`409 copy_exists` with its path, left as it is: it is another
@@ -7038,7 +7040,7 @@ they read, act on the owner's own hqc data within the caps of §7 and §20, or a
 themselves: `hqc_list_sessions`, `hqc_search_history`, `hqc_read` (reads); `hqc_rename`,
 `hqc_react`, `hqc_attach` (the session's own chat); `hqc_send`, `hqc_ask`, `hqc_schedule`
 (the turn they start runs in an existing session of the owner, in the mode the owner gave it,
-and the chain's limits bound loops, §7.1); `hqc_move` (only the owner's folders the worker accepts, undone by moving
+and the chain records whose turn they came from, §7.1); `hqc_move` (only the owner's folders the worker accepts, undone by moving
 back); `hqc_publish`, `hqc_secret` (the owner answers a card of the hub's or types the secret:
 a check of the CLI first would be a second ask); `hqc_ssh_keygen` (no card: it makes nothing
 `ssh-keygen` could not, and the key stays the workspace's); `hqc_share_secret` (no card: it only
@@ -7544,9 +7546,10 @@ one). Since 0.181 a non-empty `output_file` (the file the task wrote its output 
 line to the worker, which uploads it as `hqc_attach` uploads a file (§7, §12); the path is the one
 the CLI names, not checked against the workspace or `allowed_roots` (the CLI's tasks folder lies
 outside them), only opened as `hqc_attach` opens one: a regular file whose last component is no
-symlink, `text`, named as the file, its last 2 MB when it is larger (a failed build says why at the
-end; the CLI gives the model the tail of a command's output too), the caption then "The last 2 MB
-of <size> bytes"; the worker writes the `attachment` event itself
+symlink, `text`, named as the file, its last 2 MB when it is larger (or the session's artifact
+limit, `HQC_ARTIFACT_MAX_MB`, if that is lower; a failed build says why at the end; the CLI gives
+the model the tail of a command's output too), the caption then "The last <sent> of <size>
+bytes"; the worker writes the `attachment` event itself
 (§4) once the upload is in, beside the session's loop, so it comes after the line — since 0.186
 the client draws it inside that line, under its text once the line is opened, not as a block
 of its own (§4, §6) —, and a file that
@@ -8442,7 +8445,7 @@ the option on: checked live on 2.1.312, a sender `claude -p --permission-mode ma
 `SendMessage` to a background session with `accept`; it was delivered without a permission
 request and the receiver ran a turn. So an hqc agent in `ask` can hand work to any local
 session that accepts such messages (a VS Code tab in `auto`, say) past the hub, its permission
-requests and the chain limits (§7.1); without `ListAgents` it has to know the session's name.
+requests; without `ListAgents` it has to know the session's name.
 Per the 2.1.312 binary, not checked live **[verify]**: the permission check of `SendMessage`
 allows the call in every mode but `auto`; the permission-mode parity hold stops only a receiver
 in `bypassPermissions`; the tool can also reach the account's cloud and Remote Control
@@ -9664,9 +9667,7 @@ paused, its machine off, held by VS Code…) gives the request to the owner at o
 with `approver`; the owner gets no card, push, unread mark or Requests entry for it, and the session
 stays `running` (§17.1), its activity row saying whom it waits for. The hub then writes the approver
 a `peer.message` of its own (`mode: send`, `delivery: pending`, `payload.approval`) in a chain of
-its own (until 0.336 capped at `ask`) one hop past the asking turn's chain, so that
-requests and messages going round between the two come to the chain's limit without spending the
-asking session's. Its text is the request — the asking session's title, address and folder, the
+its own (until 0.336 capped at `ask`) one hop past the asking turn's chain. Its text is the request — the asking session's title, address and folder, the
 tool, what the runtime says of the call and why it asks, the subagent, the arguments — with
 everything an agent wrote as JSON strings, and how to answer and to read the session (`hqc_read`).
 The worker puts its own header before it (§5.3). When the input goes out, one whose approver's
@@ -9835,7 +9836,7 @@ nothing supports. People sign in through Cloudflare Access, its JWT checked, or 
 Storage: the hub's disk (`HQC_ARTIFACT_DIR`, file `<dir>/<sha256[0..2]>/<sha256>`; S3 —
 later), keyed by sha256, one content per hash. Kinds: file, image, diff, html, text; since
 0.209 site (below).
-Artifact limit 100 MB (the stream is written to a temporary file while sha256 is computed;
+Artifact limit 100 MB (the default; `HQC_ARTIFACT_MAX_MB`, §20; the stream is written to a temporary file while sha256 is computed;
 exceeding it gives `413 too_large` and the file is deleted). Record: §3 Artifact; uploading
 the same file again by the same user under the same name returns the existing record, which
 since 0.128 takes the `kind` the upload names (an agent's second `hqc_attach` of a file with
@@ -10890,8 +10891,7 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
   it.
 - Since 0.39 (T36): a schedule made by an agent (`hqc_schedule`) keeps the chain of its call,
   and its runs carry it (§7.1); a run runs in the target's own mode (since 0.336; from 0.43 it
-  was capped by the creator's mode, T39, T40). The hub sends at most 60 runs per owner and hour; a run over
-  that is skipped like a run of a target that takes no input (a warn, `next_run` moves on). The
+  was capped by the creator's mode, T39, T40). The
   count of schedules that may still run and the insert are made under a per-owner lock.
 - Since 0.169 the hub sends the session's subscribers `schedules.live` (§4, §6): the enabled
   schedules of the session with a `next_run`, ordered by it, `due_in_ms` counted from the hub's
@@ -10923,9 +10923,7 @@ Since 0.354 (`crates/hqc-hub/src/triggers.rs`): a session armed with a `SessionT
   looks at one session's trigger in one step at a time, in a task of its own: an event of the
   session (a worker's frame) or a pass of the hub cron while a step runs asks for one more instead
   of waiting; a call to the URL, and the pass setting a due `cron`'s next time, wait at most for
-  the step's short transaction on the trigger's row, the call only when it makes the wake pending. Every run spends one of the owner's runs per hour that
-  schedules spend (§20); a wake over them starts none, is not kept, and the feed gets `system
-  trigger_run_dropped` (§4) with a warn in the hub's log, at most once per trigger and hour. A
+  the step's short transaction on the trigger's row, the call only when it makes the wake pending. A
   session that became an approver since it was armed (§10.1) gets no run: an approver takes no
   other work, so its wakes are dropped (a debug line in the hub's log) while it is one.
 - A run is two pending `user.message`s of the owner with `trigger_id`, the trigger's `chain`
@@ -11278,9 +11276,8 @@ sent now until that worker is connected (§6).
 - Quiet (since 0.354), what a trigger's wake waits for and what ends its run (§16): the session's
   worker is connected and has been for at least 30 s (after a reconnect the hub does not know yet
   what the agent runs, which it keeps in memory only), VS Code does not drive the session (§9.3)
-  and the owner has not paused it (a run would wait there, and its wake spends no run of the
-  hour meanwhile: it stays kept), no turn is open, `subagents` and
-  `background_tasks` are 0 (§5.4), no input of the session is `pending` (§5.2), none delivered in
+  and the owner has not paused it (a run would wait there, and its wake stays kept), no turn is
+  open, `subagents` and `background_tasks` are 0 (§5.4), no input of the session is `pending` (§5.2), none delivered in
   the last 30 s is without the end of its turn (a `status` `idle` or `error` or a final
   `agent.message` with its `in_reply_to`, or a turn lost after it was delivered: an `ack` marks
   its input delivered before it opens the turn, and a step running beside the worker's frames
@@ -11705,8 +11702,8 @@ is not asked, does not see the question or the answer, and does not work on it.
   the connection, the state is resent from the database after `hello`). On top of that, a
   Cloudflare WAF Rate Limiting rule on `/worker/*` (RUNBOOK §1.6).
 - Limits against a compromised worker or its token (since 0.23, T22; threat model
-  §2.1). The numbers are the hub's `Limits` (`config.rs`); there are no environment variables for
-  them. Where a rule differs from the text of the section given in parentheses, this table wins:
+  §2.1). The numbers are the hub's `Limits` (`config.rs`); a row that names an `HQC_` variable is a
+  setting of the hub's environment (RUNBOOK §1.2). Where a rule differs from the text of the section given in parentheses, this table wins:
 
   | what | limit | over the limit |
   |---|---|---|
@@ -11716,7 +11713,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | … `expires_at` | in the future, at most 24 h ahead (before 0.23 it was truncated to a day; §10.2 aligned in 0.24) | `error invalid_frame` |
   | push on worker requests (§16) | 1 per 10 s per worker | the request is written, the push is skipped |
   | `mirror.event` (§9.2): new sessions per worker | 200 per 24 h (sliding window); since 0.85 `HQC_MIRROR_SESSIONS_PER_DAY` | the record of a new transcript is not accepted: `error mirror_quota`, `retryable: true`, warn in the hub's log; the worker removes it from the outbox and rereads the transcript from the start no sooner than an hour later (§9.1, since 0.24) |
-  | … mirror sessions per workspace | 2000 in total | the event is dropped, `ack` without `seq`, warn in the hub's log |
+  | … mirror sessions per workspace | 2000 in total (since 0.373 `HQC_MIRROR_SESSIONS_PER_WORKSPACE`, from 1, `0` or `off` no limit) | the event is dropped, `ack` without `seq`, warn in the hub's log |
   | … `runtime_session_id` | lowercase uuid with hyphens | same |
   | … `cwd` | up to 4096 bytes and inside the workspace path | same |
   | a worker event of type `user.message`, `approval.response`, `clarify.response`, `peer.message`, (since 0.169) `schedules.live`, (since 0.232) `side.question` (§4: only the hub writes them) | forbidden in any session | `error invalid_frame` |
@@ -11733,53 +11730,42 @@ is not asked, does not see the question or the answer, and does not work on it.
   | settings files `permissions.inspect` reads | 1 MB each; only the `permissions.allow/deny/ask` strings leave the worker | the source has `error` |
   | takeover without a registry (§9.3): `locked_by: vscode` without `vscode_active_at` | treated as "written just now" | `409 vscode_active`; the transition to `vscode` sets the time, migration `0012` fills it in for old rows |
   | turn watchdog (§17.3) | a pass every `limit / 10`, at least every 10 s, over the partial index `turn_open` | — |
-  | attachment download by the worker (§12, `.hqc/inbox`) | 100 MB per artifact, 500 MB per input (since 0.46 the files of its buffered messages included); streamed to disk | the download is aborted, the partial file is deleted, `error` on `session.input` without retry |
+  | attachment download by the worker (§12, `.hqc/inbox`) | 100 MB per artifact (since 0.373 `HQC_ARTIFACT_MAX_MB`, from 1, `0` or `off` no limit), 500 MB per input (since 0.373 `HQC_INPUT_FILES_MAX_MB`, the same; since 0.46 the files of its buffered messages included); streamed to disk | the download is aborted, the partial file is deleted, `error` on `session.input` without retry |
   | attachment display by the client (§12) | a diff body is fetched only once `size` is known; text and diffs over 2 MB get "Download" only; a body with `Content-Length` over the display limit is not read | — |
   | `mcp.call.args` (§5.2, since 0.33) | 64 KB serialized; the worker refuses a bigger call before sending it, the hub checks again | `mcp.result` `error invalid_args` |
   | `mcp.call.session_token` (§5.2) | `hqcs_` + 43 base64url characters, checked before the database | `mcp.result` `error unauthorized` |
-  | send buffer of a session (§7.1, since 0.35) | the newest 50 messages and 64 KB of their texts | the oldest dropped, `system peer_evicted` in the target |
-  | chain of peer messages (§7.1) | `depth` ≤ 3 nested asks, `hops` ≤ 20 messages (since 0.190 `HQC_PEER_HOPS_PER_CHAIN`, 1–254); the posts of a room's conversation after the owner's message the same number (§7.1.1) | `mcp.result` `error limit_exceeded`; a room's post: `system room_stopped` in the room |
-  | `hqc_ask.timeout_s` (§7) | 1 … `ask_timeout_s` (600 s), larger cut to it | `0`: `error invalid_args` |
-  | `hqc_list_sessions` (§7) | 200 sessions per call | `truncated: true` |
+  | send buffer of a session (§7.1, since 0.35) | the newest 50 messages (since 0.373 `HQC_PEER_BUFFER_MESSAGES`, from 1, `0` or `off` no limit) and 64 KB of their texts (since 0.373 `HQC_PEER_BUFFER_KB`, KiB, the same) | the oldest dropped, `system peer_evicted` in the target |
+  | `hqc_ask.timeout_s` (§7) | 1 … `ask_timeout_s` (600 s; since 0.373 `HQC_ASK_TIMEOUT_S`, whole seconds from 1, it cannot be off: the runtime's tool timeout is it plus a minute), larger cut to it | `0`: `error invalid_args` |
+  | `hqc_list_sessions` (§7) | 200 sessions per call (since 0.373 `HQC_LIST_SESSIONS_MAX`, from 1, `0` or `off` no limit) | `truncated: true` |
   | search query (§15, since 0.36): `GET /api/search`, `hqc_search_history` | `q` 1–200 characters, no U+0000 (since 0.119), fuzzy at least 3; 50 hits per page (the tool 20); 5 s `statement_timeout` | `400 bad_request` / `mcp.result` `error invalid_args` |
-  | `hqc_spawn` (§7, since 0.37): sessions spawned in one chain (§7.1; a human's turn is one chain); since 0.61 (T47) the owner's ephemeral worktrees still being made count in both spawn limits, in every chain, as the sessions they will get (no limit of their own); since 0.172 each agent of a room made with `hqc_room` counts as a session (the room does not), in both spawn limits | 5 | `mcp.result` `error limit_exceeded`, nothing is created |
-  | … sessions spawned per owner | 20 in the last hour (sliding, by `created_at`; deleted sessions no longer count); since 0.39 counted and created under a per-owner lock, so parallel calls cannot overshoot | same |
-  | `hqc_attach` file (§7, since 0.34) | a regular file of at most 100 MB, inside the session's workspace and `allowed_roots` after resolving symlinks; streamed, exactly the size of the open handle | `mcp.result` `error invalid_args` from the worker, nothing is uploaded |
-  | `PUT /worker/artifacts` (§5.4) | 100 MB (`Content-Length` checked first, then the stream); a session of this worker | `413 too_large` / `404` |
+  | `hqc_attach` file (§7, since 0.34) | a regular file of at most 100 MB (the artifact limit above), inside the session's workspace and `allowed_roots` after resolving symlinks; streamed, exactly the size of the open handle | `mcp.result` `error invalid_args` from the worker, nothing is uploaded |
+  | `PUT /worker/artifacts` (§5.4) | 100 MB (since 0.373 `HQC_ARTIFACT_MAX_MB`, from 1, `0` or `off` no limit; `Content-Length` checked first, then the stream); a session of this worker | `413 too_large` / `404` |
   | the worker's MCP socket (§7.2) | a line up to 64 KB + 4 KB; peers of the same OS user only | the connection is closed |
-  | schedules per owner (§16, since 0.38) | 100 that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules`: `409 schedule_limit` |
-  | `cron` of a schedule (§16) | runs at least 5 minutes apart, checked over its next 100 runs; a pattern that never runs is refused | `error invalid_args` / `400` |
+  | schedules per owner (§16, since 0.38) | 100 (since 0.373 `HQC_SCHEDULES_PER_OWNER`, from 1, `0` or `off` no limit) that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules`: `409 schedule_limit` |
+  | `cron` of a schedule (§16) | runs at least 5 minutes apart (since 0.373 `HQC_SCHEDULE_MIN_INTERVAL_MIN`, whole minutes from 1, `0` or `off` no minimum), checked over its next 100 runs; a pattern that never runs is refused | `error invalid_args` / `400` |
   | `at` of a schedule | in the future | `error invalid_args` / `400` |
   | `message` of a schedule | non-blank, up to 16 KiB | `error invalid_args` / `400` |
   | `mcp.call` per worker (§5.2, since 0.39) | 300 a minute (since 0.331 `HQC_MCP_CALLS_PER_WORKER_MIN`, from 1), counted before the token is looked up | `mcp.result` `error limit_exceeded` |
   | `mcp.call` per calling session | 60 a minute (since 0.331 `HQC_MCP_CALLS_PER_SESSION_MIN`, from 1) | same |
   | `mcp.call.request_id` | 1–128 characters of `A-Z a-z 0-9 . _ : -` | `error invalid_args` |
   | `mcp.call` of an archived session | refused | `error unavailable` |
-  | open `hqc_ask`s per session (§7.1) | 5 | `error limit_exceeded`, nothing is stored |
-  | peer messages a session sends (`hqc_send`, `hqc_ask`, the prompt of `hqc_spawn`) | 20 a minute | same |
-  | peer messages in one chain (§7.1) | 50 in all (since 0.190 `HQC_PEER_MESSAGES_PER_CHAIN`) | same |
-  | `hqc_schedule` from an agent (§7.1, §16) | moves the chain on like a send; refused at the chain's limits | `error limit_exceeded` |
-  | runs of scheduled messages (§16) | 60 per owner and hour (since 0.354 together with the runs of triggers) | the run is skipped, warn in the hub's log |
-  | runs of triggers (§16, since 0.354) | the same 60 per owner and hour as the runs of schedules, spent together; a wake while the session is paused or driven from VS Code spends none (it waits) | the wake starts no run and is not kept: `system trigger_run_dropped` and a warn in the hub's log, at most once per trigger and hour |
   | triggers (§3, since 0.354) | one per session, a Claude Code session that is no room's agent, no approver and not driven from VS Code, that the arming agent made, on a worker that says `capabilities.triggers` (§5.1); disarming is never refused | `hqc_trigger`: `error unavailable` |
   | a trigger's runs in a session that became an approver (§16, since 0.354) | none | the wake is dropped, a debug line in the hub's log |
-  | `hqc_trigger` arming or a new `prompt` (§7.1, §7, since 0.354) | moves the chain on like a send; refused at the chain's limits | `error limit_exceeded`, nothing is armed, changed or created |
-  | a new session of `hqc_trigger` (§7, since 0.354) | counts in both spawn limits as one of `hqc_spawn` | `error limit_exceeded`, nothing is created |
   | `cron` of a trigger (§16, since 0.354) | as a schedule's | `error invalid_args` |
   | `prompt` of a trigger | non-blank, up to 16 KiB (a schedule's `message`) | `error invalid_args` |
   | memory of a trigger (`hqc_trigger_memory`, since 0.354) | up to 16 KiB | `error invalid_args`, the memory stays |
   | `POST /worker/hook/{token}` (§16, since 0.354) | the token `hqct_` + 43 base64url characters, checked before the database; 20 tokens of no trigger per minute and address (`ws_auth_failures_per_min`), in a count of their own; 60 calls per minute and address, good tokens too; at most 4 lookups at once, on permits of their own (not the worker tokens' `ws_auth_concurrency`); only the call that makes the wake pending writes the row, the body not read | `404` / `429` without a lookup / `503` without a permit |
   | searches (§15) | 30 per owner and minute (since 0.331 `HQC_SEARCHES_PER_OWNER_MIN`, from 1), 10 of them fuzzy; 4 at once on the hub (since 0.331 `HQC_SEARCH_CONCURRENCY`, from 1) | `429 search_limit` / `503 busy`; `error limit_exceeded` / `unavailable` |
-  | `PUT /worker/artifacts` per worker | 2 GB per hour (sliding; `Content-Length` checked against what is left, the body counted once read); an archived session takes none | `429 upload_limit` (the worker's tool: `limit_exceeded`) / `404` |
+  | `PUT /worker/artifacts` per worker | 2 GB per hour (since 0.373 `HQC_WORKER_UPLOAD_MB_PER_HOUR`, MB, from 1, `0` or `off` no limit; sliding; `Content-Length` checked against what is left, the body counted once read); an archived session takes none; a file announced as larger than the whole hour's budget never fits | `429 upload_limit` (the worker's tool: `limit_exceeded`) / `413 too_large` for a file over the whole budget, naming it / `404` |
   | `chain`, `delivery`, `delivered_at` of a worker's `event` (§5.2) | dropped: only the hub writes inputs | stored without them |
   | `delivery` of a `mirror.event` (§9.2) | `delivered` on a `user.message`, none otherwise, whatever the worker sent | — |
   | the worker's MCP socket (§7.2, since 0.39) | a session's token only from a process inside that session's agent | the connection is refused (`unauthorized`) |
   | `hqc_attach` paths (§7) | a `path` outside the workspace as written is refused before the file system is asked; no refusal names a resolved path | `error invalid_args` |
   | `files` of `hqc_send`/`hqc_ask` (§7, since 0.46) | at most 32; each path by the rules of `hqc_attach` (above), on the sender's worker | `error invalid_args` / `not_found` from the worker, no call is sent |
   | `artifact_ids` of `hqc_send`/`hqc_ask` on the hub | at most 32, each an artifact of the owner linked to the calling session | `error invalid_args` / `not_found`, nothing is stored |
-  | files of an `hqc_ask` reply (§7.1) | at most 32, artifacts of the target's owner only; downloaded by the asking worker with the limits of an input (100 MB each, 500 MB per reply) | the rest left out (warn in the hub's log) / that file reported with an `error` |
-  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files, 500 MiB together, paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to 100 MB | `error invalid_args`, nothing is uploaded |
-  | `hqc_publish` archive on the hub (`hqc_proto::mcp::MAX_SITE_*`) | the file ends with its end record (no comment, not zip64) right after its central directory, whose records the hub walks itself before the zip reader opens it (and the reader must open that directory): at most 10 000, names up to 512 bytes, no extra field, no comment, stored or deflated; 500 MiB unpacked by the sizes the entries declare; names relative, without an empty, `.` or `..` component, a control character or a bidirectional control, each once (the records walked against the names the reader keeps); not encrypted, no links; `index.html` at the top or a single file; `path` 1–4096 bytes, showable | `error invalid_args`, no card |
+  | files of an `hqc_ask` reply (§7.1) | at most 32, artifacts of the target's owner only; downloaded by the asking worker with the limits of an input (100 MB each, 500 MB per reply, the settings above) | the rest left out (warn in the hub's log) / that file reported with an `error` |
+  | `hqc_publish` packing on the worker (§7, since 0.209) | at most 10 000 files (since 0.373 `HQC_PUBLISH_MAX_FILES`, 1–65 534, the entries a plain zip holds; `0` or `off` is 65 534), 500 MiB together (since 0.373 `HQC_PUBLISH_MAX_MIB`, the same), paths up to 512 bytes, only regular files and folders (entries named `.git` or `.hqc` are left out, and since 0.226 a link into one), every entry inside the folder and `allowed_roots` after resolving symlinks; the zip up to the artifact limit (100 MB), and never past 4 GiB − 1 byte, or an entry of that size or more: the hub reads no zip64 | `error invalid_args` naming the limit, nothing is uploaded |
+  | `hqc_publish` archive on the hub (the same two settings) | at most 4 GiB − 1 byte (refused before anything in it is read); the file ends with its end record (no comment, not zip64) right after its central directory, whose records the hub walks itself before the zip reader opens it (and the reader must open that directory): at most 10 000, names up to 512 bytes, no extra field, no comment, stored or deflated; 500 MiB unpacked by the sizes the entries declare; names relative, without an empty, `.` or `..` component, a control character or a bidirectional control, each once (the records walked against the names the reader keeps); not encrypted, no links; `index.html` at the top or a single file; `path` 1–4096 bytes, showable | `error invalid_args`, no card |
   | open `hqc_publish` requests per session | 1 | `error unavailable` |
   | a published entry served (§12) | no more than the size its archive declares | the rest is not sent |
   | published files streamed at once (§12, `hqc_hub::publish::MAX_STREAMS`) | 32, each on a blocking thread until its reader has it | `503` with `Retry-After: 5` |
@@ -11810,8 +11796,8 @@ is not asked, does not see the question or the answer, and does not work on it.
   worker at start (since 0.57, T44); a process gets `SSH_AUTH_SOCK` only of its own ssh-agent,
   and only with `ssh_keys` (§14).
 - Users' `api_keys` are encrypted with a master key from the hub's env.
-- Cloudflare Tunnel: request body limit ~100 MB (matches the artifact limit),
-  long-lived connections need heartbeats and reconnects.
+- Cloudflare Tunnel: request body limit ~100 MB; a proxy in front of the hub may cut uploads
+  whatever `HQC_ARTIFACT_MAX_MB` is. Long-lived connections need heartbeats and reconnects.
 - Backup: Postgres and the artifact store; workers' outboxes survive a hub restart.
 
 ## 21. Risks
@@ -11861,6 +11847,45 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.372 → 0.373 (cut: the limits that stop an agent while its owner is away; the hub's other limits from its environment)
+Owner's report and the colleague's decision: with one owner per hub and agents in `auto`, the
+limits that stop an agent while its owner is away guard nothing an agent cannot do through its
+shell, and they broke real work: an agent that spawns a session for each of its questions stopped
+after five and waited for a person's message, and a room an agent watched stopped after twenty
+posts. Runaway work is bounded by the worker's `max_sessions`, the subscription's own limits and
+Stop. Cut: sessions spawned per chain and per owner and hour (`hqc_spawn`, `hqc_room`'s agents,
+the new session of `hqc_trigger`), messages and hops per chain, the depth of `hqc_ask`, open asks
+per session, peer messages per session and minute, the posts of a room's conversation after the
+owner's message (and the `system room_stopped` line it wrote), runs of schedules and triggers per
+owner and hour (with `system trigger_run_dropped`) and reactions per session and minute. A call no
+longer gets `limit_exceeded` for any of them; the code stays for the hub's other limits.
+`HQC_PEER_HOPS_PER_CHAIN` and `HQC_PEER_MESSAGES_PER_CHAIN` (settings since 0.190) are gone: a
+hub that still has them in its environment ignores them. The chain stays as a record (`chain_id`,
+`depth`, `hops`, as 0.336 left it): only its checks go. §2.1 (a "Cut in 0.373" paragraph), §3
+(`sessions.spawn_chain_id` and a trigger's `dropped_at` are gone), §4, §6, §7, §7.1, §7.1.1,
+§8.1, §10.1, §16, §17.3 and §20 describe it. Hub migration `0085_drop_agent_limits` drops
+`sessions.spawn_chain_id` with its indexes `sessions_spawn_chain` and `sessions_spawned_recently`,
+the index `events_peer_chain` and `triggers.dropped_at`.
+
+The hub's other limits an agent can run into become settings of its environment, each with the
+default it had: `HQC_ASK_TIMEOUT_S` (600, whole seconds from 1, it cannot be off: the runtime's
+tool timeout is it plus a minute), `HQC_SCHEDULE_MIN_INTERVAL_MIN` (5), `HQC_SCHEDULES_PER_OWNER`
+(100), `HQC_PEER_BUFFER_MESSAGES` (50), `HQC_PEER_BUFFER_KB` (64), `HQC_LIST_SESSIONS_MAX` (200),
+`HQC_WORKER_UPLOAD_MB_PER_HOUR` (2000), `HQC_MIRROR_SESSIONS_PER_WORKSPACE` (2000),
+`HQC_ARTIFACT_MAX_MB` (100), `HQC_INPUT_FILES_MAX_MB` (500), `HQC_PUBLISH_MAX_FILES` (10 000) and
+`HQC_PUBLISH_MAX_MIB` (500). A whole number from 1; `0` or `off` (any case) is no limit; blank is
+the default; anything else stops the hub at start and names the variable. Publishing never writes
+zip64 (the hub reads none): `HQC_PUBLISH_MAX_FILES` is 1–65 534 and `0` or `off` is 65 534, and the
+worker cuts a published archive, and refuses an entry, at 4 GiB − 1 byte whatever
+`HQC_ARTIFACT_MAX_MB` is; the hub refuses a larger archive before reading it. A file announced as
+larger than `HQC_WORKER_UPLOAD_MB_PER_HOUR` gets `413 too_large`, not `429`, as waiting never helps.
+The descriptions of the hqc tools no longer state a size, a timeout or a schedule gap: the hub's
+limit applies and a refusal names it. A background task's output (§8.1) is cut at the session's
+artifact limit too where that is lower than 2 MB, and the caption says how many bytes went. The
+limits the worker enforces (artifact size, an input's files, files and size of a published
+archive) go to it in `session.start` (§5.3) as four optional fields; a `session.start` without
+them (an older hub) means the defaults. Upgrade in either order: a worker without the fields
+ignores them.
 ### 0.371 → 0.372 (an attached diff no longer fills the screen)
 Owner's report: a large attached diff was drawn at its full length and took the whole feed. §12
 (client): its lines are at most 360 px tall, the height of an image or an HTML page in the feed,

@@ -124,6 +124,7 @@ async fn live_mcode_turn_asks_and_answers_over_acp() {
         auto_approve: false,
         session_token: hqc_worker::token::Secret::new("st"),
         ask_timeout_s: 600,
+        file_limits: Default::default(),
         permission_mode: PermissionMode::Ask,
         folder_rules: None,
         has_history: false,

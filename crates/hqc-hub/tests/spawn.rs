@@ -1,6 +1,6 @@
 //! T34 (SPEC §7, §13.4, §20): `hqc_spawn` from a session of a fake worker: the new session
 //! and its first turn, the spawner on the session, a repeated call, the project and the
-//! workspace of the owner only, a missing workspace, the chain and the spawn limits.
+//! workspace of the owner only, a missing workspace, the chain a spawn carries.
 
 mod common;
 
@@ -319,36 +319,47 @@ async fn spawn_takes_the_owners_project_and_workspace_only() {
     hub.finish().await;
 }
 
+/// SPEC §7, §7.1: no limit stops an agent's spawns, in one chain or in an hour: past the fifth
+/// in a turn of a person and past the twentieth every call makes its session, and all of them
+/// carry the chain of the turn; a spawned agent's own spawn continues that chain whatever its
+/// length so far.
 #[tokio::test]
-async fn spawns_are_limited_per_chain_and_per_hour() {
+async fn an_agent_spawns_as_many_sessions_as_it_needs() {
     let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
     let (a, ta) = started(&hub, &mut w, "Spawner").await;
-    let per_chain = hqc_hub::config::Limits::default().spawns_per_chain;
-    let per_hour = hqc_hub::config::Limits::default().spawns_per_hour;
 
-    // One human turn is one chain: its spawns count together.
+    // One human turn is one chain.
     human_turn(&hub, &mut w, &a).await;
     let mut first = Vec::new();
-    for i in 0..per_chain {
+    for i in 0..22 {
         let (r, other) = spawn(&mut w, &ta, json!({"project": "personal", "prompt": "go"})).await;
         address(&r);
         if i == 0 {
             first = other;
         }
     }
-    let (r, _) = spawn(&mut w, &ta, json!({"project": "personal", "prompt": "go"})).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    let chains: Vec<Uuid> =
-        sqlx::query_scalar("SELECT DISTINCT spawn_chain_id FROM sessions WHERE spawned_by = $1")
-            .bind(a.parse::<Uuid>().unwrap())
-            .fetch_all(&hub.app.db)
-            .await
-            .unwrap();
-    assert_eq!(chains.len(), 1);
+    let spawned: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE spawned_by = $1")
+        .bind(a.parse::<Uuid>().unwrap())
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+    assert_eq!(spawned, 22);
+    let chains: Vec<(Option<String>, i32)> = sqlx::query_as(
+        "SELECT chain ->> 'chain_id', (chain ->> 'hops')::int FROM events
+         WHERE type = 'peer.message' AND payload ->> 'from_session_id' = $1
+         GROUP BY 1, 2",
+    )
+    .bind(&a)
+    .fetch_all(&hub.app.db)
+    .await
+    .unwrap();
+    assert_eq!(chains.len(), 1, "one chain, one hop: {chains:?}");
+    assert_eq!(chains[0].1, 1);
+    let chain_id = chains[0].0.clone().unwrap();
 
-    // A spawned agent's spawns continue the chain (hops + 1), so they count there too.
+    // A spawned agent's spawns continue the chain (hops + 1).
     let b = session_at(&hub, "session-2").await;
     let mut start = first
         .into_iter()
@@ -380,34 +391,22 @@ async fn spawns_are_limited_per_chain_and_per_hour() {
     hub.wait_session(&b, "B's turn", |v| v["state"] == "running")
         .await;
     let (r, _) = spawn(&mut w, &tb, json!({"project": "personal", "prompt": "go"})).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-
-    // Per owner and hour, whatever the chains.
-    sqlx::query(
-        "UPDATE sessions SET spawn_chain_id = gen_random_uuid() WHERE spawn_chain_id IS NOT NULL",
-    )
-    .execute(&hub.app.db)
-    .await
-    .unwrap();
-    for _ in per_chain..per_hour {
-        let (r, _) = spawn(&mut w, &tb, json!({"project": "personal", "prompt": "go"})).await;
-        address(&r);
-        sqlx::query("UPDATE sessions SET spawn_chain_id = gen_random_uuid() WHERE spawn_chain_id IS NOT NULL")
-            .execute(&hub.app.db)
-            .await
-            .unwrap();
-    }
-    let (r, _) = spawn(&mut w, &ta, json!({"project": "personal", "prompt": "go"})).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    assert!(r["error"]["message"].as_str().unwrap().contains("hour"));
-    sqlx::query("UPDATE sessions SET created_at = now() - interval '61 minutes'")
-        .execute(&hub.app.db)
+    address(&r);
+    let hops_of_b = || async {
+        let c: (Option<String>, i32) = sqlx::query_as(
+            "SELECT chain ->> 'chain_id', (chain ->> 'hops')::int FROM events
+             WHERE type = 'peer.message' AND payload ->> 'from_session_id' = $1
+             ORDER BY ts DESC, seq DESC LIMIT 1",
+        )
+        .bind(&b)
+        .fetch_one(&hub.app.db)
         .await
         .unwrap();
-    let (r, _) = spawn(&mut w, &ta, json!({"project": "personal", "prompt": "go"})).await;
-    address(&r);
+        c
+    };
+    assert_eq!(hops_of_b().await, (Some(chain_id.clone()), 2));
 
-    // The chain's hop limit holds for spawns too.
+    // A long chain goes on: the chain of B's turn already carries twenty messages.
     sqlx::query("UPDATE events SET chain = jsonb_set(chain, '{hops}', '20') WHERE event_id = $1")
         .bind(
             input["payload"]["event_id"]
@@ -420,8 +419,8 @@ async fn spawns_are_limited_per_chain_and_per_hour() {
         .await
         .unwrap();
     let (r, _) = spawn(&mut w, &tb, json!({"project": "personal", "prompt": "go"})).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    assert!(r["error"]["message"].as_str().unwrap().contains("20"));
+    address(&r);
+    assert_eq!(hops_of_b().await, (Some(chain_id), 21));
     hub.finish().await;
 }
 

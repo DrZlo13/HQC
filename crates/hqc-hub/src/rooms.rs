@@ -29,17 +29,15 @@
 //! - In `conversation` the agents speak one at a time, in the room's order. The end of the
 //!   speaker's turn, with none of its inputs from the room still waiting for its worker, moves
 //!   the circle on ([`decide`]): its latest post since it became the speaker wakes the next agent
-//!   after it, with its files, until the hub's hops limit of posts ([`crate::config::Limits::peer_hops_per_chain`], 20 by
-//!   default) follow the owner's or a non-member's last message (then one `system
-//!   room_stopped`); else its pass hands the last post, the owner's message or a non-member's on
-//!   to the next agent, until every agent but its author passed; else the room stops
-//!   (`room_stopped`). Its runtime's own reply, an input from the room that fails delivery and
-//!   `POST /stop` of the room write `room_stopped` too. In `council` nobody is woken but by the
+//!   after it, with its files; else its pass hands the last post, the owner's message or a
+//!   non-member's on to the next agent, until every agent but its author passed; else the room
+//!   stops (`room_stopped`). Its runtime's own reply, an input from the room that fails delivery
+//!   and `POST /stop` of the room write `room_stopped` too. In `council` nobody is woken but by the
 //!   owner's or a non-member's message, and while the room is archived by none but the owner's.
 //! - A round of the room ends when, in a conversation, every agent but the last message's author
-//!   passed ([`quiet_end`]), the posts limit or any other `room_stopped` was written, or the
-//!   owner stopped the room; in a council, when no agent has a turn open or an input waiting
-//!   ([`council_ended`]). Every end goes through [`round_ended`]: each session that is none of the
+//!   passed ([`quiet_end`]), a `room_stopped` was written, or the owner stopped the room; in a
+//!   council, when no agent has a turn open or an input waiting ([`council_ended`]). Every end
+//!   goes through [`round_ended`]: each session that is none of the
 //!   room's agents and wrote in it gets a `peer.message` from the room with how it ended and
 //!   the last two entries that came in the room since its previous notice or its first message,
 //!   the others left to `hqc_read`.
@@ -190,8 +188,8 @@ async fn wake(
         if !files.is_empty() {
             payload["artifact_ids"] = json!(files);
         }
-        // An input from a message that came from a session carries its chain on, hops and all: a
-        // loop through the room runs into the chain limit. The owner's message starts one.
+        // An input from a message that came from a session carries its chain on, hops and all.
+        // The owner's message starts one.
         let chain = made_chain(m, id, chain_of(source));
         store(app, m, id, from_id, payload, Some("pending"), chain).await?;
         delivery::kick(app, m.id, false).await;
@@ -712,8 +710,8 @@ async fn post(
         payload["aside"] = json!(true);
     }
     let id = once_id("room.post", room.id, &row.event_id.to_string());
-    // The chain the agent's own `hqc_send` from this turn would carry (the limits aside: a post
-    // is stored whatever it counts), so what the post wakes goes on in the turn's chain.
+    // The chain the agent's own `hqc_send` from this turn would carry, so what the post wakes
+    // goes on in the turn's chain.
     // The owner's message that joined the turn is a person writing: the post goes on from the chain
     // of the input made from it, which that message started, not from the turn's older one.
     let turn = match owner_joined(app, s, room, opening, row).await? {
@@ -791,55 +789,13 @@ async fn runtime_line(
 }
 
 /// The speaker `s`'s post `post` in conversation `room`, at the end of its turn ([`decide`]): it
-/// wakes the next agent after `s`, with its files, while at most the hub's hops limit
-/// (`peer_hops_per_chain`) of posts follow the owner's or a non-member's last message before it;
-/// past them the room gets `system room_stopped` instead.
+/// wakes the next agent after `s`, with its files.
 async fn after_post(
     app: &AppState,
     room: &SessionRow,
     s: &SessionRow,
     post: &EventRow,
 ) -> anyhow::Result<()> {
-    // The owner's or a non-member's last message before this one, and the members' posts after it,
-    // this one included.
-    let (since, sender): (i64, Option<String>) = sqlx::query_as(&format!(
-        "SELECT e.seq, e.payload ->> 'from' FROM events e
-         WHERE e.session_id = $1 AND e.seq < $2 AND (e.type = 'user.message' OR ({NON_MEMBER}))
-         ORDER BY e.seq DESC LIMIT 1"
-    ))
-    .bind(room.id)
-    .bind(post.seq)
-    .fetch_optional(&app.db)
-    .await?
-    .unwrap_or((0, None));
-    let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM events
-         WHERE session_id = $1 AND type = 'peer.message' AND seq <= $2 AND seq > $3
-           AND payload ->> 'from_session_id' IN (SELECT id::text FROM sessions WHERE room_id = $1)",
-    )
-    .bind(room.id)
-    .bind(post.seq)
-    .bind(since)
-    .fetch_one(&app.db)
-    .await?;
-    let max = i64::from(app.config.limits.peer_hops_per_chain);
-    if n > max {
-        let whose = match sender {
-            Some(from) => format!("{from}'s"),
-            None => "your last".to_string(),
-        };
-        events::system(
-            app,
-            room,
-            ROOM_STOPPED,
-            &format!(
-                "The agents posted {max} times since {whose} message and stopped waking each \
-                 other; they go on when you write"
-            ),
-        )
-        .await?;
-        return round_ended(app, room, &format!("the agents posted {max} times")).await;
-    }
     let members = db::room_members(&app.db, room.id).await?;
     match next_after(&members, s.id, None) {
         Some(next) => wake(app, room, std::slice::from_ref(next), post).await,
@@ -1111,9 +1067,8 @@ async fn council_ended(app: &AppState, room: &SessionRow) -> anyhow::Result<()> 
 /// wakes it (`delivery: pending`; [`notify`]). The owner, a person who reads the feed, gets none,
 /// nor a session that is archived or gone. The notice is stored under the room's [`lock`], which
 /// the caller holds, with the end that caused it, so one end tells a session once. Its chain is
-/// the last post's moved on ([`peers::moved_on`]), else that of the session's message, and holds
-/// whatever the limits. The reason is cleaned like
-/// a name ([`clean_name`]).
+/// the last post's moved on ([`peers::moved_on`]), else that of the session's message. The reason
+/// is cleaned like a name ([`clean_name`]).
 pub async fn round_ended(app: &AppState, room: &SessionRow, reason: &str) -> anyhow::Result<()> {
     let senders: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT sender FROM (
@@ -1211,7 +1166,7 @@ async fn notify(
         return Ok(());
     }
     let text = notice_text(address, reason, &entries);
-    // The last post's chain moved on, else its message's; the limits aside, as a post is stored.
+    // The last post's chain moved on, else its message's.
     let posts = || entries.iter().filter(|e| !e.owner && !e.outsider);
     let last = posts().next_back().and_then(|p| p.chain.clone()).or(latest);
     let chain = last

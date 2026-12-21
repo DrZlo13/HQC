@@ -1195,7 +1195,8 @@ pub async fn for_worker(
 /// the session as an input's artifacts are, which is what `hqc_attach` checks. A worker
 /// uploads at most `Limits::worker_upload_bytes_per_hour` (SPEC §20): an agent attaching in
 /// a loop must not fill the hub's disk; over it `429 upload_limit`, before the body is read
-/// when `Content-Length` says so.
+/// when `Content-Length` says so; a file that alone is over the hour's budget gets `413
+/// too_large`, which no waiting helps.
 pub async fn from_worker(
     State(app): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -1221,6 +1222,14 @@ pub async fn from_worker(
         chrono::TimeDelta::hours(1),
         w.id.to_string(),
     );
+    // A file larger than the whole budget never fits, however long the worker waits: not
+    // `429 try later`.
+    if announced.is_some_and(|n| n > budget) {
+        return Err(ApiError::TooLarge(format!(
+            "an artifact of {} bytes does not fit the {budget} bytes a worker uploads in an hour",
+            announced.unwrap_or_default()
+        )));
+    }
     let left = app
         .budget
         .left(UPLOAD_BYTES, &key, budget, hour, chrono::Utc::now());

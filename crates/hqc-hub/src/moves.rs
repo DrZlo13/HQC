@@ -122,7 +122,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     let wake = once_id(WAKE, caller.id, &c.request_id);
     // A repeat of a move made at once (SPEC §5.2): its input is stored, and may have started
     // the turn the call is now said to run in. Answered from where the session is, before
-    // anything that turn's chain decides.
+    // anything else is checked.
     if db::event(&app.db, wake)
         .await
         .map_err(internal)?
@@ -139,9 +139,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
     let turn = crate::peers::call_chain(app, caller, c)
         .await
         .map_err(internal)?;
-    // The chain moves on as for a schedule; one at its limit moves nothing (SPEC §7.1). The
-    // input's chain is built after the move ([`woken`]), from the same turn.
-    crate::peers::next_chain(turn.clone(), false, app.config.limits.peer_hops_per_chain)?;
+    // The input's chain is built after the move ([`woken`]), from this turn.
     // Off the connection's loop: the worker answers `fs.stat` on the connection the call came by.
     let (app, caller, request_id) = (app.clone(), caller.clone(), c.request_id.clone());
     Ok(Answer::Wait(Box::pin(async move {
@@ -291,8 +289,7 @@ async fn woken(
     let address = crate::peers::address(app, &m.session)
         .await
         .map_err(internal)?;
-    let max_hops = app.config.limits.peer_hops_per_chain;
-    let chain = crate::peers::next_chain(turn, false, max_hops)?;
+    let chain = crate::peers::moved_on(turn, false);
     let chain = serde_json::to_value(chain).map_err(internal)?;
     let text = format!(
         "You moved to {}, project {}; continue the task.",

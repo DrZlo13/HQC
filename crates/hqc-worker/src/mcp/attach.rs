@@ -8,7 +8,7 @@
 //!   refusal names a resolved path, so the tool tells nothing about files outside;
 //! - its canonical form (symlinks resolved) must lie inside the session's workspace and inside
 //!   `allowed_roots`;
-//! - only a regular file, at most [`crate::inbox::MAX_ARTIFACT_BYTES`]; the file is opened
+//! - only a regular file, at most the session's `max_artifact_bytes` ([`FileLimits`]); the file is opened
 //!   without following a symlink in its last component and checked again on the open handle,
 //!   so a file swapped after the check is refused, and exactly the size seen there is sent;
 //! - `content` (for the bare model, iteration 5) is not accepted.
@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use hqc_proto::event::ArtifactKind;
-use hqc_proto::frame::McpError;
+use hqc_proto::frame::{FileLimits, McpError};
 use hqc_proto::mcp::{error_code, AttachCall, ReplyArtifact, MAX_FILES};
 use serde::Deserialize;
 use serde_json::Value;
@@ -49,11 +49,13 @@ fn invalid(m: impl Into<String>) -> McpError {
     McpError::new(error_code::INVALID_ARGS, m)
 }
 
-/// The session's folders, canonical (from its `session.start`).
+/// The session's folders, canonical, and the size limits of its files (from its
+/// `session.start`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folders {
     pub workspace: PathBuf,
     pub workdir: PathBuf,
+    pub limits: FileLimits,
 }
 
 impl Attacher {
@@ -101,9 +103,9 @@ impl Attacher {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
-        let (file, size) = open_regular(&real, self.client.max_artifact())?;
-        let artifact_id = self
-            .client
+        let client = self.client.for_session(&folders.limits);
+        let (file, size) = open_regular(&real, client.max_artifact())?;
+        let artifact_id = client
             .upload(session_id, file, size, &name, kind)
             .await
             .inspect_err(|e| {
@@ -177,7 +179,7 @@ impl Attacher {
             None => return result,
         };
         let got = crate::inbox::fetch_reply(
-            &self.client,
+            &self.client.for_session(&folders.limits),
             &folders.workspace,
             &folders.workdir,
             &self.allowed_roots,
@@ -287,6 +289,7 @@ mod tests {
         let f = Folders {
             workspace: ws.clone(),
             workdir: ws.join("sub"),
+            limits: Default::default(),
         };
         (t, vec![root], f)
     }
@@ -330,6 +333,7 @@ mod tests {
         let other = Folders {
             workspace: t.path().canonicalize().unwrap(),
             workdir: t.path().canonicalize().unwrap(),
+            limits: Default::default(),
         };
         assert_eq!(code(resolve(&roots, &other, "beyond.txt")), "invalid_args");
     }
@@ -352,6 +356,29 @@ mod tests {
         let swapped = ws.join("swapped.txt");
         std::os::unix::fs::symlink(t.path().join("beyond.txt"), &swapped).unwrap();
         assert!(open_regular(&swapped, 100).is_err());
+    }
+
+    /// The size limit of the session's `session.start` is the one `hqc_attach` applies: the
+    /// refusal comes before any request to the hub, so the client points nowhere.
+    #[tokio::test]
+    async fn hqc_attach_refuses_a_file_over_the_limit_of_the_session() {
+        let (_t, roots, mut f) = setup();
+        std::fs::write(f.workspace.join("two.txt"), b"ab").unwrap();
+        f.limits.max_artifact_bytes = 1;
+        let attacher = Attacher {
+            allowed_roots: roots,
+            client: ArtifactClient::new("http://127.0.0.1:1", crate::token::Secret::new("t")),
+        };
+        let e = attacher
+            .prepare(
+                Uuid::new_v4(),
+                &f,
+                serde_json::json!({"path": "../two.txt"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("more than 1"), "{}", e.message);
     }
 
     #[test]

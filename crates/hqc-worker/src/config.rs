@@ -74,8 +74,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Context};
 use hqc_proto::frame::{
-    EnvBinding, EnvPermissions, EnvironmentInfo, Runtime, SessionStart, DEFAULT_ENVIRONMENT,
-    MAX_WORKTREE_DEPTH,
+    EnvBinding, EnvPermissions, EnvironmentInfo, FileLimits, Runtime, SessionStart,
+    DEFAULT_ENVIRONMENT, MAX_WORKTREE_DEPTH,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -1106,6 +1106,8 @@ pub struct StartSpec {
     pub auto_approve: bool,
     pub session_token: Secret,
     pub ask_timeout_s: u32,
+    /// The size limits of the session's files, from `session.start` ([`FileLimits::of`]).
+    pub file_limits: FileLimits,
     /// The mode the agent runs in: `session.start.permission_mode` as `[permissions]`
     /// allows it (T38, [`crate::permissions::Permissions::mode_for`]); a later
     /// `session.permission_mode` changes it.
@@ -1497,6 +1499,7 @@ impl Config {
             auto_approve: s.auto_approve,
             session_token: Secret::new(s.session_token.clone()),
             ask_timeout_s: s.ask_timeout_s,
+            file_limits: FileLimits::of(s),
             permission_mode: auto_off_provider(
                 s.session_id,
                 self.permission_mode(s.session_id, s.permission_mode),
@@ -1938,6 +1941,34 @@ environment = "lab"
         assert!(c.check_start(&s).unwrap().agent_api);
         s.agent_api = false;
         assert!(!c.check_start(&s).unwrap().agent_api);
+    }
+
+    /// The size limits of a `session.start` reach the session's spec; one without them (an older
+    /// hub) gets the defaults.
+    #[test]
+    fn the_file_limits_of_a_start_reach_the_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cfg(dir.path());
+        let mut s = start(&ws(&c));
+        let old = c.check_start(&s).unwrap().file_limits;
+        assert_eq!(old, FileLimits::default());
+        assert_eq!(old.max_artifact_bytes, 100_000_000);
+        assert_eq!(old.max_input_bytes, 500_000_000);
+        assert_eq!(old.publish_max_files, 10_000);
+        assert_eq!(old.publish_max_unpacked_bytes, 500 * 1024 * 1024);
+        s.max_artifact_bytes = Some(1_000);
+        s.max_input_bytes = Some(2_000);
+        s.publish_max_files = Some(30);
+        s.publish_max_unpacked_bytes = Some(u64::MAX);
+        assert_eq!(
+            c.check_start(&s).unwrap().file_limits,
+            FileLimits {
+                max_artifact_bytes: 1_000,
+                max_input_bytes: 2_000,
+                publish_max_files: 30,
+                publish_max_unpacked_bytes: u64::MAX,
+            }
+        );
     }
 
     /// SPEC 0.354: `session.start.trigger` reaches the adapter.

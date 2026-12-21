@@ -203,113 +203,6 @@ async fn request_ids_and_archived_callers_are_refused() {
 
 // ---------------------------------------------------------------- send and ask
 
-#[tokio::test]
-async fn open_asks_are_limited_per_session() {
-    let hub = TestHub::start_limited(Limits {
-        open_asks_per_session: 2,
-        ..Default::default()
-    })
-    .await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (a, ta) = started(&hub, &mut w, "Asker", None).await;
-    started(&hub, &mut w, "Helper", None).await;
-
-    for _ in 0..2 {
-        let r = call(
-            &mut w,
-            &ta,
-            "hqc_ask",
-            json!({"text": "status?", "session": "personal/helper"}),
-        )
-        .await;
-        assert_eq!(r, json!({"ack": true}));
-    }
-    let r = call(
-        &mut w,
-        &ta,
-        "hqc_ask",
-        json!({"text": "status?", "session": "personal/helper"}),
-    )
-    .await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    assert_eq!(
-        scalar(
-            &hub,
-            "SELECT count(*) FROM pending_requests WHERE session_id = $1 AND closed_at IS NULL",
-            &a
-        )
-        .await,
-        2,
-        "nothing was stored for the refused ask"
-    );
-    hub.finish().await;
-}
-
-#[tokio::test]
-async fn peer_messages_are_limited_per_session_and_per_chain() {
-    let hub = TestHub::start_limited(Limits {
-        peer_messages_per_session_min: 3,
-        ..Default::default()
-    })
-    .await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (_, ta) = started(&hub, &mut w, "A", None).await;
-    let (b, _) = started(&hub, &mut w, "Helper", None).await;
-    let send = json!({"text": "fyi", "session": "personal/helper"});
-    for _ in 0..3 {
-        ok(&call(&mut w, &ta, "hqc_send", send.clone()).await);
-    }
-    let r = call(&mut w, &ta, "hqc_send", send.clone()).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    let r = call(
-        &mut w,
-        &ta,
-        "hqc_spawn",
-        json!({"project": "personal", "prompt": "go"}),
-    )
-    .await;
-    assert_eq!(
-        code(&r),
-        "limit_exceeded",
-        "a spawn's prompt counts too: {r}"
-    );
-    assert_eq!(
-        scalar(
-            &hub,
-            "SELECT count(*) FROM events WHERE session_id = $1 AND type = 'peer.message'",
-            &b
-        )
-        .await,
-        3
-    );
-    hub.finish().await;
-
-    // Per chain: one human turn fans out to at most `peer_messages_per_chain` messages,
-    // whatever the per-session rate (before T36 every send of a turn had `hops` 1).
-    let hub = TestHub::start_limited(Limits {
-        peer_messages_per_chain: 4,
-        ..Default::default()
-    })
-    .await;
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (a, ta) = started(&hub, &mut w, "A", None).await;
-    started(&hub, &mut w, "Helper", None).await;
-    human_turn(&hub, &mut w, &a).await;
-    for _ in 0..4 {
-        ok(&call(&mut w, &ta, "hqc_send", send.clone()).await);
-    }
-    let r = call(&mut w, &ta, "hqc_send", send.clone()).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
-    assert!(r["error"]["message"].as_str().unwrap().contains("chain"));
-    // The next human turn is a new chain.
-    human_turn(&hub, &mut w, &a).await;
-    ok(&call(&mut w, &ta, "hqc_send", send).await);
-    hub.finish().await;
-}
-
 /// T32's first race: the input's `ack` was lost with the connection, so the hub's last
 /// delivered input is the previous turn's. The call names its turn's input (`turn_input`)
 /// and gets that turn's chain; an older input than the last delivered one is not taken.
@@ -339,7 +232,7 @@ async fn a_call_takes_the_chain_of_the_turn_the_worker_names() {
         None => w.expect("session.input").await,
     };
     let second = input["payload"]["event_id"].as_str().unwrap().to_string();
-    // The chain that ask carries, at its hop limit.
+    // The chain that ask carries, long already.
     sqlx::query("UPDATE events SET chain = jsonb_set(chain, '{hops}', '20') WHERE event_id = $1")
         .bind(second.parse::<Uuid>().unwrap())
         .execute(&hub.app.db)
@@ -347,10 +240,23 @@ async fn a_call_takes_the_chain_of_the_turn_the_worker_names() {
         .unwrap();
 
     let send_b = json!({"text": "fyi", "session": "personal/b"});
+    // The hops of the chain the latest message from A carries.
+    let hops = || async {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT (chain ->> 'hops')::int FROM events
+             WHERE type = 'peer.message' AND payload ->> 'from_session_id' = $1
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(&a)
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap()
+    };
     // Without `turn_input` the hub takes the human turn: the chain looks fresh.
     let id = send_call(&mut w, &ta, "hqc_send", send_b.clone(), json!({})).await;
     ok(&answer(&mut w, &id).await.0);
-    // Naming the turn: its chain, at the limit.
+    assert_eq!(hops().await, 1);
+    // Naming the turn: its chain, which the message moves on.
     let id = send_call(
         &mut w,
         &ta,
@@ -359,15 +265,15 @@ async fn a_call_takes_the_chain_of_the_turn_the_worker_names() {
         json!({"turn_input": second}),
     )
     .await;
-    let (r, _) = answer(&mut w, &id).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
+    ok(&answer(&mut w, &id).await.0);
+    assert_eq!(hops().await, 21);
     // Once acked, the hub knows it too.
     w.reply(&input["id"], "ack", json!({"event_id": second}))
         .await;
     hub.wait_session(&a, "the ask's turn", |v| v["state"] == "running")
         .await;
-    let r = call(&mut w, &ta, "hqc_send", send_b.clone()).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
+    ok(&call(&mut w, &ta, "hqc_send", send_b.clone()).await);
+    assert_eq!(hops().await, 21);
     // An older input than the last delivered one cannot be named to get a fresh chain.
     let id = send_call(
         &mut w,
@@ -377,8 +283,8 @@ async fn a_call_takes_the_chain_of_the_turn_the_worker_names() {
         json!({"turn_input": first_id}),
     )
     .await;
-    let (r, _) = answer(&mut w, &id).await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
+    ok(&answer(&mut w, &id).await.0);
+    assert_eq!(hops().await, 21);
     hub.finish().await;
 }
 
@@ -537,46 +443,18 @@ async fn at_once(
     out
 }
 
-/// T34 left the count and the insert apart: parallel calls could pass the check together.
-/// Now they are serialized per owner.
+/// Parallel `hqc_schedule` calls stay within the owner's cap: the count and the insert are
+/// serialized per owner.
 #[tokio::test]
-async fn parallel_spawns_and_schedules_stay_within_the_caps() {
-    let hub = TestHub::start_limited(Limits {
-        spawns_per_hour: 3,
-        spawns_per_chain: 100,
-        peer_messages_per_session_min: 100,
-        ..Default::default()
-    })
-    .await;
+async fn parallel_schedules_stay_within_the_cap() {
+    let hub = TestHub::start().await;
     let (_, t) = hub.enroll("one").await;
     let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
     let (a, ta) = started(&hub, &mut w, "A", None).await;
     let wid = w.worker_id.clone();
 
-    let results = at_once(
-        &hub,
-        &wid,
-        &ta,
-        "hqc_spawn",
-        json!({"project": "personal", "prompt": "go"}),
-        12,
-    )
-    .await;
-    let made = results.iter().filter(|r| r.get("result").is_some()).count();
-    assert_eq!(made, 3, "{results:?}");
-    assert!(results
-        .iter()
-        .filter(|r| r.get("error").is_some())
-        .all(|r| code(r) == "limit_exceeded"));
-    let spawned: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE spawned_by IS NOT NULL")
-            .fetch_one(&hub.app.db)
-            .await
-            .unwrap();
-    assert_eq!(spawned, 3);
-
-    // Schedules: the per-owner count holds the same way.
-    let cap = hqc_hub::schedules::MAX_ACTIVE_PER_OWNER;
+    // The per-owner count of schedules holds under parallel calls.
+    let cap = hub.app.config.limits.schedules_per_owner;
     let a_id: Uuid = a.parse().unwrap();
     sqlx::query(
         "INSERT INTO scheduled_messages (id, owner_id, session_id, at, timezone, message, next_run)
@@ -613,9 +491,8 @@ fn utc(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
 
-/// An agent scheduling its own next turn kept itself running for ever: every run was a
-/// person's turn with a fresh chain. Now its schedule carries the call's chain, and so do
-/// the turns it starts; at the chain's limit no schedule is made.
+/// A schedule an agent makes carries the chain of the call, and so do the turns its runs
+/// start; the next schedule of such a turn goes on from it, however long the chain is.
 #[tokio::test]
 async fn an_agents_schedule_continues_its_chain() {
     let hub = TestHub::start().await;
@@ -667,7 +544,7 @@ async fn an_agents_schedule_continues_its_chain() {
     hub.wait_session(&a, "running", |v| v["state"] == "running")
         .await;
 
-    // At the chain's hop limit the agent schedules nothing more.
+    // A long chain goes on: the run's chain already carries twenty messages.
     sqlx::query("UPDATE events SET chain = jsonb_set(chain, '{hops}', '20') WHERE event_id = $1")
         .bind(run_id)
         .execute(&hub.app.db)
@@ -680,7 +557,17 @@ async fn an_agents_schedule_continues_its_chain() {
         json!({"session": "personal/a", "at": "2026-10-25T10:10:00Z", "message": "continue"}),
     )
     .await;
-    assert_eq!(code(&r), "limit_exceeded", "{r}");
+    let sched = ok(&r)["result"]["schedule_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let longer: Value = sqlx::query_scalar("SELECT chain FROM scheduled_messages WHERE id = $1")
+        .bind(sched.parse::<Uuid>().unwrap())
+        .fetch_one(&hub.app.db)
+        .await
+        .unwrap();
+    assert_eq!(longer["chain_id"], chain["chain_id"]);
+    assert_eq!(longer["hops"], 21);
 
     // A person's schedule (the API) carries no chain.
     let (s, v) = hub
@@ -697,41 +584,6 @@ async fn an_agents_schedule_continues_its_chain() {
             .await
             .unwrap();
     assert!(chain.is_none());
-    hub.finish().await;
-}
-
-#[tokio::test]
-async fn scheduled_runs_are_limited_per_owner_and_hour() {
-    let hub = TestHub::start_limited(Limits {
-        schedule_runs_per_owner_hour: 2,
-        ..Default::default()
-    })
-    .await;
-    hub.app.clock.set(utc("2026-10-25T10:00:00Z"));
-    let (_, t) = hub.enroll("one").await;
-    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
-    let (a, _) = started(&hub, &mut w, "A", None).await;
-    for _ in 0..3 {
-        let (s, v) = hub
-            .post(
-                "/api/schedules",
-                json!({"session_id": a, "at": "2026-10-25T10:05:00Z", "message": "tick"}),
-            )
-            .await;
-        assert_eq!(s, 201, "{v}");
-    }
-    hub.app.clock.set(utc("2026-10-25T10:05:01Z"));
-    assert_eq!(hqc_hub::schedules::run_due(&hub.app).await.unwrap(), 2);
-    // An hour later the owner's runs are available again.
-    let (s, v) = hub
-        .post(
-            "/api/schedules",
-            json!({"session_id": a, "at": "2026-10-25T11:10:00Z", "message": "tick"}),
-        )
-        .await;
-    assert_eq!(s, 201, "{v}");
-    hub.app.clock.set(utc("2026-10-25T11:10:01Z"));
-    assert_eq!(hqc_hub::schedules::run_due(&hub.app).await.unwrap(), 1);
     hub.finish().await;
 }
 
@@ -814,6 +666,13 @@ async fn worker_uploads_have_an_hourly_budget() {
     assert_eq!(put(&hub, &t, &a, b"abcdefgh").await, 429, "8 bytes, 2 left");
     assert_eq!(put(&hub, &t, &a, b"xy").await, 201);
     assert_eq!(put(&hub, &t, &a, b"z").await, 429, "nothing left");
+
+    // A file over the whole hour's budget never fits: `413`, not `429 try later`.
+    assert_eq!(
+        put(&hub, &t, &a, b"12345678901").await,
+        413,
+        "11 bytes of 10"
+    );
 
     // An archived session takes no uploads.
     let (_, t2) = hub.enroll("two").await;

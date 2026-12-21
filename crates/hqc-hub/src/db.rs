@@ -1840,17 +1840,14 @@ pub struct Spawn {
     /// Derived from the call (`mcp::once_id`): a repeated call finds the session.
     pub id: Uuid,
     pub by: Uuid,
-    pub chain_id: Uuid,
 }
 
 /// What an agent of a room records on its session (SPEC §7.1.1): the room, which is also its
-/// `spawned_by`, the system prompt its runtime gets and, when `hqc_room` made it, the chain of
-/// the call: the room's agents are the sessions that call spawns.
+/// `spawned_by`, and the system prompt its runtime gets.
 #[derive(Debug, Clone, Copy)]
 pub struct Member<'a> {
     pub room_id: Uuid,
     pub system_prompt: Option<&'a str>,
-    pub chain_id: Option<Uuid>,
 }
 
 /// Creates the session with a slug unique in the project (SPEC §3 Session) and a
@@ -1894,9 +1891,9 @@ pub async fn create_spawned_session(
         let r = sqlx::query(
             "INSERT INTO sessions (id, project_id, owner_id, workspace_id, worker_id, cwd, title, slug,
                 model, auto_approve, runtime, runtime_session_id, title_source, spawned_by,
-                spawn_chain_id, permission_mode, system_prompt, room_id)
+                permission_mode, system_prompt, room_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'claude_code', $11, $12, $13, $14,
-                $15, $16, $17)
+                $15, $16)
              ON CONFLICT (project_id, slug) DO NOTHING",
         )
         .bind(id)
@@ -1912,11 +1909,6 @@ pub async fn create_spawned_session(
         .bind(Uuid::new_v4().to_string())
         .bind(source.as_str())
         .bind(spawn.map(|s| s.by).or(member.map(|m| m.room_id)))
-        .bind(
-            spawn
-                .map(|s| s.chain_id)
-                .or(member.and_then(|m| m.chain_id)),
-        )
         .bind(n.permission_mode.map(PermissionMode::as_str))
         .bind(member.and_then(|m| m.system_prompt))
         .bind(member.map(|m| m.room_id))
@@ -1932,7 +1924,7 @@ pub async fn create_spawned_session(
 /// Creates a room (SPEC §7.1.1): a session with no workspace, no worker and no agent
 /// (`runtime: none`), titled `title`, or "Room N" with N and the slug `room-N` as for "Session
 /// N". `spawn`, from `hqc_room`, gives the room's id and records the session that made it
-/// (`spawned_by`); the room has no chain: its agents are what the call spawns.
+/// (`spawned_by`).
 pub async fn create_room(
     db: &PgPool,
     project_id: Uuid,

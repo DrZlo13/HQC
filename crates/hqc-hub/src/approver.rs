@@ -210,8 +210,7 @@ pub async fn route(
 
 /// A message to the approver, written by the hub with the request `request_id` of `asker` (SPEC
 /// 0.300): a `peer.message` from the asker with `payload.approval`, in a chain of its own that
-/// goes on from the asker's turn, so that an approver and an asker that keep sending each other
-/// requests come to the limit of a chain. The chain is capped at `ask`: the approver reads the
+/// goes on from the asker's turn. The chain is capped at `ask`: the approver reads the
 /// asking session's arguments and transcript, which may carry instructions planted by whatever
 /// that session read. Its turn then runs as any turn lowered to `ask`: what the runtime asks about
 /// is a card to the owner (the approver has no approver of its own, and [`route`] sends a request

@@ -307,8 +307,7 @@ impl RateLimiter {
 type Spent = VecDeque<(DateTime<Utc>, u64)>;
 
 /// Amounts spent in a sliding window of any length, per `(bucket, key)`, at times the caller
-/// gives (the hub cron's clock is one a test sets). The caps of the MCP surface (SPEC §20):
-/// calls, messages, searches, upload bytes, scheduled runs.
+/// gives. The caps of the MCP surface (SPEC §20): calls, searches, upload bytes.
 #[derive(Default)]
 pub struct Budget {
     spent: Mutex<HashMap<(&'static str, String), Spent>>,

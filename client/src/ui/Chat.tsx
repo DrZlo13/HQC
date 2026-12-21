@@ -1645,6 +1645,7 @@ export function Chat({
           phone={phone}
           onClose={() => setViewing(null)}
           onDownload={() => actions.openArtifact(viewing.id, true)}
+          onTurn={(id) => setViewing({ id, kind: 'image', gallery: viewing.gallery })}
         />
       )}
       <ReactionPanel

@@ -4,7 +4,8 @@
 // else a card with name, size and "download". Links are signed and short-lived: asked for
 // when shown or clicked, renewed on 403/410. An image is shown from its bytes kept on this
 // device (`ArtifactStore`), not from a link. An image and a Markdown text open in a viewer
-// over the chat. An audio file plays in its card from its signed link (SPEC 0.322).
+// over the chat; the images of a run of tool calls are also line-high thumbnails, and the viewer
+// turns through them. An audio file plays in its card from its signed link (SPEC 0.322).
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -12,7 +13,7 @@ import { formatSize, MAX_INLINE_TEXT, MAX_OPEN_TEXT, type ArtifactStore } from '
 import { HEIC_NAME } from '../heic';
 import type { Artifact, ArtifactKind } from '../proto';
 import type { PendingAttachment } from '../timeline';
-import { IconCross, IconDownload } from './icons';
+import { IconChevron, IconCross, IconDownload } from './icons';
 import { Loading } from './Loading';
 import { listenForImageGestures } from './viewergesture';
 import { CodeBlock, Markdown } from './Markdown';
@@ -20,8 +21,11 @@ import { CodeBlock, Markdown } from './Markdown';
 /** What the viewer over the chat shows: an image, or a text rendered as Markdown. */
 export interface ViewedArtifact {
   id: string;
-  name: string;
+  /** Absent: the viewer takes it from the artifact's metadata. */
+  name?: string;
   kind: 'image' | 'markdown';
+  /** The images the viewer turns through, in order, this one among them. */
+  gallery?: string[];
 }
 
 export interface AttachmentActions {
@@ -51,6 +55,7 @@ export function AttachmentView({
   name,
   caption,
   rawUpTo,
+  gallery,
   actions,
 }: {
   id: string;
@@ -60,6 +65,8 @@ export function AttachmentView({
   /** A text file of up to this many bytes is drawn as its raw text in a code block titled
    *  "Output", not as a card (the output file of a background task, SPEC §8.1). */
   rawUpTo?: number;
+  /** An image: what the viewer it opens in turns through (`ViewedArtifact.gallery`). */
+  gallery?: string[];
   actions: AttachmentActions;
 }) {
   const store = actions.artifacts;
@@ -89,7 +96,7 @@ export function AttachmentView({
   const k = meta?.kind ?? kind ?? 'unknown';
   const n = meta?.name ?? name ?? 'attachment';
   let body;
-  if (store && k === 'image') body = <ImageView id={id} name={n} store={store} actions={actions} />;
+  if (store && k === 'image') body = <ImageView id={id} name={n} gallery={gallery} store={store} actions={actions} />;
   // The body of a diff is loaded only once its size is known (T22).
   else if (store && k === 'diff' && !meta && !metaFailed) body = <FileLoading name={n} />;
   else if (store && k === 'diff' && meta && meta.size <= MAX_INLINE_TEXT)
@@ -401,7 +408,19 @@ function useImageSrc(store: ArtifactStore, id: string, name: string, ref?: { cur
   return { src, failed, onError };
 }
 
-function ImageView({ id, name, store, actions }: { id: string; name: string; store: ArtifactStore; actions: AttachmentActions }) {
+function ImageView({
+  id,
+  name,
+  gallery,
+  store,
+  actions,
+}: {
+  id: string;
+  name: string;
+  gallery?: string[];
+  store: ArtifactStore;
+  actions: AttachmentActions;
+}) {
   const button = useRef<HTMLButtonElement>(null);
   const { src, failed, onError } = useImageSrc(store, id, name, button);
   if (failed) return <FileCard id={id} name={name} kind="image" meta={null} actions={actions} />;
@@ -411,9 +430,49 @@ function ImageView({ id, name, store, actions }: { id: string; name: string; sto
       type="button"
       class="attachment-image"
       title={name}
-      onClick={() => (actions.viewArtifact ? actions.viewArtifact({ id, name, kind: 'image' }) : actions.openArtifact(id))}
+      onClick={() => (actions.viewArtifact ? actions.viewArtifact({ id, name, kind: 'image', gallery }) : actions.openArtifact(id))}
     >
       {src ? <img src={src} alt={name} onError={onError} /> : <span class="muted">{name}</span>}
+    </button>
+  );
+}
+
+/** Images as thumbnails one line high; each opens in the viewer, which turns through `gallery`.
+ *  Only those that fit the width show (styles.css). Nothing without a store: there is no image to
+ *  draw. */
+export function ImageThumbs({ ids, gallery, actions }: { ids: string[]; gallery: string[]; actions: AttachmentActions }) {
+  const store = actions.artifacts;
+  if (!ids.length || !store) return null;
+  return (
+    // `--n`: how many there are, for the room a run's head leaves them.
+    <span class="image-thumbs" style={{ '--n': ids.length }}>
+      {ids.map((id, i) => (
+        // One result can hold an image twice, which is one artifact: the id alone is no key.
+        <ImageThumb key={`${i} ${id}`} id={id} gallery={gallery} store={store} actions={actions} />
+      ))}
+    </span>
+  );
+}
+
+/** One thumbnail, an empty box until its image is in. It asks for no metadata: a feed has many. */
+function ImageThumb({ id, gallery, store, actions }: { id: string; gallery: string[]; store: ArtifactStore; actions: AttachmentActions }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const { src, failed, onError } = useImageSrc(store, id, '', button);
+  return (
+    <button
+      ref={button}
+      type="button"
+      class="image-thumb"
+      aria-label="Open image"
+      onClick={(e) => {
+        // In a call's row the button stands in the `<summary>`: the click is the thumbnail's
+        // alone, not the row's toggle.
+        e.preventDefault();
+        if (actions.viewArtifact) actions.viewArtifact({ id, kind: 'image', gallery });
+        else actions.openArtifact(id);
+      }}
+    >
+      {src && !failed && <img src={src} alt="" onError={onError} />}
     </button>
   );
 }
@@ -421,17 +480,28 @@ function ImageView({ id, name, store, actions }: { id: string; name: string; sto
 /** The viewer over the chat (SPEC §12): an image fitted to the window, never enlarged past its own
  *  size, or a Markdown text rendered as the feed renders the agent's messages. It closes on
  *  its button, Escape and a click outside it; on a phone an image also closes on a swipe down and
- *  a pinch zooms the image alone (viewergesture.ts). While it is open no key reaches the chat
- *  behind it (the request card takes Enter and Escape on `document`). */
+ *  a pinch zooms the image alone (viewergesture.ts). With a `gallery` of several images its
+ *  side buttons and the left and right arrows turn to the one before or after (`onTurn`), with no
+ *  wrapping round. While it is open no key reaches the chat behind it (the request card takes
+ *  Enter and Escape on `document`). */
 export function ArtifactViewer({
   id,
   name,
   kind,
+  gallery,
   store,
   phone,
   onClose,
   onDownload,
-}: ViewedArtifact & { store: ArtifactStore; phone?: boolean; onClose: () => void; onDownload: () => void }) {
+  onTurn,
+}: ViewedArtifact & {
+  store: ArtifactStore;
+  phone?: boolean;
+  onClose: () => void;
+  onDownload: () => void;
+  /** Shows that image of the `gallery` instead. */
+  onTurn?: (id: string) => void;
+}) {
   const body = useRef<HTMLDivElement>(null);
   const scrim = useRef<HTMLDivElement>(null);
   // The gesture listener closes with the callback of the latest render.
@@ -440,6 +510,27 @@ export function ArtifactViewer({
   // A click closes the viewer only if it also went down on the scrim: a selection of text
   // that ends past the panel is not a click outside it.
   const downOnScrim = useRef(false);
+  const [looked, setLooked] = useState<Artifact | null>(null);
+  useEffect(() => {
+    if (name !== undefined) return;
+    let live = true;
+    store.meta(id).then(
+      (m) => live && setLooked(m),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [store, id, name]);
+  const shownName = name ?? (looked?.id === id ? looked.name : '');
+  const turns = !!gallery && gallery.length > 1;
+  const at = gallery?.indexOf(id) ?? -1;
+  const before = turns ? gallery[at - 1] : undefined;
+  const after = turns ? gallery[at + 1] : undefined;
+  const turn = (to: string | undefined) => to !== undefined && onTurn?.(to);
+  // The key listener is added once and turns from the image of the latest render.
+  const arrowsRef = useRef<Record<string, () => void> | null>(null);
+  arrowsRef.current = turns ? { ArrowLeft: () => turn(before), ArrowRight: () => turn(after) } : null;
   useEffect(() => {
     // The body takes the focus, not the close button: Space, the arrows and PageDown scroll
     // the text, and Space does not press "Close".
@@ -448,17 +539,24 @@ export function ArtifactViewer({
     // stays, so a focused button still activates.
     const key = (e: KeyboardEvent) => {
       e.stopPropagation();
-      if (e.key !== 'Escape') return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      const arrow = arrowsRef.current?.[e.key];
+      if (!arrow || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       e.preventDefault();
-      onClose();
+      arrow();
     };
     addEventListener('keydown', key, true);
     return () => removeEventListener('keydown', key, true);
   }, []);
+  // Anew for each image: the zoom and the shift of one do not carry over to the next.
   useEffect(() => {
     if (!phone || kind !== 'image' || !scrim.current || !body.current) return;
     return listenForImageGestures(scrim.current, body.current, () => onCloseRef.current());
-  }, [phone, kind]);
+  }, [phone, kind, id]);
   return (
     <div
       ref={scrim}
@@ -466,10 +564,10 @@ export function ArtifactViewer({
       onPointerDown={(e) => (downOnScrim.current = e.target === e.currentTarget)}
       onClick={(e) => downOnScrim.current && e.target === e.currentTarget && onClose()}
     >
-      <section class={`viewer viewer-${kind}`} role="dialog" aria-modal="true" aria-label={name}>
+      <section class={`viewer viewer-${kind}`} role="dialog" aria-modal="true" aria-label={shownName}>
         <header class="viewer-head">
-          <span class="viewer-name" title={name}>
-            {name}
+          <span class="viewer-name" title={shownName}>
+            {shownName}
           </span>
           <button type="button" class="btn btn-small btn-ghost" onClick={onDownload}>
             <IconDownload size={12} />
@@ -481,9 +579,19 @@ export function ArtifactViewer({
           </button>
         </header>
         <div class="viewer-body" ref={body} tabIndex={-1}>
-          {kind === 'image' ? <ViewerImage id={id} name={name} store={store} /> : <ViewerMarkdown id={id} store={store} />}
+          {kind === 'image' ? <ViewerImage key={id} id={id} name={shownName} store={store} /> : <ViewerMarkdown id={id} store={store} />}
         </div>
       </section>
+      {turns && (
+        <>
+          <button type="button" class="viewer-turn viewer-prev" aria-label="Previous image" disabled={before === undefined} onClick={() => turn(before)}>
+            <IconChevron size={24} />
+          </button>
+          <button type="button" class="viewer-turn viewer-next" aria-label="Next image" disabled={after === undefined} onClick={() => turn(after)}>
+            <IconChevron size={24} />
+          </button>
+        </>
+      )}
     </div>
   );
 }

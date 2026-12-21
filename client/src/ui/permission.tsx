@@ -101,7 +101,7 @@ export function requestView(event: EventOf<'approval.request'>, call?: EventOf<'
     !!rec &&
     (callLineText(rec).length > ONE_LINE_LIMIT || Object.values(rec).some((x) => typeof x === 'string' && x.includes('\n')));
   // The hub's card of an `hqc_api` change shows its body as JSON under the call (SPEC 0.314).
-  const apiBody = worker && p.tool === 'hqc_api' && !!p.api && rec !== undefined;
+  const apiBody = worker && p.tool === 'hqc_api' && !!p.api && !!rec && Object.keys(rec).length > 0;
   const showArgs = apiBody || (command !== undefined ? fields.length > 0 : p.tool !== 'Bash' && (fields.length > 1 || longOnly));
   // The preview ends where the cut value ends: the last key of the record is the cut one.
   const cutCommand = command !== undefined && !!read?.cut && Object.keys(rec!).at(-1) === 'command';

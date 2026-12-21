@@ -1024,7 +1024,76 @@ describe('rendering attachments', () => {
     const thumb = el.querySelector<HTMLButtonElement>('.tool-row .tool-images .attachment-image')!;
     expect(thumb.querySelector('img')!.getAttribute('src')).toBe(PNG_URL);
     await act(async () => thumb.click());
-    expect(viewArtifact).toHaveBeenCalledWith({ id: 'shot', name: 'image.png', kind: 'image' });
+    expect(viewArtifact).toHaveBeenCalledWith({ id: 'shot', name: 'image.png', kind: 'image', gallery: ['shot'] });
+  });
+
+  describe("a tool result's images as line-high thumbnails", () => {
+    const store = () =>
+      new ArtifactStore(
+        fakeSource([meta('one', 'image', 'one.png'), meta('two', 'image', 'two.png'), meta('three', 'image', 'three.png')]) as never,
+        vi.fn(async () => png()) as never,
+      );
+    const read = (call: string, seq: number) =>
+      ev('event.tool.call', (e) => {
+        e.event_id = `call-${call}`;
+        e.seq = seq;
+        e.payload = { call_id: call, tool: 'Read', args_preview: `{"file_path":"/tmp/${call}.png"}` };
+      });
+    const shown = (call: string, seq: number, ids: string[]) =>
+      ev('event.tool.result.images', (e) => {
+        e.event_id = `result-${call}`;
+        e.seq = seq;
+        e.payload.call_id = call;
+        e.payload.result_preview = ids.map(() => '[image]').join('\n');
+        e.payload.artifact_ids = ids;
+      });
+    const events = () => [read('a', 1), shown('a', 2, ['one', 'two']), read('b', 3), shown('b', 4, ['three'])];
+    const click = (el: Element | null) => act(async () => (el as HTMLButtonElement).click());
+
+    it('are in the head of the folded run and in each row, in place of [image]', async () => {
+      const viewArtifact = vi.fn();
+      const { el } = chatWith(events(), store(), { viewArtifact });
+      await settle();
+      const head = [...el.querySelectorAll('.tool-group > .image-thumbs .image-thumb')];
+      expect(head.map((b) => b.getAttribute('aria-label'))).toEqual(['Open image', 'Open image', 'Open image']);
+      expect(head.map((b) => b.querySelector('img')?.getAttribute('src'))).toEqual([PNG_URL, PNG_URL, PNG_URL]);
+      expect(el.querySelector('.tool-group-head button')).toBeNull();
+      await click(head[1]);
+      expect(viewArtifact).toHaveBeenLastCalledWith({ id: 'two', kind: 'image', gallery: ['one', 'two', 'three'] });
+      // The run stays folded.
+      expect(el.querySelector('.tool-group-body')).toBeNull();
+
+      await click(el.querySelector('.tool-group-head'));
+      await settle();
+      expect(el.querySelectorAll('.tool-group > .image-thumbs .image-thumb')).toHaveLength(3);
+      const rows = [...el.querySelectorAll<HTMLDetailsElement>('details.tool-row')];
+      expect(rows.map((r) => r.querySelectorAll('summary .tool-text .image-thumb').length)).toEqual([2, 1]);
+      expect(rows.map((r) => r.querySelector('summary .tool-result')!.textContent)).toEqual(['', '']);
+      expect(rows[0].querySelector('summary')!.textContent).not.toContain('[image]');
+      await click(rows[1].querySelector('summary .image-thumb'));
+      expect(viewArtifact).toHaveBeenLastCalledWith({ id: 'three', kind: 'image', gallery: ['one', 'two', 'three'] });
+      expect(rows[1].open).toBe(false);
+      // A large thumbnail of an opened row turns through the run's images too.
+      await click(rows[1].querySelector('.tool-images .attachment-image'));
+      expect(viewArtifact).toHaveBeenLastCalledWith({ id: 'three', name: 'three.png', kind: 'image', gallery: ['one', 'two', 'three'] });
+    });
+
+    it('an image two calls returned is in the head and the gallery once', async () => {
+      const viewArtifact = vi.fn();
+      const { el } = chatWith([read('a', 1), shown('a', 2, ['one']), read('b', 3), shown('b', 4, ['two', 'one'])], store(), { viewArtifact });
+      await settle();
+      const head = [...el.querySelectorAll('.tool-group > .image-thumbs .image-thumb')];
+      expect(head).toHaveLength(2);
+      await click(head[0]);
+      expect(viewArtifact).toHaveBeenLastCalledWith({ id: 'one', kind: 'image', gallery: ['one', 'two'] });
+    });
+
+    it('open as an artifact where there is no viewer', async () => {
+      const { el, actions } = chatWith(events(), store());
+      await settle();
+      await click(el.querySelector('.image-thumb'));
+      expect(actions.openArtifact).toHaveBeenCalledWith('one');
+    });
   });
 
   it("a tool result's [image] line is not printed over the thumbnail that is that image", async () => {
@@ -1068,6 +1137,73 @@ describe('rendering attachments', () => {
 describe('the viewer over the chat (SPEC §12)', () => {
   const viewer = (kind: 'image' | 'markdown', store: ArtifactStore, onClose = vi.fn(), onDownload = vi.fn()) =>
     mount(<ArtifactViewer id="a" name={kind === 'image' ? 'screen.png' : 'report.md'} kind={kind} store={store} onClose={onClose} onDownload={onDownload} />);
+
+  it('turns through a gallery by its buttons and the arrows, and stops at both ends', async () => {
+    const source = fakeSource([meta('one', 'image', 'one.png'), meta('two', 'image', 'two.png'), meta('three', 'image', 'three.png')]);
+    const store = new ArtifactStore(source as never, vi.fn(async () => png()) as never);
+    const gallery = ['one', 'two', 'three'];
+    const onClose = vi.fn();
+    const turned = vi.fn();
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    root = el;
+    const show = (id: string) =>
+      act(() =>
+        render(
+          <ArtifactViewer
+            id={id}
+            kind="image"
+            gallery={gallery}
+            store={store}
+            onClose={onClose}
+            onDownload={vi.fn()}
+            onTurn={(to) => {
+              turned(to);
+              show(to);
+            }}
+          />,
+          el,
+        ),
+      );
+    const button = (name: string) => el.querySelector<HTMLButtonElement>(`button[aria-label="${name} image"]`)!;
+    const press = (key: string, init: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+      act(() => void el.querySelector('.viewer-body')!.dispatchEvent(e));
+      return e.defaultPrevented;
+    };
+    const state = async () => {
+      await settle();
+      return [el.querySelector('.viewer-name')!.textContent, button('Previous').disabled, button('Next').disabled];
+    };
+
+    show('one');
+    expect(await state()).toEqual(['one.png', true, false]);
+    expect(press('ArrowLeft')).toBe(true);
+    expect(turned).not.toHaveBeenCalled();
+    for (const held of ['metaKey', 'ctrlKey', 'altKey', 'shiftKey']) expect(press('ArrowRight', { [held]: true })).toBe(false);
+    expect(turned).not.toHaveBeenCalled();
+    expect(press('ArrowRight')).toBe(true);
+    expect(await state()).toEqual(['two.png', false, false]);
+    act(() => button('Next').click());
+    expect(await state()).toEqual(['three.png', false, true]);
+    press('ArrowRight');
+    act(() => button('Next').click());
+    expect(turned.mock.calls).toEqual([['two'], ['three']]);
+    act(() => button('Previous').click());
+    press('ArrowLeft');
+    expect(await state()).toEqual(['one.png', true, false]);
+    expect(el.querySelector('.viewer-body img')!.getAttribute('alt')).toBe('one.png');
+    // Neither button is a click outside the panel, the disabled one included.
+    for (const name of ['Previous', 'Next']) {
+      act(() => void button(name).dispatchEvent(new Event('pointerdown', { bubbles: true })));
+      act(() => button(name).click());
+    }
+    expect(onClose).not.toHaveBeenCalled();
+    // A gallery of one image has nothing to turn to.
+    act(() => render(<ArtifactViewer id="one" kind="image" gallery={['one']} store={store} onClose={onClose} onDownload={vi.fn()} />, el));
+    expect(el.querySelector('.viewer-turn')).toBeNull();
+    expect(press('ArrowRight')).toBe(false);
+  });
 
   it('renders a Markdown text as the feed does; Escape closes it and no key reaches the page', async () => {
     const fetchImpl = vi.fn(async () => new Response('# Report\n\n| Step | Days |\n|---|---|\n| Design | 2 |\n'));

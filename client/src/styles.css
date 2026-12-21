@@ -4289,6 +4289,61 @@ button.btn-mode-pill.perm-allow-all:hover,
   stroke-width: 2.4;
 }
 
+/* A result's images as thumbnails one line high, in a call's row and beside a run's head: only
+   the whole ones that fit are seen, the rest wrap out of sight. The gap between the lines keeps
+   the wrapped ones clear of the box, so they are not downloaded as near the viewport. */
+.image-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  height: 18px;
+  overflow: hidden;
+}
+.image-thumb {
+  flex: none;
+  box-sizing: border-box;
+  width: 24px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+  background: transparent;
+  cursor: zoom-in;
+}
+.image-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The head with thumbnails after it: the head takes its text's width while there is room, and
+   gives way to them. Its column holds its width: with a limit of 100% of the column, which is
+   narrower than the head by the head's negative margin, Chromium cuts the text by that margin. */
+.tool-group:has(> .image-thumbs) {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(min-content, 1fr);
+  gap: 6px 4px;
+}
+.tool-group:has(> .image-thumbs) > .tool-group-head {
+  align-self: center;
+  min-width: 0;
+  max-width: none;
+}
+/* Room for up to four thumbnails, which a long head cannot take. */
+.tool-group > .image-thumbs {
+  align-self: center;
+  min-width: calc(min(var(--n), 4) * 28px - 4px);
+}
+/* The open run's rows are as wide as the group, whatever their lines' width: that width counts
+   for no column. */
+.tool-group:has(> .image-thumbs) > .tool-group-body {
+  grid-column: 1 / -1;
+  min-width: 0;
+  contain: inline-size;
+}
+
 .tool-group-body {
   margin-left: 14px;
   padding-left: 16px;
@@ -4322,8 +4377,14 @@ button.btn-mode-pill.perm-allow-all:hover,
   color: var(--muted);
 }
 
+/* It gives way only where the row has no room for it and for what never does (the thumbnails, the
+   time, the state): a long MCP tool's on a phone. */
 .tool-name {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--sans);
   font-weight: 500;
   color: var(--muted);
@@ -4345,6 +4406,24 @@ button.btn-mode-pill.perm-allow-all:hover,
 /* A call without arguments: the result right after the tool, not after a second gap. */
 .tool-line:empty {
   display: none;
+}
+
+/* 1 px of it above and below its line's box, so a row with thumbnails is no taller than one
+   without. Half the text's width, and one whole thumbnail however narrow the text. */
+.tool-text > .image-thumbs {
+  flex: none;
+  align-self: center;
+  margin: -1px 0;
+  max-width: 50%;
+  min-width: 24px;
+}
+/* A result of images alone is its arrow, which keeps its width; the row's gaps are around it. */
+.tool-result:empty {
+  flex: none;
+}
+/* The gaps, the arrow (its width is the font's, up to 14 px) and one thumbnail. */
+.tool-text:has(> .image-thumbs) {
+  min-width: 54px;
 }
 
 .tool-more,
@@ -8683,6 +8762,52 @@ button.ps-look {
   object-fit: contain;
 }
 
+/* The buttons that turn to the image before or after: at the window's edges, in the room around
+   the panel. */
+.viewer-turn {
+  position: fixed;
+  top: 50%;
+  z-index: 1;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+.viewer-prev {
+  left: 8px;
+}
+.viewer-prev .icon {
+  transform: scaleX(-1);
+}
+.viewer-next {
+  right: 8px;
+}
+.viewer-turn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* A phone's panel is the whole screen: the buttons stand over the image's edges, a touch on one
+   pans and zooms nothing, as on the rest of the viewer, and they fade with its head while the
+   image is pulled down (`--pull`). */
+.modal-phone .viewer-turn {
+  background: rgba(8, 7, 6, 0.5);
+  touch-action: none;
+  opacity: calc(1 - var(--pull, 0));
+  transition: opacity 0.2s ease;
+}
+.modal-phone .viewer-turn:disabled {
+  opacity: calc(0.3 * (1 - var(--pull, 0)));
+}
+
 /* The phone: full screen, as the Appearance dialog. */
 .modal-scrim.viewer-scrim.modal-phone {
   padding: 0;
@@ -8750,6 +8875,7 @@ button.ps-look {
 .modal-scrim.viewer-scrim.is-touching,
 .viewer-scrim.is-touching .viewer,
 .viewer-scrim.is-touching .viewer-head,
+.viewer-scrim.is-touching .viewer-turn,
 .viewer-scrim.is-touching .viewer-body,
 .viewer-scrim.is-touching .viewer-body img {
   transition: none;

@@ -1596,7 +1596,7 @@ describe("approval.request (T26 card)", () => {
       const cut = JSON.stringify({ run_in_background: true, description: "Big", command: `${script}\n${"x".repeat(5000)}` }).slice(0, 4096);
       card(asking("Bash", "Big\nscript", cut));
       expect(text(".perm-what")!.startsWith("$ cat > x.py")).toBe(true);
-      expect(text(".perm-args pre")).toBe('{\n  "run_in_background": true\n}');
+      expect(text(".perm-args pre")).toBe('"run_in_background": true');
       // One mark, about the command; the arguments under it are whole.
       expect([...root.querySelectorAll(".perm-cut")].map((m) => m.textContent)).toEqual([
         "The command is cut at 4 KB: the rest is not shown.",
@@ -1725,7 +1725,7 @@ describe("approval.request (T26 card)", () => {
       document.body.innerHTML = "";
       // With other fields, the block shows them without the timeout.
       card(asking("Bash", "Wait\nsleep 5", { description: "Wait", command: "sleep 5", timeout: 400000, run_in_background: true }));
-      expect(text(".perm-args pre")).toBe('{\n  "run_in_background": true\n}');
+      expect(text(".perm-args pre")).toBe('"run_in_background": true');
     });
 
     it("says what Always allow and Always in this session grant, on the line under the buttons and in the tooltips", () => {
@@ -2795,10 +2795,10 @@ describe("tool groups (T26)", () => {
     expect(bash.querySelector(".tool-change")).toBeNull();
     expect(bash.textContent).toContain("Arguments");
     // As indented JSON.
-    expect(bash.querySelector(".tool-row-body .pre")!.textContent).toBe('{\n  "command": "ls"\n}');
+    expect(bash.querySelector(".tool-row-body .pre")!.textContent).toBe('"command": "ls"');
     expect(bash.querySelector(".tool-cut")).toBeNull();
     // A cut preview as far as it goes, marked cut.
-    expect(cutRow.querySelector(".tool-row-body .pre")!.textContent).toBe('{\n  "command": "echo a\n    echo b"\n}');
+    expect(cutRow.querySelector(".tool-row-body .pre")!.textContent).toBe('"command": "echo a\n  echo b"');
     expect(cutRow.querySelector(".tool-cut")!.textContent).toBe(
       "The preview is cut at 4 KB: the rest of the arguments are not shown.",
     );
@@ -5489,7 +5489,7 @@ describe("the feed like the Claude Code tab", () => {
     expect(cutJson("not json")).toBeUndefined();
   });
 
-  it("writes a call's arguments as indented JSON, the lines of a string under its key", () => {
+  it("writes a call's arguments as indented JSON without the outer braces, the lines of a string under its key", () => {
     const args = {
       description: "Wait",
       n: 2,
@@ -5501,30 +5501,42 @@ describe("the feed like the Claude Code tab", () => {
     };
     expect(argsText(JSON.stringify(args))).toEqual({
       text: [
-        "{",
-        '  "description": "Wait",',
-        '  "n": 2,',
-        '  "ok": true,',
-        '  "none": null,',
-        '  "tags": [',
-        '    "a",',
-        "    {",
-        '      "b": []',
-        "    }",
-        "  ],",
-        '  "empty": {},',
-        '  "prompt": "one',
+        '"description": "Wait",',
+        '"n": 2,',
+        '"ok": true,',
+        '"none": null,',
+        '"tags": [',
+        '  "a",',
+        "  {",
+        '    "b": []',
+        "  }",
+        "],",
+        '"empty": {},',
+        '"prompt": "one',
         "",
-        '    two \\"q\\"\\\\n"',
-        "}",
+        '  two \\"q\\"\\\\n"',
       ].join("\n"),
       cut: false,
     });
     // A string that ends with a line break: its closing quote stays under the key.
-    expect(argsText('{"a":"x\\n"}')).toEqual({ text: '{\n  "a": "x\n    "\n}', cut: false });
+    expect(argsText('{"a":"x\\n"}')).toEqual({ text: '"a": "x\n  "', cut: false });
     // Cut at 4 KB: as far as it goes.
-    expect(argsText('{"prompt":"a\\nb')).toEqual({ text: '{\n  "prompt": "a\n    b"\n}', cut: true });
+    expect(argsText('{"prompt":"a\\nb')).toEqual({ text: '"prompt": "a\n  b"', cut: true });
+    // No field: no text. Only an object loses its brackets.
+    expect(argsText("{}")).toEqual({ text: "", cut: false });
+    expect(argsText('["a"]')).toEqual({ text: '[\n  "a"\n]', cut: false });
     expect(argsText("not json")).toBeUndefined();
+  });
+
+  it("a call without arguments opens with no Arguments section", async () => {
+    const t = new Timeline();
+    t.apply(call(1, "a", "mcp__curator__list_tabs", {}));
+    t.apply(result(2, "a"));
+    show(t);
+    await act(async () => root.querySelector<HTMLButtonElement>(".tool-group-head")!.click());
+    const row = root.querySelector(".tool-row")!;
+    expect([...row.querySelectorAll(".label")].map((l) => l.textContent)).toEqual(["Result"]);
+    expect(row.textContent).not.toContain("{}");
   });
 
   it("the group's header: its tools, or its one call; MCP tools by name and server, paths relative to the session's folder", async () => {

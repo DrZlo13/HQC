@@ -1281,6 +1281,8 @@ async fn without_session_secrets_nothing_is_given() {
 /// SPEC §4, §5.3, §8.1: a background command goes to the hub in `subagents.live` with
 /// `long_run_notes: true`; `session.long_run_notes` with `on: false` is acked and the next
 /// `subagents.live` has it `false`.
+/// After `on: false` a `session.state` has `background_quiet: true`, after `on: true` one has
+/// none.
 #[tokio::test]
 async fn the_long_run_notes_of_a_command_are_turned_off() {
     let env = Env::new();
@@ -1327,13 +1329,27 @@ async fn the_long_run_notes_of_a_command_are_turned_off() {
             json!({"session_id": sid, "task_id": task, "on": false}),
         )
         .await;
-    let (mut acked, mut shown) = (false, false);
-    while !(acked && shown) {
+    let (mut acked, mut shown, mut quiet) = (false, false, false);
+    while !(acked && shown && quiet) {
         let f = c.recv().await;
         if f["type"] == "ack" && f["id"] == id.as_str() {
             acked = true;
         } else if f["payload"]["event"]["type"] == "subagents.live" {
             shown = f["payload"]["event"]["payload"]["agents"][0]["long_run_notes"] == false;
+        } else if f["type"] == "session.state" {
+            quiet = f["payload"]["background_quiet"] == true;
+        }
+    }
+    // Turned on again, the next state has no `background_quiet`.
+    c.frame(
+        "session.long_run_notes",
+        json!({"session_id": sid, "task_id": task, "on": true}),
+    )
+    .await;
+    loop {
+        let f = c.recv().await;
+        if f["type"] == "session.state" && f["payload"].get("background_quiet").is_none() {
+            break;
         }
     }
     w.stop().await;

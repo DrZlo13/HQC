@@ -35,6 +35,7 @@ import { reloadIs } from './reload-probe';
 import {
   arrange,
   bucketOf,
+  canPause,
   groupSessions,
   matchesQuery,
   moveIntoSection,
@@ -44,6 +45,7 @@ import {
   reorderTokens,
   sectionMark,
   sectionNameError,
+  shownSubagents,
   splitSections,
   tokensToOrder,
   projectInitials,
@@ -128,6 +130,23 @@ describe('list logic', () => {
       ['Idle · Today', ['free']],
     ]);
     expect(subLabel(busy)).toBe('Running');
+  });
+
+  it('an idle session whose background work all has its notes off is Idle, yet it can still be paused', () => {
+    const quiet = sess('quiet', 'Muted build', 'idle', at(1), { subagents: 1, background_tasks: 2, background_quiet: true });
+    const loud = sess('loud', 'Watched build', 'idle', at(2), { subagents: 1, background_tasks: 2 });
+    expect(bucketOf(quiet)).toBe('idle');
+    expect(subLabel(quiet)).toBe('Idle');
+    expect(bucketOf(loud)).toBe('run');
+    expect(canPause(quiet)).toBe(true);
+    // Nor does its row or header count the muted subagent.
+    expect(shownSubagents(quiet)).toBeUndefined();
+    expect(shownSubagents(loud)).toBe(1);
+    expect(canPause(sess('none', 'Nothing left', 'idle', at(3), { background_quiet: true }))).toBe(false);
+    expect(groupSessions([quiet, loud], 'state', NOW).map((g) => [g.label, g.items.map((s) => s.id)])).toEqual([
+      ['Running', ['loud']],
+      ['Idle · Today', ['quiet']],
+    ]);
   });
 
   it('a paused session says Paused among the idle ones; paused during its turn, "Pausing"', () => {

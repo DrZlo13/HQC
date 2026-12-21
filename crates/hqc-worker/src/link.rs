@@ -246,6 +246,7 @@ impl HubLink {
             permission_mode: None,
             subagents: 0,
             background_tasks: 0,
+            background_quiet: false,
             foreground_calls: vec![],
             activity: None,
             agent_cwd: None,

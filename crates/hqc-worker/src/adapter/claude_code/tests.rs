@@ -322,6 +322,8 @@ fn shape(events: &[AdapterEvent]) -> Vec<String> {
             AdapterEvent::LiveSubagents(_) => continue,
             // Counted every 2 s while the agent works, not by the stream's lines.
             AdapterEvent::TokenRate(_) => continue,
+            // `background_quiet_*` tests look at it.
+            AdapterEvent::BackgroundQuiet(_) => continue,
             // `foreground_calls_are_reported` looks at it.
             AdapterEvent::ForegroundCalls(_) => continue,
             // `the_activity_follows_the_stream` and `a_heartbeat_is_reported` look at them.
@@ -12382,6 +12384,146 @@ fn a_task_with_its_notes_off_is_not_told() {
     core.on_line(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#);
     core.long_runs(at);
     assert!(core.long_run_notes_off.is_empty());
+}
+
+/// The values of the [`AdapterEvent::BackgroundQuiet`] of `actions`, in order.
+fn quiet_of(actions: Vec<Action>) -> Vec<bool> {
+    emitted(actions)
+        .into_iter()
+        .filter_map(|e| match e {
+            AdapterEvent::BackgroundQuiet(q) => Some(q),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The values of the [`AdapterEvent::BackgroundQuiet`] the lines send.
+fn quiet_after(core: &mut Core, lines: &[&str]) -> Vec<bool> {
+    lines
+        .iter()
+        .flat_map(|l| quiet_of(core.on_line(l)))
+        .collect()
+}
+
+/// The main agent's one background command: the session is quiet while its notes are off and it
+/// runs, and tells it only when that changes; the command's end is quiet no more (nothing is
+/// counted).
+#[test]
+fn background_quiet_follows_the_notes_of_a_command() {
+    let mut core = Core::new(Uuid::now_v7());
+    assert!(quiet_after(&mut core, &BACKGROUND_COMMAND).is_empty());
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("b2st7oc3z", false)),
+        [true]
+    );
+    assert!(quiet_of(core.set_long_run_notes("b2st7oc3z", false)).is_empty());
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("b2st7oc3z", true)),
+        [false]
+    );
+    assert!(quiet_of(core.set_long_run_notes("b2st7oc3z", true)).is_empty());
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("b2st7oc3z", false)),
+        [true]
+    );
+    let end = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#;
+    assert_eq!(quiet_after(&mut core, &[end]), [false]);
+}
+
+/// A task of a subagent whose notes are off is part of it, so the subagent's switch alone makes
+/// the session quiet; once the subagent has reported, the command it left is the main agent's
+/// and needs a switch of its own.
+#[test]
+fn background_quiet_counts_the_commands_of_a_muted_subagent() {
+    let mut core = Core::new(Uuid::now_v7());
+    assert!(quiet_after(&mut core, &LEFT_RUNNING[..4]).is_empty());
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("a6996d99c74dd1835", false)),
+        [true]
+    );
+    assert_eq!(quiet_after(&mut core, &LEFT_RUNNING[4..7]), [false]);
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("bq4wq8f2x", false)),
+        [true]
+    );
+}
+
+/// A background subagent a running subagent started has no bell while its parent runs, so muting
+/// the parent mutes it and its commands too.
+#[test]
+fn background_quiet_counts_a_subagent_the_muted_one_started() {
+    let nested = r#"{"type":"system","subtype":"task_started","task_id":"anest001","tool_use_id":"toolu_01Nest","description":"Nested check","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":2,"parent_task_id":"a6996d99c74dd1835","task_type":"local_agent"}"#;
+    let both = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a6996d99c74dd1835","task_type":"local_agent","description":"Heightmap: 25 frames, summed match"},{"task_id":"anest001","task_type":"local_agent","description":"Nested check","parent_task_id":"a6996d99c74dd1835"},{"task_id":"bnest002","task_type":"local_bash","description":"Wait","parent_task_id":"anest001"}]}"#;
+    let mut core = Core::new(Uuid::now_v7());
+    assert!(quiet_after(&mut core, &[LEFT_RUNNING[0], nested, both]).is_empty());
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("a6996d99c74dd1835", false)),
+        [true]
+    );
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("a6996d99c74dd1835", true)),
+        [false]
+    );
+}
+
+/// A subagent a muted background subagent runs in the foreground is not in the CLI's list: it
+/// still belongs to its parent, so the session stays quiet and its row has no bell; so does one
+/// that subagent runs in the foreground in turn, the third level the CLI allows, though the
+/// chain is then longer than the list.
+#[test]
+fn background_quiet_counts_a_foreground_subagent_of_a_muted_one() {
+    let sync = r#"{"type":"system","subtype":"task_started","task_id":"anest001","tool_use_id":"toolu_01Nest","description":"Nested check","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":2,"parent_task_id":"a6996d99c74dd1835","task_type":"local_agent"}"#;
+    let deeper = r#"{"type":"system","subtype":"task_started","task_id":"anest002","tool_use_id":"toolu_01Deep","description":"Deeper check","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":3,"parent_task_id":"anest001","task_type":"local_agent"}"#;
+    let mut core = Core::new(Uuid::now_v7());
+    assert!(quiet_after(&mut core, &LEFT_RUNNING[..2]).is_empty());
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("a6996d99c74dd1835", false)),
+        [true]
+    );
+    for (line, id) in [(sync, "anest001"), (deeper, "anest002")] {
+        let actions = core.on_line(line);
+        let rows: Vec<_> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Emit(AdapterEvent::LiveSubagents(l)) => Some(l.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(quiet_of(actions).is_empty(), "{id}");
+        let rows = rows.last().expect("no list sent");
+        let nested = rows.iter().find(|r| r.task_id == id).unwrap();
+        assert_eq!(nested.long_run_notes, None, "{id}");
+    }
+}
+
+/// One muted and one not: not quiet; the second joining a quiet session ends it, and muting it
+/// brings it back. A choice for a task that has left the list is dropped with it.
+#[test]
+fn background_quiet_needs_every_task_muted() {
+    let second = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2st7oc3z","task_type":"local_bash","description":"Run the full pass over 1000 boards on cirunner"},{"task_id":"b9second","task_type":"local_bash","description":"Second"}]}"#;
+    let started = r#"{"type":"system","subtype":"task_started","task_id":"b9second","tool_use_id":"toolu_02Run","description":"Second","is_backgrounded":true,"task_type":"local_bash"}"#;
+    let mut core = Core::new(Uuid::now_v7());
+    quiet_after(&mut core, &BACKGROUND_COMMAND);
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("b2st7oc3z", false)),
+        [true]
+    );
+    assert_eq!(quiet_after(&mut core, &[second, started]), [false]);
+    assert_eq!(quiet_of(core.set_long_run_notes("b9second", false)), [true]);
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("b2st7oc3z", true)),
+        [false]
+    );
+    assert_eq!(
+        quiet_of(core.set_long_run_notes("b2st7oc3z", false)),
+        [true]
+    );
+    // The first leaves the list; its choice goes with it at the next tick and the second, muted,
+    // stays quiet.
+    let only_second = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b9second","task_type":"local_bash","description":"Second"}]}"#;
+    assert!(quiet_after(&mut core, &[only_second]).is_empty());
+    assert!(quiet_of(core.long_runs(std::time::Instant::now())).is_empty());
+    assert_eq!(core.long_run_notes_off.len(), 1);
 }
 
 /// The rows of the last list `lines` send, by `task_id`: their `long_run_notes`.

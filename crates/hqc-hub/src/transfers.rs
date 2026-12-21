@@ -1296,6 +1296,7 @@ async fn switch(
     // What the hub kept of the old agent.
     app.drop_live_agents(s.id);
     app.drop_foreground_calls(s.id);
+    app.drop_background_quiet(s.id);
     app.drop_activity(s.id);
     app.end_live_text(s.id);
     app.token_rate_changed(s.id, 0);

@@ -251,6 +251,13 @@ pub enum WorkerFrame {
         /// the agent is stopped. Absent — 0.
         #[serde(default, skip_serializing_if = "is_zero")]
         background_tasks: u32,
+        /// Every subagent and background task counted in `subagents` and `background_tasks`
+        /// has its long-run notes off (`session.long_run_notes`), so the session is not at
+        /// work for the owner's purposes (since SPEC 0.374). False when none is counted.
+        /// Repeated in every following `session.state`, false when the agent is stopped.
+        /// Absent — false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background_quiet: bool,
         /// The calls of the agent itself the runtime runs in the foreground now and can move to
         /// the background (`session.background`), by `call_id` (since SPEC 0.125; Claude Code:
         /// the Bash calls and subagents of its `task_started` with `is_backgrounded: false`,
@@ -4295,6 +4302,15 @@ mod tests {
         };
         assert_eq!(background_tasks(&old), 1);
         assert_eq!(background_tasks(&held), 0);
+        // `background_quiet` (SPEC 0.374): absent is false.
+        let background_quiet = |f: &Envelope<WorkerFrame>| match &f.body {
+            WorkerFrame::SessionState {
+                background_quiet, ..
+            } => *background_quiet,
+            other => panic!("not session.state: {other:?}"),
+        };
+        assert!(background_quiet(&old));
+        assert!(!background_quiet(&held));
         // `activity` (SPEC 0.179): absent is none.
         let activity = |f: &Envelope<WorkerFrame>| match &f.body {
             WorkerFrame::SessionState { activity, .. } => activity.clone(),

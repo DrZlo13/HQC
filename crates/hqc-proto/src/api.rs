@@ -88,6 +88,12 @@ pub struct Session {
     /// — 0.
     #[serde(default, skip_serializing_if = "crate::frame::is_zero")]
     pub background_tasks: u32,
+    /// Every subagent and background task counted in `subagents` and `background_tasks` has
+    /// its long-run notes off, as its worker last reported it
+    /// (`session.state.background_quiet`, since SPEC 0.374; kept in the hub's memory).
+    /// Absent — false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_quiet: bool,
     /// The output tokens per second of the session's agent and its subagents, as its worker
     /// last sent them (`tokens.rate`, kept in the hub's memory). Absent — 0.
     #[serde(default, skip_serializing_if = "crate::frame::is_zero")]
@@ -288,6 +294,7 @@ impl Session {
             effective_permission_mode: self.effective_permission_mode,
             subagents: self.subagents,
             background_tasks: self.background_tasks,
+            background_quiet: self.background_quiet,
             output_per_s: self.output_per_s,
             foreground_calls: self.foreground_calls.clone(),
             activity: self.activity.clone(),

@@ -571,6 +571,7 @@ async fn handle_text(
             permission_mode,
             subagents,
             background_tasks,
+            background_quiet,
             foreground_calls,
             activity,
             agent_cwd,
@@ -588,6 +589,7 @@ async fn handle_text(
                 permission_mode,
                 subagents,
                 background_tasks,
+                background_quiet,
                 foreground_calls,
                 activity,
                 agent_cwd,
@@ -858,6 +860,7 @@ async fn after_hello(app: &AppState, conn: &Arc<WorkerConn>, restarted: bool) {
                 // (SPEC §4).
                 app.drop_live_agents(sid);
                 app.drop_foreground_calls(sid);
+                app.drop_background_quiet(sid);
                 events::turn_lost(app, sid).await?;
                 app.session_changed(sid);
             }
@@ -911,6 +914,7 @@ struct StateFrame {
     permission_mode: Option<hqc_proto::frame::PermissionMode>,
     subagents: u32,
     background_tasks: u32,
+    background_quiet: bool,
     foreground_calls: Vec<String>,
     activity: Option<hqc_proto::frame::Activity>,
     agent_cwd: Option<String>,
@@ -935,6 +939,7 @@ async fn on_session_state(
         permission_mode,
         subagents,
         background_tasks,
+        background_quiet,
         foreground_calls,
         activity,
         agent_cwd,
@@ -1016,15 +1021,17 @@ async fn on_session_state(
         app.drop_ended_live_agents(session_id);
     }
     db::set_background_tasks(&app.db, session_id, background_tasks).await?;
-    // Every report carries the list and the activity, in memory only; a stopped agent runs and
-    // waits on nothing.
+    // Every report carries the list, the activity and the quiet flag, in memory only; a stopped
+    // agent runs and waits on nothing.
     if process_state == ProcessState::Stopped {
         app.drop_foreground_calls(session_id);
+        app.drop_background_quiet(session_id);
         app.drop_activity(session_id);
         app.set_agent_cwd(session_id, None);
         app.set_agent_options(session_id, vec![]);
     } else {
         app.set_foreground_calls(session_id, runtime_calls(foreground_calls));
+        app.set_background_quiet(session_id, background_quiet);
         app.set_activity(session_id, activity);
         // Where the agent works (SPEC 0.267): an absolute path, or none.
         app.set_agent_cwd(session_id, agent_cwd.filter(|c| c.starts_with('/')));

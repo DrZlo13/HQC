@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.373, 2026-12-20. Status: the architecture agreed after six reviews and a survey of
+Version 0.374, 2026-12-21. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -481,7 +481,10 @@ mode),
 `subagents` (since 0.70: the subagents the agent
 runs now, from `session.state.subagents`, §5.4; 0 after a worker restart),
 `background_tasks` (since 0.104: the background tasks the runtime lists for the agent now,
-from `session.state.background_tasks`, §5.4; 0 after a worker restart), `output_per_s` (since
+from `session.state.background_tasks`, §5.4; 0 after a worker restart),
+`background_quiet` (since 0.374: every subagent and background task counted in `subagents` and
+`background_tasks` has its long-run notes off, from `session.state.background_quiet`, §5.4, kept in
+the hub's memory; absent — false), `output_per_s` (since
 0.122: the session's latest `tokens.rate`, §4; absent — 0, also after its worker disconnects),
 `paused_at` (nullable; since 0.160, migration `0050`: when the session was paused, then, once the
 hub itself stops its agent for the pause, when it did; a process that ends another way keeps the
@@ -2033,6 +2036,13 @@ MCP calls (worker → hub → worker):
   `ambient`, since 0.200 nor those marked `off_host`, §8.1), 0 when it is stopped; absent —
   0, and like `subagents` every report says it. The hub stores it as the session's
   `background_tasks` and sets 0 on a worker restart.
+  `background_quiet` (since 0.374) — every subagent and background task counted in `subagents` and
+  `background_tasks` has its long-run notes off (`session.long_run_notes`, §5.3), and at least one
+  is counted (Claude Code: §8.1); false when it is stopped; absent — false, and like `subagents`
+  every report says it. The hub keeps it in memory, not in the database, as the session's
+  `background_quiet` (§6), and drops it when the agent stops, its worker restarts or the session
+  is deleted; a change of it alone reaches the clients, as one of `activity` does. A runtime
+  without such notes never sets it.
   `foreground_calls` (since 0.125) — the `call_id`s of the calls of the agent itself that the
   runtime runs in the foreground now and can move to the background (`session.background`,
   §5.3; Claude Code: §8.1), empty when it is stopped; absent — none, and like `subagents`
@@ -3470,10 +3480,11 @@ name "HQC" by its mark, "+", the order menu, the settings and the avatar in one 
 bottom, and the session column narrower so the chat keeps at least 300 px. A project's mark, on
 the tile or on the row's icon: an amber count of its sessions that wait for the user ("needs
 you"), else a stripe that runs around the icon while one of them works (the rule of a session
-row's pulsing dot: `running`, `queued`, a subagent or a background task at work after its turn,
-a busy VS Code; archived and service sessions do not count), under `prefers-reduced-motion` too,
-since a still arc does not read as work: one lap in 18 s, faster the more output tokens per
-second the project's working sessions report in `output_per_s` (§6, 0.122), the lap 18 s divided
+row's pulsing dot: `running`, `queued`, a subagent or a background task at work after its turn
+unless all of it has its long-run notes off (`background_quiet`), a busy VS Code; archived and
+service sessions do not count), under `prefers-reduced-motion` too, since a still arc does not
+read as work: one lap in 18 s, faster the more output tokens per second the project's working
+sessions report in `output_per_s` (§6, 0.122), the lap 18 s divided
 by min(6, 1 + log2(1 + rate / 40)), changed without a jump; else (since 0.67) a blue dot while
 one has unread events, the name bold in Compact; an idle project has none; a starred project
 also has a star on the icon's bottom right corner. While one of its sessions works, by that
@@ -3635,7 +3646,9 @@ stands right after the title, always shown, and a tap on it copies without renam
 worker's service session, whose address no hub tool takes.
 While the agent works (`running`, `waiting`, `queued`, and since 0.212 an `idle`
 session whose subagents or background tasks still work after its turn, which the header shows
-as Running; not an archived or a service session, a room or one paused already) "Pause" (§17.3;
+as Running, and since 0.374 as Idle when all of it has its long-run notes off
+(`background_quiet`): the agent's process still runs it; not an archived or a service session,
+a room or one paused already) "Pause" (§17.3;
 on a phone an icon, "Pause session") stands right before Stop, or alone after the turn, where
 Stop has no turn to stop and spares the background work (§8.1) that a pause ends with the
 agent's process; a paused session that is not archived has "Resume" in its place, before Stop
@@ -3668,7 +3681,9 @@ sessions at work no longer change places on every reply, and opening a session l
 where it is; Custom is one list in the saved order; empty
 groups are left out, none is collapsed; since 0.102 an `idle` session whose subagents still work
 after its turn ended, `subagents` > 0, and since 0.104 one whose background tasks still run,
-`background_tasks` > 0, is under Running, and its row and the chat header say "Running") and its
+`background_tasks` > 0, is under Running, and its row and the chat header say "Running"; since
+0.374 not while `background_quiet` is set: all of that work has its long-run notes off, and the
+session is under Idle and says "Idle") and its
 "Reorder…"; Reorder shows "Reorder · Cancel · Done" under the head and gives each row a handle
 (on the left on a desktop, on the right on a phone), dragged with pointer events (mouse and
 finger) or moved with ↑/↓ while focused; Done stores the order with `mode: custom`, Cancel
@@ -4489,7 +4504,7 @@ acp_agent?, model?, runtime_session_id?, process_state, system_prompt?,
 disallowed_tools[], start_failures}, auto_approve, wake_on_send, locked_by,
 last_seq, archived, archived_at?, system?, held_by?, state, queue_len, last_read_seq, unread, created_at,
 updated_at, commands?, command_info?, spawned_by?, permission_mode?, effective_permission_mode?,
-subagents?, background_tasks?, output_per_s?, foreground_calls?,
+subagents?, background_tasks?, background_quiet?, output_per_s?, foreground_calls?,
 activity?, paused_at?, room_mode?, room_id?, trigger?}`. `room_mode` (since 0.172): present only on a room
 (§7.1.1), whose `worker_id` and `workspace_id` are absent and `agent.runtime` is `none`; `room_id`
 (since 0.172): present only on a room's agent's session, the room's id.
@@ -4502,12 +4517,13 @@ armed the trigger (§7 `hqc_trigger`).
 `subagents` (since 0.70): the subagents the agent runs now, from `session.state` (§5.4);
 absent — 0. The client shows "N agents" ("1 agent") next to the state in the chat header and in
 the session's row of the list while it is above 0; a background subagent keeps it up after the
-turn that started it has ended. Since 0.114, while it is above 0, the chat also shows the
-subagents of the latest `subagents.live` (§4) above the input, outside the feed's scroll, so they
-stay in view while the feed scrolls (the VS Code tab writes such lines into the chat, where they
-scroll away): a line each, `<task>: <what it does now>` (the task alone before any progress, and
-since 0.202 while what it does now is the task itself, which 2.1.312 sends after a call of a tool
-that does not describe itself, ToolSearch or an MCP tool;
+turn that started it has ended, unless (since 0.374) the session is `idle` with
+`background_quiet`, which shows it Idle without the count. Since 0.114, while it is above 0, the
+chat also shows the subagents of the latest `subagents.live` (§4) above the input, outside the
+feed's scroll, so they stay in view while the feed scrolls (the VS Code tab writes such lines
+into the chat, where they scroll away): a line each, `<task>: <what it does now>` (the task alone
+before any progress, and since 0.202 while what it does now is the task itself, which 2.1.312
+sends after a call of a tool that does not describe itself, ToolSearch or an MCP tool;
 since 0.179, while its request to the model API waits to be retried, `<task>: Retrying 2/10
 (529), next in 4 s`, "no response" in place of a status the attempt did not get) and
 at its right `<tokens> tokens · <n> tools · <run time>` (`155.3k tokens · 188 tools · 4m 13s`;
@@ -4642,6 +4658,11 @@ chat is on the home screen too.
 `background_tasks` (since 0.104): the background tasks the runtime lists for the agent now,
 from `session.state` (§5.4); absent — 0. A command the agent left running in the background
 keeps it up after the turn has ended.
+`background_quiet` (since 0.374): every subagent and task of those counts has its long-run notes off,
+from `session.state` (§5.4), kept in the hub's memory; absent — false. The session is then shown
+Idle, not Running, while the turn is over; the block of §6 above the composer stays, so the owner
+can turn the notes on again or stop the task, and pausing the session or removing its folder
+still counts the work as running.
 `foreground_calls` (since 0.125): the `call_id`s of the calls the agent runs in the foreground
 now and can move to the background (`POST .../background`), from `session.state` (§5.4), kept
 in the hub's memory; absent — none. The chat offers "Run in background" for such a call
@@ -5005,11 +5026,11 @@ with its `last_seq` the same (`PUT .../unread`, §6) posts nothing, as it never 
   `{type: session.summary, session}`: one session changed; an element is `{session_id,
   project_id, title, state, queue_len, unread, last_seq, last_read_seq, held_by?,
   permission_mode?, effective_permission_mode?, subagents?,
-  background_tasks?, output_per_s?, foreground_calls?, activity?, agent_cwd?, agent_options?,
-  paused_at?, updated_at?, input_at?, move?, trigger?}` (the same as in
+  background_tasks?, background_quiet?, output_per_s?, foreground_calls?, activity?, agent_cwd?,
+  agent_options?, paused_at?, updated_at?, input_at?, move?, trigger?}` (the same as in
   the session object; the modes since 0.42, so the header follows a switch the worker confirms,
-  `subagents` since 0.70, `background_tasks` since 0.104, `output_per_s`
-  since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
+  `subagents` since 0.70, `background_tasks` since 0.104, `background_quiet` since 0.374,
+  `output_per_s` since 0.122, `foreground_calls` since 0.125, `activity` since 0.179, `agent_cwd` since 0.267,
   `agent_options` since 0.281,
   `muted_at` since 0.344, `paused_at` since 0.160, `updated_at` since 0.339: the client keeps the time it has when a
   summary has none; `input_at` since 0.348: the client keeps the later of the summary's and its
@@ -7599,7 +7620,9 @@ counted from its `task_started`, and for each as long again → the worker sends
 one tick go in one frame. Not watched: a task the CLI runs in the foreground of the main agent's
 turn (`task_started` with `is_backgrounded: false`, until it moves to the background), as a note
 would wait for its end, and a subagent whose `parent_task_id` is a subagent that still runs, as
-its parent waits for it (the same rule keeps that subagent's commands off the rows). A task seen
+its parent waits for it (the same rule keeps that subagent's commands off the rows; since 0.374
+also one the parent runs in the foreground, which is not in the CLI's list: its parent is taken
+from its `task_started`). A task seen
 for the first time is counted as told for the marks it has already passed: a command or a
 subagent a subagent left running is watched only once that one reports. A task the owner turned
 the notes off for (`session.long_run_notes`, §5.3; the row's `long_run_notes`, §4) is not
@@ -7702,9 +7725,17 @@ Monitor waiting for the `ping`, kept the list from going empty), so a drop of th
 `result` before the end of the turn). The
 number of tasks in the list goes into `session.state.background_tasks` (since 0.104, §5.4); the
 agent is not idle while it is above 0 (§17.3), and a move tells the agent how many it stopped
-(§5.3). Since 0.166 a task with `ambient: true` is not counted: 2.1.312 sets it on tasks that
-are no activity, its own housekeeping (`skip_transcript`) and every live-update watcher, such as
-the one that follows the comments on a page the agent published with Claude Code's Artifact tool
+(§5.3). Since 0.374 `session.state.background_quiet` is true while something is counted (a
+subagent, or a task of the list) and all of it is muted: a task or a subagent is muted when it has
+the owner's long-run-notes switch off (`session.long_run_notes`, §5.3) or a subagent up its chain
+of `parent_task_id`s has it off (from the latest list, or the `task_started` of a subagent the
+list does not hold, one a subagent runs in the foreground; a subagent that has reported or is
+`ambient` is no parent), since what a running subagent started has no bell of its own while that
+one runs and is part of it. The worker sends the value when it changes: when the list, the set of
+subagents, the `ambient` and reported subagents or the switch changes. Since 0.166 a task with
+`ambient: true` is not counted: 2.1.312 sets it on tasks that are no activity, its own
+housekeeping (`skip_transcript`) and every live-update watcher, such as the one that follows
+the comments on a page the agent published with Claude Code's Artifact tool
 (`monitor_ws`, `persistent`, no timeout, so it stays for the whole process; it leaves the list
 and comes back when its connection is renewed). The SDK tells hosts to leave such tasks out of
 activity, and the VS Code tab does. Since 0.200 a task with `off_host: true` is not counted
@@ -11847,6 +11878,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.373 → 0.374 (a session whose background work is all muted is Idle)
+Owner's request: turning the long-run notes off for a background command or subagent (the bell on
+its row, 0.362) should also stop the session from showing as Running because of it. §3, §5.4, §6:
+`session.state.background_quiet` (in memory on the hub, in the session object and the summary):
+every subagent and background task counted has its notes off, and one is counted; §8.1: how the
+worker works it out (what a muted subagent started, down its chain, is part of it). §6: such a
+session is under Idle and says "Idle" while its turn is over, without the "N agents" count, and
+the project's mark does not run for it; the block of rows above the composer stays so that the
+notes can be turned on again or the task stopped, and "Pause session" and the warning on removing
+a folder still count the work as running. The macOS app's notification script follows. An older
+worker never sends the field, so nothing changes with it.
 ### 0.372 → 0.373 (cut: the limits that stop an agent while its owner is away; the hub's other limits from its environment)
 Owner's report and the colleague's decision: with one owner per hub and agents in `auto`, the
 limits that stop an agent while its owner is away guard nothing an agent cannot do through its

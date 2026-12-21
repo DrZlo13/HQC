@@ -39,6 +39,7 @@
   "effective_permission_mode": "ask",
   "subagents": 2,
   "background_tasks": 1,
+  "background_quiet": true,
   "foreground_calls": ["toolu_01FoCFY4DmUbVxXAembc44PX"],
   "activity": {"kind": "retrying", "attempt": 3, "max_retries": 10, "retry_delay_ms": 8000, "error_status": 529},
   "favorite_at": "2026-10-22T09:30:00Z",

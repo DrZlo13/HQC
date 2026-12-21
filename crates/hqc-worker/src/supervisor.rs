@@ -58,7 +58,8 @@
 //!   a turn of ours handed meanwhile is not ended by it.
 //! - `subagents` (Claude Code: [`AdapterEvent::Subagents`]) and `background_tasks`
 //!   ([`AdapterEvent::BackgroundTasks`]) are repeated in every `session.state` like `title`,
-//!   0 when the agent is stopped; so are `foreground_calls` ([`AdapterEvent::ForegroundCalls`]),
+//!   0 when the agent is stopped; so is `background_quiet` ([`AdapterEvent::BackgroundQuiet`]),
+//!   false then; so are `foreground_calls` ([`AdapterEvent::ForegroundCalls`]),
 //!   empty then, and `activity` ([`AdapterEvent::Activity`]), none then. `session.background`
 //!   moves one of those calls to the background ([`Adapter::background`]); it is acked, also
 //!   with no agent running. The subagents' list ([`AdapterEvent::LiveSubagents`]) goes as
@@ -1434,6 +1435,7 @@ impl Supervisor {
             live: None,
             live_cleared: false,
             background_tasks: 0,
+            background_quiet: false,
             side_pending: Vec::new(),
             token_rate: 0,
             foreground_calls: Vec::new(),
@@ -1722,6 +1724,9 @@ struct Session {
     /// The background tasks the runtime lists ([`AdapterEvent::BackgroundTasks`]), repeated
     /// in every `session.state`.
     background_tasks: u32,
+    /// Every subagent and background task has its long-run notes off
+    /// ([`AdapterEvent::BackgroundQuiet`]), repeated in every `session.state`.
+    background_quiet: bool,
     /// The side questions asked of the process and not answered yet, by the `event_id` of
     /// their `side.question`: idle unload waits for them, and a process that ends answers them
     /// with an error.
@@ -3524,6 +3529,12 @@ impl Session {
                     self.send_state();
                 }
             }
+            AdapterEvent::BackgroundQuiet(q) => {
+                if self.state != ProcessState::Stopped && self.background_quiet != q {
+                    self.background_quiet = q;
+                    self.send_state();
+                }
+            }
             // As the count: a rate read from a process already stopped would outlive it.
             AdapterEvent::TokenRate(r) => {
                 if self.state != ProcessState::Stopped && self.token_rate != r {
@@ -4080,6 +4091,7 @@ impl Session {
             self.live_cleared = false;
             self.live_subagents(vec![]);
             self.background_tasks = 0;
+            self.background_quiet = false;
             if self.token_rate != 0 {
                 self.token_rate = 0;
                 self.tokens_rate(0);
@@ -4121,6 +4133,7 @@ impl Session {
             permission_mode: self.permission_mode,
             subagents: self.subagents,
             background_tasks: self.background_tasks,
+            background_quiet: self.background_quiet,
             foreground_calls: self.foreground_calls.clone(),
             activity: self.activity.clone(),
             agent_cwd: self.agent_cwd.clone(),

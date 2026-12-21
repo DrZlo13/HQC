@@ -65,6 +65,7 @@ fn label(ev: &AdapterEvent) -> String {
         AdapterEvent::Subagents(n) => format!("subagents:{n}"),
         AdapterEvent::LiveSubagents(l) => format!("live_subagents:{}", l.len()),
         AdapterEvent::BackgroundTasks(n) => format!("background_tasks:{n}"),
+        AdapterEvent::BackgroundQuiet(q) => format!("background_quiet:{q}"),
         AdapterEvent::TokenRate(n) => format!("token_rate:{n}"),
         AdapterEvent::ForegroundCalls(c) => format!("foreground_calls:{}", c.len()),
         AdapterEvent::Activity(a) => format!("activity:{a:?}"),

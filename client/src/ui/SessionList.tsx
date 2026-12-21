@@ -65,6 +65,7 @@ import {
   runningLabel,
   sectionMark,
   sectionOf,
+  shownSubagents,
   splitSections,
   subLabel,
   titleOf,
@@ -1237,7 +1238,7 @@ export function SessionRow({
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   const fired = useRef(false);
   const title = titleOf(s);
-  const agents = agentsLabel(s.subagents);
+  const agents = agentsLabel(shownSubagents(s));
   const handle = grip && (
     <button type="button" class="grip" data-grip={s.id} aria-label={`Drag to reorder «${title}», or use arrow keys`} {...grip}>
       <IconGrip />

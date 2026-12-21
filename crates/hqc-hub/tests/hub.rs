@@ -4064,6 +4064,65 @@ async fn background_tasks_are_kept_on_the_session() {
     hub.finish().await;
 }
 
+/// SPEC §5.4, §6: `session.state.background_quiet` is kept on the session, in the session object
+/// and its summary; a change of it alone reaches the clients, a report without it and the
+/// agent's stop drop it.
+#[tokio::test]
+async fn background_quiet_is_kept_on_the_session() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Background quiet").await;
+    ack_start(&mut w, &sid).await;
+    assert!(hub.session(&sid).await.get("background_quiet").is_none());
+    let mut c = FakeClient::connect(&hub).await;
+    c.send(json!({"type": "subscribe_summary"})).await;
+    c.until("summary").await;
+
+    let state = |quiet: bool| {
+        let mut v = json!({"session_id": sid, "process_state": "running", "locked_by": "hqc",
+            "background_tasks": 1});
+        if quiet {
+            v["background_quiet"] = json!(true);
+        }
+        v
+    };
+    w.send("session.state", state(false)).await;
+    w.expect("ack").await;
+    assert!(hub.session(&sid).await.get("background_quiet").is_none());
+    w.send("session.state", state(true)).await;
+    w.expect("ack").await;
+    assert_eq!(hub.session(&sid).await["background_quiet"], true);
+    loop {
+        let u = c.until("session.summary").await;
+        if u["session"]["background_quiet"] == true {
+            break;
+        }
+    }
+    w.send("session.state", state(false)).await;
+    w.expect("ack").await;
+    assert!(hub.session(&sid).await.get("background_quiet").is_none());
+    loop {
+        let u = c.until("session.summary").await;
+        if u["session"].get("background_quiet").is_none() {
+            break;
+        }
+    }
+
+    w.send("session.state", state(true)).await;
+    w.expect("ack").await;
+    assert_eq!(hub.session(&sid).await["background_quiet"], true);
+    w.send(
+        "session.state",
+        json!({"session_id": sid, "process_state": "stopped", "locked_by": "none",
+            "background_quiet": true}),
+    )
+    .await;
+    w.expect("ack").await;
+    assert!(hub.session(&sid).await.get("background_quiet").is_none());
+    hub.finish().await;
+}
+
 /// SPEC §4, §6: `tokens.rate` is transport only (no `seq`, not stored); the hub keeps the rate
 /// in memory for the session object and its summary, and 0 drops it (absent).
 #[tokio::test]

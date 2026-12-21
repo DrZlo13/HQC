@@ -60,7 +60,7 @@ import { OPEN_POPUP, PermissionBlock, SECRET_GIVEN } from './permission';
 import { MoveSession } from './ProjectSettings';
 import { WaitedRequests } from './requests';
 import { SchedulesList } from './Schedules';
-import { archivedLabel, atWorkAfterTurn, canPause, pausingAfterTurn, restartableSession } from './sessions';
+import { archivedLabel, atWorkAfterTurn, canPause, pausingAfterTurn, restartableSession, shownSubagents } from './sessions';
 
 const STOPPABLE = new Set(['running', 'waiting', 'queued']);
 /** Blocks of the feed rendered on open; scrolling to the top adds `SHOWN` more. */
@@ -1014,7 +1014,8 @@ export function Chat({
       if (totals.tokens !== undefined) tokens = (tokens ?? 0) + totals.tokens;
     });
   }
-  // Running, as in the list, while a background subagent or task works after the turn; a room,
+  // Running, as in the list, while a background subagent or task works after the turn, unless all
+  // of it has its long-run notes off (`atWorkAfterTurn`); a room,
   // as in the list, with its agents' state (and Stop stops them all).
   const shown = info?.room_mode ? app.shown(info).state : info && atWorkAfterTurn(info) ? 'running' : answeredState;
   const pill = <StatePill state={shown} timeline={t} where={locked ? `In ${holder}${worker ? ` on ${worker}` : ''}` : undefined} pausing={!!info && pausingAfterTurn(info)} />;
@@ -1035,7 +1036,7 @@ export function Chat({
   // re-renders the chat once the cache ends.
   const cacheExpired = useReached(cacheEnd);
   const compactSend = cacheExpired && shown === 'idle' && claude;
-  const agents = agentsLabel(info?.subagents);
+  const agents = agentsLabel(info && shownSubagents(info));
   // The session is the approver of others (SPEC 0.300).
   const approverFor = info?.approver_for ? approverForLabel(info.approver_for) : undefined;
   const conn = app.offline && <span class="conn-lost">offline</span>;

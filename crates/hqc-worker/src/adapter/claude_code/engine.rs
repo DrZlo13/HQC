@@ -89,7 +89,9 @@
 //!   `off_host` when it changes; a task with `ambient: true` there or in its `task_started`
 //!   is none of the above (no activity, the SDK says), nor a subagent as the `parent_task_id`
 //!   of another task; one with `off_host: true` there is not counted either (2.1.325, a cloud
-//!   session: its work runs outside the process);
+//!   session: its work runs outside the process); [`AdapterEvent::BackgroundQuiet`] when every
+//!   subagent and task counted has its long-run notes off and one is counted (a task of a
+//!   subagent by that subagent's switch);
 //! - `system` `task_started` with `is_backgrounded: false`, `task_type` `local_bash` or
 //!   `local_agent`, a `tool_use_id`, no `skip_transcript: true`, no `owned_by_subagent:
 //!   true` and no `parent_task_id` (a Bash call or a subagent of the agent itself in the
@@ -561,6 +563,8 @@ pub struct Core {
     subagents: HashSet<String>,
     /// The subagent count last reported ([`Core::running_subagents`]).
     subagents_reported: usize,
+    /// [`Core::background_quiet`] as last reported ([`AdapterEvent::BackgroundQuiet`]).
+    quiet_reported: bool,
     /// The subagents of the count last reported, in the order they started, with what the CLI
     /// said of each ([`AdapterEvent::LiveSubagents`]).
     live: Vec<LiveAgent>,
@@ -611,6 +615,11 @@ pub struct Core {
     /// a subagent, also as the `parent_task_id` of a task ([`Core::parent`]; 2.1.312 runs a
     /// skill with `context: fork` as such a `local_agent`, and its commands name it).
     ambient: HashSet<String>,
+    /// The `parent_task_id` of each subagent of [`Core::running_subagent_ids`] whose
+    /// `task_started` named one, until it stops counting: a subagent a subagent runs in the
+    /// foreground (`is_backgrounded: false`) is not in the CLI's list, so [`Core::parent_of`]
+    /// has only this to find its parent by.
+    sub_parents: HashMap<String, String>,
     in_turn: bool,
     /// A turn the CLI started by itself (`system/init` while no turn of ours runs, e.g. after
     /// a background task's `task_notification`), until its `result`: Stop interrupts it too.
@@ -782,6 +791,7 @@ impl Core {
             lifecycle: false,
             subagents: HashSet::new(),
             subagents_reported: 0,
+            quiet_reported: false,
             live: Vec::new(),
             live_commands: Vec::new(),
             monitor_calls: HashSet::new(),
@@ -799,6 +809,7 @@ impl Core {
             recount: false,
             background: Vec::new(),
             ambient: HashSet::new(),
+            sub_parents: HashMap::new(),
             in_turn: false,
             self_turn: false,
             stopping: false,
@@ -1024,10 +1035,7 @@ impl Core {
     fn long_run_watched(&self, r: &LiveAgent) -> bool {
         matches!(r.kind, LiveKind::Agent | LiveKind::Command)
             && !self.foreground.contains_key(&r.task_id)
-            && !self
-                .background
-                .iter()
-                .any(|t| t["task_id"] == r.task_id.as_str() && self.parent(t).is_some())
+            && self.parent_of(&r.task_id).is_none()
     }
 
     /// Each task [`Core::long_run_watched`] of [`Core::live`] and [`Core::live_commands`] that
@@ -1045,8 +1053,9 @@ impl Core {
                 .chain(&self.live_commands)
                 .any(|r| r.task_id == *id)
         });
+        let mut out: Vec<Action> = self.report_quiet().into_iter().collect();
         let Some(every) = self.long_run_note else {
-            return vec![];
+            return out;
         };
         let watched: Vec<&LiveAgent> = self
             .live
@@ -1073,10 +1082,11 @@ impl Core {
             }
         }
         if due.is_empty() {
-            return vec![];
+            return out;
         }
         tracing::info!(session_id = %self.session_id, tasks = due.len(), "background work runs long");
-        vec![Action::Emit(AdapterEvent::LongRuns { tasks: due })]
+        out.push(Action::Emit(AdapterEvent::LongRuns { tasks: due }));
+        out
     }
 
     // ---- from the supervisor -------------------------------------------------------
@@ -1420,7 +1430,9 @@ impl Core {
         } else {
             self.long_run_notes_off.insert(task_id.to_string());
         }
-        vec![self.live_list()]
+        let mut out = vec![self.live_list()];
+        out.extend(self.report_quiet());
+        out
     }
 
     /// `message`: the user's text with `deny` (T26); it goes to Claude Code as the reason of
@@ -1806,11 +1818,18 @@ impl Core {
                     if let Some(id) = v["task_id"].as_str().filter(|_| agent) {
                         self.reported.remove(id);
                         self.left_running.remove(id);
+                        match v["parent_task_id"].as_str() {
+                            Some(p) => self.sub_parents.insert(id.to_owned(), p.to_owned()),
+                            None => self.sub_parents.remove(id),
+                        };
                         self.live_started(id, v["description"].as_str().unwrap_or(""), call);
                     }
                     let foreground = self.foreground_started(&v);
                     let mut out =
                         self.count_subagent(v["task_id"].as_str().filter(|_| agent), true);
+                    // `ambient` and `reported` shape [`Core::parent`], whether or not the
+                    // count moved.
+                    out.extend(self.report_quiet());
                     if let Some(id) = v["task_id"]
                         .as_str()
                         .filter(|_| v["task_type"] == "local_bash")
@@ -2659,6 +2678,7 @@ impl Core {
             tracing::info!(session_id = %self.session_id, background_tasks = n, "background tasks");
             out.push(Action::Emit(AdapterEvent::BackgroundTasks(n)));
         }
+        out.extend(self.report_quiet());
         if self.running_subagents() < self.subagents_reported
             || self.held_ends.keys().any(|id| !self.counts(id))
         {
@@ -2751,6 +2771,50 @@ impl Core {
         u32::try_from(self.background.len()).unwrap_or(u32::MAX)
     }
 
+    /// Everything [`Core::running_subagents`] and [`Core::background_work`] count has its
+    /// long-run notes off ([`Core::muted`]), and something is counted.
+    fn background_quiet(&self) -> bool {
+        let ids = self.running_subagent_ids();
+        (!ids.is_empty() || !self.background.is_empty())
+            && ids.iter().all(|id| self.muted(id))
+            && self
+                .background
+                .iter()
+                .all(|t| t["task_id"].as_str().is_some_and(|id| self.muted(id)))
+    }
+
+    /// Task `id` has its long-run notes off ([`Core::long_run_notes_off`]), or so has a subagent
+    /// up its chain of [`Core::parent_of`]: a task of a muted subagent, and a subagent that one
+    /// started, are part of it and have no bell of their own while it runs. A chain is no
+    /// longer than the list and [`Core::sub_parents`] together.
+    fn muted(&self, id: &str) -> bool {
+        let mut id = id;
+        for _ in 0..=self.background.len() + self.sub_parents.len() {
+            if self.long_run_notes_off.contains(id) {
+                return true;
+            }
+            let Some(parent) = self.parent_of(id) else {
+                return false;
+            };
+            id = parent;
+        }
+        false
+    }
+
+    /// [`AdapterEvent::BackgroundQuiet`] when [`Core::background_quiet`] differs from the value
+    /// last reported. Called wherever one of its inputs changes: the list of tasks, the
+    /// subagents, the sets that decide who a task's parent is ([`Core::ambient`],
+    /// [`Core::reported`]), the notes switch and the pruning of that switch.
+    fn report_quiet(&mut self) -> Option<Action> {
+        let quiet = self.background_quiet();
+        if quiet == self.quiet_reported {
+            return None;
+        }
+        self.quiet_reported = quiet;
+        tracing::info!(session_id = %self.session_id, background_quiet = quiet, "background quiet");
+        Some(Action::Emit(AdapterEvent::BackgroundQuiet(quiet)))
+    }
+
     /// The `task_id`s of [`Core::running_subagents`].
     fn running_subagent_ids(&self) -> HashSet<&str> {
         let mut ids: HashSet<&str> = self.subagents.iter().map(String::as_str).collect();
@@ -2770,9 +2834,28 @@ impl Core {
     /// the whole process, so it would keep a subagent that ended counted for good
     /// ([`Core::background_work`]).
     fn parent<'a>(&self, t: &'a Value) -> Option<&'a str> {
-        t["parent_task_id"]
-            .as_str()
-            .filter(|p| !self.reported.contains(*p) && !self.ambient.contains(*p))
+        t["parent_task_id"].as_str().filter(|p| self.is_parent(p))
+    }
+
+    /// `id` can be the parent of a task: not a subagent that has reported, nor one of
+    /// [`Core::ambient`].
+    fn is_parent(&self, id: &str) -> bool {
+        !self.reported.contains(id) && !self.ambient.contains(id)
+    }
+
+    /// The subagent that task or subagent `id` belongs to ([`Core::parent`] of its entry in the
+    /// latest list), and for a subagent the list does not hold, one a subagent runs in the
+    /// foreground, the `parent_task_id` of its `task_started` ([`Core::sub_parents`]) under the
+    /// same rule.
+    fn parent_of(&self, id: &str) -> Option<&str> {
+        match self.background.iter().find(|t| t["task_id"] == id) {
+            Some(t) => self.parent(t),
+            None => self
+                .sub_parents
+                .get(id)
+                .map(String::as_str)
+                .filter(|p| self.is_parent(p)),
+        }
     }
 
     /// The `task_id`s of the rows of [`Core::live`] and [`Core::live_commands`] that
@@ -2812,6 +2895,7 @@ impl Core {
             tracing::info!(session_id = %self.session_id, task_id, subagents = n, "subagents");
             out.push(Action::Emit(AdapterEvent::Subagents(n)));
         }
+        out.extend(self.report_quiet());
         out.extend(self.report_live());
         let (ended, held): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.held_ends)
             .into_iter()
@@ -2835,6 +2919,7 @@ impl Core {
             .collect();
         let before = self.live.len();
         self.live.retain(|a| ids.contains(&a.task_id));
+        self.sub_parents.retain(|id, _| ids.contains(id));
         let mut changed = std::mem::take(&mut self.live_changed) || self.live.len() != before;
         let mut new: Vec<&String> = ids
             .iter()
@@ -3894,7 +3979,10 @@ impl Core {
         if let Some(id) = id {
             self.held_ends.remove(id);
             if !waits {
+                // A subagent it started in the foreground has no parent to wait for now.
+                let watched = self.watched_rows();
                 self.reported.insert(id.to_owned());
+                self.live_changed |= self.watched_rows() != watched;
                 if self.background.iter().any(|t| left_by(t, id)) {
                     let task = self
                         .live
@@ -3907,7 +3995,9 @@ impl Core {
                 }
             }
         }
-        self.on_task_ended(v)
+        let mut out: Vec<Action> = self.report_quiet().into_iter().collect();
+        out.extend(self.on_task_ended(v));
+        out
     }
 
     /// The end of the task of `task_notification` `v` ([`Core::on_task_notification`]). The

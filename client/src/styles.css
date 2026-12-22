@@ -8754,16 +8754,21 @@ button.ps-look {
   color: var(--text);
 }
 
+/* Centred by its margins, not by the box's alignment: an image zoomed past the box then starts at
+   the box's edge and scrolls whole, where a centred one would overflow both edges, and what is past
+   the first is out of the scroll's reach. */
 .viewer-image .viewer-body {
   display: flex;
-  align-items: center;
-  justify-content: center;
+}
+.viewer-image .viewer-body > * {
+  margin: auto;
 }
 
 /* The image is never enlarged past its own size and fits the window less the room around
    the panel, its head and its border: the panel takes the image's size. */
 .viewer-image .viewer-body img {
   display: block;
+  flex: none;
   max-width: calc(100vw - 2 * var(--viewer-gap) - 2px);
   max-height: calc(100vh - 2 * var(--viewer-gap) - var(--viewer-head) - 2px);
   max-height: calc(100dvh - 2 * var(--viewer-gap) - var(--viewer-head) - 2px);
@@ -8850,6 +8855,13 @@ button.ps-look {
   padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
   overflow: hidden;
   touch-action: none;
+}
+/* A computer's narrow window: a pinch on the trackpad makes the image larger than the block, which
+   scrolls it as in a wide one. */
+@media (pointer: fine) {
+  .modal-phone .viewer-image .viewer-body {
+    overflow: auto;
+  }
 }
 
 .modal-phone .viewer-image .viewer-body img {

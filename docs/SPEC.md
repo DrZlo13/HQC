@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.383, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
+Version 0.384, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -9965,7 +9965,11 @@ of an image: a pinch zooms the image alone, up to five times around the point be
 fingers (a finger on the head joins it), one finger moves a zoomed image within its edges, and
 an image not zoomed in follows a finger pulled down below the head, the panel, its head, the
 turning buttons and the scrim fading; let go past 100 px (unless the finger is going back up fast)
-or flicked down it closes the viewer, short of that it goes back. Since 0.124 an
+or flicked down it closes the viewer, short of that it goes back. Since 0.384 a pinch on a
+computer's trackpad anywhere over the viewer of an image zooms the image too, up to five times
+around the point under the pointer, not the page; the panel grows with the image up to the window
+less the room around it (in a narrow window, which has the phone's layout, it fills the window
+already), and the browser's own scroll moves an image that is larger. Since 0.124 an
 image named `.heic` or `.heif` that the browser does not show (one sent before 0.124 or as it
 is, one an agent attached) is decoded the same way when its `<img>` fails (Safari shows HEIC
 itself), and shown in the feed
@@ -11877,6 +11881,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.383 → 0.384 (a trackpad's pinch zooms the image in the viewer)
+§12: a pinch zoomed the image of the viewer on a phone alone. On a computer nothing listened to it:
+the macOS app did nothing, a browser zoomed the whole page. The viewer now takes a trackpad's pinch
+(WebKit's gesture events, in other browsers a wheel with `ctrlKey`) and gives the image a larger
+size, so the panel grows to the window and the image is then moved by an ordinary scroll. The
+viewer of a Markdown text has none. Client only.
+
 ### 0.382 → 0.383 (messages reach the agent while a move waits)
 §4, §5.3, §7, §17.2: a session moved to another folder during a turn moves at the turn's end, and
 until then the worker held every input for the agent in the new folder. The owner's messages stayed

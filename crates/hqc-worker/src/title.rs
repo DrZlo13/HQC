@@ -206,9 +206,13 @@ impl Titler {
         let mut child = cmd
             .spawn()
             .map_err(|e| failed(format!("spawning {}: {e}", self.program.display())))?;
-        // The group is killed by its pid on Unix; elsewhere `kill_on_drop` stops the child.
+        // On a timeout what the CLI started is killed too: by its process group on Unix, by its job
+        // on Windows.
         #[cfg(unix)]
         let pid = child.id();
+        #[cfg(windows)]
+        let job = crate::job::Job::of(&child)
+            .map_err(|e| failed(format!("spawning {}: {e}", self.program.display())))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let text = input(user_text, agent_text);
         let run = async move {
@@ -232,9 +236,13 @@ impl Titler {
                     // SAFETY: a plain syscall on the child's own group (`process_group(0)`).
                     unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
                 }
+                #[cfg(windows)]
+                let _ = job.kill();
                 return Err(failed(format!("no answer in {:?}", self.timeout)));
             }
         };
+        #[cfg(windows)]
+        job.release_or_warn();
         let r = parse_output(&out.stdout);
         if !out.status.success() && r.is_ok() {
             return Err(failed(format!("claude exited with {}", out.status)));

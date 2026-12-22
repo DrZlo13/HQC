@@ -60,8 +60,8 @@ pub struct Spawned {
     pub stdin: Pin<Box<dyn AsyncWrite + Send>>,
     pub stdout: Pin<Box<dyn AsyncRead + Send>>,
     pub stderr: Option<Pin<Box<dyn AsyncRead + Send>>>,
-    /// Signals the process (its whole process group for the real CLI). A no-op once it
-    /// has exited.
+    /// Signals the process (for the real CLI its whole process group, on Windows its job). A
+    /// no-op once it has exited.
     pub signal: SignalFn,
     /// Resolves when the process has exited.
     pub exit: BoxFuture<'static, io::Result<ExitInfo>>,
@@ -72,8 +72,10 @@ pub trait Spawner: Send + Sync + 'static {
 }
 
 /// The real thing: a child process in its own process group, so signals reach the shells
-/// it started and a Ctrl-C at the worker's terminal does not reach it. On Windows, which has
-/// neither, a signal ends the process and everything it started ([`signal_group`]).
+/// it started and a Ctrl-C at the worker's terminal does not reach it. On Windows the process is
+/// in a job object of its own ([`crate::job::Job`]), and every signal ends all that is in it:
+/// there are no signals there, and nothing gentler reaches a console process (a `WM_CLOSE` goes
+/// to windows it has none of).
 pub struct OsSpawner;
 
 impl Spawner for OsSpawner {
@@ -91,6 +93,10 @@ impl Spawner for OsSpawner {
         c.process_group(0);
         let mut child = c.spawn()?;
         let pid = child.id();
+        #[cfg(windows)]
+        let job = Arc::new(crate::job::Job::of(&child)?);
+        #[cfg(windows)]
+        let ending = job.clone();
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
@@ -100,6 +106,8 @@ impl Spawner for OsSpawner {
             let st = child.wait().await;
             flag.store(true, Ordering::SeqCst);
             let st = st?;
+            #[cfg(windows)]
+            ending.release_or_warn();
             #[cfg(unix)]
             let signal = std::os::unix::process::ExitStatusExt::signal(&st);
             #[cfg(not(unix))]
@@ -113,6 +121,12 @@ impl Spawner for OsSpawner {
             if exited.load(Ordering::SeqCst) {
                 return Ok(());
             }
+            #[cfg(windows)]
+            {
+                let _ = s;
+                job.kill()
+            }
+            #[cfg(not(windows))]
             match pid {
                 Some(pid) => signal_group(pid, s),
                 None => Ok(()),
@@ -150,40 +164,54 @@ fn signal_group(pid: u32, s: Sig) -> io::Result<()> {
     Err(e)
 }
 
-#[cfg(windows)]
-fn signal_group(pid: u32, _s: Sig) -> io::Result<()> {
-    // Windows has no signals and no process group to send one to: `taskkill` ends the process
-    // and every process it started (`/T`), as `kill(2)` with a negative pid reaches the group
-    // on unix. Nothing gentler reaches a console process (a `WM_CLOSE` goes to windows it has
-    // none of), so every signal ends it at once.
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut c = std::process::Command::new(taskkill());
-    c.args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(CREATE_NO_WINDOW);
-    let out = c.output()?;
-    // 128: no such process, as `ESRCH` on unix: nothing to end.
-    if out.status.success() || out.status.code() == Some(128) {
-        return Ok(());
-    }
-    Err(io::Error::other(format!(
-        "taskkill /PID {pid} /T /F failed with {}",
-        out.status
-    )))
-}
-
-/// `taskkill.exe` of the system folder, else the one in `PATH`.
-#[cfg(windows)]
-fn taskkill() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(|r| PathBuf::from(r).join("System32").join("taskkill.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("taskkill.exe"))
-}
-
 #[cfg(not(any(unix, windows)))]
 fn signal_group(_pid: u32, _s: Sig) -> io::Result<()> {
     Err(io::Error::other(
         "signals are only supported on unix and windows",
     ))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    use super::*;
+
+    /// A kill reaches a process whose parent has already exited: here a `ping` started by a
+    /// `cmd` that ends at once, under a `cmd` that stays. It holds the inherited stdout, which
+    /// therefore reaches its end only once the `ping` is gone.
+    #[tokio::test]
+    async fn kill_reaches_a_process_whose_parent_has_exited() {
+        let line = "cmd /d /c start /b ping -n 60 127.0.0.1 & echo ready& \
+                    ping -n 60 127.0.0.1 >nul";
+        let mut spawned = OsSpawner
+            .spawn(&CommandSpec {
+                program: "cmd.exe".into(),
+                args: vec!["/d".into(), "/c".into(), line.into()],
+                cwd: std::env::temp_dir(),
+                env: std::env::vars().collect(),
+            })
+            .unwrap();
+        let limit = Duration::from_secs(10);
+        let mut stdout = BufReader::new(spawned.stdout);
+        // Written once the `cmd` in the middle has exited.
+        let ready = async {
+            let mut out = String::new();
+            while !out.contains("ready") {
+                assert_ne!(stdout.read_line(&mut out).await.unwrap(), 0, "{out}");
+            }
+        };
+        tokio::time::timeout(limit, ready).await.unwrap();
+        (spawned.signal)(Sig::Kill).unwrap();
+        tokio::time::timeout(limit, stdout.read_to_end(&mut Vec::new()))
+            .await
+            .expect("a process outlived the kill and holds stdout")
+            .unwrap();
+        tokio::time::timeout(limit, &mut spawned.exit)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

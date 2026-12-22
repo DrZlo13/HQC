@@ -775,8 +775,8 @@ fn worktree_args(
 /// `git <args>` for a new workspace in `dir` (the new folder for a clone, the origin for a
 /// worktree), in the environment of the new folder ([`git_env`]) with `SSH_AUTH_SOCK` of
 /// `ssh_agent` if that environment has keys, and for a clone only `protocols`
-/// (`GIT_ALLOW_PROTOCOL`). No shell, stdin closed, its own process group, killed with whatever
-/// it started after `timeout`.
+/// (`GIT_ALLOW_PROTOCOL`). No shell, stdin closed, its own process group (on Windows a job),
+/// killed with whatever it started after `timeout`.
 async fn git_run(
     env: &Environment,
     ssh_agent: Option<&Path>,
@@ -805,9 +805,12 @@ async fn git_run(
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("starting git: {e}"))?;
-    // The group is killed by its pid on Unix; elsewhere `kill_on_drop` stops the child.
+    // On a timeout what git started is killed too: by its process group on Unix, by its job on
+    // Windows.
     #[cfg(unix)]
     let pid = child.id();
+    #[cfg(windows)]
+    let job = crate::job::Job::of(&child).map_err(|e| format!("starting git: {e}"))?;
     let mut stderr = child.stderr.take().expect("piped stderr");
     let read = tokio::spawn(async move {
         let mut kept = Vec::new();
@@ -831,6 +834,8 @@ async fn git_run(
                 // SAFETY: a plain syscall on the child's own group (`process_group(0)`).
                 unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
             }
+            #[cfg(windows)]
+            let _ = job.kill();
             let _ = child.kill().await;
             read.abort();
             return Err(format!(
@@ -839,6 +844,8 @@ async fn git_run(
             ));
         }
     };
+    #[cfg(windows)]
+    job.release_or_warn();
     // A grandchild (ssh) may hold stderr open a little longer.
     let err = match tokio::time::timeout(Duration::from_secs(2), read).await {
         Ok(Ok(b)) => b,

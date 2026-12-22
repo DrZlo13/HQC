@@ -17,6 +17,8 @@ pub mod env_cmd;
 pub mod fs;
 pub mod hub_skills;
 pub mod inbox;
+#[cfg(windows)]
+pub mod job;
 pub mod known_paths;
 pub mod limits;
 pub mod link;

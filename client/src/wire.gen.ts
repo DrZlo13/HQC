@@ -2058,6 +2058,7 @@ export type SessionInput = {
   human?: boolean,
   approval?: InputApproval | null,
   quiet?: boolean,
+  moved?: boolean,
 };
 
 export type SessionList = {

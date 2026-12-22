@@ -181,7 +181,7 @@ async fn kick_inner(
                 // and not over a quiet one, which starts no turn to read them in. Nor over a slash
                 // command, which text in front of it would turn into a plain message (no
                 // compaction, the whole context written to the cache): the buffer waits for the
-                // next input. Nor over the note of a move to another worker, which goes first.
+                // next input. Nor over the note of a move, which goes first.
                 if frame.approval.is_none()
                     && !frame.quiet
                     && p.payload.get("moved").is_none()
@@ -363,6 +363,7 @@ fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInpu
                 request_id: r.to_string(),
             }),
         quiet: false,
+        moved: payload.get("moved").is_some(),
         peer,
     };
     frame.human = payload.get("human") == Some(&Value::Bool(true))

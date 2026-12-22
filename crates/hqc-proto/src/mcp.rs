@@ -839,8 +839,9 @@ pub const TOOLS: &[Tool] = &[
             is created once allowed; it must lie inside the machine's allowed roots and neither \
             inside nor around another workspace. Returns `{address, project, path}`: your new \
             address, the project's slug and the folder's canonical path. After the call, end \
-            your turn: from the next turn you work in `path`, the conversation goes on, and \
-            your address is now `address`. With `worker` only the conversation file goes along, \
+            your turn: you work in `path` from the message \"You moved to ...\" on, and in your \
+            old folder until it comes, also on a message that comes before it; the conversation \
+            goes on, and your address is now `address`. With `worker` only the conversation file goes along, \
             never the files: `path` is a folder on that machine, which must exist there (it is \
             not created), the user always allows it in the chat, the result is `{project, path, \
             worker, after_turn}` without an address (the note you get after the move names your \

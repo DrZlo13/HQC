@@ -7,9 +7,9 @@
 //!   `session.start` for a live process is acked without touching it, unless it names another
 //!   folder: a move, which waits until no turn (also none the runtime started by itself) and
 //!   no subagent runs and nothing is written into a turn, then stops
-//!   the process and starts the next one there; meanwhile no input starts a turn in the old
-//!   folder or is written into the running one, and a queued input moves the agent once
-//!   nothing holds the move;
+//!   the process and starts the next one there; meanwhile the hub's note of the move waits,
+//!   every other input goes to the agent in the old folder, and a queued input moves the
+//!   agent once nothing holds the move;
 //!   before every start of a Claude Code agent its transcript is moved to where the working
 //!   directory puts it, if it is elsewhere and no live process outside hqc holds it
 //!   ([`crate::mirror::relocate`]).
@@ -2289,7 +2289,7 @@ impl Session {
     /// Become an approver or stop being one (SPEC 0.336). The agent's tools are fixed at its
     /// start, so a running process is restarted with them as a move is
     /// ([`Session::restart_for_move`], in the same folder): once no turn and no subagent runs,
-    /// and no input reaches the old process meanwhile. The caller restarts. Compared with what
+    /// and no request to an approver reaches the old process meanwhile. The caller restarts. Compared with what
     /// the running process started with, so a `session.start` that cancels a waiting move does
     /// not cancel the switch with it. Only Claude Code's tools can be cut down.
     fn switch_decider(&mut self, decider: bool) {
@@ -2312,8 +2312,8 @@ impl Session {
 
     /// SPEC 0.336: the hub's request to an approver goes only into a process started with the
     /// decider's tools. `true`: queued input `at` is such a request and may not go now — the
-    /// session becomes a decider and its process restarts once idle (the input keeps its place;
-    /// the move path holds every input meanwhile), or, on a runtime that cannot be one, the
+    /// session becomes a decider and its process restarts once idle (the input keeps its place
+    /// and waits for that, [`Session::waits_for_move`]), or, on a runtime that cannot be one, the
     /// input is refused, and the hub gives the request to the owner.
     fn approval_held(&mut self, at: usize) -> bool {
         if self.queue[at].input.approval.is_none() || self.process_decider {
@@ -2788,9 +2788,10 @@ impl Session {
     }
 
     /// Hands the next queued input to the adapter if no turn is running, or writes it into
-    /// the running turn ([`Session::inject_next`]). While a move waits the input is for the
-    /// agent in the new folder: it waits as long as something holds the move, then the move
-    /// goes first ([`Session::restart_for_move`]). Every input runs in the session's own mode.
+    /// the running turn ([`Session::inject_next`]). A waiting move goes first
+    /// ([`Session::restart_for_move`]); while something holds it, the agent takes in the old
+    /// folder what is not for the new one ([`Session::waits_for_move`]). Every input runs in
+    /// the session's own mode.
     async fn pump(&mut self) {
         while self.state == ProcessState::Running {
             // The stopped turn has not ended: what the owner's Stop marks is not complete yet,
@@ -2811,10 +2812,17 @@ impl Session {
                     return;
                 }
                 self.restart_for_move().await;
-                if self.moving.is_some() {
+                // Moved, or stopped for it and waiting for a free slot to start in.
+                if self.moving.is_none() || self.state != ProcessState::Running {
+                    continue;
+                }
+                if !self
+                    .queue
+                    .iter()
+                    .any(|q| !q.quiet && !self.waits_for_move(q))
+                {
                     return;
                 }
-                continue;
             }
             // No turn runs and the process refused the session's mode: it is started again in
             // it now, not with the next input, as a runtime can begin a turn of its own before
@@ -2845,7 +2853,8 @@ impl Session {
             }
             // What is quiet and still queued now waits for the end of the turn of the runtime's
             // own: the first input that is not quiet goes.
-            let Some(at) = self.queue.iter().position(|q| !q.quiet) else {
+            let next = |q: &Queued| !q.quiet && !self.waits_for_move(q);
+            let Some(at) = self.queue.iter().position(next) else {
                 return;
             };
             if self.approval_held(at) {
@@ -2870,7 +2879,8 @@ impl Session {
     /// SPEC 0.303; not while the runtime runs a turn of its own: they wait for its end), into
     /// the agent's history without a turn, in `event_id` order (the hub's creation order), to
     /// wait in [`Session::quiet_out`] for the runtime to take them; one whose attachments or
-    /// write fail gets the error as any input. `true`: there were some.
+    /// write fail gets the error as any input. One that waits for a move stays queued
+    /// ([`Session::waits_for_move`]). `true`: there were some.
     async fn write_quiet(&mut self) -> bool {
         // The hub's quiet input waits for the end of a turn the runtime runs by itself.
         let own_turn = self.adapter.runs_own_turn();
@@ -2880,6 +2890,7 @@ impl Session {
                     && !(own_turn && q.input.quiet)
                     // SPEC 0.336: never into a process with all its tools.
                     && !(q.input.approval.is_some() && !self.process_decider)
+                    && !self.waits_for_move(q)
             });
         self.queue = rest.into();
         if marked.is_empty() {
@@ -2905,6 +2916,15 @@ impl Session {
             }
         }
         true
+    }
+
+    /// Whether `q` waits for a move that waits (SPEC §5.3): the hub's note of the move is for the
+    /// agent in the new folder, and a request to an approver for a process with the decider's
+    /// tools ([`Session::approval_held`]). Every other input is for the agent that works now,
+    /// however long its turn or its subagents hold the move.
+    fn waits_for_move(&self, q: &Queued) -> bool {
+        let undecided = q.input.approval.is_some() && !self.process_decider;
+        self.moving.is_some() && (q.input.moved || undecided)
     }
 
     /// Input `q` as the runtime gets it: attachments in `.hqc/inbox` and their paths in the
@@ -2967,19 +2987,18 @@ impl Session {
     /// run of a schedule, a trigger's message), which keep their places for after the turn; a
     /// person's input that cannot join (a slash command) stops the search, so a person's own inputs keep their order. A quiet one (the
     /// owner's reaction without a turn, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
-    /// the turn, and the inputs behind it still join. The turn takes nothing if its own input
-    /// is an `hqc_ask` (its result is the answer to its sender), the runtime asks nothing now
-    /// and no move waits (the input is for the agent in the new folder).
+    /// the turn, and the inputs behind it still join; so is one that waits for a move
+    /// ([`Session::waits_for_move`]). The turn takes nothing if its own input
+    /// is an `hqc_ask` (its result is the answer to its sender) or the runtime asks something
+    /// now.
     /// False: nothing goes, what waits waits for the end of the turn.
     async fn inject_next(&mut self) -> bool {
-        if self.moving.is_some()
-            || self.turn.as_ref().is_some_and(|t| {
-                t.input
-                    .peer
-                    .as_ref()
-                    .is_some_and(|p| p.mode != PeerMode::Send)
-            })
-            || !self.adapter.can_inject()
+        if self.turn.as_ref().is_some_and(|t| {
+            t.input
+                .peer
+                .as_ref()
+                .is_some_and(|p| p.mode != PeerMode::Send)
+        }) || !self.adapter.can_inject()
         {
             return false;
         }
@@ -2988,7 +3007,7 @@ impl Session {
             let input = &q.input;
             // Quiet (a Stop marked it, or an owner's reaction without a turn): goes into the history, not into a
             // turn.
-            if q.quiet || input.is_hub_run() {
+            if q.quiet || input.is_hub_run() || self.waits_for_move(q) {
                 continue;
             }
             match &input.peer {
@@ -3106,7 +3125,7 @@ impl Session {
     /// reached the agent, into the running turn at once. `Some(true)`: written with priority
     /// now; `Some(false)`: nothing to do, the agent took it already or the turn ended
     /// meanwhile (the input waits as before); `None`: the turn cannot take input now (none
-    /// runs, the runtime asks for an answer, a move waits, the turn answers an `hqc_ask`), or
+    /// runs, the runtime asks for an answer, the turn answers an `hqc_ask`), or
     /// the input is no person's plain message (a slash command, one of another
     /// session, a quiet one that goes into the history without a turn), or this input is the
     /// turn's own, which the runtime starts by itself, or the running turn is a `/compact`
@@ -3131,7 +3150,6 @@ impl Session {
         let turn_takes = self.turn.is_some()
             && !self.stop_quiet
             && !self.mode_cut
-            && self.moving.is_none()
             && !self.turn.as_ref().is_some_and(|t| is_compact(&t.input))
             && !self.turn.as_ref().is_some_and(|t| {
                 t.input

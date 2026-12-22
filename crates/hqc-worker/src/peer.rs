@@ -143,6 +143,7 @@ pub fn runtime_input(input: &SessionInput, joined: bool) -> SessionInput {
         peer: None,
         approval: None,
         quiet: false,
+        moved: false,
         human,
         ..input.clone()
     }
@@ -166,6 +167,7 @@ mod tests {
             human: false,
             approval: None,
             quiet: false,
+            moved: false,
         }
     }
 

@@ -2625,6 +2625,10 @@ pub struct SessionInput {
     /// Code session; an old worker ignores it and runs a turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// The hub's note of a move ("You moved to …" after `hqc_move`, SPEC §7): for the agent in
+    /// the new folder, so while a move of the session waits the worker holds it (§5.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
 }
 
 impl SessionInput {
@@ -2805,6 +2809,10 @@ mod tests {
         (
             "session.input",
             include_str!("../examples/wire/hub.session.input.quiet.json"),
+        ),
+        (
+            "session.input",
+            include_str!("../examples/wire/hub.session.input.moved.json"),
         ),
         (
             "session.stop",

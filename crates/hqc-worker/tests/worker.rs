@@ -6617,8 +6617,8 @@ async fn a_tool_result_goes_after_its_files() {
 }
 
 // SPEC 0.336: a session that becomes an approver restarts with the decider's tools once its turn
-// ends, and an input that came meanwhile goes to the new process, not into the old one's turn;
-// one that stops being an approver restarts with its own tools again.
+// ends, and a request to it that came meanwhile goes to the new process, not into the old one's
+// turn; one that stops being an approver restarts with its own tools again.
 #[tokio::test]
 async fn becoming_an_approver_restarts_the_agent_once_idle() {
     let env = Env::new();
@@ -6638,7 +6638,7 @@ async fn becoming_an_approver_restarts_the_agent_once_idle() {
     adapters.accept_input(sid, a).await;
     let decider = |on: bool| json!({"session_id": sid, "permission_mode": "auto", "decider": on});
     c.frame("session.permission_mode", decider(true)).await;
-    c.frame("session.input", input(sid, b, "B")).await;
+    c.frame("session.input", approval_input(sid, b)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(adapters.start_specs().len(), 1, "{:?}", adapters.calls());
     assert!(
@@ -6714,6 +6714,19 @@ async fn an_approval_input_never_reaches_a_process_with_all_its_tools() {
         "{:?}",
         adapters.calls()
     );
+    // The owner's message goes into the turn past the request, which stays.
+    let b = Uuid::now_v7();
+    c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("B into the turn", has_call(inject_call(sid, b)))
+        .await;
+    adapters.accept_input(sid, b).await;
+    assert_eq!(
+        injected_calls(&adapters),
+        [inject_call(sid, b)],
+        "{:?}",
+        adapters.calls()
+    );
     assert_eq!(deciders(&adapters), [false]);
     adapters.end_turn(sid).await;
     adapters
@@ -6756,7 +6769,7 @@ async fn a_start_does_not_cancel_a_waiting_decider_switch() {
     start["decider"] = json!(true);
     start["mode"] = json!("resume");
     c.frame("session.start", start).await;
-    c.frame("session.input", input(sid, b, "B")).await;
+    c.frame("session.input", approval_input(sid, b)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         injected_calls(&adapters).is_empty(),

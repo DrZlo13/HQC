@@ -181,11 +181,252 @@ async fn a_running_session_moves_after_its_turn() {
     w.stop().await;
 }
 
-/// An input that comes while a move waits is not written into the running turn (SPEC §17.2):
-/// it is for the agent in the new folder (the one after `hqc_move`, §7), which gets it as its
-/// first turn there.
+/// The hub's note of a move, as the hub sends it after `hqc_move` (SPEC §7).
+fn note(sid: Uuid, eid: Uuid) -> Value {
+    let mut v = input(sid, eid, "You moved to /w/other");
+    v["moved"] = json!(true);
+    v
+}
+
+/// A move that waits for the end of a long turn holds back only the hub's note of it (SPEC
+/// §17.2): what the owner or a room wrote, with a buffered message of another session in front of
+/// it or not, and what another session sent go into the running turn, past the note, and Send
+/// now works; the note is the first turn in the new folder.
 #[tokio::test]
-async fn input_during_a_waiting_move_goes_to_the_new_folder() {
+async fn messages_reach_the_running_turn_while_a_move_waits() {
+    let env = Env::with_mirror();
+    let (ws, other) = (env.workspace(), other(&env));
+    transcript(&env, &encode_project_dir(&ws.display().to_string()), &ws);
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let sid = Uuid::now_v7();
+    started(&mut c, start_in(&env, sid, &ws)).await;
+    let (a, wake, now) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let (prefixed, sent) = (Uuid::now_v7(), Uuid::now_v7());
+    let given = |e: Uuid| FakeCall::Input {
+        session_id: sid,
+        event_id: e,
+    };
+    let injected = |e: Uuid| FakeCall::Inject {
+        session_id: sid,
+        event_id: e,
+    };
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", |c| c.contains(&given(a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    started(&mut c, start_in(&env, sid, &other)).await;
+    c.frame("session.input", note(sid, wake)).await;
+
+    // Held by the runtime for now, then sent at once by the owner.
+    let f = c
+        .frame("session.input", input(sid, now, "not the layout"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    adapters.set_injectable(true);
+    c.frame(
+        "session.input_now",
+        json!({"request_id": "n-1", "session_id": sid, "event_id": now}),
+    )
+    .await;
+    assert_eq!(
+        c.expect("result").await["payload"],
+        json!({"request_id": "n-1", "sent_now": true})
+    );
+    adapters.accept_input(sid, now).await;
+    assert_eq!(
+        reply_to(&mut c, &f).await["payload"],
+        json!({"event_id": now, "joined": true})
+    );
+
+    let mut v = input(sid, prefixed, "and this");
+    v["peer_prefix"] = json!([{"from": "p/s", "text": "fyi", "ts": "2026-12-22T19:00:00Z"}]);
+    c.frame("session.input", v).await;
+    let mut v = input(sid, sent, "from another session");
+    v["peer"] = json!({"from": "p/s", "mode": "send"});
+    c.frame("session.input", v).await;
+    for e in [prefixed, sent] {
+        adapters
+            .wait_for("a message into the turn", |c| c.contains(&injected(e)))
+            .await;
+        adapters.accept_input(sid, e).await;
+    }
+    assert!(!adapters.calls().contains(&injected(wake)));
+    assert_eq!(ends(&adapters.calls(), sid), 0, "the turn goes on");
+
+    adapters.end_turn(sid).await;
+    let calls = adapters
+        .wait_for("the note as a turn", |c| c.contains(&given(wake)))
+        .await;
+    assert_eq!(workdirs(&adapters), [ws, other]);
+    let end = calls.iter().position(|c| is_end(c, sid)).unwrap();
+    let woke = calls.iter().position(|c| c == &given(wake)).unwrap();
+    assert!(end < woke, "{calls:?}");
+    w.stop().await;
+}
+
+/// No turn runs, but a background subagent holds the move: the owner's message starts a turn in
+/// the old folder, past the hub's note of the move; the agent moves once nothing runs.
+#[tokio::test]
+async fn a_message_starts_a_turn_while_a_subagent_holds_the_move() {
+    let env = Env::with_mirror();
+    let (ws, other) = (env.workspace(), other(&env));
+    transcript(&env, &encode_project_dir(&ws.display().to_string()), &ws);
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let sid = Uuid::now_v7();
+    started(&mut c, start_in(&env, sid, &ws)).await;
+    let (a, wake, b) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let given = |e: Uuid| FakeCall::Input {
+        session_id: sid,
+        event_id: e,
+    };
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", |c| c.contains(&given(a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    adapters.emit(sid, AdapterEvent::Subagents(1)).await;
+    started(&mut c, start_in(&env, sid, &other)).await;
+    adapters.end_turn(sid).await;
+    c.frame("session.input", note(sid, wake)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!adapters.calls().contains(&given(wake)));
+
+    c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("B in the old folder", |c| c.contains(&given(b)))
+        .await;
+    assert_eq!(workdirs(&adapters), std::slice::from_ref(&ws));
+    adapters.accept_input(sid, b).await;
+    adapters.emit(sid, AdapterEvent::Subagents(0)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ends(&adapters.calls(), sid), 0, "not during B's turn");
+    assert!(!adapters.calls().contains(&given(wake)));
+
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("the note in the new folder", |c| c.contains(&given(wake)))
+        .await;
+    assert_eq!(workdirs(&adapters), [ws, other]);
+    w.stop().await;
+}
+
+/// The owner's Stop marks the note of a waiting move too, and a background subagent goes on
+/// holding the move: the note is not written into the history of the agent in the old folder
+/// before the owner's next message, but, without a turn, into that of the agent in the new one.
+#[tokio::test]
+async fn a_stopped_note_waits_for_the_new_folder() {
+    let env = Env::with_mirror();
+    let (ws, other) = (env.workspace(), other(&env));
+    transcript(&env, &encode_project_dir(&ws.display().to_string()), &ws);
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let sid = Uuid::now_v7();
+    started(&mut c, start_in(&env, sid, &ws)).await;
+    let (a, moved, b) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let given = |e: Uuid| FakeCall::Input {
+        session_id: sid,
+        event_id: e,
+    };
+    let quiet = FakeCall::InputQuiet {
+        session_id: sid,
+        event_id: moved,
+    };
+    c.frame("session.input", input(sid, a, "A")).await;
+    adapters
+        .wait_for("input A", |c| c.contains(&given(a)))
+        .await;
+    adapters.accept_input(sid, a).await;
+    adapters.emit(sid, AdapterEvent::Subagents(1)).await;
+    started(&mut c, start_in(&env, sid, &other)).await;
+    c.frame("session.input", note(sid, moved)).await;
+    let stop = c
+        .frame("session.stop", json!({"session_id": sid, "quiet": true}))
+        .await;
+    assert_eq!(reply_to(&mut c, &stop).await["type"], "ack");
+    adapters.end_turn(sid).await;
+
+    c.frame("session.input", input(sid, b, "B")).await;
+    let calls = adapters
+        .wait_for("B in the old folder", |c| c.contains(&given(b)))
+        .await;
+    assert!(!calls.contains(&quiet), "{calls:?}");
+    adapters.accept_input(sid, b).await;
+    adapters.emit(sid, AdapterEvent::Subagents(0)).await;
+    adapters.end_turn(sid).await;
+    let calls = adapters
+        .wait_for("the note, quiet", |c| c.contains(&quiet))
+        .await;
+    assert_eq!(workdirs(&adapters), [ws, other]);
+    let end = calls.iter().position(|c| is_end(c, sid)).unwrap();
+    let noted = calls.iter().position(|c| c == &quiet).unwrap();
+    assert!(end < noted, "{calls:?}");
+    assert!(!calls.contains(&given(moved)), "{calls:?}");
+    w.stop().await;
+}
+
+/// The process stopped for a move gives its slot to a session that waits for one: the input
+/// that moved the agent waits for a free slot too, and goes to the agent in the new folder.
+#[tokio::test]
+async fn an_input_waits_for_a_slot_with_the_move() {
+    let env = Env::with_mirror();
+    let (ws, other) = (env.workspace(), other(&env));
+    transcript(&env, &encode_project_dir(&ws.display().to_string()), &ws);
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let mut config = env.config(&hub.url());
+    config.max_sessions = 1;
+    let w = start_worker_with(&env, config, &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (sid, second) = (Uuid::now_v7(), Uuid::now_v7());
+    started(&mut c, start_in(&env, sid, &ws)).await;
+    adapters.emit(sid, AdapterEvent::Subagents(1)).await;
+    let mut waits = start_in(&env, second, &ws);
+    waits["runtime_session_id"] = Value::Null;
+    waits["mode"] = json!("new");
+    started(&mut c, waits).await;
+    started(&mut c, start_in(&env, sid, &other)).await;
+    adapters.emit(sid, AdapterEvent::Subagents(0)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(workdirs(&adapters), std::slice::from_ref(&ws));
+
+    let b = Uuid::now_v7();
+    let given = FakeCall::Input {
+        session_id: sid,
+        event_id: b,
+    };
+    c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("the second session's start", |c| {
+            c.contains(&FakeCall::Start(second))
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!adapters.calls().contains(&given), "{:?}", adapters.calls());
+    c.frame("session.kill", json!({"session_id": second})).await;
+    adapters
+        .wait_for("B in the new folder", |c| c.contains(&given))
+        .await;
+    assert_eq!(workdirs(&adapters), [ws.clone(), ws, other]);
+    w.stop().await;
+}
+
+/// The hub's note of a move that waits is not written into the running turn (SPEC §17.2): it is
+/// for the agent in the new folder, which gets it as its first turn there.
+#[tokio::test]
+async fn the_note_of_a_waiting_move_goes_to_the_new_folder() {
     let env = Env::with_mirror();
     let (ws, other) = (env.workspace(), other(&env));
     transcript(&env, &encode_project_dir(&ws.display().to_string()), &ws);
@@ -210,7 +451,7 @@ async fn input_during_a_waiting_move_goes_to_the_new_folder() {
     adapters.accept_input(sid, a).await;
 
     started(&mut c, start_in(&env, sid, &other)).await;
-    c.frame("session.input", input(sid, b, "you moved")).await;
+    c.frame("session.input", note(sid, b)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let injected = FakeCall::Inject {
         session_id: sid,
@@ -237,7 +478,7 @@ async fn input_during_a_waiting_move_goes_to_the_new_folder() {
     w.stop().await;
 }
 
-/// A move cancelled while it waits (the first folder again) lets go the input it held: into
+/// A move cancelled while it waits (the first folder again) lets go the note it held: into
 /// the running turn, as with no move, and the process is not stopped.
 #[tokio::test]
 async fn a_cancelled_move_lets_the_held_input_go() {
@@ -264,7 +505,7 @@ async fn a_cancelled_move_lets_the_held_input_go() {
     adapters.accept_input(sid, a).await;
 
     started(&mut c, start_in(&env, sid, &other)).await;
-    c.frame("session.input", input(sid, b, "B")).await;
+    c.frame("session.input", note(sid, b)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let injected = FakeCall::Inject {
         session_id: sid,
@@ -285,7 +526,7 @@ async fn a_cancelled_move_lets_the_held_input_go() {
     w.stop().await;
 }
 
-/// A background subagent outlives the turn: the move waits for it, and no input starts a turn
+/// A background subagent outlives the turn: the move waits for it, and its note B starts no turn
 /// in the old folder meanwhile. Nor does the end of the last subagent move the agent: the
 /// runtime reports it before the turn it then runs by itself on the subagent's result, and the
 /// end of that turn moves it. When no such turn comes, the next input does, and goes to the new
@@ -322,7 +563,7 @@ async fn a_move_waits_for_a_background_subagent() {
         adapters.end_turn(sid).await;
         let mut fb = None;
         if case != "after" {
-            fb = Some(c.frame("session.input", input(sid, b, "B")).await);
+            fb = Some(c.frame("session.input", note(sid, b)).await);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(
@@ -350,7 +591,7 @@ async fn a_move_waits_for_a_background_subagent() {
             adapters.calls()
         );
         if case == "after" {
-            fb = Some(c.frame("session.input", input(sid, b, "B")).await);
+            fb = Some(c.frame("session.input", note(sid, b)).await);
         } else {
             // The runtime's own turn on the subagent's result begins (`before`) and ends.
             adapters.set_own_turn(true);

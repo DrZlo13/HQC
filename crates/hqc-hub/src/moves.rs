@@ -301,7 +301,8 @@ async fn woken(
         wake,
         events::user_author(m.session.owner_id),
         "user.message",
-        json!({"text": text, "artifact_ids": []}),
+        // `moved`: the worker holds it for the agent in the new folder.
+        json!({"text": text, "artifact_ids": [], "moved": {"wake": true}}),
         Some("pending"),
         Some(chain),
     )
@@ -876,8 +877,8 @@ fn ready(w: &db::WorkspaceRow) -> ApiResult<()> {
 /// running; `409` (`archived`, `unavailable`).
 pub fn may_move(s: &SessionRow) -> ApiResult<()> {
     may_move_across(s)?;
-    // A background subagent outlives the turn: the agent, and its input with it, would wait in
-    // its old folder for it. The hub sees only the count, so a foreground one refuses too.
+    // A background subagent outlives the turn: the agent would stay in its old folder until it
+    // ends. The hub sees only the count, so a foreground one refuses too.
     if s.subagents > 0 {
         return Err(unavailable(
             "a subagent of the session is still running: move once it has ended",

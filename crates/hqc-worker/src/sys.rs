@@ -162,9 +162,12 @@ pub fn keep_std_handles() {
 /// Each of them must belong to that user first, as on Unix: the owner of an object may always
 /// rewrite its DACL, so another user who made `HQC_HOME` (a folder outside the profile, such as
 /// `C:\hqc`) could open it again and replace `worker.toml`; such a path is refused with
-/// `PermissionDenied` before anything is changed on it. The Administrators group counts as that
-/// user: what an elevated process makes belongs to the group, and an administrator can take any
-/// file over anyway. Elsewhere the mode bits do it and this does nothing.
+/// `PermissionDenied` before anything is changed on it. So is a link (a junction, which anyone
+/// may make) of another user's inside it: the worker would write through it into their folder.
+/// A link of this user's own is left alone, but `path` itself must not be one. The
+/// Administrators group counts as that user: what an elevated process makes belongs to the group,
+/// and an administrator can take any file over anyway. Elsewhere the mode bits do it and this
+/// does nothing.
 pub fn owner_only(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -191,15 +194,20 @@ pub fn private_home(dir: &Path) -> std::io::Result<()> {
 mod win {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+        GetSecurityInfo, SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
         GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
         OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, TOKEN_QUERY,
         TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL,
+        WRITE_DAC,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -266,53 +274,154 @@ mod win {
         Ok(s)
     }
 
-    /// The SID of the owner of `path`, as `S-1-5-…`; a link is not followed.
-    pub fn owner(path: &Path) -> std::io::Result<String> {
-        let name = nul(path);
-        let mut owner: PSID = std::ptr::null_mut();
-        let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `name` is a NUL-terminated path; `owner` points into `sd`, freed below.
-        let code = unsafe {
-            GetNamedSecurityInfoW(
-                name.as_ptr(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                &mut owner,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut sd,
-            )
-        };
-        if code != 0 {
-            return Err(std::io::Error::from_raw_os_error(code as i32));
-        }
-        let out = if owner.is_null() {
-            Err(std::io::Error::other(
-                "the security descriptor has no owner",
-            ))
-        } else {
-            sid_text(owner)
-        };
-        // SAFETY: the system allocated `sd`; `LocalFree` takes it back.
-        unsafe { LocalFree(sd.cast()) };
-        out
-    }
-
     /// The Administrators group (`BUILTIN\Administrators`).
     pub const ADMINISTRATORS: &str = "S-1-5-32-544";
 
-    /// `path` belongs to `sid` or to the Administrators group, or the refusal that names its
-    /// owner.
-    fn owned_by(path: &Path, sid: &str) -> std::io::Result<()> {
-        let theirs = owner(path)?;
-        if theirs == sid || theirs == ADMINISTRATORS {
+    /// A file, a folder or a link itself (not what it points to), open: the owner that is read
+    /// and the DACL that is set are of one object, whatever takes its path meanwhile.
+    pub struct Object(HANDLE);
+
+    impl Object {
+        fn open(path: &Path, access: u32) -> std::io::Result<Self> {
+            Self::with(path, access, FILE_SHARE_DELETE)
+        }
+
+        /// Open so that the path keeps naming this object until it is dropped: without
+        /// `FILE_SHARE_DELETE` nobody can rename or delete it. The right to read its content is
+        /// asked for because Windows checks the sharing only of handles that have one like it.
+        pub fn hold(path: &Path, access: u32) -> std::io::Result<Self> {
+            Self::with(path, access | FILE_LIST_DIRECTORY, 0)
+        }
+
+        fn with(path: &Path, access: u32, share: u32) -> std::io::Result<Self> {
+            let name = nul(path);
+            // SAFETY: `name` is a NUL-terminated path; no security attributes, no template.
+            let h = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    access,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | share,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    std::ptr::null_mut(),
+                )
+            };
+            if h == INVALID_HANDLE_VALUE {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self(h))
+        }
+
+        /// The SID of its owner, as `S-1-5-…`.
+        fn owner(&self) -> std::io::Result<String> {
+            let mut owner: PSID = std::ptr::null_mut();
+            let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+            // SAFETY: our open handle; `owner` points into `sd`, freed below.
+            let code = unsafe {
+                GetSecurityInfo(
+                    self.0,
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION,
+                    &mut owner,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut sd,
+                )
+            };
+            if code != 0 {
+                return Err(std::io::Error::from_raw_os_error(code as i32));
+            }
+            let out = if owner.is_null() {
+                Err(std::io::Error::other(
+                    "the security descriptor has no owner",
+                ))
+            } else {
+                sid_text(owner)
+            };
+            // SAFETY: the system allocated `sd`; `LocalFree` takes it back.
+            unsafe { LocalFree(sd.cast()) };
+            out
+        }
+
+        /// The protected DACL of `sid` alone on it.
+        fn close_to(&self, sid: &str) -> std::io::Result<()> {
+            // `D:P` — protected, nothing inherited from the parent; `(A;OICI;FA;;;<sid>)` — full
+            // access for that SID, inherited by the files (OI) and the folders (CI) made in it.
+            let sddl: Vec<u16> = std::ffi::OsStr::new(&format!("D:P(A;OICI;FA;;;{sid})"))
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+            // SAFETY: `sddl` is NUL-terminated; `sd` is freed below.
+            if unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let (mut present, mut defaulted) = (0i32, 0i32);
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            // SAFETY: `sd` is the descriptor the call above made; `dacl` points into it.
+            let got =
+                unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+            let out = if got == 0 {
+                Err(std::io::Error::last_os_error())
+            } else if present == 0 || dacl.is_null() {
+                Err(std::io::Error::other("the security descriptor has no DACL"))
+            } else {
+                // SAFETY: our open handle and the descriptor's DACL; the owner and the group
+                // are left as they are.
+                let code = unsafe {
+                    SetSecurityInfo(
+                        self.0,
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        dacl,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if code == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(code as i32))
+                }
+            };
+            // SAFETY: the system allocated `sd`; `LocalFree` takes it back.
+            unsafe { LocalFree(sd.cast()) };
+            out
+        }
+    }
+
+    impl Drop for Object {
+        fn drop(&mut self) {
+            // SAFETY: our own handle, not used after this.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// The SID of the owner of `path`, as `S-1-5-…`; a link is not followed.
+    pub fn owner(path: &Path) -> std::io::Result<String> {
+        Object::open(path, READ_CONTROL)?.owner()
+    }
+
+    /// `owner` of `path` is `sid` or the Administrators group, or the refusal that names it.
+    fn mine(path: &Path, owner: &str, sid: &str) -> std::io::Result<()> {
+        if owner == sid || owner == ADMINISTRATORS {
             return Ok(());
         }
         Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!(
-                "{} belongs to {theirs}, not to the user the worker runs as ({sid}): its owner \
+                "{} belongs to {owner}, not to the user the worker runs as ({sid}): its owner \
                  could open it to others again; make the worker's user its owner (`icacls <path> \
                  /setowner <user> /T`) or use another folder",
                 path.display()
@@ -320,69 +429,41 @@ mod win {
         ))
     }
 
-    /// The protected DACL of `sid` alone on `path`.
-    fn close(path: &Path, sid: &str) -> std::io::Result<()> {
-        // `D:P` — protected, nothing inherited from the parent; `(A;OICI;FA;;;<sid>)` — full
-        // access for that SID, inherited by the files (OI) and the folders (CI) made in it.
-        let sddl: Vec<u16> = std::ffi::OsStr::new(&format!("D:P(A;OICI;FA;;;{sid})"))
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `sddl` is NUL-terminated; `sd` is freed below.
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                std::ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        let (mut present, mut defaulted) = (0i32, 0i32);
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        // SAFETY: `sd` is the descriptor the call above made; `dacl` points into it.
-        let got = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
-        let out = if got == 0 {
-            Err(std::io::Error::last_os_error())
-        } else if present == 0 || dacl.is_null() {
-            Err(std::io::Error::other("the security descriptor has no DACL"))
-        } else {
-            let name = nul(path);
-            // SAFETY: `name` is a NUL-terminated path and `dacl` the descriptor's DACL; the
-            // owner and the group are left as they are.
-            let code = unsafe {
-                SetNamedSecurityInfoW(
-                    name.as_ptr(),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    dacl,
-                    std::ptr::null_mut(),
-                )
-            };
-            if code == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::from_raw_os_error(code as i32))
+    /// Closes `path`, a file or a folder of `sid` that `open` opens, to everyone else.
+    pub fn close(
+        path: &Path,
+        sid: &str,
+        open: fn(&Path, u32) -> std::io::Result<Object>,
+    ) -> std::io::Result<Object> {
+        let o = match open(path, READ_CONTROL | WRITE_DAC) {
+            Ok(o) => o,
+            // Another user's object may let itself be read but not changed: name its owner.
+            Err(e) => {
+                mine(path, &owner(path)?, sid)?;
+                return Err(e);
             }
         };
-        // SAFETY: the system allocated `sd`; `LocalFree` takes it back.
-        unsafe { LocalFree(sd.cast()) };
-        out
+        mine(path, &o.owner()?, sid)?;
+        o.close_to(sid)?;
+        Ok(o)
     }
 
     /// [`super::owner_only`].
     pub fn owner_only(path: &Path) -> std::io::Result<()> {
         let sid = my_sid()?;
-        owned_by(path, &sid)?;
-        close(path, &sid)?;
+        let kind = std::fs::symlink_metadata(path)?;
+        if kind.is_symlink() {
+            return Err(std::io::Error::other(format!(
+                "{} is a link: use the folder it points to",
+                path.display()
+            )));
+        }
+        // Held to the end: another user who could write in the folder before it was closed must
+        // not put one of their own in its place.
+        let _held = close(path, &sid, Object::hold)?;
         // What was made before the folder was closed keeps the entries it inherited then.
         let mut dirs = Vec::new();
-        if std::fs::symlink_metadata(path)?.is_dir() {
+        if kind.is_dir() {
             dirs.push(path.to_path_buf());
         }
         while let Some(dir) = dirs.pop() {
@@ -390,10 +471,10 @@ mod win {
                 let e = e?;
                 let kind = e.file_type()?;
                 if kind.is_symlink() {
+                    mine(&e.path(), &owner(&e.path())?, &sid)?;
                     continue;
                 }
-                owned_by(&e.path(), &sid)?;
-                close(&e.path(), &sid)?;
+                close(&e.path(), &sid, Object::open)?;
                 if kind.is_dir() {
                     dirs.push(e.path());
                 }
@@ -508,6 +589,44 @@ mod acl_tests {
         assert_eq!(win::owner(dir.path()).unwrap(), owner);
         owner_only(dir.path()).unwrap();
         assert_eq!(win::owner(&f).unwrap(), owner);
+    }
+
+    /// The folder cannot be replaced by another while its content is being closed.
+    #[test]
+    fn a_folder_being_closed_keeps_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, other) = (dir.path().join("home"), dir.path().join("other"));
+        std::fs::create_dir_all(&home).unwrap();
+        let sid = win::my_sid().unwrap();
+        let held = win::close(&home, &sid, win::Object::hold).unwrap();
+        assert!(std::fs::rename(&home, &other).is_err());
+        std::fs::write(home.join("worker.toml"), b"x").unwrap();
+        drop(held);
+        std::fs::rename(&home, &other).unwrap();
+    }
+
+    /// A link inside is not followed, so what it points to keeps its DACL; the folder itself must
+    /// not be a link.
+    #[test]
+    fn links_are_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, other) = (dir.path().join("home"), dir.path().join("other"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let link = home.join("outbox");
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([&link, &other])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let before = dacl(&other);
+        owner_only(&home).unwrap();
+        assert!(dacl(&home).starts_with("D:P"));
+        assert_eq!(dacl(&other), before);
+        let e = owner_only(&link).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert_eq!(dacl(&other), before);
     }
 
     /// A folder of anyone else is refused, and nothing on it changes: the system's own folder

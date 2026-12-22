@@ -220,7 +220,7 @@ mod tests {
         fn alive(&self, pid: u32) -> bool {
             [100, 200].contains(&pid)
         }
-        fn started_by(&self, _pid: u32, _own: &HashSet<u32>) -> bool {
+        fn behind(&self, _pid: u32, _own: &HashSet<u32>) -> bool {
             false
         }
     }

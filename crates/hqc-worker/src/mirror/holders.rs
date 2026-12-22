@@ -9,8 +9,8 @@
 //! (`kill -0`); a process that crashed leaves its file behind.
 //!
 //! The mirror reads the folder once per poll. Entries of the worker's own agent processes
-//! are left out by pid, and so is what they started ([`Processes::started_by`]: the program the
-//! adapter runs may be a wrapper, such as npm's `claude.cmd`, and the CLI its child);
+//! are left out by pid, and so is a CLI the program the adapter runs started, when that is a
+//! wrapper such as a `claude.cmd` ([`Processes::behind`]);
 //! an `sdk-cli` entry for a transcript the worker's own process runs is left out too, in
 //! case the CLI runs under a wrapper with another pid. A `claude-vscode` entry of our own
 //! agent is told from VS Code by its pid alone, so the adapter names the pid own as soon as it
@@ -46,8 +46,9 @@ impl Holder {
 /// What the registry says about processes, injectable for tests.
 pub trait Processes {
     fn alive(&self, pid: u32) -> bool;
-    /// `pid` was started by one of the processes `own`.
-    fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool;
+    /// `pid` is the CLI behind one of the programs `own` the adapter started, not a `claude` an
+    /// agent runs as a command.
+    fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool;
 }
 
 /// The real processes of this machine.
@@ -96,9 +97,10 @@ impl Processes for System {
         false
     }
 
-    /// By the process group: the adapter starts each agent as the leader of its own.
+    /// By the process group: the adapter starts each agent as the leader of its own, and the
+    /// CLI runs its commands outside it.
     #[cfg(unix)]
-    fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool {
+    fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool {
         let Ok(pid) = i32::try_from(pid) else {
             return false;
         };
@@ -107,15 +109,20 @@ impl Processes for System {
         u32::try_from(g).is_ok_and(|g| own.contains(&g))
     }
 
-    /// By the parents: Windows has no process groups. A wrapper such as npm's `claude.cmd`
-    /// waits for the CLI it started, so the chain up to it holds.
+    /// By the parent: Windows has no process groups. A wrapper is the parent of the CLI and waits
+    /// for it. A later start than the CLI's: a process that took the number of a parent that is
+    /// gone.
     #[cfg(windows)]
-    fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool {
-        crate::mcp::procs::descends_from_any(pid, own)
+    fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool {
+        use crate::mcp::procs::{parent, Proc};
+        let (Some(cli), Some(up)) = (Proc::of(pid), parent(pid).and_then(Proc::of)) else {
+            return false;
+        };
+        own.contains(&up.pid) && up.start <= cli.start
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn started_by(&self, _pid: u32, _own: &HashSet<u32>) -> bool {
+    fn behind(&self, _pid: u32, _own: &HashSet<u32>) -> bool {
         false
     }
 }
@@ -151,7 +158,7 @@ pub fn read(
         if own_pids.contains(&h.pid)
             || (h.entrypoint == "sdk-cli" && own_live(session))
             || !procs.alive(h.pid)
-            || procs.started_by(h.pid, own_pids)
+            || procs.behind(h.pid, own_pids)
         {
             continue;
         }
@@ -209,14 +216,14 @@ pub fn parse(bytes: &[u8]) -> Option<(Uuid, Holder)> {
 mod tests {
     use super::*;
 
-    /// Processes 100, 200 (a child of the worker's agent 77) and 300.
+    /// Processes 100, 200 (the CLI behind the worker's agent 77) and 300.
     struct Fake;
 
     impl Processes for Fake {
         fn alive(&self, pid: u32) -> bool {
             [100, 200, 300, 77].contains(&pid)
         }
-        fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool {
+        fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool {
             pid == 200 && own.contains(&77)
         }
     }
@@ -248,7 +255,7 @@ mod tests {
             entry(Value::from("100"), vscode, "claude-vscode", "idle"),
         );
         w("100.abcdef.key", "secret".into());
-        // The worker's own agent and a process it started.
+        // The worker's own agent and a CLI behind it.
         w("77.json", entry(Value::from(77), ours, "sdk-cli", "busy"));
         w(
             "200.json",
@@ -318,6 +325,24 @@ mod tests {
             &System,
         );
         assert!(got.is_empty());
+    }
+
+    /// The program the adapter started is the direct parent of the CLI behind it; one further up
+    /// is not.
+    #[cfg(windows)]
+    #[test]
+    fn a_cli_is_behind_its_parent_only() {
+        let me = std::process::id();
+        let up = crate::mcp::procs::parent(me).unwrap();
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(System.behind(child.id(), &[me].into()));
+        assert!(!System.behind(child.id(), &[up].into()));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

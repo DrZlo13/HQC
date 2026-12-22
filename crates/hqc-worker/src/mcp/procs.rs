@@ -91,17 +91,14 @@ fn info(pid: u32) -> Option<(u64, u32)> {
     Some((fields.get(19)?.parse().ok()?, fields.get(1)?.parse().ok()?))
 }
 
-/// The creation time and the parent of `pid`; `None` if it is gone or cannot be read. The
-/// parent comes from a snapshot of the processes, which lists no process that has exited; the
-/// creation time is read before and after it, and a change between them (the number taken over
-/// meanwhile) reads as gone. Windows keeps a parent's number after the parent exits, and the
-/// number may be another process's since: [`ancestors`] does not walk into a "parent" that
-/// started after its child.
+/// The creation time and the parent of `pid`; `None` if it is gone or cannot be read. Both come
+/// from one handle, which keeps the number from being taken over meanwhile. Windows keeps a
+/// parent's number after the parent exits, and the number may be another process's since:
+/// [`ancestors`] does not walk into a "parent" that started after its child.
 #[cfg(windows)]
 fn info(pid: u32) -> Option<(u64, u32)> {
-    let start = win::started(pid)?;
-    let ppid = *win::parents().get(&pid)?;
-    (win::started(pid) == Some(start)).then_some((start, ppid))
+    let p = win::Process::open(pid)?;
+    Some((p.started()?, p.parent()?))
 }
 
 /// Elsewhere nothing is known of a process, and no connection is accepted.
@@ -170,18 +167,14 @@ pub fn executable(_pid: u32) -> Option<std::path::PathBuf> {
 
 #[cfg(windows)]
 mod win {
-    use std::collections::HashMap;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, STATUS_PENDING};
     use windows_sys::Win32::Security::{
         GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
     };
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     /// A handle, closed on drop.
@@ -192,44 +185,42 @@ mod win {
             let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
             (!h.is_null()).then_some(Self(h))
         }
+
+        /// When it started, in 100 ns since 1601.
+        pub fn started(&self) -> Option<u64> {
+            let z = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+            if unsafe { GetProcessTimes(self.0, &mut c, &mut e, &mut k, &mut u) } == 0 {
+                return None;
+            }
+            Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
+        }
+
+        /// The number of its parent; `None` once it has exited, which a handle someone still
+        /// holds does not hide.
+        pub fn parent(&self) -> Option<u32> {
+            let mut b: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            let status = unsafe {
+                NtQueryInformationProcess(
+                    self.0,
+                    ProcessBasicInformation,
+                    (&raw mut b).cast(),
+                    std::mem::size_of_val(&b) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            (status >= 0 && b.ExitStatus == STATUS_PENDING)
+                .then_some(b.InheritedFromUniqueProcessId as u32)
+        }
     }
 
     impl Drop for Process {
         fn drop(&mut self) {
             unsafe { CloseHandle(self.0) };
         }
-    }
-
-    /// When `pid` started, in 100 ns since 1601.
-    pub fn started(pid: u32) -> Option<u64> {
-        let h = Process::open(pid)?;
-        let z = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let (mut c, mut e, mut k, mut u) = (z, z, z, z);
-        if unsafe { GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) } == 0 {
-            return None;
-        }
-        Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
-    }
-
-    /// The parent's number of every process that runs now, by its own.
-    pub fn parents() -> HashMap<u32, u32> {
-        let mut out = HashMap::new();
-        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if snap == INVALID_HANDLE_VALUE {
-            return out;
-        }
-        let snap = Process(snap);
-        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut ok = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
-        while ok {
-            out.insert(e.th32ProcessID, e.th32ParentProcessID);
-            ok = unsafe { Process32NextW(snap.0, &mut e) } != 0;
-        }
-        out
     }
 
     /// The bytes of the user SID of the process `h`.
@@ -296,29 +287,6 @@ pub fn ancestors(peer: Proc) -> Vec<Proc> {
     chain
 }
 
-/// `pid` descends from one of `own`, processes of the worker that run now. The rules of
-/// [`ancestors`], but over one snapshot of the processes: the mirror asks this on every pass, for
-/// every live session outside the worker, and a snapshot is slow.
-#[cfg(windows)]
-pub fn descends_from_any(pid: u32, own: &std::collections::HashSet<u32>) -> bool {
-    let parents = win::parents();
-    let (mut at, mut born) = (pid, win::started(pid));
-    for _ in 0..MAX_DEPTH {
-        let Some(&up) = parents.get(&at) else {
-            return false;
-        };
-        let up_born = win::started(up);
-        if up_born.is_none() || up_born > born {
-            return false;
-        }
-        if own.contains(&up) {
-            return true;
-        }
-        (at, born) = (up, up_born);
-    }
-    false
-}
-
 /// `peer` is `ancestor` or one of its descendants, both as they were recorded.
 pub fn descends_from(peer: Proc, ancestor: Proc) -> bool {
     ancestors(peer).contains(&ancestor)
@@ -361,12 +329,6 @@ mod tests {
         );
         assert_eq!(ancestors(c)[..2], [c, me], "nearest first");
         assert!(ancestors(c).len() <= MAX_DEPTH);
-        #[cfg(windows)]
-        {
-            assert!(descends_from_any(c.pid, &[me.pid].into()));
-            assert!(descends_from_any(c.pid, &[up.pid].into()));
-            assert!(!descends_from_any(me.pid, &[c.pid].into()));
-        }
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!c.alive(), "reaped: its number proves nothing");

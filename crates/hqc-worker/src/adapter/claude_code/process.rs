@@ -80,7 +80,8 @@ pub struct OsSpawner;
 
 impl Spawner for OsSpawner {
     fn spawn(&self, cmd: &CommandSpec) -> io::Result<Spawned> {
-        let mut c = tokio::process::Command::new(&cmd.program);
+        let program = crate::mcp::local::startable(&cmd.program, &cmd.env);
+        let mut c = tokio::process::Command::new(program);
         c.args(&cmd.args)
             .current_dir(&cmd.cwd)
             .env_clear()
@@ -107,7 +108,7 @@ impl Spawner for OsSpawner {
             flag.store(true, Ordering::SeqCst);
             let st = st?;
             #[cfg(windows)]
-            ending.release_or_warn();
+            ending.release();
             #[cfg(unix)]
             let signal = std::os::unix::process::ExitStatusExt::signal(&st);
             #[cfg(not(unix))]
@@ -213,5 +214,36 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    /// What an agent that ended by itself left running stays (a program it opened): here a
+    /// `ping` that a `cmd` starts before it ends. It holds the inherited stdout, whose end
+    /// would tell that it is gone.
+    #[tokio::test]
+    async fn what_an_ended_agent_left_running_stays() {
+        let spawned = OsSpawner
+            .spawn(&CommandSpec {
+                program: "cmd.exe".into(),
+                args: ["/d", "/c", "start /b ping -n 5 127.0.0.1"]
+                    .map(String::from)
+                    .to_vec(),
+                cwd: std::env::temp_dir(),
+                env: std::env::vars().collect(),
+            })
+            .unwrap();
+        let limit = Duration::from_secs(20);
+        tokio::time::timeout(limit, spawned.exit)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(spawned.signal);
+        let mut out = Vec::new();
+        tokio::time::timeout(limit, BufReader::new(spawned.stdout).read_to_end(&mut out))
+            .await
+            .unwrap()
+            .unwrap();
+        // The last lines of `ping`, its statistics, are there only if it ran to its end.
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.contains("(0%"), "{out}");
     }
 }

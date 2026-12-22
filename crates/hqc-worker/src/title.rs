@@ -191,7 +191,8 @@ impl Titler {
         let mut env = child_env(std::env::vars());
         env.retain(|(k, _)| k != "CLAUDE_CODE_ENTRYPOINT" && k != "CLAUDE_CODE_DISABLE_CLAUDE_MDS");
         env.push(("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into()));
-        let mut cmd = tokio::process::Command::new(&self.program);
+        let program = crate::mcp::local::startable(&self.program, &env);
+        let mut cmd = tokio::process::Command::new(program);
         cmd.args(args())
             .current_dir(&slot.dir)
             .env_clear()
@@ -242,7 +243,7 @@ impl Titler {
             }
         };
         #[cfg(windows)]
-        job.release_or_warn();
+        job.release();
         let r = parse_output(&out.stdout);
         if !out.status.success() && r.is_ok() {
             return Err(failed(format!("claude exited with {}", out.status)));

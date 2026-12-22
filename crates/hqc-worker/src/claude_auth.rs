@@ -11,7 +11,7 @@
 //!   through the worker.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,10 +36,11 @@ const MESSAGE_LIMIT: usize = 300;
 /// The CLI's environment: the agents' allowlist (no `HQC_*`), and a browser that opens
 /// nothing on the machine's screen, where nobody signs in (**[verify]** that the CLI honours
 /// `BROWSER`; at worst a tab opens there).
-fn command(bin: &PathBuf) -> Command {
-    let mut c = Command::new(bin);
+fn command(bin: &Path) -> Command {
+    let env = crate::adapter::claude_code::child_env(std::env::vars());
+    let mut c = Command::new(crate::mcp::local::startable(bin, &env));
     c.env_clear()
-        .envs(crate::adapter::claude_code::child_env(std::env::vars()))
+        .envs(env)
         .env("BROWSER", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -51,7 +52,7 @@ fn command(bin: &PathBuf) -> Command {
 /// `claude auth status`: its JSON (`loggedIn`, `authMethod`, `email`, `orgName`,
 /// `subscriptionType`, `loginExpiresAt`), signed out or not; a CLI that cannot be run or says
 /// nothing readable gives `error`.
-pub async fn status(bin: &PathBuf) -> ClaudeAuthStatus {
+pub async fn status(bin: &Path) -> ClaudeAuthStatus {
     let mut c = command(bin);
     c.args(["auth", "status"]);
     let out = match tokio::time::timeout(STATUS_TIMEOUT, c.output()).await {
@@ -118,6 +119,10 @@ pub fn login_url(text: &str) -> Option<String> {
 /// A sign-in waiting for its code.
 struct Login {
     child: Child,
+    /// Ends the CLI behind a wrapper such as a `claude.cmd` too, which `child` is then: the
+    /// CLI waits for its code without an end.
+    #[cfg(windows)]
+    _job: crate::job::Job,
     stdin: ChildStdin,
     /// What the CLI printed, stdout and stderr together.
     out: Arc<Mutex<String>>,
@@ -146,7 +151,7 @@ fn read_into(mut r: impl tokio::io::AsyncRead + Unpin + Send + 'static, out: Arc
 impl Logins {
     /// Starts `claude auth login --claudeai` and returns the page it prints. A sign-in that
     /// waits already is refused (`login_running`); it ends after [`LOGIN_TTL`] by itself.
-    pub async fn start(&self, bin: &PathBuf) -> anyhow::Result<ClaudeLogin> {
+    pub async fn start(&self, bin: &Path) -> anyhow::Result<ClaudeLogin> {
         let mut map = self.map.lock().await;
         map.retain(|_, l| matches!(l.child.try_wait(), Ok(None)));
         if !map.is_empty() {
@@ -156,6 +161,8 @@ impl Logins {
         c.args(["auth", "login", "--claudeai"])
             .stdin(Stdio::piped());
         let mut child = c.spawn().context("starting claude auth login")?;
+        #[cfg(windows)]
+        let job = crate::job::Job::of(&child).context("starting claude auth login")?;
         let stdin = child.stdin.take().context("no stdin")?;
         let out = Arc::new(Mutex::new(String::new()));
         read_into(child.stdout.take().context("no stdout")?, out.clone());
@@ -178,7 +185,16 @@ impl Logins {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         let id = uuid::Uuid::now_v7().to_string();
-        map.insert(id.clone(), Login { child, stdin, out });
+        map.insert(
+            id.clone(),
+            Login {
+                child,
+                #[cfg(windows)]
+                _job: job,
+                stdin,
+                out,
+            },
+        );
         drop(map);
         tracing::info!(login_id = %id, "Claude Code sign-in started");
         let this = self.clone();
@@ -193,12 +209,7 @@ impl Logins {
     }
 
     /// Writes `code` to the sign-in's CLI and waits for its verdict; the status after it.
-    pub async fn code(
-        &self,
-        bin: &PathBuf,
-        id: &str,
-        code: &str,
-    ) -> anyhow::Result<ClaudeLoginDone> {
+    pub async fn code(&self, bin: &Path, id: &str, code: &str) -> anyhow::Result<ClaudeLoginDone> {
         let code = code.trim();
         if code.is_empty() || code.len() > 2048 || code.chars().any(|c| c.is_control()) {
             bail!("the code is one line of at most 2048 bytes");

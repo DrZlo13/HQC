@@ -845,7 +845,7 @@ async fn git_run(
         }
     };
     #[cfg(windows)]
-    job.release_or_warn();
+    job.release();
     // A grandchild (ssh) may hold stderr open a little longer.
     let err = match tokio::time::timeout(Duration::from_secs(2), read).await {
         Ok(Ok(b)) => b,

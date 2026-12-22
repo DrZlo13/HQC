@@ -60,15 +60,10 @@ impl Job {
         Ok(())
     }
 
-    /// Lets what is still in the job outlive it, as it does on Unix: what a process left
-    /// running on purpose (a program the agent opened, git's detached maintenance).
-    pub fn release(&self) -> io::Result<()> {
-        self.set_limits(0)
-    }
-
-    /// [`Job::release`] after a child ended by itself: a failure is only logged.
-    pub(crate) fn release_or_warn(&self) {
-        if let Err(e) = self.release() {
+    /// Lets what is still in the job outlive it, as it does on Unix: what a child that ended by
+    /// itself left running on purpose (a program the agent opened, git's detached maintenance).
+    pub fn release(&self) {
+        if let Err(e) = self.set_limits(0) {
             tracing::warn!(error = %e, "could not release a job object");
         }
     }

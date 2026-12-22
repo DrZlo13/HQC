@@ -153,6 +153,31 @@ pub fn find_program(command: &str, path: Option<&str>) -> Result<PathBuf, String
         .ok_or_else(|| format!("the program {command} is not found in PATH"))
 }
 
+/// `program` as it is to be started with the environment `env`. On Windows a bare name is looked
+/// up in the `PATH` of `env` ([`find_program`]): the system adds only `.exe` to it, and npm's
+/// `claude` is a `claude.cmd`. That one gives way to the `claude.exe` it runs: a batch file takes
+/// no argument with a line break, as an agent's system prompt may have, and no command line over
+/// 8191 characters. A name that is not found stays, and the start reports it.
+pub fn startable(program: &Path, env: &[(String, String)]) -> PathBuf {
+    if !cfg!(windows) {
+        return program.to_path_buf();
+    }
+    let path = env.iter().find(|(k, _)| crate::sys::same_var(k, "PATH"));
+    let found = program
+        .to_str()
+        .and_then(|p| find_program(p, path.map(|(_, v)| v.as_str())).ok())
+        .unwrap_or_else(|| program.to_path_buf());
+    let is_npm = found
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("claude.cmd"));
+    let exe = found.with_file_name(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+    if is_npm && exe.is_file() {
+        exe
+    } else {
+        found
+    }
+}
+
 async fn value(v: &McpValue, rbw: &Path, what: &str) -> Result<String, String> {
     match v {
         McpValue::Plain(s) => Ok(s.expose().to_string()),
@@ -723,25 +748,28 @@ mod tests {
     fn programs_are_found_in_path_with_pathext() {
         let dir = tempfile::tempdir().unwrap();
         let prog = dir.path().join("figma-mcp.cmd");
-        std::fs::write(
-            &prog,
-            "@echo off
-",
-        )
-        .unwrap();
+        std::fs::write(&prog, "@echo off\n").unwrap();
         let path = format!("relative;{}", dir.path().display());
         assert_eq!(find_program("figma-mcp", Some(&path)).unwrap(), prog);
         assert_eq!(find_program("figma-mcp.cmd", Some(&path)).unwrap(), prog);
         assert_eq!(find_program(prog.to_str().unwrap(), None).unwrap(), prog);
-        assert!(find_program(
-            "figma-mcp",
-            Some(
-                r"C:
-onexistent"
-            )
-        )
-        .unwrap_err()
-        .contains("not found in PATH"));
+        assert!(find_program("figma-mcp", Some(r"C:\nonexistent"))
+            .unwrap_err()
+            .contains("not found in PATH"));
+        let env = vec![("Path".to_string(), path)];
+        assert_eq!(startable(Path::new("figma-mcp"), &env), prog);
+        assert_eq!(startable(Path::new("no-such"), &env), Path::new("no-such"));
+
+        let shim = dir.path().join("claude.cmd");
+        std::fs::write(&shim, "@echo off\n").unwrap();
+        assert_eq!(startable(Path::new("claude"), &env), shim);
+        let bin = dir
+            .path()
+            .join(r"node_modules\@anthropic-ai\claude-code\bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude.exe"), b"").unwrap();
+        assert_eq!(startable(Path::new("claude"), &env), bin.join("claude.exe"));
+        assert_eq!(startable(&shim, &env), bin.join("claude.exe"));
     }
 
     #[test]

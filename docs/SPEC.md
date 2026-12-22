@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.378, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
+Version 0.379, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -824,7 +824,7 @@ the client renders only them. The "source" column is the component that produces
 
 | type | payload | source |
 |---|---|---|
-| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `trigger_id?` (since 0.354: the `/clear` and the text of a run of that `SessionTrigger`, and the reminder to save its memory, §16; the client marks the message "trigger"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of a text of the feed, `{emoji, seq, quote, at, len, meaning, quiet}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (since 0.360 any event of the session; before, an `agent.message` and, since 0.330, an `agent.thinking`, a `system task_notification` or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them), `moved?` (since 0.340: `{wake}` on the hub's note of a move to another worker or of its failure, §8.1; it goes first among the waiting inputs, before a Resume note, and with `wake: false` without a turn, as a `quiet` input), `mode_note?` (since 0.363: `true` on the hub's note after a permission mode switch stopped a turn of an ACP agent or Codex, stored on the worker's `ack {turn_cut: true}`, §5.2, §6, §17.2; absent otherwise) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub on a trigger run (§16, since 0.354: authored by the owner, with the trigger's `chain`, §3); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a move to another worker (§8.1, since 0.340: authored by the owner, with the chain of the agent's turn for its own move, none from the window); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); hub on the worker's `ack {turn_cut: true}` to a permission mode switch (§6, since 0.363: authored by the owner who switched, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
+| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `trigger_id?` (since 0.354: the `/clear` and the text of a run of that `SessionTrigger`, and the reminder to save its memory, §16; the client marks the message "trigger"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of a text of the feed, `{emoji, seq, quote, at, len, meaning, quiet, artifact_id?}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (since 0.360 any event of the session; before, an `agent.message` and, since 0.330, an `agent.thinking`, a `system task_notification` or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `artifact_id` (since 0.379) the file of that event whose text the piece is in, `at` counted in the file's text alone (absent: the event's own text), `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them), `moved?` (since 0.340: `{wake}` on the hub's note of a move to another worker or of its failure, §8.1; it goes first among the waiting inputs, before a Resume note, and with `wake: false` without a turn, as a `quiet` input), `mode_note?` (since 0.363: `true` on the hub's note after a permission mode switch stopped a turn of an ACP agent or Codex, stored on the worker's `ack {turn_cut: true}`, §5.2, §6, §17.2; absent otherwise) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub on a trigger run (§16, since 0.354: authored by the owner, with the trigger's `chain`, §3); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a move to another worker (§8.1, since 0.340: authored by the owner, with the chain of the agent's turn for its own move, none from the window); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); hub on the worker's `ack {turn_cut: true}` to a permission mode switch (§6, since 0.363: authored by the owner who switched, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
 | `agent.delta` | `text`, `reset?` (since 0.161: `true` when the runtime abandoned the attempt that wrote the text so far, which the hub and the client drop, and (since 0.208) the thinking being written with it, §6, §8.1; `text` is then empty; absent when false), `thinking?` (since 0.208: `true` for a piece of the agent's thinking being written, not of its answer; absent when false; §6, §8.1) | adapter; transport only, not written to the database |
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, long_run_notes?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `long_run_notes` (since 0.362) on a row the worker sends long-run notes about (§8.1: a subagent's and a command's that it watches, with `long_run_note` not 0; not a Monitor's, a wakeup's, a cron job's, a task the CLI runs in the foreground or a subagent of a running subagent): `true` while the worker tells the agent the task runs long, `false` once the owner turned that off for the task (`session.long_run_notes`, §5.3); absent on every other row and from an older worker, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind`, `stoppable` and (a command's) `long_run_notes?`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
@@ -2733,12 +2733,12 @@ the rest is marked "later"):
   `client_op_id` (deduplicated by `(session_id, client_op_id)`) → `200 {event}` with the event
   stored the first time. Since 0.172 a room's `user.message` has no `delivery`: its agents get
   the message in their input queues, each of a `council`, one of a `conversation` (§7.1.1).
-  Since 0.303 `reaction` {emoji, seq, quote, at, len} makes the input the owner's reaction to a piece
-  of a text of the feed, stored as `payload.reaction` (§4): `400` unless `emoji` is (since 0.306)
+  Since 0.303 `reaction` {emoji, seq, quote, at, len, artifact_id?} makes the input the owner's
+  reaction to a piece of a text of the feed, stored as `payload.reaction` (§4): `400` unless `emoji` is (since 0.306)
   one of the posting user's `reactions` (§3 User), `seq` names an event of this session (since
   0.360 any: before, an `agent.message` and, since 0.330, an `agent.thinking`, a `system
   task_notification` or the `tool.result` of an `Agent` or `Task` call; another session's event
-  and a `seq` nothing has stay `400`) and `quote` holds a letter or a digit; `at` and `len` are kept as given, and since 0.306 the hub
+  and a `seq` nothing has stay `400`) and `quote` holds a letter or a digit; `at`, `len` and (since 0.379) `artifact_id` are kept as given, and since 0.306 the hub
   writes `meaning` and `quiet` from the emoji's entry, whatever the request says. A reaction with
   `quiet` to a Claude Code session goes to the worker `quiet` (§5.3): into the
   agent's history without a turn, read with the next message; another, and a quiet one on another
@@ -4240,14 +4240,21 @@ notes (a subagent's report, a background task's line, a compaction summary), the
 and question cards, the arguments and
 results of calls; the whole quote first, else its first paragraph (a quote taken across messages),
 in the loaded events and then in each older page as it comes in, 1000 events a page, until it is
-found; then in the events after the message (an answer quoted while it was being written is stored
+found (since 0.379, before an older page is asked for, also in the Markdown files of the events
+looked through whose cards unfold, §12. A message that has the whole quote is taken at once. When a
+call is the newest text that has it, or none does, the files newer than such a message are read,
+newest first, until one has it: a file goes before a call, whose arguments or output have its text
+when the agent wrote the file or read it. The first paragraph is looked for only when neither a text
+nor a file has the whole quote);
+then in the events after the message (an answer quoted while it was being written is stored
 after the quote). The feed renders from the block that draws the source (the block that starts at
 it, else the one that holds it: a call shown on its permission card is that card's), as for a search
 hit, lets go of the bottom, opens a folded reasoning the text is in, scrolls the text to the middle
 and highlights exactly it for 2.4 s (the CSS Custom Highlight API). Where the text is not in the
 page (a reasoning in a folded run of calls) or the browser has no custom highlights, the block is
 marked as a search hit is; the piece of a reaction (since 0.330) is looked for in the text of its
-own event alone, and a closed run of calls or end card that holds it is opened first. Found
+own event alone, and a closed run of calls or end card that holds it is opened first, or (since
+0.379, for a quote too) the folded card of its file, the jump waiting for the file's text. Found
 nowhere: "The quoted text is not in this chat"; an older page that did not load: "Older history
 did not load".
 Reactions (since 0.303): a selection that lies wholly in one text of the feed (since 0.360 any:
@@ -4260,7 +4267,7 @@ with it, the reply to an `hqc_ask`; a subagent's prompt in its start card; a com
 error's detail, an approver's answer line; a
 side question and its answer; the texts of a question card (its message, headers, questions and
 options); the arguments and the result or error text of a call, a change's code blocks among
-them), not in a message or thinking being written, a room's post, a message not stored yet, a
+them; since 0.379 the text of a Markdown file unfolded in its card, §12), not in a message or thinking being written, a room's post, a message not stored yet, a
 permission card, the task list, a file's preview, nor across two texts, and
 holds a letter or a digit
 shows, where there is an input, a panel of the user's reaction emoji at it (since 0.306 the
@@ -4284,7 +4291,9 @@ pieces: the emoji stands in a line after the block. An event's reactions are on 
 sent to another session has them on its `hqc_send` or `hqc_ask` call, a reply to a question on the
 final message that answered it, a reply to an `hqc_ask` on the call's result, a send that went with
 a reply on its own call, a subagent's prompt on its `Agent` call, a side question and its answer on
-each one's event, a call's arguments on the call and its result on the result. Where an event has
+each one's event, a call's arguments on the call and its result on the result, a file's text on the
+event the file came with, the file named (`artifact_id`): the event's own text and each of its files
+count and mark their pieces apart. Where an event has
 several texts (a reply and its sends, a question card's message, headers, questions and options,
 a goal's words and its reason, the error text and the text of a result) they are one run of
 letters and digits in the order they stand: the selection is wholly in one of them, and `at`
@@ -4358,84 +4367,6 @@ turn after it in `seq` order (the final `agent.message`, `status` `idle` or `err
 turn_lost`) is not finished, marked with the cross of a failed call, as the VS Code tab marks a
 call without a result once the session is not busy; a run is running while one of its calls
 is, else it takes the mark of its last call.
-Copy (since 0.204, with Search and Quote until 0.233; a phone's "Quote" button is gone): the button
-of an agent message, the user's message, a text answer, a message from another session and the reply
-to it, what the session sent to another ("Sent to") and the reply it got ("Reply from"), a room post
-and the agent's reasoning (at the right end of its summary line while folded, since 0.228 at the end
-of its text while open; a click on it neither folds nor unfolds it), also in the history of a
-subagent; tool output has none. It is always shown (see the message's time above) and puts the whole
-text of its message into the clipboard, whatever is selected in it. A press on the strip's buttons
-does not take the focus from the input. "Quote" (since 0.234; before it a button of every message,
-which took the selection or, with none, the message's first two sentences) is one button over the
-input, not on the messages: the word "Quote" in the input's row, over the right end of the field,
-left of send, taking no room, so that the field, its wraps and the feed stay as they are while it
-comes and goes (the end of the draft's last line fades under it). It is shown while the chat holds a
-selection that starts in the feed or in a subagent's history, and where there is an input; a
-selection that starts elsewhere (the header, the input) gives none. Following the selection is cheap
-(whether it is there, not its text); the text is read when the button is pressed. A press puts the
-selection into the input after the draft as `> ` lines, with the caret at its end, and clears the
-selection. The selection is the browser's own text when the range lies inside one message; one
-across messages is taken whole, by lines (paragraphs, list items and table rows on separate lines,
-cells apart by a tab), without the messages' times and heads, their meta lines, the summary line of
-a reasoning, the caption bar of a code block, the hidden text of folded blocks and the buttons
-(since 0.293 also the line between a reply and its sends, a file card's kind, size and buttons and
-why a message or a reply's file was not sent); a
-range that starts in the line a folded reasoning shows begins with its selected part of that line
-(without "Thinking · "), one that only passes through it leaves the line out; a range that ends
-outside the feed it starts in (a triple click on the last paragraph of the last message) is cut at
-that feed's end, and one that ends at the start of the next block gives its message's own part. A
-press on the button takes the text at once and keeps the button, though the press clears the
-selection (a phone's tap does, before the click); the click, a press elsewhere or a press the
-browser takes over lets go of it. The right-click menu below holds "Search in <the search picked in
-Settings>" (since 0.142; the messages' buttons had it until 0.233) and Copy of the selection. On a
-computer a right click on text selected in the feed or in a subagent's history opens the client's
-menu of the same for that text (again since 0.228; from 0.204 the browser's): "Quote" where there is
-an input, "Copy" and "Search in …"; it takes the text as Quote does, cut at the feed's end too
-(since 0.234). A right click with nothing selected before it or outside the selection (a Mac's
-browser answers it by selecting the word under the pointer), elsewhere in the chat and on a phone
-gives the browser's own menu; one inside a selection that the browser cleared on the press (WebKit
-off a Mac) selects it again. Firefox, which does not tell the text under the pointer, gives the
-client's menu while the selection stays as it was and the browser's when the press cleared it.
-Keys for the same (since 0.238; set in Settings ▸ This device ▸ Keys since 0.242), by default ⌘' and ⌘E on a
-Mac, Ctrl+' and Ctrl+E elsewhere: the first quotes the selection as the button does (where there
-is an input), the second searches it as "Search in …" does, in a new tab; they take a selection
-that starts in the feed or in a subagent's history; without one the key is the browser's. The
-button's tooltip and the menu's Quote and Search name the keys in use.
-On a touch screen a finger that swipes a message of the chat's feed left quotes it, as Telegram
-does (since 0.252): the agent's answer (one to another session's question too), the user's own
-message, a message from another session or a room's post. The message follows the finger and a
-quote mark comes out at its right at the finger's height; released past 60 px, the message's first
-two sentences go into the input as Quote puts a selection there, with "…" when its text goes on
-(the Markdown of an answer or of another session's message as its text, a list item or a table row
-a line of its own; the user's message without its quote lines); released before, nothing. Where
-there is no input a message does not move; a swipe on a code block or a table that scrolls
-sideways scrolls it, and a touch held half a second before it moves is the browser's (a long press
-selects text). A subagent's history has no swipe.
-In the user's message a run of lines `> text` or a bare `>` (what Quote puts in) shows as a quote,
-without the `>`, with a bar on its left (since 0.253; before it the lines showed as typed): those the
-message starts with, blank lines between them too, stand above the time across the bubble, as in
-Telegram, the time on the line of the text after them; one further on stands in the text, one line
-break apart from it. A click on it
-(not one that ends a selection), a tap (pressed on the finger's lift, as a button) or Enter or Space
-on it takes the chat to the text it quotes, as Telegram does. The client looks for the quote's
-letters and digits (lowercased, NFKC; in a source the feed renders as Markdown, its marks, link
-targets, ordered-list numbers and fence lines left out) in the session's events before the message,
-newest first: agent messages and reasoning, the user's messages, text answers to a request and side
-questions without their own quote lines, messages from other sessions, side answers, the feed's
-notes (a subagent's report, a background task's line, a compaction summary), the text of permission
-and question cards, the arguments and
-results of calls; the whole quote first, else its first paragraph (a quote taken across messages),
-in the loaded events and then in each older page as it comes in, 1000 events a page, until it is
-found; then in the events after the message (an answer quoted while it was being written is stored
-after the quote). The feed renders from the block that draws the source (the block that starts at
-it, else the one that holds it: a call shown on its permission card is that card's), as for a search
-hit, lets go of the bottom, opens a folded reasoning the text is in, scrolls the text to the middle
-and highlights exactly it for 2.4 s (the CSS Custom Highlight API). Where the text is not in the
-page (a reasoning in a folded run of calls) or the browser has no custom highlights, the block is
-marked as a search hit is; the piece of a reaction (since 0.330) is looked for in the text of its
-own event alone, and a closed run of calls or end card that holds it is opened first. Found
-nowhere: "The quoted text is not in this chat"; an older page that did not load: "Older history
-did not load".
 The input is one row: the paperclip, the field growing with its lines up to 200 px, send; on a
 computer its placeholder says "Enter to send, Shift+Enter for a new line". Since 0.263, on a
 computer ArrowUp in the empty input (no text, no files, no list of commands or quick messages
@@ -4453,7 +4384,8 @@ images load: only a scroll up lets go of the bottom, and a move up while the fee
 changed is the browser's, not a scroll up (since 0.164), unless it comes in the user's own scroll
 up (since 0.198). A block the user opens while the feed follows its bottom (a thinking, a group of
 calls or one of its calls, a subagent's card, the fold of a line: a background task, a compaction's
-summary; a request's details) keeps its head on screen: where following the bottom would take the
+summary; a request's details; since 0.379 a Markdown file's card, when its text has come) keeps its
+head on screen: where following the bottom would take the
 head above the window's top, the feed stops with the head 8 px below it and lets go of the bottom,
 as a scroll up does; else it follows the bottom still. It sets that position also within 400 ms of
 a tap, which counts as the user's scroll but ends it (since 0.276). The user's own
@@ -9977,7 +9909,8 @@ of the feed). Since 0.220 an image is shown as a `data:`
 URL of its bytes (the client's CSP has no `blob:`, §20), loaded when it comes within about a
 screen of the feed's window (in the viewer at once), and the client keeps on the device (IndexedDB
 `hqc-artifacts-<user id>`) the records of artifacts (not a `site`'s: its link goes when it is
-unpublished) and the bytes it downloads to show: images, diffs, a Markdown text in the viewer. An
+unpublished) and the bytes it downloads to show: images, diffs, a Markdown text in the viewer
+or (since 0.379) in its card, and one read to find a quote. An
 artifact's bytes never change (the hub keeps one row per owner, sha256 and name), so they are not
 downloaded again, whatever link the next view gets; its record may take another kind (§3), and an
 event naming another kind makes the client ask the hub again, as before. A file's "Download" and a
@@ -10013,7 +9946,13 @@ is, one an agent attached) is decoded the same way when its `<img>` fails (Safar
 itself), and shown in the feed
 and in the viewer as a JPEG `data:` URL, decoded once while the chat is open. Other text opens
 in a new tab. Since 0.128 a Markdown file of kind file has "Open" in a chat too, up to 2 MB;
-elsewhere a file has only "Download" (a new tab would download it). An `attachment` event
+elsewhere a file has only "Download" (a new tab would download it). Since 0.379 the card of a
+Markdown text or file of up to 512 KB unfolds in the chat: a press on its head (the name, the size,
+a chevron) shows the text under the buttons, rendered as the agent's messages, and another folds it;
+it is folded at first and downloaded when it is opened. In the card and in the viewer a single line
+break of a Markdown file is a space, as its lines are wrapped at the width it was written at; in a
+message it stays a line break. The open text takes the owner's reactions
+and Quote as a message does (§6). An `attachment` event
 naming another kind than the record the client holds makes it ask for the record again (the
 file was attached again, §3). Agent → user: `hqc_attach` (§7, since 0.34): the worker uploads the file with
 `PUT /worker/artifacts` (§5.4) under the worker token
@@ -11897,6 +11836,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.378 → 0.379 (a Markdown file unfolds in the chat, and its text takes reactions and quotes)
+Owner's request: agents answer with Markdown files all the time, and the only way to read one was the
+viewer over the chat, where a piece of the text could be neither reacted to nor quoted; he had to ask
+the agent to post the file's text as a message. §12: the card of a Markdown file of up to 512 KB
+unfolds in place, as a subagent's end card does; a single line break in a Markdown file is a space, in
+the card and in the viewer (a file wrapped at 80 or 100 columns broke in mid-sentence on a phone).
+§6: the open text takes reactions and Quote; a press on the reaction's line, or on a quote taken from
+a file, unfolds the card and goes to the piece. §4, `POST /input`: a reaction names the file its piece
+is in (`artifact_id`), since a message with a file has a text of its own. No migration. §6 had its
+paragraphs on the swipe and on quotes twice; the second copy is gone.
 ### 0.377 → 0.378 (attachments that failed to load while the hub was away load when it is back)
 An image looked at while the hub was being replaced by a new version showed as a file card, with
 "Open" and "Download", until the page was reloaded: the proxy answered `404` for its link, and one

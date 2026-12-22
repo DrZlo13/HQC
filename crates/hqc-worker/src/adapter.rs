@@ -459,6 +459,10 @@ pub trait Adapter: Send {
     ) -> anyhow::Result<()>;
 }
 
+/// What the agent reads when the person declined its own question (SPEC §8.1, §8.6).
+pub const QUESTION_DECLINED: &str =
+    "The user decided not to answer the questions. Do not ask them again.";
+
 pub trait AdapterFactory: Send + Sync + 'static {
     fn supports(&self, runtime: Runtime) -> bool;
     /// A new, not yet started adapter for one session; it reports through `events`.

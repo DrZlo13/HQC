@@ -220,7 +220,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::rules::{rule_text, shown, SessionRules};
-use crate::adapter::{new_event, AdapterEvent, ResultFiles, ResultImage, FULL_RESULT_LIMIT};
+use crate::adapter::{
+    new_event, AdapterEvent, ResultFiles, ResultImage, FULL_RESULT_LIMIT, QUESTION_DECLINED,
+};
 use crate::config::DEFAULT_LONG_RUN_NOTE;
 use crate::permissions::{FolderRules, Policy};
 
@@ -1523,8 +1525,8 @@ impl Core {
         Ok(vec![Action::Write(resp)])
     }
 
-    /// Empty `answers`: the hub cancelled the request; the tool call is denied (SPEC §5.3).
-    /// `action`: the person's choice on an MCP server's request.
+    /// Empty `answers`: the hub cancelled the request, or with `action: decline` the person
+    /// declined it; the tool call is denied (SPEC §5.3).
     pub fn answer_clarify(
         &mut self,
         request_id: &str,
@@ -1564,11 +1566,12 @@ impl Core {
             out.insert(text.clone(), Value::String(value));
         }
         if out.is_empty() {
-            tracing::info!(session_id = %self.session_id, "clarify cancelled");
-            return Ok(vec![Action::Write(deny(
-                request_id,
-                CLARIFY_CANCEL_MESSAGE,
-            ))]);
+            let message = match action {
+                Some(ClarifyAction::Decline) => QUESTION_DECLINED,
+                _ => CLARIFY_CANCEL_MESSAGE,
+            };
+            tracing::info!(session_id = %self.session_id, ?action, "clarify closed without answers");
+            return Ok(vec![Action::Write(deny(request_id, message))]);
         }
         let mut updated = input;
         updated["answers"] = Value::Object(out);

@@ -3226,6 +3226,18 @@ fn clarify_cancel_and_multi() {
     assert_eq!(w[0]["response"]["response"]["behavior"], "deny");
     assert!(core.answer_clarify(rid, &BTreeMap::new(), None).is_err());
 
+    // The person declined: the turn goes on, the agent told not to ask again.
+    core.on_line(&req.to_string());
+    let decline = Some(ClarifyAction::Decline);
+    let w = writes(&core.answer_clarify(rid, &BTreeMap::new(), decline).unwrap());
+    let r = &w[0]["response"]["response"];
+    assert_eq!(r["behavior"], "deny");
+    assert_eq!(
+        r["message"],
+        "The user decided not to answer the questions. Do not ask them again."
+    );
+    assert_ne!(r["interrupt"], true);
+
     core.on_line(&req.to_string());
     let answers = BTreeMap::from([
         (

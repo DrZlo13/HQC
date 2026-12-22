@@ -991,7 +991,8 @@ export class Api {
     });
   }
 
-  /** `action`: the person's choice on an MCP server's request (SPEC §6). */
+  /** `action`: the person's choice on an MCP server's request, or `decline` on the agent's own
+   *  question (SPEC §6). */
   async clarify(id: string, requestId: string, answers: Record<string, ClarifyAnswer>, action?: ClarifyAction) {
     await this.req('POST', `/api/sessions/${enc(id)}/requests/${enc(requestId)}`, {
       answers,

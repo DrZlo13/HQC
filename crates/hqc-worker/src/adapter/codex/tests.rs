@@ -1162,6 +1162,42 @@ async fn an_mcp_servers_own_form_or_link_is_a_clarify_card() {
     ad.kill().await.unwrap();
 }
 
+/// Codex has no way to decline its own questions: each one's answer tells the agent.
+#[tokio::test]
+async fn a_declined_question_tells_codex_not_to_ask_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = spec(dir.path());
+    let fake = FakeCodex::default();
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let script = json!({
+        "frames": [{"id": 903, "method": "item/tool/requestUserInput", "params": {
+            "threadId": "th1", "turnId": "u1", "itemId": "q1", "questions": [
+                {"id": "area", "header": "Area", "question": "Which area?",
+                 "options": [{"label": "Hub", "description": ""}]},
+                {"id": "name", "header": "Name", "question": "Which name?"}]}}],
+        "on_answer": {"903": [note("turn/completed",
+            json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}}))]},
+    });
+    ad.input(&input(&format!("play {script}"))).await.unwrap();
+    let seen = until(&mut rx, |e| {
+        matches!(e, AdapterEvent::Event(ev) if matches!(ev.kind, EventKind::ClarifyRequest { .. }))
+    })
+    .await;
+    let Some(EventKind::ClarifyRequest { request_id, .. }) = kinds(&seen).into_iter().last() else {
+        panic!("no card")
+    };
+    ad.answer_clarify(request_id, &BTreeMap::new(), Some(ClarifyAction::Decline))
+        .await
+        .unwrap();
+    until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let told = json!({"answers": ["The user decided not to answer the questions. Do not ask them again."]});
+    assert_eq!(
+        answer_to(&fake, 903),
+        json!({"answers": {"area": told, "name": told}})
+    );
+    ad.kill().await.unwrap();
+}
+
 /// The answer to request 900 of a turn in `auto` for `text`, and whether a card was shown.
 async fn auto_answer(allow: &[&str], deny: &[&str], text: &str) -> (Value, bool) {
     let dir = tempfile::tempdir().unwrap();

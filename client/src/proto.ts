@@ -42,7 +42,8 @@ export type PolicyHint = (typeof POLICY_HINTS)[number] | Unknown;
 export const CANCEL_REASONS = ['timeout', 'stopped', 'worker_restart', 'archived', 'withdrawn'] as const;
 export type CancelReason = (typeof CANCEL_REASONS)[number] | Unknown;
 
-/** What the person did with an MCP server's request (`clarify.response.action`, since 0.180). */
+/** What the person did with an MCP server's request (`clarify.response.action`, since 0.180);
+ *  since 0.382 `decline` also on the agent's own question. */
 export const CLARIFY_ACTIONS = ['accept', 'decline'] as const;
 export type ClarifyAction = (typeof CLARIFY_ACTIONS)[number] | Unknown;
 
@@ -546,7 +547,7 @@ export type ClarifyAnswer = string | string[];
 export interface ClarifyResponse {
   request_id: string;
   answers: Record<string, ClarifyAnswer>;
-  /** Only for an MCP server's request (since 0.180). */
+  /** `accept` only for an MCP server's request (since 0.180). */
   action?: ClarifyAction;
 }
 export interface Attachment {

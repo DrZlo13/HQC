@@ -93,6 +93,8 @@ const withSeq = (seq: number) => (e: any) => {
 const optionButtons = () => [
   ...root.querySelectorAll<HTMLButtonElement>(".perm button[data-option]"),
 ];
+// The cross of the agent's own question.
+const cross = () => root.querySelector<HTMLButtonElement>('.card-clarify button[aria-label="Don\'t answer"]');
 const buttonByText = (text: string) =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find(
     (b) => b.textContent?.trim() === text,
@@ -2191,6 +2193,33 @@ describe("clarify.request", () => {
     ).toBe(true);
   });
 
+  it("the cross declines the agent's question with nothing chosen, and the card says so", async () => {
+    const t = new Timeline();
+    t.apply(ev("event.clarify.request", withSeq(1)));
+    const { actions } = show(t);
+    const id = raw("event.clarify.request").payload.request_id;
+    await act(async () => cross()!.click());
+    expect(actions.answer).toHaveBeenCalledTimes(1);
+    expect(actions.answer).toHaveBeenLastCalledWith(id, {}, "decline");
+
+    t.apply(
+      ev("event.clarify.response.decline", (e) => {
+        e.seq = 2;
+        e.payload.request_id = id;
+      }),
+    );
+    show(t);
+    expect(root.querySelector(".card-clarify button")).toBeNull();
+    expect(outcomes()).toEqual(["Not answered"]);
+
+    // The question is on a page not loaded: the answer stands on a line of its own.
+    const alone = new Timeline();
+    alone.apply(ev("event.clarify.response.decline"));
+    show(alone);
+    expect(root.textContent).toContain("Not answered");
+    expect(root.textContent).not.toContain("Answers sent");
+  });
+
   // SPEC 0.161: the CLI no longer waits for the answer, so it goes as the user's message, in the
   // words of the VS Code tab for an earlier question (web:162062–162070).
   const cancelled = (reason: string, only?: number) => {
@@ -2246,6 +2275,8 @@ describe("clarify.request", () => {
       const send = sending(t);
       const { actions, draw } = show(t, { send });
       expect(root.querySelector(".card-clarify")!.classList.contains("is-open")).toBe(true);
+      // The agent waits for nothing: there is nothing to decline.
+      expect(cross()).toBeNull();
       // Nothing chosen, nothing to send; as on an open card, Answer waits for every question.
       expect(submitButton()!.disabled).toBe(true);
       await act(() => root.querySelector<HTMLInputElement>('input[value="Worker"]')!.click());
@@ -2593,6 +2624,8 @@ describe("requests of the CLI (SPEC 0.180)", () => {
       "Where should the release go?",
     );
     expect(card.querySelector('input[aria-label="Other answer"]')).toBeNull();
+    // Decline is its button; the cross is the agent's own question's.
+    expect(cross()).toBeNull();
     // #129: the answers are not kept in the history.
     expect(card.querySelector(".clarify-note")!.textContent).toContain("go to deploy only");
     const qs = card.querySelectorAll("fieldset");

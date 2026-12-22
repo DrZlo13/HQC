@@ -1,0 +1,7 @@
+# The C runtime goes into the exe: VCRUNTIME140.dll comes with the Visual C++ redistributable,
+# not with Windows, and without it the worker does not start.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

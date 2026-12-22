@@ -42,6 +42,8 @@ export interface ReactionTarget {
   range: Range;
   /** The `seq` of the event the text is of. */
   seq: number;
+  /** The file of that event the text is of; absent: the event's own text. */
+  artifact_id?: string;
   /** The selected text as Quote takes it. */
   quote: string;
   /** The letters and digits in the text before the piece. */
@@ -99,12 +101,13 @@ function bare(range: Range): boolean {
 /** The selection in `scope` (the chat) as a target: wholly inside one open text (`data-rx-text`)
  *  of one element of the feed that takes reactions (`data-rx-seq`: an agent's message or
  *  thinking, the owner's message, a message to or from another session, a call's arguments or
- *  result, ...; not the text being written, a room's post, a message not stored yet), with a
- *  letter or digit in it. Of the several texts a holder has (`ownTextParts`) it is the one the
- *  selection starts in, or the first after the start when what is before it is no text (the time,
- *  the head of a message); `at` counts the letters and digits of all its texts before the piece,
- *  as one run. A selection that runs out of the text with nothing selected there (a
- *  triple click ends at the start of what follows) is cut at the text's end. Null when it is none. */
+ *  result, the open text of a Markdown file of one of them, ...; not the text being written, a
+ *  room's post, a message not stored yet), with a letter or digit in it. Of the several texts a
+ *  holder has (`ownTextParts`) it is the one the selection starts in, or the first after the start
+ *  when what is before it is no text (the time, the head of a message); `at` counts the letters and
+ *  digits of all its texts before the piece, as one run. A selection that runs out of the text with
+ *  nothing selected there (a triple click ends at the start of what follows) is cut at the text's
+ *  end. Null when it is none. */
 export function reactionTarget(scope: HTMLElement | null): ReactionTarget | null {
   const sel = scope?.ownerDocument.getSelection();
   if (!scope || !sel || sel.isCollapsed || sel.rangeCount === 0) return null;
@@ -145,7 +148,7 @@ export function reactionTarget(scope: HTMLElement | null): ReactionTarget | null
   const before = parts.slice(0, parts.indexOf(md)).reduce((n, p) => n + keysBefore(p, p, p.childNodes.length), 0);
   const at = before + keysBefore(md, clip.startContainer, clip.startOffset);
   const len = keysBefore(md, clip.endContainer, clip.endOffset) - (at - before);
-  return len > 0 ? { range: clip, seq, quote, at, len } : null;
+  return len > 0 ? { range: clip, seq, artifact_id: holder.dataset.rxFile, quote, at, len } : null;
 }
 
 /** The `data-rx-seq` of an element whose open text takes reactions (reactions.ts): where the chat
@@ -187,9 +190,10 @@ export function agentTextMarks(on: readonly AgentReactionOn[]): TextMark[] {
   }));
 }
 
-/** The marks the owner's reactions on the text of the event at `seq` draw in it (SPEC 0.303). */
-export function ownMarks(actions: ChatActions, seq: number | undefined): TextMark[] | undefined {
-  const on = seq === undefined ? [] : actions.timeline.reactionsOn(seq);
+/** The marks the owner's reactions on a text of the event at `seq` draw in it (SPEC 0.303): the
+ *  event's own text, or that of its file `file`. */
+export function ownMarks(actions: ChatActions, seq: number | undefined, file?: string): TextMark[] | undefined {
+  const on = seq === undefined ? [] : actions.timeline.reactionsOn(seq).filter((r) => r.reaction.artifact_id === file);
   return on.length ? textMarks(on) : undefined;
 }
 

@@ -136,12 +136,13 @@ export interface Reaction {
   emoji: string;
   meaning: string;
   quiet: boolean;
-  /** The `seq` of the event the piece is in: an `agent.message`, an `agent.thinking`, or the end of
-   *  a subagent (a `system task_notification`, or the `tool.result` of an `Agent` or `Task` call). */
+  /** The `seq` of the event the piece is in: any event of the feed. */
   seq: number;
+  /** The file of the event `seq` whose text the piece is in; absent: the event's own text. */
+  artifact_id?: string;
   /** The selected text, as Quote takes it. */
   quote: string;
-  /** The letters and digits (`quoteKey`'s alphabet) in the event's text before the piece. */
+  /** The letters and digits (`quoteKey`'s alphabet) in that text before the piece. */
   at: number;
   /** The letters and digits of the piece, counted as `at` is (so a formula in it is not). */
   len: number;
@@ -791,11 +792,12 @@ function optBool(o: Obj, k: string): boolean | undefined {
  *  one, whose text is the quote and the emoji. */
 function reactionOf(v: unknown): Reaction | undefined {
   if (!isObj(v)) return undefined;
-  const { emoji, meaning, quiet, seq, quote, at, len } = v;
+  const { emoji, meaning, quiet, seq, artifact_id, quote, at, len } = v;
   const index = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
   if (typeof emoji !== 'string' || !emoji) return undefined;
   if (!index(seq) || !index(at) || !index(len) || typeof quote !== 'string') return undefined;
-  return { emoji, meaning: typeof meaning === 'string' ? meaning : '', quiet: quiet === true, seq, quote, at, len };
+  if (artifact_id !== undefined && typeof artifact_id !== 'string') return undefined;
+  return { emoji, meaning: typeof meaning === 'string' ? meaning : '', quiet: quiet === true, seq, artifact_id, quote, at, len };
 }
 
 function arr(o: Obj, k: string): unknown[] {

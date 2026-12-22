@@ -71,16 +71,29 @@ const mathInline: TokenizerExtension = {
 // blank line, and as HTML is shown as text, the Markdown under such a line was shown raw too (a
 // compaction summary starts with a `<system-reminder>` line). The tags are inline HTML of a
 // paragraph instead, shown as text, and the lines after them are Markdown.
-const marked = new Marked({
-  gfm: true,
-  breaks: true,
-  extensions: [mathBlock, mathInline],
-  tokenizer: { html: () => undefined },
-});
+const parser = (breaks: boolean) =>
+  new Marked({
+    gfm: true,
+    breaks,
+    extensions: [mathBlock, mathInline],
+    tokenizer: { html: () => undefined },
+  });
+const messages = parser(true);
+const files = parser(false);
 
 /** GFM with single newlines as <br>, as chat messages are written, and formulas. */
 export function parseMarkdown(src: string): Token[] {
-  return marked.lexer(src);
+  return messages.lexer(src);
+}
+
+/** The Markdown of a file, whose lines are wrapped at the width its author wrote at: a single
+ *  newline is a space. */
+function parseMarkdownFile(src: string): Token[] {
+  const tokens = files.lexer(src);
+  files.walkTokens(tokens, (t) => {
+    if (t.type === 'text') t.text = t.text.replace(/\n/g, ' ');
+  });
+  return tokens;
 }
 
 function isMath(t: Token): t is Token & MathToken {
@@ -335,7 +348,9 @@ function tokensKey(tokens: Token[]): string {
  *  `marks`: the reactions on pieces of the text (SPEC 0.303). `rxText`: the `seq` of the event whose
  *  text this is, when it takes reactions: the text a piece is counted in (`data-rx-text`).
  *  `rxHolder`: this text is all there is of the event that takes the reaction (its own
- *  `data-rx-seq`), not a part of a larger element of the feed that is. */
+ *  `data-rx-seq`), not a part of a larger element of the feed that is. `file`: the text is that of
+ *  the file with this id, laid out as a file's (`parseMarkdownFile`); its reactions are told from
+ *  the event's own by the id (`data-rx-file`). */
 export function Markdown({
   text,
   class: cls,
@@ -343,6 +358,7 @@ export function Markdown({
   marks,
   rxText,
   rxHolder,
+  file,
 }: {
   text: string;
   class?: string;
@@ -350,14 +366,15 @@ export function Markdown({
   marks?: readonly TextMark[];
   rxText?: number;
   rxHolder?: boolean;
+  file?: string;
 }) {
   const tokens = useMemo(() => {
     try {
-      return parseMarkdown(text);
+      return file === undefined ? parseMarkdown(text) : parseMarkdownFile(text);
     } catch {
       return null;
     }
-  }, [text]);
+  }, [text, file === undefined]);
   // Found once per text and marks: the traversal that counts the text runs once more for it.
   const marked = marks?.map((m) => `${m.at}\0${m.len}\0${m.key}\0${m.emoji}\0${m.title}`).join('\n') ?? '';
   const placed = useMemo(() => (tokens && marks?.length ? placeMarks(marks, tokensKey(tokens)) : []), [tokens, marked]);
@@ -366,17 +383,19 @@ export function Markdown({
   const loose = marks?.filter((m) => !m.key && m.len > 0) ?? [];
   if (loose.length) tail = [chipGroup(loose, 'loose'), tail];
   const name = cls ? `md ${cls}` : 'md';
+  // The feed renders again on every streamed piece; a file's text runs to hundreds of KB.
+  const body = useMemo(() => tokens && blocks(tokens, placed.length ? new Walk(placed) : undefined, tail), [tokens, placed, tail]);
   // The lexer never failed on any input tried, but a chat must not break on one message.
   if (!tokens)
     return (
-      <div class={`${name} md-plain`} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined}>
+      <div class={`${name} md-plain`} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined} data-rx-file={file}>
         {text}
         {tail}
       </div>
     );
   return (
-    <div class={name} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined}>
-      {blocks(tokens, placed.length ? new Walk(placed) : undefined, tail)}
+    <div class={name} data-rx-text={rxText} data-rx-seq={rxHolder ? rxText : undefined} data-rx-file={file}>
+      {body}
     </div>
   );
 }

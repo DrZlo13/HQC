@@ -2,6 +2,7 @@
 // History a chat does not download: the older pages load on demand, and what the device
 // already holds of a session (`HistoryCache`) shows before the hub answers.
 
+import { memoryArtifactCache } from '../src/artifactcache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
@@ -972,7 +973,12 @@ describe('the chat on screen', () => {
   describe('a click on a quote of the owner\'s message', () => {
     const owner = (seq: number, text: string) => wire(seq, { type: 'user.message', payload: { text, artifact_ids: [] }, author: { kind: 'user', id: 'u' } });
     const agent = (seq: number, text: string) => wire(seq, { payload: { text, final: true } });
-    const click = (el: Element) => act(async () => void el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    /** The search for the source is asynchronous, also when it is in the loaded events. */
+    const click = (el: Element) =>
+      act(async () => {
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 0));
+      });
     const quoteOf = (n = 0) => root.querySelectorAll('.msg-user .msg-quote')[n]!;
     /** The custom highlights the page makes: the ranges set under each name, and their removals. */
     function stubHighlights() {
@@ -1038,6 +1044,28 @@ describe('the chat on screen', () => {
       await until(() => !!hl.set['quote-jump']);
       expect(app.chat(SID).timeline.olderFrom).toBeLessThanOrEqual(20);
       expect(api.eventsBefore).toHaveBeenCalled();
+      expect(hl.set['quote-jump'][0].toString()).toBe('words and a link in text');
+    });
+
+    it('searches an older page that came in while the files of the loaded events were read', async () => {
+      const hl = stubHighlights();
+      Element.prototype.scrollIntoView = () => {};
+      const plan = wire(440, { type: 'attachment', payload: { artifact_id: 'plan', kind: 'file', name: 'plan.md' } });
+      const { app } = open([...range(1, 299), agent(300, SOURCE), ...range(301, 439), plan, ...range(441, 448), owner(449, '> words and a link in text\n\nwhy?'), usage(450)]);
+      const holds: (() => void)[] = [];
+      const record = { id: 'plan', kind: 'file', name: 'plan.md', mime: '', size: 10, sha256: '', created_at: '' };
+      const artifact = vi.fn(() => new Promise((r) => holds.push(() => r(record))));
+      Object.assign(app.api, { artifact, artifactLink: vi.fn(async () => Promise.reject(new Error('gone'))) });
+      Object.assign(app, { artifactCache: memoryArtifactCache() });
+      await mount(app);
+      await until(() => !!quoteOf());
+      expect(app.chat(SID).timeline.olderFrom).toBeGreaterThan(300);
+      await click(quoteOf());
+      await act(async () => app.chat(SID).loadOlder());
+      expect(app.chat(SID).timeline.olderFrom).toBeLessThanOrEqual(300);
+      expect(holds, 'the search waits for the file').not.toHaveLength(0);
+      expect(hl.set['quote-jump']).toBeUndefined();
+      await until(() => (holds.splice(0).forEach((r) => r()), !!hl.set['quote-jump']));
       expect(hl.set['quote-jump'][0].toString()).toBe('words and a link in text');
     });
 
@@ -1117,6 +1145,7 @@ describe('the chat on screen', () => {
       expect(quoteOf().getAttribute('role')).toBe('button');
       expect(quoteOf().getAttribute('tabindex')).toBe('0');
       await act(async () => void quoteOf().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+      await until(() => !!hl.set['quote-jump']);
       expect(hl.set['quote-jump'][0].toString()).toBe('Some bold words and a link in text');
     });
 

@@ -135,6 +135,33 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
         json!({"event_id": r["event"]["event_id"]}),
     )
     .await;
+    // A piece of a file of the event: the file's id is kept as the client gives it.
+    let file = Uuid::now_v7();
+    let mut on_file = reaction("👍", &user["event"]["seq"]);
+    on_file["artifact_id"] = json!(file);
+    let (s, r) = hub
+        .post(
+            &format!("/api/sessions/{sid}/input"),
+            json!({"text": "> the second half\n\n👍", "reaction": on_file}),
+        )
+        .await;
+    assert_eq!(s, 201, "{r}");
+    assert_eq!(
+        r["event"]["payload"]["reaction"]["artifact_id"],
+        json!(file)
+    );
+    assert!(hub
+        .events(&sid)
+        .await
+        .iter()
+        .any(|e| e["payload"]["reaction"]["artifact_id"] == json!(file)));
+    let si = w.expect("session.input").await;
+    w.reply(
+        &si["id"],
+        "ack",
+        json!({"event_id": r["event"]["event_id"]}),
+    )
+    .await;
     // A message without one carries no `reaction` key at all.
     let (s, plain) = hub
         .post(&format!("/api/sessions/{sid}/input"), json!({"text": "ok"}))

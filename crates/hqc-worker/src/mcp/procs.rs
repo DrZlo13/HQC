@@ -100,7 +100,7 @@ fn info(pid: u32) -> Option<(u64, u32)> {
 #[cfg(windows)]
 fn info(pid: u32) -> Option<(u64, u32)> {
     let start = win::started(pid)?;
-    let ppid = win::parent_in_snapshot(pid)?;
+    let ppid = *win::parents().get(&pid)?;
     (win::started(pid) == Some(start)).then_some((start, ppid))
 }
 
@@ -170,6 +170,8 @@ pub fn executable(_pid: u32) -> Option<std::path::PathBuf> {
 
 #[cfg(windows)]
 mod win {
+    use std::collections::HashMap;
+
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::{
         GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
@@ -212,24 +214,22 @@ mod win {
         Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
     }
 
-    /// The parent's number the snapshot of the running processes lists for `pid`; `None` when
-    /// it lists no such process.
-    pub fn parent_in_snapshot(pid: u32) -> Option<u32> {
+    /// The parent's number of every process that runs now, by its own.
+    pub fn parents() -> HashMap<u32, u32> {
+        let mut out = HashMap::new();
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snap == INVALID_HANDLE_VALUE {
-            return None;
+            return out;
         }
         let snap = Process(snap);
         let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut ok = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
         while ok {
-            if e.th32ProcessID == pid {
-                return Some(e.th32ParentProcessID);
-            }
+            out.insert(e.th32ProcessID, e.th32ParentProcessID);
             ok = unsafe { Process32NextW(snap.0, &mut e) } != 0;
         }
-        None
+        out
     }
 
     /// The bytes of the user SID of the process `h`.
@@ -296,6 +296,29 @@ pub fn ancestors(peer: Proc) -> Vec<Proc> {
     chain
 }
 
+/// `pid` descends from one of `own`, processes of the worker that run now. The rules of
+/// [`ancestors`], but over one snapshot of the processes: the mirror asks this on every pass, for
+/// every live session outside the worker, and a snapshot is slow.
+#[cfg(windows)]
+pub fn descends_from_any(pid: u32, own: &std::collections::HashSet<u32>) -> bool {
+    let parents = win::parents();
+    let (mut at, mut born) = (pid, win::started(pid));
+    for _ in 0..MAX_DEPTH {
+        let Some(&up) = parents.get(&at) else {
+            return false;
+        };
+        let up_born = win::started(up);
+        if up_born.is_none() || up_born > born {
+            return false;
+        }
+        if own.contains(&up) {
+            return true;
+        }
+        (at, born) = (up, up_born);
+    }
+    false
+}
+
 /// `peer` is `ancestor` or one of its descendants, both as they were recorded.
 pub fn descends_from(peer: Proc, ancestor: Proc) -> bool {
     ancestors(peer).contains(&ancestor)
@@ -338,6 +361,12 @@ mod tests {
         );
         assert_eq!(ancestors(c)[..2], [c, me], "nearest first");
         assert!(ancestors(c).len() <= MAX_DEPTH);
+        #[cfg(windows)]
+        {
+            assert!(descends_from_any(c.pid, &[me.pid].into()));
+            assert!(descends_from_any(c.pid, &[up.pid].into()));
+            assert!(!descends_from_any(me.pid, &[c.pid].into()));
+        }
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!c.alive(), "reaped: its number proves nothing");

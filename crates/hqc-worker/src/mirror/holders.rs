@@ -9,7 +9,8 @@
 //! (`kill -0`); a process that crashed leaves its file behind.
 //!
 //! The mirror reads the folder once per poll. Entries of the worker's own agent processes
-//! are left out by pid (and process group: the adapter starts the CLI as a group leader);
+//! are left out by pid, and so is what they started ([`Processes::started_by`]: the program the
+//! adapter runs may be a wrapper, such as npm's `claude.cmd`, and the CLI its child);
 //! an `sdk-cli` entry for a transcript the worker's own process runs is left out too, in
 //! case the CLI runs under a wrapper with another pid. A `claude-vscode` entry of our own
 //! agent is told from VS Code by its pid alone, so the adapter names the pid own as soon as it
@@ -45,8 +46,8 @@ impl Holder {
 /// What the registry says about processes, injectable for tests.
 pub trait Processes {
     fn alive(&self, pid: u32) -> bool;
-    /// Process group of `pid`, if it can be read.
-    fn group(&self, pid: u32) -> Option<u32>;
+    /// `pid` was started by one of the processes `own`.
+    fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool;
 }
 
 /// The real processes of this machine.
@@ -95,17 +96,27 @@ impl Processes for System {
         false
     }
 
+    /// By the process group: the adapter starts each agent as the leader of its own.
     #[cfg(unix)]
-    fn group(&self, pid: u32) -> Option<u32> {
-        let pid = i32::try_from(pid).ok()?;
+    fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
         // SAFETY: getpgid(2) reads the process group of another process; no memory involved.
         let g = unsafe { libc::getpgid(pid) };
-        u32::try_from(g).ok()
+        u32::try_from(g).is_ok_and(|g| own.contains(&g))
     }
 
-    #[cfg(not(unix))]
-    fn group(&self, _pid: u32) -> Option<u32> {
-        None
+    /// By the parents: Windows has no process groups. A wrapper such as npm's `claude.cmd`
+    /// waits for the CLI it started, so the chain up to it holds.
+    #[cfg(windows)]
+    fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool {
+        crate::mcp::procs::descends_from_any(pid, own)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn started_by(&self, _pid: u32, _own: &HashSet<u32>) -> bool {
+        false
     }
 }
 
@@ -138,9 +149,9 @@ pub fn read(
             continue;
         };
         if own_pids.contains(&h.pid)
-            || procs.group(h.pid).is_some_and(|g| own_pids.contains(&g))
             || (h.entrypoint == "sdk-cli" && own_live(session))
             || !procs.alive(h.pid)
+            || procs.started_by(h.pid, own_pids)
         {
             continue;
         }
@@ -198,19 +209,15 @@ pub fn parse(bytes: &[u8]) -> Option<(Uuid, Holder)> {
 mod tests {
     use super::*;
 
-    /// Processes 100 (group 100), 200 (group 77: a child of the worker's agent 77) and 300.
+    /// Processes 100, 200 (a child of the worker's agent 77) and 300.
     struct Fake;
 
     impl Processes for Fake {
         fn alive(&self, pid: u32) -> bool {
             [100, 200, 300, 77].contains(&pid)
         }
-        fn group(&self, pid: u32) -> Option<u32> {
-            match pid {
-                200 => Some(77),
-                p if self.alive(p) => Some(p),
-                _ => None,
-            }
+        fn started_by(&self, pid: u32, own: &HashSet<u32>) -> bool {
+            pid == 200 && own.contains(&77)
         }
     }
 
@@ -241,7 +248,7 @@ mod tests {
             entry(Value::from("100"), vscode, "claude-vscode", "idle"),
         );
         w("100.abcdef.key", "secret".into());
-        // The worker's own agent and a process in its group.
+        // The worker's own agent and a process it started.
         w("77.json", entry(Value::from(77), ours, "sdk-cli", "busy"));
         w(
             "200.json",

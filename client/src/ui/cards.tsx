@@ -1850,8 +1850,8 @@ function TaskChecklist({ items, before }: { items: readonly AgentTask[]; before:
   return (
     <ul class="task-list">
       {items.map((t, i) => (
-        <li key={i} class={`task-${t.status}${tags.has(i) ? ' task-changed' : ''}`} title={t.status.replace('_', ' ')}>
-          <span class="task-mark" aria-hidden="true">
+        <li key={i} class={`task-${t.status}${tags.has(i) ? ' task-changed' : ''}`}>
+          <span class="task-mark" aria-hidden="true" title={taskStatusWord(t.status)}>
             {taskMark(t.status)}
           </span>
           <span class="visually-hidden">{taskStatusWord(t.status)}: </span>

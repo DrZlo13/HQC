@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.384, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
+Version 0.385, 2026-12-23. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4058,7 +4058,8 @@ list after it being the call's own `tasks` event when it brought a non-empty one
 list), against the list before it, tasks matched by subject; with no list before it known, a
 `TodoWrite` has no "planned" and no tags); `#<id>` for a `TaskGet`; none for a `TaskList`; a failed call shows the line
 and the error of any call's row. A call's row opens to the created task's `description` and "The
-list after this call", the list with a mark and the words of each task, the ones the call added
+list after this call", the list with a mark (its status in words as the mark's tooltip) and the
+words of each task, the ones the call added
 or whose status it changed in bold with a tag (added, started, done, reopened); with no list
 after the call known, or with the call failed, it opens to the call's arguments and result as any
 call's does. The list around a call is found by its result: the call's own `tasks` event is the last one
@@ -4533,9 +4534,12 @@ button's accessible name is "Tasks: 3 of 7 completed", and ` · ` with the `acti
 subject) of the task in progress when there is one; a
 press opens the list under the row, a mark and the words of each task in the list's order, ✓
 completed (dimmed), ◐ in progress (its `active_form`, else its subject, in the accent colour), ○
-pending (a status this client does not know is shown as pending), and a second press closes it.
+pending (a status this client does not know is shown as pending), and a second press closes it;
+the status in words is the mark's tooltip (since 0.385; the whole line's before). Since 0.385 the
+list is open or closed as it was left on this device, whichever session it was in (kept in
+`localStorage`; closed at first); until then it was closed in every chat opened.
 The block shows for the row alone; with no task left to do (the list is empty or every task
-completed) there is no row, and a list that comes later is closed. The row is the latest stored
+completed) there is no row. The row is the latest stored
 `tasks` event of the session, the one of the highest `seq`: it is not a feed item, and the hub
 sends the session's latest one on subscribe also when the client's `after_seq` is past it (§6
 `subscribe`), which the client takes as the list and as nothing else: it does not move the
@@ -11881,6 +11885,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.384 → 0.385 (the task list stays open, and its tooltip is the mark's)
+§6: the list of the "Tasks" row was closed in every chat opened, so after a reload or another
+session it had to be opened again. The device now keeps whether it is open, one state for all
+sessions; a list that comes after every task was done follows it too (it used to be closed). The
+status in words, a tooltip of the task's whole line here and in the list of a task call, showed
+wherever the pointer stopped and covered the next task; it is now the mark's alone. Client only.
+
 ### 0.383 → 0.384 (a trackpad's pinch zooms the image in the viewer)
 §12: a pinch zoomed the image of the viewer on a phone alone. On a computer nothing listened to it:
 the macOS app did nothing, a browser zoomed the whole page. The viewer now takes a trackpad's pinch

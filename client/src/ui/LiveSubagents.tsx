@@ -25,7 +25,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SessionTrigger, SubagentHistory, TriggerUrl } from '../proto';
 import { Timeline, type Item } from '../timeline';
 import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
-import { buildFeed, taskMark } from './feed';
+import { buildFeed, taskMark, taskStatusWord } from './feed';
 import { useNow } from './hooks';
 import { IconBell, IconBellOff, IconChevronDown, IconChevronUp, IconRestart, IconStop, IconTarget, IconTrash } from './icons';
 import { count, formatDay, retryLabel } from './labels';
@@ -101,10 +101,27 @@ export function hasOpenTasks(tasks: readonly AgentTask[]): boolean {
   return tasks.some((t) => t.status !== 'completed');
 }
 
+/** Whether the task list was left open on this device, in whichever session. */
+const TASKS_OPEN_KEY = 'hqc.tasksOpen';
+function tasksLeftOpen(): boolean {
+  try {
+    return localStorage.getItem(TASKS_OPEN_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+function keepTasksOpen(open: boolean): void {
+  try {
+    localStorage.setItem(TASKS_OPEN_KEY, String(open));
+  } catch {
+    // Not kept: the next chat opened shows the list closed.
+  }
+}
+
 /** The row of the task list, `Tasks`, a bar of a piece for each task (done ones filled, the one
  *  in progress pulsing), `3/7 · Fixing the parser`, and the list it opens: a mark and the words of
- *  each task, the active form for the one in progress; `open` is kept by the block, which then
- *  does not cut the list. */
+ *  each task, the active form for the one in progress; the mark says its status on hover. `open`
+ *  is kept by the block, which then does not cut the list. */
 function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open: boolean; onToggle: () => void }) {
   const doing = tasks.find((t) => t.status === 'in_progress');
   const done = tasks.filter((t) => t.status === 'completed').length;
@@ -137,8 +154,8 @@ function TasksRow({ tasks, open, onToggle }: { tasks: readonly AgentTask[]; open
       {open && (
         <ul class="live-agents-tasks" aria-label="The agent's tasks">
           {tasks.map((t, i) => (
-            <li key={i} class={`live-agents-task-${t.status}`} title={t.status.replace('_', ' ')}>
-              <span class="live-agents-mark" aria-hidden="true">
+            <li key={i} class={`live-agents-task-${t.status}`}>
+              <span class="live-agents-mark" role="img" aria-label={taskStatusWord(t.status)} title={taskStatusWord(t.status)}>
                 {taskMark(t.status)}
               </span>
               <span>{t.status === 'in_progress' ? (t.active_form ?? t.subject) : t.subject}</span>
@@ -236,17 +253,17 @@ export function LiveSubagents({
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const [togglingNotes, setTogglingNotes] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
-  const [tasksOpen, setTasksOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(tasksLeftOpen);
   const shown = open !== null && history && rows.some((r) => r.key === open && r.history) ? open : null;
   // The subagent ended: its history goes with its line, and does not open again by itself.
   useEffect(() => {
     if (open !== null && shown === null) setOpen(null);
   }, [open, shown]);
   const tasksShown = hasOpenTasks(tasks);
-  // The row went away (every task done): a list that comes later does not open by itself.
-  useEffect(() => {
-    if (!tasksShown && tasksOpen) setTasksOpen(false);
-  }, [tasksShown, tasksOpen]);
+  const toggleTasks = () => {
+    keepTasksOpen(!tasksOpen);
+    setTasksOpen(!tasksOpen);
+  };
   const listOpen = shown !== null || (tasksShown && tasksOpen) || schedulesOpen;
   const hasRows = rows.length > 0 || !!lead?.length || !!goal || tasksShown;
   if (!hasRows && !cards) return null;
@@ -276,7 +293,7 @@ export function LiveSubagents({
       {hasRows && (
         <ul class={listOpen ? 'live-agents-list live-agents-list-open' : 'live-agents-list'}>
           {goal && <GoalRow goal={goal} />}
-          {tasksShown && <TasksRow tasks={tasks} open={tasksOpen} onToggle={() => setTasksOpen((o) => !o)} />}
+          {tasksShown && <TasksRow tasks={tasks} open={tasksOpen} onToggle={toggleTasks} />}
           {lead}
           {rows.map((r) => {
             const line = (

@@ -1756,6 +1756,13 @@ describe("the agent's task list", () => {
     expect(text()).toBe('Tasks1/3 · Fixing the parser▾');
     expect(marks()).toEqual(['✓Read the test', '◐Fixing the parser', '○Run the suite']);
     expect($('.live-agents-tasks > li')!.classList.contains('live-agents-task-completed')).toBe(true);
+    // The status in words is the mark's alone: a tooltip of the whole row covers the next one.
+    const titled = [...root.querySelectorAll('.live-agents-tasks, .live-agents-tasks *')].filter((e) => e.hasAttribute('title'));
+    expect(titled.map((e) => `${e.className}: ${e.getAttribute('title')}`)).toEqual([
+      'live-agents-mark: completed',
+      'live-agents-mark: in progress',
+      'live-agents-mark: pending',
+    ]);
     await act(async () => $('.live-agents-opens')!.click());
     expect(marks()).toEqual([]);
   });
@@ -1797,18 +1804,29 @@ describe("the agent's task list", () => {
     expect($('.live-agents')).toBeNull();
   });
 
-  it('does not open by itself: a list that comes after the row went away is closed', async () => {
-    const { app } = setup('idle', { subagents: 1 });
-    await open(app);
-    await act(async () => subscriber!.onEvent(tasks(8, [item('Read', 'pending')])));
+  it('is open or closed as it was left on this device: in a chat opened again, and for a list that comes after the row went away', async () => {
+    const visit = async () => {
+      await act(async () => {
+        if (root) render(null, root);
+      });
+      const { app } = setup('idle', { subagents: 1 });
+      await open(app);
+      await act(async () => subscriber!.onEvent(tasks(8, [item('Read', 'pending')])));
+    };
+    await visit();
+    expect(text()).toBe('Tasks0/1▸');
     await act(async () => $('.live-agents-opens')!.click());
-    expect($('.live-agents-tasks')).not.toBeNull();
+    await visit();
+    expect(text()).toBe('Tasks0/1▾');
+    expect(marks()).toEqual(['○Read']);
     await act(async () => subscriber!.onEvent(tasks(9, [item('Read', 'completed')])));
-    // The component stays mounted (a subagent works), so it keeps its state.
     expect(root.textContent).not.toContain('Tasks');
     await act(async () => subscriber!.onEvent(tasks(10, [item('Again', 'pending')])));
-    expect($('.live-agents-tasks')).toBeNull();
+    expect(marks()).toEqual(['○Again']);
+    await act(async () => $('.live-agents-opens')!.click());
+    await visit();
     expect(text()).toBe('Tasks0/1▸');
+    expect(marks()).toEqual([]);
   });
 
   it('is the list of the latest event, also when the hub sends it after newer history, and an older one never replaces a newer', async () => {

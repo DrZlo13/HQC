@@ -136,6 +136,25 @@ pub fn same_var(a: &str, b: &str) -> bool {
     }
 }
 
+/// Windows: the processes the worker starts do not inherit its own stdin, stdout and stderr. A
+/// child gets every inheritable handle of its parent there, not only its three streams, so a
+/// program an agent left running would keep the worker's log file open, and `>> worker.log` of
+/// the worker's next start would fail on it. On Unix a child's streams replace the worker's own.
+pub fn keep_std_handles() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: only the inherit flag of a handle of this process changes; a missing
+            // stream is a null handle, which the call refuses.
+            unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 /// Windows: `path` gets a protected DACL with one entry, for the user this process runs as
 /// (full access, inherited by the files and folders made in it), and so does everything already
 /// inside it when `path` is a folder: nothing is inherited from the parent any more, so the
@@ -143,8 +162,9 @@ pub fn same_var(a: &str, b: &str) -> bool {
 /// Each of them must belong to that user first, as on Unix: the owner of an object may always
 /// rewrite its DACL, so another user who made `HQC_HOME` (a folder outside the profile, such as
 /// `C:\hqc`) could open it again and replace `worker.toml`; such a path is refused with
-/// `PermissionDenied` before anything is changed on it. Elsewhere the mode bits do it and this
-/// does nothing.
+/// `PermissionDenied` before anything is changed on it. The Administrators group counts as that
+/// user: what an elevated process makes belongs to the group, and an administrator can take any
+/// file over anyway. Elsewhere the mode bits do it and this does nothing.
 pub fn owner_only(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -279,10 +299,14 @@ mod win {
         out
     }
 
-    /// `path` belongs to `sid`, or the refusal that names its owner.
+    /// The Administrators group (`BUILTIN\Administrators`).
+    pub const ADMINISTRATORS: &str = "S-1-5-32-544";
+
+    /// `path` belongs to `sid` or to the Administrators group, or the refusal that names its
+    /// owner.
     fn owned_by(path: &Path, sid: &str) -> std::io::Result<()> {
         let theirs = owner(path)?;
-        if theirs == sid {
+        if theirs == sid || theirs == ADMINISTRATORS {
             return Ok(());
         }
         Err(std::io::Error::new(
@@ -470,17 +494,31 @@ mod acl_tests {
         owner_only(&root).unwrap();
         assert_eq!(dacl(&root), before);
     }
-    /// The owner is read as the SID text; a folder made by this process belongs to its user,
-    /// and `owner_only` checks it before it changes anything (SPEC §2.1).
+    /// The owner is read as the SID text; a folder made by this process belongs to its user, or
+    /// to the Administrators group when the process is elevated; `owner_only` takes both and
+    /// leaves the owner as it is (SPEC §2.1).
     #[test]
     fn a_folder_of_this_user_is_its_own() {
         let dir = tempfile::tempdir().unwrap();
-        let sid = win::my_sid().unwrap();
-        assert_eq!(win::owner(dir.path()).unwrap(), sid);
+        let mine = [win::my_sid().unwrap(), win::ADMINISTRATORS.to_string()];
         let f = dir.path().join("worker.toml");
         std::fs::write(&f, b"x").unwrap();
-        assert_eq!(win::owner(&f).unwrap(), sid);
+        let owner = win::owner(&f).unwrap();
+        assert!(mine.contains(&owner), "{owner}");
+        assert_eq!(win::owner(dir.path()).unwrap(), owner);
         owner_only(dir.path()).unwrap();
-        assert_eq!(win::owner(&f).unwrap(), sid, "the owner is left as it is");
+        assert_eq!(win::owner(&f).unwrap(), owner);
+    }
+
+    /// A folder of anyone else is refused, and nothing on it changes: the system's own folder
+    /// belongs to TrustedInstaller.
+    #[test]
+    fn a_folder_of_another_owner_is_refused() {
+        let dir = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let before = dacl(&dir);
+        let e = owner_only(&dir).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains("belongs to S-1-5-80-"), "{e}");
+        assert_eq!(dacl(&dir), before);
     }
 }

@@ -247,6 +247,7 @@ async fn run_worker() -> anyhow::Result<()> {
 }
 
 async fn run(logs: worker_log::LogReceiver) -> anyhow::Result<()> {
+    hqc_worker::sys::keep_std_handles();
     // Before anything spawns a child or opens a socket: launchd's soft limit is 256.
     match hqc_worker::limits::raise_open_files() {
         Ok((before, after)) if after > before => {

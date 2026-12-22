@@ -1016,7 +1016,7 @@ another address).
 the user confirms the code in the web UI under their own login, and the worker gets a long-lived
 token. Token storage: on macOS — Keychain (generic password, service `hqc-worker`,
 account = the hub URL); on other OSes in the first version — a file `$HQC_HOME/token` with mode
-0600 (directory 0700, written through a temporary file and rename); on Windows, which has no modes, `HQC_HOME` and everything in it carry a protected DACL with one entry, for the worker's user, which the worker applies when it starts and when it enrolls, after it has checked that each of them belongs to that user (§2.1); a fresh `HQC_HOME` is made 0700 on Unix; libsecret and DPAPI — later.
+0600 (directory 0700, written through a temporary file and rename); on Windows, which has no modes, `HQC_HOME` and everything in it carry a protected DACL with one entry, for the worker's user, which the worker applies when it starts and when it enrolls, after it has checked that each of them belongs to that user or to the Administrators group, which owns what an elevated process makes (§2.1); a fresh `HQC_HOME` is made 0700 on Unix; libsecret and DPAPI — later.
 The token is revoked from the UI. In `hello` the worker sends
 `protocol_version`; the hub answers `hello.ack {protocol_version, worker_id, server_time,
 system_session_id?}` (the worker's service session, §10.2)
@@ -6666,8 +6666,8 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   started with, and since 0.39 (T36) only from a process that descends from that session's
   agent process: the peer's pid comes from the kernel (`LOCAL_PEEREPID` on macOS,
   `SO_PEERCRED` on Linux, `GetNamedPipeClientProcessId` on Windows) when the connection is
-  accepted, and its parents are walked (`proc_pidinfo` / `/proc/<pid>/stat` / a Toolhelp
-  snapshot, at most 32 levels) up to the pid the adapter started
+  accepted, and its parents are walked (`proc_pidinfo` / `/proc/<pid>/stat` /
+  `NtQueryInformationProcess`, at most 32 levels) up to the pid the adapter started
   (since 0.326 a process is its pid with its start stamp: on macOS the kernel's unique id of
   the process, `p_uniqueid` of `PROC_PIDUNIQIDENTIFIERINFO`, a counter never reused until
   reboot and unmoved by the wall clock, on Linux `starttime`, on Windows the creation time of
@@ -7154,8 +7154,10 @@ permission rules, `env` that reaches the CLI itself, `defaultMode` as far as the
 `--permission-mode` does not override it (§14).
 The process environment is scrubbed: from the worker's environment only `PATH`, `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `CLAUDE_*`,
-`ANTHROPIC_*` pass, then the `env` of the session's environment (§14; it may replace one of
-those, e.g. `PATH`), then the worker's own `SSH_AUTH_SOCK` (only in an environment with
+`ANTHROPIC_*` pass, on Windows also what programs need there to start and find their folders
+(`SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `TEMP`, `PATHEXT` and the like), every name in capitals,
+then the `env` of the session's environment (§14; it may replace one of those, e.g. `PATH`),
+then the worker's own `SSH_AUTH_SOCK` (only in an environment with
 `ssh_keys`: the socket of this process's own ssh-agent, §14; since 0.57 the user's
 `SSH_AUTH_SOCK` no longer passes), `CLAUDE_CODE_ENTRYPOINT`, `MCP_TOOL_TIMEOUT`,
 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` with `task_tools` (since 0.223; since 0.329 also with the
@@ -9235,8 +9237,9 @@ a string), `sessionId`, `cwd`, `entrypoint` (`claude-vscode` for the VS Code ext
 `<pid>.<hash>.key` files; the worker does not read them. A process that crashed without cleaning
 up leaves its file behind, so a record is live only if process `pid` exists (`kill -0`). The
 worker reads the directory once per mirror pass (2 s; holders for all transcripts, not only
-those under the mirror), excludes its own processes (agent pids and their process groups: the
-adapter starts the CLI as a group leader) as well as the `sdk-cli` record of a transcript its
+those under the mirror), excludes its own processes (agent pids and what they started: on Unix
+their process groups, the adapter starting the CLI as a group leader; on Windows their
+direct children, since a wrapper such as a `claude.cmd` runs the CLI as one) as well as the `sdk-cli` record of a transcript its
 own process is currently driving (in case of a wrapper with a different pid), and skips unknown
 fields and broken files. The remaining records are holders; of several for one transcript, the
 `busy` one is taken, then the most recent. The worker reports whether the registry exists in
@@ -11231,6 +11234,9 @@ sent now until that worker is connected (§6).
   SIGKILL after 5 s, as before: `session.kill` with work going on, a move with background tasks,
   a restart for a mode the runtime would not switch to, the hand-over to VS Code (§9.3: it stops at once) and the
   worker's shutdown (10 s for all its agents); a turn running when the close is asked ends so too.
+  Windows has neither signals nor process groups: there each agent runs in a job object of its
+  own, and any of these signals ends the whole job at once. The job also ends with the worker's
+  process, however that ends; what an agent that exited by itself left running stays, as on Unix.
 - Restart (since 0.130, `POST /api/sessions/{id}/restart`, §6): the hub sends `session.kill` and
   right after it `session.start` with `mode: resume`: the process ends and starts again at once,
   resuming its transcript, so its MCP servers and settings are read anew. A turn that runs is
@@ -11792,7 +11798,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   everything in it carry a protected DACL with one entry, for the worker's user, applied at start
   and whenever a store is made, and the worker does not start when it cannot close it or when any
   of them belongs to another user (its owner could open it again, as `C:\hqc` made by another
-  user first); a process
+  user first) or when `HQC_HOME` is itself a link; a link inside it is not followed; a process
   gets `SSH_AUTH_SOCK` only of its own ssh-agent,
   and only with `ssh_keys` (§14).
 - Users' `api_keys` are encrypted with a master key from the hub's env.
@@ -11895,6 +11901,27 @@ and a file there is known by its size, creation and last write time (no stable i
 `Metadata`). Checked on Windows 11: `cargo test -p hqc-worker -p hqc-proto` all pass (the hub's
 `worktree_environment_lookup`, POSIX paths, is Unix-only); on Linux in the `rust` image the same
 with `clippy -D warnings`.
+Run live on 2026-12-22 on a clean Windows 11 with Claude Code 2.1.354, which
+found and fixed: the exe needed `VCRUNTIME140.dll` of the Visual C++ redistributable (now linked
+in, `.cargo/config.toml`); an agent's end by `taskkill /T` missed what Git Bash had started, whose
+parents are gone, so a command outlived its session, and a clone or a title that timed out left
+git's or the CLI's children (a job object, `src/job.rs`, §17.3); an agent run through npm's
+`claude.cmd` was taken for VS Code and stopped on its first input (§9.3, `mirror/holders.rs`);
+after the worker was killed its agents kept its log file open, and a start with `>> worker.log`
+failed (`sys::keep_std_handles`); an elevated worker refused the `HQC_HOME` it had just made.
+Its reviews added: npm's `claude.cmd` is found in `PATH` by its bare name, and the `claude.exe`
+it runs is started in its place, since a batch file takes no argument with a line break and no
+command line over 8191 characters, so a room's agent with a system prompt of several lines did
+not start (`mcp::local::startable`); a sign-in that is cancelled ends the CLI behind it too
+(`src/claude_auth.rs`); the parent and the creation time of a process are read from one handle
+(§7.2, `NtQueryInformationProcess` in place of the Toolhelp snapshot); the owner of what is in
+`HQC_HOME` is read and its DACL set over one handle, which does not follow a link, and the folder
+is held open meanwhile, so nobody can put another in its place (§20); the agent's variables have
+their names in capitals, so `[environments.<name>.env]` replaces `Path` instead of adding a second
+one (§8.1); `pwsh.exe`, `powershell.exe` and `cmd.exe` given by a path count as shells, so what
+Codex runs through them is asked about in `auto` too. RUNBOOK §2.8: Git for Windows is required; a
+logon task that a user without administrator rights can register, without Task Scheduler's defaults
+that end it after 3 days or on battery.
 ### 0.378 → 0.379 (a Markdown file unfolds in the chat, and its text takes reactions and quotes)
 Owner's request: agents answer with Markdown files all the time, and the only way to read one was the
 viewer over the chat, where a piece of the text could be neither reacted to nor quoted; he had to ask

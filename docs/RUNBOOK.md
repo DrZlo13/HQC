@@ -1438,7 +1438,7 @@ What hqc controls and what it does not:
   that count as Ask); a turn under a cap stops when the agent moves above it. An agent without `modes` is assumed to run Ask
   and hqc sees none of its own mode switches. When the agent's permission mode is a config option of its own (not a session
   mode), name that option in `mode_option`: the mode is set and read there, and the agent's session modes are left alone;
-  on Windows a signal to the agent is `taskkill /T /F`, which ends it and the MCP servers it started.
+  on Windows a signal to the agent ends it and everything it started, the MCP servers included, at once.
 
 Antigravity CLI (Google's agent; Gemini CLI no longer serves Google accounts since 2026-06-18).
 Install `agy` (1.5.1 or newer) from Google's installer, then sign in on the machine: `agy` once in
@@ -1559,36 +1559,53 @@ and a new token is issued only through code confirmation under your Access login
 ### 2.8 Worker on Windows
 
 The same binary, built on Windows (`cargo build -p hqc-worker --release`, the MSVC toolchain):
-`target\release\hqc-worker.exe`. What differs from §2.1–§2.7:
+`target\release\hqc-worker.exe`. The C runtime is linked in, so the Visual C++ redistributable is
+not needed. Keep the exe in a folder only your user can write, such as `%USERPROFILE%\.local\bin`.
+What differs from §2.1–§2.7:
 
 - `HQC_HOME` is `%USERPROFILE%\.hqc` (`$HOME\.hqc` when `HOME` is set, as in Git Bash). The token
   is always the file `$HQC_HOME\token`. Windows has no file modes, so at its start the worker
   gives `HQC_HOME` and everything in it a protected ACL that only your user can read (what it
-  makes later inherits it), wherever the folder lies; it does not start when it cannot close it,
-  nor when the folder or anything in it belongs to another user (make your user its owner:
-  `icacls <folder> /setowner <user> /T`).
+  makes later inherits it), but not the folders above it: outside your profile put it right in
+  the root of a drive or in a folder only your user can write. It does not start when it cannot
+  close it, nor when the folder or anything in it belongs to another user (make your user its
+  owner: `icacls <folder> /setowner <user> /T`; for a folder another user's worker has closed that
+  is refused: use another one). What an elevated shell made belongs to the Administrators group,
+  which is taken too. `HQC_HOME` must not be a link; name the folder it points to.
 - The MCP channel is a named pipe instead of `mcp.sock` (SPEC §7.2); nothing to configure.
 - Claude Code: the native install (`claude.exe` in `%USERPROFILE%\.local\bin`) is found in
-  `PATH`, with `PATHEXT`. Otherwise set `claude_bin` in `worker.toml`. Keep it current
-  (`claude update`): the worker is checked against the versions the fixtures name.
+  `PATH`, with `PATHEXT`; so is an install by npm. Otherwise set `claude_bin` in `worker.toml`,
+  to an `.exe`: through another `.cmd` an agent whose system prompt has several lines (a room's)
+  does not start. Keep it current (`claude update`): the worker is checked against the versions
+  the fixtures name.
 - `worker.toml` paths are Windows paths; TOML literal strings keep the backslashes:
   `allowed_roots = ['C:\Users\me\work']`. Workspaces show as plain drive paths (`C:\Users\me\work\x`).
-- Agents' Bash runs in Git Bash: a path such as `/c/Users/me/x` or `C:\Users\me\x` counts as
-  absolute for the permission rules (`[permissions]`).
+- Git for Windows is required: agents' Bash runs in its Git Bash. Without it Claude Code gives
+  them a PowerShell tool instead, which `Bash(...)` rules of `[permissions]`, the default `deny`
+  among them, do not cover. A path such as `/c/Users/me/x` or `C:\Users\me\x` counts as absolute
+  for the rules.
 - Not on Windows yet: live cards (`hqc_card` scripts), the `hqc-mcp` link (a script runs
   `hqc-worker mcp call` instead), `ssh_keys` of environments. The hub checks a
   new clone's or worktree's path as a POSIX one, so add a project's folder as an existing folder.
 - Enrollment as in §2.3: `hqc-worker.exe enroll https://hqc.example.com`.
 - Start at logon: a Task Scheduler task that runs `hqc-worker.exe run` at the user's logon,
-  "Run only when user is logged on" (the agents use the user's profile and Claude Code sign-in):
+  "Run only when user is logged on" (the agents use the user's profile and Claude Code sign-in).
+  In PowerShell, as that user, no administrator rights needed:
 
   ```powershell
-  schtasks /Create /TN "hqc-worker" /SC ONLOGON /RL LIMITED /TR "\"C:\path\to\hqc-worker.exe\" run"
+  $run = New-ScheduledTaskAction -Execute cmd -Argument '/c ""%USERPROFILE%\.local\bin\hqc-worker.exe" run >> "%USERPROFILE%\.hqc\worker.log" 2>&1"'
+  $at  = New-ScheduledTaskTrigger -AtLogOn -User (whoami)
+  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
+  Register-ScheduledTask -TaskName hqc-worker -Action $run -Trigger $at -Settings $set
+  Start-ScheduledTask -TaskName hqc-worker
   ```
 
-  The worker logs to stderr only (`RUST_LOG` as on macOS): while setting it up, run
-  `hqc-worker.exe run` in a terminal; for a log file, have the task run it through `cmd /c` with
-  `>> "%USERPROFILE%\.hqc\worker.log" 2>&1` (its console window stays open while it runs).
+  The settings matter: Task Scheduler's defaults end a task after 3 days, when the machine goes on
+  battery, and do not start it on battery. The worker logs to stderr only (`RUST_LOG` as on
+  macOS), hence the `>>`; while setting it up, run `hqc-worker.exe run` in a terminal. The task's
+  console window stays open while it runs, and closing it ends the worker and its agents.
+  `Stop-ScheduledTask -TaskName hqc-worker` does the same; a turn that was running goes on after
+  the next start.
 - Git: keep `core.autocrlf` off in this repository (`.gitattributes` keeps LF): fixtures are read
   byte for byte.
 

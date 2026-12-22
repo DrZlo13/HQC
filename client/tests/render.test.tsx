@@ -4433,7 +4433,7 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
     expect(later.querySelector(".live-agents-stats")!.textContent).toBe("2s");
   });
 
-  it("a call that waited for a permission or an answer counts its 2 s from the answer", () => {
+  it("a call that waited for a permission or an answer counts from the answer", () => {
     for (const kind of ["approval", "clarify"]) {
       const t = new Timeline();
       t.apply(
@@ -4456,7 +4456,30 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
       );
       expect(draw("running", t)!.textContent).toBe("Main agent: Working");
       render(null, root);
+      root = document.createElement("div");
+      document.body.appendChild(root);
+      act(() => render(<ActivityLine state="running" timeline={t} now={() => NOW + 4500} />, root));
+      expect(root.querySelector(".live-agents-stats")!.textContent).toBe("5s");
+      render(null, root);
     }
+  });
+
+  it("an answer to a subagent does not restart the time of the agent's own call", () => {
+    const t = new Timeline();
+    t.apply(call(1, "a", "Bash", { command: "make" }));
+    t.apply(
+      ev("event.approval.request", (e) => {
+        e.seq = 2;
+        e.payload.subagent = { task_id: "t1", description: "Review" };
+      }),
+    );
+    t.apply(
+      ev("event.approval.response", (e) => {
+        e.seq = 3;
+        e.ts = new Date(NOW - 500).toISOString();
+      }),
+    );
+    expect(draw("running", t)!.querySelector(".live-agents-stats")!.textContent).toBe("29m 59s");
   });
 
   it("names the call on a tick of its own, with no new event", () => {
@@ -4518,6 +4541,101 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
     render(null, root);
     t.apply(call(4, "b", "Bash", { command: "make" }));
     expect(draw("running", t)!.querySelector(".live-agents-what")!.textContent).toBe("Command: make");
+  });
+
+  describe("several calls made at once", () => {
+    /** The row `at` seconds after `call`'s and `result`'s time origin. */
+    const row = (t: Timeline, at: number, runtime?: string) => {
+      if (root) render(null, root);
+      root = document.createElement("div");
+      document.body.appendChild(root);
+      const now = Date.parse("2026-10-22T10:00:00Z") + at * 1000;
+      act(() => render(<ActivityLine state="running" timeline={t} runtime={runtime} now={() => now} />, root));
+      return [".live-agents-what", ".live-agents-stats"].map((s) => root.querySelector(s)!.textContent);
+    };
+
+    it("the row names the first without a result, not a later one that waits for it", () => {
+      const t = new Timeline();
+      t.applyAll([
+        call(1, "a", "Bash", { command: "npm test" }),
+        call(2, "b", "ToolSearch", { query: "select:x" }),
+      ]);
+      expect(row(t, 296)).toEqual(["Command: npm test", "4m 55s"]);
+    });
+
+    it("the next one counts from the result it waited for", () => {
+      const t = new Timeline();
+      t.applyAll([
+        call(1, "a", "Bash", { command: "npm test" }),
+        call(2, "b", "Bash", { command: "make" }),
+        result(300, "a"),
+      ]);
+      expect(row(t, 301)).toEqual(["Main agent: Working", ""]);
+      expect(row(t, 310)).toEqual(["Command: make", "10s"]);
+    });
+
+    it("a result of a later call does not move the start of the running one", () => {
+      const t = new Timeline();
+      t.applyAll([
+        call(1, "a", "Bash", { command: "rg -c x" }),
+        call(2, "b", "Read", { file_path: "a.rs" }),
+        result(20, "b"),
+      ]);
+      expect(row(t, 31)).toEqual(["Command: rg -c x", "30s"]);
+    });
+
+    it("subagents run side by side: each counts from its own call, or from the command before them", () => {
+      const agents = [
+        call(2, "b", "Agent", { description: "Review" }),
+        call(3, "c", "Agent", { description: "Security" }),
+        result(300, "b"),
+      ];
+      const t = new Timeline();
+      t.applyAll(agents);
+      expect(row(t, 363)[1]).toBe("6m 0s");
+      const after = new Timeline();
+      after.applyAll([call(1, "a", "Bash", { command: "make" }), result(63, "a"), ...agents]);
+      expect(row(after, 363)[1]).toBe("5m 0s");
+    });
+
+    it("a subagent's time goes on over the answer to a call beside it, a call's own restarts it", () => {
+      const asked = (tool: string) => {
+        const t = new Timeline();
+        t.applyAll([
+          call(1, "a", tool, { description: "Review" }),
+          call(2, "b", "WebFetch", { url: "https://example.com" }),
+          ev("event.approval.request", (e) => {
+            e.seq = 3;
+            e.payload.tool = "WebFetch";
+          }),
+          ev("event.approval.response", (e) => {
+            e.seq = 4;
+            e.ts = "2026-10-22T10:10:00Z";
+          }),
+        ]);
+        return row(t, 661)[1];
+      };
+      expect(asked("Agent")).toBe("11m 0s");
+      expect(asked("WebFetch")).toBe("1m 1s");
+    });
+
+    it.each(["codex", "acp"])("%s: a command left running does not hold the row, nor do its ends restart another's time", (runtime) => {
+      const t = new Timeline();
+      t.applyAll([
+        call(1, "a", "Bash", { command: "npm run dev" }),
+        call(2, "b", "Bash", { command: "make" }),
+      ]);
+      expect(row(t, 62, runtime)).toEqual(["Command: make", "1m 0s"]);
+      t.apply(result(90, "a"));
+      expect(row(t, 92, runtime)).toEqual(["Command: make", "1m 30s"]);
+      const left = new Timeline();
+      left.applyAll([
+        call(1, "a", "Bash", { command: "npm run dev" }),
+        call(2, "b", "Bash", { command: "make" }),
+        result(30, "b"),
+      ]);
+      expect(row(left, 60, runtime)).toEqual(["Main agent: Working", ""]);
+    });
   });
 
   it('a waiting hqc_ask (T32): "Main agent: Waiting for a reply from <session>" and its run time', () => {

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.380, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
+Version 0.381, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -10979,13 +10979,21 @@ The `status.state` event uses the same set.
 The client shows the turn from `state` (from `summary`/`session.summary` and the session object),
 with no separate events: `running` — a pulsing "Running" pill in the header and, since 0.189, the
 main agent's row, the first of the live block above the input (§6), not a line at the bottom of
-the feed: "Main agent: Working" ("Command: <command>" while the last `tool.call` that is a shell
-command has no `tool.result`, T26, otherwise "Main agent: Running <tool and its argument>", with
-the run time at the row's right, the time since the call's
-`ts`, as the block's other rows show it, `42s`, `1m 24s`; since 0.132 once that call has run
-for 2 s, counted from its `ts` or from a later answer to a request after it (a permission or a
-question it, or a subagent it runs, waited for; since 0.187 also an answer of this client whose
-event has not come yet, from when the hub took it), since 0.161 only a call after the last end of a
+the feed: "Main agent: Working" (while a `tool.call` has no `tool.result`, "Command: <command>" for
+a shell command, T26, otherwise "Main agent: Running <tool and its argument>"; since 0.381 in a
+Claude Code session the first such call, not the last: the model may make several calls at once,
+and Claude Code starts them in order, so a later one may still wait; Codex and ACP agents start a
+call when it comes and may leave a command running while they go on, so there it is the last call,
+while it has no result. The run time stands at the row's right, as the block's other rows show it,
+`42s`, `1m 24s`; since 0.132 the call is named once it has run for 2 s. Both count from the call's
+`ts` or, if later, from what it waited for: an answer to its own request after it (a permission or
+a question; since 0.381 not one of a subagent, nor, for `Agent`, `Task`, `WebFetch` and
+`WebSearch`, one of another tool's call beside it, which come while it goes on; since 0.187 also an
+answer of this client whose event has not come yet, from when the hub took it) and, since 0.381 in
+a Claude Code session, the result of a call made before it, unless both are of the tools Claude Code
+runs side by side, `Agent`, `Task`, `WebFetch` and `WebSearch`. Claude Code runs read-only commands
+and read-only MCP tools so too, which the client cannot tell: such a call counts from the result
+before it, and from an answer to a call beside it. Since 0.161 only a call after the last end of a
 turn, §6; since 0.177 the tool as the feed names it, `move (probe-bench)`, its paths relative to
 the session's folder; since 0.125, when that call is one
 of the session's `foreground_calls`, §6, the row ends with a small icon button, "Run in
@@ -11853,6 +11861,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.380 → 0.381 (the activity line names the call that runs)
+§17.1: with several calls made at once, the main agent's row named the last of them, and counted
+from when it was made: while a test suite ran, the row said "Running ToolSearch … 4m 55s" for a call
+that had not started. In a Claude Code session it names the first call without a result, and a call
+counts from the result it waited for, so the next command after a long one starts at 0 s. Subagents
+and web requests, which run side by side, still count from their own call. Codex and ACP agents,
+which may leave a command running and go on, keep the last call and its own start. The time of a
+call that waited for a permission or an answer counts from that answer, as its first 2 s already
+did; an answer to a subagent, or to a call beside a subagent or a web request, restarts nothing.
+Client: `Timeline.runningCall`, `runSince`, `ActivityLine`.
+
 ### 0.379 → 0.380 (the worker on Windows)
 The worker builds and runs on Windows (§20 planned it). §7.2: the daemon and the hqc MCP server
 talk over a named pipe there, both ends checking the other's user, the peer's pid from

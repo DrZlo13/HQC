@@ -963,7 +963,7 @@ mod tests {
         let url = fake_hub(vec![(art, 1500, false)]).await;
         let client = ArtifactClient::new(&url, Secret::new("hqcw_test"));
         let d = tempfile::tempdir().unwrap();
-        let dir = d.path().canonicalize().unwrap();
+        let dir = d.path().canonical().unwrap();
         let roots = vec![dir.clone()];
         let input: SessionInput = serde_json::from_value(serde_json::json!({
             "session_id": Uuid::nil(),

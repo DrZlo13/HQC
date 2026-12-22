@@ -1345,6 +1345,7 @@ fn glob(pattern: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::Canonical;
 
     /// SPEC 0.321: the rules a script's call is held to are those of every source the CLI reads;
     /// SPEC 0.328: an allow rule only of the worker, the user's file and hqc, since the agent can
@@ -1352,7 +1353,7 @@ mod tests {
     #[test]
     fn a_scripts_mcp_call_takes_deny_and_ask_from_every_source_and_allow_from_trusted_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let user = dir.path().join("user");
         std::fs::create_dir_all(&user).unwrap();
         let claude = root.join(".claude");

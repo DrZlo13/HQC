@@ -543,7 +543,7 @@ impl Environment {
     pub fn process_env(&self) -> Vec<(String, String)> {
         let mut env = child_env(std::env::vars());
         for (k, v) in self.env.iter() {
-            env.retain(|(x, _)| x != k);
+            env.retain(|(x, _)| !crate::sys::same_var(x, k));
             env.push((k.into(), v.into()));
         }
         env.sort();

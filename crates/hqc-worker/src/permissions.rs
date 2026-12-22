@@ -311,12 +311,18 @@ const SHELLS: &[&str] = &[
     "tcsh",
     "pwsh",
     "powershell",
+    "cmd",
 ];
 
-/// Whether `word` (a path or a name) names a shell of [`SHELLS`].
+/// Whether `word` (a path or a name) names a shell of [`SHELLS`]; a Windows path too, where the
+/// file is `pwsh.exe` in any case.
 pub fn is_shell(word: &str) -> bool {
-    let name = word.rsplit('/').next().unwrap_or(word);
-    SHELLS.contains(&name)
+    let name = word
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .to_ascii_lowercase();
+    SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
 }
 
 /// The script a command line runs, as a runtime that shell-quotes its argv shows it (Codex:
@@ -1519,6 +1525,11 @@ mod tests {
         assert_eq!(s("git status").as_deref(), Some("git status"));
         // A shell called another way, or a line that is not one command: unknown.
         assert_eq!(s("/bin/bash script.sh"), None);
+        assert_eq!(
+            s(r"'C:\Program Files\PowerShell\7\pwsh.EXE' -Command ls"),
+            None
+        );
+        assert_eq!(s("cmd /c dir"), None);
         assert_eq!(s("/bin/zsh -lc 'a' extra"), None);
         assert_eq!(s("a; /bin/sh -c b"), None);
         assert_eq!(s("ls $(pwd)"), None);

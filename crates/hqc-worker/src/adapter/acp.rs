@@ -167,7 +167,7 @@ pub async fn probe_with(
 ) -> anyhow::Result<Probe> {
     let mut env = crate::adapter::claude_code::child_env(std::env::vars());
     for (k, v) in agent.env.iter() {
-        env.retain(|(x, _)| x != k);
+        env.retain(|(x, _)| !crate::sys::same_var(x, k));
         env.push((k.into(), v.into()));
     }
     let cmd = CommandSpec {
@@ -1714,7 +1714,7 @@ impl AcpAdapter {
         }
         let mut env = spec.environment.process_env();
         for (k, v) in agent.env.iter() {
-            env.retain(|(x, _)| x != k);
+            env.retain(|(x, _)| !crate::sys::same_var(x, k));
             env.push((k.into(), v.into()));
         }
         if let Some(a) = &ssh_agent {

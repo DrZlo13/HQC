@@ -1794,6 +1794,27 @@ async fn child_environment_is_an_allowlist() {
     a.kill().await.unwrap();
 }
 
+/// Windows writes the names of its variables in any case; the agent's come out in one, so that
+/// what is put in front of `PATH` goes into the variable that is there.
+#[cfg(windows)]
+#[test]
+fn windows_variables_are_kept_in_one_case() {
+    let vars = [
+        ("Path", r"C:\bin"),
+        ("SystemRoot", r"C:\Windows"),
+        ("hqc_token_store", "file"),
+        ("Secret", "s"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    let mut env = super::child_env(vars.into_iter());
+    super::prepend_path(&mut env, Path::new(r"C:\hqc")).unwrap();
+    assert_eq!(
+        env,
+        [("PATH", r"C:\hqc;C:\bin"), ("SYSTEMROOT", r"C:\Windows")]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+    );
+}
+
 /// T44: a worker config with `infra` (key `infra_ed25519`) bound to `<root>/infra`, its
 /// store in `<root>/home`, and an adapter factory over the scripted CLI. Under `/tmp`: the
 /// agent sockets need a short path.

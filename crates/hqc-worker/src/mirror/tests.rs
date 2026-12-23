@@ -1343,6 +1343,33 @@ fn command_output_and_a_summary_are_the_adapters_while_it_runs() {
     }
 }
 
+/// The same records read only after the process ended are still the CLI's; one added after its
+/// end is another writer's.
+#[test]
+fn what_a_process_wrote_last_is_its_own_after_its_end() {
+    let output = |text: &str| {
+        service_line(
+            "cmd",
+            Uuid::new_v4(),
+            None,
+            &format!(
+                r#""type":"system","subtype":"local_command","content":"<local-command-stdout>{text}</local-command-stdout>","level":"info","isMeta":false"#
+            ),
+        ) + "\n"
+    };
+    let own = output("Compacted");
+    let mut s = setup("cmd", &own);
+    s.own.begin(s.runtime, None);
+    append(&s.file, &own);
+    s.own.ended(s.runtime, own.len() as u64);
+    s.own.end(s.runtime, None);
+    let out = s.mirror.poll(Instant::now(), SystemTime::now());
+    assert!(out.is_empty(), "{:?}", labels(&out));
+    append(&s.file, &output("Total cost: $0.0123"));
+    let out = s.mirror.poll(Instant::now(), SystemTime::now());
+    assert_eq!(out.len(), 1, "{:?}", labels(&out));
+}
+
 /// A title a person gave the session (`custom-title`) is the session's title over the CLI's
 /// (`ai-title`), also over one the CLI writes after it (SPEC §9.2).
 #[test]

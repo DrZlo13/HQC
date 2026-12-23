@@ -14,7 +14,7 @@
 //! after a worker restart the mirror's offsets on disk say what was already handled. After
 //! `/clear` the process goes on in a new transcript of the same folder, which the CLI writes
 //! before it names it (`w1-clear`): until then the folder is marked
-//! ([`OwnRecords::mark_clearing`]); the transcript before stays the process's until it ends
+//! ([`OwnRecords::mark_clearing`]); what the process wrote in the one before stays its own
 //! ([`OwnRecords::begin_earlier`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,6 +45,8 @@ struct Entry {
     earlier: u32,
     /// The transcript's length when the last of them went on in another one.
     earlier_until: u64,
+    /// The transcript's length when a process that wrote it ended.
+    ended_until: u64,
     /// Their pids, when known: their entries in Claude Code's session registry are not
     /// another holder (SPEC §9.3).
     pids: Vec<u32>,
@@ -68,6 +70,14 @@ impl OwnRecords {
             if let Some(p) = pid {
                 e.pids.retain(|x| *x != p);
             }
+        }
+    }
+
+    /// The process wrote its last record, the transcript being `until` bytes long: what it wrote
+    /// there stays its own after its end, since the mirror may read it only then.
+    pub fn ended(&self, session: Uuid, until: u64) {
+        if let Some(e) = self.lock().get_mut(&session) {
+            e.ended_until = e.ended_until.max(until);
         }
     }
 
@@ -123,8 +133,8 @@ impl OwnRecords {
     }
 
     /// The live process of transcript `session` went on in another one after `/clear`: what
-    /// it wrote there, the file's first `until` bytes, stays its own until it ends
-    /// ([`OwnRecords::of_live_process`]).
+    /// it wrote there, the file's first `until` bytes, stays its own
+    /// ([`OwnRecords::of_own_process`]).
     pub fn begin_earlier(&self, session: Uuid, until: u64) {
         let mut m = self.lock();
         let e = m.entry(session).or_default();
@@ -136,16 +146,17 @@ impl OwnRecords {
     pub fn end_earlier(&self, session: Uuid) {
         if let Some(e) = self.lock().get_mut(&session) {
             e.earlier = e.earlier.saturating_sub(1);
+            e.ended_until = e.ended_until.max(e.earlier_until);
         }
     }
 
-    /// A process of this worker writes the transcript now ([`OwnRecords::is_live`]), or it
-    /// still runs and wrote the record ending at byte `end` before its `/clear`: a record
-    /// added after the switch is another writer's (`--resume` of the old id).
-    pub fn of_live_process(&self, session: Uuid, end: u64) -> bool {
-        self.lock()
-            .get(&session)
-            .is_some_and(|e| e.live > 0 || (e.earlier > 0 && end <= e.earlier_until))
+    /// A process of this worker writes the transcript now ([`OwnRecords::is_live`]), or one
+    /// wrote the record ending at byte `end` before its `/clear` or its end: a record added
+    /// after that is another writer's (`--resume` of the old id).
+    pub fn of_own_process(&self, session: Uuid, end: u64) -> bool {
+        self.lock().get(&session).is_some_and(|e| {
+            e.live > 0 || end <= e.ended_until || (e.earlier > 0 && end <= e.earlier_until)
+        })
     }
 
     /// A process with its transcript in `folder` cleared its conversation (`/clear`): a

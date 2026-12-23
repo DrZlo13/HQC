@@ -1760,12 +1760,13 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       }));
       o.resolve({ option_id: body.option_id, message });
     } else {
-      const answers = body?.answers;
-      if (typeof answers !== 'object' || answers === null || !Object.keys(answers).length) {
+      const declined = body?.action === 'decline';
+      const answers = declined ? {} : body?.answers;
+      if (!declined && (typeof answers !== 'object' || answers === null || !Object.keys(answers).length)) {
         throw fail(400, 'bad_request', 'answers must not be empty');
       }
       s.open = null;
-      ev = store(s, mk(s, 'event.clarify.response', { request_id: o.request_id, answers }));
+      ev = store(s, mk(s, 'event.clarify.response', { request_id: o.request_id, answers, action: declined ? 'decline' : undefined }));
       o.resolve({ answers });
     }
     return { event_id: ev.event_id, seq: ev.seq };

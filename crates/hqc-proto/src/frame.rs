@@ -861,7 +861,8 @@ pub enum HubFrame {
         session_id: Uuid,
         request_id: String,
         answers: BTreeMap<String, ClarifyAnswer>,
-        /// The person's choice on an MCP server's request (since SPEC 0.180).
+        /// The person's choice on an MCP server's request (since SPEC 0.180), or `decline` on the
+        /// agent's own question (since SPEC 0.382).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ClarifyAction>,
     },

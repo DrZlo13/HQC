@@ -279,7 +279,8 @@ pub enum CancelReason {
 }
 
 /// `clarify.response.action` (since SPEC 0.180): what the person did with an MCP server's
-/// request (`clarify.request.server`).
+/// request (`clarify.request.server`); since SPEC 0.382 `decline` also on the agent's own
+/// question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -861,7 +862,7 @@ pub enum EventKind {
     ClarifyResponse {
         request_id: String,
         answers: BTreeMap<String, ClarifyAnswer>,
-        /// Only for an MCP server's request (since SPEC 0.180).
+        /// `accept` only for an MCP server's request (since SPEC 0.180).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ClarifyAction>,
     },

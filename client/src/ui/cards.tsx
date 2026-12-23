@@ -698,7 +698,7 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       return <ClarifyCard event={event} actions={actions} />;
     case 'clarify.response':
       if (actions.timeline.request(event.payload.request_id)) return null;
-      return <Line kind="approval">Answers sent</Line>;
+      return <Line kind="approval">{event.payload.action === 'decline' ? 'Not answered' : 'Answers sent'}</Line>;
     case 'attachment':
       return (
         <AttachmentView
@@ -2449,7 +2449,8 @@ function OptionField({
  *  option with the keyboard focus (kept when the focus moves into the preview), else of the
  *  chosen one, else the first one that has a preview; on a phone under the chosen option. The
  *  label and the description of the chosen option of the agent's own question are fields while the
- *  card is open: what they say goes to the agent in place of the label. */
+ *  card is open: what they say goes to the agent in place of the label. The cross on the agent's
+ *  own question declines it, while the agent waits for the answer. */
 export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.request'>; actions: ChatActions }) {
   const p = event.payload;
   const fate = actions.timeline.requestFate(p.request_id);
@@ -2630,7 +2631,21 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
         }
       }}
     >
-      <div class="card-title">{p.server === undefined ? `${asker(p.subagent, 'Agent')} asks` : `${p.server} asks`}</div>
+      <div class="card-title">
+        {p.server === undefined ? `${asker(p.subagent, 'Agent')} asks` : `${p.server} asks`}
+        {open && !later && p.server === undefined && (
+          <button
+            type="button"
+            class="icon-btn clarify-decline"
+            title="Don't answer; the agent is told not to ask again"
+            aria-label="Don't answer"
+            disabled={busy}
+            onClick={() => run(() => actions.answer(p.request_id, {}, 'decline'))}
+          >
+            <IconCross />
+          </button>
+        )}
+      </div>
       {p.message && <Plain class="clarify-message" text={p.message} rxText={rxText} marks={rxMarks.get('message')} />}
       {p.url && (
         <div class="clarify-link">
@@ -2800,7 +2815,7 @@ export function ClarifyCard({ event, actions }: { event: EventOf<'clarify.reques
         </div>
       )}
       {(fate.response || answeredLater) && (
-        <div class="outcome">{declined ? 'Declined' : p.url ? 'Done' : p.server !== undefined ? `Answers sent to ${p.server}` : 'Answers sent'}</div>
+        <div class="outcome">{declined ? (p.server === undefined ? 'Not answered' : 'Declined') : p.url ? 'Done' : p.server !== undefined ? `Answers sent to ${p.server}` : 'Answers sent'}</div>
       )}
       {fate.cancel && !answeredLater && <div class="outcome">Cancelled: {CANCEL_LABELS[fate.cancel.reason]}</div>}
       {error && <div class="error-text">{error}</div>}

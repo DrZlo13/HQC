@@ -60,7 +60,9 @@ use super::claude_code::engine::{
 use super::claude_code::process::{CommandSpec, OsSpawner, Sig, SignalFn, Spawner};
 use super::claude_code::McpLaunch;
 use super::jsonrpc::{read_loop, Handler, NoHandler, Rpc, RpcError, METHOD_NOT_FOUND};
-use super::{new_event, Adapter, AdapterEvent, AdapterFactory, EventSink, ResultFiles};
+use super::{
+    new_event, Adapter, AdapterEvent, AdapterFactory, EventSink, ResultFiles, QUESTION_DECLINED,
+};
 use crate::config::{CodexConfig, Config, StartSpec};
 use crate::permissions::Policy;
 
@@ -295,8 +297,8 @@ fn model_list(models: &Value) -> Vec<Value> {
 enum AskedKind {
     /// A command or file change: answered with one of Codex's decisions.
     Approval,
-    /// `item/tool/requestUserInput`.
-    Input,
+    /// `item/tool/requestUserInput`, with the ids of its questions.
+    Input { questions: Vec<String> },
     /// An MCP tool call to approve (`mcpServer/elicitation/request`): answered with an
     /// elicitation's action.
     McpApproval,
@@ -1246,7 +1248,7 @@ impl Shared {
             AskedKind::Approval | AskedKind::McpApproval => {
                 self.event(EventKind::ApprovalCancel { request_id, reason })
             }
-            AskedKind::Input | AskedKind::Elicitation { .. } => {
+            AskedKind::Input { .. } | AskedKind::Elicitation { .. } => {
                 self.event(EventKind::ClarifyCancel { request_id, reason })
             }
         }
@@ -1268,7 +1270,7 @@ impl Shared {
         for (request_id, a) in asked {
             let answer = match a.kind {
                 AskedKind::Approval => json!({"decision": "cancel"}),
-                AskedKind::Input => json!({"answers": {}}),
+                AskedKind::Input { .. } => json!({"answers": {}}),
                 AskedKind::McpApproval | AskedKind::Elicitation { .. } => {
                     json!({"action": "cancel"})
                 }
@@ -1474,7 +1476,7 @@ impl Shared {
 
     /// `item/tool/requestUserInput`: Codex's questions to the person.
     fn user_input(&mut self, rpc_id: Value, p: &Value) -> Vec<AdapterEvent> {
-        let questions = p["questions"]
+        let questions: Vec<ClarifyQuestion> = p["questions"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default()
@@ -1502,6 +1504,7 @@ impl Shared {
                 })
             })
             .collect();
+        let ids = questions.iter().map(|q| q.id.clone()).collect();
         let request_id = Uuid::now_v7().to_string();
         let (thread, subagent) = self.requester(p).unzip();
         let ev = self.event(EventKind::ClarifyRequest {
@@ -1516,7 +1519,7 @@ impl Shared {
             request_id,
             Asked {
                 rpc_id,
-                kind: AskedKind::Input,
+                kind: AskedKind::Input { questions: ids },
                 thread,
             },
         );
@@ -2626,16 +2629,23 @@ impl Adapter for CodexAdapter {
                 .await;
             return Ok(());
         }
-        let map: serde_json::Map<String, Value> = answers
-            .iter()
-            .map(|(k, a)| {
-                let list = match a {
-                    ClarifyAnswer::One(s) => vec![s.clone()],
-                    ClarifyAnswer::Many(v) => v.clone(),
-                };
-                (k.clone(), json!({ "answers": list }))
-            })
-            .collect();
+        let map: serde_json::Map<String, Value> = match (&asked.kind, action) {
+            // Codex has no way to decline its questions: the answer to each says so.
+            (AskedKind::Input { questions }, Some(ClarifyAction::Decline)) => questions
+                .iter()
+                .map(|id| (id.clone(), json!({ "answers": [QUESTION_DECLINED] })))
+                .collect(),
+            _ => answers
+                .iter()
+                .map(|(k, a)| {
+                    let list = match a {
+                        ClarifyAnswer::One(s) => vec![s.clone()],
+                        ClarifyAnswer::Many(v) => v.clone(),
+                    };
+                    (k.clone(), json!({ "answers": list }))
+                })
+                .collect(),
+        };
         run.rpc
             .respond(asked.rpc_id, json!({ "answers": map }))
             .await;

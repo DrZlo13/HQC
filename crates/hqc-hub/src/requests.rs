@@ -58,7 +58,8 @@ pub struct AnswerBody {
     pub answers: Option<BTreeMap<String, ClarifyAnswer>>,
     /// Text instead of the call (T26): only with a deny option of an in-session approval.
     pub message: Option<String>,
-    /// The person's choice on an MCP server's clarify request (SPEC §6, since 0.180).
+    /// The person's choice on an MCP server's clarify request (SPEC §6, since 0.180), or
+    /// `decline` on the agent's own question (since 0.382).
     pub action: Option<ClarifyAction>,
 }
 
@@ -237,17 +238,17 @@ pub async fn answer(
                     "a clarify request takes answers, not a message".into(),
                 ));
             }
-            // `action` only on an MCP server's request, which `accept` answers with no answers
-            // too, and `decline` with none (SPEC §6).
+            // `decline`, with no answers, closes any question; `accept` only an MCP server's
+            // request, with no answers too (SPEC §6).
             let action = match body.action {
                 None => None,
-                Some(_) if !from_server => {
-                    return Err(ApiError::BadRequest(
-                        "action goes only with an MCP server's request".into(),
-                    ));
-                }
                 Some(ClarifyAction::Unknown) => {
                     return Err(ApiError::BadRequest("unknown action".into()));
+                }
+                Some(ClarifyAction::Accept) if !from_server => {
+                    return Err(ApiError::BadRequest(
+                        "accept goes only with an MCP server's request".into(),
+                    ));
                 }
                 Some(a) => Some(a),
             };

@@ -5012,9 +5012,17 @@ a.relay-peer {
   border-color: var(--permission-border);
 }
 .card-clarify .card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 14px;
   font-weight: 600;
   color: var(--text);
+}
+/* The button's box reaches into the card's padding, so the title's line stays as tall as its
+   text. */
+.clarify-decline {
+  margin: -8px -8px -8px 8px;
 }
 .card-clarify .clarify-message {
   margin-top: 6px;

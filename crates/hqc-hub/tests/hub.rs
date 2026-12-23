@@ -1003,7 +1003,7 @@ async fn auto_approve_leaves_a_request_only_a_person_may_answer() {
 
 /// SPEC 0.180: an MCP server's request takes `action`: `decline` with no answers, `accept`
 /// with none (a link's Done) or with answers; the frame and the event carry it. The agent's own
-/// question takes none.
+/// question takes only `decline` (SPEC 0.382).
 #[tokio::test]
 async fn an_mcp_servers_request_is_declined_or_done() {
     let hub = TestHub::start().await;
@@ -1017,11 +1017,25 @@ async fn an_mcp_servers_request_is_declined_or_done() {
     w.event(agent_event(&sid, "clarify.request", q)).await;
     for bad in [
         json!({"answers": {"q1": "Hub"}, "action": "accept"}),
-        json!({"action": "decline"}),
+        json!({"answers": {"q1": "Hub"}, "action": "decline"}),
+        json!({"action": "snooze"}),
     ] {
         let (s, r) = hub.post(&path("c-1"), bad).await;
         assert_eq!(s, 400, "{r}");
     }
+    let (s, r) = hub.post(&path("c-1"), json!({"action": "decline"})).await;
+    assert_eq!(s, 200, "{r}");
+    let f = w.expect("clarify.response").await;
+    assert_eq!(
+        f["payload"],
+        json!({"session_id": sid, "request_id": "c-1", "answers": {}, "action": "decline"})
+    );
+    w.reply(&f["id"], "ack", json!({})).await;
+    let events = hub.events(&sid).await;
+    assert_eq!(
+        events.last().unwrap()["payload"],
+        json!({"request_id": "c-1", "answers": {}, "action": "decline"})
+    );
 
     let link = |r: &str| {
         json!({"request_id": r, "questions": [], "server": "github",

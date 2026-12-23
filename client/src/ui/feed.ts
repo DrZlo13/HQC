@@ -426,11 +426,11 @@ export function groupDuration(rows: ToolRow[]): number | undefined {
   return sum || undefined;
 }
 
-/** A result's text as an opened call shows it over its thumbnails, and as a quote of it is looked
- *  for: the worker leaves an `[image]` line in place of each image (SPEC §8.1), and the thumbnail
- *  under the text is that image, so as many such lines go as there are thumbnails, from the first;
- *  one stays for each image that was not uploaded (which one is not known). A text of only those
- *  lines is empty, and the result is its thumbnails alone. */
+/** A result's text as a call's line and its opened row show it beside its thumbnails, and as a
+ *  quote of it is looked for: the worker leaves an `[image]` line in place of each image (SPEC
+ *  §8.1), and a thumbnail is that image, so as many such lines go as there are thumbnails, from
+ *  the first; one stays for each image that was not uploaded (which one is not known). A text of
+ *  only those lines is empty, and the result is its thumbnails alone. */
 export function besideImages(preview: string, images: number): string {
   if (images === 0) return preview;
   let left = images;
@@ -702,7 +702,8 @@ export function resultLine(tool: string, argsPreview: string, r: ToolResult | un
   // Claude Code wraps a tool's own error in `<tool_use_error>`: on a line the tags are noise. The
   // closing one may be cut off (`error_text` is cut at 300 bytes) or have text after it; a text
   // that does not open with the tag (output that mentions it) stays as it is.
-  const raw = r.error ? r.error_text || r.result_preview : r.result_preview;
+  // An uploaded image is a thumbnail beside the line, so its `[image]` line is not written.
+  const raw = besideImages(r.error ? r.error_text || r.result_preview : r.result_preview, r.artifact_ids.length);
   const text = /^\s*<tool_use_error>/.test(raw)
     ? raw.replace(/^\s*<tool_use_error>/, '').replace('</tool_use_error>', ' ')
     : raw;
@@ -1023,14 +1024,22 @@ export function taskRowParts(
 
 /** A call's arguments as its opened row shows them: `args_preview` read as far as it goes
  *  (cut at 4 KB, SPEC §4) and written as indented JSON, the lines of a string each on a line of
- *  its own, without the fields named in `skip`. `cut`: the preview was cut. Undefined if it is
- *  not JSON: then it is shown as it is. */
+ *  its own, without the fields named in `skip`. An object is written without its outer braces:
+ *  its fields alone, at no indent, so an object with no field is an empty text. `cut`: the
+ *  preview was cut. Undefined if it is not JSON: then it is shown as it is. */
 export function argsText(argsPreview: string, skip: string[] = []): { text: string; cut: boolean } | undefined {
   const read = cutJson(argsPreview);
   if (!read) return undefined;
   const value =
     skip.length && isRecord(read.value) ? Object.fromEntries(Object.entries(read.value).filter(([k]) => !skip.includes(k))) : read.value;
-  return { text: indentedJson(value, ''), cut: read.cut };
+  return { text: isRecord(value) ? indentedFields(value, '') : indentedJson(value, ''), cut: read.cut };
+}
+
+/** The fields of an object, each from a new line at `indent`. */
+function indentedFields(v: object, indent: string): string {
+  return Object.entries(v)
+    .map(([k, x]) => `${indent}${JSON.stringify(k)}: ${indentedJson(x, indent)}`)
+    .join(',\n');
 }
 
 function indentedJson(v: unknown, indent: string): string {
@@ -1045,10 +1054,8 @@ function indentedJson(v: unknown, indent: string): string {
   if (Array.isArray(v))
     return v.length ? `[\n${v.map((x) => inner + indentedJson(x, inner)).join(',\n')}\n${indent}]` : '[]';
   if (v && typeof v === 'object') {
-    const entries = Object.entries(v);
-    return entries.length
-      ? `{\n${entries.map(([k, x]) => `${inner}${JSON.stringify(k)}: ${indentedJson(x, inner)}`).join(',\n')}\n${indent}}`
-      : '{}';
+    const fields = indentedFields(v, inner);
+    return fields ? `{\n${fields}\n${indent}}` : '{}';
   }
   return JSON.stringify(v);
 }

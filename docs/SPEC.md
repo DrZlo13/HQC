@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.376, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
+Version 0.377, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4088,10 +4088,16 @@ opened to that line); a row that joins gives the line back, the call staying ope
 an opened call's result has its `http` and `https` addresses as links (opened in a new tab, each
 labelled with the address it opens, a look-alike host in its punycode form), its images
 (`tool.result.artifact_ids`) as thumbnails under its text, each opening in the viewer over the chat
-(§12), and "Full result" when `artifact_id` holds the whole text (it opens in a new tab); a run with
-an `Artifact` call whose result names one page address (the result starts "Published ", "Created a
-new Artifact at http", "An earlier attempt of this call already created the Artifact at http" or
-"Opened the Artifact at http", and has one "at http(s)://…", as the VS Code tab reads it, extension
+(§12); since 0.377 they are also thumbnails one line high, 24×18 px, in the call's row after "→", in
+place of the `[image]` lines of its result (one stays for an image that was not uploaded), and, all
+images of the run in the order of its calls, after the run's head, folded or open: as many whole
+ones as fit the line, at least four, a long head being cut for them (a row shows at least one, and
+where it has no room for a long tool name, the name is cut). A press on one opens the viewer
+and leaves the run and the row as they are, and the viewer turns through all images of the run
+(§12). Under the result stands "Full result" when `artifact_id` holds the whole text (it opens in a
+new tab); a run with an `Artifact` call whose result names one page address (the result starts
+"Published ", "Created a new Artifact at http", "An earlier attempt of this call already created
+the Artifact at http" or "Opened the Artifact at http", and has one "at http(s)://…", as the VS Code tab reads it, extension
 2.1.319) has that address as a link on a line of its own under the run, seen while the run is
 folded. Since 0.135 a subagent has two cards in the project's colour, two lines each at any width,
 which never wrap: a long text is cut
@@ -9426,7 +9432,9 @@ MultiEdit), of a Write the content, read from the call's `tool.call`; a preview 
 shown as far as it goes and marked cut. An Edit with `replace_all` is marked "All occurrences".
 A call's row in the feed, opened, shows the same change in place of its arguments, and its
 result only if the call failed. Another call's opened row shows its arguments as indented JSON,
-each line of a string on a line of its own; a preview cut at 4 KB is shown as far as it goes and
+each line of a string on a line of its own, since 0.377 without the braces of the arguments' own
+object (a call with one argument is one line; nested objects and lists keep their brackets; a call
+without arguments has no "Arguments"); a preview cut at 4 KB is shown as far as it goes and
 marked cut. Since 0.207 the card shows what is asked whole: a Bash command in its frame as it will
 run (the lines of a script, not the last one), from the request's `args_preview`, else from the
 call right before it; the subtitle is the tool and the CLI's description. The frame is at most
@@ -9987,12 +9995,15 @@ line of its own. In a chat a click on an image and
 in a viewer over the chat: the image fitted to the window, the Markdown rendered as the agent's
 messages; the viewer has "Download" and "Close" (since 0.273 each a word with its icon) and closes
 on "Close", Escape or a click outside it, and while it is open no key reaches the chat (a request
-card's Enter and Escape). Since 0.273 on a phone the page neither pans nor zooms over the viewer
+card's Enter and Escape). Since 0.377 an image of a run of tool calls opens with the run's other
+images: a button at each edge of the window, and the left and right arrow keys, show the one before
+and the one after, in the order of the calls, the button at either end being disabled; "Download"
+takes the image shown. Since 0.273 on a phone the page neither pans nor zooms over the viewer
 of an image: a pinch zooms the image alone, up to five times around the point between the
 fingers (a finger on the head joins it), one finger moves a zoomed image within its edges, and
-an image not zoomed in follows a finger pulled down below the head, the panel, its head and the
-scrim fading; let go past 100 px (unless the finger is going back up fast) or flicked down it closes
-the viewer, short of that it goes back. Since 0.124 an
+an image not zoomed in follows a finger pulled down below the head, the panel, its head, the
+turning buttons and the scrim fading; let go past 100 px (unless the finger is going back up fast)
+or flicked down it closes the viewer, short of that it goes back. Since 0.124 an
 image named `.heic` or `.heif` that the browser does not show (one sent before 0.124 or as it
 is, one an agent attached) is decoded the same way when its `<img>` fails (Safari shows HEIC
 itself), and shown in the feed
@@ -11882,6 +11893,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.376 → 0.377 (a run's images as thumbnails on its line, turned through in the viewer; arguments without the outer braces)
+Owner's request: he opened runs of calls only to look at the images the agent looked at, each run,
+then the row, then the image, one at a time. §6: the images of a call are thumbnails one line high
+in its row, where its result said `[image]`, and those of a run are in its head, folded too; a press
+opens the image at once. §12: the viewer opened from a run turns through the run's images by buttons
+and by the arrow keys. The thumbnails are the images themselves, loaded as the feed's other images
+are (within about a screen of the feed's window, kept on the device), so a chat with many
+screenshots now downloads those near the screen without a run being opened. §10.1: the arguments of
+an opened call, and those on a permission card, are written without the braces of their own object,
+which took two lines of a call with one argument. Only the client changes.
 ### 0.375 → 0.376 (a command sent right before a worker's restart is not shown twice)
 Claude Code writes `/compact` into the transcript only when the compaction is over, and the mirror
 reads transcripts every 2 s; a worker stopped in between forgot that the command was its own, and

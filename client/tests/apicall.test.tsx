@@ -82,6 +82,11 @@ describe("the hqc_api request's card", () => {
     expect(approve).toHaveBeenCalledWith(rid, 'once');
   });
 
+  it('an empty body has no block of its own', () => {
+    const { el } = show(request({ method: 'POST', path: '/api/sessions/s2/stop' }, '{}'));
+    expect(el.querySelector('.perm-args')).toBeNull();
+  });
+
   it('a call without a body shows no arguments block', () => {
     const { el } = show(request({ method: 'POST', path: '/api/sessions/s1/archive' }));
     expect(el.querySelector('.perm-title')!.textContent).toBe("The agent asks to call the hub's API");

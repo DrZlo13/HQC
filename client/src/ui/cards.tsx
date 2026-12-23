@@ -15,10 +15,11 @@ import type { Activity, AgentTask, ClarifyAction, ClarifyAnswer, ClarifyQuestion
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
-import { AttachmentView, MAX_RAW_OUTPUT, PendingAttachments, type ViewedArtifact } from './attachments';
+import { AttachmentView, ImageThumbs, MAX_RAW_OUTPUT, PendingAttachments, type ViewedArtifact } from './attachments';
 import { ContextMenu } from './ContextMenu';
 import { CardBlock, type CardHost } from './LiveCard';
 import {
+  argsText,
   artifactPage,
   askTarget,
   besideImages,
@@ -1689,13 +1690,20 @@ function Thinking({
   );
 }
 
+/** A call row's result: the timeline's, which may have come after the row was built. */
+function rowResult(row: CallRow, timeline: Timeline): EventOf<'tool.result'> | undefined {
+  return row.call ? (timeline.resultFor(row.call.payload.call_id) ?? row.result) : row.result;
+}
+
 /** A run of tool calls, collapsed: "N tool calls · time", then the call's line and its result
  *  when it is one, else the tools it called, each once, in the order first called; open, a row
  *  per call (T26); a run of one call and nothing else opens straight into it, without its line,
- *  which only repeats the head. Under it, a line with the page each of its `Artifact` calls
- *  published. A run of thinking only (folded, SPEC 0.295) has the first thinking for its head,
- *  "Thinking · …", and the usual head once a call joins: the same element, so an open run stays
- *  open; opened, it shows each thinking's text, with no fold of its own to open again. */
+ *  which only repeats the head. Beside the head, open or not, the images its calls' results
+ *  returned as thumbnails, which the viewer turns through. Under it, a line with the page each of
+ *  its `Artifact` calls published. A run of thinking only (folded, SPEC 0.295) has the first
+ *  thinking for its head, "Thinking · …", and the usual head once a call joins: the same element,
+ *  so an open run stays open; opened, it shows each thinking's text, with no fold of its own to
+ *  open again. */
 function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }>; actions: ChatActions }) {
   const [open, setOpen] = useState(false);
   const calls = callRows(block.rows);
@@ -1709,23 +1717,19 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
   const stats = ms !== undefined ? `${n} · ${formatDuration(ms)}` : n;
   const one = calls.length === 1 ? calls[0].call : undefined;
   const peek = one && callPeek(one.payload.tool, one.payload.args_preview, actions.workspaceRoot);
-  const peekResult =
-    one &&
-    resultLine(
-      one.payload.tool,
-      one.payload.args_preview,
-      (actions.timeline.resultFor(one.payload.call_id) ?? calls[0].result)?.payload,
-    );
+  const peekResult = one && resultLine(one.payload.tool, one.payload.args_preview, rowResult(calls[0], actions.timeline)?.payload);
   const kinds = [...new Set(calls.flatMap((r) => (r.call ? [toolKind(r.call.payload.tool)] : [])))];
   // The pages its `Artifact` calls published: a line each under the run, folded or not.
-  const pages = calls.flatMap(({ call, result }) => {
-    const r = call ? (actions.timeline.resultFor(call.payload.call_id) ?? result) : undefined;
-    const page = call && artifactPage(call.payload.tool, r?.payload);
+  const pages = calls.flatMap((row) => {
+    const page = row.call && artifactPage(row.call.payload.tool, rowResult(row, actions.timeline)?.payload);
     const href = page && safeHref(page);
     return href ? [href] : [];
   });
   // One page opened twice in the run is one line.
   const unique = [...new Set(pages)];
+  // The images of all its results, in order. One returned twice (the hub keeps the same bytes as
+  // one artifact) is there once: the viewer finds its place among them by the id.
+  const images = [...new Set(calls.flatMap((row) => rowResult(row, actions.timeline)?.payload.artifact_ids ?? []))];
   return (
     <>
       {/* `tool-thoughts`: a stored run of thinking only, whose chevron is the gutter's in Compact. */}
@@ -1752,13 +1756,15 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
             calls.length > 1 && kinds.length > 0 && <span class="tool-peek tool-kinds">({kinds.join(', ')})</span>
           )}
         </button>
+        {/* Beside the head, not in it: a button cannot hold buttons. */}
+        <ImageThumbs ids={images} gallery={images} actions={actions} />
         {open && (
           <div class="tool-group-body">
             {block.rows.map((r) =>
               r.kind === 'thinking' ? (
                 <Thinking key={r.key} event={r.event} actions={actions} bare={!calls.length} />
               ) : (
-                <ToolRowView key={r.key} row={r} actions={actions} bare={block.rows.length === 1} />
+                <ToolRowView key={r.key} row={r} actions={actions} gallery={images} bare={block.rows.length === 1} />
               ),
             )}
           </div>
@@ -1949,18 +1955,20 @@ function StateMark({ state }: { state: 'running' | 'unfinished' | 'error' | 'ok'
 }
 
 /** One call: `$ command` for Bash, else the tool and its main argument, paths under the
- *  session's folder relative to it, then its result; open, the change of an Edit, a MultiEdit or
- *  a Write (its result only if it failed), else the arguments and the result. `bare`: the row is
- *  the only one of its group, which opens straight into it: it is open from the start and its
- *  line is hidden (styles.css), and when another row joins the group the line shows and the row
- *  stays open. */
-function ToolRowView({ row, actions, bare }: { row: CallRow; actions: ChatActions; bare?: boolean }) {
+ *  session's folder relative to it, then its result and its images as thumbnails; open, the change
+ *  of an Edit, a MultiEdit or a Write (its result only if it failed), else the arguments and the
+ *  result. `bare`: the row is the only one of its group, which opens straight into it: it is open
+ *  from the start and its line is hidden (styles.css), and when another row joins the group the
+ *  line shows and the row stays open. `gallery`: the images of its run, which the viewer turns
+ *  through. */
+function ToolRowView({ row, actions, gallery, bare }: { row: CallRow; actions: ChatActions; gallery: string[]; bare?: boolean }) {
   const { call } = row;
-  const result = call ? actions.timeline.resultFor(call.payload.call_id) ?? row.result : row.result;
+  const result = rowResult(row, actions.timeline);
   const r = result?.payload;
   const state = !r ? (row.unfinished ? 'unfinished' : 'running') : r.error ? 'error' : 'ok';
   const line = call ? callLine(call.payload.tool, call.payload.args_preview) : undefined;
   const shown = call && resultLine(call.payload.tool, call.payload.args_preview, r);
+  const images = r?.artifact_ids ?? [];
   // Claude Code reports no time of a call, so the worker sends no `duration_ms`: from the call to
   // its result, as the group's time is counted.
   const ms = r?.duration_ms ?? (call && result ? between(call.ts, result.ts) : undefined);
@@ -1976,9 +1984,11 @@ function ToolRowView({ row, actions, bare }: { row: CallRow; actions: ChatAction
         )}
         <span class="tool-text">
           <span class="tool-line mono">
-            {line ? relativePaths(line.text, actions.workspaceRoot) : oneLine(r?.result_preview ?? '', 80)}
+            {line ? relativePaths(line.text, actions.workspaceRoot) : oneLine(besideImages(r?.result_preview ?? '', images.length), 80)}
           </span>
-          {shown && <span class="tool-result mono">{relativePaths(shown, actions.workspaceRoot)}</span>}
+          {/* Empty when the result is images alone: its arrow then stands before them. */}
+          {(shown || images.length > 0) && <span class="tool-result mono">{relativePaths(shown ?? '', actions.workspaceRoot)}</span>}
+          <ImageThumbs ids={images} gallery={gallery} actions={actions} />
         </span>
         {line?.more && (
           // "+N lines"; a cut preview counts only the lines it carries: "+N+ lines", at least that many.
@@ -1990,7 +2000,7 @@ function ToolRowView({ row, actions, bare }: { row: CallRow; actions: ChatAction
         {ms !== undefined && <span class="tool-time">{formatDuration(ms)}</span>}
         <StateMark state={state} />
       </summary>
-      <ToolCallBody call={call} result={result} actions={actions} />
+      <ToolCallBody call={call} result={result} actions={actions} gallery={gallery} />
     </details>
   );
 }
@@ -2002,12 +2012,18 @@ function ToolCallBody({
   call,
   result,
   actions,
+  gallery,
 }: {
   call?: EventOf<'tool.call'>;
   result?: EventOf<'tool.result'>;
   actions: ChatActions;
+  /** The images of the call's run; absent (outside a run): those of the result. */
+  gallery?: string[];
 }) {
   const r = result?.payload;
+  // A call with no argument to show has no section for them; a cut one keeps its mark.
+  const args = call && argsText(call.payload.args_preview);
+  const hasArgs = !!call && (args ? args.text !== '' || args.cut : call.payload.args_preview !== '');
   // An Edit, a MultiEdit or a Write shows its change, as its permission card does (SPEC §10.1).
   const change = call ? fileChange(call.payload.tool, call.payload.args_preview) : undefined;
   const beside = r ? besideImages(r.result_preview, r.artifact_ids.length) : '';
@@ -2031,7 +2047,7 @@ function ToolCallBody({
           {change.cut && <div class="tool-cut muted">The preview is cut at 4 KB: the rest of the change is not shown.</div>}
         </div>
       ) : (
-        call && (
+        hasArgs && (
           <>
             <div class="label">Arguments</div>
             <CallArgs
@@ -2066,7 +2082,7 @@ function ToolCallBody({
           {r.artifact_ids.length > 0 && (
             <div class="attachments tool-images">
               {r.artifact_ids.map((id) => (
-                <AttachmentView key={id} id={id} kind="image" actions={actions} />
+                <AttachmentView key={id} id={id} kind="image" gallery={gallery ?? r.artifact_ids} actions={actions} />
               ))}
             </div>
           )}

@@ -9344,6 +9344,33 @@ button.ps-look {
   word-break: break-all;
 }
 
+/* A Markdown file's card: its title row is the button that unfolds it. */
+.attachment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.attachment-head > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.attachment-head > .chevron {
+  flex: none;
+}
+.card-attachment.is-open > .attachment-head > .chevron {
+  transform: rotate(90deg);
+}
+/* The unfolded text under the card's buttons, in the feed's text size. */
+.attachment-text {
+  margin-top: 12px;
+}
+
 .attachment-caption {
   margin-top: 4px;
   color: var(--muted);

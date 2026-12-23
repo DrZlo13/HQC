@@ -222,6 +222,9 @@ export interface ChatActions {
   react?(reaction: Reaction): void;
   /** Takes the chat to the text a reaction is on, loading older history when it must. */
   reactionJump?(reaction: Reaction): void;
+  /** A file's card got its record or its text, or failed to: what waits for it (a jump into the file,
+   *  the feed keeping the opened card's head on screen) goes on. */
+  fileReady?(): void;
 }
 
 export function ChatItems({ items, actions }: { items: Item[]; actions: ChatActions }) {
@@ -698,6 +701,7 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
           kind={event.payload.kind}
           name={event.payload.name}
           caption={event.payload.caption}
+          seq={event.seq}
           actions={actions}
         />
       );
@@ -949,6 +953,7 @@ function TaskNotification({
           name={f.payload.name}
           caption={f.payload.caption}
           rawUpTo={MAX_RAW_OUTPUT}
+          seq={f.seq}
           actions={actions}
         />
       ))}
@@ -1279,7 +1284,7 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
         {ids.length > 0 && (
           <div class="attachments">
             {ids.map((id) => (
-              <AttachmentView key={id} id={id} actions={actions} />
+              <AttachmentView key={id} id={id} seq={event.seq} actions={actions} />
             ))}
           </div>
         )}

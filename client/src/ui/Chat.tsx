@@ -51,7 +51,7 @@ import { LiveCardsBlock, cardActions } from './LiveCard';
 import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
-import { findQuoteAfter, findQuoteSource, openFold, quoteClick, quoteKey as quoteKeyOf, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
+import { fileBusy, findQuote, findQuoteAfter, openFold, quoteClick, quoteKey as quoteKeyOf, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
 import { ReactionPanel } from './ReactionPanel';
 import { listenForSwipeQuote } from './swipequote';
 import { toEnd } from './scrollend';
@@ -373,7 +373,14 @@ export function Chat({
         : undefined,
     reactionJump: (r) => {
       const full = quoteKeyOf(r.quote);
-      if (full) setQuoteJump({ seq: r.seq, quote: { full, piece: { at: r.at, len: r.len } } });
+      if (full) setQuoteJump({ seq: r.seq, quote: { full, piece: { at: r.at, len: r.len }, file: r.artifact_id } });
+    },
+    fileReady: () => {
+      if (opening.current && !loads(opening.current)) {
+        if (stick.current && scroller.current) follow(scroller.current);
+        opening.current = undefined;
+      }
+      if (awaitsFile.current) grow((n) => n + 1);
     },
     // Only while a turn runs: with none there is nothing to take the message into.
     sendNow:
@@ -594,8 +601,10 @@ export function Chat({
   // following the bottom would take the head above the top of the window, to the end of what it
   // opened, the feed stops with the head at the top and lets go of the bottom. `opening` is the
   // pressed head, for the first time the feed would follow its bottom after the press, in the frame
-  // that lays the opened block out.
+  // that lays the opened block out; a file's card has its height only once its text has come, so
+  // its head is kept until then (`fileReady`).
   const opening = useRef<Element | undefined>(undefined);
+  const loads = (head: Element) => head.closest('[data-file]')?.getAttribute('aria-busy') === 'true';
   const pressOpens = (e: MouseEvent) => {
     // A button in a summary (a message's own buttons) neither folds nor unfolds it.
     const head = (e.target as Element).closest?.('button, a, summary');
@@ -607,13 +616,17 @@ export function Chat({
     if (!opens) return;
     opening.current = head;
     // A block that did not grow leaves nothing to follow: the press is forgotten after that frame.
-    requestAnimationFrame(() => requestAnimationFrame(() => (opening.current = undefined)));
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (opening.current && !loads(opening.current)) opening.current = undefined;
+      }),
+    );
   };
   /** Follows the bottom of a feed that holds it, leaves it for the user's scroll to settle, or,
    *  where a block a press opened would leave the top, stops with its head at the top. */
   const follow = (el: HTMLDivElement) => {
     const head = opening.current;
-    opening.current = undefined;
+    if (head && !loads(head)) opening.current = undefined;
     if (head?.isConnected) {
       const top = head.getBoundingClientRect().top - el.getBoundingClientRect().top;
       // Following the bottom moves everything up by what is below the window. The press sets the
@@ -827,7 +840,10 @@ export function Chat({
   const [quoteJump, setQuoteJump] = useState<{ seq: number; quote: QuoteKeys } | null>(null);
   const focusJump = useMemo(() => (focusSeq === undefined ? undefined : { seq: focusSeq, quote: undefined }), [focusSeq]);
   const jumped = useRef(new WeakSet<object>());
+  // The jump waits for the file it goes into (`fileReady`).
+  const awaitsFile = useRef(false);
   useLayoutEffect(() => {
+    awaitsFile.current = false;
     const el = scroller.current;
     const jump = [quoteJump, focusJump].find((j) => j && !jumped.current.has(j));
     if (!el || !jump || t.lastSeq < jump.seq) return;
@@ -865,18 +881,26 @@ export function Chat({
     stick.current = false;
     // The quoted text itself when it is in the DOM; else the block, as a search hit.
     if (jump.quote && showQuote(target, el, jump.quote, jump.seq)) return;
-    // A piece in a closed run of calls or end card: opened, the effect runs again for the jump.
-    if (jump.quote?.piece && openFold(target)) {
+    // A piece in a closed run of calls, end card or file's card: opened, the effect runs again
+    // for the jump.
+    const file = jump.quote?.file;
+    if ((jump.quote?.piece || file !== undefined) && openFold(target, file)) {
       jumped.current.delete(jump);
       grow((n) => n + 1);
+      return;
+    }
+    if (file !== undefined && fileBusy(target, file)) {
+      jumped.current.delete(jump);
+      awaitsFile.current = true;
       return;
     }
     el.querySelector('.feed-block.is-found')?.classList.remove('is-found');
     target.classList.add('is-found');
     target.scrollIntoView?.({ block: 'center' });
   });
-  // A click on a quote: its source is looked for in the loaded events before the quote, then in
-  // each older page as it comes in (each event once), then after the quote; one search at a time.
+  // A click on a quote: its source is looked for in the loaded events before the quote and their
+  // Markdown files, then in each older page as it comes in (each event once), then after the
+  // quote; one search at a time.
   const quoting = useRef(false);
   const live = useRef<typeof chat | null>(null);
   useEffect(() => {
@@ -891,14 +915,16 @@ export function Chat({
     try {
       let upTo = before;
       for (;;) {
-        const seq = findQuoteSource(t.events(), t, keys, upTo);
-        if (seq !== undefined) return setQuoteJump({ seq, quote: keys });
+        // Where the events of this pass start: an older page may come in while their files load.
         const olderFrom = t.olderFrom;
+        const found = await findQuote(t.events(), t, keys, artifacts, upTo);
+        if (live.current !== chat) return;
+        if (found) return setQuoteJump({ seq: found.seq, quote: { ...keys, file: found.file } });
         if (olderFrom <= 0) break;
-        // The next pass reads only the page that comes in now.
+        // The next pass reads only what came in since this one began.
         upTo = olderFrom;
         // With `downTo` the older history comes in pages of 1000 events, not 200: one page here.
-        await chat.loadOlder(olderFrom - 1);
+        if (t.olderFrom >= olderFrom) await chat.loadOlder(olderFrom - 1);
         if (live.current !== chat) return;
         if (t.olderFrom >= olderFrom) return setNotice('Older history did not load');
       }

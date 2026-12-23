@@ -5,10 +5,11 @@
 // when shown or clicked, renewed on 403/410. An image is shown from its bytes kept on this
 // device (`ArtifactStore`), not from a link. An image and a Markdown text open in a viewer
 // over the chat; the images of a run of tool calls are also line-high thumbnails, and the viewer
-// turns through them. An audio file plays in its card from its signed link (SPEC 0.322).
+// turns through them. A Markdown file's card also unfolds: its text stands in the feed and takes
+// reactions. An audio file plays in its card from its signed link (SPEC 0.322).
 
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { formatSize, MAX_INLINE_TEXT, MAX_OPEN_TEXT, type ArtifactStore } from '../artifacts';
 import { HEIC_NAME } from '../heic';
 import type { Artifact, ArtifactKind } from '../proto';
@@ -17,6 +18,8 @@ import { IconChevron, IconCross, IconDownload } from './icons';
 import { Loading } from './Loading';
 import { listenForImageGestures } from './viewergesture';
 import { CodeBlock, Markdown } from './Markdown';
+import { ownMarks, takesReactions } from './reactions';
+import type { ChatActions } from './cards';
 
 /** What the viewer over the chat shows: an image, or a text rendered as Markdown. */
 export interface ViewedArtifact {
@@ -56,6 +59,7 @@ export function AttachmentView({
   caption,
   rawUpTo,
   gallery,
+  seq,
   actions,
 }: {
   id: string;
@@ -67,7 +71,10 @@ export function AttachmentView({
   rawUpTo?: number;
   /** An image: what the viewer it opens in turns through (`ViewedArtifact.gallery`). */
   gallery?: string[];
-  actions: AttachmentActions;
+  /** The event the file belongs to, whose reactions the text of an unfolded Markdown file takes;
+   *  absent where it takes none (a room's post). */
+  seq?: number;
+  actions: ChatActions;
 }) {
   const store = actions.artifacts;
   const [meta, setMeta] = useState<Artifact | null>(null);
@@ -101,6 +108,32 @@ export function AttachmentView({
   }, [store, id, again]);
   const k = meta?.kind ?? kind ?? 'unknown';
   const n = meta?.name ?? name ?? 'attachment';
+  const [open, setOpen] = useState(false);
+  const doc = useOpenText(store, id, open);
+  // The record, or the text of the unfolded card, is on its way: a jump into the file waits.
+  const busy = !!store && ((!meta && !metaFailed) || (open && doc.text === null && doc.error === null));
+  const wasBusy = useRef(busy);
+  useLayoutEffect(() => {
+    if (wasBusy.current && !busy) actions.fileReady?.();
+    wasBusy.current = busy;
+  }, [busy]);
+  let fold: CardFold | undefined;
+  if (store && meta && unfolds(meta)) {
+    fold = {
+      open,
+      toggle: () => setOpen(!open),
+      body: open && (
+        <OpenText
+          doc={doc}
+          class="attachment-text"
+          marks={ownMarks(actions, seq, id)}
+          rxText={seq}
+          rxHolder={takesReactions(actions, seq)}
+          file={id}
+        />
+      ),
+    };
+  }
   let body;
   if (store && k === 'image') body = <ImageView id={id} name={n} gallery={gallery} store={store} actions={actions} />;
   // The body of a diff is loaded only once its size is known (T22).
@@ -114,13 +147,20 @@ export function AttachmentView({
   else if (store && isAudio(k, n, meta))
     body = <FileCard id={id} name={n} kind={k} meta={meta} actions={actions} audio={store} />;
   else if (k === 'site') body = <SiteCard id={id} name={n} meta={meta} store={store} onMeta={setMeta} />;
-  else body = <FileCard id={id} name={n} kind={k} meta={meta} actions={actions} />;
+  else body = <FileCard id={id} name={n} kind={k} meta={meta} actions={actions} fold={fold} />;
   return (
-    <div class={`attachment attachment-kind-${k}`}>
+    <div class={`attachment attachment-kind-${k}`} data-file={id} aria-busy={busy || undefined}>
       {body}
       {caption && <div class="attachment-caption">{caption}</div>}
     </div>
   );
+}
+
+/** A card that unfolds: whether it is open, and what it shows then. */
+interface CardFold {
+  open: boolean;
+  toggle(): void;
+  body: ComponentChildren;
 }
 
 function FileCard({
@@ -130,6 +170,7 @@ function FileCard({
   meta,
   actions,
   audio,
+  fold,
 }: {
   id: string;
   name: string;
@@ -138,6 +179,8 @@ function FileCard({
   actions: AttachmentActions;
   /** An audio file: the card has a player, from this store's links. */
   audio?: ArtifactStore;
+  /** The card unfolds by its title row. */
+  fold?: CardFold;
 }) {
   // Large text and diffs are only downloaded: a browser tab would hold all of it (T22). A file
   // opens only when it is Markdown and the viewer is there: a new tab would download it.
@@ -159,15 +202,27 @@ function FileCard({
       Download
     </button>
   );
+  const title = (
+    <>
+      <span class="attachment-name">{name}</span>{' '}
+      <span class="muted attachment-meta">
+        {audio ? 'audio' : KIND_LABELS[kind]}
+        {meta ? ` · ${formatSize(meta.size)}` : ''}
+      </span>
+    </>
+  );
   return (
-    <div class={`card card-attachment${audio ? ' card-audio' : ''}`}>
-      <div class="card-title">
-        <span class="attachment-name">{name}</span>{' '}
-        <span class="muted attachment-meta">
-          {audio ? 'audio' : KIND_LABELS[kind]}
-          {meta ? ` · ${formatSize(meta.size)}` : ''}
-        </span>
-      </div>
+    <div class={`card card-attachment${audio ? ' card-audio' : ''}${fold?.open ? ' is-open' : ''}`}>
+      {fold ? (
+        <button type="button" class="card-title attachment-head" aria-expanded={fold.open} onClick={fold.toggle}>
+          <span>{title}</span>
+          <span class="chevron">
+            <IconChevron />
+          </span>
+        </button>
+      ) : (
+        <div class="card-title">{title}</div>
+      )}
       {audio ? (
         <div class="attachment-audio-row attachment-buttons">
           <AudioPlayer id={id} store={audio} />
@@ -183,6 +238,7 @@ function FileCard({
           {download}
         </div>
       )}
+      {fold?.body}
     </div>
   );
 }
@@ -342,14 +398,18 @@ function SiteCard({
   );
 }
 
-/** A text or a file the viewer renders as Markdown: named `.md` or `.markdown`, or typed
- *  `text/markdown`. */
+/** A text or a file the viewer and its card render as Markdown: named `.md` or `.markdown`, or
+ *  typed `text/markdown`. */
 function isMarkdown(kind: ArtifactKind, name: string, meta: Artifact | null): boolean {
   return (
     (kind === 'text' || kind === 'file') &&
     (/\.(md|markdown)$/i.test(name) || (meta?.mime ?? '').startsWith('text/markdown'))
   );
 }
+
+/** Whether the card of the file unfolds to its text: a Markdown file the feed may hold (a larger one
+ *  only opens in the viewer). */
+export const unfolds = (meta: Artifact): boolean => meta.size <= MAX_INLINE_TEXT && isMarkdown(meta.kind, meta.name, meta);
 
 /** Grows when the hub's socket opens while `failed`. In the deps of a load it asks again for what
  *  did not load while the hub restarted or the network was gone. */
@@ -646,11 +706,22 @@ function ViewerImage({ id, name, store }: { id: string; name: string; store: Art
   return <img src={src} alt={name} onError={onError} />;
 }
 
-function ViewerMarkdown({ id, store }: { id: string; store: ArtifactStore }) {
+/** The text of a Markdown file as far as it is loaded: neither field while it is on its way. */
+interface OpenedText {
+  text: string | null;
+  error: string | null;
+}
+
+/** The text of the Markdown file `id`, loaded while `load`; one that failed is asked for again
+ *  when the hub is back. */
+function useOpenText(store: ArtifactStore | undefined, id: string, load: boolean): OpenedText {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const again = useRetry(store, error !== null);
   useEffect(() => {
+    // Folded away: the next opening starts anew, not on the last failure.
+    if (!load) return setError(null);
+    if (!store) return;
     let live = true;
     store.text(id, MAX_OPEN_TEXT).then(
       (t) => {
@@ -663,10 +734,19 @@ function ViewerMarkdown({ id, store }: { id: string; store: ArtifactStore }) {
     return () => {
       live = false;
     };
-  }, [store, id, again]);
-  if (error) return <div class="error-text">The document failed to load: {error}</div>;
-  if (text === null) return <Loading center />;
-  return <Markdown text={text} />;
+  }, [store, id, load, again]);
+  return { text, error };
+}
+
+/** A Markdown file's text, or what stands in its place until it is here. */
+function OpenText({ doc, ...markdown }: { doc: OpenedText; file: string } & Omit<Parameters<typeof Markdown>[0], 'text' | 'file'>) {
+  if (doc.error !== null) return <div class="error-text">The document failed to load: {doc.error}</div>;
+  if (doc.text === null) return <Loading center />;
+  return <Markdown text={doc.text} {...markdown} />;
+}
+
+function ViewerMarkdown({ id, store }: { id: string; store: ArtifactStore }) {
+  return <OpenText doc={useOpenText(store, id, true)} file={id} />;
 }
 
 function DiffView({ id, name, store, actions }: { id: string; name: string; store: ArtifactStore; actions: AttachmentActions }) {

@@ -4,10 +4,11 @@
 // browser, Chromium and WebKit (the macOS app is a WKWebView, the iPhone Safari), with the real
 // styles, at a computer's width and a phone's (`npm run test:browser`; happy-dom has no layout).
 
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
+import { memoryArtifactCache } from '../src/artifactcache';
 import { parseEvent, type HqcEvent } from '../src/proto';
 import { applyLook, applyTheme } from '../src/theme';
 import type { SessionSubscriber } from '../src/ws';
@@ -102,7 +103,17 @@ const BLOCKS: { name: string; head: string; events: (seq: number, long: boolean)
       ['system', { code: 'task_notification', text: long ? paragraphs(14, 'Report') : 'Done.', call_id: 'toolu_agent', status: 'completed', task_id: 'a1' }],
     ],
   },
+  {
+    name: "a Markdown file's card",
+    head: '.attachment-head',
+    events: (_, long) => [['attachment', { artifact_id: long ? 'long' : 'short', kind: 'file', name: 'report.md' }]],
+  },
 ];
+
+/** The files' texts, by id. They come well after the frame that lays out the card opened by a
+ *  press. */
+const FILES: Record<string, string> = { long: paragraphs(14, 'Report'), short: 'Done.' };
+const FILE_MS = 200;
 
 let layout: HTMLElement | undefined;
 let main: HTMLElement | undefined;
@@ -117,9 +128,16 @@ afterEach(() => {
   layout?.remove();
   layout = main = undefined;
   localStorage.clear();
+  vi.unstubAllGlobals();
 });
 
-const frames = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50))));
+const frame = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50))));
+/** Until what changed is laid out, the text of an opened file too. */
+const frames = async () => {
+  do await frame();
+  while (main?.querySelector('[data-file][aria-busy]'));
+  await frame();
+};
 
 /** The chat of `history` at `width`, as App.tsx lays a session out; its feed's scroller. */
 let subscriber: SessionSubscriber | undefined;
@@ -135,7 +153,16 @@ async function open(history: HqcEvent[], width: number): Promise<HTMLElement> {
     : '<div class="layout route-session"><nav class="rail"></nav><aside class="sidebar"></aside><main class="main"></main></div>';
   document.body.appendChild(layout);
   main = layout.querySelector<HTMLElement>('main')!;
-  const { app } = setupChat('idle', { history }, (sub) => (subscriber = sub));
+  const { app, api } = setupChat('idle', { history }, (sub) => (subscriber = sub));
+  Object.assign(app, { artifactCache: memoryArtifactCache() });
+  Object.assign(api, {
+    artifact: async (id: string) => ({ id, kind: 'file', name: 'report.md', mime: '', size: FILES[id].length, sha256: '', created_at: '' }),
+    artifactLink: async (id: string) => ({ url: `https://files.test/${id}`, expires_at: new Date(Date.now() + 600_000).toISOString() }),
+  });
+  vi.stubGlobal('fetch', async (url: string) => {
+    await new Promise((r) => setTimeout(r, FILE_MS));
+    return new Response(FILES[url.split('/').pop()!]);
+  });
   app.sessions.set('s1', { ...app.sessions.get('s1')!, command_info: [] });
   await renderChat(app, main, { phone });
   await frames();

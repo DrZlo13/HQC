@@ -1754,6 +1754,7 @@ export type Reaction = {
   meaning: string,
   quiet: boolean,
   seq: number,
+  artifact_id?: string | null,
   quote: string,
   at: number,
   len: number,

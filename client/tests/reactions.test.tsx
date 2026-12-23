@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseEvent, type HqcEvent, type Me, type Reaction, type ReactionOption } from '../src/proto';
 import { Timeline, type ReactionOn } from '../src/timeline';
+import { memoryArtifactCache } from '../src/artifactcache';
 import type { SessionSubscriber } from '../src/ws';
 import { quoteKey } from '../src/ui/keychars';
 import { Markdown, markdownKey, type TextMark } from '../src/ui/Markdown';
@@ -1149,6 +1150,177 @@ describe('in the chat', () => {
       expect(area().value).toBe('Run the tests');
       await key('ArrowUp');
       expect(area().value).toBe('Run the tests');
+    });
+  });
+
+  describe('on the text of a Markdown file unfolded in its card', () => {
+    const PLAN = '# Plan\n\nFire it twice.';
+    const SAID = 'Fire it twice, see the plan.';
+    const attached = (seq: number, id: string) =>
+      ev('event.attachment', seq, (e) => (e.payload = { artifact_id: id, kind: 'file', name: `${id}.md` }));
+    const mine = said(1, SAID, (e) => (e.payload.artifact_ids = ['plan']));
+    const HISTORY = [mine, agent(2, 'Done.')];
+    /** A reaction on 'Fire it twice' of the plan, which the owner's message has too. */
+    const ON_FILE: Reaction = { ...REACTION, seq: 1, artifact_id: 'plan', quote: 'Fire it twice', at: quoteKey('Plan').length, len: 11 };
+
+    /** The chat over a hub that has the files `texts` by id (a text of null does not load), each
+     *  asked for when the test lets it be: `record` and `text` open the gate of each. */
+    async function open(
+      history: HqcEvent[],
+      texts: Record<string, string | null> = { plan: PLAN },
+      holding?: 'record' | 'text',
+      state?: Parameters<typeof setupChat>[0],
+    ) {
+      const highlighted: Record<string, Range[]> = {};
+      vi.stubGlobal('CSS', { highlights: { set: (n: string, h: { ranges: Range[] }) => (highlighted[n] = h.ranges), delete: () => {} } });
+      vi.stubGlobal('Highlight', class { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } });
+      Element.prototype.scrollIntoView = () => {};
+      const gates: Record<'record' | 'text', (() => void)[]> = { record: [], text: [] };
+      const held = { record: holding === 'record', text: holding === 'text' };
+      const gate = (kind: 'record' | 'text') => (held[kind] ? new Promise<void>((r) => gates[kind].push(r)) : Promise.resolve());
+      const fetchImpl = vi.fn(async (url: string) => {
+        await gate('text');
+        const text = texts[url.split('/').pop()!];
+        return text === null ? new Response('x', { status: 500 }) : new Response(text);
+      });
+      vi.stubGlobal('fetch', fetchImpl);
+      const made = setup({ history, state });
+      Object.assign(made.api, {
+        artifact: vi.fn(async (id: string) => {
+          await gate('record');
+          return { id, kind: 'file', name: `${id}.md`, mime: '', size: 10, sha256: '', created_at: '' };
+        }),
+        artifactLink: vi.fn(async (id: string) => ({ url: `https://files.test/${id}`, expires_at: new Date(Date.now() + 600_000).toISOString() })),
+      });
+      Object.assign(made.app, { artifactCache: memoryArtifactCache() });
+      await mount(made.app);
+      await settle();
+      return {
+        ...made,
+        fetchImpl,
+        highlighted,
+        hold: (kind: 'record' | 'text') => (held[kind] = true),
+        release: async (kind: 'record' | 'text') => {
+          held[kind] = false;
+          gates[kind].splice(0).forEach((r) => r());
+          await settle();
+        },
+      };
+    }
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) await act(async () => void (await sleep(0)));
+    };
+    const unfold = async (id: string) => {
+      await act(async () => void $(`[data-file="${id}"] .attachment-head`)!.click());
+      await settle();
+    };
+    const click = async (sel: string) => {
+      await act(async () => void $(sel)!.click());
+      await settle();
+    };
+    const pickIn = async (scope: string, part: string) => {
+      const w = document.createTreeWalker($(scope)!, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const i = n.textContent!.indexOf(part);
+        if (i < 0) continue;
+        await selectRange([n, i], [n, i + part.length]);
+        return reactionTarget($('.chat'));
+      }
+      throw new Error(`no text with «${part}»`);
+    };
+    /** The highlighted piece, when it stands in the file `id`. */
+    const jumpedTo = (highlighted: Record<string, Range[]>, id: string) => {
+      const range = highlighted['quote-jump']?.[0];
+      return range?.startContainer.parentElement!.closest(`[data-rx-file="${id}"]`) ? range.toString() : undefined;
+    };
+
+    it('takes a piece of the file by its id, counted in the file alone, in a message with a text of its own', async () => {
+      geometry();
+      const { api } = await open(HISTORY);
+      await unfold('plan');
+      const target = await pickIn('.msg-user .attachment-text', 'twice');
+      expect([target?.seq, target?.artifact_id, target?.at, target?.len]).toEqual([1, 'plan', quoteKey('Plan Fire it').length, 5]);
+      const text = await pickIn('.msg-user .msg-text', 'twice');
+      expect([text?.seq, text?.artifact_id, text?.at]).toEqual([1, undefined, quoteKey('Fire it').length]);
+      await select(textNode('Fire it twice.', '.attachment-text'), 8, 13);
+      await act(async () => void press('👍').click());
+      expect(api.input.mock.calls[0][4]).toMatchObject({ seq: 1, artifact_id: 'plan', quote: 'twice' });
+    });
+
+    it('takes a piece of the file of an attachment, of a message from another session and of a reply', async () => {
+      const call = ev('event.tool.call', 4, (e) => (e.payload = { call_id: 'k', tool: 'mcp__hqc__hqc_ask', args_preview: '{"session":"other/one","text":"Plan?"}' }));
+      const reply = ev('event.tool.result', 5, (e) => (e.payload = { call_id: 'k', error: false, result_preview: JSON.stringify({ from: 'other/one', reply: 'Here.', files: [{ name: 'reply.md', artifact_id: 'reply', kind: 'file' }] }) }));
+      const peer = ev('event.peer.message', 3, (e) => (e.payload.artifact_ids = ['peer']));
+      await open([said(1, 'Go'), attached(2, 'own'), peer, call, reply], { own: PLAN, peer: PLAN, reply: PLAN });
+      for (const [id, seq] of [['own', 2], ['peer', 3], ['reply', 5]] as const) {
+        await unfold(id);
+        const target = await pickIn(`[data-file="${id}"] .attachment-text`, 'twice');
+        expect([target?.seq, target?.artifact_id], id).toEqual([seq, id]);
+      }
+    });
+
+    it('keeps the marks of the message\'s text and of its file apart', async () => {
+      await open([...HISTORY, reacted(3, ON_FILE), reacted(4, { ...ON_FILE, emoji: '👎', artifact_id: undefined, quote: 'see the plan', at: quoteKey('Fire it twice').length, len: 10 })]);
+      await unfold('plan');
+      const tints = (sel: string) => [...root.querySelectorAll(`${sel} .rx-tint`)].map((t) => t.textContent);
+      const chips = (sel: string) => [...root.querySelectorAll(`${sel} .rx-chip`)].map((t) => t.textContent);
+      expect(tints('.msg-user .msg-text')).toEqual(['see the plan']);
+      expect(chips('.msg-user .msg-text')).toEqual(['👎']);
+      expect(tints('.attachment-text')).toEqual(['Fire it twice']);
+      expect(chips('.attachment-text')).toEqual(['👍']);
+    });
+
+    for (const waits of ['nothing', 'record', 'text'] as const) {
+      it(`goes from the line of a reaction into the folded card and finds the piece (on its way: ${waits})`, async () => {
+        // The record is asked for as the chat opens, so it is held from before.
+        const made = await open([...HISTORY, reacted(3, ON_FILE)], undefined, waits === 'record' ? waits : undefined);
+        if (waits === 'text') made.hold('text');
+        await click('.rx-frag');
+        if (waits !== 'nothing') {
+          expect(made.highlighted['quote-jump']).toBeUndefined();
+          expect($('.feed-block.is-found')).toBeNull();
+          await made.release(waits);
+        }
+        expect($('.attachment-head')!.getAttribute('aria-expanded')).toBe('true');
+        expect(jumpedTo(made.highlighted, 'plan')).toBe('Fire it twice');
+        expect($('.feed-block.is-found')).toBeNull();
+      });
+    }
+
+    it('takes no reaction where the chat has no input, and still goes to the piece of one', async () => {
+      geometry();
+      const made = await open([...HISTORY, reacted(3, ON_FILE)], undefined, undefined, 'locked_vscode');
+      await click('.rx-frag');
+      expect(jumpedTo(made.highlighted, 'plan')).toBe('Fire it twice');
+      expect(await pickIn('.msg-user .attachment-text', 'twice')).toBeNull();
+    });
+
+    it('ends the jump on the message when the file does not load', async () => {
+      const made = await open([...HISTORY, reacted(3, ON_FILE)], { plan: null });
+      made.hold('text');
+      await click('.rx-frag');
+      expect($('.feed-block.is-found')).toBeNull();
+      await made.release('text');
+      expect($('.attachment-text, .card-attachment .error-text')!.textContent).toContain('HTTP 500');
+      expect($('.feed-block[data-seq="1"]')!.classList.contains('is-found')).toBe(true);
+      // Done: a later render of the chat does not take it up again.
+      $('.feed-block.is-found')!.classList.remove('is-found');
+      await act(async () => made.app.chat('s1').timeline.addPending('op', 'next'));
+      await settle();
+      expect($('.feed-block.is-found')).toBeNull();
+    });
+
+    it('goes from a quote to the piece of a file, unfolding its card', async () => {
+      // The agent wrote the file itself: its text is in the call's arguments too.
+      const wrote = ev('event.tool.call', 1, (e) => (e.payload = { call_id: 'w', tool: 'Write', args_preview: JSON.stringify({ file_path: '/w/plan.md', content: PLAN }) }));
+      const made = await open([wrote, attached(2, 'old'), attached(3, 'plan'), said(4, '> Fire it twice.\n\nWhy?')], {
+        old: 'Nothing here.',
+        plan: PLAN,
+      });
+      await click('.msg-user blockquote.msg-quote');
+      expect($('[data-file="plan"] .attachment-head')!.getAttribute('aria-expanded')).toBe('true');
+      expect($('[data-file="old"] .attachment-head')!.getAttribute('aria-expanded')).toBe('false');
+      expect(jumpedTo(made.highlighted, 'plan')).toBe('Fire it twice');
     });
   });
 

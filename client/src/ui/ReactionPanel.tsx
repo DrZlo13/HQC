@@ -170,7 +170,7 @@ export function ReactionPanel({
           title={meaning}
           aria-label={meaning}
           onClick={() => {
-            react({ emoji, meaning, quiet, seq: target.seq, quote: target.quote, at: target.at, len: target.len });
+            react({ emoji, meaning, quiet, seq: target.seq, artifact_id: target.artifact_id, quote: target.quote, at: target.at, len: target.len });
             setTarget(null);
             // The selection goes only after the chat has rendered the piece tinted (Preact renders in a
             // microtask, a timer runs after it): WebKit on a Mac, its selection cleared and then, before

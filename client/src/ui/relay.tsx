@@ -112,12 +112,12 @@ function PeerLink({ target, label, actions }: { target: string; label?: string; 
   return <span class="relay-peer mono">{label ?? target}</span>;
 }
 
-function Files({ ids, actions }: { ids: string[]; actions: ChatActions }) {
+function Files({ ids, seq, actions }: { ids: string[]; seq?: number; actions: ChatActions }) {
   if (!ids.length) return null;
   return (
     <div class="relay-files">
       {ids.map((id) => (
-        <AttachmentView key={id} id={id} actions={actions} />
+        <AttachmentView key={id} id={id} seq={seq} actions={actions} />
       ))}
     </div>
   );
@@ -176,7 +176,7 @@ export function PeerMessageBlock({ event, actions, queued }: { event: EventOf<'p
       {({ tail }) => (
         <>
           <Markdown class="text" text={p.text} tail={tail} marks={marks} rxText={event.seq} />
-          <Files ids={p.artifact_ids} actions={actions} />
+          <Files ids={p.artifact_ids} seq={event.seq} actions={actions} />
         </>
       )}
     </Relay>
@@ -271,6 +271,7 @@ export function ReplyToBlock({ block, actions }: { block: Extract<Block, { kind:
                   kind={f.payload.kind}
                   name={f.payload.name}
                   caption={f.payload.caption}
+                  seq={f.seq}
                   actions={actions}
                 />
               ))}
@@ -324,7 +325,7 @@ function JoinedSend({
         rxText={call.seq}
         rxHolder={takesReactions(actions, call.seq)}
       />
-      {msg ? <Files ids={msg.payload.artifact_ids} actions={actions} /> : <FileNames names={args.files} />}
+      {msg ? <Files ids={msg.payload.artifact_ids} seq={call.seq} actions={actions} /> : <FileNames names={args.files} />}
     </>
   );
 }
@@ -364,7 +365,7 @@ export function SentBlock({ block, actions }: { block: Extract<Block, { kind: 's
       {({ tail }) => (
         <>
           <Markdown class="text" text={text} tail={tail} marks={ownMarks(actions, call.seq)} rxText={call.seq} />
-          {msg ? <Files ids={msg.payload.artifact_ids} actions={actions} /> : <FileNames names={args.files} />}
+          {msg ? <Files ids={msg.payload.artifact_ids} seq={call.seq} actions={actions} /> : <FileNames names={args.files} />}
           {/* An ask fails also after its question was delivered (a timeout, a lost turn), so
               its error says no reply came, which is as true of one refused before it left. */}
           {failed && (
@@ -407,7 +408,7 @@ export function ReplyFromBlock({ block, actions }: { block: Extract<Block, { kin
           {res.files.length > 0 && (
             <div class="relay-files">
               {res.files.map((f, i) => (
-                <ReplyFileView key={i} file={f} actions={actions} />
+                <ReplyFileView key={i} file={f} seq={seq} actions={actions} />
               ))}
             </div>
           )}
@@ -417,9 +418,9 @@ export function ReplyFromBlock({ block, actions }: { block: Extract<Block, { kin
   );
 }
 
-function ReplyFileView({ file: f, actions }: { file: ReplyFile; actions: ChatActions }) {
+function ReplyFileView({ file: f, seq, actions }: { file: ReplyFile; seq?: number; actions: ChatActions }) {
   if (f.artifact_id && !f.error)
-    return <AttachmentView id={f.artifact_id} kind={kindOf(f.kind)} name={f.name} caption={f.path} actions={actions} />;
+    return <AttachmentView id={f.artifact_id} kind={kindOf(f.kind)} name={f.name} caption={f.path} seq={seq} actions={actions} />;
   return (
     <div class="relay-file">
       <span class="mono">{f.name}</span>

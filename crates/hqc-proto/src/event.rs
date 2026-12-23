@@ -67,13 +67,14 @@ pub struct Reaction {
     /// Whether it goes without a turn, set by the hub as `meaning` is.
     #[serde(default)]
     pub quiet: bool,
-    /// The `seq` of the event the piece is in: an `agent.message`, an `agent.thinking`, or the end
-    /// of a subagent (a `system task_notification`, or the `tool.result` of an `Agent` or `Task`
-    /// call).
+    /// The `seq` of the event the piece is in: any event of the feed.
     pub seq: u64,
+    /// The file of the event `seq` whose text the piece is in; absent: the event's own text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<Uuid>,
     /// The selected text, as Quote takes it.
     pub quote: String,
-    /// Letters and digits in the message before the piece.
+    /// Letters and digits in that text before the piece.
     pub at: u32,
     /// Letters and digits in the piece, counted as `at` is.
     pub len: u32,

@@ -1071,7 +1071,7 @@ describe('rendering attachments', () => {
     await act(async () => el.querySelector<HTMLButtonElement>('.attachment-image')!.click());
     expect(viewArtifact).toHaveBeenLastCalledWith({ id: 'img', name: 'screen.png', kind: 'image' });
     const open = (name: string) =>
-      [...el.querySelectorAll('.card-attachment')].find((c) => c.textContent!.includes(name))!.querySelector<HTMLButtonElement>('button')!;
+      [...el.querySelectorAll('.card-attachment')].find((c) => c.textContent!.includes(name))!.querySelector<HTMLButtonElement>('.actions button')!;
     for (const m of metas.slice(1, 4)) {
       await act(async () => open(m.name).click());
       expect(viewArtifact).toHaveBeenLastCalledWith({ id: m.id, name: m.name, kind: 'markdown' });
@@ -1096,7 +1096,7 @@ describe('rendering attachments', () => {
       }),
     ];
     const buttons = (el: HTMLElement, name: string) =>
-      [...[...el.querySelectorAll('.card-attachment')].find((c) => c.textContent!.includes(name))!.querySelectorAll('button')].map(
+      [...[...el.querySelectorAll('.card-attachment')].find((c) => c.textContent!.includes(name))!.querySelectorAll('.actions button')].map(
         (b) => b.textContent,
       );
     const viewArtifact = vi.fn();
@@ -1108,13 +1108,80 @@ describe('rendering attachments', () => {
     // Over 2 MB a Markdown file is only downloaded, as a text is.
     expect(buttons(el, 'big.md')).toEqual(['Download']);
     expect(buttons(el, 'data.bin')).toEqual(['Download']);
-    await act(async () => el.querySelector<HTMLButtonElement>('.card-attachment button')!.click());
+    await act(async () => el.querySelector<HTMLButtonElement>('.card-attachment .actions button')!.click());
     expect(viewArtifact).toHaveBeenLastCalledWith({ id: 'pitch', name: 'pitch.md', kind: 'markdown' });
     // Without the viewer a new tab would only download it.
     const plain = chatWith(events, new ArtifactStore(fakeSource(metas) as never));
     await flush();
     await flush();
     expect(buttons(plain.el, 'pitch.md')).toEqual(['Download']);
+  });
+
+  it('a Markdown file\'s card unfolds to its text and folds; nothing is downloaded while it is folded', async () => {
+    const metas = [meta('plan', 'file', 'plan.md'), meta('txt', 'file', 'notes.txt'), meta('big', 'file', 'big.md', MAX_INLINE_TEXT + 1)];
+    const fetchImpl = vi.fn(async () => new Response('# Plan\n\nFire it\ntwice.'));
+    const store = new ArtifactStore(fakeSource(metas) as never, fetchImpl as never);
+    const { el } = chatWith(
+      [
+        ev('event.user.message', (e) => {
+          e.seq = 1;
+          e.payload = { text: 'Files', artifact_ids: metas.map((m) => m.id) };
+        }),
+      ],
+      store,
+    );
+    await settle();
+    const card = (id: string) => el.querySelector<HTMLElement>(`[data-file="${id}"]`)!;
+    const head = card('plan').querySelector<HTMLButtonElement>('button.attachment-head')!;
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    expect(head.textContent).toBe('plan.md file · 10 B');
+    expect(head.querySelector('.chevron svg')).not.toBeNull();
+    // A text that is not Markdown, and a Markdown file too large for the feed, do not unfold.
+    for (const id of ['txt', 'big']) {
+      expect(card(id).querySelector('.card-title'), id).not.toBeNull();
+      expect(card(id).querySelector('[aria-expanded]'), id).toBeNull();
+    }
+    expect(card('plan').querySelector('.md')).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await act(async () => head.click());
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    expect(card('plan').getAttribute('aria-busy')).toBe('true');
+    expect(card('plan').querySelector('.loading')!.textContent).toBe('Loading…');
+    await settle();
+    expect(card('plan').getAttribute('aria-busy')).toBeNull();
+    expect(card('plan').querySelector('.attachment-text h1')!.textContent).toBe('Plan');
+    // Lines wrapped by the file's author flow; in a message they would stay lines.
+    expect(card('plan').querySelector('.attachment-text p')!.innerHTML).toBe('Fire it twice.');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await act(async () => head.click());
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    expect(card('plan').querySelector('.md')).toBeNull();
+  });
+
+  it('an unfolded text that fails to load says why, and loads anew when unfolded again', async () => {
+    const fetchImpl = vi.fn(async () => new Response('x', { status: 500 }));
+    const store = new ArtifactStore(fakeSource([meta('plan', 'file', 'plan.md')]) as never, fetchImpl as never);
+    const { el } = chatWith(
+      [
+        ev('event.user.message', (e) => {
+          e.seq = 1;
+          e.payload = { text: '', artifact_ids: ['plan'] };
+        }),
+      ],
+      store,
+    );
+    await settle();
+    const head = el.querySelector<HTMLButtonElement>('.attachment-head')!;
+    await act(async () => head.click());
+    await settle();
+    expect(el.querySelector('.card-attachment .error-text')!.textContent).toBe('The document failed to load: HTTP 500');
+    expect(el.querySelector('[data-file]')!.getAttribute('aria-busy')).toBeNull();
+    await act(async () => head.click());
+    fetchImpl.mockImplementation(async () => new Response('Fire it twice.'));
+    await act(async () => head.click());
+    expect(el.querySelector('.card-attachment .error-text')).toBeNull();
+    await settle();
+    expect(el.querySelector('.attachment-text')!.textContent).toBe('Fire it twice.');
   });
 
   it('without a store an attachment is a card from the event alone', () => {

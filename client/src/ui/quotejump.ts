@@ -1,9 +1,11 @@
 // A click on a quote in the owner's message takes the chat back to the text it quotes, as in
 // Telegram: the source is looked for in the session's events (the feed renders only part of
-// them), then in the DOM of its block.
+// them) and in their Markdown files, then in the DOM of its block.
 
+import type { ArtifactStore } from '../artifacts';
 import type { HqcEvent } from '../proto';
 import { handoverRequest, type Timeline } from '../timeline';
+import { unfolds } from './attachments';
 import { askResult, besideImages, callArgs, foregroundEnd, hqcTool, peerArgs } from './feed';
 import { keyChars, placeInTexts, quoteKey } from './keychars';
 import { KEY_LEFT_OUT } from './reactions';
@@ -23,6 +25,8 @@ export interface QuoteKeys {
    *  walk of `KEY_LEFT_OUT`), by the rule of `placeInTexts`; the first occurrence of `full` would
    *  be the wrong one when the quote is in the text more than once. */
   piece?: { at: number; len: number };
+  /** The file of the event whose text the quote is in; absent: the event's own text. */
+  file?: string;
 }
 
 /** A click on a quote: what it quotes and the event of the message that quotes (the source is
@@ -123,18 +127,86 @@ function stringValues(argsPreview: string | undefined): string[] {
   return Object.values(callArgs(argsPreview ?? '')).filter((v): v is string => typeof v === 'string');
 }
 
-/** The `seq` of the event a quote comes from: the newest before `before` whose text holds the
- *  whole quote, else the newest that holds its first paragraph. */
-export function findQuoteSource(events: readonly HqcEvent[], t: Pick<Timeline, 'callFor'>, keys: QuoteKeys, before?: number): number | undefined {
-  let firstHit: number | undefined;
+/** The `seq` of the newest event before `before` whose text holds `key`. */
+export function findQuoteSource(events: readonly HqcEvent[], t: Pick<Timeline, 'callFor'>, key: string, before?: number): number | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (before !== undefined && e.seq! >= before) continue;
-    const key = eventKey(e, t);
-    if (key.includes(keys.full)) return e.seq;
-    if (keys.first && firstHit === undefined && key.includes(keys.first)) firstHit = e.seq;
+    if ((before === undefined || e.seq! < before) && eventKey(e, t).includes(key)) return e.seq;
   }
-  return firstHit;
+  return undefined;
+}
+
+/** The files of an event of this session that the feed draws as its cards: of a reply to
+ *  `hqc_ask`, those that arrived. */
+function eventFiles(e: HqcEvent, t: Pick<Timeline, 'callFor'>): string[] {
+  switch (e.type) {
+    case 'attachment':
+      return [e.payload.artifact_id];
+    case 'user.message':
+    case 'peer.message':
+      return e.payload.artifact_ids;
+    case 'tool.result': {
+      const call = t.callFor(e.payload.call_id);
+      if (!call || hqcTool(call.payload.tool) !== 'ask') return [];
+      return askResult(e).files.flatMap((f) => (f.artifact_id && !f.error ? [f.artifact_id] : []));
+    }
+    default:
+      return [];
+  }
+}
+
+/** Of `files`, those whose cards unfold; not one whose record does not load. */
+async function unfolding<F extends { file: string }>(store: ArtifactStore, files: readonly F[]): Promise<F[]> {
+  const does = await Promise.all(files.map((f) => store.meta(f.file).then(unfolds, () => false)));
+  return files.filter((_, i) => does[i]);
+}
+
+/** The key the Markdown file `id` is compared by, as `eventKey` compares a Markdown text; none
+ *  for one that does not load. */
+const fileKey = (store: ArtifactStore, id: string): Promise<string | undefined> =>
+  store.text(id).then(
+    (text) => quoteKey(stripMarkdown(text)),
+    () => undefined,
+  );
+
+/** Whether the event is shown as what a call was given or gave back, not as a message. */
+const isRaw = (e: HqcEvent, t: Pick<Timeline, 'callFor'>) =>
+  e.type === 'approval.request' || e.type === 'approval.handover' || ((e.type === 'tool.call' || e.type === 'tool.result') && !eventText(e, t).markdown);
+
+/** Where a quote comes from: the newest event before `before` whose text, or a Markdown file of
+ *  which (`file`), holds the whole quote, else its first paragraph. A message that has the whole
+ *  quote is the answer at once. The files are read when a call has it or nothing does: the
+ *  arguments and the output of a call hold a file's text when the agent wrote the file or read
+ *  it, so a file goes before a call whichever is newer. They are read newest first, one at a
+ *  time, until one has the whole quote; those older than a message that has it are not read. */
+export async function findQuote(
+  events: readonly HqcEvent[],
+  t: Pick<Timeline, 'callFor'>,
+  keys: QuoteKeys,
+  store: ArtifactStore,
+  before?: number,
+): Promise<{ seq: number; file?: string } | undefined> {
+  const newest = (key: string) => {
+    const text = findQuoteSource(events, t, key, before);
+    const said = text === undefined ? undefined : findQuoteSource(events.filter((e) => !isRaw(e, t)), t, key, before);
+    return { text, said };
+  };
+  const { text, said = -1 } = newest(keys.full);
+  if (text === said) return { seq: said };
+  const files = events
+    .filter((e) => (before === undefined || e.seq! < before) && e.seq! > said)
+    .reverse()
+    .flatMap((e) => eventFiles(e, t).map((file) => ({ seq: e.seq!, file })));
+  let leadFile: (typeof files)[number] | undefined;
+  for (const f of await unfolding(store, files)) {
+    const key = await fileKey(store, f.file);
+    if (key?.includes(keys.full)) return f;
+    if (keys.first && key?.includes(keys.first)) leadFile ??= f;
+  }
+  if (text !== undefined) return { seq: text };
+  const lead = keys.first ? newest(keys.first) : undefined;
+  if (leadFile && leadFile.seq > (lead?.said ?? -1)) return leadFile;
+  return lead?.text === undefined ? undefined : { seq: lead.text };
 }
 
 /** The `seq` of the oldest event after `after` whose text holds the quote (whole or its first
@@ -188,16 +260,20 @@ function keyedText(root: HTMLElement, skip: (el: Element) => boolean): { chars: 
  *  message that quoted the same text has it in its own text, not in its quote). A reaction's piece
  *  (`keys.piece`) of the event `seq` is looked for in that event's text (`data-rx-text`) alone: the
  *  block may hold more (the head of a card, the text of other events of a folded run); the
- *  several texts it has are one run of letters and digits. */
+ *  several texts it has are one run of letters and digits. A text of a file of the event
+ *  (`keys.file`) is looked for in that file's alone, and a piece of the event's own text in no
+ *  file's. */
 function quoteRange(block: HTMLElement, keys: QuoteKeys, seq?: number): Range | undefined {
-  // The texts the key is looked for in, and their letters and digits as one run.
-  let texts: ReturnType<typeof keyedText>[];
-  if (keys.piece && seq !== undefined) {
-    // The event's texts are one run, as `reactionTarget` counts them.
-    const roots = [...block.querySelectorAll<HTMLElement>(`[data-rx-text="${seq}"]`)];
+  let roots = [block];
+  if (keys.file !== undefined || (keys.piece && seq !== undefined)) {
+    const text = keys.file === undefined ? `[data-rx-text="${seq}"]` : '[data-rx-file]';
+    roots = [...block.querySelectorAll<HTMLElement>(text)].filter((r) => r.dataset.rxFile === keys.file);
     if (!roots.length) return undefined;
-    texts = roots.map((r) => keyedText(r, (n) => n.matches(KEY_LEFT_OUT)));
-  } else texts = [keyedText(block, keys.piece ? (n) => n.matches(KEY_LEFT_OUT) : (n) => n.matches(LEFT_OUT) || n.matches('.msg-quote'))];
+  }
+  const skip = keys.piece ? KEY_LEFT_OUT : `${LEFT_OUT}, .msg-quote`;
+  // The texts the key is looked for in, and their letters and digits as one run, as
+  // `reactionTarget` counts them.
+  const texts = roots.map((r) => keyedText(r, (n) => n.matches(skip)));
   const chars = texts.flatMap((t) => t.chars);
   const all = texts.map((t) => t.all).join('');
   const found: [number, number][] = [];
@@ -230,7 +306,7 @@ let fading: ReturnType<typeof setTimeout> | undefined;
 /** Shows the quoted text in `block`: opens the folds it is in, centres it in `scroller` (top
  *  aligned when it is taller) and highlights exactly it for a moment. False when it cannot: the
  *  text is not in the DOM (a fold that does not render its body), or the browser has no custom
- *  highlights. `seq`: the event a reaction's piece is in. */
+ *  highlights. `seq`: the event a reaction's piece or a file's text is in. */
 export function showQuote(block: HTMLElement, scroller: HTMLElement, keys: QuoteKeys, seq?: number): boolean {
   const registry = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS?.highlights;
   const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
@@ -248,10 +324,24 @@ export function showQuote(block: HTMLElement, scroller: HTMLElement, keys: Quote
   return true;
 }
 
-/** Opens the first fold of `block` that does not keep its body in the DOM while closed (a run of
- *  calls, a subagent's end card), for a piece of text inside it. False when none is closed. */
-export function openFold(block: HTMLElement): boolean {
-  const head = block.querySelector<HTMLElement>('.tool-group-head[aria-expanded="false"], .subagent-head[aria-expanded="false"]');
+/** The card of the file `file` in `block`. */
+function fileCard(block: HTMLElement, file: string): HTMLElement | undefined {
+  return [...block.querySelectorAll<HTMLElement>('[data-file]')].find((c) => c.dataset.file === file);
+}
+
+/** Whether the record or the text of the card of `file` in `block` is on its way. */
+export function fileBusy(block: HTMLElement, file: string): boolean {
+  return fileCard(block, file)?.getAttribute('aria-busy') === 'true';
+}
+
+/** Opens a fold of `block` that does not keep its body in the DOM while closed, for a piece of
+ *  text inside it: the card of `file` when the block holds it, else the first closed run of calls
+ *  or end card. False when none is closed. */
+export function openFold(block: HTMLElement, file?: string): boolean {
+  const card = file === undefined ? undefined : fileCard(block, file);
+  const head = card
+    ? card.querySelector<HTMLElement>('.attachment-head[aria-expanded="false"]')
+    : block.querySelector<HTMLElement>('.tool-group-head[aria-expanded="false"], .subagent-head[aria-expanded="false"]');
   head?.click();
   return !!head;
 }

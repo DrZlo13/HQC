@@ -3979,7 +3979,7 @@ describe('a new session', () => {
       });
     const versions = () => [...root.querySelectorAll('.ctx-flyout .menu-item')].map((b) => b.textContent);
     await hover('.ctx-menu .btn-model-opus');
-    expect(versions()).toEqual(['Opus 5.5', 'Opus 5', 'Opus 4.8', 'Opus 4.7', 'Opus 4.6']);
+    expect(versions()).toEqual(['Opus 5.6', 'Opus 5.5', 'Opus 5', 'Opus 4.8', 'Opus 4.7', 'Opus 4.6']);
     await click(root.querySelector('.ctx-flyout .btn-model-claude-opus-4-8'));
     expect(root.querySelector('.ctx-menu')).toBeNull();
     expect(chips()[3]).toBe('Model: Opus 4.8');

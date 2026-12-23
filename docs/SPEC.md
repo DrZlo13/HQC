@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.374, 2026-12-21. Status: the architecture agreed after six reviews and a survey of
+Version 0.375, 2026-12-21. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -11878,6 +11878,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.374 → 0.375 (Opus 5.6 and Sonnet 5.6 in the model menus)
+§6 client layout: the versions of the model menus have Opus 5.6 (`claude-opus-5-6`) and Sonnet 5.6
+(`claude-sonnet-5-6`) first of their families; checked on 2026-12-21 to answer as themselves on a
+subscription, also with a Claude Code older than them (2.1.304 to 2.1.346). One that old may take
+their context window for 200k (2.1.304, 2.1.312 and 2.1.318 do; 2.1.346 counts 1M). The `opus` and
+`sonnet` aliases are resolved by the worker's Claude Code: on a subscription to 5.6 since 2.1.354
+(its changelog; on Enterprise once an admin allows it), `opus` to 5.5 in the versions checked.
 ### 0.373 → 0.374 (a session whose background work is all muted is Idle)
 Owner's request: turning the long-run notes off for a background command or subagent (the bell on
 its row, 0.362) should also stop the session from showing as Running because of it. §3, §5.4, §6:
@@ -15040,9 +15047,9 @@ migration.
 Claude Code's own catalog of models (`initialize`, 2.1.312) gives a subscription only its
 default and the aliases, so a version could only be typed. §6 client layout: the model menus
 (the chat's "More", the new session's model chip) list, after the aliases, the versions a
-subscription answers as themselves, newest first per family: Opus 5.5, 5, 4.8, 4.7 and 4.6,
-Sonnet 5.5, 5 and 4.6, Haiku 5.5 and 4.5, Fable 5.2 (since 0.184), 5.1 and 5 (`claude-opus-4-1` is
-left out: it is served by Opus 5.5); a session on one of them shows it chosen, not as a typed name. §4: the
+subscription answers as themselves, newest first per family: Opus 5.6 (since 0.375), 5.5, 5, 4.8,
+4.7 and 4.6, Sonnet 5.6 (since 0.375), 5.5, 5 and 4.6, Haiku 5.5 and 4.5, Fable 5.2 (since 0.184),
+5.1 and 5 (`claude-opus-4-1` is left out: it is served by Opus 5.5); a session on one of them shows it chosen, not as a typed name. §4: the
 runtime's reply to a model refusal is `agent.message` with `refusal: true` beside `runtime`;
 §8.1 and the mirror (§9) take it from `message.stop_reason: "refusal"` of the CLI's synthetic
 reply. The client offers "Switch model" under such a line while no message of the user stands

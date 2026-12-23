@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.386, 2026-12-23. Status: the architecture agreed after six reviews and a survey of
+Version 0.387, 2026-12-23. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3912,12 +3912,16 @@ wipes the secret; the text written stays. The microphone is off while it is open
 lives only in the key mode while it is open: never in the draft, the feed, `localStorage` or
 `sessionStorage`. A secret the
 agent shares (`system secret_shared`, §4) is a card in the feed: "The agent shares a secret:
-<name>", its purpose and Copy. The click fetches the value (§6) and writes it to the clipboard,
+<name>", its purpose, a mask of eight dots in place of the value, Copy and Show. Show (since
+0.387) fetches the value (§6) and puts it in place of the mask, Hide brings the mask back; a quote of a selection that runs across the card leaves the value
+out. Copy
+fetches the value and writes it to the clipboard,
 with a `ClipboardItem` of the promise of the request where the browser has one (so the click's
 permission lasts across the request in Safari), else when it arrives; "Copied" for a moment,
 "Not on the hub for this chat: the hub restarted, or this chat is a copy" on `404` (a copy of the
 session, §6 `POST /api/sessions/{id}/fork`, carries the card, the value stays with the source),
-another error as it is. The value is in no state, storage or the history kept on the device (§6).
+another error as it is, for Show too. The value is in the card's state only while it is shown, and in
+no storage or the history kept on the device (§6).
 The hub's
 `hqc_secret` card (`approval.request` with `tool: hqc_secret` and `secret`) shows "The agent
 asks for a secret / an ssh key: <name>", the agent's purpose and a password field, or for an ssh
@@ -5695,8 +5699,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   with a command into `$HQC_SECRETS/<name>`, uses it as `"$(cat …)"`, never prints it, then calls
   this. The worker reads the file (`secret.put {kind: share}`, §5.3) and the hub keeps the value
   in memory under a new id until it restarts; the feed gets `system secret_shared` (§4) with the
-  id, the name and `purpose` (one line of 1 to 300 characters), the client a card with a Copy
-  button that fetches the value (§6). The result is `{name, note}`: the value is never in an
+  id, the name and `purpose` (one line of 1 to 300 characters), the client a card whose Copy and
+  Show buttons fetch the value (§6). The result is `{name, note}`: the value is never in an
   event, a row, a log line or the answer to the agent. No card of the owner's to answer: the agent
   shows the owner what it made, it gains nothing but what the owner pastes unseen, so a value with
   a C0 control character other than `\n` and `\t` is refused (an escape sequence would act in a
@@ -10510,7 +10514,7 @@ at the top of `worker.toml` (off by default; the hub cannot turn it on) lets the
 running agent a secret or an ssh key from the chat (`secret.put`, §5.3, §6) and the agent ask for
 one (`hqc_secret`), make a key (`hqc_ssh_keygen`, §7) or hand the owner a secret it made
 (`hqc_share_secret`: the worker reads the agent's file `$HQC_SECRETS/<name>` and the value goes to
-the owner's clipboard through the hub's memory, not through the model), in a session that runs
+the owner's card, for its Copy and Show, through the hub's memory, not through the model), in a session that runs
 Claude Code. The value goes to the agent's process, not to the
 model: a secret is the file `$HQC_SECRETS/<name>` (0600) in `$HQC_HOME/secrets/<id>/` (0700),
 made when the process starts and removed when it ends (stop, idle stop, restart, crash; a worker
@@ -11888,6 +11892,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.386 → 0.387 (the card of a shared secret shows its value)
+§6: the card of `hqc_share_secret` had Copy alone, so a password to type on another device or to
+read out had to be pasted somewhere first. The card now has a mask in place of the value and
+Show, which fetches the value by the same route as Copy and puts it there until Hide or until the
+chat is left. Client only.
+
 ### 0.385 → 0.386 (the stop phrase sends at once)
 §6: the stop phrase stopped the dictation as Send does, and the field went at the hub's `done`, once
 the recognizer had transcribed all the audio, the speech after the phrase too; that text was then

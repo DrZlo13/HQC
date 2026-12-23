@@ -18,6 +18,7 @@ import { Chat } from '../src/ui/Chat';
 import { RequestsScreen } from '../src/ui/requests';
 import { RulesScreen } from '../src/ui/Rules';
 import { keyIsEncrypted } from '../src/ui/secrets';
+import { selectedText } from '../src/ui/selection';
 import type { HubSocket } from '../src/ws';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
@@ -1087,7 +1088,8 @@ describe('the workspace’s ssh keys', () => {
 });
 
 // SPEC 0.346: the card of a secret the agent made with `hqc_share_secret`. The value is
-// fetched at the click and goes to the clipboard; the event, the DOM and the storage never hold it.
+// fetched at the click of Copy or Show; the event and the storage never hold it, the DOM only
+// between Show and Hide.
 describe('a secret the agent shares', () => {
   const VALUE = 'q7Jb2mVx0sT1lKcE4uHq9Zp8';
   let writeText: ReturnType<typeof vi.fn>;
@@ -1217,9 +1219,66 @@ describe('a secret the agent shares', () => {
     expect($('.secret-shared')!.textContent).toContain('hub is down');
   });
 
-  it('has no Copy where the session cannot be read', () => {
+  it('shows the value at Show and masks it again at Hide', async () => {
+    const actions = show();
+    const value = () => $('.secret-shared pre')!.textContent;
+    const mask = value();
+    expect(mask).toMatch(/^•+$/);
+    await act(async () => buttonByText('Show')!.click());
+    await flush();
+    expect(actions.sharedSecret).toHaveBeenCalledWith('0199f3a2-7c10-7000-8000-000000000134');
+    expect(value()).toBe(VALUE);
+    nowhere(VALUE);
+    await act(async () => buttonByText('Hide')!.click());
+    expect(value()).toBe(mask);
+    expect(root.textContent).not.toContain(VALUE);
+    expect(buttonByText('Show')).toBeDefined();
+  });
+
+  it('says why Show got no value, and drops the reason once it has one', async () => {
+    const sharedSecret = vi.fn(async () => VALUE);
+    sharedSecret.mockRejectedValueOnce(new ApiError(404, 'not found'));
+    show({ sharedSecret });
+    await act(async () => buttonByText('Show')!.click());
+    await flush();
+    expect($('.secret-shared')!.textContent).toContain('Not on the hub for this chat');
+    expect(buttonByText('Hide')).toBeUndefined();
+    await act(async () => buttonByText('Show')!.click());
+    await flush();
+    expect($('.secret-shared pre')!.textContent).toBe(VALUE);
+    expect($('.secret-shared .error-text')).toBeNull();
+  });
+
+  it('sends one request for two presses of Show, so the value stays hidden after Hide', async () => {
+    const answers: ((v: string) => void)[] = [];
+    const actions = show({ sharedSecret: vi.fn(() => new Promise<string>((r) => answers.push(r))) });
+    await act(async () => buttonByText('Show')!.click());
+    await act(async () => buttonByText('Show')!.click());
+    expect(actions.sharedSecret).toHaveBeenCalledTimes(1);
+    await act(async () => answers[0](VALUE));
+    await flush();
+    await act(async () => buttonByText('Hide')!.click());
+    expect(root.textContent).not.toContain(VALUE);
+    // The next Show asks again.
+    await act(async () => buttonByText('Show')!.click());
+    expect(actions.sharedSecret).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the shown value out of a quote that runs across the card', async () => {
+    show();
+    await act(async () => buttonByText('Show')!.click());
+    await flush();
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    const quoted = selectedText(root, range);
+    expect(quoted).toContain('the password of the new database user');
+    expect(quoted).not.toContain(VALUE);
+  });
+
+  it('has no Copy and no Show where the session cannot be read', () => {
     show({ sharedSecret: undefined });
     expect(buttonByText('Copy')).toBeUndefined();
+    expect(buttonByText('Show')).toBeUndefined();
     expect($('.secret-shared')!.textContent).toContain('db_pass');
   });
 });

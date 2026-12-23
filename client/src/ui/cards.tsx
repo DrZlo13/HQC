@@ -200,8 +200,8 @@ export interface ChatActions {
   /** Gives the secret an agent's `hqc_secret` asks for (SPEC 0.147); absent where it cannot
    *  be given (the session's worker does not take secrets). */
   giveSecret?(requestId: string, f: SecretFields): Promise<void>;
-  /** The value of a secret the agent shared (SPEC 0.346), fetched at the click of its Copy
-   *  button; absent in a worker's service session, which has no agent of the user's. */
+  /** The value of a secret the agent shared (SPEC 0.346), fetched at the click of its Copy or
+   *  Show button; absent in a worker's service session, which has no agent of the user's. */
   sharedSecret?(secretId: string): Promise<string>;
   /** The offer of another model under a refusal of the model (SPEC 0.168): absent where the
    *  chat header has no model pill to switch (a room, the service session, an archived one),
@@ -799,7 +799,7 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
     );
   }
   if (p.code === 'goal' && p.goal) return <GoalLine text={p.text} goal={p.goal} seq={event.seq} actions={actions} />;
-  if (p.code === 'secret_shared' && p.shared_secret) return <SharedSecretCard secret={p.shared_secret} copy={actions.sharedSecret} />;
+  if (p.code === 'secret_shared' && p.shared_secret) return <SharedSecretCard secret={p.shared_secret} read={actions.sharedSecret} />;
   const caption = SYSTEM_CODE_LABELS[p.code];
   const warning = SYSTEM_WARNING_CODES.has(p.code);
   const rx = reactable(actions, event.seq);

@@ -566,18 +566,14 @@ impl Session<'_> {
                     _ => {}
                 }
             }
-            // The daemon went away: the open calls fail, the next call reconnects.
-            alive_r.store(false, Ordering::SeqCst);
-            for (_, tx) in w.lock().unwrap().drain() {
-                let _ = tx.send(Err(unavailable(
-                    "the connection to the hqc worker daemon was lost".into(),
-                )));
-            }
+            lost(&alive_r, &w);
         });
         // When the session lets go of the daemon (stdin ended), the connection closes whole, so
         // that the daemon sees the end and cancels the open calls (`eof`). Dropping a write half
         // of `tokio::io::split` closes nothing while the reader holds the other half, and a
-        // named pipe has no half-close: the reader goes too.
+        // named pipe has no half-close: the reader goes too. Its cleanup is done here then, also
+        // when a write fails with calls open.
+        let (w, alive_r) = (waiting.clone(), alive.clone());
         tokio::spawn(async move {
             while let Some(m) = rx.recv().await {
                 let mut line = serde_json::to_vec(&m).expect("daemon messages serialize");
@@ -588,9 +584,21 @@ impl Session<'_> {
             }
             let _ = wr.shutdown().await;
             reader.abort();
+            lost(&alive_r, &w);
         });
         self.daemon = Some(Daemon { tx, waiting, alive });
         Ok(())
+    }
+}
+
+/// The daemon connection is gone: the open calls fail, the next call reconnects.
+fn lost(alive: &AtomicBool, waiting: &Waiting) {
+    alive.store(false, Ordering::SeqCst);
+    for (_, tx) in waiting.lock().unwrap().drain() {
+        let _ = tx.send(Err(McpError::new(
+            error_code::UNAVAILABLE,
+            "the connection to the hqc worker daemon was lost",
+        )));
     }
 }
 

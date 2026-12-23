@@ -955,7 +955,7 @@ export function Chat({
   const lead = room
     ? members.flatMap((m, i) =>
         activityShown(m.state, memberChats[i].timeline)
-          ? [<ActivityLine key={m.id} state={m.state} timeline={memberChats[i].timeline} name={m.title || m.slug} />]
+          ? [<ActivityLine key={m.id} state={m.state} timeline={memberChats[i].timeline} runtime={m.runtime} name={m.title || m.slug} />]
           : [],
       )
     : !system && activityShown(answeredState, t)
@@ -964,6 +964,7 @@ export function Chat({
             key="main"
             state={answeredState}
             timeline={t}
+            runtime={info?.runtime}
             root={path}
             foreground={info?.foreground_calls}
             activity={info?.activity}

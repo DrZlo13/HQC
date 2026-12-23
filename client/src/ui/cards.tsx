@@ -511,6 +511,7 @@ export function activityShown(state: SessionState, timeline: Timeline): boolean 
 export function ActivityLine({
   state,
   timeline,
+  runtime,
   name,
   now,
   root,
@@ -521,6 +522,8 @@ export function ActivityLine({
 }: {
   state: SessionState;
   timeline: Timeline;
+  /** The session's runtime; absent: Claude Code. */
+  runtime?: string;
   name?: string;
   /** The title of the approver session `id`, for "Waiting for <title>"; its address without it
    *  (SPEC 0.300). */
@@ -532,8 +535,10 @@ export function ActivityLine({
   activity?: Activity;
   onBackground?: (callId: string) => void;
 }) {
-  const call = state === 'running' ? timeline.runningCall() : undefined;
+  const inOrder = !runtime || runtime === 'claude_code';
+  const call = state === 'running' ? timeline.runningCall(inOrder) : undefined;
   const t = useNow(1000, !!call, now);
+  const ran = call ? t - timeline.runSince(call, inOrder) : 0;
   // Input waits while the agent is busy before it takes it: Claude Code echoes an input only
   // after the auto-compaction it runs first, so no turn is open yet (SPEC §17.1). The row then
   // says what the agent does, as a running one.
@@ -556,9 +561,9 @@ export function ActivityLine({
         <span class="live-agents-lead">Waiting for {approverTitle?.(approver.session_id) || approver.address}</span>
       </>
     );
-  } else if (call && t - timeline.runSince(call) >= CALL_SHOWN_AFTER_MS) {
+  } else if (call && ran >= CALL_SHOWN_AFTER_MS) {
     const asked = askTarget(call.payload.tool, call.payload.args_preview);
-    right = elapsed(t - Date.parse(call.ts));
+    right = elapsed(ran);
     if (asked !== undefined) {
       // `hqc_ask` waits for another session's final answer (SPEC §7.1).
       body = (

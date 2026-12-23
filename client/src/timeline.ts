@@ -19,6 +19,11 @@ import type {
   RequestCancel,
 } from "./proto";
 
+/** Claude Code's tools whose calls, made at once, run side by side and may each take long. It
+ *  runs read-only commands and read-only MCP tools so too, which the client cannot tell from
+ *  the others: such a call counts as one that waited (`Timeline.runSince`). */
+const SIDE_BY_SIDE: ReadonlySet<string> = new Set(["Agent", "Task", "WebFetch", "WebSearch"]);
+
 /** A file of a message not yet stored: shown by name, images by their local preview. */
 export interface PendingAttachment {
   name: string;
@@ -534,34 +539,62 @@ export class Timeline {
     return this.endsByCall.get(callId) ?? (taskId === undefined ? undefined : this.endsByTask.get(taskId)?.find((e) => e.seq! > after));
   }
 
-  /** The last `tool.call` after the last end of a turn while it has no `tool.result`. */
-  runningCall(): EventOf<"tool.call"> | undefined {
+  /** The call that runs now, of the `tool.call`s after the last end of a turn. The model may
+   *  make several at once. `inOrder` (Claude Code): the agent starts them in order, so the first
+   *  without a `tool.result` runs, and a later one may still wait for it. Otherwise (Codex, ACP
+   *  agents) a call is started when it comes, and a command may run on in the background while
+   *  the agent makes further calls: the last call, while it has no result. */
+  runningCall(inOrder: boolean): EventOf<"tool.call"> | undefined {
     const evs = this.events();
+    let first: EventOf<"tool.call"> | undefined;
     for (let i = evs.length - 1; i >= 0; i--) {
       const e = evs[i];
-      if (endsTurn(e)) return undefined;
-      if (e.type === "tool.call")
-        return this.results.has(e.payload.call_id) ? undefined : e;
+      if (endsTurn(e)) break;
+      if (e.type !== "tool.call") continue;
+      const open = !this.results.has(e.payload.call_id);
+      if (!inOrder) return open ? e : undefined;
+      if (open) first = e;
     }
-    return undefined;
+    return first;
   }
 
-  /** From when `call` counts as running, in ms: its `ts`, or the `ts` of the last answer to a
-   *  request after it if later (a permission or a question it, or a subagent it runs, waited
-   *  for), or when the hub took this client's answer to such a request whose event has not
-   *  come yet. */
-  runSince(call: EventOf<"tool.call">): number {
+  /** Whether `result`, which came after `call`, is of a call `call` waited for: one made before
+   *  it, unless the agent runs the two side by side. */
+  private waitedFor(call: EventOf<"tool.call">, result: EventOf<"tool.result">): boolean {
+    const before = this.calls.get(result.payload.call_id);
+    return (
+      !!before &&
+      before.seq! < call.seq! &&
+      !(SIDE_BY_SIDE.has(before.payload.tool) && SIDE_BY_SIDE.has(call.payload.tool))
+    );
+  }
+
+  /** From when `call` (`runningCall`, the same `inOrder`) counts as running, in ms: its `ts`, or
+   *  if later the `ts` of the last event after it that it waited for: `inOrder`, the result of a
+   *  call made before it (`waitedFor`); the answer to a request of its own, or when the hub took
+   *  this client's answer to one whose event has not come yet. A request of a subagent comes
+   *  while the call goes on, and so does one of another tool beside a `SIDE_BY_SIDE` call: a
+   *  request names no call, so the tool's name tells them apart. */
+  runSince(call: EventOf<"tool.call">, inOrder: boolean): number {
     const evs = this.events();
     let since = Date.parse(call.ts);
+    const own = (requestId: string) => {
+      const r = this.requests.get(requestId);
+      if (r?.payload.subagent) return false;
+      return !SIDE_BY_SIDE.has(call.payload.tool) || (r?.type === "approval.request" && r.payload.tool === call.payload.tool);
+    };
     for (let i = evs.length - 1; i >= 0 && evs[i].seq! > call.seq!; i--) {
       const e = evs[i];
-      if (e.type === "approval.response" || e.type === "clarify.response") {
+      if (
+        ((e.type === "approval.response" || e.type === "clarify.response") && own(e.payload.request_id)) ||
+        (inOrder && e.type === "tool.result" && this.waitedFor(call, e))
+      ) {
         since = Math.max(since, Date.parse(e.ts));
         break;
       }
     }
     for (const [id, local] of this.answered)
-      if ((this.requests.get(id)?.seq ?? 0) > call.seq!) since = Math.max(since, local.at);
+      if ((this.requests.get(id)?.seq ?? 0) > call.seq! && own(id)) since = Math.max(since, local.at);
     return since;
   }
 

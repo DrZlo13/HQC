@@ -305,6 +305,67 @@ async fn the_token_goes_only_to_the_daemon_and_a_lost_daemon_is_reconnected() {
     }
 }
 
+/// A write to the daemon fails while a call is open (the daemon stops reading but keeps its end
+/// open): the open calls fail as on a lost connection, and the next call reconnects. Linux only:
+/// there a `SHUT_RD` fails the peer's writes, on macOS it does not.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_failed_write_fails_the_open_calls_and_reconnects() {
+    use std::os::fd::AsRawFd;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("d.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let mut p = serve(Some("hqcs_t"), sock);
+    p.send_raw(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}})
+        .to_string(),
+    )
+    .await;
+    let (mut rd, mut wr) = accept_hello(&listener).await;
+    let Some(ToDaemon::Reactions { id }) = read_msg(&mut rd).await else {
+        panic!("reactions asked");
+    };
+    answer(&mut wr, id, Value::Null).await;
+    assert_eq!(p.recv().await["id"], 1);
+
+    let call = |id: u64| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": "hqc_list_sessions", "arguments": {}}})
+        .to_string()
+    };
+    p.send_raw(&call(2)).await;
+    assert!(matches!(
+        read_msg(&mut rd).await,
+        Some(ToDaemon::Call { .. })
+    ));
+    // Call 2 is open; the daemon stops reading, so writing call 3 fails.
+    let fd = rd.get_ref().get_ref().as_ref().as_raw_fd();
+    assert_eq!(unsafe { libc::shutdown(fd, libc::SHUT_RD) }, 0);
+    p.send_raw(&call(3)).await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let r = p.recv().await;
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("unavailable:"), "{text}");
+        ids.push(r["id"].as_u64().unwrap());
+    }
+    ids.sort();
+    assert_eq!(ids, [2, 3]);
+
+    p.send_raw(&call(4)).await;
+    let (mut rd2, mut wr2) = accept_hello(&listener).await;
+    let Some(ToDaemon::Call { id, .. }) = read_msg(&mut rd2).await else {
+        panic!("a call");
+    };
+    answer(&mut wr2, id, json!({"sessions": []})).await;
+    let r = p.recv().await;
+    assert_eq!(r["id"], 4);
+    assert_eq!(r["result"]["isError"], false);
+    drop((rd, wr));
+}
+
 #[tokio::test]
 async fn a_waiting_call_reports_progress_until_it_is_answered() {
     let dir = tempfile::tempdir().unwrap();

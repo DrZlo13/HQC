@@ -72,19 +72,25 @@ export function AttachmentView({
   const store = actions.artifacts;
   const [meta, setMeta] = useState<Artifact | null>(null);
   const [metaFailed, setMetaFailed] = useState(false);
+  const again = useRetry(store, metaFailed);
   useEffect(() => {
     if (!store) return;
     let live = true;
     store.meta(id).then(
       (m) => {
         if (!live) return;
+        setMetaFailed(false);
         if (!kind || m.kind === kind) return setMeta(m);
         // The event names another kind: the file was attached again with it and the record
         // took it (SPEC 0.128), so the cached one is stale. Asked once; the cached one only
-        // when that fails.
+        // when that fails, until the hub is back.
         store.meta(id, true).then(
           (f) => live && setMeta(f),
-          () => live && setMeta(m),
+          () => {
+            if (!live) return;
+            setMeta(m);
+            setMetaFailed(true);
+          },
         );
       },
       () => live && setMetaFailed(true),
@@ -92,7 +98,7 @@ export function AttachmentView({
     return () => {
       live = false;
     };
-  }, [store, id]);
+  }, [store, id, again]);
   const k = meta?.kind ?? kind ?? 'unknown';
   const n = meta?.name ?? name ?? 'attachment';
   let body;
@@ -215,17 +221,25 @@ function AudioPlayer({ id, store }: { id: string; store: ArtifactStore }) {
   const retried = useRef(false);
   const wantPlay = useRef(false);
   const restore = useRef<{ time: number; play: boolean } | null>(null);
+  const again = useRetry(store, failed);
   useEffect(() => {
-    if (!near || src) return;
+    if (!near || (src && !failed)) return;
     let live = true;
     store.url(id).then(
-      (u) => live && setSrc(u),
+      (u) => {
+        if (!live) return;
+        // A player that failed comes back at its position and does not start by itself.
+        if (restore.current) restore.current.play = false;
+        retried.current = wantPlay.current = false;
+        setSrc(u);
+        setFailed(false);
+      },
       () => live && setFailed(true),
     );
     return () => {
       live = false;
     };
-  }, [near, store, id]);
+  }, [near, store, id, again]);
   const renew = (play: boolean) => {
     const el = audio.current;
     restore.current = { time: el?.currentTime ?? 0, play };
@@ -337,21 +351,38 @@ function isMarkdown(kind: ArtifactKind, name: string, meta: Artifact | null): bo
   );
 }
 
+/** Grows when the hub's socket opens while `failed`. In the deps of a load it asks again for what
+ *  did not load while the hub restarted or the network was gone. */
+function useRetry(store: ArtifactStore | undefined, failed: boolean): number {
+  const [again, setAgain] = useState(0);
+  useEffect(() => (failed ? store?.onHubOpen(() => setAgain((n) => n + 1)) : undefined), [store, failed]);
+  return again;
+}
+
 /** A signed link for `id`, for an `<iframe>`. */
 export function useArtifactUrl(store: ArtifactStore, id: string) {
   const [url, setUrl] = useState<string | null>(() => store.cachedUrl(id) ?? null);
+  const [failed, setFailed] = useState(false);
+  const again = useRetry(store, failed);
   useEffect(() => {
     let live = true;
     const cached = store.cachedUrl(id);
-    if (cached) return setUrl(cached);
+    if (cached) {
+      setUrl(cached);
+      return setFailed(false);
+    }
     store.url(id).then(
-      (u) => live && setUrl(u),
-      () => {},
+      (u) => {
+        if (!live) return;
+        setUrl(u);
+        setFailed(false);
+      },
+      () => live && setFailed(true),
     );
     return () => {
       live = false;
     };
-  }, [store, id]);
+  }, [store, id, again]);
   return url;
 }
 
@@ -390,17 +421,23 @@ function useImageSrc(store: ArtifactStore, id: string, name: string, ref?: { cur
   const [src, setSrc] = useState<string | null>(() => store.decodedHeic(id) ?? store.cachedImage(id) ?? null);
   const [failed, setFailed] = useState(false);
   const near = useNearViewport(ref ?? { current: null }, !!ref, src !== null);
+  const again = useRetry(store, failed);
   useEffect(() => {
-    if (!near || src) return;
+    // One that failed with its bytes here is drawn once more: a HEIC's decoder is a file of the hub.
+    if (!near || (src && !failed)) return;
     let live = true;
     store.imageUrl(id).then(
-      (u) => live && setSrc(u),
+      (u) => {
+        if (!live) return;
+        setSrc(u);
+        setFailed(false);
+      },
       () => live && setFailed(true),
     );
     return () => {
       live = false;
     };
-  }, [store, id, near]);
+  }, [store, id, near, again]);
   const onError = () => {
     if (!HEIC_NAME.test(name)) return setFailed(true);
     void store.heicImage(id).then((u) => (u ? setSrc(u) : setFailed(true)));
@@ -511,17 +548,23 @@ export function ArtifactViewer({
   // that ends past the panel is not a click outside it.
   const downOnScrim = useRef(false);
   const [looked, setLooked] = useState<Artifact | null>(null);
+  const [lookFailed, setLookFailed] = useState(false);
+  const again = useRetry(store, lookFailed);
   useEffect(() => {
     if (name !== undefined) return;
     let live = true;
     store.meta(id).then(
-      (m) => live && setLooked(m),
-      () => {},
+      (m) => {
+        if (!live) return;
+        setLooked(m);
+        setLookFailed(false);
+      },
+      () => live && setLookFailed(true),
     );
     return () => {
       live = false;
     };
-  }, [store, id, name]);
+  }, [store, id, name, again]);
   const shownName = name ?? (looked?.id === id ? looked.name : '');
   const turns = !!gallery && gallery.length > 1;
   const at = gallery?.indexOf(id) ?? -1;
@@ -606,16 +649,21 @@ function ViewerImage({ id, name, store }: { id: string; name: string; store: Art
 function ViewerMarkdown({ id, store }: { id: string; store: ArtifactStore }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const again = useRetry(store, error !== null);
   useEffect(() => {
     let live = true;
     store.text(id, MAX_OPEN_TEXT).then(
-      (t) => live && setText(t),
+      (t) => {
+        if (!live) return;
+        setText(t);
+        setError(null);
+      },
       (e: Error) => live && setError(e.message),
     );
     return () => {
       live = false;
     };
-  }, [store, id]);
+  }, [store, id, again]);
   if (error) return <div class="error-text">The document failed to load: {error}</div>;
   if (text === null) return <Loading center />;
   return <Markdown text={text} />;
@@ -649,16 +697,21 @@ function TextBlock({
 }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const again = useRetry(store, error !== null);
   useEffect(() => {
     let live = true;
     store.text(id).then(
-      (t) => live && setText(t),
+      (t) => {
+        if (!live) return;
+        setText(t);
+        setError(null);
+      },
       (e: Error) => live && setError(e.message),
     );
     return () => {
       live = false;
     };
-  }, [store, id]);
+  }, [store, id, again]);
   if (error) {
     return (
       <div class="card card-attachment">

@@ -9,7 +9,7 @@ import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { memoryArtifactCache } from '../src/artifactcache';
-import { ArtifactStore, formatSize, MAX_INLINE_TEXT } from '../src/artifacts';
+import { appArtifacts, ArtifactStore, formatSize, MAX_INLINE_TEXT } from '../src/artifacts';
 import { parseEvent, type Artifact, type ArtifactUrl, type HqcEvent } from '../src/proto';
 import { ChatSession, type OutgoingFile } from '../src/session';
 import { Timeline } from '../src/timeline';
@@ -18,7 +18,7 @@ import { ChatItems, type ChatActions } from '../src/ui/cards';
 import { Composer, toOutgoing } from '../src/ui/Chat';
 import { Markdown, diffClass, filePath } from '../src/ui/Markdown';
 import type { Api } from '../src/api';
-import type { HubSocket } from '../src/ws';
+import type { ConnState, HubSocket } from '../src/ws';
 
 const WIRE = join(import.meta.dirname, '../../crates/hqc-proto/examples/wire');
 const ev = (name: string, patch: (e: any) => void = () => {}): HqcEvent => {
@@ -91,6 +91,37 @@ const bytesResponse = (bytes: Uint8Array<ArrayBuffer>, type: string) =>
 const png = () => bytesResponse(PNG_BYTES, 'image/png');
 /** A host that gives the diff to any link but an image's. */
 const diffOrPng = () => vi.fn(async (url: string) => (url.includes('/artifacts/img') ? png() : new Response(DIFF)));
+
+/** The attachments of an app whose hub is away: until `back()`, and again after `away()`, every
+ *  request fails, as the proxy before a hub that restarts answers; on `back()` the hub's socket
+ *  opens. */
+function awayHub(metas: Artifact[]) {
+  const src = fakeSource(metas, 'https://artifacts.example.com');
+  const fetchImpl = diffOrPng();
+  const [link, record, host] = [src.artifactLink, src.artifact, fetchImpl].map((f) => f.getMockImplementation() as never);
+  const away = () => {
+    for (const f of [src.artifactLink, src.artifact]) f.mockRejectedValue(new Error('HTTP 404'));
+    fetchImpl.mockResolvedValue(new Response('404 page not found', { status: 404 }));
+  };
+  away();
+  vi.stubGlobal('fetch', fetchImpl);
+  const listeners = new Set<(s: ConnState) => void>();
+  const socket = { onState: (fn: (s: ConnState) => void) => (listeners.add(fn), () => listeners.delete(fn)) };
+  const cache = memoryArtifactCache();
+  const store = appArtifacts({ api: src, socket, artifactCache: cache } as never);
+  const state = async (s: ConnState) => {
+    act(() => [...listeners].forEach((fn) => fn(s)));
+    await settle();
+    await settle();
+  };
+  const back = () => {
+    src.artifactLink.mockImplementation(link);
+    src.artifact.mockImplementation(record);
+    fetchImpl.mockImplementation(host);
+    return state('open');
+  };
+  return { store, cache, src, fetchImpl, state, away, back };
+}
 
 /** The start of a HEIC file (`ftyp`). */
 const HEIC_BYTES = Uint8Array.from([0, 0, 0, 24, 102, 116, 121, 112]);
@@ -441,6 +472,74 @@ describe('rendering attachments', () => {
     expect(actions.openArtifact).toHaveBeenLastCalledWith('img');
   });
 
+  it('what did not load while the hub was away loads when its socket opens, and only that', async () => {
+    const files: [string, Artifact['kind'], string][] = [
+      ['img', 'image', 'screen.png'],
+      ['dif', 'diff', 'fix.patch'],
+      ['htm', 'html', 'report.html'],
+      ['aud', 'file', 'take.wav'],
+    ];
+    const hub = awayHub(files.map(([id, kind, name]) => meta(id, kind, name, 2048)));
+    const { el } = chatWith(
+      files.map(([id, kind, name], i) =>
+        ev('event.attachment', (e) => {
+          e.seq = 10 + i;
+          e.event_id = `ev-${i}`;
+          e.payload = { artifact_id: id, kind, name };
+        }),
+      ),
+      hub.store,
+    );
+    await settle();
+    await hub.state('connecting');
+    // The size in a card's title is the record's.
+    const titles = () => [...el.querySelectorAll('.card-title')].map((c) => c.textContent);
+    expect(titles()).toEqual(['screen.png image', 'fix.patch diff', 'report.html HTML', 'take.wav audio']);
+    expect(el.querySelector('.attachment-audio-error')).not.toBeNull();
+    const asked = hub.src.artifactLink.mock.calls.length;
+
+    await hub.back();
+    expect(el.querySelector('.attachment-image img')!.getAttribute('src')).toBe(PNG_URL);
+    expect(el.querySelector('.md-code-diff pre')!.textContent).toBe(DIFF);
+    expect(el.querySelector('iframe')!.getAttribute('src')).toMatch(/\/artifacts\/htm\?/);
+    expect(el.querySelector('audio')!.getAttribute('src')).toMatch(/\/artifacts\/aud\?/);
+    expect(titles()).toContain('take.wav audio · 2.0 KB');
+    expect(hub.src.artifactLink.mock.calls.length).toBeGreaterThan(asked);
+
+    // The next reconnection asks for nothing: all of it is there.
+    const [links, records, bodies] = [hub.src.artifactLink, hub.src.artifact, hub.fetchImpl].map((f) => f.mock.calls.length);
+    await hub.state('open');
+    expect([hub.src.artifactLink, hub.src.artifact, hub.fetchImpl].map((f) => f.mock.calls.length)).toEqual([links, records, bodies]);
+  });
+
+  it('a HEIC whose decoder did not load while the hub was away is decoded when it is back', async () => {
+    const hub = awayHub([meta('heic', 'image', 'IMG_1161.HEIC')]);
+    await hub.back();
+    hub.fetchImpl.mockImplementation(async () => bytesResponse(HEIC_BYTES, 'image/heic'));
+    workerAnswering(null);
+    const { el } = chatWith([ev('event.attachment', (e) => (e.payload = { artifact_id: 'heic', kind: 'image', name: 'IMG_1161.HEIC' }))], hub.store);
+    const img = () => el.querySelector<HTMLImageElement>('.attachment-image img');
+    await settle();
+    await act(async () => void img()!.dispatchEvent(new Event('error')));
+    await settle();
+    expect(img()).toBeNull();
+    workerAnswering(new Blob(['jpeg'], { type: 'image/jpeg' }));
+    await hub.state('open');
+    await act(async () => void img()!.dispatchEvent(new Event('error')));
+    await settle();
+    expect(img()!.getAttribute('src')).toMatch(/^data:image\/jpeg;base64,/);
+  });
+
+  it('a stale record of a file attached again is asked for again when the hub is back', async () => {
+    const hub = awayHub([meta('htm', 'html', 'report.html')]);
+    void hub.cache.putMeta(meta('htm', 'file', 'report.html'));
+    const { el } = chatWith([ev('event.attachment', (e) => (e.payload = { artifact_id: 'htm', kind: 'html', name: 'report.html' }))], hub.store);
+    await settle();
+    expect(el.querySelector('.card-title')!.textContent).toBe('report.html file · 10 B');
+    await hub.back();
+    expect(el.querySelector('iframe')).not.toBeNull();
+  });
+
   describe('audio (SPEC 0.322)', () => {
     /** Three agent attachments one after another, and a file that is not audio. */
     function audioChat(metas: Artifact[], over: Partial<ChatActions> = {}) {
@@ -535,6 +634,37 @@ describe('rendering attachments', () => {
       expect(el.querySelector('.attachment-audio-error')!.textContent).toBe('The audio failed to load');
       // "Download" stays.
       expect(el.querySelector('.card-audio button')!.textContent).toBe('Download');
+    });
+
+    it('a player that failed while the hub was away comes back at its position, not playing', async () => {
+      const { played } = stubMedia();
+      const hub = awayHub([tracks()[0]]);
+      await hub.back();
+      const { el } = chatWith([ev('event.attachment', (e) => (e.payload = { artifact_id: 'a1', kind: 'file', name: '01_groove.wav' }))], hub.store);
+      await settle();
+      const player = () => el.querySelector<HTMLAudioElement>('audio.attachment-audio')!;
+      const first = player().getAttribute('src');
+      Object.defineProperty(player(), 'currentTime', { value: 42, writable: true });
+      await act(async () => void player().dispatchEvent(new Event('play')));
+      hub.away();
+      await act(async () => void player().dispatchEvent(new Event('error')));
+      await settle();
+      expect(el.querySelector('.attachment-audio-error')).not.toBeNull();
+      await hub.back();
+      expect(player().getAttribute('src')).toMatch(/\/artifacts\/a1\?/);
+      expect(player().getAttribute('src')).not.toBe(first);
+      Object.defineProperty(player(), 'currentTime', { value: 0, writable: true });
+      await act(async () => void player().dispatchEvent(new Event('loadedmetadata')));
+      expect(player().currentTime).toBe(42);
+      expect(played).toEqual([]);
+      // Away and back once more: it has its one renewal, an error before its metadata does not end it.
+      hub.away();
+      await act(async () => void player().dispatchEvent(new Event('error')));
+      await settle();
+      await hub.back();
+      await act(async () => void player().dispatchEvent(new Event('error')));
+      await settle();
+      expect(player()).not.toBeNull();
     });
 
     it('a play after the link expired asks for a new one first', async () => {
@@ -1137,6 +1267,25 @@ describe('rendering attachments', () => {
 describe('the viewer over the chat (SPEC §12)', () => {
   const viewer = (kind: 'image' | 'markdown', store: ArtifactStore, onClose = vi.fn(), onDownload = vi.fn()) =>
     mount(<ArtifactViewer id="a" name={kind === 'image' ? 'screen.png' : 'report.md'} kind={kind} store={store} onClose={onClose} onDownload={onDownload} />);
+
+  it('what did not open while the hub was away opens when its socket opens', async () => {
+    const hub = awayHub([]);
+    const el = viewer('markdown', hub.store);
+    await settle();
+    expect(el.querySelector('.error-text')!.textContent).toBe('The document failed to load: HTTP 404');
+    await hub.back();
+    expect(el.querySelector('.error-text')).toBeNull();
+    expect(el.querySelector('.md')!.textContent).toContain('new');
+  });
+
+  it('an image opened by its thumbnail while the hub was away gets its name with its bytes', async () => {
+    const hub = awayHub([meta('img', 'image', 'screen.png')]);
+    const el = mount(<ArtifactViewer id="img" kind="image" store={hub.store} onClose={vi.fn()} onDownload={vi.fn()} />);
+    await settle();
+    expect(el.querySelector('.error-text')!.textContent).toBe('The image failed to load');
+    await hub.back();
+    expect(el.querySelector('img')!.alt).toBe('screen.png');
+  });
 
   it('turns through a gallery by its buttons and the arrows, and stops at both ends', async () => {
     const source = fakeSource([meta('one', 'image', 'one.png'), meta('two', 'image', 'two.png'), meta('three', 'image', 'three.png')]);

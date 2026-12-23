@@ -45,12 +45,12 @@ use anyhow::Context;
 use hqc_proto::frame::McpError;
 use hqc_proto::mcp::{cancel_reason, error_code, MAX_ARGS};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::attach::Attacher;
+use super::ipc::{Listener, Stream};
 use super::{FromDaemon, ToDaemon, MAX_LINE};
 use crate::link::HubLink;
 
@@ -62,12 +62,12 @@ const PID_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A live daemon answers on `path`: another worker runs with this `HQC_HOME`.
 pub fn served(path: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(path).is_ok()
+    super::ipc::served(path)
 }
 
 /// The bound socket; the file is removed when this is dropped.
 pub struct McpSocket {
-    listener: UnixListener,
+    listener: Listener,
     path: PathBuf,
     /// The worker's binary, which alone asks for a local MCP server's spec (iteration 9): a
     /// guard against accidents, not a boundary against an agent of the same OS user;
@@ -81,24 +81,20 @@ impl McpSocket {
     /// Binds `path` with mode 0600. A socket file left by a daemon that is gone is replaced;
     /// one a live daemon answers on is not.
     pub fn bind(path: &Path) -> anyhow::Result<Self> {
-        if path.exists() {
-            if served(path) {
-                anyhow::bail!(
-                    "another worker daemon serves {}; one daemon per HQC_HOME",
-                    path.display()
-                );
-            }
+        if served(path) {
+            anyhow::bail!(
+                "another worker daemon serves {}; one daemon per HQC_HOME",
+                path.display()
+            );
+        }
+        if super::ipc::uses_file() && path.exists() {
             std::fs::remove_file(path)
                 .with_context(|| format!("removing the stale {}", path.display()))?;
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let listener =
-            UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("chmod {}", path.display()))?;
+        let listener = Listener::bind(path)?;
         Ok(Self {
             listener,
             path: path.to_path_buf(),
@@ -126,13 +122,12 @@ impl McpSocket {
     }
 
     /// Serves connections until `stop`.
-    pub async fn run(self, link: HubLink, attacher: Attacher, stop: CancellationToken) {
-        let uid = unsafe { libc::geteuid() };
+    pub async fn run(mut self, link: HubLink, attacher: Attacher, stop: CancellationToken) {
         loop {
-            let stream = tokio::select! {
+            let (stream, peer) = tokio::select! {
                 _ = stop.cancelled() => break,
                 r = self.listener.accept() => match r {
-                    Ok((s, _)) => s,
+                    Ok(sp) => sp,
                     Err(e) => {
                         tracing::warn!("mcp socket accept: {e}");
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -140,24 +135,13 @@ impl McpSocket {
                     }
                 },
             };
-            let peer = match stream.peer_cred() {
+            let peer = if peer.same_user {
                 // With its start stamp, read now: its number alone may be another process's
                 // by the time the daemon trusts it.
-                Ok(c) if c.uid() == uid => c
-                    .pid()
-                    .and_then(|p| u32::try_from(p).ok())
-                    .and_then(super::procs::Proc::of),
-                Ok(c) => {
-                    tracing::warn!(
-                        peer_uid = c.uid(),
-                        "mcp socket: a peer of another user refused"
-                    );
-                    continue;
-                }
-                Err(e) => {
-                    tracing::warn!("mcp socket: peer credentials: {e}");
-                    continue;
-                }
+                peer.pid.and_then(super::procs::Proc::of)
+            } else {
+                tracing::warn!(peer_pid = ?peer.pid, "mcp socket: a peer of another user refused");
+                continue;
             };
             tokio::spawn(serve(
                 stream,
@@ -238,7 +222,7 @@ async fn by_ancestry(
 
 /// One MCP process.
 async fn serve(
-    stream: UnixStream,
+    stream: Stream,
     peer: Option<super::procs::Proc>,
     link: HubLink,
     attacher: Attacher,
@@ -246,7 +230,7 @@ async fn serve(
     script_mcp: bool,
     stop: CancellationToken,
 ) {
-    let (rd, mut wr) = stream.into_split();
+    let (rd, mut wr) = tokio::io::split(stream);
     let mut lines = BufReader::new(rd);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FromDaemon>();
     let writer = tokio::spawn(async move {
@@ -650,7 +634,7 @@ fn script_session(
 /// hub's MCP servers of its session and nothing else.
 #[allow(clippy::too_many_arguments)]
 async fn serve_script(
-    mut lines: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut lines: BufReader<tokio::io::ReadHalf<Stream>>,
     mut buf: Vec<u8>,
     out_tx: mpsc::UnboundedSender<FromDaemon>,
     writer: tokio::task::JoinHandle<()>,
@@ -1067,7 +1051,7 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

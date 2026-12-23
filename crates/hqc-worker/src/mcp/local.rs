@@ -37,7 +37,6 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -88,6 +87,7 @@ pub fn base_env() -> Vec<(String, String)> {
 
 /// `command` as an absolute path: as written when it is one, else the first executable file
 /// of that name in `path` (a `PATH` value).
+#[cfg(unix)]
 pub fn find_program(command: &str, path: Option<&str>) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let runnable = |p: &Path| {
@@ -108,6 +108,74 @@ pub fn find_program(command: &str, path: Option<&str>) -> Result<PathBuf, String
         .map(|d| d.join(command))
         .find(|p| runnable(p))
         .ok_or_else(|| format!("the program {command} is not found in PATH"))
+}
+
+/// `command` as an absolute path: as written when it is one, else the first file of that name
+/// in `path` (a `PATH` value), with each extension of `PATHEXT` (`.COM;.EXE;.BAT;.CMD` when
+/// unset) when the name has none of them, as `cmd` looks a program up.
+#[cfg(windows)]
+pub fn find_program(command: &str, path: Option<&str>) -> Result<PathBuf, String> {
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.to_ascii_lowercase())
+        .collect();
+    let has_ext = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| exts.contains(&format!(".{}", e.to_ascii_lowercase())))
+    };
+    let candidates = |p: PathBuf| -> Vec<PathBuf> {
+        if has_ext(&p) {
+            vec![p]
+        } else {
+            exts.iter()
+                .map(|e| {
+                    let mut s = p.clone().into_os_string();
+                    s.push(e);
+                    PathBuf::from(s)
+                })
+                .collect()
+        }
+    };
+    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
+    if command.contains(['/', '\\']) {
+        return candidates(PathBuf::from(command))
+            .into_iter()
+            .find(|p| runnable(p))
+            .ok_or_else(|| format!("the program {command} is missing or not executable"));
+    }
+    std::env::split_paths(path.unwrap_or(""))
+        .filter(|d| d.is_absolute())
+        .flat_map(|d| candidates(d.join(command)))
+        .find(|p| runnable(p))
+        .ok_or_else(|| format!("the program {command} is not found in PATH"))
+}
+
+/// `program` as it is to be started with the environment `env`. On Windows a bare name is looked
+/// up in the `PATH` of `env` ([`find_program`]): the system adds only `.exe` to it, and npm's
+/// `claude` is a `claude.cmd`. That one gives way to the `claude.exe` it runs: a batch file takes
+/// no argument with a line break, as an agent's system prompt may have, and no command line over
+/// 8191 characters. A name that is not found stays, and the start reports it.
+pub fn startable(program: &Path, env: &[(String, String)]) -> PathBuf {
+    if !cfg!(windows) {
+        return program.to_path_buf();
+    }
+    let path = env.iter().find(|(k, _)| crate::sys::same_var(k, "PATH"));
+    let found = program
+        .to_str()
+        .and_then(|p| find_program(p, path.map(|(_, v)| v.as_str())).ok())
+        .unwrap_or_else(|| program.to_path_buf());
+    let is_npm = found
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("claude.cmd"));
+    let exe = found.with_file_name(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+    if is_npm && exe.is_file() {
+        exe
+    } else {
+        found
+    }
 }
 
 async fn value(v: &McpValue, rbw: &Path, what: &str) -> Result<String, String> {
@@ -152,12 +220,12 @@ pub async fn resolve(
             let mut all = base_env();
             let path = all
                 .iter()
-                .find(|(k, _)| k == "PATH")
+                .find(|(k, _)| crate::sys::same_var(k, "PATH"))
                 .map(|(_, v)| v.clone());
             let command = find_program(command, path.as_deref())?;
             for (k, v) in env {
                 let v = value(v, &local.rbw, &format!("env.{k}")).await?;
-                all.retain(|(x, _)| x != k);
+                all.retain(|(x, _)| !crate::sys::same_var(x, k));
                 all.push((k.clone(), v));
             }
             all.push((SESSION_ID_ENV.to_string(), session_id.to_string()));
@@ -195,18 +263,18 @@ pub async fn resolve(
 
 /// The launcher's connection to the daemon.
 pub struct Daemon {
-    rd: BufReader<tokio::net::unix::OwnedReadHalf>,
-    wr: tokio::net::unix::OwnedWriteHalf,
+    rd: BufReader<tokio::io::ReadHalf<super::ipc::Stream>>,
+    wr: tokio::io::WriteHalf<super::ipc::Stream>,
     server: String,
 }
 
 impl Daemon {
     async fn connect(socket: &Path, token: Option<String>, server: &str) -> anyhow::Result<Self> {
         let token = token.with_context(|| format!("{} is not set", super::TOKEN_ENV))?;
-        let stream = UnixStream::connect(socket)
+        let stream = super::ipc::connect(socket)
             .await
             .context("the hqc worker daemon is not reachable")?;
-        let (rd, wr) = stream.into_split();
+        let (rd, wr) = tokio::io::split(stream);
         let mut d = Self {
             rd: BufReader::new(rd),
             wr,
@@ -656,6 +724,7 @@ where
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn programs_are_found_in_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -672,6 +741,35 @@ mod tests {
         // Not executable.
         std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(find_program("figma-mcp", Some(&path)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn programs_are_found_in_path_with_pathext() {
+        let dir = tempfile::tempdir().unwrap();
+        let prog = dir.path().join("figma-mcp.cmd");
+        std::fs::write(&prog, "@echo off\n").unwrap();
+        let path = format!("relative;{}", dir.path().display());
+        assert_eq!(find_program("figma-mcp", Some(&path)).unwrap(), prog);
+        assert_eq!(find_program("figma-mcp.cmd", Some(&path)).unwrap(), prog);
+        assert_eq!(find_program(prog.to_str().unwrap(), None).unwrap(), prog);
+        assert!(find_program("figma-mcp", Some(r"C:\nonexistent"))
+            .unwrap_err()
+            .contains("not found in PATH"));
+        let env = vec![("Path".to_string(), path)];
+        assert_eq!(startable(Path::new("figma-mcp"), &env), prog);
+        assert_eq!(startable(Path::new("no-such"), &env), Path::new("no-such"));
+
+        let shim = dir.path().join("claude.cmd");
+        std::fs::write(&shim, "@echo off\n").unwrap();
+        assert_eq!(startable(Path::new("claude"), &env), shim);
+        let bin = dir
+            .path()
+            .join(r"node_modules\@anthropic-ai\claude-code\bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude.exe"), b"").unwrap();
+        assert_eq!(startable(Path::new("claude"), &env), bin.join("claude.exe"));
+        assert_eq!(startable(&shim, &env), bin.join("claude.exe"));
     }
 
     #[test]

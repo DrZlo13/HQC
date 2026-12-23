@@ -23,6 +23,7 @@
 //! - the archive is a temporary file unlinked as soon as it is made: nothing is left behind
 //!   when the call is cancelled or the worker stops.
 
+use crate::sys::Canonical;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -244,7 +245,7 @@ impl Walk<'_> {
             // is refused without saying where it points.
             let real = dir
                 .join(&name)
-                .canonicalize()
+                .canonical()
                 .map_err(|e| invalid(format!("{given}/{rel}: {}", e.kind())))?;
             if !real.starts_with(self.root) || !self.roots.iter().any(|r| real.starts_with(r)) {
                 return Err(invalid(format!(
@@ -332,7 +333,7 @@ impl Seek for Capped {
 
 /// A new temporary file, read-write, mode 0600, already unlinked.
 fn temp_file() -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::sys::OpenOptionsExt;
     let path = std::env::temp_dir().join(format!("hqc-publish-{}.zip", Uuid::new_v4()));
     let f = std::fs::OpenOptions::new()
         .read(true)
@@ -411,7 +412,7 @@ mod tests {
     /// A workspace `ws` inside the root, with a site `ws/site` and a file outside the root.
     fn setup() -> (tempfile::TempDir, Vec<PathBuf>, PathBuf) {
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap().join("root");
+        let root = t.path().canonical().unwrap().join("root");
         let site = root.join("ws/site");
         std::fs::create_dir_all(site.join("css")).unwrap();
         std::fs::create_dir_all(site.join("img")).unwrap();
@@ -441,6 +442,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn git_and_hqc_are_never_packed() {
         let (_t, roots, site) = setup();
@@ -462,6 +464,7 @@ mod tests {
         assert_eq!(p.entries, [".gitignore", "a/b.txt", "index.html"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_into_git_is_not_packed() {
         let (_t, roots, site) = setup();
@@ -475,6 +478,7 @@ mod tests {
         assert_eq!(p.entries, ["index.html"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_packs_the_same_every_time() {
         let (_t, roots, site) = setup();
@@ -615,6 +619,7 @@ mod tests {
         assert!(pack(&roots, &site, "site", &off).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_folder_is_refused_by_its_name() {
         let (t, roots, site) = setup();
@@ -650,6 +655,7 @@ mod tests {
         assert_eq!(names(&bytes(&mut p))[3].1, b"png");
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_files_and_folders() {
         let (_t, roots, site) = setup();

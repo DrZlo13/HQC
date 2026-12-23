@@ -2,6 +2,7 @@
 //! adapter runs against [`ScriptedClaude`] playing the captured stdout, and its stdin is
 //! compared with what the spike driver wrote.
 
+use crate::sys::Canonical;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,7 +167,7 @@ fn with_permissions(p: crate::permissions::Permissions) -> Arc<crate::config::En
 
 fn spec(session_id: Uuid, workdir: &std::path::Path, claude_session: Uuid) -> StartSpec {
     // As `Config::check_start` gives it: canonical (/var -> /private/var on macOS).
-    let workdir = &workdir.canonicalize().unwrap();
+    let workdir = &workdir.canonical().unwrap();
     StartSpec {
         agent_config: Default::default(),
         session_id,
@@ -457,7 +458,7 @@ async fn ai_title_is_reported_at_turn_end() {
     let (work, config) = &h._dirs;
     let transcript = super::paths::transcript_path(
         config.path(),
-        &work.path().canonicalize().unwrap(),
+        &work.path().canonical().unwrap(),
         &fx.claude_session(),
     );
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
@@ -481,7 +482,7 @@ async fn a_goal_record_is_read_before_the_result() {
     let (work, config) = &h._dirs;
     let transcript = super::paths::transcript_path(
         config.path(),
-        &work.path().canonicalize().unwrap(),
+        &work.path().canonical().unwrap(),
         &fx.claude_session(),
     );
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
@@ -521,7 +522,7 @@ async fn a_custom_title_is_reported_at_turn_end() {
     let (work, config) = &h._dirs;
     let transcript = super::paths::transcript_path(
         config.path(),
-        &work.path().canonicalize().unwrap(),
+        &work.path().canonical().unwrap(),
         &fx.claude_session(),
     );
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
@@ -548,7 +549,7 @@ async fn a_subagents_transcript_is_beside_the_sessions() {
     let (work, config) = &h._dirs;
     let transcript = super::paths::transcript_path(
         config.path(),
-        &work.path().canonicalize().unwrap(),
+        &work.path().canonical().unwrap(),
         &fx.claude_session(),
     );
     h.turn(&fx.prompt(), Uuid::now_v7(), "once", BTreeMap::new())
@@ -1256,7 +1257,7 @@ async fn command_line_carries_permissions() {
 #[tokio::test]
 async fn command_line_of_a_provider() {
     let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
+    let root = root.path().canonical().unwrap();
     let cfg = crate::config::Config::parse(&format!(
         r#"hub_url = "https://h"
 allowed_roots = [{root:?}]
@@ -1361,7 +1362,7 @@ environment = "gw"
 #[tokio::test]
 async fn command_line_follows_the_environment() {
     let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
+    let root = root.path().canonical().unwrap();
     for d in ["infra", "other"] {
         std::fs::create_dir(root.join(d)).unwrap();
     }
@@ -1444,7 +1445,7 @@ environment = "infra"
 #[tokio::test]
 async fn command_line_reads_project_settings_by_the_environment() {
     let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
+    let root = root.path().canonical().unwrap();
     for d in ["mine", "other"] {
         std::fs::create_dir(root.join(d)).unwrap();
     }
@@ -1793,6 +1794,27 @@ async fn child_environment_is_an_allowlist() {
     a.kill().await.unwrap();
 }
 
+/// Windows writes the names of its variables in any case; the agent's come out in one, so that
+/// what is put in front of `PATH` goes into the variable that is there.
+#[cfg(windows)]
+#[test]
+fn windows_variables_are_kept_in_one_case() {
+    let vars = [
+        ("Path", r"C:\bin"),
+        ("SystemRoot", r"C:\Windows"),
+        ("hqc_token_store", "file"),
+        ("Secret", "s"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    let mut env = super::child_env(vars.into_iter());
+    super::prepend_path(&mut env, Path::new(r"C:\hqc")).unwrap();
+    assert_eq!(
+        env,
+        [("PATH", r"C:\hqc;C:\bin"), ("SYSTEMROOT", r"C:\Windows")]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+    );
+}
+
 /// T44: a worker config with `infra` (key `infra_ed25519`) bound to `<root>/infra`, its
 /// store in `<root>/home`, and an adapter factory over the scripted CLI. Under `/tmp`: the
 /// agent sockets need a short path.
@@ -1806,7 +1828,7 @@ fn with_keys() -> (
         .prefix("hqc-t44-")
         .tempdir_in("/tmp")
         .unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     for d in ["infra", "other", "config"] {
         std::fs::create_dir(root.join(d)).unwrap();
     }
@@ -1844,7 +1866,7 @@ fn auth_sock(cmd: &CommandSpec) -> Option<std::path::PathBuf> {
 #[tokio::test]
 async fn ssh_agent_lives_and_dies_with_the_process() {
     let (dir, cfg, factory, claude) = with_keys();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     let infra = |id| {
         let mut s = spec(id, &root.join("infra"), Uuid::new_v4());
         s.environment = cfg.environment(&s.workspace);
@@ -1885,7 +1907,7 @@ async fn ssh_agent_lives_and_dies_with_the_process() {
 #[tokio::test]
 async fn no_keys_no_ssh_auth_sock() {
     let (dir, cfg, factory, claude) = with_keys();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     let mut s = spec(Uuid::now_v7(), &root.join("other"), Uuid::new_v4());
     s.environment = cfg.environment(&s.workspace);
     assert_eq!(s.environment.name, "default");
@@ -1921,7 +1943,7 @@ async fn no_keys_no_ssh_auth_sock() {
 #[tokio::test]
 async fn spawn_rechecks_the_working_directory() {
     let root = tempfile::tempdir().unwrap();
-    let ws = root.path().canonicalize().unwrap().join("ws");
+    let ws = root.path().canonical().unwrap().join("ws");
     std::fs::create_dir_all(ws.join("sub")).unwrap();
     let config = tempfile::tempdir().unwrap();
     let claude = ScriptedClaude::new("");
@@ -2445,7 +2467,7 @@ async fn every_process_gets_initialize_first() {
     let (work, config) = &h._dirs;
     let t = super::paths::transcript_path(
         config.path(),
-        &work.path().canonicalize().unwrap(),
+        &work.path().canonical().unwrap(),
         &fx.claude_session(),
     );
     std::fs::create_dir_all(t.parent().unwrap()).unwrap();
@@ -5543,7 +5565,7 @@ async fn entrypoint_for_the_vscode_history() {
 #[tokio::test]
 async fn the_task_tools_variable_follows_the_worker_config() {
     let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
+    let root = root.path().canonical().unwrap();
     std::fs::create_dir(root.join("ws")).unwrap();
     let cfg = crate::config::Config::parse(&format!(
         r#"hub_url = "https://h"
@@ -5609,7 +5631,7 @@ environment = "e"
 #[tokio::test]
 async fn the_artifact_tool_is_always_off() {
     let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
+    let root = root.path().canonical().unwrap();
     std::fs::create_dir(root.join("ws")).unwrap();
     let cfg = crate::config::Config::parse(&format!(
         r#"hub_url = "https://h"
@@ -12767,7 +12789,7 @@ async fn after_clear_the_process_writes_the_new_transcript() {
     .join("\n");
     let work = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let workdir = work.path().canonicalize().unwrap();
+    let workdir = work.path().canonical().unwrap();
     for (session, title) in [(old, "Before"), (new, "After")] {
         let t = super::paths::transcript_path(config.path(), &workdir, &session);
         std::fs::create_dir_all(t.parent().unwrap()).unwrap();
@@ -12861,7 +12883,7 @@ async fn a_cleared_folder_is_marked_until_init() {
     let work = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let folder =
-        super::paths::transcript_path(config.path(), &work.path().canonicalize().unwrap(), &old)
+        super::paths::transcript_path(config.path(), &work.path().canonical().unwrap(), &old)
             .parent()
             .unwrap()
             .to_path_buf();
@@ -12933,7 +12955,7 @@ async fn a_cleared_folder_is_unmarked_when_the_turn_of_clear_ends() {
     let work = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let folder =
-        super::paths::transcript_path(config.path(), &work.path().canonicalize().unwrap(), &old)
+        super::paths::transcript_path(config.path(), &work.path().canonical().unwrap(), &old)
             .parent()
             .unwrap()
             .to_path_buf();
@@ -12989,7 +13011,7 @@ async fn a_command_output_before_clear_is_the_processs_after_the_switch() {
     .join("\n");
     let work = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let workdir = work.path().canonicalize().unwrap();
+    let workdir = work.path().canonical().unwrap();
     let transcript = super::paths::transcript_path(config.path(), &workdir, &old);
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     // The shape of 2.1.312.
@@ -13083,7 +13105,7 @@ async fn a_title_written_during_a_turn_is_reported_before_its_end() {
     let mut h = Harness::start(&stream, claude_session).await;
     let transcript = super::paths::transcript_path(
         h._dirs.1.path(),
-        &h._dirs.0.path().canonicalize().unwrap(),
+        &h._dirs.0.path().canonical().unwrap(),
         &claude_session,
     );
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
@@ -13160,7 +13182,7 @@ async fn after_clear_the_new_title_is_reported_during_the_first_turn() {
     .join("\n");
     let work = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let workdir = work.path().canonicalize().unwrap();
+    let workdir = work.path().canonical().unwrap();
     let path = |session: &Uuid| super::paths::transcript_path(config.path(), &workdir, session);
     let title_line = |session: Uuid, title: &str| {
         format!("{{\"type\":\"ai-title\",\"aiTitle\":\"{title}\",\"sessionId\":\"{session}\"}}\n")
@@ -13255,7 +13277,7 @@ async fn a_large_transcript_is_read_for_its_title_only_at_the_turns_end() {
     let mut h = Harness::start(&stream, claude_session).await;
     let transcript = super::paths::transcript_path(
         h._dirs.1.path(),
-        &h._dirs.0.path().canonicalize().unwrap(),
+        &h._dirs.0.path().canonical().unwrap(),
         &claude_session,
     );
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();

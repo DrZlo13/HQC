@@ -26,7 +26,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::SeekFrom;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -124,12 +123,27 @@ struct FileId {
 }
 
 impl FileId {
+    #[cfg(unix)]
     fn of(m: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
         Self {
             size: m.len(),
             dev: m.dev(),
             ino: m.ino(),
             mtime: (m.mtime(), m.mtime_nsec()),
+        }
+    }
+
+    /// Windows has no stable volume and file index on `Metadata`: the creation time stands in
+    /// for the inode (a file put back in its place is a new one), the last write for `mtime`.
+    #[cfg(windows)]
+    fn of(m: &std::fs::Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            size: m.len(),
+            dev: 0,
+            ino: m.creation_time(),
+            mtime: (m.last_write_time() as i64, 0),
         }
     }
 }
@@ -534,8 +548,8 @@ impl Transfers {
                     "workspace_path is not an absolute path",
                 ));
             }
-            let real = given
-                .canonicalize()
+            // Without Windows' `\\?\` prefix, as the roots it is checked against.
+            let real = crate::sys::canonical(given)
                 .ok()
                 .filter(|p| p.is_dir())
                 .ok_or_else(|| {
@@ -681,13 +695,12 @@ impl Transfers {
     ) -> Result<(), Refusal> {
         let _ = std::fs::remove_file(part);
         let std_file = {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(part)
-                .map_err(|e| io(part.display(), e))?
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            // On Windows the file takes the folder's ACL: the user's profile, closed to others.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            o.open(part).map_err(|e| io(part.display(), e))?
         };
         let mut file = tokio::fs::File::from_std(std_file);
         let mut hasher = Sha256::new();
@@ -1563,7 +1576,7 @@ mod tests {
                 sessions: None,
                 own: Arc::new(OwnRecords::default()),
             }),
-            roots: vec![root.canonicalize().unwrap()],
+            roots: vec![crate::sys::canonical(&root).unwrap()],
         };
         Setup { dir, env, outbox }
     }
@@ -1701,7 +1714,7 @@ mod tests {
                 sessions: None,
                 own: Arc::new(OwnRecords::default()),
             }),
-            roots: vec![root.canonicalize().unwrap()],
+            roots: vec![crate::sys::canonical(&root).unwrap()],
         };
         let data = b"{}\n".to_vec();
         let (url, _, _) = hub({
@@ -1711,7 +1724,7 @@ mod tests {
         .await;
         let t = Arc::new(transfers(&url));
         let (transfer, runtime) = (Uuid::new_v4(), Uuid::new_v4());
-        let ws = root.canonicalize().unwrap().join("ws");
+        let ws = crate::sys::canonical(&root).unwrap().join("ws");
         let frame = TranscriptImport {
             session_id: Uuid::now_v7(),
             request_id: "rq".into(),
@@ -1797,7 +1810,7 @@ mod tests {
                 sessions: None,
                 own: Arc::new(OwnRecords::default()),
             }),
-            roots: vec![root.canonicalize().unwrap()],
+            roots: vec![crate::sys::canonical(&root).unwrap()],
         };
         // The mirror takes every row it is given and forgets every row it is told to.
         tokio::spawn(async move {
@@ -1825,7 +1838,7 @@ mod tests {
         .await;
         let t = Arc::new(transfers(&url));
         let runtime = Uuid::new_v4();
-        let ws = root.canonicalize().unwrap().join("ws");
+        let ws = crate::sys::canonical(&root).unwrap().join("ws");
         let start = |transfer_id: Uuid| {
             let frame = TranscriptImport {
                 session_id: Uuid::now_v7(),

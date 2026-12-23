@@ -172,9 +172,12 @@ const PROVIDER_DROPS: &[&str] = &[
 /// of a session on a model provider: the agent's, and the script of a live card's (SPEC 0.313).
 /// Every `ANTHROPIC_*` goes (`ANTHROPIC_API_KEY`, a gateway's `ANTHROPIC_AUTH_TOKEN` and
 /// `ANTHROPIC_CUSTOM_HEADERS`, its `ANTHROPIC_BASE_URL`): the agent's are the provider's own
-/// ([`provider_env`]).
+/// ([`provider_env`]). In any case of the letters, which Windows does not tell apart.
 pub fn drop_provider_credentials(env: &mut Vec<(String, String)>) {
-    env.retain(|(k, _)| !k.starts_with("ANTHROPIC_") && !PROVIDER_DROPS.contains(&k.as_str()));
+    env.retain(|(k, _)| {
+        let k = k.to_ascii_uppercase();
+        !k.starts_with("ANTHROPIC_") && !PROVIDER_DROPS.contains(&k.as_str())
+    });
 }
 
 /// The CLI's variables for a provider (SPEC §8.1, since 0.144), on top of the environment's:
@@ -215,17 +218,56 @@ pub fn provider_env(p: &crate::config::SessionProvider) -> Vec<(String, String)>
 /// `SSH_AUTH_SOCK` either (T44): a session gets the socket of its own ssh-agent, and only in
 /// an environment with `ssh_keys`. The `env` of the session's environment comes on top (T43,
 /// [`ClaudeCodeAdapter::command`]).
+///
+/// On Windows also what programs there cannot start or find their folders without (none of
+/// them a secret). Windows compares names without case (`Path` is `PATH`): they come out in
+/// capitals there, so that a variable set or dropped later by its name is this one, not a second
+/// beside it.
 pub fn child_env(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
     const NAMES: &[&str] = &[
         "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR",
     ];
+    #[cfg(windows)]
+    const WINDOWS_NAMES: &[&str] = &[
+        "SYSTEMROOT",
+        "WINDIR",
+        "SYSTEMDRIVE",
+        "COMSPEC",
+        "PATHEXT",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "ALLUSERSPROFILE",
+        "PUBLIC",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
+        "TEMP",
+        "TMP",
+        "USERNAME",
+        "USERDOMAIN",
+        "COMPUTERNAME",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+    ];
     const PREFIXES: &[&str] = &["LC_", "CLAUDE_", "ANTHROPIC_"];
-    let mut env: Vec<(String, String)> = vars
-        .filter(|(k, _)| {
-            !k.starts_with("HQC_")
-                && (NAMES.contains(&k.as_str()) || PREFIXES.iter().any(|p| k.starts_with(p)))
-        })
-        .collect();
+    let kept = |k: &str| {
+        #[cfg(windows)]
+        if WINDOWS_NAMES.contains(&k) {
+            return true;
+        }
+        !k.starts_with("HQC_") && (NAMES.contains(&k) || PREFIXES.iter().any(|p| k.starts_with(p)))
+    };
+    #[cfg(windows)]
+    let vars = vars.map(|(k, v)| (k.to_ascii_uppercase(), v));
+    let mut env: Vec<(String, String)> = vars.filter(|(k, _)| kept(k)).collect();
     env.sort();
     env
 }
@@ -234,7 +276,10 @@ pub fn child_env(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, S
 /// worker's own commands (`hqc-card`, `hqc-mcp`) are found before same-named ones elsewhere in
 /// `PATH`.
 pub fn prepend_path(env: &mut Vec<(String, String)>, dir: &Path) -> anyhow::Result<()> {
-    let path = match env.iter().position(|(k, _)| k == "PATH") {
+    let path = match env
+        .iter()
+        .position(|(k, _)| crate::sys::same_var(k, "PATH"))
+    {
         Some(i) => env.remove(i).1,
         None => String::new(),
     };
@@ -1115,7 +1160,7 @@ impl ClaudeCodeAdapter {
                     // The worker's own Anthropic credentials never reach another endpoint.
                     drop_provider_credentials(&mut env);
                     for (k, v) in provider_env(p) {
-                        env.retain(|(x, _)| *x != k);
+                        env.retain(|(x, _)| !crate::sys::same_var(x, &k));
                         env.push((k, v));
                     }
                 }
@@ -2081,5 +2126,6 @@ async fn drain_stderr(
     }
 }
 
-#[cfg(test)]
+// Unix only: the fake `claude` is a shell script.
+#[cfg(all(test, unix))]
 mod tests;

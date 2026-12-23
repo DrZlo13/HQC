@@ -23,6 +23,7 @@
 //! file's records, so it neither imports the file again nor counts it to the old folder. When
 //! the file does not get there (its folder or the link fails), that row is removed again.
 
+use crate::sys::Canonical;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
@@ -198,7 +199,7 @@ fn resolve(p: &Path) -> anyhow::Result<PathBuf> {
     let mut rest = Vec::new();
     let mut cur = p;
     loop {
-        if let Ok(c) = cur.canonicalize() {
+        if let Ok(c) = cur.canonical() {
             return Ok(rest.iter().rev().fold(c, |acc, n| acc.join(n)));
         }
         rest.push(cur.file_name().context("no existing ancestor")?.to_owned());
@@ -208,17 +209,19 @@ fn resolve(p: &Path) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
-    /// Processes 100 and 200 are alive, each its own group.
+    /// Processes 100 and 200 are alive, neither started by the worker.
     struct Fake;
 
     impl Processes for Fake {
         fn alive(&self, pid: u32) -> bool {
             [100, 200].contains(&pid)
         }
-        fn group(&self, pid: u32) -> Option<u32> {
-            self.alive(pid).then_some(pid)
+        fn behind(&self, _pid: u32, _own: &HashSet<u32>) -> bool {
+            false
         }
     }
 
@@ -236,7 +239,7 @@ mod tests {
 
     fn setup() -> Setup {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let (a, b) = (root.join("a"), root.join("b"));
         for d in [&a, &b] {
             std::fs::create_dir_all(d).unwrap();

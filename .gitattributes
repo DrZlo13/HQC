@@ -1,0 +1,2 @@
+# Fixtures are read byte for byte (offsets, hashes): keep LF on every system.
+* text=auto eol=lf

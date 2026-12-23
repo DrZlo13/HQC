@@ -10,7 +10,8 @@ pub struct Proc {
     pub pid: u32,
     /// When it started, as a stamp that only grows: on macOS the kernel's unique id of the
     /// process (`p_uniqueid`, a counter never reused until reboot, unmoved by the wall clock),
-    /// on Linux its start time in clock ticks since boot. Only compared.
+    /// on Linux its start time in clock ticks since boot, on Windows its creation time
+    /// (`GetProcessTimes`, 100 ns since 1601). Only compared.
     pub start: u64,
 }
 
@@ -90,8 +91,18 @@ fn info(pid: u32) -> Option<(u64, u32)> {
     Some((fields.get(19)?.parse().ok()?, fields.get(1)?.parse().ok()?))
 }
 
+/// The creation time and the parent of `pid`; `None` if it is gone or cannot be read. Both come
+/// from one handle, which keeps the number from being taken over meanwhile. Windows keeps a
+/// parent's number after the parent exits, and the number may be another process's since:
+/// [`ancestors`] does not walk into a "parent" that started after its child.
+#[cfg(windows)]
+fn info(pid: u32) -> Option<(u64, u32)> {
+    let p = win::Process::open(pid)?;
+    Some((p.started()?, p.parent()?))
+}
+
 /// Elsewhere nothing is known of a process, and no connection is accepted.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn info(_pid: u32) -> Option<(u64, u32)> {
     None
 }
@@ -126,14 +137,122 @@ pub fn executable(pid: u32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// The executable `pid` runs; `None` if it is gone or cannot be read.
+#[cfg(windows)]
+pub fn executable(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    let h = win::Process::open(pid)?;
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(h.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(std::ffi::OsString::from_wide(&buf).into())
+}
+
+/// Whether `pid` runs as the OS user this process runs as (the SIDs of their tokens).
+#[cfg(windows)]
+pub fn runs_as_me(pid: u32) -> bool {
+    let theirs = win::Process::open(pid).and_then(|h| win::user_sid(h.0));
+    let mine = win::user_sid(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() });
+    matches!((theirs, mine), (Some(a), Some(b)) if a == b)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn executable(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }
 
+#[cfg(windows)]
+mod win {
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, STATUS_PENDING};
+    use windows_sys::Win32::Security::{
+        GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    /// A handle, closed on drop.
+    pub struct Process(pub HANDLE);
+
+    impl Process {
+        pub fn open(pid: u32) -> Option<Self> {
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            (!h.is_null()).then_some(Self(h))
+        }
+
+        /// When it started, in 100 ns since 1601.
+        pub fn started(&self) -> Option<u64> {
+            let z = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+            if unsafe { GetProcessTimes(self.0, &mut c, &mut e, &mut k, &mut u) } == 0 {
+                return None;
+            }
+            Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
+        }
+
+        /// The number of its parent; `None` once it has exited, which a handle someone still
+        /// holds does not hide.
+        pub fn parent(&self) -> Option<u32> {
+            let mut b: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            let status = unsafe {
+                NtQueryInformationProcess(
+                    self.0,
+                    ProcessBasicInformation,
+                    (&raw mut b).cast(),
+                    std::mem::size_of_val(&b) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            (status >= 0 && b.ExitStatus == STATUS_PENDING)
+                .then_some(b.InheritedFromUniqueProcessId as u32)
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// The bytes of the user SID of the process `h`.
+    pub fn user_sid(h: HANDLE) -> Option<Vec<u8>> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(h, TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let token = Process(token);
+        let mut len = 0u32;
+        unsafe { GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &mut len) };
+        if len == 0 {
+            return None;
+        }
+        // u64 words: TOKEN_USER holds a pointer and must be aligned.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        if unsafe {
+            GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast(), len, &mut len)
+        } == 0
+        {
+            return None;
+        }
+        let tu = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+        let sid = tu.User.Sid;
+        let n = unsafe { GetLengthSid(sid) } as usize;
+        Some(unsafe { std::slice::from_raw_parts(sid as *const u8, n) }.to_vec())
+    }
+}
+
 /// `pid` runs `program` (both canonical when they can be).
 pub fn runs(pid: u32, program: &std::path::Path) -> bool {
-    let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &std::path::Path| crate::sys::canonical(p).unwrap_or_else(|_| p.to_path_buf());
     executable(pid).is_some_and(|e| canon(&e) == canon(program))
 }
 
@@ -177,6 +296,20 @@ pub fn descends_from(peer: Proc, ancestor: Proc) -> bool {
 mod tests {
     use super::*;
 
+    /// A child that waits half a minute.
+    fn sleeper() -> std::process::Child {
+        #[cfg(unix)]
+        let mut cmd = std::process::Command::new("sleep");
+        #[cfg(unix)]
+        cmd.arg("30");
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("ping");
+        #[cfg(windows)]
+        cmd.args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null());
+        cmd.spawn().unwrap()
+    }
+
     #[test]
     fn ancestry() {
         let me = Proc::of(std::process::id()).unwrap();
@@ -184,10 +317,7 @@ mod tests {
         assert!(descends_from(me, me));
         let up = Proc::of(parent(me.pid).expect("our parent")).unwrap();
         assert!(descends_from(me, up));
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
+        let mut child = sleeper();
         let c = Proc::of(child.id()).unwrap();
         assert_eq!(parent(c.pid), Some(me.pid));
         assert!(descends_from(c, me), "a child descends from us");
@@ -217,10 +347,7 @@ mod tests {
         };
         assert!(!reused.alive());
         assert!(ancestors(reused).is_empty(), "the peer is not that process");
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
+        let mut child = sleeper();
         let c = Proc::of(child.id()).unwrap();
         assert!(c.start >= me.start, "a child starts after its parent");
         assert!(
@@ -239,10 +366,7 @@ mod tests {
     fn a_macos_stamp_is_the_unique_id() {
         let me = Proc::of(std::process::id()).unwrap();
         assert_eq!(unique_id(me.pid), Some(me.start));
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
+        let mut child = sleeper();
         let c = Proc::of(child.id()).unwrap();
         assert!(c.start > me.start, "a later process has a greater id");
         child.kill().unwrap();
@@ -255,5 +379,7 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         assert!(runs(std::process::id(), &me));
         assert!(!runs(std::process::id(), std::path::Path::new("/bin/sh")));
+        #[cfg(windows)]
+        assert!(runs_as_me(std::process::id()));
     }
 }

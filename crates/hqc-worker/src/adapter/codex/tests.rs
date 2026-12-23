@@ -1,5 +1,6 @@
 //! The Codex adapter against a fake App Server over in-memory pipes (schema of Codex 0.177.3).
 
+use crate::sys::Canonical;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -244,7 +245,7 @@ impl Spawner for FakeCodex {
 }
 
 fn spec(workdir: &std::path::Path) -> StartSpec {
-    let workdir = workdir.canonicalize().unwrap();
+    let workdir = workdir.canonical().unwrap();
     StartSpec {
         agent_config: Default::default(),
         session_id: Uuid::now_v7(),
@@ -797,6 +798,7 @@ async fn the_system_prompt_goes_as_developer_instructions() {
     ad.kill().await.unwrap();
 }
 
+#[cfg(unix)]
 /// Security review of the Codex adapter: a command is allowed by a rule only when it runs in the
 /// session's own folder, resolved; a symlink or `..` out of it, an unresolvable `cwd` or none is
 /// a card.

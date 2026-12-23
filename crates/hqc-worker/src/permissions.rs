@@ -311,12 +311,18 @@ const SHELLS: &[&str] = &[
     "tcsh",
     "pwsh",
     "powershell",
+    "cmd",
 ];
 
-/// Whether `word` (a path or a name) names a shell of [`SHELLS`].
+/// Whether `word` (a path or a name) names a shell of [`SHELLS`]; a Windows path too, where the
+/// file is `pwsh.exe` in any case.
 pub fn is_shell(word: &str) -> bool {
-    let name = word.rsplit('/').next().unwrap_or(word);
-    SHELLS.contains(&name)
+    let name = word
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .to_ascii_lowercase();
+    SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
 }
 
 /// The script a command line runs, as a runtime that shell-quotes its argv shows it (Codex:
@@ -508,7 +514,23 @@ fn safe_target(t: &str, root: &Path) -> bool {
     {
         return false;
     }
-    !p.is_absolute() || p.starts_with(root)
+    !shell_absolute(t) || p.starts_with(root)
+}
+
+/// Whether the shell takes `p` as an absolute path. On Windows the agent's Bash is Git Bash,
+/// where `/etc/passwd` is absolute as well as `C:\x` and `C:/x`, while [`Path::is_absolute`]
+/// says yes only to the last two. A leading separator counts, and so does a drive letter even
+/// without one after it (`C:x` is relative to that drive's folder, not to the session's).
+fn shell_absolute(p: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let b = p.as_bytes();
+        p.starts_with(['/', '\\']) || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    }
+    #[cfg(not(windows))]
+    {
+        Path::new(p).is_absolute()
+    }
 }
 
 /// `-C <path>` of git is skipped only when the path stays inside `root`: absolute under it,
@@ -525,7 +547,7 @@ fn path_inside(p: &str, root: &Path, moved: bool) -> bool {
     {
         return false;
     }
-    if path.is_absolute() {
+    if shell_absolute(p) {
         path.starts_with(root)
     } else {
         !moved
@@ -1329,6 +1351,7 @@ fn glob(pattern: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::Canonical;
 
     /// SPEC 0.321: the rules a script's call is held to are those of every source the CLI reads;
     /// SPEC 0.328: an allow rule only of the worker, the user's file and hqc, since the agent can
@@ -1336,7 +1359,7 @@ mod tests {
     #[test]
     fn a_scripts_mcp_call_takes_deny_and_ask_from_every_source_and_allow_from_trusted_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonical().unwrap();
         let user = dir.path().join("user");
         std::fs::create_dir_all(&user).unwrap();
         let claude = root.join(".claude");
@@ -1392,6 +1415,22 @@ mod tests {
 
     fn bash(c: &str) -> Value {
         json!({"command": c})
+    }
+
+    /// Git Bash on Windows: a redirection to `/etc/passwd`, `C:x` or another drive is not a
+    /// write inside the folder, though Rust's Windows paths call the first two relative.
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_paths_are_absolute() {
+        let root = Path::new(r"C:\w\proj");
+        for out in ["/etc/passwd", r"\x", "C:x", "D:/y", r"C:\w\other\f"] {
+            assert!(!safe_target(out, root), "{out}");
+            assert!(!path_inside(out, root, false), "{out}");
+        }
+        for out in ["f.txt", "sub/f.txt", r"C:\w\proj\f.txt", "C:/w/proj/f.txt"] {
+            assert!(safe_target(out, root), "{out}");
+            assert!(path_inside(out, root, false), "{out}");
+        }
     }
 
     #[test]
@@ -1486,6 +1525,11 @@ mod tests {
         assert_eq!(s("git status").as_deref(), Some("git status"));
         // A shell called another way, or a line that is not one command: unknown.
         assert_eq!(s("/bin/bash script.sh"), None);
+        assert_eq!(
+            s(r"'C:\Program Files\PowerShell\7\pwsh.EXE' -Command ls"),
+            None
+        );
+        assert_eq!(s("cmd /c dir"), None);
         assert_eq!(s("/bin/zsh -lc 'a' extra"), None);
         assert_eq!(s("a; /bin/sh -c b"), None);
         assert_eq!(s("ls $(pwd)"), None);

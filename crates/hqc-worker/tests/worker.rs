@@ -1,5 +1,6 @@
 //! T3 acceptance (docs/ITERATION-1.md): a fake hub on tokio-tungstenite, the fake adapter,
 //! no network beyond loopback and no `claude`.
+#![cfg(unix)]
 
 mod common;
 

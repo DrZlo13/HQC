@@ -9,7 +9,8 @@
 //! (`kill -0`); a process that crashed leaves its file behind.
 //!
 //! The mirror reads the folder once per poll. Entries of the worker's own agent processes
-//! are left out by pid (and process group: the adapter starts the CLI as a group leader);
+//! are left out by pid, and so is a CLI the program the adapter runs started, when that is a
+//! wrapper such as a `claude.cmd` ([`Processes::behind`]);
 //! an `sdk-cli` entry for a transcript the worker's own process runs is left out too, in
 //! case the CLI runs under a wrapper with another pid. A `claude-vscode` entry of our own
 //! agent is told from VS Code by its pid alone, so the adapter names the pid own as soon as it
@@ -45,8 +46,9 @@ impl Holder {
 /// What the registry says about processes, injectable for tests.
 pub trait Processes {
     fn alive(&self, pid: u32) -> bool;
-    /// Process group of `pid`, if it can be read.
-    fn group(&self, pid: u32) -> Option<u32>;
+    /// `pid` is the CLI behind one of the programs `own` the adapter started, not a `claude` an
+    /// agent runs as a command.
+    fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool;
 }
 
 /// The real processes of this machine.
@@ -66,22 +68,62 @@ impl Processes for System {
         r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn alive(&self, pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        if pid == 0 {
+            return false;
+        }
+        // SAFETY: a handle opened here and closed below; the exit code goes to a local.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                // Access denied: it exists, as EPERM from kill(2) says on Unix.
+                return std::io::Error::last_os_error().raw_os_error()
+                    == Some(ERROR_ACCESS_DENIED as i32);
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(h, &mut code) != 0;
+            CloseHandle(h);
+            ok && code == STILL_ACTIVE as u32
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn alive(&self, _pid: u32) -> bool {
         false
     }
 
+    /// By the process group: the adapter starts each agent as the leader of its own, and the
+    /// CLI runs its commands outside it.
     #[cfg(unix)]
-    fn group(&self, pid: u32) -> Option<u32> {
-        let pid = i32::try_from(pid).ok()?;
+    fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
         // SAFETY: getpgid(2) reads the process group of another process; no memory involved.
         let g = unsafe { libc::getpgid(pid) };
-        u32::try_from(g).ok()
+        u32::try_from(g).is_ok_and(|g| own.contains(&g))
     }
 
-    #[cfg(not(unix))]
-    fn group(&self, _pid: u32) -> Option<u32> {
-        None
+    /// By the parent: Windows has no process groups. A wrapper is the parent of the CLI and waits
+    /// for it. A later start than the CLI's: a process that took the number of a parent that is
+    /// gone.
+    #[cfg(windows)]
+    fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool {
+        use crate::mcp::procs::{parent, Proc};
+        let (Some(cli), Some(up)) = (Proc::of(pid), parent(pid).and_then(Proc::of)) else {
+            return false;
+        };
+        own.contains(&up.pid) && up.start <= cli.start
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn behind(&self, _pid: u32, _own: &HashSet<u32>) -> bool {
+        false
     }
 }
 
@@ -114,9 +156,9 @@ pub fn read(
             continue;
         };
         if own_pids.contains(&h.pid)
-            || procs.group(h.pid).is_some_and(|g| own_pids.contains(&g))
             || (h.entrypoint == "sdk-cli" && own_live(session))
             || !procs.alive(h.pid)
+            || procs.behind(h.pid, own_pids)
         {
             continue;
         }
@@ -174,19 +216,15 @@ pub fn parse(bytes: &[u8]) -> Option<(Uuid, Holder)> {
 mod tests {
     use super::*;
 
-    /// Processes 100 (group 100), 200 (group 77: a child of the worker's agent 77) and 300.
+    /// Processes 100, 200 (the CLI behind the worker's agent 77) and 300.
     struct Fake;
 
     impl Processes for Fake {
         fn alive(&self, pid: u32) -> bool {
             [100, 200, 300, 77].contains(&pid)
         }
-        fn group(&self, pid: u32) -> Option<u32> {
-            match pid {
-                200 => Some(77),
-                p if self.alive(p) => Some(p),
-                _ => None,
-            }
+        fn behind(&self, pid: u32, own: &HashSet<u32>) -> bool {
+            pid == 200 && own.contains(&77)
         }
     }
 
@@ -217,7 +255,7 @@ mod tests {
             entry(Value::from("100"), vscode, "claude-vscode", "idle"),
         );
         w("100.abcdef.key", "secret".into());
-        // The worker's own agent and a process in its group.
+        // The worker's own agent and a CLI behind it.
         w("77.json", entry(Value::from(77), ours, "sdk-cli", "busy"));
         w(
             "200.json",
@@ -287,6 +325,24 @@ mod tests {
             &System,
         );
         assert!(got.is_empty());
+    }
+
+    /// The program the adapter started is the direct parent of the CLI behind it; one further up
+    /// is not.
+    #[cfg(windows)]
+    #[test]
+    fn a_cli_is_behind_its_parent_only() {
+        let me = std::process::id();
+        let up = crate::mcp::procs::parent(me).unwrap();
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(System.behind(child.id(), &[me].into()));
+        assert!(!System.behind(child.id(), &[up].into()));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

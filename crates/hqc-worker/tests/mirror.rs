@@ -24,10 +24,12 @@ fn write_transcript(env: &Env) -> std::path::PathBuf {
     let folder = projects.join("-some-encoded-name");
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join(format!("{RUNTIME}.jsonl"));
-    let ws = env.workspace().display().to_string();
     std::fs::write(
         &file,
-        TRANSCRIPT.replace("/tmp/hqc-fixture/adapter-then-outside", &ws),
+        TRANSCRIPT.replace(
+            "/tmp/hqc-fixture/adapter-then-outside",
+            &json_path(&env.workspace()),
+        ),
     )
     .unwrap();
     file

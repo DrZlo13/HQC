@@ -21,6 +21,7 @@ use hqc_worker::link::HubLink;
 use hqc_worker::mirror::store::Store;
 use hqc_worker::outbox::Outbox;
 use hqc_worker::supervisor::{wire_error, Inbound, Supervisor, LOCKED_VSCODE};
+use hqc_worker::sys::Canonical;
 use hqc_worker::token::Secret;
 use hqc_worker::workspaces::Created;
 use serde_json::{json, Value};
@@ -37,10 +38,7 @@ const RUNTIME: &str = "0ac7a6fd-7974-49ec-8a6c-8c8d141d6630";
 fn transcript(env: &Env, folder: &str, cwd: &Path) -> PathBuf {
     let (projects, _) = env.mirror.clone().unwrap();
     let file = projects.join(folder).join(format!("{RUNTIME}.jsonl"));
-    write(
-        &file,
-        &TRANSCRIPT.replace(FIXTURE_CWD, &cwd.display().to_string()),
-    );
+    write(&file, &TRANSCRIPT.replace(FIXTURE_CWD, &json_path(cwd)));
     file
 }
 
@@ -645,7 +643,7 @@ async fn a_move_out_of_a_folder_that_is_gone() {
     started(&mut c, start_in(&env, Uuid::now_v7(), &other)).await;
     assert!(place(&env, &other).is_file() && !from.exists());
 
-    let outside = env.dir.path().canonicalize().unwrap().join("outside/gone");
+    let outside = env.dir.path().canonical().unwrap().join("outside/gone");
     std::fs::remove_file(place(&env, &other)).unwrap();
     let elsewhere = transcript(&env, "-elsewhere", &outside);
     let id = c
@@ -709,7 +707,7 @@ async fn a_transcript_that_cannot_move_stays() {
     let env = Env::with_mirror();
     let outside = env.dir.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
-    let outside = outside.canonicalize().unwrap();
+    let outside = outside.canonical().unwrap();
     let elsewhere = transcript(&env, "-elsewhere", &outside);
     let adapters = FakeAdapters::new();
     let mut hub = FakeHub::start().await;

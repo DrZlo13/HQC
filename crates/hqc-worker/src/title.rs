@@ -191,7 +191,8 @@ impl Titler {
         let mut env = child_env(std::env::vars());
         env.retain(|(k, _)| k != "CLAUDE_CODE_ENTRYPOINT" && k != "CLAUDE_CODE_DISABLE_CLAUDE_MDS");
         env.push(("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into()));
-        let mut cmd = tokio::process::Command::new(&self.program);
+        let program = crate::mcp::local::startable(&self.program, &env);
+        let mut cmd = tokio::process::Command::new(program);
         cmd.args(args())
             .current_dir(&slot.dir)
             .env_clear()
@@ -206,7 +207,13 @@ impl Titler {
         let mut child = cmd
             .spawn()
             .map_err(|e| failed(format!("spawning {}: {e}", self.program.display())))?;
+        // On a timeout what the CLI started is killed too: by its process group on Unix, by its job
+        // on Windows.
+        #[cfg(unix)]
         let pid = child.id();
+        #[cfg(windows)]
+        let job = crate::job::Job::of(&child)
+            .map_err(|e| failed(format!("spawning {}: {e}", self.program.display())))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let text = input(user_text, agent_text);
         let run = async move {
@@ -230,9 +237,13 @@ impl Titler {
                     // SAFETY: a plain syscall on the child's own group (`process_group(0)`).
                     unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
                 }
+                #[cfg(windows)]
+                let _ = job.kill();
                 return Err(failed(format!("no answer in {:?}", self.timeout)));
             }
         };
+        #[cfg(windows)]
+        job.release();
         let r = parse_output(&out.stdout);
         if !out.status.success() && r.is_ok() {
             return Err(failed(format!("claude exited with {}", out.status)));
@@ -257,6 +268,8 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     b.create(dir)
 }
 
+// Some tests are Unix only (their fixtures are), and so are the helpers they share.
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +394,8 @@ mod tests {
     const OK: &str =
         r#"{"type":"result","subtype":"success","is_error":false,"result":"«Починка сборки.»"}"#;
 
+    // Unix only: a fake `claude` in sh.
+    #[cfg(unix)]
     #[tokio::test]
     async fn one_run_in_a_fresh_folder_that_goes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -409,6 +424,8 @@ mod tests {
         assert!(root.exists());
     }
 
+    // Unix only: a fake `claude` in sh.
+    #[cfg(unix)]
     #[tokio::test]
     async fn at_most_two_at_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -432,6 +449,8 @@ mod tests {
         assert!(t.title("e", "f").await.is_ok());
     }
 
+    // Unix only: a fake `claude` in sh.
+    #[cfg(unix)]
     #[tokio::test]
     async fn failures_and_timeout_clean_up() {
         let tmp = tempfile::tempdir().unwrap();

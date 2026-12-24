@@ -40,10 +40,10 @@ function make(html: string): { el: HTMLElement; clicks: () => number } {
   return { el, clicks: () => n };
 }
 
-/** A touch event on `target` with one finger at `at` (none: no finger left on the screen), made at
- *  `stamp` (by default when the page sees it). */
-function touch(target: EventTarget, type: string, at?: { x: number; y: number }, cancelable = true, stamp = now): Event {
-  const finger = at ? [{ clientX: at.x, clientY: at.y }] : [];
+/** A touch event on `target` with one finger, `identifier`, at `at` (none: at no point the test
+ *  reads), made at `stamp` (by default when the page sees it). */
+function touch(target: EventTarget, type: string, at?: { x: number; y: number }, cancelable = true, stamp = now, identifier = 0): Event {
+  const finger = [{ identifier, clientX: at?.x ?? 0, clientY: at?.y ?? 0 }];
   const lift = type === 'touchend' || type === 'touchcancel';
   const e = Object.assign(new Event(type, { bubbles: true, cancelable }), {
     touches: lift ? [] : finger,
@@ -59,6 +59,26 @@ function tap(target: EventTarget, x = 50, y = 20, held = 80): Event {
   touch(target, 'touchstart', { x, y });
   now += held;
   return touch(target, 'touchend', { x, y });
+}
+
+/** The mousedown iOS dispatches on `target` while the touch is still open, `after` ms on. */
+function mousedown(target: EventTarget, after = 100) {
+  now += after;
+  const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  Object.defineProperty(e, 'timeStamp', { value: now });
+  target.dispatchEvent(e);
+}
+
+/** The end of the finger `identifier` as iOS delivers it once the next finger is on the screen:
+ *  that one among the touches, and nothing to cancel. */
+function lateEnd(target: EventTarget, identifier: number, type = 'touchend'): Event {
+  const e = Object.assign(new Event(type, { bubbles: true, cancelable: false }), {
+    touches: [{ identifier: identifier + 1, clientX: 50, clientY: 20 }],
+    changedTouches: [{ identifier, clientX: 50, clientY: 20 }],
+  });
+  Object.defineProperty(e, 'timeStamp', { value: now });
+  target.dispatchEvent(e);
+  return e;
 }
 
 /** Scroll events every 16 ms, `n` of them. */
@@ -153,7 +173,7 @@ describe('listenForTaps', () => {
     expect(order).toEqual(['blur', 'click']);
   });
 
-  it('leaves the focus in the field when the press keeps it (its mousedown or pointerdown prevented)', () => {
+  it('leaves the focus in the field when the press keeps it (its mousedown prevented)', () => {
     doc.body.innerHTML = '<form><textarea></textarea><button>Send</button></form><span class="mb"><button>Copy</button></span>';
     const field = doc.querySelector<HTMLElement>('textarea')!;
     const send = doc.querySelector<HTMLElement>('form button')!;
@@ -168,15 +188,10 @@ describe('listenForTaps', () => {
     doc.querySelector('form')!.addEventListener('mousedown', (e) => e.preventDefault());
     doc.querySelector('form')!.addEventListener('submit', (e) => e.preventDefault());
     tap(send);
-    // A message's buttons keep it on their pointerdown, before the touchstart or after it.
-    doc.querySelector('.mb')!.addEventListener('pointerdown', (e) => e.preventDefault());
-    copy.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+    // So do a message's buttons.
+    doc.querySelector('.mb')!.addEventListener('mousedown', (e) => e.preventDefault());
     tap(copy);
-    touch(copy, 'touchstart', { x: 50, y: 20 });
-    copy.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
-    now += 80;
-    touch(copy, 'touchend', { x: 50, y: 20 });
-    expect(clicks).toBe(3);
+    expect(clicks).toBe(2);
     expect(blur).not.toHaveBeenCalled();
   });
 
@@ -191,8 +206,8 @@ describe('listenForTaps', () => {
     touch(el, 'touchstart', { x: 50, y: 20 });
     touch(el, 'touchend', { x: 50, y: 20 }, false);
     const two = Object.assign(new Event('touchstart', { bubbles: true }), {
-      touches: [{ clientX: 50, clientY: 20 }, { clientX: 60, clientY: 20 }],
-      changedTouches: [{ clientX: 60, clientY: 20 }],
+      touches: [{ identifier: 0, clientX: 50, clientY: 20 }, { identifier: 1, clientX: 60, clientY: 20 }],
+      changedTouches: [{ identifier: 1, clientX: 60, clientY: 20 }],
     });
     el.dispatchEvent(two);
     touch(el, 'touchend', { x: 50, y: 20 });
@@ -299,6 +314,89 @@ describe('listenForTaps', () => {
     touch(el, 'touchstart', { x: 50, y: 20 });
     scrolls(3);
     touch(el, 'touchend', { x: 50, y: 20 });
+    expect(clicks()).toBe(1);
+  });
+
+  it('presses a button on the mousedown of a touch whose end iOS keeps', () => {
+    const { el, clicks } = make('<button><svg></svg></button>');
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    mousedown(el.querySelector('svg')!);
+    expect(clicks()).toBe(1);
+    // One press for one touch.
+    mousedown(el);
+    expect(clicks()).toBe(1);
+  });
+
+  it('presses on that mousedown when the page cancels it to keep the focus (Send in its form)', () => {
+    doc.body.innerHTML = '<form><button type="button">Send</button></form>';
+    const send = doc.querySelector<HTMLElement>('button')!;
+    box(send);
+    let clicks = 0;
+    send.addEventListener('click', () => clicks++);
+    doc.querySelector('form')!.addEventListener('mousedown', (e) => e.preventDefault());
+    touch(send, 'touchstart', { x: 50, y: 20 });
+    mousedown(send);
+    expect(clicks).toBe(1);
+  });
+
+  for (const type of ['touchend', 'touchcancel'])
+    it(`leaves the touch in progress alone on the late ${type} of the one before it`, () => {
+      const { el, clicks } = make('<button>Send</button>');
+      touch(el, 'touchstart', { x: 50, y: 20 }, true, now, 1);
+      mousedown(el);
+      now += 1000;
+      touch(el, 'touchstart', { x: 50, y: 20 }, true, now, 2);
+      lateEnd(el, 1, type);
+      expect(clicks()).toBe(1);
+      mousedown(el);
+      expect(clicks()).toBe(2);
+    });
+
+  it('stops the click of iOS for a touch its mousedown has pressed', () => {
+    const { el, clicks } = make('<button><svg></svg></button>');
+    let parent = 0;
+    doc.body.addEventListener('click', () => parent++);
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    mousedown(el);
+    expect(clicks()).toBe(1);
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    el.querySelector('svg')!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect([clicks(), parent]).toEqual([1, 1]);
+  });
+
+  it('cancels the on-time end of a touch its mousedown has pressed, and presses no second time', () => {
+    const { el, clicks } = make('<button>Send</button>');
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    mousedown(el);
+    expect(clicks()).toBe(1);
+    expect(touch(el, 'touchend', { x: 50, y: 20 }).defaultPrevented).toBe(true);
+    expect(clicks()).toBe(1);
+  });
+
+  it('presses nothing on a mousedown after a finger that moved, after 500 ms, on a disabled button or off the touched one', () => {
+    const { el, clicks } = make('<button>Send</button>');
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    touch(el, 'touchmove', { x: 50, y: 31 });
+    mousedown(el);
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    mousedown(el, 501);
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    mousedown(doc.body);
+    el.setAttribute('disabled', '');
+    let downs = 0;
+    el.addEventListener('mousedown', () => downs++);
+    // Disabled buttons get no click: the call of it is what is counted.
+    const click = vi.spyOn(el, 'click');
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    mousedown(el);
+    expect(downs).toBe(1);
+    expect(click).not.toHaveBeenCalled();
+    expect(clicks()).toBe(0);
+    // Within those bounds it presses.
+    el.removeAttribute('disabled');
+    touch(el, 'touchstart', { x: 50, y: 20 });
+    mousedown(el, 500);
     expect(clicks()).toBe(1);
   });
 

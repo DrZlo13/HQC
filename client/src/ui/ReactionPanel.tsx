@@ -10,7 +10,8 @@ import { placePanel, reactionTarget, type ReactionTarget } from './reactions';
 const AFTER_RELEASE_MS = 400;
 /** A selection that holds still this long on a touch screen (no button to release) is settled. */
 const SETTLE_MS = 250;
-/** A tap's click comes right after its pointer's release; the press is over when it did not. */
+/** A press on the panel is over this long after its pointer's release: a mouse's click comes right
+ *  after the release. */
 const PRESS_MS = 100;
 
 /** The panel over the selection in `scope` (the chat) while `react` is given (where the chat has an
@@ -56,7 +57,8 @@ export function ReactionPanel({
       if (!held) setTarget(reactionTarget(scope.current));
     };
     const sync = () => {
-      // A press on the panel clears the selection on iOS before its click: the panel stays for it.
+      // A touch on the panel between its buttons clears the selection on iOS (a button presses on
+      // its touchstart, before that): the panel stays for it.
       if (pressing) return;
       clearTimeout(timer);
       setTarget(null);
@@ -152,6 +154,17 @@ export function ReactionPanel({
   }, [target]);
 
   if (!target || !react || !options.length) return null;
+  const press = ({ emoji, meaning, quiet }: ReactionOption) => {
+    react({ emoji, meaning, quiet, seq: target.seq, artifact_id: target.artifact_id, quote: target.quote, at: target.at, len: target.len });
+    setTarget(null);
+    // The selection goes only after the chat has rendered the piece tinted (Preact renders in a
+    // microtask, a timer runs after it): WebKit on a Mac, its selection cleared and then, before
+    // its next paint, the selected text replaced, keeps painting the selection on what of that
+    // text stays until it is redrawn (a click on it); the text replaced while the selection is
+    // still there, it paints none.
+    const doc = scope.current?.ownerDocument;
+    setTimeout(() => doc?.getSelection()?.removeAllRanges());
+  };
   return (
     <div
       ref={el}
@@ -162,26 +175,25 @@ export function ReactionPanel({
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
     >
-      {options.map(({ emoji, meaning, quiet }) => (
+      {options.map((option) => (
         <button
-          key={emoji}
+          key={option.emoji}
           type="button"
           class="rx-em"
-          title={meaning}
-          aria-label={meaning}
-          onClick={() => {
-            react({ emoji, meaning, quiet, seq: target.seq, artifact_id: target.artifact_id, quote: target.quote, at: target.at, len: target.len });
-            setTarget(null);
-            // The selection goes only after the chat has rendered the piece tinted (Preact renders in a
-            // microtask, a timer runs after it): WebKit on a Mac, its selection cleared and then, before
-            // its next paint, the selected text replaced, keeps painting the selection on what of that
-            // text stays until it is redrawn (a click on it); the text replaced while the selection is
-            // still there, it paints none.
-            const doc = scope.current?.ownerDocument;
-            setTimeout(() => doc?.getSelection()?.removeAllRanges());
+          title={option.meaning}
+          aria-label={option.meaning}
+          onClick={() => press(option)}
+          // On an iPhone iOS can keep the end of a touch until the next one, and for these buttons,
+          // whose pointerdown the panel cancels to keep the selection, it dispatches nothing before
+          // it: the touch itself presses. The panel goes with the press, and the touch's default is
+          // cancelled: its click would land on what was under the panel.
+          onTouchStart={(e) => {
+            if (e.touches.length !== 1) return;
+            e.preventDefault();
+            press(option);
           }}
         >
-          {emoji}
+          {option.emoji}
         </button>
       ))}
     </div>

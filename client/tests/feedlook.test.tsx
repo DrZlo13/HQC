@@ -695,7 +695,10 @@ describe('the message buttons', () => {
     show([user(1, 'Run the tests'), agent(2, 'All tests pass.', 1, true)], { fork: vi.fn(), quickMessages: { has: () => false, add: vi.fn(async () => {}) } });
     const buttons = [...root.querySelectorAll('.msg-buttons button')];
     expect(buttons.length).toBeGreaterThan(2);
-    for (const b of buttons) expect(b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })), b.getAttribute('aria-label')!).toBe(false);
+    for (const b of buttons) expect(b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })), b.getAttribute('aria-label')!).toBe(false);
+    // Not on the pointerdown: a cancelled one takes from iOS the mousedown that presses a tap whose
+    // end iOS keeps (taps.ts).
+    for (const b of buttons) expect(b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })), b.getAttribute('aria-label')!).toBe(true);
   });
 
   it('keep the Quote button over the input out of the layout: absolute in a positioned row, as tall as the buttons', () => {

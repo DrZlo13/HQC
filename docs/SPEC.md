@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.387, 2026-12-23. Status: the architecture agreed after six reviews and a survey of
+Version 0.388, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1689,7 +1689,8 @@ MCP calls (worker → hub → worker):
   `path` itself (§2.1): absolute without `.`/`..`, its parent with symlinks resolved a folder
   inside `allowed_roots` (a parent outside and a missing one get the same answer), the path not
   existing and not overlapping a workspace it knows (from `session.start`, `workspace.rules`,
-  `known_workspaces.json`, or a folder it created). `url` passes `hqc_proto::frame::check_clone_url`
+  `known_workspaces.json`, or a folder it created; since 0.388 one of the first three whose folder
+  is gone does not count, a folder it created does until `workspace.delete`). `url` passes `hqc_proto::frame::check_clone_url`
   on both sides: `https://`, `ssh://`, scp-like `[user@]host:path`, or `file:///<path>` whose
   path resolves inside `allowed_roots`; refused are other schemes (`http`, `git`), `ext::` and
   every `<transport>::` remote helper, plain local paths, a leading `-`, a host starting with
@@ -9800,6 +9801,8 @@ longer exists. Push as for any `approval.request` (§16).
 `$HQC_HOME/known_workspaces.json` (an array of canonical paths, mode 0600, written through a
 temporary file); the folder of every `session.start` goes there, and the worker's workspace
 creation (§13) and its sweep of old inbox folders (§17.4) read it. The hub cannot change it.
+A path stays in it when its folder is deleted or missing (an unmounted disk), and since 0.388 does
+not block a new workspace there (§5.3).
 Until 0.337 a session of another user (`owner_is_worker_owner: false`, without
 `requested_by_owner`) in a folder not in it waited for the owner's `once` on a `worker.approval.request
 {kind: workspace.use}`; a hub has one owner, who owns its workers (§2.1), so that went, and the
@@ -11892,6 +11895,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.387 → 0.388 (a deleted folder does not block its path)
+§5.3, §10.2: a folder deleted through hqc stayed in `known_workspaces.json`, so the worker refused a
+new workspace at the same path as overlapping the old one. A workspace the worker knows whose
+folder is gone no longer counts as an overlap. A folder the worker created still does until
+`workspace.delete`. The file is not changed, so a folder missing only for now loses nothing.
+Worker only.
+
 ### 0.386 → 0.387 (the card of a shared secret shows its value)
 §6: the card of `hqc_share_secret` had Copy alone, so a password to type on another device or to
 read out had to be pasted somewhere first. The card now has a mask in place of the value and

@@ -2,7 +2,8 @@
 //!
 //! - `workspace.create {kind: clone}`: the worker checks the new path itself — its parent,
 //!   with symlinks resolved, is a folder inside `allowed_roots`, the path does not exist and
-//!   overlaps no workspace the worker knows — creates the folder, records it as creating in
+//!   overlaps no workspace the worker knows (one whose folder is gone does not count, unless
+//!   the worker created it and was not told to delete it) — creates the folder, records it as creating in
 //!   `$HQC_HOME/created_workspaces.json` and runs `git clone` into it in the environment of the
 //!   path, without prompts and with `clone_timeout`. The outcome is `workspace.created`; a
 //!   failed or timed-out clone leaves nothing behind. The hub repeats the request after every
@@ -485,12 +486,16 @@ impl Workspaces {
             Ok(_) => return Err(format!("{} already exists", target.display())),
             Err(e) => return Err(format!("{}: {e}", target.display())),
         }
+        // The target does not exist, so neither does a workspace at or below it: an entry of
+        // `known` there is one deleted since, or missing for now, and does not block. The
+        // worker's own list does until `workspace.delete`.
         let created = self.created.paths();
-        if let Some(k) = known
-            .iter()
-            .chain(&created)
-            .find(|k| target.starts_with(k) || k.starts_with(&target))
-        {
+        let above = known.iter().find(|k| parent.starts_with(k));
+        if let Some(k) = above.or_else(|| {
+            created
+                .iter()
+                .find(|k| target.starts_with(k) || k.starts_with(&target))
+        }) {
             return Err(format!(
                 "{} overlaps the workspace {}",
                 target.display(),
@@ -1200,6 +1205,61 @@ mod tests {
                 WorkspaceDeleteResult { removed: false }
             );
             assert!(ws.created().is_empty());
+        }
+    }
+
+    /// A folder deleted through hqc, or gone since a session ran in it, is still in `known` (the
+    /// worker never takes a path out) and does not block a new one at its path or above it.
+    #[tokio::test]
+    async fn create_again_where_a_known_folder_is_gone() {
+        let fx = Fx::new();
+        let ws = fx.workspaces(fx.config(""));
+        let c6 = origin(&fx, &ws).await;
+        let clone = fx.root.join("clone");
+        let wt = fx.root.join("c6-wt");
+        let stale = fx.root.join("stale");
+        let known = [
+            c6.clone(),
+            clone.clone(),
+            wt.clone(),
+            stale.clone(),
+            fx.root.join("above/stale"),
+        ];
+        let clone_again = clone_req(&clone, &fx.url());
+        for (path, first, again) in [
+            (&clone, clone_again.clone(), clone_again),
+            (
+                &wt,
+                worktree_req(&wt, &c6, "wt", true),
+                worktree_req(&wt, &c6, "wt", false),
+            ),
+        ] {
+            ws.make(&first, &known).await.unwrap();
+            assert!(ws.delete(&del(path)).unwrap().removed);
+            ws.make(&again, &known).await.unwrap();
+            // Gone without hqc: the worker's own list holds the path until the delete.
+            std::fs::remove_dir_all(path).unwrap();
+            let e = ws.make(&again, &known).await.unwrap_err();
+            assert!(
+                e.contains("overlaps the workspace") || e.contains("already checked out"),
+                "{e}"
+            );
+            assert!(!ws.delete(&del(path)).unwrap().removed);
+            ws.make(&again, &known).await.unwrap();
+        }
+        for path in [stale, fx.root.join("above")] {
+            ws.make(&clone_req(&path, &fx.url()), &known).await.unwrap();
+        }
+        // One that exists still blocks.
+        for path in [clone.clone(), clone.join("inner")] {
+            let e = ws
+                .make(&clone_req(&path, &fx.url()), &known)
+                .await
+                .unwrap_err();
+            assert!(
+                e.contains("already exists") || e.contains("overlaps"),
+                "{e}"
+            );
         }
     }
 

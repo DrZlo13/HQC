@@ -4138,9 +4138,12 @@ describe('history', () => {
     expect(scroller.scrollTop).toBe(4000);
     expect(button()).not.toBeNull();
     // A press does not take the focus from the input.
-    const down = new Event('pointerdown', { bubbles: true, cancelable: true });
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
     button()!.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
+    // Not on the pointerdown: a cancelled one takes from iOS the mousedown that presses a tap whose
+    // end iOS keeps (taps.ts).
+    expect(button()!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))).toBe(true);
     await act(async () => button()!.click());
     expect(scroller.scrollTop).toBe(6000);
     expect(button()).toBeNull();
@@ -5624,10 +5627,13 @@ describe('Quote', () => {
       // Cleared before the pointerdown reached the page.
       document.getSelection()!.removeAllRanges();
       let cancelled = false;
+      let pointerCancelled = true;
       await act(() => {
-        cancelled = !quoteButton()!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+        pointerCancelled = !quoteButton()!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+        cancelled = !quoteButton()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
       });
       expect(cancelled, 'a press keeps the field\'s focus').toBe(true);
+      expect(pointerCancelled, 'iOS keeps the mousedown that presses a tap whose end it keeps').toBe(false);
       expect(quoteButton(), 'still offered').not.toBeNull();
       await act(() => quoteButton()!.click());
       expect(area().value).toBe('> tests\n\n');

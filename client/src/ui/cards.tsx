@@ -1209,8 +1209,10 @@ export function MessageButtons({ children, tail }: { children: ComponentChildren
   return (
     <span
       class={tail ? 'msg-buttons msg-tail' : 'msg-buttons'}
-      // A press does not take the focus from the input (on a phone, the keyboard stays).
-      onPointerDown={(e) => e.preventDefault()}
+      // A press does not take the focus from the input (on a phone, the keyboard stays). On the
+      // mousedown, not the pointerdown: a cancelled pointerdown takes from iOS the mousedown that
+      // presses a tap whose end iOS keeps (taps.ts).
+      onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => e.preventDefault()}
     >
       {children}

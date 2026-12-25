@@ -13,8 +13,15 @@
 // appears during a tap takes its click: a press on Send was lost three times in a row. So a tap on
 // a button or a link presses it itself when the finger is lifted, as a tap, and cancels the click
 // iOS would or would not have made.
+//
+// On an iPhone iOS can keep the end of a touch until the next touch starts: the touchend
+// comes then, with the next finger on the screen and not to be cancelled. For a button iOS still
+// dispatches the mousedown of the tap while the touch is open, with no mouseup and no click after
+// it, so that mousedown presses the button too. A cancelled pointerdown takes that mousedown away
+// (the compatibility mouse events of Pointer Events): a button that keeps the input's focus keeps
+// it on its mousedown.
 
-/** What a tap presses on its lift: a button, a link, a details summary, an element in the role of a
+/** What a tap presses: a button, a link, a details summary, an element in the role of a
  *  button, a menu item or an option (a slash command over the input). The innermost one under the
  *  finger. */
 const PRESSABLE = 'button, a[href], summary, [role="button"], [role="menuitem"], [role="option"]';
@@ -40,21 +47,25 @@ const FLING_MS = 200;
 const COAST_GAP_MS = 100;
 
 /** Listens to every touch on the page (passive where a listener could hold up a scroll) and
- *  presses the button or link a tap was on when its finger is lifted. */
+ *  presses the button or link a tap was on when its finger is lifted, or on the mousedown iOS
+ *  dispatches for it before that. */
 export function listenForTaps(doc: Document = document): void {
-  // The touch in progress: where it went down, when, and the pressable element it went down on
-  // (none for a touch that stops a scroll).
-  type Down = { x: number; y: number; at: number; el: Element | null; moved: boolean };
+  // The touch in progress: which one, where it went down, when, the pressable element it went down
+  // on (none for a touch that stops a scroll), and whether its mousedown has pressed it.
+  type Down = { id: number; x: number; y: number; at: number; el: Element | null; moved: boolean; pressed: boolean };
   let down: Down | null = null;
-  // Whether the last pointerdown was prevented (the buttons of a message keep the input's focus so):
-  // seen here in the bubble phase, after the element's own handlers; read and cleared on the
-  // touchend, by which the touch's pointerdown has come whatever their order.
-  let pointerKept = false;
   // Whether scroll events have followed the last fling without a pause, when the last came, and
   // what it scrolled (the document or an element).
   let coasting = false;
   let scrolledAt = -Infinity;
   let scrolled: EventTarget | null = null;
+  // Whether `e` ends a touch other than the one in progress: iOS delivers the end of an earlier
+  // touch after the next one has started.
+  const late = (e: TouchEvent) => !!down && !Array.from(e.changedTouches).some((t) => t.identifier === down!.id);
+  // Whether the touch `d`, ending at `at`, presses what it went down on: a tap, not a scroll or a
+  // drag, and not held for a long press, on an element that is not disabled.
+  const presses = (d: Down, at: number): d is Down & { el: Element } =>
+    !d.moved && !!d.el && at - d.at <= HOLD_MS && !d.el.matches(':disabled');
   // The touch `d` ends, lifted or cancelled, at `at` (its event's time); a fling leaves what it
   // scrolled coasting.
   const lifted = (d: Down | null, at: number) => {
@@ -74,13 +85,6 @@ export function listenForTaps(doc: Document = document): void {
     { capture: true, passive: true },
   );
   doc.addEventListener(
-    'pointerdown',
-    (e) => {
-      pointerKept = e.defaultPrevented;
-    },
-    { passive: true },
-  );
-  doc.addEventListener(
     'touchstart',
     (e) => {
       const now = performance.now();
@@ -95,7 +99,7 @@ export function listenForTaps(doc: Document = document): void {
         return;
       }
       const el = !stops && e.target instanceof Element ? e.target.closest(PRESSABLE) : null;
-      down = { x: t.clientX, y: t.clientY, at: e.timeStamp, el, moved: false };
+      down = { id: t.identifier, x: t.clientX, y: t.clientY, at: e.timeStamp, el, moved: false, pressed: false };
     },
     { passive: true },
   );
@@ -108,31 +112,64 @@ export function listenForTaps(doc: Document = document): void {
     },
     { passive: true },
   );
-  doc.addEventListener('touchcancel', (e) => lifted(down, e.timeStamp), { passive: true });
+  doc.addEventListener(
+    'touchcancel',
+    (e) => {
+      if (!late(e)) lifted(down, e.timeStamp);
+    },
+    { passive: true },
+  );
+  // A mousedown during the touch is the one iOS dispatches when it keeps the end of the touch. Its
+  // default, what it does to the focus, is iOS's own. The mousedown of the press on touchend below
+  // comes after the touch is forgotten.
+  doc.addEventListener(
+    'mousedown',
+    (e) => {
+      const d = down;
+      if (!d || d.pressed || !presses(d, e.timeStamp)) return;
+      if (!(e.target instanceof Node) || !d.el.contains(e.target)) return;
+      (d.el as HTMLElement).click();
+      d.pressed = true;
+    },
+    { passive: true },
+  );
+  // The click of iOS for a touch its mousedown has pressed: stopped before it reaches the element.
+  doc.addEventListener(
+    'click',
+    (e) => {
+      if (!down?.pressed || !(e.target instanceof Node) || !down.el?.contains(e.target)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    },
+    { capture: true },
+  );
   // Not passive: its preventDefault is what cancels the click of iOS.
   doc.addEventListener('touchend', (e) => {
-    const pointerHeld = pointerKept;
-    pointerKept = false;
+    if (late(e)) return;
     const d = down;
     if (!d) return;
     lifted(d, e.timeStamp);
-    const el = d.el;
+    // Pressed by its mousedown already: only the click of iOS is left to cancel.
+    if (d.pressed) {
+      if (e.cancelable) e.preventDefault();
+      return;
+    }
     const t = e.changedTouches[0];
-    if (d.moved || !el || !t || e.touches.length > 0) return;
+    // (An element rendered away during the touch gets no end here: the end goes to the node the
+    // touch went down on, inside it, and leaves the page.)
+    if (!presses(d, e.timeStamp) || !t || e.touches.length > 0) return;
+    const el = d.el;
     // A handler of the page took the touch, or iOS already made it a gesture of its own.
     if (e.defaultPrevented || !e.cancelable) return;
-    // Held for a long press, or disabled. (An element rendered away during the touch gets no end
-    // here: the end goes to the node the touch went down on, inside it, and leaves the page.)
-    if (e.timeStamp - d.at > HOLD_MS || el.matches(':disabled')) return;
     // Lifted off the element (it moved from under the finger, or the finger slid off it).
     const r = el.getBoundingClientRect();
     if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) return;
     e.preventDefault();
     // What the cancelled mousedown did: a press takes the focus from a field being typed in (a
     // title being renamed is saved on its blur; a phone's keyboard goes down), unless the page's
-    // pointerdown or mousedown keeps it (the input's own buttons, a message's buttons).
+    // mousedown keeps it (the input's own buttons, a message's buttons).
     const active = doc.activeElement;
-    const kept = pointerHeld || !el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    const kept = !el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     if (!kept && active instanceof HTMLElement && active.matches(TYPED) && !active.contains(el) && !el.contains(active)) active.blur();
     (el as HTMLElement).click();
   });

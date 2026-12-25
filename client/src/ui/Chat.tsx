@@ -1739,8 +1739,10 @@ function ToBottom({ show, onPress }: { show: { current: (away: boolean) => void 
       class="icon-btn btn-to-bottom"
       aria-label="To the bottom of the chat"
       title="To the bottom"
-      // A press does not take the focus from the input (on a phone, the keyboard stays).
-      onPointerDown={(e) => e.preventDefault()}
+      // A press does not take the focus from the input (on a phone, the keyboard stays). On the
+      // mousedown, not the pointerdown: a cancelled pointerdown takes from iOS the mousedown that
+      // presses a tap whose end iOS keeps (taps.ts).
+      onMouseDown={(e) => e.preventDefault()}
       onClick={onPress}
     >
       <IconChevronDown size={16} />
@@ -3192,11 +3194,10 @@ export function Composer({
       type="button"
       class="btn-quote"
       title={withKey('Quote the selected text into the message', quoteKey)}
-      // The press takes the text before it clears the selection; the form keeps the field's focus.
-      onPointerDown={(e) => {
-        e.preventDefault();
-        quoteSelection.press();
-      }}
+      // The press takes the text before it clears the selection; the form's mousedown keeps the
+      // field's focus and the selection. The pointerdown is not cancelled: that would take from iOS
+      // the mousedown that presses a tap whose end iOS keeps (taps.ts).
+      onPointerDown={() => quoteSelection.press()}
       onClick={() => {
         const q = quoteSelection.text();
         if (q) putQuote(q);

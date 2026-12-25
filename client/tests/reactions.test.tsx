@@ -404,6 +404,23 @@ describe('in the chat', () => {
     })();
   });
 
+  it('a finger that comes down on an emoji reacts at once, closes the panel and cancels the touch; two fingers do not', async () => {
+    geometry();
+    const { app, api } = setup();
+    await mount(app);
+    await select(textNode('All tests pass.'), 4, 9);
+    const finger = (n: number) => Array.from({ length: n }, (_, i) => ({ identifier: i, clientX: 0, clientY: 0 }));
+    const pinch = Object.assign(new Event('touchstart', { bubbles: true, cancelable: true }), { touches: finger(2) });
+    await act(async () => void press('👍').dispatchEvent(pinch));
+    expect(api.input, 'two fingers').not.toHaveBeenCalled();
+    expect(panel()).not.toBeNull();
+    const start = Object.assign(new Event('touchstart', { bubbles: true, cancelable: true }), { touches: finger(1) });
+    await act(async () => void press('👍').dispatchEvent(start));
+    expect(api.input).toHaveBeenCalledTimes(1);
+    expect(panel()).toBeNull();
+    expect(start.defaultPrevented, 'the click of the touch would land under the panel').toBe(true);
+  });
+
   it('a press sends the quote and the emoji with the reaction, takes the selection, and leaves the draft, the focus and the field as they were', async () => {
     geometry();
     const { app, api } = setup();

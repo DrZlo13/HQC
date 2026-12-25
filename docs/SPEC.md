@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.390, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
+Version 0.391, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7305,8 +7305,8 @@ and `result` `error_during_execution` (`terminal_reason: aborted_tools`), so the
 after a stop (since 0.161 `system turn_interrupted`, then `status idle`), and the process takes
 the next input (checked live on 2.1.312);
 since 0.71 `interrupt` is `false` for a request of a background subagent (one not started in
-the foreground), which outlives its turn: the call is denied, the turn running by then goes
-on; before 0.69 it was "The user denied this tool call." and the model went on; `always` → allow plus `updatedPermissions`; Claude Code itself writes the
+the foreground, and since 0.391 one that such a subagent runs in the foreground), which outlives its
+turn: the call is denied, the turn running by then goes on; before 0.69 it was "The user denied this tool call." and the model went on; `always` → allow plus `updatedPermissions`; Claude Code itself writes the
 rule to `.claude/settings.local.json` **at the root of the git repository containing the cwd**
 (or of the cwd itself if there is no repository; checked on 2.1.308). Adapter rule: only the
 `permission_suggestions` items with `type: addRules` and `destination: localSettings` go into
@@ -7375,8 +7375,8 @@ to the CLI (which drops one anyway) and gets an error result; another `request_i
 Before, such a card stayed open until the turn's `result` or, for a background subagent, its
 `task_notification`. While a Stop or a denial that stops the turn is being carried out, a request
 the turn's end would cancel (the main agent's or a foreground subagent's) is cancelled `stopped`
-when the CLI withdraws it; a background subagent's and an MCP server's request are still
-`withdrawn`. The turn is no longer being stopped once it ends, also when it ends with no `result`
+when the CLI withdraws it; a background subagent's (since 0.391 also that of one it runs in the
+foreground) and an MCP server's request are still `withdrawn`. The turn is no longer being stopped once it ends, also when it ends with no `result`
 (a carried input cancelled before it started).
 
 An MCP server asks for input (since 0.180, **[verify]** on a live CLI): `control_request
@@ -7691,7 +7691,10 @@ left no turn runs. A carried local slash command has a `result` of its own, whic
 not one with `ambient: true`, counts as a running subagent until `task_notification`, or a `task_updated` whose `patch.status` is not
 `running`, of the same `task_id`; a foreground one (`is_backgrounded: false`, not moved to
 the background since) cannot outlive the main turn and stops counting at its `result` at the
-latest, as an interrupt, a denied call or `error_max_turns` during it may bring neither line;
+latest, as an interrupt, a denied call or `error_max_turns` during it may bring neither line; since
+0.391 not one that a background subagent runs in the foreground, itself or through others in the
+foreground (its chain of `parent_task_id`s, as for `background_quiet` below): that one goes on with
+the background subagent after the `result`, and stops counting there only once that subagent ended;
 the count goes into `session.state.subagents` (§5.4). `system` `background_tasks_changed`
 (2.1.312) carries `tasks[]` (`task_id`, `task_type`, `parent_task_id` for a task a subagent
 started, as in its `task_started`, `ambient` and, since 0.200, `off_host`): the CLI's whole list
@@ -9487,10 +9490,11 @@ bytes; the card then says "Subagent “<description>” wants to …" in place o
 ("Subagent “<description>” asks" in place of "Agent asks" on the questions' card; on a phone's
 bottom sheet for a command "Subagent “<description>”: run the command?" in place of "Run the
 command?"), and the subagent's line above the input says it waits for permission while the approval
-is open (§6). A foreground subagent (`task_started` with `is_backgrounded: false`, not moved to the
-background since) cannot outlive the main turn, so its request goes as the main agent's; every other
-subagent's request (a background one's, a nested one's) stays open: a background subagent's outlives
-the main turn's `result`, and the CLI still waits for its answer (checked live on 2.1.312). A
+is open (§6). A foreground subagent of the main agent (`task_started` with `is_backgrounded: false`,
+not moved to the background since) cannot outlive the main turn, so its request goes as the main
+agent's; every other subagent's request (a background one's, since 0.391 also that of one it runs in
+the foreground) stays open: a background subagent's outlives the main turn's `result`, and the CLI
+still waits for its answer (checked live on 2.1.312). A
 subagent's request still open when its `task_notification` comes (the subagent ended) is cancelled
 there the same way, whichever comes first, that or the main turn's `result`; a notification without
 the subagent's report that comes while the latest `background_tasks_changed` list holds the subagent
@@ -11920,6 +11924,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.390 → 0.391 (the subagents a background subagent waits for)
+§8.1, §10.1: a subagent the CLI runs in the foreground (`is_backgrounded: false`) stopped counting at
+the main turn's `result`, also when a background subagent had started it and waited for it: at the
+end of the next turn eight subagents still at work left the list above the input, and the count of
+the session. The same mark closed the permission card of such a subagent at the turn's end, though
+the CLI still waited for the answer, and let "No" to it interrupt the main turn. A foreground
+subagent now ends with the main turn only when no background subagent is up its chain of
+`parent_task_id`s; an `ambient` task (a skill with `context: fork`) ends the chain. Worker only.
+
 ### 0.389 → 0.390 (a thumbnail with a time in it opens)
 §6: WebKit on a Mac looks for text in an image under a resting mouse and puts a button with the
 system's menu on a time, a date or an address it finds. On a thumbnail of 24×18 px these buttons

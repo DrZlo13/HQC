@@ -1204,7 +1204,7 @@ export class Api {
   }
 
   /** The value of a secret the session's agent shared with `hqc_share_secret` (SPEC 0.346), for
-   *  the clipboard: a `404` when the hub no longer holds it. Never kept by the client. */
+   *  the card's Copy and Show: a `404` when the hub no longer holds it. */
   async sharedSecretValue(sessionId: string, secretId: string): Promise<string> {
     const r = (await this.req('POST', `/api/sessions/${enc(sessionId)}/secrets/${enc(secretId)}/value`)) as {
       value?: unknown;

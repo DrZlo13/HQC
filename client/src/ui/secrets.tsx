@@ -3,7 +3,7 @@
 // remembered keys. A value lives only in the form's state while it is open: never in the
 // draft, the feed or any storage; the agent is told only `note`, the path or the fingerprint.
 // Also the card of a secret the agent made for the user (`hqc_share_secret`), whose value is
-// fetched only at its Copy.
+// fetched only at its Show or Copy.
 
 import { render, type ComponentChildren, type RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -864,26 +864,44 @@ export function WorkspaceKeys({
 }
 
 /** The card of a secret the agent made with `hqc_share_secret` (SPEC 0.346): its name, what it
- *  is for and a Copy button. The value is fetched at the click and goes to the clipboard; it is
- *  not kept in state. Where the browser has `ClipboardItem`, the clipboard is written with the
- *  promise of the value, which keeps the click's permission across the request (Safari). */
-export function SharedSecretCard({ secret, copy }: { secret: SharedSecretNote; copy?: (secretId: string) => Promise<string> }) {
+ *  is for, the value behind a mask, Copy and Show. `read` fetches the value at each click; it is
+ *  in state only while it is shown. Where the browser has `ClipboardItem`, the clipboard is
+ *  written with the promise of the value, which keeps the click's permission across the request
+ *  (Safari). */
+export function SharedSecretCard({ secret, read }: { secret: SharedSecretNote; read?: (secretId: string) => Promise<string> }) {
   const [state, setState] = useState<'idle' | 'copied' | string>('idle');
+  const [shown, setShown] = useState<string | null>(null);
+  // One request of Show at a time: the answer to a second press would open the value again after
+  // Hide.
+  const { run } = useAction();
   useEffect(() => {
     if (state !== 'copied') return;
     const t = setTimeout(() => setState('idle'), 1500);
     return () => clearTimeout(t);
   }, [state]);
+  // The hub keeps the value in memory for the session the agent shared it in: a restart drops
+  // it, and a copy of the session (fork) carries the card but not the value.
+  const failed = (err: Error) =>
+    setState(err instanceof ApiError && err.status === 404 ? 'Not on the hub for this chat: the hub restarted, or this chat is a copy' : err.message);
+  const onShow = () => {
+    if (!read) return;
+    if (shown !== null) {
+      setShown(null);
+      return;
+    }
+    run(() =>
+      read(secret.secret_id).then((v) => {
+        setShown(v);
+        setState('idle');
+      }, failed),
+    );
+  };
   const onCopy = (e: MouseEvent) => {
-    if (!copy) return;
+    if (!read) return;
     const doc = (e.currentTarget as HTMLElement).ownerDocument;
     const win = doc.defaultView;
-    const value = copy(secret.secret_id);
+    const value = read(secret.secret_id);
     const copied = () => setState('copied');
-    // The hub keeps the value in memory for the session the agent shared it in: a restart drops
-    // it, and a copy of the session (fork) carries the card but not the value.
-    const failed = (err: Error) =>
-      setState(err instanceof ApiError && err.status === 404 ? 'Not on the hub for this chat: the hub restarted, or this chat is a copy' : err.message);
     const oldWay = () => value.then((v) => copyText(v, doc)).then(copied, failed);
     const clipboard = win?.isSecureContext !== false ? win?.navigator.clipboard : undefined;
     const Item = (win as (Window & { ClipboardItem?: typeof ClipboardItem }) | null)?.ClipboardItem;
@@ -908,13 +926,22 @@ export function SharedSecretCard({ secret, copy }: { secret: SharedSecretNote; c
           <div class="perm-sub secret-purpose">{secret.purpose}</div>
         </div>
       </div>
-      {copy && (
-        <div class="perm-actions">
-          <button type="button" class="btn btn-small" onClick={onCopy}>
-            {state === 'copied' ? 'Copied' : 'Copy'}
-          </button>
-          {state !== 'idle' && state !== 'copied' && <span class="error-text">{state}</span>}
-        </div>
+      {read && (
+        <>
+          <div class="perm-args secret-shared-value">
+            {/* The mask has one length for every value, so it does not tell the value's. */}
+            <pre>{shown ?? '••••••••'}</pre>
+          </div>
+          <div class="perm-actions">
+            <button type="button" class="btn btn-small" onClick={onCopy}>
+              {state === 'copied' ? 'Copied' : 'Copy'}
+            </button>
+            <button type="button" class="btn btn-small" onClick={onShow}>
+              {shown === null ? 'Show' : 'Hide'}
+            </button>
+            {state !== 'idle' && state !== 'copied' && <span class="error-text">{state}</span>}
+          </div>
+        </>
       )}
     </section>
   );

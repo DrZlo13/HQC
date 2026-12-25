@@ -13,11 +13,12 @@ const MESSAGE = '.msg-agent, .msg-user, .relay, .thinking';
  *  another session or of a room post, the line between a reply and its sends, the peek of a
  *  reasoning and the "Thinking · " of a run of reasoning only (folded), the caption bar of a code
  *  block, the meta line, the buttons, a file's kind, size and buttons, why a message or a reply's
- *  file was not sent, the chips of the reactions on a text and the line of a reaction. All but the
- *  peek's text are not selectable either (styles.css), so the browser's own text of a selection
- *  inside a message leaves them out too. */
+ *  file was not sent, the chips of the reactions on a text, the line of a reaction and the value
+ *  of a secret the agent shared (a quote goes to the agent, the value must not). All but the
+ *  peek's text and that value, which is in no message, are not selectable either (styles.css), so
+ *  the browser's own text of a selection inside a message leaves them out too. */
 export const LEFT_OUT =
-  '.msg-time, .relay-head, .room-post-head, .relay-sep, .relay-error, .side-question-head, .side-wait, .thinking-peek, .thinking-label, .md-code-bar, .meta, .msg-buttons, .attachment-meta, .attachment-buttons, .send-alert, .live-agents-note, .rx-chips, .rx-line';
+  '.msg-time, .relay-head, .room-post-head, .relay-sep, .relay-error, .side-question-head, .side-wait, .thinking-peek, .thinking-label, .md-code-bar, .meta, .msg-buttons, .attachment-meta, .attachment-buttons, .send-alert, .live-agents-note, .rx-chips, .rx-line, .secret-shared-value';
 const STRUCTURE = new Set(['TABLE', 'THEAD', 'TBODY', 'TR', 'UL', 'OL']);
 /** A line break around these. */
 const BLOCKS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'DIV', 'UL', 'OL', 'TABLE', 'HR']);

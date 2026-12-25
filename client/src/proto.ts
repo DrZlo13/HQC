@@ -648,7 +648,7 @@ export interface SystemNote {
   usage?: TaskUsage;
   /** For `code: goal` (SPEC 0.218): the goal of the session and where its check stands. */
   goal?: GoalNote;
-  /** For `code: secret_shared` (SPEC 0.346): a secret the agent made for the owner's Copy;
+  /** For `code: secret_shared` (SPEC 0.346): a secret the agent made for the owner;
    *  the value is not in the event. */
   shared_secret?: SharedSecretNote;
 }

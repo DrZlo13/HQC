@@ -627,6 +627,7 @@ fn input(text: &str) -> SessionInput {
         human: true,
         approval: None,
         quiet: false,
+        moved: false,
     }
 }
 

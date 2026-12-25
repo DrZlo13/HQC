@@ -1,0 +1,12 @@
+{
+  "id": "f-15",
+  "type": "session.input",
+  "payload": {
+    "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+    "event_id": "0199f3a2-7c10-7000-8000-000000000105",
+    "text": "You moved to /home/user/other, project other; continue the task.",
+    "artifact_ids": [],
+    "peer_prefix": [],
+    "moved": true
+  }
+}

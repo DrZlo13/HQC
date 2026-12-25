@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.382, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
+Version 0.383, 2026-12-22. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -824,7 +824,7 @@ the client renders only them. The "source" column is the component that produces
 
 | type | payload | source |
 |---|---|---|
-| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `trigger_id?` (since 0.354: the `/clear` and the text of a run of that `SessionTrigger`, and the reminder to save its memory, §16; the client marks the message "trigger"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of a text of the feed, `{emoji, seq, quote, at, len, meaning, quiet, artifact_id?}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (since 0.360 any event of the session; before, an `agent.message` and, since 0.330, an `agent.thinking`, a `system task_notification` or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `artifact_id` (since 0.379) the file of that event whose text the piece is in, `at` counted in the file's text alone (absent: the event's own text), `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them), `moved?` (since 0.340: `{wake}` on the hub's note of a move to another worker or of its failure, §8.1; it goes first among the waiting inputs, before a Resume note, and with `wake: false` without a turn, as a `quiet` input), `mode_note?` (since 0.363: `true` on the hub's note after a permission mode switch stopped a turn of an ACP agent or Codex, stored on the worker's `ack {turn_cut: true}`, §5.2, §6, §17.2; absent otherwise) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub on a trigger run (§16, since 0.354: authored by the owner, with the trigger's `chain`, §3); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a move to another worker (§8.1, since 0.340: authored by the owner, with the chain of the agent's turn for its own move, none from the window); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); hub on the worker's `ack {turn_cut: true}` to a permission mode switch (§6, since 0.363: authored by the owner who switched, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
+| `user.message` | `text` (since 0.69 the client shows it as typed, line breaks kept, without Markdown), `artifact_ids[]`, `quiet?` (since 0.231: `true` once the worker wrote the message into the agent's history without a turn at the owner's Stop or (since 0.303) as a reaction that goes without a turn (`reaction.quiet`, by default the 👌), set by the hub on `ack {quiet: true}`, §5.2, §17.2; absent when false; the feed stands it behind its `joined_after`, where Claude Code recorded it, §6), `schedule_id?` (since 0.38: sent by the hub cron for that `ScheduledMessage`, §16; the client marks it "scheduled"), `trigger_id?` (since 0.354: the `/clear` and the text of a run of that `SessionTrigger`, and the reminder to save its memory, §16; the client marks the message "trigger"), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the input came; absent when false; §6), `joined?` (since 0.112: `true` once the runtime took the message into the turn already running, written by the hub on the worker's `ack {joined: true}`, §5.2, §17.2; absent when false; the client marks it "joined the turn"), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`, set by the hub in the same write: the `seq` of the last event of the session that is no `user.message` or `peer.message`, stored before the hub took the ack, when it is past the message's own; absent when there is none and on a message joined before 0.221; §6), `resume?` (since 0.160: `true` on the note of a resume, §17.3; absent otherwise), `restart?` (since 0.256: `true` on the hub's note after a worker restart, §17.3; absent otherwise), `human?` (since 0.219: `true` on a message the owner typed in `POST /api/sessions/{id}/input` (§6), written there and nowhere else, so it is absent on a hub's own note (a resume, `hqc_move`, subagent leftovers, long runs), a run of a schedule, a room's post to its agent and a message from the Claude Code transcript; it is what Take back and Send now require (§6, §17.2) and what the worker writes Claude Code's `origin: human` for (§5.3, §8.1)), `reaction?` (since 0.303: the owner's reaction to a piece of a text of the feed, `{emoji, seq, quote, at, len, meaning, quiet, artifact_id?}` as `POST /api/sessions/{id}/input` took it (§6): `emoji` (since 0.306) one of the user's `reactions` (§3 User), `seq` the session's event the piece is in (since 0.360 any event of the session; before, an `agent.message` and, since 0.330, an `agent.thinking`, a `system task_notification` or the `tool.result` of an `Agent` or `Task` call), `quote` the selected text, `at` the letters and digits of that event's text before the piece, `len` (counted the same way) those of the piece, `artifact_id` (since 0.379) the file of that event whose text the piece is in, `at` counted in the file's text alone (absent: the event's own text), `meaning` and `quiet` (since 0.306) those of the emoji's entry in the list when the hub took it, so a later change of the list leaves them; `text` is the quote's `> ` lines, the emoji and (since 0.306) ` — ` and its meaning; the feed marks the piece and shows the message as a line, §6; a mirrored record (§9) never carries it: the hub drops one that does), `card_stopped?` (since 0.314: the id of the live card whose ■ the hub's note is about; the note has no `delivery`, its text goes in front of the agent's next input, and `told_in` is the id of that input, §7 `hqc_card`; a mirrored record (§9) carries neither: the hub drops them), `moved?` (since 0.340: `{wake}` on the hub's note of a move to another worker or of its failure, §8.1, and since 0.383 `{wake: true}` on "You moved to …" after `hqc_move`, §7; it goes first among the waiting inputs, before a Resume note, and with `wake: false` without a turn, as a `quiet` input), `mode_note?` (since 0.363: `true` on the hub's note after a permission mode switch stopped a turn of an ACP agent or Codex, stored on the worker's `ack {turn_cut: true}`, §5.2, §6, §17.2; absent otherwise) | client; hub cron (§16, authored by the owner; since 0.39 the run of an agent's schedule has its `chain`, §7.1); hub on a trigger run (§16, since 0.354: authored by the owner, with the trigger's `chain`, §3); hub after `hqc_move` (§7, since 0.76: authored by the owner, with the call's chain); hub on a move to another worker (§8.1, since 0.340: authored by the owner, with the chain of the agent's turn for its own move, none from the window); hub on a resume (§17.3, since 0.160: authored by the user who resumed); hub on `session.subagent_leftovers` (§8.1, since 0.203: authored by the session's owner, no chain); hub on `session.long_runs` (§8.1, since 0.244: authored by the session's owner, no chain); hub after a worker restart (§17.3, since 0.256: authored by the session's owner, no chain); hub when a live card's script failed (§7 `hqc_card`, since 0.313: authored by the session's owner, with the chain of the agent's turn that made the card, none for a human's own turn, stored with the `card.ended`); hub on ■ of a live card (§7 `hqc_card`, since 0.314: authored by the session's owner, no chain, no `delivery`); hub on the worker's `ack {turn_cut: true}` to a permission mode switch (§6, since 0.363: authored by the owner who switched, no chain); mirror — prompts from the Claude Code transcript (§9.1) |
 | `agent.delta` | `text`, `reset?` (since 0.161: `true` when the runtime abandoned the attempt that wrote the text so far, which the hub and the client drop, and (since 0.208) the thinking being written with it, §6, §8.1; `text` is then empty; absent when false), `thinking?` (since 0.208: `true` for a piece of the agent's thinking being written, not of its answer; absent when false; §6, §8.1) | adapter; transport only, not written to the database |
 | `subagents.live` | `agents[{task_id, description, activity?, total_tokens?, tool_uses?, duration_ms, call_id?, kind?, stoppable?, long_run_notes?, due_in_ms?, retry?}]` | adapter (since 0.113); transport only, not written to the database: the subagents the agent runs now (those of `session.state.subagents`, §5.4), the whole list each time, in the order they started, then (since 0.127) the main agent's background shell commands and (since 0.169) Monitor watchers, in the order they became rows, then (since 0.169) the wakeup the agent armed and its cron jobs, empty when none (§8.1); since 0.181 a task the CLI marks `ambient` is no row, and the commands and subagents it starts are rows as the agent's own (§8.1). `description` is the subagent's task, `activity` what it does now (absent before any progress), `total_tokens` and `tool_uses` its counts so far, `duration_ms` how long it has run when the list was sent, `call_id` (since 0.135) the `call_id` of the `tool.call` that started it (absent before the runtime names it; the client finds a subagent's card in the feed by it, §6), `stoppable` (since 0.161; absent when false) that the runtime stops it alone on `session.stop_task` (§5.3), which a subagent's row, a command's and (since 0.169) a Monitor's say, `long_run_notes` (since 0.362) on a row the worker sends long-run notes about (§8.1: a subagent's and a command's that it watches, with `long_run_note` not 0; not a Monitor's, a wakeup's, a cron job's, a task the CLI runs in the foreground or a subagent of a running subagent): `true` while the worker tells the agent the task runs long, `false` once the owner turned that off for the task (`session.long_run_notes`, §5.3); absent on every other row and from an older worker, `retry` (since 0.179) `{attempt, max_retries, retry_delay_ms, error_status?}` while its request to the model API failed and waits to be retried (`error_status` absent: the attempt got no response; §8.1), `kind` (since 0.141; absent from an older worker, an unknown value reads as "unknown") `agent` for a subagent's row, `command` for a command's and, since 0.169, `monitor` for a Monitor's, `wakeup` for the agent's wakeup and `cron` for one of its cron jobs; a command's or a Monitor's row carries only `task_id`, `description` (its Bash call's description, or the command; the Monitor's description), `duration_ms`, `call_id?`, `kind`, `stoppable` and (a command's) `long_run_notes?`; a wakeup's and a job's row also `due_in_ms` (since 0.169), the milliseconds until it fires when the list was sent, by the worker's clock, 0 once due, absent on a job whose next fire is not known |
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
@@ -1432,8 +1432,13 @@ MCP calls (worker → hub → worker):
   runtime runs a turn of its own on its result, §8.1, so the subagent's end does not move the
   agent: the CLI reports it before that turn begins), or, when no such turn comes, at the next
   input that finds them all holding; the same folder again before that cancels the waiting
-  move. Meanwhile no input starts a turn in the old folder or is written into the running one
-  (§17.2): it waits and goes to the new process, or, the move cancelled, to the running one.
+  move. Meanwhile the hub's note of the move ("You moved to …" after `hqc_move`, §7;
+  `session.input.moved`) is not given to the agent in the old folder, as a turn, into the running
+  one (§17.2) or, after the owner's Stop, without a turn (§8.1): it waits and goes to the new
+  process, or, the move cancelled, to the running one. Since 0.383 every other input goes to the
+  agent in the old folder, past the note, as with no move: into the running turn, or, when only a
+  subagent or a turn of the runtime's own holds the move, as a turn; a turn may run for an hour
+  after the move, and what the owner writes is for the agent that works now.
   Background commands and monitors of the agent itself do not hold
   the move and stop with the process; when it stopped any, every input but a slash command
   the runtime is given in the new folder, until it takes one, begins with a line telling the
@@ -1482,6 +1487,9 @@ MCP calls (worker → hub → worker):
   A worker older than 0.303 ignores the
   field and runs a turn on it. Another session's reaction (`peer.message` of mode `reaction`, since
   0.311, §7.1) is never sent quiet: it waits in the send buffer (`peer_prefix`) for every runtime.
+  `moved?` (since 0.383) — `true` when the `user.message` has `payload.moved` (§4), the hub's note
+  of a move: it is for the agent in the new folder and waits while a move does (`session.start`
+  above); absent otherwise. A worker older than 0.383 ignores the field and holds every input then.
 - `session.stop` {session_id, quiet?} — interrupt the current turn. With `quiet: true` (since
   0.231, sent only by the owner's own Stop of a session or room, never by a pause) the worker also
   writes what waited at the Stop into the agent's history without a turn (§8.1, §17.2); without
@@ -1520,7 +1528,7 @@ MCP calls (worker → hub → worker):
   holds and the agent has not taken, into the running turn at once (§17.2). `sent_now: true`:
   written into the turn with priority now; `false`: the agent had taken it already, or the turn
   ended meanwhile and the input waits as before. `not_now`: the runtime cannot take it into a
-  turn now (none runs, a request waits for an answer, a move waits, the turn answers an `hqc_ask`),
+  turn now (none runs, a request waits for an answer, the turn answers an `hqc_ask`),
   the input is no person's plain message (a slash command, one of another session,
   a run of a schedule, a quiet one: the owner's reaction without a turn, since 0.303), or it is the turn's own input.
 - `session.side_question` {session_id, event_id, question, history?[{question, response}]} →
@@ -1599,7 +1607,7 @@ MCP calls (worker → hub → worker):
   is another session's approver (it is the `approver` of a session that is not archived): its
   agent runs with the decider's tools alone (§10.1, §8.1); a running agent whose flag changes is
   restarted with them once no turn and no subagent runs, as for a move in the same folder, and
-  no input goes into it meanwhile. The hub sends the approver its `session.permission_mode` (with
+  no request to an approver goes into it meanwhile (other input does, since 0.383). The hub sends the approver its `session.permission_mode` (with
   the mode it runs) whenever that changes: a session gets it or loses it as approver, or one it
   decides for is archived, unarchived or deleted. A worker refuses a `session.start` with
   `decider` for a runtime other than Claude Code. `session.input.approval` (since 0.300) is the hub's request to an approver: the
@@ -2826,7 +2834,7 @@ the rest is marked "later"):
   the owner sends such a message into the running turn at once (§17.2): `session.input_now` to
   the worker connection that holds the message in `inflight` (§5.3), whose `sent_now` comes back as
   it is. `409 not_now` when the worker answers `not_now` (no turn runs, the turn waits for an
-  answer to a card of the agent's, a move waits, the turn answers an `hqc_ask`, since 0.303 the
+  answer to a card of the agent's, the turn answers an `hqc_ask`, since 0.303 the
   message is a reaction that goes in without a turn, §5.3, since 0.316 the running turn's input is
   `/compact`, §17.2), or when no started
   connection holds the message (the worker is offline, the session paused or not started, the
@@ -5598,17 +5606,19 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   the owner's `user.message` "You moved to <path>, project <name>; continue the task." in the
   session, as a run of an agent's `hqc_schedule` does (§16): no `peer`, so it waits for no
   answer as an ask would; its chain is the chain of the call's turn (kept in the request while
-  it waits) moved on (§7.1), built after the move; that turn runs in the session's own mode. The worker writes no input into the
-  running turn while a move waits (§17.2), so that input starts the agent's first turn in the
-  new folder. Once per `request_id` (§5.2): the input's `event_id` is `once_id("hqc_move wake",
+  it waits) moved on (§7.1), built after the move; that turn runs in the session's own mode. The worker holds
+  that input while the move waits (§5.3), so it starts the agent's first turn in the new folder;
+  since 0.383 it carries `moved: {wake: true}` (§4), by which the worker knows it, and no buffered
+  message goes in front of it. Once per `request_id` (§5.2): the input's `event_id` is `once_id("hqc_move wake",
   …)`; a repeat of a move made at once finds that input and answers from where the session is,
   before anything that depends on the turn's chain (that input may have started the turn the
   repeat is said to run in), and a repeat of a call that asked finds its request: still waiting
   (deferred again, no second card) or its stored result. The description tells the agent to call it only when the user asks, that
   a folder other than one of the user's workspaces in the same environment waits for the user
   to allow it in the chat and the call fails when the user denies it, to end its turn after it,
-  and that from the next turn it works in `path`, the conversation goes on and its address is
-  `address`; `INSTRUCTIONS` (§7.2) say to call it only when the user asks (since 0.303 they do
+  and that it works in `path` from the message "You moved to …" on (since 0.383: in its old
+  folder until then, also on a message that comes before), the conversation goes on and its
+  address is `address`; `INSTRUCTIONS` (§7.2) say to call it only when the user asks (since 0.303 they do
   not repeat the rest). Only this tool queues an input; a move
   from the client does not (§6).
   `worker` (since 0.340; `hqc_move(path, project?, worker?)`): another worker of the owner, by name
@@ -11067,9 +11077,9 @@ input's turn opens (since 0.71). Since 0.112 the hub keeps an honoured one on th
 `payload.joined: true` (§4) and, since 0.221, `payload.joined_after`, where the agent took it
 (§4, §6), and sends them with the `delivery` frame (§6); the client marks the first line of a person's message with an icon before the time, "Joined the turn" its tooltip (since 0.178; the words in the line before; a send's bubble has no such note).
 What may not join waits for the end of the turn as before (scheduled runs and slash commands
-always do), and a person's inputs keep their `seq` order among themselves. Since 0.75 nothing
-is written into the turn either while a move of the session waits (§5.3): the input is for the
-agent in the new folder.
+always do), and a person's inputs keep their `seq` order among themselves. While a move of the
+session waits, the hub's note of it stays out of the turn too (§5.3; from 0.75 to 0.382 every input
+did).
 The CLI takes the input at its next step, after the result of the
 tool call running then, and the worker answers `ack {event_id, joined: true}` on its echo; the
 turn's final `agent.message` stays `in_reply_to` the turn's own input. When the turn ends
@@ -11200,7 +11210,7 @@ Send now (`.../now`) writes a message the worker only queues into the turn with 
 or has a line the CLI holds cancelled and written again that way; the CLI moves the call the agent
 is in to the background, which is the point; while the agent writes its answer, the answer stops and
 the message runs next. It goes past the inputs waiting in front of it, as the owner chose; the turn
-takes it under the rules of the input that joins (no `hqc_ask` turn, no move waiting, no open
+takes it under the rules of the input that joins (no `hqc_ask` turn, no open
 request, no slash command, since 0.303 no reaction that goes in without a turn): a
 turn that waits for an answer to a card of the agent's takes
 nothing, so that is `409 not_now` (the client says "The agent cannot take this message into its turn
@@ -11867,6 +11877,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.382 → 0.383 (messages reach the agent while a move waits)
+§4, §5.3, §7, §17.2: a session moved to another folder during a turn moves at the turn's end, and
+until then the worker held every input for the agent in the new folder. The owner's messages stayed
+"queued" for as long as the turn ran, past every step of the agent, and Send now was refused. Now
+only the hub's "You moved to …" of `hqc_move` waits. What the owner, another session or a room sent
+goes into the running turn, or, when only a subagent holds the move, starts a turn in the old
+folder; the agent moves once nothing runs. The same while a session that became an approver waits
+to be restarted (§10.1): only the hub's requests to it wait. Hub: `payload.moved` on the input of
+`hqc_move`, `session.input.moved` for the worker; worker: `Session::waits_for_move`.
+
 ### 0.381 → 0.382 (a cross on the agent's question)
 §4, §5.3, §6, §8.1, §8.6: a question of the agent could only be answered, or dropped with the
 whole turn by Stop, and a message written instead of an answer waited in the queue until then. A

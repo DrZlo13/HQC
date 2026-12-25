@@ -837,6 +837,57 @@ async fn the_agent_moves_itself() {
     hub.finish().await;
 }
 
+/// A buffered message of another session does not go in front of "You moved to …", which goes
+/// first and waits for the move: it goes with the next input.
+#[tokio::test]
+async fn a_buffered_send_waits_past_the_moves_input() {
+    let hub = TestHub::start().await;
+    let (mut w, sid, token, turn) = agent(&hub, "auto", json!({})).await;
+    let (_, sender, _) = agent_session(&hub, &mut w, "sender", "auto").await;
+    let (s, v) = hub
+        .add_workspace(&mut w, &hub.personal_project().await, "/w/other")
+        .await;
+    assert_eq!(s, 201, "{v}");
+    hub.buffer_sends(&sid).await;
+    let id = w
+        .send(
+            "mcp.call",
+            json!({"request_id": Uuid::now_v7().to_string(), "session_token": sender,
+                   "tool": "hqc_send", "args": {"session": sid, "text": "fyi"}}),
+        )
+        .await;
+    let r = w.expect("mcp.result").await;
+    assert_eq!(r["id"], id.as_str(), "{r}");
+    assert_eq!(r["payload"]["result"]["delivery"], "buffered", "{r}");
+
+    let rid = Uuid::now_v7().to_string();
+    let c = call_move(&mut w, &token, &rid, &turn, json!({"path": "/w/other"})).await;
+    let input = match c.inputs.into_iter().next() {
+        Some(f) => f,
+        None => next_input(&mut w).await,
+    };
+    let p = &input["payload"];
+    assert!(
+        p["text"].as_str().unwrap().starts_with("You moved to"),
+        "{p}"
+    );
+    assert_eq!(p["peer_prefix"], json!([]), "{p}");
+    assert_eq!(p["moved"], true, "{p}");
+
+    let (s, v) = hub
+        .post(
+            &format!("/api/sessions/{sid}/input"),
+            json!({"text": "go on"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let p = next_input(&mut w).await["payload"].clone();
+    assert_eq!(p["text"], "go on", "{p}");
+    assert!(p.get("moved").is_none(), "{p}");
+    assert_eq!(p["peer_prefix"][0]["text"], "fyi", "{p}");
+    hub.finish().await;
+}
+
 /// `hqc_move` that waits for the owner: the call's frame gets `ack` (the worker answering
 /// `fs.stat` meanwhile); the `fs.stat`s it answered.
 async fn call_deferred(

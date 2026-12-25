@@ -11,6 +11,8 @@ import {
   parseEnrollInfo,
   parseEvent,
   parseEventPage,
+  parseOwnMessages,
+  type OwnMessage,
   parseFavorite,
   parseInputResponse,
   parseMarkedUnread,
@@ -839,6 +841,11 @@ export class Api {
   private async eventPage(id: string, q: string, from: number): Promise<EventPage> {
     const data = await this.req('GET', `/api/sessions/${enc(id)}/events?${q}`);
     return eventPageOf(parseEventPage(data).events, from);
+  }
+
+  /** The messages the owner wrote in the session after `afterSeq`, oldest first (SPEC 0.389). */
+  async ownMessages(id: string, afterSeq: number): Promise<OwnMessage[]> {
+    return parseOwnMessages(await this.req('GET', `/api/sessions/${enc(id)}/own_messages?after_seq=${afterSeq}`));
   }
 
   /** Returns the stored `user.message`; a repeated `client_op_id` returns the same event.

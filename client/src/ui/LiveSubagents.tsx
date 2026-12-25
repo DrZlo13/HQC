@@ -26,7 +26,7 @@ import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SessionTrigger, S
 import { Timeline, type Item } from '../timeline';
 import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
 import { buildFeed, taskMark, taskStatusWord } from './feed';
-import { useNow } from './hooks';
+import { useKeptOpen, useNow } from './hooks';
 import { IconBell, IconBellOff, IconChevronDown, IconChevronUp, IconRestart, IconStop, IconTarget, IconTrash } from './icons';
 import { count, formatDay, retryLabel } from './labels';
 import { Loading } from './Loading';
@@ -99,23 +99,6 @@ export interface GoalBanner {
 /** A task the agent has not finished: the task list shows a row only while there is one. */
 export function hasOpenTasks(tasks: readonly AgentTask[]): boolean {
   return tasks.some((t) => t.status !== 'completed');
-}
-
-/** Whether the task list was left open on this device, in whichever session. */
-const TASKS_OPEN_KEY = 'hqc.tasksOpen';
-function tasksLeftOpen(): boolean {
-  try {
-    return localStorage.getItem(TASKS_OPEN_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-function keepTasksOpen(open: boolean): void {
-  try {
-    localStorage.setItem(TASKS_OPEN_KEY, String(open));
-  } catch {
-    // Not kept: the next chat opened shows the list closed.
-  }
 }
 
 /** The row of the task list, `Tasks`, a bar of a piece for each task (done ones filled, the one
@@ -253,17 +236,13 @@ export function LiveSubagents({
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const [togglingNotes, setTogglingNotes] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
-  const [tasksOpen, setTasksOpen] = useState(tasksLeftOpen);
+  const [tasksOpen, toggleTasks] = useKeptOpen('hqc.tasksOpen');
   const shown = open !== null && history && rows.some((r) => r.key === open && r.history) ? open : null;
   // The subagent ended: its history goes with its line, and does not open again by itself.
   useEffect(() => {
     if (open !== null && shown === null) setOpen(null);
   }, [open, shown]);
   const tasksShown = hasOpenTasks(tasks);
-  const toggleTasks = () => {
-    keepTasksOpen(!tasksOpen);
-    setTasksOpen(!tasksOpen);
-  };
   const listOpen = shown !== null || (tasksShown && tasksOpen) || schedulesOpen;
   const hasRows = rows.length > 0 || !!lead?.length || !!goal || tasksShown;
   if (!hasRows && !cards) return null;

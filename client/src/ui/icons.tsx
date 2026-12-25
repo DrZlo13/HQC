@@ -445,6 +445,14 @@ export const IconClock = ({ size = 14 }: { size?: number }) => (
 
 export const IconModel = IconClock;
 
+/** A page with the map of the owner's messages at its right. */
+export const IconMap = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="3" y="3" width="14" height="14" rx="2" />
+    <path d="M11 3v14M13.2 6.5h1.3M13.2 9h1.3M13.2 11.5h1.3" />
+  </Svg>
+);
+
 /** A window with its left panel: "Sessions" of a chat's header slides the session column out. */
 export const IconPanel = ({ size = 16 }: { size?: number }) => (
   <Svg size={size}>

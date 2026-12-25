@@ -826,6 +826,11 @@ export class Timeline {
     return this.sorted;
   }
 
+  /** Whether the owner took the input at `seq` back. */
+  isWithdrawn(seq: number): boolean {
+    return this.bySeq.get(seq)?.delivery === "withdrawn";
+  }
+
   /** The agent's reactions to pieces of the message at `seq` (SPEC 0.311): per piece (`at`,
    *  `len`) the latest `agent.reaction`, none when that one took it back; the same arrays while
    *  `revision` stays. */

@@ -36,6 +36,25 @@ const COLORS = ['teal', 'plum', 'blue', 'rose', 'moss', 'coral', 'cyan', 'slate'
 /** Permission modes (T38, `hqc_proto::frame::PermissionMode`). */
 const MODES = ['ask', 'auto', 'allow_all'];
 
+/** What the owner writes in the long mock session. */
+const OWN_TEXTS = [
+  'go on',
+  'The vent opens too early in the morning. Look at the humidity log for last week and tell me what triggers it',
+  'yes, do it',
+  'why is the pump test flaky?',
+  '> The setpoint is read once at start.\n\nThen a change in the settings needs a restart. Read it on every cycle instead',
+  'Commit this and open a PR',
+  'Add a chart of soil moisture to the dashboard, one line per bed, the last 48 hours, and mark the times the valves were open',
+  'no, keep the old name, other scripts use it',
+  'What happens when the sensor returns NaN?',
+  `Here is the whole log of the night, find where the heater dropped out:\n${Array.from({ length: 60 }, (_, i) => `02:${String(i).padStart(2, '0')} heater=${i % 7 ? 'on' : 'off'} air=${(17 - i / 20).toFixed(1)} soil=${(15 - i / 40).toFixed(1)}`).join('\n')}\nI think it is around 02:35`,
+  'looks good, merge it',
+  'Split the watering schedule by bed: tomatoes twice a day, herbs once, seedlings by moisture only',
+  'revert the last change',
+  'Can the alarm go to my phone only at night?',
+  'write a test for that',
+];
+
 /** The answer to a message with "markdown": every element of T11 to look at. */
 export const MARKDOWN_ANSWER = `## Run summary
 
@@ -423,6 +442,27 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     }));
   }
   newSession('Empty session');
+  // A history of 6000 events with 750 messages of the owner's, for the map of them (SPEC 0.389).
+  {
+    const s = newSession('Greenhouse controller');
+    const at = Date.now() - 20 * 86_400_000;
+    const add = (example, payload, extra) => {
+      const ev = store(s, mk(s, example, payload, extra));
+      ev.ts = new Date(at + ev.seq * 280_000).toISOString();
+      return ev;
+    };
+    for (let i = 0; i < 750; i++) {
+      const text = OWN_TEXTS[(i * 7) % OWN_TEXTS.length];
+      const u = add('event.user.message', { text, artifact_ids: [] }, { delivery: 'delivered', delivered_at: new Date().toISOString() });
+      for (let k = 0; k < 3; k++) {
+        const call_id = `greenhouse-${i}-${k}`;
+        add('event.tool.call', { call_id });
+        add('event.tool.result', { call_id, result_preview: 'test result: ok. 42 passed', error: false, error_text: undefined });
+      }
+      add('event.agent.message', { text: `Done, step ${i + 1}: the change is in and its tests pass.`, final: true, in_reply_to: u.event_id });
+    }
+    s.read_seq = s.last_seq;
+  }
 
   // The service session of home-mac (SPEC §10.2): no workspace, no agent, no input.
   {
@@ -1657,6 +1697,12 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     const after = Number(q.get('after_seq') ?? 0);
     return { events: s.events.filter((e) => e.seq > after).slice(0, limit), last_seq: s.last_seq };
   });
+  route('GET', '/api/sessions/:id/own_messages', (p, _, q) => ({
+    messages: sessionOr404(p.id)
+      .events.filter((e) => e.type === 'user.message' && e.seq > Number(q.get('after_seq') ?? 0))
+      .filter((e) => e.delivery !== 'withdrawn' && !e.payload.reaction && e.payload.text.trim())
+      .map(({ seq, ts, payload: { text } }) => ({ seq, ts, text: text.slice(0, 600), ...(text.length > 600 && { cut: true }) })),
+  }));
   route('POST', '/api/sessions/:id/input', (p, body) => {
     const s = sessionOr404(p.id);
     if (s.system) throw fail(409, 'system_session', "this is the worker's service session");

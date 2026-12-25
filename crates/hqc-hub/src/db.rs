@@ -3511,6 +3511,44 @@ pub async fn latest_tasks_event(db: &PgPool, session_id: Uuid) -> sqlx::Result<O
         .await
 }
 
+/// The query of [`own_messages`]; the literal type lets it use the partial index
+/// `events_user_messages` (migration `0086`). The input route marks what the owner typed `human`.
+/// A message from before that mark (SPEC 0.219) and one typed in VS Code have none: they are told
+/// from what the hub itself writes as `user.message` by the marks of a schedule, a trigger and a
+/// move, by the chain of an agent's call, and by the `[hqc` the hub's notes start with.
+pub const OWN_MESSAGES: &str = "SELECT seq, ts, left(payload ->> 'text', $3) AS text,
+       char_length(payload ->> 'text') > $3 AS cut
+     FROM events
+     WHERE session_id = $1 AND type = 'user.message' AND seq > $2
+       AND author ->> 'kind' = 'user'
+       AND delivery IS DISTINCT FROM 'withdrawn'
+       AND NOT payload ? 'reaction'
+       AND payload ->> 'text' ~ '\\S'
+       AND (payload ? 'human'
+            OR (chain IS NULL
+                AND NOT payload ?| ARRAY['schedule_id', 'trigger_id', 'moved']
+                AND NOT starts_with(payload ->> 'text', '[hqc')))
+     ORDER BY seq";
+
+/// The messages the owner wrote in the session with `seq > after_seq`, oldest first (SPEC §6
+/// `own_messages`).
+pub async fn own_messages(
+    db: &PgPool,
+    session_id: Uuid,
+    after_seq: i64,
+) -> sqlx::Result<Vec<hqc_proto::api::OwnMessage>> {
+    let rows: Vec<(i64, DateTime<Utc>, String, bool)> = sqlx::query_as(OWN_MESSAGES)
+        .bind(session_id)
+        .bind(after_seq)
+        .bind(hqc_proto::api::OWN_MESSAGE_CHARS)
+        .fetch_all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(seq, ts, text, cut)| hqc_proto::api::OwnMessage { seq, ts, text, cut })
+        .collect())
+}
+
 /// The last `limit` events with `seq < before_seq`, oldest first.
 pub async fn events_before(
     db: &PgPool,

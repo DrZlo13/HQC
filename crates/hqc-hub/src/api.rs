@@ -2486,6 +2486,25 @@ pub async fn session_events(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct OwnMessagesQuery {
+    pub after_seq: Option<i64>,
+}
+
+/// `GET /api/sessions/{id}/own_messages?after_seq=` (SPEC §6): what the owner wrote in the
+/// session, without the rest of its history.
+pub async fn own_messages(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<OwnMessagesQuery>,
+) -> ApiResult<Json<api::OwnMessages>> {
+    session_for(&app, &user, id).await?;
+    Ok(Json(api::OwnMessages {
+        messages: db::own_messages(&app.db, id, q.after_seq.unwrap_or(0)).await?,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct SearchQuery {
     pub q: String,
     /// A project id or slug of the user's.

@@ -2953,6 +2953,22 @@ export function parseEventPage(v: unknown): { events: unknown[]; last_seq: numbe
   return { events: arr(o, 'events'), last_seq: num(o, 'last_seq') };
 }
 
+/** A message the owner wrote (`GET /api/sessions/{id}/own_messages`, SPEC §6); `cut`: `text` is
+ *  only its start, the event at `seq` has all of it. */
+export interface OwnMessage {
+  seq: number;
+  ts: string;
+  text: string;
+  cut?: boolean;
+}
+
+export function parseOwnMessages(v: unknown): OwnMessage[] {
+  return arr(obj(v, 'own messages'), 'messages').map((x, i) => {
+    const m = obj(x, `messages[${i}]`);
+    return { seq: num(m, 'seq'), ts: str(m, 'ts'), text: str(m, 'text'), cut: optBool(m, 'cut') };
+  });
+}
+
 /** One hit of `GET /api/search` (SPEC §15): an event's text, or the session's title (no
  *  `seq`). */
 export interface SearchHit {

@@ -1298,6 +1298,29 @@ pub struct EventPage {
     pub last_seq: u64,
 }
 
+/// `GET /api/sessions/{id}/own_messages?after_seq=` (since SPEC 0.389): the messages the owner
+/// wrote in the session, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct OwnMessages {
+    pub messages: Vec<OwnMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct OwnMessage {
+    pub seq: i64,
+    pub ts: DateTime<Utc>,
+    /// Its first [`OWN_MESSAGE_CHARS`] characters.
+    pub text: String,
+    /// The text is longer; the event at `seq` has all of it. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// How much of a text [`OwnMessage`] carries, in characters.
+pub const OWN_MESSAGE_CHARS: i32 = 600;
+
 /// `GET /api/sessions/{id}/subagents/{task_id}/history` (since SPEC 0.181): the worker's
 /// `session.subagent_history`.
 pub type SubagentHistoryPage = crate::frame::SubagentHistoryResult;
@@ -1972,6 +1995,7 @@ mod tests {
         assert_eq!(summary.input_at, s.input_at);
         assert!(s.input_at.is_some() && held.input_at.is_none());
         roundtrip::<EventPage>(include_str!("../examples/wire/api.events.json"));
+        roundtrip::<OwnMessages>(include_str!("../examples/wire/api.own_messages.json"));
         let h: SubagentHistoryPage =
             roundtrip(include_str!("../examples/wire/api.subagent_history.json"));
         assert!(h.events.iter().all(|e| e.seq.is_none()) && !h.truncated && h.continues);

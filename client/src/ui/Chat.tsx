@@ -19,7 +19,7 @@ import { LimitBar, Limits } from './limits';
 import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, drawingBlock, onlyRequests, type ChatActions } from './cards';
 import { peerMessages } from './relay';
 import { buildFeed } from './feed';
-import { useNow, useReached, useSubscription } from './hooks';
+import { useKeptOpen, useNow, useReached, useSubscription } from './hooks';
 import { ApproverPicker, type ApproverCandidate } from './ApproverPicker';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { homeOf, vscodeHref } from './vscode';
@@ -36,6 +36,7 @@ import {
   IconBack,
   IconCode,
   IconLock,
+  IconMap,
   IconMore,
   IconPanel,
   IconPause,
@@ -52,6 +53,7 @@ import { hasOpenTasks, LiveSubagents } from './LiveSubagents';
 import { Loading } from './Loading';
 import { CopyButton, PathHome, markdownText } from './Markdown';
 import { fileBusy, findQuote, findQuoteAfter, openFold, quoteClick, quoteKey as quoteKeyOf, showQuote, type QuoteClick, type QuoteKeys } from './quotejump';
+import { OwnMessages } from './OwnMessages';
 import { ReactionPanel } from './ReactionPanel';
 import { listenForSwipeQuote } from './swipequote';
 import { toEnd } from './scrollend';
@@ -115,6 +117,9 @@ export function Chat({
   useEffect(() => (downloading ? holdReload() : undefined), [downloading]);
   const [requestsOnly, setRequestsOnly] = useState(false);
   const [schedules, setSchedules] = useState(false);
+  // The map of the owner's messages (SPEC 0.389): not on a phone, nor in the service session,
+  // which has none.
+  const [mapOpen, toggleMap] = useKeptOpen('hqc.ownMessagesOpen');
   const [moving, setMoving] = useState(false);
   const artifacts = useMemo(() => appArtifacts(app), [app]);
   // The image or Markdown text shown in the viewer over the chat.
@@ -831,13 +836,14 @@ export function Chat({
   const insertQuote = useRef<((text: string) => void) | null>(null);
   const insertText = useRef<((text: string) => void) | null>(null);
   // The jump to an event: a search hit (`focusSeq`, SPEC §15) or the source of a quote the owner
-  // clicked (`quoteJump`, SPEC §6). The event is there once `lastSeq` reaches it and the older
+  // clicked (`quoteJump`, SPEC §6), or a message picked in the map of the owner's (`quoteJump`
+  // without a `quote`). The event is there once `lastSeq` reaches it and the older
   // history (`olderFrom`) is loaded down to it. The block that holds it is the one that draws it
   // (`drawingBlock`: an event may be drawn inside another's block), else the last one that
   // starts at or before it (a hidden event's neighbour; an answer may stand above an earlier
   // input, SPEC §6); the feed renders from there if it did not. A
   // jump is done once, by its identity: a new click on the same quote jumps again.
-  const [quoteJump, setQuoteJump] = useState<{ seq: number; quote: QuoteKeys } | null>(null);
+  const [quoteJump, setQuoteJump] = useState<{ seq: number; quote?: QuoteKeys } | null>(null);
   const focusJump = useMemo(() => (focusSeq === undefined ? undefined : { seq: focusSeq, quote: undefined }), [focusSeq]);
   const jumped = useRef(new WeakSet<object>());
   // The jump waits for the file it goes into (`fileReady`).
@@ -937,6 +943,27 @@ export function Chat({
       quoting.current = false;
     }
   };
+
+  // A click in the map of the owner's messages: the jump above does it, once the history is loaded
+  // down to the message. A click after an older page failed asks for it again; a later pick (or a
+  // quote's jump) takes the place of one still loading.
+  const wantedJump = useRef(quoteJump);
+  wantedJump.current = quoteJump;
+  const goToOwn = async (seq: number) => {
+    const jump = { seq };
+    wantedJump.current = jump;
+    setQuoteJump(jump);
+    while (t.olderFrom > seq) {
+      const olderFrom = t.olderFrom;
+      await chat.loadOlder(seq);
+      if (live.current !== chat || wantedJump.current !== jump) return;
+      if (t.olderFrom >= olderFrom) {
+        setQuoteJump(null);
+        return setNotice('Older history did not load');
+      }
+    }
+  };
+  const jumpLoads = quoteJump && !quoteJump.quote && t.olderFrom > quoteJump.seq ? quoteJump.seq : undefined;
 
   const stop = () => act(() => chat.stop(), 'Not stopped');
   // A goal is cleared by the slash command, which Claude Code takes between turns (SPEC 0.218):
@@ -1305,6 +1332,18 @@ export function Chat({
             Stop
           </button>
         ))}
+      {!system && !phone && (
+        <button
+          type="button"
+          class={`icon-btn btn-own-map ${mapOpen ? 'is-on' : ''}`}
+          aria-label="My messages"
+          title="My messages"
+          aria-pressed={mapOpen}
+          onClick={toggleMap}
+        >
+          <IconMap />
+        </button>
+      )}
       {!system && info && (
         <MoreMenu
           info={info}
@@ -1420,251 +1459,258 @@ export function Chat({
         </div>
       )}
       {moving && info && <MoveSession app={app} session={info} onDone={() => setMoving(false)} />}
-      {/* The button to the bottom stands in the middle of the feed's bottom edge, outside its scroll. */}
-      <div class="timeline-wrap">
-        <div
-          class="timeline"
-          ref={scroller}
-          onScroll={(e) => {
-            const el = e.currentTarget as HTMLDivElement;
-            // A scroll event while the user's scroll goes on is its momentum or its bounce.
-            const user = userScrolling();
-            if (user) userScrolled();
-            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-            const range = el.scrollHeight - el.clientHeight;
-            if (!goingDown.current && (near || (el.scrollTop < lastTop.current && ((user && upward.current) || range === lastRange.current))))
-              stick.current = near;
-            setAway.current(awayNow());
-            lastTop.current = el.scrollTop;
-            lastRange.current = range;
-            if (el.scrollTop < 400 && start > 0) {
-              if (holding()) more.current = true;
-              else showMore(blockSeq(blocks[Math.max(0, start - SHOWN)]));
-            } else if (loaded && el.scrollTop < 400 && t.olderFrom > 0) {
-              asked.current = true;
-              void chat.loadOlder();
-            }
-          }}
-        >
-          <div ref={trim} aria-hidden="true" />
-          <div
-            class="feed"
-            ref={feed}
-            onClickCapture={pressOpens}
-            onClick={(e) => {
-              const quote = quoteClick(e, e.currentTarget);
-              if (quote) void followQuote(quote);
-            }}
-          >
-            {/* The empty feed's note in its middle: the first page on its way, or no requests
-                once it is in (before, the feed has no items either). */}
-            {!loaded && (
-              <div class="feed-note">
-                <Loading center />
-              </div>
-            )}
-            {chat.loadingOlder && start === 0 && (
-              <div class="feed-older">
-                <Loading />
-              </div>
-            )}
-            <FeedBlocks blocks={start ? blocks.slice(start) : blocks} actions={actions} swipe />
-            {requestsOnly && loaded && items.length === 0 && <div class="feed-note">No requests</div>}
-            {t.streaming && <StreamingMessage text={t.streaming} />}
-            <FeedBlocks blocks={under} actions={actions} swipe />
-            {!system && <WaitedRequests app={app} sessionId={sessionId} />}
-          </div>
-        </div>
-        <ToBottom show={setAway} onPress={toBottom} />
-      </div>
-      {notice && (
-        <div class="notice" role="alert" onClick={() => setNotice(null)}>
-          {notice}
-        </div>
-      )}
-      {saving.map((s) => (
-        <div key={s.id} class="notice notice-ready" role="status" onClick={() => dropSaving(s.id)}>
-          {!s.file ? (
-            `Downloading ${s.name}…`
-          ) : (
-            <>
-              {s.name} is downloaded{' '}
-              <button
-                type="button"
-                class="btn btn-small notice-action"
+      <div class="chat-body">
+        <div class="chat-column">
+          {/* The button to the bottom stands in the middle of the feed's bottom edge, outside its scroll. */}
+          <div class="timeline-wrap">
+            <div
+              class="timeline"
+              ref={scroller}
+              onScroll={(e) => {
+                const el = e.currentTarget as HTMLDivElement;
+                // A scroll event while the user's scroll goes on is its momentum or its bounce.
+                const user = userScrolling();
+                if (user) userScrolled();
+                const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                const range = el.scrollHeight - el.clientHeight;
+                if (!goingDown.current && (near || (el.scrollTop < lastTop.current && ((user && upward.current) || range === lastRange.current))))
+                  stick.current = near;
+                setAway.current(awayNow());
+                lastTop.current = el.scrollTop;
+                lastRange.current = range;
+                if (el.scrollTop < 400 && start > 0) {
+                  if (holding()) more.current = true;
+                  else showMore(blockSeq(blocks[Math.max(0, start - SHOWN)]));
+                } else if (loaded && el.scrollTop < 400 && t.olderFrom > 0) {
+                  asked.current = true;
+                  void chat.loadOlder();
+                }
+              }}
+            >
+              <div ref={trim} aria-hidden="true" />
+              <div
+                class="feed"
+                ref={feed}
+                onClickCapture={pressOpens}
                 onClick={(e) => {
-                  e.stopPropagation();
-                  const file = s.file!;
-                  dropSaving(s.id);
-                  // The share sheet is on screen until this settles: its touches never reach the
-                  // page, so only this keeps a reload from coming under it.
-                  const release = holdReload();
-                  shareFile(file)
-                    .then((r) => r === 'late' && putSaving({ id: s.id, name: s.name, file }))
-                    .catch((err: Error) => setNotice(`Attachment unavailable: ${err.message}`))
-                    .finally(release);
+                  const quote = quoteClick(e, e.currentTarget);
+                  if (quote) void followQuote(quote);
                 }}
               >
-                Save
-              </button>
-            </>
+                {/* The empty feed's note in its middle: the first page on its way, or no requests
+                    once it is in (before, the feed has no items either). */}
+                {!loaded && (
+                  <div class="feed-note">
+                    <Loading center />
+                  </div>
+                )}
+                {chat.loadingOlder && start === 0 && (
+                  <div class="feed-older">
+                    <Loading />
+                  </div>
+                )}
+                <FeedBlocks blocks={start ? blocks.slice(start) : blocks} actions={actions} swipe />
+                {requestsOnly && loaded && items.length === 0 && <div class="feed-note">No requests</div>}
+                {t.streaming && <StreamingMessage text={t.streaming} />}
+                <FeedBlocks blocks={under} actions={actions} swipe />
+                {!system && <WaitedRequests app={app} sessionId={sessionId} />}
+              </div>
+            </div>
+            <ToBottom show={setAway} onPress={toBottom} />
+          </div>
+          {notice && (
+            <div class="notice" role="alert" onClick={() => setNotice(null)}>
+              {notice}
+            </div>
+          )}
+          {saving.map((s) => (
+            <div key={s.id} class="notice notice-ready" role="status" onClick={() => dropSaving(s.id)}>
+              {!s.file ? (
+                `Downloading ${s.name}…`
+              ) : (
+                <>
+                  {s.name} is downloaded{' '}
+                  <button
+                    type="button"
+                    class="btn btn-small notice-action"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const file = s.file!;
+                      dropSaving(s.id);
+                      // The share sheet is on screen until this settles: its touches never reach the
+                      // page, so only this keeps a reload from coming under it.
+                      const release = holdReload();
+                      shareFile(file)
+                        .then((r) => r === 'late' && putSaving({ id: s.id, name: s.name, file }))
+                        .catch((err: Error) => setNotice(`Attachment unavailable: ${err.message}`))
+                        .finally(release);
+                    }}
+                  >
+                    Save
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+          {/* A session on a provider does not run on the subscription the limits are of; a hub with
+              HQC_LIMIT_NOTICE_PERCENT=0 shows no bar. */}
+          {/* The worker's Claude or Codex account: not for a provider or an ACP agent, which run on
+              other accounts. A dismissal is kept per account. */}
+          {!system && info?.worker_id && !info.provider && (!info.runtime || info.runtime === 'claude_code' || codex) && limitPercent > 0 && (
+            <LimitBar
+              load={loadLimits}
+              refresh={`${info.worker_id} ${state}`}
+              percent={limitPercent}
+              worker={codex ? `${info.worker_id}:codex` : info.worker_id}
+            />
+          )}
+          {/* The list also holds the agent's background commands, which only background_tasks counts. */}
+          {/* The wakeups and cron jobs of the agent and the session's schedules wait while it is idle. */}
+          {/* The task list while a task is not done. */}
+          {/* A session armed with a trigger says so while it waits for its wake (SPEC §16). */}
+          {(liveCards.length > 0 ||
+            goal !== null ||
+            lead.length > 0 ||
+            hasOpenTasks(t.tasks) ||
+            (info?.subagents ?? 0) > 0 ||
+            (info?.background_tasks ?? 0) > 0 ||
+            t.liveAgents.some((a) => a.kind === 'wakeup' || a.kind === 'cron') ||
+            t.liveSchedules.length > 0 ||
+            info?.trigger !== undefined ||
+            schedules) && (
+            <LiveSubagents
+              cards={
+                liveCards.length > 0 ? (
+                  <LiveCardsBlock
+                    cards={liveCards}
+                    actions={cardHost}
+                  />
+                ) : undefined
+              }
+              goal={goal ? { ...goal, running: STOPPABLE.has(state), onClear: inputShown ? clearGoal : undefined } : undefined}
+              tasks={t.tasks}
+              lead={lead}
+              agents={t.liveAgents}
+              receivedAt={t.liveAgentsAt}
+              schedules={t.liveSchedules}
+              schedulesAt={t.liveSchedulesAt}
+              trigger={info?.trigger}
+              triggerActions={{
+                newUrl: () => app.api.newTriggerUrl(sessionId),
+                disarm: () => app.api.disarmTrigger(sessionId),
+              }}
+              onSchedules={() => setSchedules((o) => !o)}
+              schedulesList={
+                schedules ? <SchedulesList api={app.api} sessionId={sessionId} refresh={t.liveSchedulesAt} /> : undefined
+              }
+              onStop={stopTask}
+              onLongRunNotes={longRunNotes}
+              asking={asking}
+              // A subagent's history is read from its Claude Code transcript; a Codex subagent has none.
+              history={
+                codex
+                  ? undefined
+                  : {
+                      load: (taskId, after) => app.api.subagentHistory(sessionId, taskId, after),
+                      actions,
+                    }
+              }
+            />
+          )}
+          {locked && (
+            <div class="composer-wrap">
+              {/* In place of the composer it says only what to do; where it is open, the pill. */}
+              <div class={`lockbar ${held ? 'lockbar-held' : ''}`}>
+                <IconLock />
+                <span class="lockbar-text">
+                  {held ? `Close the session in ${holder} to write from here.` : `${holder} was the last to run this session.`}
+                </span>
+                {!held && (
+                  <button type="button" class="btn btn-small btn-primary btn-takeover" onClick={() => void takeover()}>
+                    Take over here
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {sheet && (
+            <div class="sheet-wrap">
+              {/* One card per request: the next request's card starts from its own kept reply, not
+                  from the state of the one answered before it. */}
+              <PermissionBlock
+                key={sheet.payload.request_id}
+                event={sheet}
+                call={approvalCall(built.blocks, sheet.payload.request_id)}
+                actions={actions}
+                sheet
+              />
+            </div>
+          )}
+          {inputShown && (
+            <Composer
+              initial={app.draft(sessionId)}
+              onDraft={(text) => app.setDraft(sessionId, text)}
+              draftKept
+              recall={recall}
+              autoFocus={focusInput}
+              insertQuote={insertQuote}
+              insertText={insertText}
+              quoteSelection={actions.quote ? quoteSelection : undefined}
+              quoteKey={app.keyFor('quote')}
+              phone={phone}
+              commands={info?.commands}
+              commandInfo={info?.command_info}
+              files={files}
+              reading={reading}
+              onFiles={addFiles}
+              onRemove={(i) => setFiles((cur) => cur.filter((_, j) => j !== i))}
+              onSend={(text) => {
+                stick.current = true;
+                // Files cannot go with a side question: such a text goes as any message.
+                const side = files.length === 0 && (!info?.runtime || info.runtime === 'claude_code') ? sideQuestionOf(text) : undefined;
+                if (side !== undefined) {
+                  // Refused: the notice says why, and the Composer puts the text back.
+                  return chat.sideQuestion(side).catch((e: Error) => {
+                    setNotice(`Not asked: ${e.message}`);
+                    throw e;
+                  });
+                }
+                chat.send(text, files);
+                setFiles([]);
+              }}
+              onCompactSend={
+                compactSend
+                  ? (text) => {
+                      stick.current = true;
+                      chat.sendAfterCompact(text, files);
+                      setFiles([]);
+                    }
+                  : undefined
+              }
+              giveSecret={!system && app.takesSecrets(info?.worker_id) ? (f) => app.api.giveSecret(sessionId, f) : undefined}
+              vaultEntries={!system && app.readsVault(info?.worker_id) ? () => app.api.vaultEntries(sessionId) : undefined}
+              voice={app.me?.voice_input}
+              dictationStopPhrase={app.me?.dictation_stop_phrase}
+              onNotice={setNotice}
+              quick={
+                project && {
+                  messages: app.quickMessages(project),
+                  refresh: () => void Promise.all([app.refreshUserQuickMessages(), app.refreshProject(project.id)]).catch(() => {}),
+                  send: (text) => {
+                    stick.current = true;
+                    chat.send(text, []);
+                  },
+                  settingsHref: '#/settings/messages',
+                  projectSettingsHref: `#/p/${project.id}/settings`,
+                }
+              }
+            />
           )}
         </div>
-      ))}
-      {/* A session on a provider does not run on the subscription the limits are of; a hub with
-          HQC_LIMIT_NOTICE_PERCENT=0 shows no bar. */}
-      {/* The worker's Claude or Codex account: not for a provider or an ACP agent, which run on
-          other accounts. A dismissal is kept per account. */}
-      {!system && info?.worker_id && !info.provider && (!info.runtime || info.runtime === 'claude_code' || codex) && limitPercent > 0 && (
-        <LimitBar
-          load={loadLimits}
-          refresh={`${info.worker_id} ${state}`}
-          percent={limitPercent}
-          worker={codex ? `${info.worker_id}:codex` : info.worker_id}
-        />
-      )}
-      {/* The list also holds the agent's background commands, which only background_tasks counts. */}
-      {/* The wakeups and cron jobs of the agent and the session's schedules wait while it is idle. */}
-      {/* The task list while a task is not done. */}
-      {/* A session armed with a trigger says so while it waits for its wake (SPEC §16). */}
-      {(liveCards.length > 0 ||
-        goal !== null ||
-        lead.length > 0 ||
-        hasOpenTasks(t.tasks) ||
-        (info?.subagents ?? 0) > 0 ||
-        (info?.background_tasks ?? 0) > 0 ||
-        t.liveAgents.some((a) => a.kind === 'wakeup' || a.kind === 'cron') ||
-        t.liveSchedules.length > 0 ||
-        info?.trigger !== undefined ||
-        schedules) && (
-        <LiveSubagents
-          cards={
-            liveCards.length > 0 ? (
-              <LiveCardsBlock
-                cards={liveCards}
-                actions={cardHost}
-              />
-            ) : undefined
-          }
-          goal={goal ? { ...goal, running: STOPPABLE.has(state), onClear: inputShown ? clearGoal : undefined } : undefined}
-          tasks={t.tasks}
-          lead={lead}
-          agents={t.liveAgents}
-          receivedAt={t.liveAgentsAt}
-          schedules={t.liveSchedules}
-          schedulesAt={t.liveSchedulesAt}
-          trigger={info?.trigger}
-          triggerActions={{
-            newUrl: () => app.api.newTriggerUrl(sessionId),
-            disarm: () => app.api.disarmTrigger(sessionId),
-          }}
-          onSchedules={() => setSchedules((o) => !o)}
-          schedulesList={
-            schedules ? <SchedulesList api={app.api} sessionId={sessionId} refresh={t.liveSchedulesAt} /> : undefined
-          }
-          onStop={stopTask}
-          onLongRunNotes={longRunNotes}
-          asking={asking}
-          // A subagent's history is read from its Claude Code transcript; a Codex subagent has none.
-          history={
-            codex
-              ? undefined
-              : {
-                  load: (taskId, after) => app.api.subagentHistory(sessionId, taskId, after),
-                  actions,
-                }
-          }
-        />
-      )}
-      {locked && (
-        <div class="composer-wrap">
-          {/* In place of the composer it says only what to do; where it is open, the pill. */}
-          <div class={`lockbar ${held ? 'lockbar-held' : ''}`}>
-            <IconLock />
-            <span class="lockbar-text">
-              {held ? `Close the session in ${holder} to write from here.` : `${holder} was the last to run this session.`}
-            </span>
-            {!held && (
-              <button type="button" class="btn btn-small btn-primary btn-takeover" onClick={() => void takeover()}>
-                Take over here
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {sheet && (
-        <div class="sheet-wrap">
-          {/* One card per request: the next request's card starts from its own kept reply, not
-              from the state of the one answered before it. */}
-          <PermissionBlock
-            key={sheet.payload.request_id}
-            event={sheet}
-            call={approvalCall(built.blocks, sheet.payload.request_id)}
-            actions={actions}
-            sheet
-          />
-        </div>
-      )}
-      {inputShown && (
-        <Composer
-          initial={app.draft(sessionId)}
-          onDraft={(text) => app.setDraft(sessionId, text)}
-          draftKept
-          recall={recall}
-          autoFocus={focusInput}
-          insertQuote={insertQuote}
-          insertText={insertText}
-          quoteSelection={actions.quote ? quoteSelection : undefined}
-          quoteKey={app.keyFor('quote')}
-          phone={phone}
-          commands={info?.commands}
-          commandInfo={info?.command_info}
-          files={files}
-          reading={reading}
-          onFiles={addFiles}
-          onRemove={(i) => setFiles((cur) => cur.filter((_, j) => j !== i))}
-          onSend={(text) => {
-            stick.current = true;
-            // Files cannot go with a side question: such a text goes as any message.
-            const side = files.length === 0 && (!info?.runtime || info.runtime === 'claude_code') ? sideQuestionOf(text) : undefined;
-            if (side !== undefined) {
-              // Refused: the notice says why, and the Composer puts the text back.
-              return chat.sideQuestion(side).catch((e: Error) => {
-                setNotice(`Not asked: ${e.message}`);
-                throw e;
-              });
-            }
-            chat.send(text, files);
-            setFiles([]);
-          }}
-          onCompactSend={
-            compactSend
-              ? (text) => {
-                  stick.current = true;
-                  chat.sendAfterCompact(text, files);
-                  setFiles([]);
-                }
-              : undefined
-          }
-          giveSecret={!system && app.takesSecrets(info?.worker_id) ? (f) => app.api.giveSecret(sessionId, f) : undefined}
-          vaultEntries={!system && app.readsVault(info?.worker_id) ? () => app.api.vaultEntries(sessionId) : undefined}
-          voice={app.me?.voice_input}
-          dictationStopPhrase={app.me?.dictation_stop_phrase}
-          onNotice={setNotice}
-          quick={
-            project && {
-              messages: app.quickMessages(project),
-              refresh: () => void Promise.all([app.refreshUserQuickMessages(), app.refreshProject(project.id)]).catch(() => {}),
-              send: (text) => {
-                stick.current = true;
-                chat.send(text, []);
-              },
-              settingsHref: '#/settings/messages',
-              projectSettingsHref: `#/p/${project.id}/settings`,
-            }
-          }
-        />
-      )}
+        {mapOpen && !system && !phone && (
+          <OwnMessages api={app.api} chat={chat} feed={scroller} target={jumpLoads} onJump={(seq) => void goToOwn(seq)} />
+        )}
+      </div>
       {viewing && (
         <ArtifactViewer
           {...viewing}

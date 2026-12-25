@@ -11,6 +11,27 @@ export function useSubscription(subscribe: (fn: () => void) => () => void, deps:
   }, deps);
 }
 
+/** Whether something is open, and its toggle: kept on this device under `key` (`localStorage`), one
+ *  state for all sessions; closed at first. */
+export function useKeptOpen(key: string): [open: boolean, toggle: () => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(key) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    try {
+      localStorage.setItem(key, String(!open));
+    } catch {
+      // Not kept: the next chat opened shows it closed.
+    }
+    setOpen(!open);
+  };
+  return [open, toggle];
+}
+
 /** The wall clock, `now()` if given (tests), ticking every `ms` while `on`. */
 export function useNow(ms: number, on = true, now: () => number = Date.now): number {
   const [t, setT] = useState(now);

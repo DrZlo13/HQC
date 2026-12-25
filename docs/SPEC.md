@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.385, 2026-12-23. Status: the architecture agreed after six reviews and a survey of
+Version 0.386, 2026-12-23. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -5042,7 +5042,7 @@ every 5 s while the dictation runs, before `stop` and after it, so that a recogn
 quiet is told from a connection that is lost), `{type: error, message}` and, last, `{type:
 done}`, after which both sides close. The hub sends nothing to the agent: the client puts
 the words into the message field, which the owner edits and sends with Send, or which the client
-sends itself at `done` after Send during the dictation or after the stop phrase (below). The button (in the chat
+sends itself: at `done` after Send during the dictation, at once after the stop phrase (below). The button (in the chat
 and in the new-session window, where the browser has `getUserMedia` and an audio worklet) stands
 after attach, on a phone in the row and in the column under attach (above); a press starts the
 dictation, the button turns into a red dot, "Stop dictation", and a press on it sends `stop`;
@@ -5085,21 +5085,24 @@ sound nothing was heard, so the press cancels the dictation and sends the field 
 the mark set Send is off and busy (`aria-busy`, "Sending when dictation ends…"), and when the hub's
 `done` comes the field is sent as Send sends it, with the final words. A dictation that fails
 clears the mark: nothing is sent, the words stay in the field and the notice shows. The owner's
-phrase that ends dictation (`Me.dictation_stop_phrase`, §3 User, since 0.355) does the same
-without a press: each time the dictated words change, the client looks for the phrase in them
+phrase that ends dictation (`Me.dictation_stop_phrase`, §3 User, since 0.355) sends the field
+without a press and, since 0.386, without the wait for `done`: each time the dictated words change, the client looks for the phrase in them
 only, not in the text that was in the field before, by whole words (letters and digits of any
 script), whatever their case, the punctuation and the spaces between them ("говорить закончил"
-is in "…, Говорить закончил." and not in "заговорить закончили"); on the first match it stops the
-dictation and marks the send. A match followed by a character that is not a letter or a digit
+is in "…, Говорить закончил." and not in "заговорить закончили"); on the first match, while
+recording or while the dictation finishes (after Send too), it drops the dictation: the microphone
+is released if it is still open and the socket is closed without the wait for `done` (no `stop` is
+sent if it has not gone yet), so the hub closes the recognizer's connection and what the recognizer
+would say after the phrase, which is cut anyway, is not waited for; the field is sent at once. A match followed by a character that is not a letter or a digit
 counts at once; one at the very end of the words may be the start of a longer word still being
 said ("закончил", then "и"), and counts once the words have stayed as they are for 1 s. A
 dictation that ends with `done`, not failing, is sent as well when its final words hold the phrase
-(stopped by hand within that second). At `done` the dictated words are cut at the first occurrence of the
-phrase in their final text: the phrase and all after it go, and so do the spaces, the `, ; : - – —`,
+(stopped by hand within that second). The dictated words, as they are at the match or at `done`,
+are cut at the first occurrence of the phrase: the phrase and all after it go, and so do the spaces, the `, ; : - – —`,
 the `« „ ( [ {` and a straight `"` whose quotes before it are unpaired, before it (a recognizer may
 quote it: `…: "Говорить закончил".`); a `.`, `?`, `!` and a closing quote stay; the rest of the field, before and after the words, stays; when
-the final text no longer has the phrase it is sent as it is, and when nothing is left to send the
-field keeps what is left.
+the final text after Send no longer has the phrase it is sent as it is, and when nothing is left to
+send the field keeps what is left.
 The words go in at the caret of the press and replace only their own range as they grow, so a
 text that reached the field meanwhile stays; at `done` the caret is after them. An `error` frame
 is a notice in the chat, "Voice input failed: …". The hub speaks to the
@@ -11885,6 +11888,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.385 → 0.386 (the stop phrase sends at once)
+§6: the stop phrase stopped the dictation as Send does, and the field went at the hub's `done`, once
+the recognizer had transcribed all the audio, the speech after the phrase too; that text was then
+cut off, so the wait was for nothing, and with a recognizer that lags it lasted seconds. The phrase
+now drops the dictation (the socket closed without the wait for `done`, no `stop` sent while
+recording; the hub closes the recognizer's connection) and the field is sent at once, the words cut at the phrase as before; the
+1 s wait for a phrase at the very end of the words stays. Send still waits for `done`. Client only.
+
 ### 0.384 → 0.385 (the task list stays open, and its tooltip is the mark's)
 §6: the list of the "Tasks" row was closed in every chat opened, so after a reload or another
 session it had to be opened again. The device now keeps whether it is open, one state for all

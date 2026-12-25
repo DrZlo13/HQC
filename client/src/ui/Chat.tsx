@@ -2674,15 +2674,14 @@ export function Composer({
   // began.
   const said = useRef('');
   const stopPhrase = useRef('');
-  // The dictation sends the field when it ends (Send pressed, or the stop phrase said). The ref
-  // is what the callbacks read; the state shows it on Send.
+  // The dictation sends the field when it ends: with `done` after Send, at once after the stop
+  // phrase. The ref is what the callbacks read; the state shows it on Send.
   const sendMark = useRef(false);
   const [sendWhenDone, setSendWhenDone] = useState(false);
   const markSend = (on: boolean) => {
     sendMark.current = on;
     setSendWhenDone(on);
   };
-  const voiceNow = useRef<VoiceState>('idle');
   // The dictation failed: its end sends nothing, whatever its words hold.
   const failed = useRef(false);
   // The wait for the words to stay as they are with the stop phrase at their end.
@@ -2718,10 +2717,15 @@ export function Composer({
         // phrase with a character after it counts at once; one at the very end of the words may
         // be the start of a longer word, and counts once the words have stayed as they are.
         clearTimeout(settle.current);
-        if (!stopPhrase.current || sendMark.current) return;
+        if (!stopPhrase.current) return;
+        // The phrase ends the dictation at once: the recognizer is not waited for, since what it
+        // says after the phrase is cut anyway. The microphone and the socket are dropped, and the
+        // idle effect cuts the words at the phrase and sends the field.
         const stopNow = () => {
           markSend(true);
-          if (voiceNow.current === 'recording') d.stop();
+          d.abort();
+          if (dictation.current === d) dictation.current = null;
+          setVoiceState('idle');
         };
         if (stopPhraseClosed(words, stopPhrase.current)) stopNow();
         else if (findStopPhrase(words, stopPhrase.current) >= 0) settle.current = setTimeout(stopNow, STOP_PHRASE_SETTLE_MS);
@@ -2729,7 +2733,6 @@ export function Composer({
       onState: (st) => {
         if (st === 'idle') clearTimeout(settle.current);
         if (st === 'idle' && dictation.current === d) dictation.current = null;
-        voiceNow.current = st;
         setVoiceState(st);
       },
       onError: (reason) => {
@@ -2756,7 +2759,8 @@ export function Composer({
     // before the phrase at their end had stayed for its second.
     if (!failed.current && stopPhrase.current && findStopPhrase(said.current, stopPhrase.current) >= 0) sendMark.current = true;
     if (sendMark.current) {
-      // The dictation ended with `done`: the words stop at the phrase, and the field goes.
+      // The dictation ended, with `done` or at the stop phrase: the words stop at the phrase, and
+      // the field goes.
       markSend(false);
       const cut = stopPhrase.current ? cutStopPhrase(said.current, stopPhrase.current) : said.current;
       let final = text;

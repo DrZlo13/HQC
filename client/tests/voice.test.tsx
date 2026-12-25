@@ -538,20 +538,29 @@ describe('Send during a dictation, and the stop phrase', () => {
     expect(notices).toEqual([]);
   });
 
-  it('stops on the stop phrase in the words, and sends what came before it with the rest of the field around it', async () => {
-    const { sent } = await dictate('before after', 6, { dictationStopPhrase: 'that is all' });
+  it('sends what came before the stop phrase at once, with the rest of the field around it, and drops the recognition', async () => {
+    const { sent, notices } = await dictate('before after', 6, { dictationStopPhrase: 'that is all' });
+    const socket = FakeSocket.last;
     await tell({ type: 'delta', item: 'a', text: 'Hello, that ' });
-    expect(stopsSent()).toBe(0);
-    await tell({ type: 'delta', item: 'a', text: 'is all. And more' });
-    expect(stopsSent()).toBe(1);
-    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
     expect(sent).toEqual([]);
-    // The words the recognizer settled on at the end.
+    await tell({ type: 'delta', item: 'a', text: 'is all. And more' });
+    // Sent at once: no stop goes to the hub and its done is not waited for.
+    expect(sent).toEqual(['before Hello after']);
+    expect(stopsSent()).toBe(0);
+    expect(socket.readyState).toBe(3);
+    expect(tracksStopped).toBe(1);
+    expect(field().value).toBe('');
+    expect(field().readOnly).toBe(false);
+    expect(mic()!.getAttribute('aria-label')).toBe('Dictate');
+    expect(sendBtn().getAttribute('aria-busy')).toBe('false');
+    // What the recognizer says after it reaches nothing.
     await tell({ type: 'completed', item: 'a', text: 'Hello, That is all. And more.' });
     await tell({ type: 'done' });
     await settle();
     expect(sent).toEqual(['before Hello after']);
     expect(field().value).toBe('');
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(notices).toEqual([]);
   });
 
   it('looks for the stop phrase in the dictated words only, not in the text that was in the field', async () => {
@@ -566,14 +575,17 @@ describe('Send during a dictation, and the stop phrase', () => {
     expect(field().value).toBe('say that is all hello');
   });
 
-  it('sends the dictated words as they are when the final text no longer has the phrase', async () => {
+  it('sends at once when the phrase comes while the dictation finishes after Send', async () => {
     const { sent } = await dictate('', 0, { dictationStopPhrase: 'that is all' });
-    await tell({ type: 'delta', item: 'a', text: 'ok that is all.' });
+    const socket = FakeSocket.last;
+    await tell({ type: 'delta', item: 'a', text: 'ok' });
+    await pressSend();
     expect(stopsSent()).toBe(1);
-    await tell({ type: 'completed', item: 'a', text: 'ok, that is it' });
-    await tell({ type: 'done' });
-    await settle();
-    expect(sent).toEqual(['ok, that is it']);
+    expect(sent).toEqual([]);
+    await tell({ type: 'delta', item: 'a', text: ' that is all.' });
+    expect(sent).toEqual(['ok']);
+    expect(socket.readyState).toBe(3);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('false');
   });
 
   describe('with the phrase at the end of the words', () => {
@@ -588,34 +600,35 @@ describe('Send during a dictation, and the stop phrase', () => {
     };
 
     it('does not stop on a word still being said: "закончил" and then "и" within a second', async () => {
-      await dictateFake();
+      const sent = await dictateFake();
+      const socket = FakeSocket.last;
       await tell({ type: 'delta', item: 'a', text: 'Привет, говорить закончил' });
       await tick(STOP_PHRASE_SETTLE_MS - 1);
-      expect(stopsSent()).toBe(0);
       await tell({ type: 'delta', item: 'a', text: 'и' });
       await tick(10 * STOP_PHRASE_SETTLE_MS);
-      expect(stopsSent()).toBe(0);
-      expect(sendBtn().getAttribute('aria-busy')).toBe('false');
+      expect(sent).toEqual([]);
+      expect(socket.readyState).toBe(1);
+      expect(mic()!.getAttribute('aria-label')).toBe('Stop dictation');
     });
 
     it('stops when the words have stayed as they are for a second, and sends what came before the phrase', async () => {
       const sent = await dictateFake();
+      const socket = FakeSocket.last;
       await tell({ type: 'delta', item: 'a', text: 'Привет. Говорить закончил' });
       await tick(STOP_PHRASE_SETTLE_MS - 1);
-      expect(stopsSent()).toBe(0);
+      expect(sent).toEqual([]);
+      expect(socket.readyState).toBe(1);
       await tick(1);
-      expect(stopsSent()).toBe(1);
-      expect(sendBtn().getAttribute('aria-busy')).toBe('true');
-      await tell({ type: 'completed', item: 'a', text: 'Привет. Говорить закончил' });
-      await tell({ type: 'done' });
-      await tick();
       expect(sent).toEqual(['before Привет.']);
+      expect(stopsSent()).toBe(0);
+      expect(socket.readyState).toBe(3);
+      expect(mic()!.getAttribute('aria-label')).toBe('Dictate');
     });
 
     it('stops at once when a character follows the phrase', async () => {
-      await dictateFake();
+      const sent = await dictateFake();
       await tell({ type: 'delta', item: 'a', text: 'Привет. Говорить закончил.' });
-      expect(stopsSent()).toBe(1);
+      expect(sent).toEqual(['before Привет.']);
     });
 
     it('sends what came before the phrase when the dictation is stopped by hand before the second is over', async () => {
@@ -642,12 +655,10 @@ describe('Send during a dictation, and the stop phrase', () => {
   it('keeps what is left in the field when the phrase was the first thing said', async () => {
     const { sent } = await dictate('', 0, { dictationStopPhrase: 'that is all' });
     await tell({ type: 'delta', item: 'a', text: 'that is all.' });
-    await tell({ type: 'completed', item: 'a', text: 'That is all.' });
-    await tell({ type: 'done' });
-    await settle();
     expect(sent).toEqual([]);
     expect(field().value).toBe('');
     expect(field().readOnly).toBe(false);
+    expect(mic()!.getAttribute('aria-label')).toBe('Dictate');
   });
 });
 

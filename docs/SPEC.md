@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.389, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
+Version 0.390, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4133,8 +4133,10 @@ images of the run in the order of its calls, after the run's head, folded or ope
 ones as fit the line, at least four, a long head being cut for them (a row shows at least one, and
 where it has no room for a long tool name, the name is cut). A press on one opens the viewer
 and leaves the run and the row as they are, and the viewer turns through all images of the run
-(§12). Under the result stands "Full result" when `artifact_id` holds the whole text (it opens in a
-new tab); a run with an `Artifact` call whose result names one page address (the result starts
+(§12); since 0.390 the image in a thumbnail one line high takes no pointer, its button does, so
+WebKit on a Mac looks for no text in it. Under the result stands "Full result" when `artifact_id`
+holds the whole text (it opens in a new tab); a run with an `Artifact` call whose result names one
+page address (the result starts
 "Published ", "Created a new Artifact at http", "An earlier attempt of this call already created
 the Artifact at http" or "Opened the Artifact at http", and has one "at http(s)://…", as the VS Code tab reads it, extension
 2.1.319) has that address as a link on a line of its own under the run, seen while the run is
@@ -11918,6 +11920,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.389 → 0.390 (a thumbnail with a time in it opens)
+§6: WebKit on a Mac looks for text in an image under a resting mouse and puts a button with the
+system's menu on a time, a date or an address it finds. On a thumbnail of 24×18 px these buttons
+covered much of the image: a click on a screenshot with a clock in it opened a menu with "Create
+Event" and not the viewer. The images of these thumbnails now take no pointer: it is over their
+button. In the viewer the text of an image is found as before. Client only.
+
 ### 0.388 → 0.389 (the map of the owner's messages)
 §6: to reread an own message far back in a long chat, the owner scrolled while the history loaded
 page by page (one session: 24 pages of 1000 events, 24 MB, for 1200 messages of 220 KB). The button

@@ -84,6 +84,15 @@ const whole = (strip: Element) => {
     .filter((t) => t.left >= s.left && t.right <= s.right + 0.5 && t.top >= s.top - 0.5 && t.bottom <= s.bottom + 0.5);
 };
 
+it('the pointer over a thumbnail is over its button, not over the image', async () => {
+  const group = await open(run(['Read', { file_path: '/tmp/a.png' }, 1]), 1280, 'compact');
+  const button = group.querySelector('.image-thumb')!;
+  // The test's hub has no image to load.
+  button.appendChild(document.createElement('img'));
+  const r = rect(button);
+  expect(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)).toBe(button);
+});
+
 for (const width of [1280, 390])
   for (const look of ['compact', 'spacious'] as const)
     describe(`${width} px, ${look}`, () => {

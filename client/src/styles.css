@@ -4409,11 +4409,15 @@ button.btn-mode-pill.perm-allow-all:hover,
   background: transparent;
   cursor: zoom-in;
 }
+/* The pointer is over the button, never over the image: under a resting mouse WebKit on a Mac looks
+   for text in an image, and puts a button with the system's menu on a time or an address it finds.
+   On an image this small these buttons cover much of it and take the click. */
 .image-thumb img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  pointer-events: none;
 }
 
 /* The head with thumbnails after it: the head takes its text's width while there is room, and

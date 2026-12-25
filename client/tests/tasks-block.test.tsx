@@ -435,6 +435,8 @@ describe('the block drawn', () => {
     });
     const li = [...row.querySelectorAll('.task-list li')][1];
     expect(li.querySelector('.task-mark')!.getAttribute('aria-hidden')).toBe('true');
+    expect(li.querySelector('.task-mark')!.getAttribute('title')).toBe('in progress');
+    expect(li.hasAttribute('title')).toBe(false);
     expect(li.querySelector('.visually-hidden')!.textContent).toBe('in progress: ');
     expect(CSS).toMatch(/\.visually-hidden \{[^}]*clip: rect\(0 0 0 0\)/);
   });

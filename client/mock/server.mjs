@@ -1110,7 +1110,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       me.look = body.look;
     }
     if (body?.thinking !== undefined) {
-      if (!['separate', 'folded'].includes(body.thinking)) throw fail(422, 'unprocessable', 'unknown thinking look');
+      if (!['separate', 'folded', 'hidden'].includes(body.thinking)) throw fail(422, 'unprocessable', 'unknown thinking look');
       me.thinking = body.thinking;
     }
     if (body?.project_sort !== undefined) {
@@ -1823,8 +1823,57 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     pushSummary(s);
     return { last_read_seq: s.read_seq };
   });
-  route('GET', '/api/artifacts/:id/url', (p) => ({ url: `/api/mock/artifacts/${p.id}` }));
-  route('GET', '/api/mock/artifacts/:id', (p) => ({ artifact_id: p.id, note: 'mock artifact' }));
+  route('GET', '/api/artifacts/:id/url', (p) => ({ url: `/api/mock/artifacts/${p.id}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }));
+  // A demo file of `GET /api/files` that is an image is drawn: a tile of its own color.
+  route('GET', '/api/mock/artifacts/:id', (p) => {
+    const tint = /^mock-img-(\d)/.exec(p.id)?.[1];
+    if (tint === undefined) return { artifact_id: p.id, note: 'mock artifact' };
+    const hue = Number(tint) * 70;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="hsl(${hue} 55% 55%)"/><circle cx="48" cy="44" r="20" fill="hsl(${hue} 60% 80%)"/></svg>`;
+    return { [RAW]: { type: 'image/svg+xml', data: Buffer.from(svg) } };
+  });
+  // `GET /api/files` (SPEC 0.391, §15 "Files"): the files the mock's sessions carry, and a few demo
+  // ones in its first session, newest first, by name and caption, type, project, session, time.
+  const DEMO_FILES = [
+    { name: 'bracket-front.jpg', mime: 'image/jpeg', kind: 'image', caption: 'The bracket after the second print', from: 'user', ago: 5 },
+    { name: 'print_timelapse.mp4', mime: 'video/mp4', kind: 'file', caption: 'The bracket after the second print', from: 'user', ago: 5 },
+    { name: 'layer-shift.png', mime: 'image/png', kind: 'image', caption: 'Layer shift at 12 mm', from: 'agent', ago: 90 },
+    { name: 'voice-note.m4a', mime: 'audio/mp4', kind: 'file', from: 'user', ago: 300 },
+    { name: 'weekly-report.pdf', mime: 'application/pdf', kind: 'file', caption: 'Weekly figures', from: 'agent', ago: 1500 },
+    { name: 'wiring.svg', mime: 'image/svg+xml', kind: 'image', from: 'agent', ago: 4000 },
+  ];
+  route('GET', '/api/files', (_, __, q) => {
+    const words = (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const type = q.get('type') || '';
+    if (type && !['image', 'video', 'audio', 'other'].includes(type)) throw fail(400, 'bad_request', 'type is one of image, video, audio, other');
+    const typeOf = (f) => (f.kind === 'image' || f.mime.startsWith('image/') ? 'image' : f.mime.startsWith('video/') ? 'video' : f.mime.startsWith('audio/') ? 'audio' : 'other');
+    const all = [];
+    const first = [...sessions.values()].find((s) => !s.system);
+    for (const s of sessions.values()) {
+      if (s.system || (q.get('project') && s.project_id !== q.get('project')) || (q.get('session') && s.id !== q.get('session'))) continue;
+      const at = { session_id: s.id, address: `${projects.get(s.project_id)?.slug ?? 'personal'}/${s.slug}`, title: s.title, archived: s.archived };
+      if (s === first) {
+        DEMO_FILES.forEach((f, i) =>
+          all.push({ ...at, artifact_id: f.kind === 'image' ? `mock-img-${i}` : `mock-file-${i}`, name: f.name, kind: f.kind, mime: f.mime, size: 4096 * (i + 3), seq: s.events[0]?.seq ?? 1, type: f.from === 'user' ? 'user.message' : 'attachment', ts: new Date(Date.now() - f.ago * 60_000).toISOString(), from: f.from, caption: f.caption }),
+        );
+      }
+      for (const e of s.events) {
+        const ids = e.type === 'attachment' ? [e.payload.artifact_id] : ['user.message', 'peer.message'].includes(e.type) ? (e.payload.artifact_ids ?? []) : [];
+        for (const id of ids) {
+          all.push({ ...at, artifact_id: id, name: e.payload.name ?? 'file', kind: e.payload.kind ?? 'file', mime: '', size: 1024, seq: e.seq, type: e.type, ts: e.ts, from: e.type === 'user.message' ? 'user' : 'agent', caption: e.payload.caption ?? (e.payload.text || undefined) });
+        }
+      }
+    }
+    const since = q.get('since');
+    const list = all
+      .filter((f) => (!type || typeOf(f) === type) && (!since || f.ts >= since))
+      .filter((f) => words.every((w) => f.name.toLowerCase().includes(w) || (f.caption ?? '').toLowerCase().includes(w)))
+      .sort((a, b) => b.ts.localeCompare(a.ts));
+    const offset = Number(q.get('cursor') || 0);
+    const limit = Math.min(Number(q.get('limit') || 50), 200);
+    const page = list.slice(offset, offset + limit);
+    return { results: page, next_cursor: offset + limit < list.length ? String(offset + limit) : undefined };
+  });
   // Workers as the hub lists them (SPEC §6): `revoked` only with `include_revoked=1`.
   const allWorkers = () =>
     [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, vault_list: true, acp_agents: [{ name: 'agy', version: '1.5.20', config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>

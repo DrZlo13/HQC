@@ -196,12 +196,25 @@ const COMPACT_CLASSES = ['feed-wide', 'feed-column', 'font-system', 'rail-names'
 export const THINKING_LOOKS: { id: FeedThinking; label: string; hint: string }[] = [
   { id: 'separate', label: 'Separate', hint: 'Separate: each thinking on a line of its own, between the tool calls.' },
   { id: 'folded', label: 'Folded', hint: 'Folded: the tool calls between the agent’s texts fold into one run, its thinking inside.' },
+  { id: 'hidden', label: 'Hidden', hint: 'Hidden: no thinking in the feed, only the agent’s answers and its tool calls.' },
+];
+
+/** How long answers are shown on this device (SPEC 0.391, `DeviceLayout.foldAnswers`). */
+export const LONG_ANSWERS: { id: 'whole' | 'folded'; label: string; hint: string }[] = [
+  { id: 'whole', label: 'Whole', hint: 'Whole: every answer of the agent in full.' },
+  {
+    id: 'folded',
+    label: 'Folded',
+    hint: 'Folded, on this device: an answer longer than about ten lines shows its first lines; tap it to read the rest. The newest answer stays open.',
+  },
 ];
 
 /** What stays on this device whatever the look. */
 export interface DeviceLayout {
   /** The session column's width in px, dragged by its right edge; absent: the default. */
   listWidth?: number;
+  /** Long answers folded to their first lines in every chat (SPEC 0.391); absent: whole. */
+  foldAnswers?: boolean;
 }
 
 const LOOK_NAME_KEY = 'hqc.lookName';

@@ -78,9 +78,9 @@ export type Theme = (typeof THEME_NAMES)[number];
 /** The client's look (SPEC §3 User): everything dense, or the roomy default. */
 export const LOOK_NAMES = ['compact', 'spacious'] as const;
 export type LookName = (typeof LOOK_NAMES)[number];
-/** How the feed draws the agent's thinking (SPEC §3 User): each on a line of its own, or
- *  folded into the run of tool calls it comes in. */
-export const FEED_THINKING_NAMES = ['separate', 'folded'] as const;
+/** How the feed draws the agent's thinking (SPEC §3 User): each on a line of its own, folded
+ *  into the run of tool calls it comes in, or not at all (since 0.391). */
+export const FEED_THINKING_NAMES = ['separate', 'folded', 'hidden'] as const;
 export type FeedThinking = (typeof FEED_THINKING_NAMES)[number];
 /** The project bar's order (SPEC §3 User): the user's own, by name, or by the user's last input to a session of the project. */
 export const PROJECT_SORT_NAMES = ['custom', 'name', 'recent'] as const;
@@ -3038,6 +3038,62 @@ export function parseSearchPage(v: unknown): SearchPage {
     counts = { all: one('all'), message: one('message'), command: one('command'), output: one('output'), answer: one('answer') };
   }
   return { results, next_cursor: optStr(o, 'next_cursor'), also: optStrArr(o, 'also') ?? [], counts };
+}
+
+/** The types of `type=` of `GET /api/files` (SPEC 0.391). */
+export const FILE_TYPES = ['image', 'video', 'audio', 'other'] as const;
+export type FileType = (typeof FILE_TYPES)[number];
+
+/** One file of a session (SPEC 0.391, §15 "Files"): an artifact an event of it carries, and the
+ *  event to open the session at. */
+export interface FileHit {
+  artifact_id: string;
+  name: string;
+  kind: ArtifactKind;
+  mime: string;
+  size: number;
+  session_id: string;
+  address: string;
+  title: string;
+  archived: boolean;
+  seq: number;
+  /** The type of the event that carries the file. */
+  type: string;
+  ts: string;
+  /** `user`: the owner's message; `agent`: an `hqc_attach`, a message of another session. */
+  from: string;
+  /** The `attachment`'s caption, or the start of the message the file came with. */
+  caption?: string;
+}
+
+/** `GET /api/files`: newest first. */
+export interface FilePage {
+  results: FileHit[];
+  next_cursor?: string;
+}
+
+export function parseFilePage(v: unknown): FilePage {
+  const o = obj(v, 'file page');
+  const results = arr(o, 'results').map((r) => {
+    const h = obj(r, 'file hit');
+    return {
+      artifact_id: str(h, 'artifact_id'),
+      name: str(h, 'name'),
+      kind: tolerantEnum(h, 'kind', ARTIFACT_KINDS),
+      mime: optStr(h, 'mime') ?? '',
+      size: num(h, 'size'),
+      session_id: str(h, 'session_id'),
+      address: str(h, 'address'),
+      title: str(h, 'title'),
+      archived: bool(h, 'archived'),
+      seq: num(h, 'seq'),
+      type: str(h, 'type'),
+      ts: str(h, 'ts'),
+      from: str(h, 'from'),
+      caption: optStr(h, 'caption'),
+    };
+  });
+  return { results, next_cursor: optStr(o, 'next_cursor') };
 }
 
 /** `{event}` of `POST /api/sessions/{id}/input`: the stored `user.message`. */

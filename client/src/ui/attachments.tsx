@@ -551,6 +551,14 @@ export function ImageThumbs({ ids, gallery, actions }: { ids: string[]; gallery:
   );
 }
 
+/** An image of the search page's files (SPEC 0.391): drawn once near the viewport, nothing
+ *  until then or when it fails. */
+export function FileThumb({ id, name, store }: { id: string; name: string; store: ArtifactStore }) {
+  const box = useRef<HTMLSpanElement>(null);
+  const { src, failed, onError } = useImageSrc(store, id, name, box);
+  return <span ref={box} class="sp-thumb">{src && !failed && <img src={src} alt="" onError={onError} />}</span>;
+}
+
 /** One thumbnail, an empty box until its image is in. It asks for no metadata: a feed has many. */
 function ImageThumb({ id, gallery, store, actions }: { id: string; gallery: string[]; store: ArtifactStore; actions: AttachmentActions }) {
   const button = useRef<HTMLButtonElement>(null);

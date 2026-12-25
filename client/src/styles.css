@@ -3611,6 +3611,29 @@ button.btn-mode-pill.perm-allow-all:hover,
 .msg-agent > .meta {
   margin-top: 8px;
 }
+/* A long answer folded to its first lines (SPEC 0.391; `FOLD_EM` in cards.tsx): fading out at
+   the foot; a tap on it or "Show more" opens it. */
+.msg-agent > .text-fold {
+  max-height: 10em;
+  overflow: hidden;
+  cursor: pointer;
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+.msg-agent > .msg-more {
+  display: block;
+  margin: 2px 0 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 0.9em;
+  cursor: pointer;
+}
+.msg-agent > .msg-more:hover {
+  text-decoration: underline;
+}
 /* An agent's post in its room: its name (colored inline), model and time over the text. */
 .room-post-head {
   display: flex;
@@ -11348,4 +11371,99 @@ button.ps-look {
   .btn-mic.is-finishing {
     animation: none;
   }
+}
+
+/* ---- the search page's files (SPEC 0.391, SearchFiles.tsx) ---- */
+.sp-files {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sp-scope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text2);
+  font-size: var(--sp-sm);
+}
+.sp-file-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.sp-file-list:empty {
+  display: none;
+}
+.sp-file-list > li + li {
+  border-top: 1px solid var(--sp-rule);
+}
+.sp-file {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-gap);
+  padding: 7px var(--sp-pad);
+  color: inherit;
+  text-decoration: none;
+}
+.sp-file:hover {
+  background: var(--row-hover);
+}
+.sp-thumb {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--row-hover);
+}
+.sp-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sp-ext {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font: 600 11px / 1 var(--mono);
+  letter-spacing: 0.02em;
+}
+.sp-file-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sp-file-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--sp-fs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-file-caption {
+  overflow: hidden;
+  color: var(--text2);
+  font-size: var(--sp-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-file-meta {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--sp-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

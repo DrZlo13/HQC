@@ -21,6 +21,7 @@ import {
   parseProject,
   parseProjectList,
   parseSearchPage,
+  parseFilePage,
   parseScheduleList,
   parseSchedule,
   parseSessionInfo,
@@ -67,6 +68,8 @@ import {
   type ProjectColor,
   type SearchKind,
   type SearchPage,
+  type FilePage,
+  type FileType,
   type Schedule,
   type ListMode,
   type RoomMode,
@@ -179,6 +182,18 @@ export interface SearchOptions {
   since?: string;
   newest?: boolean;
   perSession?: number;
+  limit?: number;
+  cursor?: string;
+}
+
+/** The filters and page of `GET /api/files` (SPEC 0.391). */
+export interface FileOptions {
+  project?: string;
+  session?: string;
+  type?: FileType;
+  /** ISO times: files of events at or after `since`, before `until`. */
+  since?: string;
+  until?: string;
   limit?: number;
   cursor?: string;
 }
@@ -827,6 +842,22 @@ export class Api {
     if (opts.limit) p.set('limit', String(opts.limit));
     if (opts.cursor) p.set('cursor', opts.cursor);
     return parseSearchPage(await this.req('GET', `/api/search?${p}`));
+  }
+
+  /** `GET /api/files` (SPEC 0.391, §15): the files of the user's sessions, newest first, whose
+   *  name or caption has every word of `q` (none: all), within a project, a session, a type and
+   *  a time. */
+  async files(q: string, opts: FileOptions = {}): Promise<FilePage> {
+    const p = new URLSearchParams();
+    if (q) p.set('q', q);
+    if (opts.project) p.set('project', opts.project);
+    if (opts.session) p.set('session', opts.session);
+    if (opts.type) p.set('type', opts.type);
+    if (opts.since) p.set('since', opts.since);
+    if (opts.until) p.set('until', opts.until);
+    if (opts.limit) p.set('limit', String(opts.limit));
+    if (opts.cursor) p.set('cursor', opts.cursor);
+    return parseFilePage(await this.req('GET', `/api/files?${p}`));
   }
 
   async events(id: string, afterSeq: number, limit = 200): Promise<EventPage> {

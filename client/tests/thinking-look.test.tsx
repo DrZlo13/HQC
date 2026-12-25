@@ -75,6 +75,7 @@ it('Settings has a Thinking switch after the Look; a pick goes to the hub as `PA
   expect([...group.querySelectorAll('button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([
     ['Separate', 'true'],
     ['Folded', 'false'],
+    ['Hidden', 'false'],
   ]);
   await act(async () => pick('Folded').click());
   await until('the hub answered', () => app.thinkingName() === 'folded');
@@ -122,4 +123,9 @@ it("the open chat's feed is drawn again when the thinking look changes", async (
   expect(blocks()).toEqual(['run']);
   await act(async () => void (await app.setThinkingName('separate')));
   expect(blocks()).toEqual(['thinking', 'run', 'thinking', 'run']);
+  // Hidden (SPEC 0.391): no thinking at all, the calls around it one run.
+  await act(async () => void (await app.setThinkingName('hidden')));
+  expect(blocks()).toEqual(['run']);
+  expect(root.querySelector('details.thinking, .thinking')).toBeNull();
+  expect(root.textContent).not.toContain('Planning.');
 });

@@ -184,6 +184,12 @@ export function Chat({
   const cardHost = cardActions(app, artifacts, project, info);
   // How the feed draws the agent's thinking (SPEC §3 User): the user's setting.
   const thinking = app.thinkingName();
+  // Long answers folded (SPEC 0.391): the device's setting, until "Collapse long answers" or
+  // "Expand long answers" of this chat's "More" changes it for the chat; `gen` folds again the
+  // answers opened.
+  const [foldHere, setFoldHere] = useState<{ sessionId: string; on: boolean; gen: number } | null>(null);
+  const fold = foldHere?.sessionId === sessionId ? foldHere : { on: !!app.device.foldAnswers, gen: 0 };
+  const setFold = (on: boolean) => setFoldHere({ sessionId, on, gen: fold.gen + 1 });
   // The state comes over the socket, late after an answer of this client: the request is
   // closed already, and the agent is not waiting for it.
   const answeredState = state === 'waiting' && t.answeredLocally() && t.openRequests().length === 0 ? 'running' : state;
@@ -282,6 +288,7 @@ export function Chat({
     timeline: t,
     answerDrafts: app,
     thinking,
+    collapse: fold.on ? { on: true, newest: newestAnswer(t), gen: fold.gen } : undefined,
     // Answered here: the Requests list drops it now, as when answered there (`App.closing`).
     approve: async (r, o, m) => {
       await chat.approve(r, o, m);
@@ -885,6 +892,14 @@ export function Chat({
     const target = el.querySelector<HTMLElement>(`.feed-block[data-seq="${seq}"]`);
     if (!target) return;
     stick.current = false;
+    // A quote in a folded answer: opened, the effect runs again for the jump.
+    const more = jump.quote && target.querySelector<HTMLElement>('.msg-more[aria-expanded="false"]');
+    if (more) {
+      more.click();
+      jumped.current.delete(jump);
+      grow((n) => n + 1);
+      return;
+    }
     // The quoted text itself when it is in the DOM; else the block, as a search hit.
     if (jump.quote && showQuote(target, el, jump.quote, jump.seq)) return;
     // A piece in a closed run of calls, end card or file's card: opened, the effect runs again
@@ -1357,6 +1372,9 @@ export function Chat({
           // A room has no folder of its own, whatever workspace it was made in.
           rules={!room && rulesHref && workspace ? { href: rulesHref, path: homePath(workspace.path) } : undefined}
           onRestart={restartableSession(info) ? () => void restart() : undefined}
+          folded={room ? undefined : fold.on}
+          onFold={setFold}
+          files={room ? undefined : `#/search?files=1&session=${encodeURIComponent(sessionId)}`}
         />
       )}
     </>
@@ -2380,6 +2398,16 @@ function agentPatch(info: SessionInfo, c: ModelChoice): AgentPatch {
 
 export { vscodeHref } from './vscode';
 
+/** The `seq` of the newest stored answer of the agent: it stays open when long answers fold. */
+function newestAnswer(t: Timeline): number | undefined {
+  const evs = t.events();
+  for (let i = evs.length - 1; i >= 0; i--) {
+    const e = evs[i];
+    if (e.type === 'agent.message' && !e.payload.runtime) return e.seq;
+  }
+  return undefined;
+}
+
 /** "More": on a phone first where the session runs, "<worker> · <folder>" (the folder with its
  *  copy button; no worker while VS Code holds it, the state pill names it), then
  *  Retry; Schedules
@@ -2397,6 +2425,9 @@ function MoreMenu({
   onMove,
   rules,
   onRestart,
+  folded,
+  onFold,
+  files,
 }: {
   info: SessionInfo;
   phone: boolean;
@@ -2413,6 +2444,12 @@ function MoreMenu({
   /** "Restart session": the agent's process killed and started on the same history; absent
    *  where it may not be (`restartableSession`). */
   onRestart?: () => void;
+  /** Long answers folded in this chat (SPEC 0.391); absent: no such items (a room). */
+  folded?: boolean;
+  /** Folds the long answers (again, the opened ones too) or shows them whole. */
+  onFold: (on: boolean) => void;
+  /** The search page's files of this session (SPEC 0.391); absent for a room. */
+  files?: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -2434,7 +2471,7 @@ function MoreMenu({
   const facts = phone && (worker || path);
   const schedules = !info.room_mode;
   const move = !info.archived && !info.room_mode;
-  if (!facts && !onRetry && !schedules && !move && !rules && !onRestart) return null;
+  if (!facts && !onRetry && !schedules && !move && !rules && !onRestart && !files && folded === undefined) return null;
   const item = (cls: string, label: string, fn: () => void, title?: string) => (
     <button
       type="button"
@@ -2480,6 +2517,13 @@ function MoreMenu({
             </a>
           )}
           {onRestart && item('btn-restart', 'Restart session', onRestart, "The agent's process starts again on the same history")}
+          {files && (
+            <a role="menuitem" class="menu-item btn-session-files" href={files} title="Images, videos and files of this session" onClick={() => setOpen(false)}>
+              Files in this session
+            </a>
+          )}
+          {folded !== undefined && item('btn-fold', folded ? 'Collapse all answers' : 'Collapse long answers', () => onFold(true), 'Long answers show their first lines; a tap opens one')}
+          {folded && item('btn-unfold', 'Expand long answers', () => onFold(false))}
         </div>
       )}
     </div>

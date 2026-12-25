@@ -118,6 +118,8 @@ macro_rules! types {
         v.visit::<crate::api::SearchCounts>();
         v.visit::<crate::api::SearchCount>();
         v.visit::<crate::api::SearchHit>();
+        v.visit::<crate::api::FilePage>();
+        v.visit::<crate::api::FileHit>();
         v.visit::<crate::api::InputRequest>();
         v.visit::<crate::api::SideQuestionRequest>();
         v.visit::<crate::api::CardPressRequest>();

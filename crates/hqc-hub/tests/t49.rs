@@ -143,6 +143,14 @@ async fn the_thinking_look_round_trips_on_the_user() {
     assert_eq!(s, 200, "{me}");
     assert_eq!(me["thinking"], "separate");
     assert_eq!(me["look"], "compact");
+    let (s, me) = hub.patch("/api/me", json!({"thinking": "hidden"})).await;
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(
+        me["thinking"], "hidden",
+        "the third look: no thinking in the feed"
+    );
+    let (s, me) = hub.patch("/api/me", json!({"thinking": "separate"})).await;
+    assert_eq!(s, 200, "{me}");
 
     for odd in ["open", "Folded"] {
         let (s, _) = hub.patch("/api/me", json!({"thinking": odd})).await;

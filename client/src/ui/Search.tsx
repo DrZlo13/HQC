@@ -3,14 +3,15 @@
 // head. The hub's hits, one card per session with its first few and "N more in this session";
 // filters by kind with the counts of each, by project and by time; best match or newest first.
 // A hit opens its session at the event; "‹ <project>" or Esc goes back to where the search was
-// opened from.
+// opened from. "Files" (SPEC 0.391) lists the sessions' files instead (SearchFiles.tsx).
 
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { SearchOptions } from '../api';
 import type { AppState } from '../app';
 import { goUp, onBack } from '../nav';
-import { SEARCH_KINDS, type Project, type SearchCounts, type SearchHit, type SearchKind } from '../proto';
+import { FILE_TYPES, SEARCH_KINDS, type FileType, type Project, type SearchCounts, type SearchHit, type SearchKind } from '../proto';
+import { FILE_TABS, SearchFiles } from './SearchFiles';
 import { ProjectGlyph, projectName, tileBackground } from './Appearance';
 import { useSubscription } from './hooks';
 import { IconBack, IconChevronDown, IconCommand, IconMessage, IconOutput, IconQuestion, IconSearch } from './icons';
@@ -57,12 +58,18 @@ export interface SearchState {
   time: Time;
   newest: boolean;
   fuzzy: boolean;
+  /** The sessions' files instead of the hits (SPEC 0.391), of `type`, of one `session`. */
+  files: boolean;
+  type?: FileType;
+  session?: string;
 }
 
 export function readSearch(hash: string): SearchState {
   const p = new URLSearchParams(hash.split('?')[1] ?? '');
   const kind = p.get('kind') as SearchKind | null;
   const time = p.get('time') as Time | null;
+  const type = p.get('type') as FileType | null;
+  const files = p.get('files') === '1';
   return {
     q: p.get('q') ?? '',
     kind: kind && SEARCH_KINDS.includes(kind) ? kind : undefined,
@@ -70,6 +77,9 @@ export function readSearch(hash: string): SearchState {
     time: TIMES.some((t) => t.id === time) ? time! : '',
     newest: p.get('order') === 'newest',
     fuzzy: p.get('fuzzy') === '1',
+    files,
+    type: files && type && FILE_TYPES.includes(type) ? type : undefined,
+    session: (files && p.get('session')) || undefined,
   };
 }
 
@@ -81,6 +91,9 @@ export function searchHash(s: SearchState): string {
   if (s.time) p.set('time', s.time);
   if (s.newest) p.set('order', 'newest');
   if (s.fuzzy) p.set('fuzzy', '1');
+  if (s.files) p.set('files', '1');
+  if (s.files && s.type) p.set('type', s.type);
+  if (s.files && s.session) p.set('session', s.session);
   const q = p.toString();
   return `#/search${q ? `?${q}` : ''}`;
 }
@@ -188,9 +201,10 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
       setCounts(undefined);
       countsOf.current = null;
     }
-    // Busy from the first key: no "Nothing found" while the typing pause runs.
-    setBusy(q.length >= MIN_QUERY);
-    if (q.length < MIN_QUERY) return;
+    // Busy from the first key: no "Nothing found" while the typing pause runs. The files ask
+    // for themselves (SearchFiles).
+    setBusy(!state.files && q.length >= MIN_QUERY);
+    if (state.files || q.length < MIN_QUERY) return;
     let live = true;
     const ask = () => {
       const t = TIMES.find((x) => x.id === state.time);
@@ -220,7 +234,7 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
       live = false;
       clearTimeout(timer);
     };
-  }, [app, q, fuzzy, state.kind, state.project, state.time, state.newest]);
+  }, [app, q, fuzzy, state.kind, state.project, state.time, state.newest, state.files]);
 
   const more = () => {
     const mine = generation.current;
@@ -269,6 +283,11 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
   const now = Date.now();
   const current = app.currentProject();
   const total = counts?.[state.kind ?? 'all'];
+  // The files' time, kept for the page's life so a render does not ask again (`since` moves).
+  const fileSince = useMemo(() => {
+    const t = TIMES.find((x) => x.id === state.time);
+    return t?.ms ? new Date(Date.now() - t.ms).toISOString() : undefined;
+  }, [state.time]);
 
   const tabs = (
     <div class="sp-kinds" role="group" aria-label="Kind of hit">
@@ -276,12 +295,36 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
         <button
           type="button"
           key={k.label}
-          class={`sp-chip ${state.kind === k.id ? 'is-on' : ''}`}
-          aria-pressed={state.kind === k.id}
-          onClick={() => set({ kind: k.id })}
+          class={`sp-chip ${!state.files && state.kind === k.id ? 'is-on' : ''}`}
+          aria-pressed={!state.files && state.kind === k.id}
+          onClick={() => set({ kind: k.id, files: false })}
         >
           {k.label}
-          {counts && <span class="sp-n">{counts[k.id ?? 'all'].hits}</span>}
+          {counts && !state.files && <span class="sp-n">{counts[k.id ?? 'all'].hits}</span>}
+        </button>
+      ))}
+      <button
+        type="button"
+        class={`sp-chip sp-chip-files ${state.files ? 'is-on' : ''}`}
+        aria-pressed={state.files}
+        title="Images, videos and files of the sessions"
+        onClick={() => set({ files: true })}
+      >
+        Files
+      </button>
+    </div>
+  );
+  const fileTabs = (
+    <div class="sp-kinds" role="group" aria-label="Type of file">
+      {FILE_TABS.map((k) => (
+        <button
+          type="button"
+          key={k.label}
+          class={`sp-chip ${state.type === k.id ? 'is-on' : ''}`}
+          aria-pressed={state.type === k.id}
+          onClick={() => set({ type: k.id })}
+        >
+          {k.label}
         </button>
       ))}
     </div>
@@ -313,10 +356,12 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
         </select>
         <IconChevronDown />
       </label>
-      <label class="sp-typos" title="Also words written with a typo; 3 characters at least">
-        <input type="checkbox" checked={state.fuzzy} onChange={(e) => set({ fuzzy: (e.currentTarget as HTMLInputElement).checked })} />
-        Also typos
-      </label>
+      {!state.files && (
+        <label class="sp-typos" title="Also words written with a typo; 3 characters at least">
+          <input type="checkbox" checked={state.fuzzy} onChange={(e) => set({ fuzzy: (e.currentTarget as HTMLInputElement).checked })} />
+          Also typos
+        </label>
+      )}
     </>
   );
   const order = (
@@ -352,17 +397,25 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
           <input
             ref={field}
             type="search"
-            aria-label="Search sessions and messages"
-            placeholder="Search sessions and messages"
+            aria-label={state.files ? 'Search files by name and caption' : 'Search sessions and messages'}
+            placeholder={state.files ? 'Search files by name and caption' : 'Search sessions and messages'}
             value={state.q}
             onInput={(e) => set({ q: (e.currentTarget as HTMLInputElement).value })}
           />
-          {total && <span class="sp-total">{`${count(total.hits, 'result')} in ${count(total.sessions, 'session')}`}</span>}
+          {total && !state.files && <span class="sp-total">{`${count(total.hits, 'result')} in ${count(total.sessions, 'session')}`}</span>}
         </label>
       </header>
       <div class="sp-scroll">
         <div class="sp-body">
-          {dense ? (
+          {state.files ? (
+            <>
+              <div class="sp-fl">{tabs}</div>
+              <div class="sp-fl">
+                {fileTabs}
+                {selects}
+              </div>
+            </>
+          ) : dense ? (
             <div class="sp-fl">
               {tabs}
               {selects}
@@ -377,11 +430,18 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
               </div>
             </>
           )}
-          {also.length > 0 && <div class="sp-also">Also finds: {also.join(', ')}</div>}
-          {error && <div class="error-text">{error}</div>}
-          {q.length < MIN_QUERY && <div class="sp-empty">Messages, commands, tool output and answers of every session</div>}
-          {q.length >= MIN_QUERY && !busy && !error && hits.length === 0 && <div class="sp-empty">Nothing found</div>}
-          {[...cards].map(([id, first]) => {
+          {state.files && (
+            <SearchFiles
+              app={app}
+              query={{ q: state.q, type: state.type, project: state.project, session: state.session, since: fileSince }}
+              onSession={() => set({ session: undefined })}
+            />
+          )}
+          {!state.files && also.length > 0 && <div class="sp-also">Also finds: {also.join(', ')}</div>}
+          {!state.files && error && <div class="error-text">{error}</div>}
+          {!state.files && q.length < MIN_QUERY && <div class="sp-empty">Messages, commands, tool output and answers of every session</div>}
+          {!state.files && q.length >= MIN_QUERY && !busy && !error && hits.length === 0 && <div class="sp-empty">Nothing found</div>}
+          {!state.files && [...cards].map(([id, first]) => {
             const h0 = first[0];
             const p = projectOf(h0);
             const open = opened.get(id);
@@ -426,7 +486,7 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
               </section>
             );
           })}
-          {cursor && (
+          {!state.files && cursor && (
             <button type="button" class="btn btn-small sp-next" disabled={busy} onClick={more}>
               More results
             </button>

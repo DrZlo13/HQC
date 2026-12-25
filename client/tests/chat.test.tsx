@@ -1122,6 +1122,8 @@ describe('header', () => {
       'Move to project…',
       'Folder rules',
       'Restart session',
+      'Files in this session',
+      'Collapse long answers',
     ]);
   });
 
@@ -1170,7 +1172,7 @@ describe('header', () => {
     expect($('.chat.chat-archived .feed')).not.toBeNull();
     expect($('.chat textarea')).toBeNull();
     await act(async () => $('.btn-more')!.click());
-    expect([...root.querySelectorAll('.menu-item')].map((b) => b.textContent)).toEqual(['Schedules', 'Folder rules']);
+    expect([...root.querySelectorAll('.menu-item')].map((b) => b.textContent)).toEqual(['Schedules', 'Folder rules', 'Files in this session', 'Collapse long answers']);
     // Read-only: its title is not renamed.
     expect($('.btn-rename-title')).toBeNull();
     render(null, root);

@@ -16,7 +16,7 @@ import type { Artifact, ArtifactKind } from '../proto';
 import type { PendingAttachment } from '../timeline';
 import { IconChevron, IconCross, IconDownload } from './icons';
 import { Loading } from './Loading';
-import { listenForImageGestures } from './viewergesture';
+import { listenForImageGestures, listenForTrackpadPinch } from './viewergesture';
 import { CodeBlock, Markdown } from './Markdown';
 import { ownMarks, takesReactions } from './reactions';
 import type { ChatActions } from './cards';
@@ -576,8 +576,8 @@ function ImageThumb({ id, gallery, store, actions }: { id: string; gallery: stri
 
 /** The viewer over the chat (SPEC §12): an image fitted to the window, never enlarged past its own
  *  size, or a Markdown text rendered as the feed renders the agent's messages. It closes on
- *  its button, Escape and a click outside it; on a phone an image also closes on a swipe down and
- *  a pinch zooms the image alone (viewergesture.ts). With a `gallery` of several images its
+ *  its button, Escape and a click outside it, on a phone an image also on a swipe down; a pinch
+ *  zooms the image alone (viewergesture.ts). With a `gallery` of several images its
  *  side buttons and the left and right arrows turn to the one before or after (`onTurn`), with no
  *  wrapping round. While it is open no key reaches the chat behind it (the request card takes
  *  Enter and Escape on `document`). */
@@ -659,6 +659,13 @@ export function ArtifactViewer({
   useEffect(() => {
     if (!phone || kind !== 'image' || !scrim.current || !body.current) return;
     return listenForImageGestures(scrim.current, body.current, () => onCloseRef.current());
+  }, [phone, kind, id]);
+  useEffect(() => {
+    // `phone` is a narrow window, on a computer too. On an iPhone WebKit sends its gesture events
+    // for two fingers on the screen as well, whose pinch is the one above.
+    if (phone && matchMedia('(pointer: coarse)').matches) return;
+    if (kind !== 'image' || !scrim.current || !body.current) return;
+    return listenForTrackpadPinch(scrim.current, body.current);
   }, [phone, kind, id]);
   return (
     <div

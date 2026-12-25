@@ -1,6 +1,10 @@
-// The touch gestures of the image viewer on a phone: a pinch zooms the image alone (not the page
-// with the header), one finger moves a zoomed image, and a pull down below the header on an
-// unzoomed image closes the viewer, the panel following the finger and fading out.
+// The gestures of the image viewer. On a computer (`listenForTrackpadPinch`) a pinch on the
+// trackpad zooms the image, in a phone's layout too, which a narrow window has. On a phone
+// (`listenForImageGestures`) a pinch zooms the image alone (not the page with the header), one
+// finger moves a zoomed image, and a pull down below the header on an unzoomed image closes the
+// viewer, the panel following the finger and fading out.
+//
+// On a phone:
 //
 // Touch events, not pointer events: Safari on iOS fires `pointercancel` as soon as a pan strays
 // (w3c/pointerevents#303). All listeners are passive; the browser's own pan and zoom are switched
@@ -262,5 +266,83 @@ export function listenForImageGestures(scrim: HTMLElement, body: HTMLElement, cl
     snapBack();
     scrim.classList.remove('is-touching');
     img?.style.removeProperty('transform');
+  };
+}
+
+/** WebKit's event of a pinch, not in TypeScript's DOM types. `scale` is counted from its start. */
+type GestureEvent = MouseEvent & { scale: number };
+
+/** Listens to the pinches of a trackpad over `scrim` and zooms the image in `body` (the
+ *  `.viewer-body` of the image viewer) around the pointer. The image gets a larger size,
+ *  not a transform: the panel grows with it up to the window, then `body` scrolls it as the browser
+ *  scrolls anything. WebKit (Safari, the macOS app) sends a pinch as gesture events, the other
+ *  browsers as a wheel with `ctrlKey`. Returns what removes the listeners and the size they set. */
+export function listenForTrackpadPinch(scrim: HTMLElement, body: HTMLElement): () => void {
+  let scale = 1;
+  let scaleAtStart = 1;
+  // The image's size at the scale of 1, fitted to the window by styles.css.
+  let fitted = { width: 0, height: 0 };
+  // The pointer, the point of the image nearest it (as parts of its size, and where it was on the
+  // screen) and the scroll the last zoom left. A pinch keeps to the point it began at: while the
+  // panel grows, the image stays in the window's middle and that point leaves the pointer.
+  let aim = { x: NaN, y: NaN, partX: 0, partY: 0, atX: 0, atY: 0, left: 0, top: 0 };
+
+  /** Leaves the image's size to styles.css. */
+  const fit = (img: HTMLElement) => {
+    for (const p of ['width', 'height', 'max-width', 'max-height']) img.style.removeProperty(p);
+  };
+
+  const zoom = (to: number, x: number, y: number) => {
+    const img = body.querySelector('img');
+    // Not loaded, or a HEIC still being decoded: its box is that of the alternative text.
+    if (!img?.naturalWidth) return;
+    const before = img.getBoundingClientRect();
+    if (scale === 1) fitted = before;
+    if (x !== aim.x || y !== aim.y || body.scrollLeft !== aim.left || body.scrollTop !== aim.top) {
+      const atX = clamp(x, before.left, before.right);
+      const atY = clamp(y, before.top, before.bottom);
+      aim = { ...aim, x, y, atX, atY, partX: (atX - before.left) / before.width, partY: (atY - before.top) / before.height };
+    }
+    scale = clamp(to, 1, MAX_SCALE);
+    if (scale === 1) fit(img);
+    else {
+      img.style.width = `${fitted.width * scale}px`;
+      img.style.height = `${fitted.height * scale}px`;
+      img.style.maxWidth = img.style.maxHeight = 'none';
+    }
+    // The point goes back to its place, as far as the image scrolls.
+    const after = img.getBoundingClientRect();
+    body.scrollLeft += after.left + aim.partX * after.width - aim.atX;
+    body.scrollTop += after.top + aim.partY * after.height - aim.atY;
+    aim.left = body.scrollLeft;
+    aim.top = body.scrollTop;
+  };
+
+  // The default action of each is the page's own zoom.
+  const wheel = (e: WheelEvent) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    // Chromium's `deltaY` of a pinch is -100 times the natural logarithm of its scale.
+    zoom(scale * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+  };
+  const gestureStart = (e: Event) => {
+    e.preventDefault();
+    scaleAtStart = scale;
+  };
+  const gestureChange = (ev: Event) => {
+    const e = ev as GestureEvent;
+    e.preventDefault();
+    zoom(scaleAtStart * e.scale, e.clientX, e.clientY);
+  };
+
+  scrim.addEventListener('wheel', wheel, { passive: false });
+  scrim.addEventListener('gesturestart', gestureStart);
+  scrim.addEventListener('gesturechange', gestureChange);
+  return () => {
+    scrim.removeEventListener('wheel', wheel);
+    scrim.removeEventListener('gesturestart', gestureStart);
+    scrim.removeEventListener('gesturechange', gestureChange);
+    const img = body.querySelector('img');
+    if (img) fit(img);
   };
 }

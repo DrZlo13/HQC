@@ -12,6 +12,7 @@ import {
   parseEnrollInfo,
   parseEvent,
   parseEventPage,
+  parseOwnMessages,
   parseFavorite,
   parseMarkedUnread,
   parseMuted,
@@ -352,6 +353,7 @@ describe('examples/wire', () => {
 
   it('reads the other REST bodies', () => {
     expect(parseEventPage(load('api.events.json')).last_seq).toBe(43);
+    expect(parseOwnMessages(load('api.own_messages.json')).map((m) => [m.seq, m.cut])).toEqual([[2, undefined], [31, true]]);
     const h = parseSubagentHistory(load('api.subagent_history.json'));
     expect(h.events.map((e) => [e.type, e.seq])).toEqual([
       ['tool.call', undefined],
@@ -617,6 +619,7 @@ const API_EXAMPLES: Record<string, ApiUse> = {
   'api.input.request.reaction.json': 'sent',
   'api.me.json': parseMe,
   'api.me.patch.request.json': 'sent',
+  'api.own_messages.json': parseOwnMessages,
   'api.project.json': parseProject,
   'api.project.patch.request.json': 'sent',
   'api.project.request.json': 'sent',

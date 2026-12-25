@@ -1551,6 +1551,17 @@ export type OptionGrant = {
   exact?: boolean,
 };
 
+export type OwnMessage = {
+  seq: number,
+  ts: string,
+  text: string,
+  cut?: boolean,
+};
+
+export type OwnMessages = {
+  messages: Array<OwnMessage>,
+};
+
 export type PatchMe = {
   timezone?: string | null,
   theme?: Theme | null,

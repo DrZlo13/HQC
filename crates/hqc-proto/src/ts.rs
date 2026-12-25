@@ -112,6 +112,8 @@ macro_rules! types {
         v.visit::<crate::api::WorkspaceConflict>();
         v.visit::<crate::api::CreateWorkspaceImport>();
         v.visit::<crate::api::EventPage>();
+        v.visit::<crate::api::OwnMessages>();
+        v.visit::<crate::api::OwnMessage>();
         v.visit::<crate::api::SearchPage>();
         v.visit::<crate::api::SearchCounts>();
         v.visit::<crate::api::SearchCount>();

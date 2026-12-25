@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.387, 2026-12-23. Status: the architecture agreed after six reviews and a survey of
+Version 0.388, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2737,6 +2737,15 @@ the rest is marked "later"):
   `{events[], last_seq}`. Since 0.54 (T51) a final `agent.message` that answered an
   `hqc_ask` has `reply_delivered_at` when the asking worker acknowledged the reply (§7.1);
   the field is not stored, the hub adds it here and on `/api/ws`
+- `GET /api/sessions/{id}/own_messages?after_seq=` (since 0.388) → `{messages: [{seq, ts, text,
+  cut?}]}` (`api.own_messages.json`): every message the owner wrote in the session, oldest first,
+  in one answer; with `after_seq` only the later ones. `text` is the first 600 characters, `cut:
+  true` when there is more: `GET .../events?after_seq=<seq - 1>&limit=1` has the whole text. These
+  are the `user.message` events with `payload.human` (§4), and those without it that the hub did not
+  write itself: typed in VS Code (§9.2) or before 0.219. Of the latter, left out are those with
+  `schedule_id`, `trigger_id`, `moved` or a `chain`, and a text that starts with `[hqc` (the hub's
+  notes). Left out of both: reactions, withdrawn messages and messages of files alone. Another
+  user's session is `404`, as for `/events`. Hub migration `0086`, a partial index
 - `POST /api/sessions/{id}/input` {text, artifact_ids[], client_op_id, reaction?} → `201 {event}`:
   the stored `user.message` with `client_op_id` and `delivery: pending`; a repeat with the same
   `client_op_id` (deduplicated by `(session_id, client_op_id)`) → `200 {event}` with the event
@@ -3669,6 +3678,20 @@ and "Retry" for a failed one; Schedules (not for a room, §16), Move to project�
 an archived session or a room), "Folder rules" (a link to the rules screen of the session's
 folder, §6), Restart session (as in the row's menu; a refusal "Not restarted: …"); with none of
 them, and in the service session, there is no "More".
+
+Since 0.388 a chat on a computer has the **map of the owner's messages**: the button "My messages"
+before "More" opens and closes a column under the header, at the right of the feed and the input,
+with a scroll of its own. It is open or closed as it was left on this device (`localStorage`,
+`hqc.ownMessagesOpen`; closed at first), and not in the service session nor on a phone. It lists
+all the messages of `own_messages` (above), whatever part of the history the feed has loaded, as
+text of 8.5 px, each cut at three lines and without the quotes it starts with; a new
+`user.message` in the feed asks for those after the last one. A bar and a tint mark the messages
+the feed stands at: from the one whose turn is at the top of the feed's window to the last one
+in it; the column scrolls to keep them in view, except while the pointer is over it. The pointer
+resting on a message shows its time and whole text beside the column, where a long one scrolls; a
+cut text is read from its event alone. A click takes the feed to the message and marks its block,
+as a search hit (§15); for one not loaded yet the history is loaded down to it first, with a
+spinner at the message meanwhile, and "Older history did not load" when that fails.
 
 The client's menus (a row's, a project's, the head's, the header's pills, a new session's chips,
 the feed's) close on Esc or a press outside, move with ↑/↓ and give the focus back to what had
@@ -11892,6 +11915,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.387 → 0.388 (the map of the owner's messages)
+§6: to reread an own message far back in a long chat, the owner scrolled while the history loaded
+page by page (one session: 24 pages of 1000 events, 24 MB, for 1200 messages of 220 KB). The button
+"My messages" of a chat's header, on a computer, now opens a column with all of them in a very
+small font: a hover shows one whole, a click takes the feed to it. New route `GET
+/api/sessions/{id}/own_messages`, migration `0086` (an index of the `user.message` events). The
+history down to a message clicked still loads as before.
+
 ### 0.386 → 0.387 (the card of a shared secret shows its value)
 §6: the card of `hqc_share_secret` had Copy alone, so a password to type on another device or to
 read out had to be pasted somewhere first. The card now has a mask in place of the value and

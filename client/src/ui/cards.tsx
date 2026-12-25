@@ -1374,7 +1374,7 @@ function Quote({ lines, lead }: { lines: string[]; lead?: boolean }) {
  *  first line empty. `lead` is the quotes the text starts with, the blank lines between them
  *  included (none when the text does not start with one), `rest` the text after them, without the
  *  blank lines before it. */
-function leadQuote(text: string): { lead?: ComponentChildren; rest: string } {
+export function leadQuote(text: string): { lead?: ComponentChildren; rest: string } {
   const lines = text.trimEnd().split('\n');
   if (!QUOTE_LINE.test(lines[0])) return { rest: text };
   const runs: string[][] = [];

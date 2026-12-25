@@ -135,6 +135,7 @@ export type WireChecks = [
   // `error` is checked to be `workspace_conflict`; `message` is for people.
   Ok<Fields<P.WorkspaceConflict, W.WorkspaceConflict, 'error' | 'message'>>,
   Ok<Fields<P.SubagentHistory, W.SubagentHistoryResult>>,
+  Ok<Fields<P.OwnMessage, W.OwnMessage>>,
   Ok<Fields<P.SearchHit, W.SearchHit>>,
   Ok<Fields<P.SearchCount, W.SearchCount>>,
   Ok<Fields<P.SearchCounts, W.SearchCounts>>,

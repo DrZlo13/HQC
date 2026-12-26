@@ -4429,6 +4429,50 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
     expect(draw("running", t)!.textContent).toBe("Main agent: Working");
   });
 
+  it("a shell command the agent described is told by its description", () => {
+    const row = (args: object) => {
+      const t = new Timeline();
+      t.apply(call(1, "a", "Bash", args));
+      const text = draw("running", t)!.querySelector(".live-agents-what")!.textContent;
+      render(null, root);
+      return text;
+    };
+    const script = "B=/private/tmp/bench\ncat > $B/modes.sh <<'EOF'\nrun\nEOF\nbash $B/modes.sh";
+    expect(row({ command: script, description: "Time the viewer in four ways" })).toBe("Command: Time the viewer in four ways");
+    expect(row({ command: script })).toBe("Command: B=/private/tmp/bench");
+    expect(row({ command: script, description: " " })).toBe("Command: B=/private/tmp/bench");
+  });
+
+  it("while the agent thinks: the line its thinking is at, the tokens at the right", () => {
+    const t = new Timeline();
+    const chunk = (text: string) => t.apply(ev("event.agent.delta", (e) => (e.payload = { text, thinking: true })));
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    const row = (activity?: Activity) => {
+      act(() => render(<ActivityLine state="running" timeline={t} now={() => NOW} activity={activity} />, root));
+      return [".live-agents-what", ".live-agents-stats"].map((c) => root.querySelector(c)!.textContent);
+    };
+    const thinking = { kind: "thinking", estimated_tokens: 840 } as const;
+    // Nothing of its text yet.
+    expect(row(thinking)).toEqual(["Main agent: Thinking · 840 tokens", ""]);
+    // Titles: each a line of its own, the latest stands.
+    chunk("Comparing the shunts.\n");
+    chunk("Weighing the protection.\n");
+    expect(row(thinking)).toEqual(["Main agent: Thinking · Weighing the protection.", "840 tokens"]);
+    expect(onPhone(root.querySelector(".live-agents-stats")!)).toBe("840");
+    // A summary: the paragraph being written.
+    chunk("\nNow the leakage");
+    chunk(" of the switch");
+    expect(row(thinking)).toEqual(["Main agent: Thinking · Now the leakage of the switch", "840 tokens"]);
+    // Between two estimates of the runtime, and in a room, whose agents' rows get none.
+    expect(row()).toEqual(["Main agent: Thinking · Now the leakage of the switch", ""]);
+    // What the agent waits on goes first.
+    expect(row({ kind: "compacting" })).toEqual(["Main agent: Compacting the conversation…", ""]);
+    // The thinking is over.
+    t.apply(ev("event.agent.thinking", (e) => ((e.seq = 9), (e.payload = { text: "Now the leakage of the switch" }))));
+    expect(row()).toEqual(["Main agent: Working", ""]);
+  });
+
   it('a call younger than 2 s leaves the row at "Main agent: Working"', () => {
     const t = new Timeline();
     t.apply(

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.391, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
+Version 0.394, 2026-12-27. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -11042,8 +11042,9 @@ The `status.state` event uses the same set.
 The client shows the turn from `state` (from `summary`/`session.summary` and the session object),
 with no separate events: `running` — a pulsing "Running" pill in the header and, since 0.189, the
 main agent's row, the first of the live block above the input (§6), not a line at the bottom of
-the feed: "Main agent: Working" (while a `tool.call` has no `tool.result`, "Command: <command>" for
-a shell command, T26, otherwise "Main agent: Running <tool and its argument>"; since 0.381 in a
+the feed: "Main agent: Working" (while a `tool.call` has no `tool.result`, "Command: " for a shell
+command, T26, and since 0.394 its `description`, what the agent says it does, or its first line when
+the call has none, otherwise "Main agent: Running <tool and its argument>"; since 0.381 in a
 Claude Code session the first such call, not the last: the model may make several calls at once,
 and Claude Code starts them in order, so a later one may still wait; Codex and ACP agents start a
 call when it comes and may leave a command running while they go on, so there it is the last call,
@@ -11068,7 +11069,9 @@ session's `activity`, §6, stands in place of "Working": "Retrying 3/10 (529), n
 whole seconds and left out when it is 0 —, "Compacting the conversation…", "Thinking · 12.34k
 tokens" — since 0.227 a count that runs up to each new estimate, as in the VS Code tab: from the
 number shown, linearly, over the time since the estimate before it (0.3–3 s), redrawn every
-100 ms, the first estimate and a smaller one (a new thinking block) shown at once —; a waiting
+100 ms, the first estimate and a smaller one (a new thinking block) shown at once; since 0.394, as
+soon as the thinking being written has text, "Thinking · " and the last line of that text, with the
+estimate at the row's right, `12.34k tokens`, on a phone `12.34k` —; a waiting
 `hqc_ask` is "Waiting for a reply from <session>"), `queued` — "Main agent:
 Input queued"; since 0.233, when the session has an `activity`, that activity in its place, the
 row drawn as a running one (Claude Code echoes an input, which opens its turn, only after the
@@ -11924,6 +11927,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.391 → 0.394 (the row above the input says what the agent does)
+§17.1: the main agent's row named a running shell command by its first line, which in a script is
+often a variable or a `cd` ("Command: B=/private/tmp/…"), while the agent had said in the call's
+`description` what the command does. It now shows the description, as the rows of background commands
+do. While the agent thinks, the row shows the line its thinking is at, not the count of tokens alone:
+in the folded look the thinking being written is inside a closed run, so nothing on the screen said
+what the agent thinks about. The count moves to the row's right, on a phone without the word
+"tokens", as in a subagent's row. Client only.
+
 ### 0.390 → 0.391 (the subagents a background subagent waits for)
 §8.1, §10.1: a subagent the CLI runs in the foreground (`is_backgrounded: false`) stopped counting at
 the main turn's `result`, also when a background subagent had started it and waited for it: at the

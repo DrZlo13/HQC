@@ -389,6 +389,9 @@ describe('in the chat', () => {
     expect(panel(), 'dragging').toBeNull();
     await act(async () => void $('.feed')!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse', button: 0 })));
     expect(panel(), 'released').not.toBeNull();
+    // WebKit can send the drag's last selectionchange after the release.
+    await act(async () => void document.dispatchEvent(new Event('selectionchange')));
+    expect(panel(), 'a selectionchange right after the release').not.toBeNull();
   });
 
   it('cuts a triple click\'s selection, which ends at the start of what follows, at the end of the text', () => {

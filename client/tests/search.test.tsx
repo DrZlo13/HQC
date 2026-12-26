@@ -7,9 +7,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import type { Api, SearchOptions } from '../src/api';
+import type { Api, FileOptions, SearchOptions } from '../src/api';
 import { AppState } from '../src/app';
-import { parseEvent, type HqcEvent, type SearchCounts, type SearchHit, type SearchPage, type SessionInfo } from '../src/proto';
+import { parseEvent, type FileHit, type FilePage, type HqcEvent, type SearchCounts, type SearchHit, type SearchPage, type SessionInfo } from '../src/proto';
 import type { HubSocket } from '../src/ws';
 import { App, parseRoute } from '../src/ui/App';
 import { Chat } from '../src/ui/Chat';
@@ -144,11 +144,16 @@ describe('routes', () => {
     expect(parseRoute('#/search?q=deploy&kind=command')).toEqual({ name: 'search' });
     expect(hitHref(hit('s1', 7, ''))).toBe('#/s/s1?seq=7');
     expect(hitHref(hit('s1', undefined, ''))).toBe('#/s/s1');
-    const state = { q: 'переезд хаба', kind: 'output' as const, project: 'p2', time: 'week' as const, newest: true, fuzzy: true };
+    const state = { q: 'переезд хаба', kind: 'output' as const, project: 'p2', time: 'week' as const, newest: true, fuzzy: true, files: false };
     expect(readSearch(searchHash(state))).toEqual(state);
     expect(searchHash(readSearch('#/search'))).toBe('#/search');
     // What is not a filter of the page is dropped.
-    expect(readSearch('#/search?q=x&kind=nope&time=year')).toEqual({ q: 'x', kind: undefined, project: undefined, time: '', newest: false, fuzzy: false });
+    expect(readSearch('#/search?q=x&kind=nope&time=year')).toEqual({ q: 'x', kind: undefined, project: undefined, time: '', newest: false, fuzzy: false, files: false });
+    // The files of one session, of one type (SPEC 0.392); outside the files neither is kept.
+    const files = { q: 'IMG', project: undefined, time: '' as const, newest: false, fuzzy: false, files: true, type: 'image' as const, session: 's1' };
+    expect(readSearch(searchHash(files))).toEqual(files);
+    expect(searchHash(files)).toBe('#/search?q=IMG&files=1&type=image&session=s1');
+    expect(readSearch('#/search?type=image&session=s1')).toEqual({ q: '', project: undefined, time: '', newest: false, fuzzy: false, files: false });
   });
 });
 
@@ -194,7 +199,7 @@ describe('the search page', () => {
       limit: 50,
     });
     expect(root.querySelector('.sp-total')!.textContent).toBe('9 results in 2 sessions');
-    expect(text('.sp-chip')).toEqual(['All9', 'Messages5', 'Commands2', 'Tool output1', 'Answers0']);
+    expect(text('.sp-chip')).toEqual(['All9', 'Messages5', 'Commands2', 'Tool output1', 'Answers0', 'Files']);
     expect(root.querySelector('.sp-chip.is-on')!.textContent).toBe('All9');
     expect(root.querySelector('.sp-also')!.textContent).toBe('Also finds: deployed');
     // In the order of each session's first hit; the kind of each hit, commands and output in
@@ -282,7 +287,7 @@ describe('the search page', () => {
     await mountPage(app);
     await type('deploy');
     await settle();
-    const counted = ['All9', 'Messages5', 'Commands2', 'Tool output1', 'Answers0'];
+    const counted = ['All9', 'Messages5', 'Commands2', 'Tool output1', 'Answers0', 'Files'];
     expect(text('.sp-chip')).toEqual(counted);
     // A kind: the counts stay while it asks, then its answer's (fresher) are taken.
     await click(chip('Commands'));
@@ -590,5 +595,85 @@ describe('a hit opens the session at its event', () => {
       await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
     }
     expect(root.querySelector<HTMLElement>('.feed-block.is-found')!.dataset.seq).toBe('3');
+  });
+});
+
+describe("the search page's files (SPEC 0.392)", () => {
+  const file = (name: string, seq: number, more: Partial<FileHit> = {}): FileHit => ({
+    artifact_id: `a-${name}`,
+    name,
+    kind: 'file',
+    mime: 'application/pdf',
+    size: 2048,
+    session_id: 's1',
+    address: 'hqc/s1',
+    title: 'Long one',
+    archived: false,
+    seq,
+    ts: '2026-10-22T09:00:00Z',
+    from: 'agent',
+    ...more,
+  });
+
+  it('lists the files newest first, by name, type and session, each opening its message', async () => {
+    const { app, api } = makeApp(async () => ({ results: [], also: [] }));
+    const files = vi.fn(async (_q: string, _o: FileOptions): Promise<FilePage> => ({
+      results: [file('report.pdf', 12, { caption: 'Weekly figures' }), file('clip.mp4', 4, { mime: 'video/mp4', from: 'user', session_id: 's2', address: 'home/s2', title: 'Deploy notes' })],
+      next_cursor: '60',
+    }));
+    Object.assign(api, { files });
+    history.replaceState(null, '', '#/search?files=1');
+    await mountPage(app);
+    // No text needed: the newest files of every session, at once.
+    await settle();
+    expect(api.search).not.toHaveBeenCalled();
+    expect(files).toHaveBeenLastCalledWith('', { type: undefined, project: undefined, session: undefined, since: undefined, limit: 60 });
+    expect(chip('Files').getAttribute('aria-pressed')).toBe('true');
+    const rows = () => [...root.querySelectorAll('.sp-file')].map((a) => [a.getAttribute('href'), a.querySelector('.sp-file-name')!.textContent, a.querySelector('.sp-ext')?.textContent]);
+    expect(rows()).toEqual([
+      ['#/s/s1?seq=12', 'report.pdf', 'PDF'],
+      ['#/s/s2?seq=4', 'clip.mp4', 'MP4'],
+    ]);
+    expect(root.querySelector('.sp-file-caption')!.textContent).toBe('Weekly figures');
+    expect(text('.sp-file-meta')).toEqual(['Long one · hqc · agent · 2.0 KB', 'Deploy notes · home-network · you · 2.0 KB']);
+    expect(root.querySelector('.sp-typos')).toBeNull();
+
+    // A type asks at once; the name after the typing pause.
+    await click(chip('Videos'));
+    await settle();
+    expect(files).toHaveBeenLastCalledWith('', expect.objectContaining({ type: 'video' }));
+    const input = root.querySelector<HTMLInputElement>('input[aria-label="Search files by name and caption"]')!;
+    await act(async () => {
+      input.value = 'clip';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await settle();
+    expect(files).toHaveBeenLastCalledWith('clip', expect.objectContaining({ type: 'video' }));
+    expect(location.hash).toBe('#/search?q=clip&files=1&type=video');
+
+    // "More files" asks for the next page.
+    await click(root.querySelector('.sp-next'));
+    expect(files).toHaveBeenLastCalledWith('clip', expect.objectContaining({ cursor: '60' }));
+
+    // Back to the messages: the hits, not the files.
+    await click(chip('Messages'));
+    expect(root.querySelector('.sp-files')).toBeNull();
+    expect(location.hash).toBe('#/search?q=clip&kind=message');
+  });
+
+  it("the files of one session, from the chat's More, and the scope dropped", async () => {
+    const { app, api } = makeApp(async () => ({ results: [], also: [] }));
+    const files = vi.fn(async (): Promise<FilePage> => ({ results: [] }));
+    Object.assign(api, { files });
+    history.replaceState(null, '', '#/search?files=1&session=s1');
+    await mountPage(app);
+    await settle();
+    expect(files).toHaveBeenLastCalledWith('', expect.objectContaining({ session: 's1' }));
+    expect(root.querySelector('.sp-scope')!.textContent).toBe('In Long one');
+    expect(root.querySelector('.sp-empty')!.textContent).toBe('No files yet');
+    await click(root.querySelector('.sp-scope-x'));
+    await settle();
+    expect(files).toHaveBeenLastCalledWith('', expect.objectContaining({ session: undefined }));
+    expect(root.querySelector('.sp-scope')).toBeNull();
   });
 });

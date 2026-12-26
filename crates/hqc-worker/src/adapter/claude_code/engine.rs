@@ -62,7 +62,8 @@
 //!   the same `parent_tool_use_id` without it, which says the retry resolved;
 //! - `system` `task_started` with `task_type: local_agent` (a subagent, in the background or
 //!   not, a subagent's own too) until `task_notification` or a `task_updated` status other
-//!   than `running` of the same `task_id`, a foreground one at the latest until the `result`,
+//!   than `running` of the same `task_id`, a foreground one at the latest until the `result`
+//!   (not one a background subagent runs, [`Core::ending_with_main_turn`]),
 //!   and any subagent the latest `background_tasks_changed` list holds or a task of it names
 //!   as its `parent_task_id`, unless that subagent ended since its last `task_started`
 //!   ([`Core::reported`]) → [`AdapterEvent::Subagents`] when the count changes, a drop that
@@ -146,7 +147,8 @@
 //!   `cache_ttl_s` the TTL of the cache writes the response or `modelUsage` shows, less the
 //!   seconds since that response started ([`ContextUse::cache_ttl_s`]); the output tokens of
 //!   the context are the response's `message_delta` count; `/clear` forgets the context;
-//!   a request of the main agent or of a foreground subagent still open then gets
+//!   a request of the main agent or of a foreground subagent that ends with the turn
+//!   ([`Core::ending_with_main_turn`]) still open then gets
 //!   `approval.cancel` / `clarify.cancel` `stopped`, any other subagent's stays open until its
 //!   `task_notification`, which cancels it; an input written during the turn and not echoed
 //!   is taken, carried into the next turn or not taken by its last `command_lifecycle` (SPEC
@@ -1477,7 +1479,7 @@ impl Core {
         };
         // A background subagent's request outlives the main turn's `result` (`on_result`): its
         // "No" must not interrupt a turn that runs by then for something else.
-        let foreground = ends_with_main_turn(&self.quiet_tasks, agent_id.as_deref());
+        let foreground = ends_with_main_turn(&self.ending_with_main_turn(), agent_id.as_deref());
         let server = hqc_proto::rules::unambiguous_mcp_server(&tool).map(String::from);
         let resp = match option_id {
             "once" => allow(request_id, &input, None),
@@ -2861,6 +2863,24 @@ impl Core {
         }
     }
 
+    /// The foreground tasks ([`Core::quiet_tasks`] with `false`) that cannot outlive the main
+    /// turn: the agent's own, and those whose parents ([`Core::parent_of`]) are all in the
+    /// foreground too. A subagent that a background one waits for in the foreground goes on with
+    /// it after the main turn's `result`.
+    fn ending_with_main_turn(&self) -> HashSet<String> {
+        // As in [`Core::muted`]: no chain is longer.
+        let longest = 1 + self.background.len() + self.sub_parents.len();
+        self.quiet_tasks
+            .keys()
+            .filter(|id| {
+                std::iter::successors(Some(id.as_str()), |id| self.parent_of(id))
+                    .take(longest)
+                    .all(|id| self.quiet_tasks.get(id) == Some(&false))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// The `task_id`s of the rows of [`Core::live`] and [`Core::live_commands`] that
     /// [`Core::long_runs`] watches ([`Core::long_run_watched`]).
     fn watched_rows(&self) -> BTreeSet<String> {
@@ -3413,22 +3433,22 @@ impl Core {
         // A request the CLI no longer waits for: after "No" to one of two parallel calls it
         // ends the turn and drops the other. Without the cancel the hub keeps its card open
         // (Claude requests do not expire), and an answer to it finds no open request here.
-        // That is a request of the main agent or of a foreground subagent (in `quiet_tasks`
-        // with `false`), which cannot outlive the main turn. Any other subagent's request stays
-        // open: a background subagent's outlives the main turn's `result`, and the CLI still
-        // waits for its answer (checked live on 2.1.312). An MCP server's request names no
-        // agent: it stays open until answered or withdrawn.
-        let quiet = self.quiet_tasks.clone();
-        let cancels = self.cancel_pending(|p| ends_with_main_turn_request(&quiet, p));
+        // That is a request of the main agent or of a foreground subagent that cannot outlive
+        // the main turn. Any other subagent's request stays open: a background subagent's
+        // outlives the main turn's `result`, and the CLI still waits for its answer (checked
+        // live on 2.1.312). An MCP server's request names no agent: it stays open until answered
+        // or withdrawn.
+        let ending = self.ending_with_main_turn();
+        let cancels = self.cancel_pending(|p| ends_with_main_turn_request(&ending, p));
         if !cancels.is_empty() {
             tracing::info!(session_id = %self.session_id, open = cancels.len(), "turn ended with open requests; cancelled");
         }
         out.extend(cancels);
-        // A foreground subagent cannot outlive the main turn either: it stops counting here
-        // also when the CLI sent no end of it (an interrupt, a denied call,
-        // `error_max_turns`). A background one goes on.
+        // Such a subagent stops counting here also when the CLI sent no end of it (an
+        // interrupt, a denied call, `error_max_turns`). A background one goes on, with those it
+        // runs in the foreground.
         let before = self.subagents.len();
-        self.subagents.retain(|id| quiet.get(id) != Some(&false));
+        self.subagents.retain(|id| !ending.contains(id));
         if self.subagents.len() != before {
             tracing::info!(session_id = %self.session_id, "foreground subagents ended with the turn");
         }
@@ -3911,7 +3931,8 @@ impl Core {
         let Some(p) = self.pending.remove(id) else {
             return vec![];
         };
-        let reason = if self.stopping && ends_with_main_turn_request(&self.quiet_tasks, &p) {
+        let ending = self.ending_with_main_turn();
+        let reason = if self.stopping && ends_with_main_turn_request(&ending, &p) {
             CancelReason::Stopped
         } else {
             CancelReason::Withdrawn
@@ -4660,17 +4681,17 @@ fn lists_rows(actions: &[Action]) -> bool {
         .any(|a| matches!(a, Action::Emit(AdapterEvent::LiveSubagents(_))))
 }
 
-/// An agent's request ends with the main turn when it is the main agent's or a foreground
-/// subagent's (in `quiet_tasks` with `false`): a background subagent's outlives the turn.
-fn ends_with_main_turn(quiet_tasks: &HashMap<String, bool>, agent_id: Option<&str>) -> bool {
-    agent_id.is_none_or(|a| quiet_tasks.get(a) == Some(&false))
+/// An agent's request ends with the main turn when it is the main agent's or that of a subagent
+/// of `ending` ([`Core::ending_with_main_turn`]): a background subagent's outlives the turn.
+fn ends_with_main_turn(ending: &HashSet<String>, agent_id: Option<&str>) -> bool {
+    agent_id.is_none_or(|a| ending.contains(a))
 }
 
 /// Whether the main turn's end, or its being ended, cancels `p`: an agent's request that
 /// [`ends_with_main_turn`]. An MCP server's request names no agent and stays open until
 /// answered or withdrawn.
-fn ends_with_main_turn_request(quiet_tasks: &HashMap<String, bool>, p: &Pending) -> bool {
-    !matches!(p, Pending::Elicitation { .. }) && ends_with_main_turn(quiet_tasks, p.agent_id())
+fn ends_with_main_turn_request(ending: &HashSet<String>, p: &Pending) -> bool {
+    !matches!(p, Pending::Elicitation { .. }) && ends_with_main_turn(ending, p.agent_id())
 }
 
 fn deny(request_id: &str, message: &str) -> Value {

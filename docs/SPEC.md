@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.391, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
+Version 0.392, 2026-12-26. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -208,7 +208,7 @@ applies it as `theme`: until `/api/me` answers, the look last applied on this de
 (`hqc.lookName`), without it `spacious`.
 
 `thinking` (since 0.295, hub migration `0066_user_thinking`) — how the feed draws the agent's
-thinking: `separate` (default) | `folded` | `hidden` (since 0.391, migration
+thinking: `separate` (default) | `folded` | `hidden` (since 0.392, migration
 `0087_user_thinking_hidden`), the same on every device of the user (`PATCH
 /api/me`, §6). Separate: each thinking is a block of its own and ends the run of tool calls
 before it, so a run holds calls only; folded: everything between two of the agent's texts is one
@@ -3241,7 +3241,7 @@ the rest is marked "later"):
   foreign cursor, a `session`, `kind`, `types`, `since` or `order` that cannot be read, over
   the time limit): `400 bad_request` with the reason in `message`. The client opens a hit at
   `#/s/<session>?seq=<seq>` (a title hit at `#/s/<session>`)
-- `GET /api/files?q=&project=&session=&type=&since=&until=&cursor=&limit=` (since 0.391, §15
+- `GET /api/files?q=&project=&session=&type=&since=&until=&cursor=&limit=` (since 0.392, §15
   "Files") → `{results[{artifact_id, name, kind, mime, size, session_id, address, title,
   archived, seq, type, ts, from, caption?}], next_cursor?}` (`api.files.json`): the files of the
   user's sessions, newest first; `q` up to 200 characters and 8 words, empty for every file;
@@ -3688,13 +3688,13 @@ resumed: …").
 "More" (⋯) holds, as far as each applies: on a phone where the session runs (above),
 and "Retry" for a failed one; Schedules (not for a room, §16), Move to project… (not for
 an archived session or a room), "Folder rules" (a link to the rules screen of the session's
-folder, §6), Restart session (as in the row's menu; a refusal "Not restarted: …"); since 0.391
+folder, §6), Restart session (as in the row's menu; a refusal "Not restarted: …"); since 0.392
 (not for a room) "Files in this session" (the search page's files of this session, §15,
 `#/search?files=1&session=<id>`) and "Collapse long answers" — or, while they are folded,
 "Collapse all answers" and "Expand long answers" (below); with none of
 them, and in the service session, there is no "More".
 
-**Long answers folded** (since 0.391). Settings → Appearance → "Long answers": Whole (the default)
+**Long answers folded** (since 0.392). Settings → Appearance → "Long answers": Whole (the default)
 or Folded, kept on this device (`localStorage` `hqc.look`, `foldAnswers`), not on the user: a
 phone's narrow feed wants it where a computer's may not. Folded, an `agent.message` of the agent
 (not a `runtime` one, not the text being written) whose text is at least 1.5 times the folded
@@ -4093,7 +4093,7 @@ with the thinking before it, and no run when it had none. A run whose last row i
 being written is running (its mark pulses), with calls or without; in the one-column look a stored
 run of thinking only is marked with the chevron of a thinking, not a call's state. In both looks
 nothing already drawn moves between a run and a block of its own as the feed grows.
-Hidden (since 0.391): no thinking, stored or being written, is drawn, nor any trace of one: the
+Hidden (since 0.392): no thinking, stored or being written, is drawn, nor any trace of one: the
 calls before and after it are one run, as if it were not there, and a run is never a run of
 thinking only. **[decision]** No trace rather than a faint line: the owner hides thinking to
 scroll and search past it, and a line per thinking keeps most of the scrolling; that the agent
@@ -7339,8 +7339,8 @@ and `result` `error_during_execution` (`terminal_reason: aborted_tools`), so the
 after a stop (since 0.161 `system turn_interrupted`, then `status idle`), and the process takes
 the next input (checked live on 2.1.312);
 since 0.71 `interrupt` is `false` for a request of a background subagent (one not started in
-the foreground), which outlives its turn: the call is denied, the turn running by then goes
-on; before 0.69 it was "The user denied this tool call." and the model went on; `always` → allow plus `updatedPermissions`; Claude Code itself writes the
+the foreground, and since 0.391 one that such a subagent runs in the foreground), which outlives its
+turn: the call is denied, the turn running by then goes on; before 0.69 it was "The user denied this tool call." and the model went on; `always` → allow plus `updatedPermissions`; Claude Code itself writes the
 rule to `.claude/settings.local.json` **at the root of the git repository containing the cwd**
 (or of the cwd itself if there is no repository; checked on 2.1.308). Adapter rule: only the
 `permission_suggestions` items with `type: addRules` and `destination: localSettings` go into
@@ -7409,8 +7409,8 @@ to the CLI (which drops one anyway) and gets an error result; another `request_i
 Before, such a card stayed open until the turn's `result` or, for a background subagent, its
 `task_notification`. While a Stop or a denial that stops the turn is being carried out, a request
 the turn's end would cancel (the main agent's or a foreground subagent's) is cancelled `stopped`
-when the CLI withdraws it; a background subagent's and an MCP server's request are still
-`withdrawn`. The turn is no longer being stopped once it ends, also when it ends with no `result`
+when the CLI withdraws it; a background subagent's (since 0.391 also that of one it runs in the
+foreground) and an MCP server's request are still `withdrawn`. The turn is no longer being stopped once it ends, also when it ends with no `result`
 (a carried input cancelled before it started).
 
 An MCP server asks for input (since 0.180, **[verify]** on a live CLI): `control_request
@@ -7725,7 +7725,10 @@ left no turn runs. A carried local slash command has a `result` of its own, whic
 not one with `ambient: true`, counts as a running subagent until `task_notification`, or a `task_updated` whose `patch.status` is not
 `running`, of the same `task_id`; a foreground one (`is_backgrounded: false`, not moved to
 the background since) cannot outlive the main turn and stops counting at its `result` at the
-latest, as an interrupt, a denied call or `error_max_turns` during it may bring neither line;
+latest, as an interrupt, a denied call or `error_max_turns` during it may bring neither line; since
+0.391 not one that a background subagent runs in the foreground, itself or through others in the
+foreground (its chain of `parent_task_id`s, as for `background_quiet` below): that one goes on with
+the background subagent after the `result`, and stops counting there only once that subagent ended;
 the count goes into `session.state.subagents` (§5.4). `system` `background_tasks_changed`
 (2.1.312) carries `tasks[]` (`task_id`, `task_type`, `parent_task_id` for a task a subagent
 started, as in its `task_started`, `ambient` and, since 0.200, `off_host`): the CLI's whole list
@@ -9521,10 +9524,11 @@ bytes; the card then says "Subagent “<description>” wants to …" in place o
 ("Subagent “<description>” asks" in place of "Agent asks" on the questions' card; on a phone's
 bottom sheet for a command "Subagent “<description>”: run the command?" in place of "Run the
 command?"), and the subagent's line above the input says it waits for permission while the approval
-is open (§6). A foreground subagent (`task_started` with `is_backgrounded: false`, not moved to the
-background since) cannot outlive the main turn, so its request goes as the main agent's; every other
-subagent's request (a background one's, a nested one's) stays open: a background subagent's outlives
-the main turn's `result`, and the CLI still waits for its answer (checked live on 2.1.312). A
+is open (§6). A foreground subagent of the main agent (`task_started` with `is_backgrounded: false`,
+not moved to the background since) cannot outlive the main turn, so its request goes as the main
+agent's; every other subagent's request (a background one's, since 0.391 also that of one it runs in
+the foreground) stays open: a background subagent's outlives the main turn's `result`, and the CLI
+still waits for its answer (checked live on 2.1.312). A
 subagent's request still open when its `task_notification` comes (the subagent ended) is cancelled
 there the same way, whichever comes first, that or the main turn's `result`; a notification without
 the subagent's report that comes while the latest `background_tasks_changed` list holds the subagent
@@ -10848,7 +10852,7 @@ it finds commands, their output and word forms and puts the best match first:
   the chat loads its newest page and then the older pages down to the hit (§6) and, once the
   event is there, renders the feed from the block that holds it if it did not and scrolls the block that holds it (the last block starting at or before `seq`) to the middle
   and marks it.
-- **Files** (since 0.391; `crates/hqc-hub/src/files.rs`, `GET /api/files`, §6). The images,
+- **Files** (since 0.392; `crates/hqc-hub/src/files.rs`, `GET /api/files`, §6). The images,
   videos, audio and other files of the owner's sessions, a search apart from the text's, since
   the index has no attachments (above). A file is an artifact an event carries: an `attachment`
   (an agent's `hqc_attach`, a publication; not a background task's output, a `kind: text` file
@@ -11982,15 +11986,24 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
-### 0.390 → 0.391 (thinking hidden, long answers folded, the sessions' files)
+### 0.391 → 0.392 (thinking hidden, long answers folded, the sessions' files)
 Owner's request, chiefly for the Android app, which wraps this client. (1) §3 User, §6: a third
 thinking look, Hidden: no thinking in the feed and no trace of it, the calls around it one run;
 migration `0087` widens the check of `users.thinking`. (2) §6: long answers folded to their first
-lines, on this device (Settings → Appearance → Long answers) or in one chat from "More", the
-newest answer open, a tap or "Show more" to read one, "Collapse all answers". (3) §6, §15: `GET
-/api/files` and the search page's "Files": the images, videos and files of the owner's sessions or
-of one, by name and caption, type, project and time, newest first, each opening its message;
-"Files in this session" in the chat's "More"; migration `0088` (index `events_files`).
+lines on this device (Settings → Appearance → Long answers), the newest answer and one already
+shown whole open, a tap or "Show more" to read one. (3) §6, §15: `GET /api/files` and the search
+page's "Files": the images, videos and files of the owner's sessions or of one, by name and
+caption, type, project and time, newest first, each opening its message; "Files in this session"
+in the chat's "More"; migration `0088` (index `events_files`).
+
+### 0.390 → 0.391 (the subagents a background subagent waits for)
+§8.1, §10.1: a subagent the CLI runs in the foreground (`is_backgrounded: false`) stopped counting at
+the main turn's `result`, also when a background subagent had started it and waited for it: at the
+end of the next turn eight subagents still at work left the list above the input, and the count of
+the session. The same mark closed the permission card of such a subagent at the turn's end, though
+the CLI still waited for the answer, and let "No" to it interrupt the main turn. A foreground
+subagent now ends with the main turn only when no background subagent is up its chain of
+`parent_task_id`s; an `ambient` task (a skill with `context: fork`) ends the chain. Worker only.
 
 ### 0.389 → 0.390 (a thumbnail with a time in it opens)
 §6: WebKit on a Mac looks for text in an image under a resting mouse and puts a button with the

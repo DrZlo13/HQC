@@ -4125,9 +4125,9 @@ fn turn_end_cancels_only_the_main_agents_requests() {
     assert_eq!(w[0]["response"]["response"]["behavior"], "allow");
 }
 
-/// A foreground subagent (its `task_started` said `is_backgrounded: false`) cannot outlive the
-/// main turn: after "No" the CLI drops its request, which is cancelled at `result` like the main
-/// agent's; a background subagent's stays open.
+/// A foreground subagent of the main agent (its `task_started` said `is_backgrounded: false`)
+/// cannot outlive the main turn: after "No" the CLI drops its request, which is cancelled at
+/// `result` like the main agent's; a background subagent's stays open.
 #[test]
 fn turn_end_cancels_a_foreground_subagents_request() {
     let fx = fixture!("permission-allow");
@@ -4161,7 +4161,7 @@ fn turn_end_cancels_a_foreground_subagents_request() {
     assert_eq!(w[0]["response"]["request_id"], "bg");
 }
 
-/// "No" interrupts the turn for a request of the main agent or a foreground subagent; for a
+/// "No" interrupts the turn for a request of the main agent or a foreground subagent of it; for a
 /// background subagent's, which may outlive the turn it came in, it only denies the call: the
 /// turn that runs by then is another one.
 #[test]
@@ -11446,7 +11446,7 @@ fn a_row_says_whether_it_is_a_subagent_or_a_command() {
     );
 }
 
-/// A foreground subagent the CLI sent no end for (an interrupt, a denied call,
+/// A foreground subagent of the main agent the CLI sent no end for (an interrupt, a denied call,
 /// `error_max_turns`) stops counting at the `result` of the main turn; a background one goes
 /// on until its `task_notification`.
 #[test]
@@ -11488,6 +11488,85 @@ fn a_foreground_subagent_stops_counting_at_the_result() {
         })
         .collect();
     assert_eq!(order, ["subagents", "turn ended"]);
+}
+
+/// A background subagent, one it runs in the foreground, and one that one runs in the foreground.
+const NESTED_IN_BACKGROUND: [&str; 3] = [
+    r#"{"type":"system","subtype":"task_started","task_id":"abg001","tool_use_id":"toolu_01Bg","description":"Write the router","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":1,"task_type":"local_agent"}"#,
+    r#"{"type":"system","subtype":"task_started","task_id":"anest001","tool_use_id":"toolu_01Nest","description":"Read the packer","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":2,"parent_task_id":"abg001","task_type":"local_agent"}"#,
+    r#"{"type":"system","subtype":"task_started","task_id":"anest002","tool_use_id":"toolu_01Deep","description":"Read the pads","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":3,"parent_task_id":"anest001","task_type":"local_agent"}"#,
+];
+
+/// A subagent that a background one waits for in the foreground works on after the main turn's
+/// `result`, at any depth: it counts until its end, or until the first `result` after its
+/// parent's end when the CLI sent none of its own. One that a foreground subagent runs stops
+/// counting at the `result` with it.
+#[test]
+fn a_foreground_subagent_of_a_background_one_outlives_the_turn() {
+    let result = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":4,"total_cost_usd":0.001,"usage":{"input_tokens":4,"output_tokens":2}}"#;
+    let counts = |core: &mut Core, line: &str| -> Vec<u32> {
+        core.on_line(line)
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Emit(AdapterEvent::Subagents(n)) => Some(n),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut core = Core::new(Uuid::now_v7());
+    for (line, n) in NESTED_IN_BACKGROUND.into_iter().zip(1..) {
+        assert_eq!(counts(&mut core, line), [n]);
+    }
+    assert!(live_rows(core.on_line(result)).is_empty());
+    let progress = r#"{"type":"system","subtype":"task_progress","task_id":"anest001","description":"Reading","usage":{"total_tokens":10,"tool_uses":1}}"#;
+    let rows = live_rows(core.on_line(progress));
+    let ids: Vec<&str> = rows[0].iter().map(|r| r.task_id.as_str()).collect();
+    assert_eq!(ids, ["abg001", "anest001", "anest002"]);
+    let end = r#"{"type":"system","subtype":"task_notification","task_id":"abg001","tool_use_id":"toolu_01Bg","status":"stopped","output_file":"","summary":"Stopped"}"#;
+    core.on_line(r#"{"type":"system","subtype":"task_updated","task_id":"abg001","patch":{"status":"killed"}}"#);
+    core.on_line(end);
+    assert_eq!(counts(&mut core, result), [0]);
+
+    let mut core = Core::new(Uuid::now_v7());
+    core.on_line(
+        &NESTED_IN_BACKGROUND[0].replace(r#""is_backgrounded":true"#, r#""is_backgrounded":false"#),
+    );
+    core.on_line(NESTED_IN_BACKGROUND[1]);
+    core.on_line(NESTED_IN_BACKGROUND[2]);
+    assert_eq!(counts(&mut core, result), [0]);
+}
+
+/// A request of a subagent that a background one waits for in the foreground is as the background
+/// one's: it stays open after the main turn's `result`, "No" to it does not interrupt the turn,
+/// and the CLI withdrawing it under Stop is a withdrawal.
+#[test]
+fn a_request_of_a_background_ones_foreground_subagent_outlives_the_turn() {
+    let fx = fixture!("permission-allow");
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    play(&mut core, &NESTED_IN_BACKGROUND.join("\n"));
+    let ask = |core: &mut Core, request_id: &str| {
+        let mut v: Value =
+            serde_json::from_str(&can_use_tool_line(&fx, request_id, Some("touch x"))).unwrap();
+        v["request"]["agent_id"] = json!("anest002");
+        assert_eq!(approvals(&core.on_line(&v.to_string())), 1);
+    };
+    ask(&mut core, "r1");
+    let a = core.on_line(
+        r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"total_cost_usd":0.001,"usage":{"input_tokens":4,"output_tokens":2}}"#,
+    );
+    assert!(cancels(&a).is_empty());
+    let w = writes(&core.answer_approval("r1", "deny", None).unwrap());
+    assert_eq!(w[0]["response"]["response"]["interrupt"], false);
+
+    started(&mut core, sid);
+    ask(&mut core, "r2");
+    core.interrupt().expect("a turn runs");
+    assert_eq!(
+        cancels(&core.on_line(&withdraw("r2"))),
+        [("approval", "r2".to_string(), CancelReason::Withdrawn)]
+    );
 }
 
 /// A background subagent whose Bash call the CLI moves to the background (2.1.312 with

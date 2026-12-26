@@ -1398,7 +1398,7 @@ pub struct SearchHit {
     pub runtime_session_id: Option<String>,
 }
 
-/// `GET /api/files` (since SPEC 0.391, §15): the files of the owner's sessions, newest first;
+/// `GET /api/files` (since SPEC 0.392, §15): the files of the owner's sessions, newest first;
 /// `next_cursor` fetches the next page (`&cursor=`), absent on the last one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1425,9 +1425,6 @@ pub struct FileHit {
     pub archived: bool,
     /// The event that carries the file.
     pub seq: u64,
-    /// That event's type.
-    #[serde(rename = "type")]
-    pub event_type: String,
     /// That event's time.
     pub ts: DateTime<Utc>,
     /// Who gave the file: `user` (the owner's message) or `agent` (an `hqc_attach`, a

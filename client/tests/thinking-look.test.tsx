@@ -123,7 +123,7 @@ it("the open chat's feed is drawn again when the thinking look changes", async (
   expect(blocks()).toEqual(['run']);
   await act(async () => void (await app.setThinkingName('separate')));
   expect(blocks()).toEqual(['thinking', 'run', 'thinking', 'run']);
-  // Hidden (SPEC 0.391): no thinking at all, the calls around it one run.
+  // Hidden (SPEC 0.392): no thinking at all, the calls around it one run.
   await act(async () => void (await app.setThinkingName('hidden')));
   expect(blocks()).toEqual(['run']);
   expect(root.querySelector('details.thinking, .thinking')).toBeNull();

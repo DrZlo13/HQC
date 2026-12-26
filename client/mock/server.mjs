@@ -1832,7 +1832,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="hsl(${hue} 55% 55%)"/><circle cx="48" cy="44" r="20" fill="hsl(${hue} 60% 80%)"/></svg>`;
     return { [RAW]: { type: 'image/svg+xml', data: Buffer.from(svg) } };
   });
-  // `GET /api/files` (SPEC 0.391, §15 "Files"): the files the mock's sessions carry, and a few demo
+  // `GET /api/files` (SPEC 0.392, §15 "Files"): the files the mock's sessions carry, and a few demo
   // ones in its first session, newest first, by name and caption, type, project, session, time.
   const DEMO_FILES = [
     { name: 'bracket-front.jpg', mime: 'image/jpeg', kind: 'image', caption: 'The bracket after the second print', from: 'user', ago: 5 },
@@ -1854,13 +1854,13 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
       const at = { session_id: s.id, address: `${projects.get(s.project_id)?.slug ?? 'personal'}/${s.slug}`, title: s.title, archived: s.archived };
       if (s === first) {
         DEMO_FILES.forEach((f, i) =>
-          all.push({ ...at, artifact_id: f.kind === 'image' ? `mock-img-${i}` : `mock-file-${i}`, name: f.name, kind: f.kind, mime: f.mime, size: 4096 * (i + 3), seq: s.events[0]?.seq ?? 1, type: f.from === 'user' ? 'user.message' : 'attachment', ts: new Date(Date.now() - f.ago * 60_000).toISOString(), from: f.from, caption: f.caption }),
+          all.push({ ...at, artifact_id: f.kind === 'image' ? `mock-img-${i}` : `mock-file-${i}`, name: f.name, kind: f.kind, mime: f.mime, size: 4096 * (i + 3), seq: s.events[0]?.seq ?? 1, ts: new Date(Date.now() - f.ago * 60_000).toISOString(), from: f.from, caption: f.caption }),
         );
       }
       for (const e of s.events) {
         const ids = e.type === 'attachment' ? [e.payload.artifact_id] : ['user.message', 'peer.message'].includes(e.type) ? (e.payload.artifact_ids ?? []) : [];
         for (const id of ids) {
-          all.push({ ...at, artifact_id: id, name: e.payload.name ?? 'file', kind: e.payload.kind ?? 'file', mime: '', size: 1024, seq: e.seq, type: e.type, ts: e.ts, from: e.type === 'user.message' ? 'user' : 'agent', caption: e.payload.caption ?? (e.payload.text || undefined) });
+          all.push({ ...at, artifact_id: id, name: e.payload.name ?? 'file', kind: e.payload.kind ?? 'file', mime: '', size: 1024, seq: e.seq, ts: e.ts, from: e.type === 'user.message' ? 'user' : 'agent', caption: e.payload.caption ?? (e.payload.text || undefined) });
         }
       }
     }

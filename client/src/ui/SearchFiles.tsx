@@ -1,4 +1,4 @@
-// The files of the search page (SPEC 0.391, §15 "Files"): the images, videos, audio and other
+// The files of the search page (SPEC 0.392, §15 "Files"): the images, videos, audio and other
 // files of the owner's sessions, or of one session, newest first, by name and caption, type,
 // project and time. Each opens its session at the message it came with.
 

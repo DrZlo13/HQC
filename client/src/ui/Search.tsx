@@ -3,7 +3,7 @@
 // head. The hub's hits, one card per session with its first few and "N more in this session";
 // filters by kind with the counts of each, by project and by time; best match or newest first.
 // A hit opens its session at the event; "‹ <project>" or Esc goes back to where the search was
-// opened from. "Files" (SPEC 0.391) lists the sessions' files instead (SearchFiles.tsx).
+// opened from. "Files" (SPEC 0.392) lists the sessions' files instead (SearchFiles.tsx).
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -58,7 +58,7 @@ export interface SearchState {
   time: Time;
   newest: boolean;
   fuzzy: boolean;
-  /** The sessions' files instead of the hits (SPEC 0.391), of `type`, of one `session`. */
+  /** The sessions' files instead of the hits (SPEC 0.392), of `type`, of one `session`. */
   files: boolean;
   type?: FileType;
   session?: string;

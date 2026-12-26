@@ -186,14 +186,13 @@ export interface SearchOptions {
   cursor?: string;
 }
 
-/** The filters and page of `GET /api/files` (SPEC 0.391). */
+/** The filters and page of `GET /api/files` (SPEC 0.392). */
 export interface FileOptions {
   project?: string;
   session?: string;
   type?: FileType;
-  /** ISO times: files of events at or after `since`, before `until`. */
+  /** ISO time: files of events at or after it. */
   since?: string;
-  until?: string;
   limit?: number;
   cursor?: string;
 }
@@ -844,7 +843,7 @@ export class Api {
     return parseSearchPage(await this.req('GET', `/api/search?${p}`));
   }
 
-  /** `GET /api/files` (SPEC 0.391, §15): the files of the user's sessions, newest first, whose
+  /** `GET /api/files` (SPEC 0.392, §15): the files of the user's sessions, newest first, whose
    *  name or caption has every word of `q` (none: all), within a project, a session, a type and
    *  a time. */
   async files(q: string, opts: FileOptions = {}): Promise<FilePage> {
@@ -854,7 +853,6 @@ export class Api {
     if (opts.session) p.set('session', opts.session);
     if (opts.type) p.set('type', opts.type);
     if (opts.since) p.set('since', opts.since);
-    if (opts.until) p.set('until', opts.until);
     if (opts.limit) p.set('limit', String(opts.limit));
     if (opts.cursor) p.set('cursor', opts.cursor);
     return parseFilePage(await this.req('GET', `/api/files?${p}`));

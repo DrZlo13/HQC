@@ -3241,15 +3241,14 @@ the rest is marked "later"):
   foreign cursor, a `session`, `kind`, `types`, `since` or `order` that cannot be read, over
   the time limit): `400 bad_request` with the reason in `message`. The client opens a hit at
   `#/s/<session>?seq=<seq>` (a title hit at `#/s/<session>`)
-- `GET /api/files?q=&project=&session=&type=&since=&until=&cursor=&limit=` (since 0.392, §15
+- `GET /api/files?q=&project=&session=&type=&since=&cursor=&limit=` (since 0.392, §15
   "Files") → `{results[{artifact_id, name, kind, mime, size, session_id, address, title,
-  archived, seq, type, ts, from, caption?}], next_cursor?}` (`api.files.json`): the files of the
+  archived, seq, ts, from, caption?}], next_cursor?}` (`api.files.json`): the files of the
   user's sessions, newest first; `q` up to 200 characters and 8 words, empty for every file;
   `project` an id or slug of the user's project (another user's or an unknown one: `404`);
   `session` a session id (another user's or an unknown one has none); `type` `image`, `video`,
-  `audio` or `other` (anything else: `400`); `since` and `until` RFC 3339 times (at or after,
-  before); `limit` 1–200, 50 by default; `next_cursor` as in the search. `type` of a hit is its
-  event's, `from` `user` or `agent`. It counts as a search toward the limits of §20 (`429
+  `audio` or `other` (anything else: `400`); `since` an RFC 3339 time (at or after); `limit`
+  1–200, 50 by default; `next_cursor` as in the search. `from` of a hit is `user` or `agent`. It counts as a search toward the limits of §20 (`429
   search_limit`, `503 busy`).
 - `POST /api/push/subscribe` (body is `PushSubscription.toJSON()`: `{endpoint,
   expirationTime?, keys: {p256dh, auth}}`), `DELETE /api/push/subscribe {endpoint}`,
@@ -3690,8 +3689,7 @@ and "Retry" for a failed one; Schedules (not for a room, §16), Move to project�
 an archived session or a room), "Folder rules" (a link to the rules screen of the session's
 folder, §6), Restart session (as in the row's menu; a refusal "Not restarted: …"); since 0.392
 (not for a room) "Files in this session" (the search page's files of this session, §15,
-`#/search?files=1&session=<id>`) and "Collapse long answers" — or, while they are folded,
-"Collapse all answers" and "Expand long answers" (below); with none of
+`#/search?files=1&session=<id>`); with none of
 them, and in the service session, there is no "More".
 
 **Long answers folded** (since 0.392). Settings → Appearance → "Long answers": Whole (the default)
@@ -3700,11 +3698,11 @@ phone's narrow feed wants it where a computer's may not. Folded, an `agent.messa
 (not a `runtime` one, not the text being written) whose text is at least 1.5 times the folded
 height (10 em, about seven lines) shows only that height, fading out at its foot, with "Show
 more" under it; a tap on the folded text (not on a link or a button, and not ending a selection)
-or "Show more" opens it, and "Show less" folds it again. The newest stored answer of the session
-never folds: it is the one being read. The chat's "More" changes it for that chat until it is
-left: "Collapse long answers" folds them where the device shows them whole, "Collapse all
-answers" folds again every answer opened, "Expand long answers" shows them whole. A text grows or
-shrinks with the window and is measured again. A jump to a quote (§6) inside a folded answer
+or "Show more" opens it, and "Show less" folds it again. Opened while the feed holds its bottom,
+the answer keeps its start on screen, as any block a press opens (above). The newest stored answer
+of the session never folds: it is the one being read; nor does one shown whole as the newest
+when a newer one comes (an interim text of a turn of several steps too), until the chat is opened
+again. A text grows or shrinks with the window and is measured again. A jump to a quote (§6) inside a folded answer
 opens it first; a search hit's jump to one scrolls to its folded head.
 
 Since 0.389 a chat on a computer has the **map of the owner's messages**: the button "My messages"
@@ -10864,9 +10862,10 @@ it finds commands, their output and word forms and puts the best match first:
   name or of its caption — an `attachment`'s `caption`, else the text of the message it came
   with — ignoring case, `%` and `_` being letters; an empty query finds every file. Type: `image`
   (kind `image` or a type `image/*`), `video` (`video/*`), `audio` (`audio/*`), `other` (the
-  rest). Newest first, by the event's time. A hit carries the file (`artifact_id`, `name`,
-  `kind`, `mime`, `size`), the session (`address`, `title`, `archived`), the event (`seq`, its
-  `type`, `ts`, `from`) and the caption on one line, cut at 300 characters. Migration `0088` adds
+  rest). Newest first, by the event's time, then the session and `seq` (a fork's copy keeps both
+  its source's time and `seq`, so a page boundary neither repeats nor skips a file). A hit
+  carries the file (`artifact_id`, `name`, `kind`, `mime`, `size`), the session (`address`,
+  `title`, `archived`), the event (`seq`, `ts`, `from`) and the caption on one line, cut at 300 characters. Migration `0088` adds
   `events_files`, a partial index of the events that carry files (`(session_id, seq)`, the
   query's predicate repeated), so the files of every session are read without the rest of
   `events`. Cost: a search's (§20), under the same `statement_timeout`. The client: the search

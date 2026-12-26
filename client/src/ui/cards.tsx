@@ -148,11 +148,9 @@ export interface ChatActions {
   answerDrafts?: Pick<AppState, 'answerDraft' | 'setAnswerDraft'>;
   /** How the feed draws the agent's thinking (SPEC 0.295), the user's setting. */
   thinking: FeedThinking;
-  /** Long answers folded to their first lines (SPEC 0.391): `on` in this chat (the device's
-   *  setting, or the chat's "Collapse long answers"), `newest` the `seq` of the newest answer,
-   *  which stays open, and `gen` a count that folds again every answer opened when it changes
-   *  ("Collapse all answers"). Absent: every answer whole. */
-  collapse?: { on: boolean; newest?: number; gen: number };
+  /** Long answers folded to their first lines (SPEC 0.392), the device's setting: `newest` is the
+   *  `seq` of the newest answer, which stays open. Absent: every answer whole. */
+  collapse?: { newest?: number };
   approve(requestId: string, optionId: string, message?: string): Promise<void>;
   /** `action`: the person's choice on an MCP server's request. */
   answer(requestId: string, answers: Record<string, ClarifyAnswer>, action?: ClarifyAction): Promise<void>;
@@ -1627,14 +1625,16 @@ const FOLD_EM = 10;
  *  folding away a line or two saves nothing. */
 const FOLD_WORTH = 1.5;
 
-/** Folding a long answer (SPEC 0.391): `article` holds the message, whose `.text` is clamped by
+/** Folding a long answer (SPEC 0.392): `article` holds the message, whose `.text` is clamped by
  *  CSS while `folded`; `long` while its whole text is `FOLD_WORTH` times the clamp at least,
- *  measured again as its size changes. Opened, it stays open until the chat folds every answer again. */
+ *  measured again as its size changes. An answer shown whole as the newest stays whole when a
+ *  newer one comes: it may be being read. */
 function useFold(article: { current: HTMLElement | null }, seq: number | undefined, c: ChatActions['collapse']) {
-  const may = !!c?.on && seq !== undefined && seq !== c.newest;
+  const shownWhole = useRef(false);
+  if (c && seq !== undefined && seq === c.newest) shownWhole.current = true;
+  const may = !!c && seq !== undefined && !shownWhole.current;
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(true);
-  useEffect(() => setOpen(false), [c?.gen]);
   useLayoutEffect(() => {
     const el = article.current?.querySelector<HTMLElement>(':scope > .text');
     if (!may || open || !el) return;

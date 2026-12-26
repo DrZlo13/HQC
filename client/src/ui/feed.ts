@@ -274,7 +274,7 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
       // is a block of its own and ends the group before it. Folded: a row of the open group.
       case 'agent.thinking':
       case 'agent.delta':
-        // Hidden (SPEC 0.391): no trace of a thinking, stored or being written; the calls around
+        // Hidden (SPEC 0.392): no trace of a thinking, stored or being written; the calls around
         // it are one run, as if it were not there.
         if (thinking === 'hidden' && (e.type === 'agent.thinking' || e.payload.thinking)) continue;
         if (thinking === 'folded' && (e.type === 'agent.thinking' || e.payload.thinking)) {

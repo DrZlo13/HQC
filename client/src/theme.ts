@@ -199,7 +199,7 @@ export const THINKING_LOOKS: { id: FeedThinking; label: string; hint: string }[]
   { id: 'hidden', label: 'Hidden', hint: 'Hidden: no thinking in the feed, only the agent’s answers and its tool calls.' },
 ];
 
-/** How long answers are shown on this device (SPEC 0.391, `DeviceLayout.foldAnswers`). */
+/** How long answers are shown on this device (SPEC 0.392, `DeviceLayout.foldAnswers`). */
 export const LONG_ANSWERS: { id: 'whole' | 'folded'; label: string; hint: string }[] = [
   { id: 'whole', label: 'Whole', hint: 'Whole: every answer of the agent in full.' },
   {
@@ -213,7 +213,7 @@ export const LONG_ANSWERS: { id: 'whole' | 'folded'; label: string; hint: string
 export interface DeviceLayout {
   /** The session column's width in px, dragged by its right edge; absent: the default. */
   listWidth?: number;
-  /** Long answers folded to their first lines in every chat (SPEC 0.391); absent: whole. */
+  /** Long answers folded to their first lines in every chat (SPEC 0.392); absent: whole. */
   foldAnswers?: boolean;
 }
 

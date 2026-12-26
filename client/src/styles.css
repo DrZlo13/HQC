@@ -3611,7 +3611,7 @@ button.btn-mode-pill.perm-allow-all:hover,
 .msg-agent > .meta {
   margin-top: 8px;
 }
-/* A long answer folded to its first lines (SPEC 0.391; `FOLD_EM` in cards.tsx): fading out at
+/* A long answer folded to its first lines (SPEC 0.392; `FOLD_EM` in cards.tsx): fading out at
    the foot; a tap on it or "Show more" opens it. */
 .msg-agent > .text-fold {
   max-height: 10em;
@@ -11373,7 +11373,7 @@ button.ps-look {
   }
 }
 
-/* ---- the search page's files (SPEC 0.391, SearchFiles.tsx) ---- */
+/* ---- the search page's files (SPEC 0.392, SearchFiles.tsx) ---- */
 .sp-files {
   display: flex;
   flex-direction: column;

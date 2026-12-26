@@ -551,7 +551,7 @@ export function ImageThumbs({ ids, gallery, actions }: { ids: string[]; gallery:
   );
 }
 
-/** An image of the search page's files (SPEC 0.391): drawn once near the viewport, nothing
+/** An image of the search page's files (SPEC 0.392): drawn once near the viewport, nothing
  *  until then or when it fails. */
 export function FileThumb({ id, name, store }: { id: string; name: string; store: ArtifactStore }) {
   const box = useRef<HTMLSpanElement>(null);

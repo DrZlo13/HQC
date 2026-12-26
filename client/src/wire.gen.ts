@@ -1014,7 +1014,6 @@ export type FileHit = {
   title: string,
   archived: boolean,
   seq: number,
-  type: string,
   ts: string,
   from: string,
   caption?: string | null,

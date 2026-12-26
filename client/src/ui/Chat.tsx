@@ -184,12 +184,6 @@ export function Chat({
   const cardHost = cardActions(app, artifacts, project, info);
   // How the feed draws the agent's thinking (SPEC §3 User): the user's setting.
   const thinking = app.thinkingName();
-  // Long answers folded (SPEC 0.391): the device's setting, until "Collapse long answers" or
-  // "Expand long answers" of this chat's "More" changes it for the chat; `gen` folds again the
-  // answers opened.
-  const [foldHere, setFoldHere] = useState<{ sessionId: string; on: boolean; gen: number } | null>(null);
-  const fold = foldHere?.sessionId === sessionId ? foldHere : { on: !!app.device.foldAnswers, gen: 0 };
-  const setFold = (on: boolean) => setFoldHere({ sessionId, on, gen: fold.gen + 1 });
   // The state comes over the socket, late after an answer of this client: the request is
   // closed already, and the agent is not waiting for it.
   const answeredState = state === 'waiting' && t.answeredLocally() && t.openRequests().length === 0 ? 'running' : state;
@@ -288,7 +282,8 @@ export function Chat({
     timeline: t,
     answerDrafts: app,
     thinking,
-    collapse: fold.on ? { on: true, newest: newestAnswer(t), gen: fold.gen } : undefined,
+    // Long answers folded (SPEC 0.392): the device's setting.
+    collapse: app.device.foldAnswers ? { newest: newestAnswer(t) } : undefined,
     // Answered here: the Requests list drops it now, as when answered there (`App.closing`).
     approve: async (r, o, m) => {
       await chat.approve(r, o, m);
@@ -618,14 +613,26 @@ export function Chat({
   const opening = useRef<Element | undefined>(undefined);
   const loads = (head: Element) => head.closest('[data-file]')?.getAttribute('aria-busy') === 'true';
   const pressOpens = (e: MouseEvent) => {
+    if (!stick.current) return;
+    const target = e.target as Element;
+    // A folded answer (SPEC 0.392) opens on a tap on its text or on "Show more" below it: the head
+    // kept is the answer's start, not what was pressed.
+    const answer = target.closest?.('.msg-agent.is-folded');
+    const link = target.closest?.('button, a, summary');
+    if (answer && (!link || link.classList.contains('msg-more'))) {
+      if (!link && !target.closest('.text')) return;
+      return keepHead(answer);
+    }
     // A button in a summary (a message's own buttons) neither folds nor unfolds it.
-    const head = (e.target as Element).closest?.('button, a, summary');
-    if (!stick.current || !head) return;
+    const head = link;
+    if (!head) return;
     const opens =
       head.tagName === 'SUMMARY'
         ? (head.parentElement as HTMLDetailsElement | null)?.open === false
         : head.getAttribute('aria-expanded') === 'false';
-    if (!opens) return;
+    if (opens) keepHead(head);
+  };
+  const keepHead = (head: Element) => {
     opening.current = head;
     // A block that did not grow leaves nothing to follow: the press is forgotten after that frame.
     requestAnimationFrame(() =>
@@ -1372,8 +1379,6 @@ export function Chat({
           // A room has no folder of its own, whatever workspace it was made in.
           rules={!room && rulesHref && workspace ? { href: rulesHref, path: homePath(workspace.path) } : undefined}
           onRestart={restartableSession(info) ? () => void restart() : undefined}
-          folded={room ? undefined : fold.on}
-          onFold={setFold}
           files={room ? undefined : `#/search?files=1&session=${encodeURIComponent(sessionId)}`}
         />
       )}
@@ -2425,8 +2430,6 @@ function MoreMenu({
   onMove,
   rules,
   onRestart,
-  folded,
-  onFold,
   files,
 }: {
   info: SessionInfo;
@@ -2444,11 +2447,7 @@ function MoreMenu({
   /** "Restart session": the agent's process killed and started on the same history; absent
    *  where it may not be (`restartableSession`). */
   onRestart?: () => void;
-  /** Long answers folded in this chat (SPEC 0.391); absent: no such items (a room). */
-  folded?: boolean;
-  /** Folds the long answers (again, the opened ones too) or shows them whole. */
-  onFold: (on: boolean) => void;
-  /** The search page's files of this session (SPEC 0.391); absent for a room. */
+  /** The search page's files of this session (SPEC 0.392); absent for a room. */
   files?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -2471,7 +2470,7 @@ function MoreMenu({
   const facts = phone && (worker || path);
   const schedules = !info.room_mode;
   const move = !info.archived && !info.room_mode;
-  if (!facts && !onRetry && !schedules && !move && !rules && !onRestart && !files && folded === undefined) return null;
+  if (!facts && !onRetry && !schedules && !move && !rules && !onRestart && !files) return null;
   const item = (cls: string, label: string, fn: () => void, title?: string) => (
     <button
       type="button"
@@ -2522,8 +2521,6 @@ function MoreMenu({
               Files in this session
             </a>
           )}
-          {folded !== undefined && item('btn-fold', folded ? 'Collapse all answers' : 'Collapse long answers', () => onFold(true), 'Long answers show their first lines; a tap opens one')}
-          {folded && item('btn-unfold', 'Expand long answers', () => onFold(false))}
         </div>
       )}
     </div>

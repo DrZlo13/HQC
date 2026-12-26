@@ -1,4 +1,4 @@
-//! The files of the owner's sessions (SPEC §15 "Files", since 0.391): `GET /api/files`, newest
+//! The files of the owner's sessions (SPEC §15 "Files", since 0.392): `GET /api/files`, newest
 //! first, by the file's name and caption, its type, the time of its event, a project and a
 //! session.
 //!
@@ -57,7 +57,6 @@ pub struct Filter {
     /// One of [`TYPES`].
     pub file_type: Option<String>,
     pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
     pub cursor: Option<String>,
     pub limit: usize,
 }
@@ -71,12 +70,11 @@ pub struct FilesQuery {
     #[serde(rename = "type")]
     pub file_type: Option<String>,
     pub since: Option<String>,
-    pub until: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<usize>,
 }
 
-/// `GET /api/files?q=&project=&session=&type=&since=&until=&cursor=&limit=` (SPEC §15): the
+/// `GET /api/files?q=&project=&session=&type=&since=&cursor=&limit=` (SPEC §15): the
 /// user's sessions only; another user's project is `404`, as a missing one, and another user's
 /// session has no files.
 pub async fn files(
@@ -121,7 +119,6 @@ pub async fn files(
         session_id,
         file_type,
         since: time("since", q.since.as_deref())?,
-        until: time("until", q.until.as_deref())?,
         cursor: q.cursor.filter(|c| !c.is_empty()),
         limit: q.limit.unwrap_or(PAGE),
     };
@@ -155,7 +152,6 @@ struct Row {
     archived: bool,
     seq: i64,
     ts: DateTime<Utc>,
-    event_type: String,
     author_kind: Option<String>,
     note: Option<String>,
 }
@@ -227,26 +223,25 @@ pub async fn find(db: &PgPool, owner: Uuid, f: &Filter) -> Result<FilePage, Sear
                  AND e.delivery IS DISTINCT FROM 'withdrawn'
                  AND NOT (e.type = 'peer.message' AND e.payload ? 'room')
                  AND ($4::timestamptz IS NULL OR e.ts >= $4::timestamptz)
-                 AND ($5::timestamptz IS NULL OR e.ts < $5::timestamptz)
          )
          SELECT a.id AS artifact_id, a.name, a.kind, a.mime, a.size, f.session_id, s.title,
-                s.project_slug, s.slug, s.archived, f.seq, f.ts, f.type AS event_type,
+                s.project_slug, s.slug, s.archived, f.seq, f.ts,
                 f.author_kind, f.note
          FROM f JOIN s ON s.id = f.session_id
               JOIN artifacts a ON a.id = f.aid AND a.owner_id = $1
          WHERE NOT (f.type = 'attachment' AND a.kind = 'text' AND a.name LIKE '%.output')
-             AND ($6::text IS NULL
-                  OR ($6 = 'image' AND (a.kind = 'image' OR a.mime LIKE 'image/%'))
-                  OR ($6 = 'video' AND a.mime LIKE 'video/%')
-                  OR ($6 = 'audio' AND a.mime LIKE 'audio/%')
-                  OR ($6 = 'other' AND NOT (a.kind = 'image' OR a.mime LIKE 'image/%'
+             AND ($5::text IS NULL
+                  OR ($5 = 'image' AND (a.kind = 'image' OR a.mime LIKE 'image/%'))
+                  OR ($5 = 'video' AND a.mime LIKE 'video/%')
+                  OR ($5 = 'audio' AND a.mime LIKE 'audio/%')
+                  OR ($5 = 'other' AND NOT (a.kind = 'image' OR a.mime LIKE 'image/%'
                                             OR a.mime LIKE 'video/%' OR a.mime LIKE 'audio/%')))
              AND NOT EXISTS (
-                 SELECT 1 FROM unnest($7::text[]) w
+                 SELECT 1 FROM unnest($6::text[]) w
                  WHERE NOT (a.name ILIKE '%' || w || '%'
                             OR coalesce(f.note, '') ILIKE '%' || w || '%'))
-         ORDER BY f.ts DESC, f.seq DESC, f.ord
-         OFFSET $8 LIMIT $9"#;
+         ORDER BY f.ts DESC, f.session_id, f.seq DESC, f.ord
+         OFFSET $7 LIMIT $8"#;
     let mut tx = search::begin(db).await?;
     let mut rows: Vec<Row> = sqlx::query_as(SQL)
         .persistent(false)
@@ -254,7 +249,6 @@ pub async fn find(db: &PgPool, owner: Uuid, f: &Filter) -> Result<FilePage, Sear
         .bind(f.project_id)
         .bind(f.session_id)
         .bind(f.since)
-        .bind(f.until)
         .bind(f.file_type.as_deref())
         .bind(&words)
         .bind(offset as i64)
@@ -287,7 +281,6 @@ fn hit(r: Row) -> FileHit {
         title: r.title,
         archived: r.archived,
         seq: r.seq.max(0) as u64,
-        event_type: r.event_type,
         ts: r.ts,
         from: if r.author_kind.as_deref() == Some("user") {
             "user"

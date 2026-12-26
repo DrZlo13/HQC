@@ -149,7 +149,7 @@ describe('routes', () => {
     expect(searchHash(readSearch('#/search'))).toBe('#/search');
     // What is not a filter of the page is dropped.
     expect(readSearch('#/search?q=x&kind=nope&time=year')).toEqual({ q: 'x', kind: undefined, project: undefined, time: '', newest: false, fuzzy: false, files: false });
-    // The files of one session, of one type (SPEC 0.391); outside the files neither is kept.
+    // The files of one session, of one type (SPEC 0.392); outside the files neither is kept.
     const files = { q: 'IMG', project: undefined, time: '' as const, newest: false, fuzzy: false, files: true, type: 'image' as const, session: 's1' };
     expect(readSearch(searchHash(files))).toEqual(files);
     expect(searchHash(files)).toBe('#/search?q=IMG&files=1&type=image&session=s1');
@@ -598,7 +598,7 @@ describe('a hit opens the session at its event', () => {
   });
 });
 
-describe("the search page's files (SPEC 0.391)", () => {
+describe("the search page's files (SPEC 0.392)", () => {
   const file = (name: string, seq: number, more: Partial<FileHit> = {}): FileHit => ({
     artifact_id: `a-${name}`,
     name,
@@ -610,7 +610,6 @@ describe("the search page's files (SPEC 0.391)", () => {
     title: 'Long one',
     archived: false,
     seq,
-    type: 'attachment',
     ts: '2026-10-22T09:00:00Z',
     from: 'agent',
     ...more,

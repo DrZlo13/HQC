@@ -1,4 +1,4 @@
-//! SPEC 0.391 (§15 "Files"): `GET /api/files`, the files of the owner's sessions newest first,
+//! SPEC 0.392 (§15 "Files"): `GET /api/files`, the files of the owner's sessions newest first,
 //! by name and caption, type, time, project and session; a background task's output, a message
 //! taken back, a room's input and another user's files left out.
 
@@ -225,7 +225,7 @@ async fn files_of_the_owner_newest_first_by_name_caption_type_and_time() {
     );
     let h = &all["results"][2];
     assert_eq!(h["address"], "personal/bracket");
-    assert_eq!(h["type"], "user.message");
+    assert!(h.get("type").is_none(), "no event type: nothing uses it");
     assert_eq!(h["from"], "user");
     assert_eq!(h["kind"], "image");
     assert_eq!(h["mime"], "image/jpeg");
@@ -274,10 +274,9 @@ async fn files_of_the_owner_newest_first_by_name_caption_type_and_time() {
 
     // By time, project and session.
     let since = t(2).to_rfc3339().replace('+', "%2B");
-    let until = t(4).to_rfc3339().replace('+', "%2B");
     assert_eq!(
-        names(&files(&hub, &format!("since={since}&until={until}")).await),
-        [n("report.pdf", b1)]
+        names(&files(&hub, &format!("since={since}")).await),
+        [n("note.m4a", a2), n("report.pdf", b1)]
     );
     assert_eq!(
         names(&files(&hub, "project=work").await),

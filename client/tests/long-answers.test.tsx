@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
-// Long answers folded (SPEC 0.391): on this device (Settings → Appearance → Long answers) or in
-// one chat ("More" → Collapse long answers), an answer far longer than the folded height shows
-// its first lines; a tap or "Show more" opens it, "Collapse all answers" folds every one again,
-// the newest answer stays open, and a quote jump opens the answer it is in.
+// Long answers folded (SPEC 0.392): on this device (Settings → Appearance → Long answers), an
+// answer far longer than the folded height shows its first lines; a tap or "Show more" opens it,
+// the newest answer stays open, and so does one shown whole as the newest when a newer one comes.
 
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { render } from 'preact';
@@ -48,14 +47,8 @@ const long = (word: string) => Array.from({ length: 30 }, () => word).join(' · 
 const states = () =>
   [...root.querySelectorAll('.msg-agent')].map((m) => (m.classList.contains('is-folded') ? 'folded' : m.querySelector('.msg-more') ? 'opened' : 'whole'));
 const more = (i: number) => root.querySelectorAll<HTMLElement>('.msg-agent')[i].querySelector<HTMLElement>('.msg-more');
-const menu = async (label: string) => {
-  await act(async () => root.querySelector<HTMLElement>('.btn-more')!.click());
-  const item = [...root.querySelectorAll<HTMLElement>('.menu-item')].find((b) => b.textContent === label);
-  expect(item, label).toBeTruthy();
-  await act(async () => item!.click());
-};
 
-it('folds the long answers but the newest when the device says so; a tap opens one, Collapse all folds it again', async () => {
+it('folds the long answers but the newest when the device says so; a tap or "Show more" opens one', async () => {
   const { app } = setupChat('idle', { history: [answer(1, long('alpha')), answer(2, 'Short one.'), answer(3, long('beta')), answer(4, long('gamma'))] });
   app.setDevice({ foldAnswers: true });
   await renderChat(app, root);
@@ -64,27 +57,33 @@ it('folds the long answers but the newest when the device says so; a tap opens o
   expect(more(0)!.getAttribute('aria-expanded')).toBe('false');
   expect(root.querySelector('.msg-agent .text-fold')).toBeTruthy();
 
-  // A tap on the folded text opens it.
+  // A tap on the folded text opens it; "Show more" too, and "Show less" folds it again.
   await act(async () => root.querySelectorAll<HTMLElement>('.msg-agent')[0].querySelector<HTMLElement>('.text p')!.click());
   expect(states()).toEqual(['opened', 'whole', 'folded', 'whole']);
   expect(more(0)!.textContent).toBe('Show less');
   await act(async () => more(2)!.click());
   expect(states()).toEqual(['opened', 'whole', 'opened', 'whole']);
-
-  // "Collapse all answers" folds both again; "Expand long answers" shows them whole in this chat.
-  await menu('Collapse all answers');
-  expect(states()).toEqual(['folded', 'whole', 'folded', 'whole']);
-  await menu('Expand long answers');
-  expect(states()).toEqual(['whole', 'whole', 'whole', 'whole']);
-  await menu('Collapse long answers');
-  expect(states()).toEqual(['folded', 'whole', 'folded', 'whole']);
+  await act(async () => more(0)!.click());
+  expect(states()).toEqual(['folded', 'whole', 'opened', 'whole']);
+  // No per-chat items in "More".
+  await act(async () => root.querySelector<HTMLElement>('.btn-more')!.click());
+  expect([...root.querySelectorAll('.menu-item')].map((b) => b.textContent)).not.toContain('Collapse long answers');
 });
 
-it('shows every answer whole by default; the chat may fold them for itself', async () => {
+it('an answer shown whole as the newest stays whole when a newer one comes', async () => {
+  const { app } = setupChat('idle', { history: [answer(1, long('alpha')), answer(2, long('beta'))] });
+  app.setDevice({ foldAnswers: true });
+  await renderChat(app, root);
+  expect(states()).toEqual(['folded', 'whole']);
+  await act(async () => {
+    app.chat('s1').timeline.apply(answer(3, long('gamma')));
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(states()).toEqual(['folded', 'whole', 'whole']);
+});
+
+it('shows every answer whole by default', async () => {
   const { app } = setupChat('idle', { history: [answer(1, long('alpha')), answer(2, long('beta'))] });
   await renderChat(app, root);
   expect(states()).toEqual(['whole', 'whole']);
-  await menu('Collapse long answers');
-  expect(states()).toEqual(['folded', 'whole']);
-  expect(app.device.foldAnswers).toBeUndefined();
 });

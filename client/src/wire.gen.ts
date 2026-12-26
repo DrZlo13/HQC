@@ -1001,7 +1001,28 @@ export type ExportedResult = {
   exported: Exported,
 };
 
-export type FeedThinking = "separate" | "folded";
+export type FeedThinking = "separate" | "folded" | "hidden";
+
+export type FileHit = {
+  artifact_id: string,
+  name: string,
+  kind: ArtifactKind,
+  mime: string,
+  size: number,
+  session_id: string,
+  address: string,
+  title: string,
+  archived: boolean,
+  seq: number,
+  ts: string,
+  from: string,
+  caption?: string | null,
+};
+
+export type FilePage = {
+  results: Array<FileHit>,
+  next_cursor?: string | null,
+};
 
 export type ForkFrom = {
   runtime_session_id: string,

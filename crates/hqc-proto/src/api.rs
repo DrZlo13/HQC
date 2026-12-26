@@ -936,7 +936,7 @@ impl Look {
 /// How the feed draws the agent's thinking (SPEC §3 User), the same on every device of the
 /// user: `separate` — each thinking on a line of its own, splitting a run of tool calls;
 /// `folded` — everything between the agent's texts folds into one run of tool calls, its
-/// thinking inside.
+/// thinking inside; `hidden` — no thinking in the feed, the agent's texts and calls only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -944,6 +944,7 @@ pub enum FeedThinking {
     #[default]
     Separate,
     Folded,
+    Hidden,
 }
 
 impl FeedThinking {
@@ -951,13 +952,18 @@ impl FeedThinking {
         match self {
             FeedThinking::Separate => "separate",
             FeedThinking::Folded => "folded",
+            FeedThinking::Hidden => "hidden",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [FeedThinking::Separate, FeedThinking::Folded]
-            .into_iter()
-            .find(|t| t.as_str() == s)
+        [
+            FeedThinking::Separate,
+            FeedThinking::Folded,
+            FeedThinking::Hidden,
+        ]
+        .into_iter()
+        .find(|t| t.as_str() == s)
     }
 }
 
@@ -1390,6 +1396,44 @@ pub struct SearchHit {
     /// absent until the runtime has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_session_id: Option<String>,
+}
+
+/// `GET /api/files` (since SPEC 0.392, §15): the files of the owner's sessions, newest first;
+/// `next_cursor` fetches the next page (`&cursor=`), absent on the last one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FilePage {
+    pub results: Vec<FileHit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One file of a session: an artifact an event of it carries (an `attachment`, the files of a
+/// `user.message` or a `peer.message`), and the event to open the session at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FileHit {
+    pub artifact_id: Uuid,
+    pub name: String,
+    pub kind: crate::event::ArtifactKind,
+    pub mime: String,
+    pub size: u64,
+    pub session_id: Uuid,
+    /// `<project-slug>/<session-slug>` (SPEC §7).
+    pub address: String,
+    pub title: String,
+    pub archived: bool,
+    /// The event that carries the file.
+    pub seq: u64,
+    /// That event's time.
+    pub ts: DateTime<Utc>,
+    /// Who gave the file: `user` (the owner's message) or `agent` (an `hqc_attach`, a
+    /// background task's output, a message from another session).
+    pub from: String,
+    /// The caption of an `attachment`, or the start of the message the file came with; absent
+    /// when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
 }
 
 /// `POST /api/sessions/{id}/input`.
@@ -1999,6 +2043,13 @@ mod tests {
         let h: SubagentHistoryPage =
             roundtrip(include_str!("../examples/wire/api.subagent_history.json"));
         assert!(h.events.iter().all(|e| e.seq.is_none()) && !h.truncated && h.continues);
+        let fp: FilePage = roundtrip(include_str!("../examples/wire/api.files.json"));
+        assert_eq!(fp.results[0].kind, crate::event::ArtifactKind::Image);
+        assert!(fp.results[0].caption.is_some() && fp.results[1].caption.is_none());
+        assert_eq!(
+            (fp.results[1].from.as_str(), fp.results[1].seq),
+            ("agent", 57)
+        );
         let sp: SearchPage = roundtrip(include_str!("../examples/wire/api.search.json"));
         assert!(sp.results[0].seq.is_some() && sp.results[1].seq.is_none());
         assert!(sp.results[1].archived && sp.next_cursor.is_some());
@@ -2334,7 +2385,11 @@ mod tests {
         assert_eq!(me.thinking, FeedThinking::Folded);
         assert!(serde_json::from_str::<PatchMe>(r#"{"look":"dense"}"#).is_err());
         assert!(serde_json::from_str::<PatchMe>(r#"{"thinking":"open"}"#).is_err());
-        for t in [FeedThinking::Separate, FeedThinking::Folded] {
+        for t in [
+            FeedThinking::Separate,
+            FeedThinking::Folded,
+            FeedThinking::Hidden,
+        ] {
             assert_eq!(FeedThinking::parse(t.as_str()), Some(t));
             assert_eq!(serde_json::to_value(t).unwrap(), t.as_str());
         }

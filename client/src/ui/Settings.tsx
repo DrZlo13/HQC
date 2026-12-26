@@ -12,7 +12,7 @@ import type { AppState } from '../app';
 import { ApiError, type WorkerInfo } from '../api';
 import type { McpServerList, Skill, Theme } from '../proto';
 import { pushStatus, subscribePush, type PushStatus } from '../push';
-import { BASES, LOOKS, THEMES, THINKING_LOOKS } from '../theme';
+import { BASES, LONG_ANSWERS, LOOKS, THEMES, THINKING_LOOKS } from '../theme';
 import { CLIENT_VERSION } from '../version';
 import { WEB_SEARCHES } from '../websearch';
 import { projectName } from './Appearance';
@@ -401,6 +401,7 @@ function AppearanceSection({ app }: { app: AppState }) {
   const thinking = useSaving();
   const lookName = app.lookName();
   const thinkingName = app.thinkingName();
+  const foldName = app.device.foldAnswers ? 'folded' : 'whole';
   return (
     <>
       <Setting label="Theme">
@@ -434,6 +435,9 @@ function AppearanceSection({ app }: { app: AppState }) {
       <Setting label="Thinking" hint={THINKING_LOOKS.find((t) => t.id === thinkingName)?.hint}>
         <Choice label="Thinking" options={THINKING_LOOKS} value={thinkingName} onPick={(t) => thinking.run(app.setThinkingName(t))} />
         {thinking.error && <div class="error-text">{thinking.error}</div>}
+      </Setting>
+      <Setting label="Long answers" hint={LONG_ANSWERS.find((l) => l.id === foldName)?.hint}>
+        <Choice label="Long answers" options={LONG_ANSWERS} value={foldName} onPick={(l) => app.setDevice({ foldAnswers: l === 'folded' || undefined })} />
       </Setting>
     </>
   );

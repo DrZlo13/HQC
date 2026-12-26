@@ -282,6 +282,8 @@ export function Chat({
     timeline: t,
     answerDrafts: app,
     thinking,
+    // Long answers folded (SPEC 0.392): the device's setting.
+    collapse: app.device.foldAnswers ? { newest: newestAnswer(t) } : undefined,
     // Answered here: the Requests list drops it now, as when answered there (`App.closing`).
     approve: async (r, o, m) => {
       await chat.approve(r, o, m);
@@ -611,14 +613,26 @@ export function Chat({
   const opening = useRef<Element | undefined>(undefined);
   const loads = (head: Element) => head.closest('[data-file]')?.getAttribute('aria-busy') === 'true';
   const pressOpens = (e: MouseEvent) => {
+    if (!stick.current) return;
+    const target = e.target as Element;
+    // A folded answer (SPEC 0.392) opens on a tap on its text or on "Show more" below it: the head
+    // kept is the answer's start, not what was pressed.
+    const answer = target.closest?.('.msg-agent.is-folded');
+    const link = target.closest?.('button, a, summary');
+    if (answer && (!link || link.classList.contains('msg-more'))) {
+      if (!link && !target.closest('.text')) return;
+      return keepHead(answer);
+    }
     // A button in a summary (a message's own buttons) neither folds nor unfolds it.
-    const head = (e.target as Element).closest?.('button, a, summary');
-    if (!stick.current || !head) return;
+    const head = link;
+    if (!head) return;
     const opens =
       head.tagName === 'SUMMARY'
         ? (head.parentElement as HTMLDetailsElement | null)?.open === false
         : head.getAttribute('aria-expanded') === 'false';
-    if (!opens) return;
+    if (opens) keepHead(head);
+  };
+  const keepHead = (head: Element) => {
     opening.current = head;
     // A block that did not grow leaves nothing to follow: the press is forgotten after that frame.
     requestAnimationFrame(() =>
@@ -885,6 +899,14 @@ export function Chat({
     const target = el.querySelector<HTMLElement>(`.feed-block[data-seq="${seq}"]`);
     if (!target) return;
     stick.current = false;
+    // A quote in a folded answer: opened, the effect runs again for the jump.
+    const more = jump.quote && target.querySelector<HTMLElement>('.msg-more[aria-expanded="false"]');
+    if (more) {
+      more.click();
+      jumped.current.delete(jump);
+      grow((n) => n + 1);
+      return;
+    }
     // The quoted text itself when it is in the DOM; else the block, as a search hit.
     if (jump.quote && showQuote(target, el, jump.quote, jump.seq)) return;
     // A piece in a closed run of calls, end card or file's card: opened, the effect runs again
@@ -1357,6 +1379,7 @@ export function Chat({
           // A room has no folder of its own, whatever workspace it was made in.
           rules={!room && rulesHref && workspace ? { href: rulesHref, path: homePath(workspace.path) } : undefined}
           onRestart={restartableSession(info) ? () => void restart() : undefined}
+          files={room ? undefined : `#/search?files=1&session=${encodeURIComponent(sessionId)}`}
         />
       )}
     </>
@@ -2380,6 +2403,16 @@ function agentPatch(info: SessionInfo, c: ModelChoice): AgentPatch {
 
 export { vscodeHref } from './vscode';
 
+/** The `seq` of the newest stored answer of the agent: it stays open when long answers fold. */
+function newestAnswer(t: Timeline): number | undefined {
+  const evs = t.events();
+  for (let i = evs.length - 1; i >= 0; i--) {
+    const e = evs[i];
+    if (e.type === 'agent.message' && !e.payload.runtime) return e.seq;
+  }
+  return undefined;
+}
+
 /** "More": on a phone first where the session runs, "<worker> · <folder>" (the folder with its
  *  copy button; no worker while VS Code holds it, the state pill names it), then
  *  Retry; Schedules
@@ -2397,6 +2430,7 @@ function MoreMenu({
   onMove,
   rules,
   onRestart,
+  files,
 }: {
   info: SessionInfo;
   phone: boolean;
@@ -2413,6 +2447,8 @@ function MoreMenu({
   /** "Restart session": the agent's process killed and started on the same history; absent
    *  where it may not be (`restartableSession`). */
   onRestart?: () => void;
+  /** The search page's files of this session (SPEC 0.392); absent for a room. */
+  files?: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -2434,7 +2470,7 @@ function MoreMenu({
   const facts = phone && (worker || path);
   const schedules = !info.room_mode;
   const move = !info.archived && !info.room_mode;
-  if (!facts && !onRetry && !schedules && !move && !rules && !onRestart) return null;
+  if (!facts && !onRetry && !schedules && !move && !rules && !onRestart && !files) return null;
   const item = (cls: string, label: string, fn: () => void, title?: string) => (
     <button
       type="button"
@@ -2480,6 +2516,11 @@ function MoreMenu({
             </a>
           )}
           {onRestart && item('btn-restart', 'Restart session', onRestart, "The agent's process starts again on the same history")}
+          {files && (
+            <a role="menuitem" class="menu-item btn-session-files" href={files} title="Images, videos and files of this session" onClick={() => setOpen(false)}>
+              Files in this session
+            </a>
+          )}
         </div>
       )}
     </div>

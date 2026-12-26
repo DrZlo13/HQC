@@ -168,7 +168,10 @@ const DEVICE_KEY = 'hqc.look';
 function loadDevice(): DeviceLayout {
   try {
     const v = JSON.parse(localStorage.getItem(DEVICE_KEY) ?? '{}') ?? {};
-    return { listWidth: typeof v.listWidth === 'number' ? v.listWidth : undefined };
+    return {
+      listWidth: typeof v.listWidth === 'number' ? v.listWidth : undefined,
+      foldAnswers: v.foldAnswers === true ? true : undefined,
+    };
   } catch {
     return {};
   }

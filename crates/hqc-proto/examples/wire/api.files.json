@@ -1,0 +1,34 @@
+{
+  "results": [
+    {
+      "artifact_id": "0199f3a2-7c10-7000-8000-0000000000a1",
+      "name": "IMG_2041.jpg",
+      "kind": "image",
+      "mime": "image/jpeg",
+      "size": 482113,
+      "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+      "address": "hqc/hqc-run-the-tests",
+      "title": "hqc: run the tests",
+      "archived": false,
+      "seq": 61,
+      "ts": "2026-10-22T09:20:41Z",
+      "from": "user",
+      "caption": "the bracket after the second print"
+    },
+    {
+      "artifact_id": "0199f3a2-7c10-7000-8000-0000000000a2",
+      "name": "report.pdf",
+      "kind": "file",
+      "mime": "application/pdf",
+      "size": 90211,
+      "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+      "address": "hqc/hqc-run-the-tests",
+      "title": "hqc: run the tests",
+      "archived": false,
+      "seq": 57,
+      "ts": "2026-10-22T09:14:03Z",
+      "from": "agent"
+    }
+  ],
+  "next_cursor": "50"
+}

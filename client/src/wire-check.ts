@@ -140,6 +140,8 @@ export type WireChecks = [
   Ok<Fields<P.SearchCount, W.SearchCount>>,
   Ok<Fields<P.SearchCounts, W.SearchCounts>>,
   Ok<Fields<P.SearchPage, W.SearchPage>>,
+  Ok<Fields<P.FileHit, W.FileHit>>,
+  Ok<Fields<P.FilePage, W.FilePage>>,
   Ok<Fields<P.EnrollInfo, W.EnrollInfo>>,
   Ok<Fields<P.ReplaceableWorker, W.ReplaceableWorker>>,
   Ok<Fields<P.EnrollConfirmed, W.EnrollConfirmed>>,

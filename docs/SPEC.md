@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.391, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
+Version 0.392, 2026-12-26. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -208,11 +208,12 @@ applies it as `theme`: until `/api/me` answers, the look last applied on this de
 (`hqc.lookName`), without it `spacious`.
 
 `thinking` (since 0.295, hub migration `0066_user_thinking`) — how the feed draws the agent's
-thinking: `separate` (default) | `folded`, the same on every device of the user (`PATCH
+thinking: `separate` (default) | `folded` | `hidden` (since 0.392, migration
+`0087_user_thinking_hidden`), the same on every device of the user (`PATCH
 /api/me`, §6). Separate: each thinking is a block of its own and ends the run of tool calls
 before it, so a run holds calls only; folded: everything between two of the agent's texts is one
-run of tool calls and the thinking is a row in it, a run of thinking only is a run too (§6 the
-feed). The client applies it as
+run of tool calls and the thinking is a row in it, a run of thinking only is a run too; hidden: no
+thinking in the feed at all (§6 the feed). The client applies it as
 `look`: until `/api/me` answers, the one last applied on this device (`hqc.thinking`), without
 it `separate`.
 
@@ -3240,6 +3241,15 @@ the rest is marked "later"):
   foreign cursor, a `session`, `kind`, `types`, `since` or `order` that cannot be read, over
   the time limit): `400 bad_request` with the reason in `message`. The client opens a hit at
   `#/s/<session>?seq=<seq>` (a title hit at `#/s/<session>`)
+- `GET /api/files?q=&project=&session=&type=&since=&cursor=&limit=` (since 0.392, §15
+  "Files") → `{results[{artifact_id, name, kind, mime, size, session_id, address, title,
+  archived, seq, ts, from, caption?}], next_cursor?}` (`api.files.json`): the files of the
+  user's sessions, newest first; `q` up to 200 characters and 8 words, empty for every file;
+  `project` an id or slug of the user's project (another user's or an unknown one: `404`);
+  `session` a session id (another user's or an unknown one has none); `type` `image`, `video`,
+  `audio` or `other` (anything else: `400`); `since` an RFC 3339 time (at or after); `limit`
+  1–200, 50 by default; `next_cursor` as in the search. `from` of a hit is `user` or `agent`. It counts as a search toward the limits of §20 (`429
+  search_limit`, `503 busy`).
 - `POST /api/push/subscribe` (body is `PushSubscription.toJSON()`: `{endpoint,
   expirationTime?, keys: {p256dh, auth}}`), `DELETE /api/push/subscribe {endpoint}`,
   `GET /api/push/vapid` → `{public_key}` (base64url of the uncompressed P-256 point; `null` if
@@ -3677,8 +3687,23 @@ resumed: …").
 "More" (⋯) holds, as far as each applies: on a phone where the session runs (above),
 and "Retry" for a failed one; Schedules (not for a room, §16), Move to project… (not for
 an archived session or a room), "Folder rules" (a link to the rules screen of the session's
-folder, §6), Restart session (as in the row's menu; a refusal "Not restarted: …"); with none of
+folder, §6), Restart session (as in the row's menu; a refusal "Not restarted: …"); since 0.392
+(not for a room) "Files in this session" (the search page's files of this session, §15,
+`#/search?files=1&session=<id>`); with none of
 them, and in the service session, there is no "More".
+
+**Long answers folded** (since 0.392). Settings → Appearance → "Long answers": Whole (the default)
+or Folded, kept on this device (`localStorage` `hqc.look`, `foldAnswers`), not on the user: a
+phone's narrow feed wants it where a computer's may not. Folded, an `agent.message` of the agent
+(not a `runtime` one, not the text being written) whose text is at least 1.5 times the folded
+height (10 em, about seven lines) shows only that height, fading out at its foot, with "Show
+more" under it; a tap on the folded text (not on a link or a button, and not ending a selection)
+or "Show more" opens it, and "Show less" folds it again. Opened while the feed holds its bottom,
+the answer keeps its start on screen, as any block a press opens (above). The newest stored answer
+of the session never folds: it is the one being read; nor does one shown whole as the newest
+when a newer one comes (an interim text of a turn of several steps too), until the chat is opened
+again. A text grows or shrinks with the window and is measured again. A jump to a quote (§6) inside a folded answer
+opens it first; a search hit's jump to one scrolls to its folded head.
 
 Since 0.389 a chat on a computer has the **map of the owner's messages**: the button "My messages"
 before "More" opens and closes a column under the header, at the right of the feed and the input,
@@ -4066,6 +4091,13 @@ with the thinking before it, and no run when it had none. A run whose last row i
 being written is running (its mark pulses), with calls or without; in the one-column look a stored
 run of thinking only is marked with the chevron of a thinking, not a call's state. In both looks
 nothing already drawn moves between a run and a block of its own as the feed grows.
+Hidden (since 0.392): no thinking, stored or being written, is drawn, nor any trace of one: the
+calls before and after it are one run, as if it were not there, and a run is never a run of
+thinking only. **[decision]** No trace rather than a faint line: the owner hides thinking to
+scroll and search past it, and a line per thinking keeps most of the scrolling; that the agent
+thinks now is told by the activity row above the input (its state and tokens per second, §6),
+not by the feed. A thinking tagged narration is the agent's text (§8.1) and stays; a reaction to
+a thinking stays a line of the feed whose jump finds nothing to open.
 Since 0.329 the calls of the agent's task tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
 `TaskList`, `TaskGet`) are not rows of a run: they end the run, and the ones that follow each other
 (only results and hidden events between) are one block of their own, in the subagent's history too.
@@ -10818,6 +10850,35 @@ it finds commands, their output and word forms and puts the best match first:
   the chat loads its newest page and then the older pages down to the hit (§6) and, once the
   event is there, renders the feed from the block that holds it if it did not and scrolls the block that holds it (the last block starting at or before `seq`) to the middle
   and marks it.
+- **Files** (since 0.392; `crates/hqc-hub/src/files.rs`, `GET /api/files`, §6). The images,
+  videos, audio and other files of the owner's sessions, a search apart from the text's, since
+  the index has no attachments (above). A file is an artifact an event carries: an `attachment`
+  (an agent's `hqc_attach`, a publication; not a background task's output, a `kind: text` file
+  named `<task_id>.output`, which the feed draws in the task's line), the `artifact_ids` of a
+  `user.message` (not one taken back) or of a `peer.message` (not a room's input to its agent,
+  which the room has); each event that carries a file is a hit of its own, its files in their
+  order. Whose: as above, the owner's sessions without the workers' service sessions, archived ones
+  marked. Matching: each word of the query (split at spaces, at most 8) is a piece of the file's
+  name or of its caption — an `attachment`'s `caption`, else the text of the message it came
+  with — ignoring case, `%` and `_` being letters; an empty query finds every file. Type: `image`
+  (kind `image` or a type `image/*`), `video` (`video/*`), `audio` (`audio/*`), `other` (the
+  rest). Newest first, by the event's time, then the session and `seq` (a fork's copy keeps both
+  its source's time and `seq`, so a page boundary neither repeats nor skips a file). A hit
+  carries the file (`artifact_id`, `name`, `kind`, `mime`, `size`), the session (`address`,
+  `title`, `archived`), the event (`seq`, `ts`, `from`) and the caption on one line, cut at 300 characters. Migration `0088` adds
+  `events_files`, a partial index of the events that carry files (`(session_id, seq)`, the
+  query's predicate repeated), so the files of every session are read without the rest of
+  `events`. Cost: a search's (§20), under the same `statement_timeout`. The client: the search
+  page's "Files" chip after the kinds turns the page to the files (`files=1` in its address, with
+  `type=` and `session=`); its filters are the type — Any type, Images, Videos, Audio, Other —,
+  the project and the time, the field searches names and captions ("Search files by name and
+  caption") and asks from the first character (none: the newest files), 300 ms after typing, 60
+  files a page, "More files" for the next. A file is a row: an image's thumbnail (drawn near the
+  viewport, as the feed's) or its extension in a tile, the name, the caption, "<session> ·
+  <project> · you|agent · <size>" (without the session and project within one session), and the
+  time; it opens `#/s/<session>?seq=<seq>`, the chat at the message it came with, as a search
+  hit does. With `session=` a chip "In <title>" with × stands above the files, and × drops it. The
+  chat's "More" opens the files of its session (§6).
 
 ## 16. Notifications and hub cron
 
@@ -11924,6 +11985,16 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.391 → 0.392 (thinking hidden, long answers folded, the sessions' files)
+Owner's request, chiefly for the Android app, which wraps this client. (1) §3 User, §6: a third
+thinking look, Hidden: no thinking in the feed and no trace of it, the calls around it one run;
+migration `0087` widens the check of `users.thinking`. (2) §6: long answers folded to their first
+lines on this device (Settings → Appearance → Long answers), the newest answer and one already
+shown whole open, a tap or "Show more" to read one. (3) §6, §15: `GET /api/files` and the search
+page's "Files": the images, videos and files of the owner's sessions or of one, by name and
+caption, type, project and time, newest first, each opening its message; "Files in this session"
+in the chat's "More"; migration `0088` (index `events_files`).
+
 ### 0.390 → 0.391 (the subagents a background subagent waits for)
 §8.1, §10.1: a subagent the CLI runs in the foreground (`is_backgrounded: false`) stopped counting at
 the main turn's `result`, also when a background subagent had started it and waited for it: at the

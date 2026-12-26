@@ -31,6 +31,7 @@ pub mod delivery;
 pub mod error;
 pub mod events;
 pub mod fcm;
+pub mod files;
 pub mod fork;
 pub mod icons;
 pub mod leftovers;
@@ -130,6 +131,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/sessions/{id}/events", get(api::session_events))
         .route("/api/sessions/{id}/own_messages", get(api::own_messages))
         .route("/api/search", get(api::search))
+        .route("/api/files", get(files::files))
         .route("/api/sessions/{id}/input", post(api::input))
         .route("/api/sessions/{id}/stop", post(api::stop))
         .route("/api/sessions/{id}/background", post(api::background))

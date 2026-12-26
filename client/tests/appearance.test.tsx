@@ -651,7 +651,7 @@ it('Settings are sections in the column: Appearance first, one section beside th
 it('picks the app theme on the Settings page: a light tile applies at once and goes to the hub', async () => {
   location.hash = '#/settings';
   await until('theme tiles', () => $$('.theme-group .base-pick').length === 6);
-  expect($$('.settings-page .setting-label').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking']);
+  expect($$('.settings-page .setting-label').map((h) => h.textContent)).toEqual(['Theme', 'Look', 'Thinking', 'Long answers']);
   expect($$('.theme-group-label').map((l) => l.textContent)).toEqual(['Dark', 'Light']);
   expect($('.base-pick[aria-pressed=true]')!.textContent).toBe('Warm');
   button('Graphite', '[aria-label="Light themes"]')!.click();

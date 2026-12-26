@@ -148,6 +148,9 @@ export interface ChatActions {
   answerDrafts?: Pick<AppState, 'answerDraft' | 'setAnswerDraft'>;
   /** How the feed draws the agent's thinking (SPEC 0.295), the user's setting. */
   thinking: FeedThinking;
+  /** Long answers folded to their first lines (SPEC 0.392), the device's setting: `newest` is the
+   *  `seq` of the newest answer, which stays open. Absent: every answer whole. */
+  collapse?: { newest?: number };
   approve(requestId: string, optionId: string, message?: string): Promise<void>;
   /** `action`: the person's choice on an MCP server's request. */
   answer(requestId: string, answers: Record<string, ClarifyAnswer>, action?: ClarifyAction): Promise<void>;
@@ -1616,9 +1619,43 @@ function costShare(p: Usage): string | undefined {
   return `${Math.round((most / total) * 100)}% - ${name}`;
 }
 
+/** The height of a folded answer's text in `em`, as `.text-fold` clamps it (styles.css). */
+const FOLD_EM = 10;
+/** A long answer folds when its text is this many times the height of the folded one at least:
+ *  folding away a line or two saves nothing. */
+const FOLD_WORTH = 1.5;
+
+/** Folding a long answer (SPEC 0.392): `article` holds the message, whose `.text` is clamped by
+ *  CSS while `folded`; `long` while its whole text is `FOLD_WORTH` times the clamp at least,
+ *  measured again as its size changes. An answer shown whole as the newest stays whole when a
+ *  newer one comes: it may be being read. */
+function useFold(article: { current: HTMLElement | null }, seq: number | undefined, c: ChatActions['collapse']) {
+  const shownWhole = useRef(false);
+  if (c && seq !== undefined && seq === c.newest) shownWhole.current = true;
+  const may = !!c && seq !== undefined && !shownWhole.current;
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(true);
+  useLayoutEffect(() => {
+    const el = article.current?.querySelector<HTMLElement>(':scope > .text');
+    if (!may || open || !el) return;
+    const measure = () => {
+      const em = parseFloat(getComputedStyle(el).fontSize) || 16;
+      setLong(el.scrollHeight >= em * FOLD_EM * FOLD_WORTH);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'function') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [may, open, seq]);
+  return { may, folded: may && long && !open, opened: may && long && open, setOpen };
+}
+
 function AgentMessage({ event, usage, actions }: { event: EventOf<'agent.message'>; usage?: EventOf<'usage'>; actions: ChatActions }) {
   // An interrupt cut it off: muted, marked after its time.
   const interrupted = event.payload.interrupted;
+  const article = useRef<HTMLElement>(null);
+  const fold = useFold(article, event.seq, actions.collapse);
   // At the bottom right: the end of the usage line when there is one, else of the text.
   const buttons = (
     <MessageButtons tail={!usage}>
@@ -1627,12 +1664,34 @@ function AgentMessage({ event, usage, actions }: { event: EventOf<'agent.message
   );
   return (
     <article
-      class={`msg-agent ${event.payload.final ? 'msg-final' : 'msg-interim'}${interrupted ? ' msg-interrupted' : ''}`}
+      ref={article}
+      class={`msg-agent ${event.payload.final ? 'msg-final' : 'msg-interim'}${interrupted ? ' msg-interrupted' : ''}${fold.folded ? ' is-folded' : ''}`}
       // A piece of its text takes a reaction where the chat has an input (reactions.ts).
       data-rx-seq={reactable(actions, event.seq)}
+      // A tap on the folded text opens it, unless it follows a link or ends a selection.
+      onClick={
+        fold.folded
+          ? (e) => {
+              const t = e.target as HTMLElement;
+              if (t.closest('a, button') || !t.closest('.text') || String(window.getSelection?.() ?? '')) return;
+              fold.setOpen(true);
+            }
+          : undefined
+      }
     >
       <MessageTime ts={event.ts}>{interrupted && <span class="interrupted"> · interrupted</span>}</MessageTime>
-      <Markdown class="text" text={event.payload.text} tail={usage ? undefined : buttons} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
+      <Markdown
+        class={`text${fold.folded ? ' text-fold' : ''}`}
+        text={event.payload.text}
+        tail={usage ? undefined : buttons}
+        marks={ownMarks(actions, event.seq)}
+        rxText={event.seq}
+      />
+      {(fold.folded || fold.opened) && (
+        <button type="button" class="msg-more" aria-expanded={fold.opened} onClick={() => fold.setOpen(!fold.opened)}>
+          {fold.opened ? 'Show less' : 'Show more'}
+        </button>
+      )}
       {usage && (
         <div class="meta">
           <span class="usage">

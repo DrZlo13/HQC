@@ -154,8 +154,19 @@ pub async fn capped(
     owner: Uuid,
     q: &Query,
 ) -> Result<SearchPage, SearchError> {
+    let _permit = admit(app, owner, q.fuzzy)?;
+    search(&app.db, owner, q).await
+}
+
+/// A search's place among those running on the hub, once the owner's searches per minute (and
+/// fuzzy ones, for a `fuzzy` search) have room for it (SPEC §20); also of `GET /api/files`.
+pub fn admit(
+    app: &crate::app::AppState,
+    owner: Uuid,
+    fuzzy: bool,
+) -> Result<tokio::sync::OwnedSemaphorePermit, SearchError> {
     let limits = &app.config.limits;
-    let _permit = app
+    let permit = app
         .searches
         .clone()
         .try_acquire_owned()
@@ -163,7 +174,7 @@ pub async fn capped(
     let minute = chrono::TimeDelta::minutes(1);
     let now = Utc::now();
     let key = owner.to_string();
-    if q.fuzzy {
+    if fuzzy {
         let max = limits.fuzzy_searches_per_owner_min as u64;
         if !app
             .budget
@@ -180,7 +191,7 @@ pub async fn capped(
             "at most {max} searches a minute; wait a little"
         )));
     }
-    search(&app.db, owner, q).await
+    Ok(permit)
 }
 
 #[derive(sqlx::FromRow)]
@@ -294,7 +305,7 @@ pub async fn search(db: &PgPool, owner: Uuid, q: &Query) -> Result<SearchPage, S
 const TIMED_OUT: &str = "57014";
 
 /// A transaction whose each statement runs under the search's `statement_timeout`.
-async fn begin(db: &PgPool) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+pub(crate) async fn begin(db: &PgPool) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(format!("{}ms", TIMEOUT.as_millis()))
@@ -303,7 +314,7 @@ async fn begin(db: &PgPool) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Pos
     Ok(tx)
 }
 
-fn refused(e: sqlx::Error) -> SearchError {
+pub(crate) fn refused(e: sqlx::Error) -> SearchError {
     match &e {
         sqlx::Error::Database(d) if d.code().as_deref() == Some(TIMED_OUT) => {
             SearchError::Invalid(format!(
@@ -854,7 +865,7 @@ pub async fn project_of(db: &PgPool, owner: Uuid, p: &str) -> sqlx::Result<Optio
 }
 
 /// The cursor is the offset of the next page, opaque to clients.
-fn parse_cursor(c: &str) -> Result<u32, SearchError> {
+pub(crate) fn parse_cursor(c: &str) -> Result<u32, SearchError> {
     c.parse()
         .map_err(|_| SearchError::Invalid("the cursor is not one this search returned".into()))
 }

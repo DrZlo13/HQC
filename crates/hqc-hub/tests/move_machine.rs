@@ -1936,6 +1936,53 @@ async fn a_session_archived_during_the_move_ends_it_after_the_drop() {
     hub.finish().await;
 }
 
+/// A move that ends while `GET /api/sessions/{id}` is being answered, after the session's row was
+/// read: the answer is not the old worker with no `move`, which a caller that waits for the end of
+/// the move would take for its result.
+#[tokio::test]
+async fn a_read_a_move_ends_under_does_not_show_the_old_worker_without_the_move() {
+    let hub = TestHub::start().await;
+    let mut f = fleet(&hub, |_| {}).await;
+    let sid = f.sid.clone();
+    let (st, v) = f.start(&hub, DEST).await;
+    assert_eq!(st, 202, "{v}");
+    // The test holds a table that the row's query does not read and the next one does: the
+    // answer waits between the two. The move does not go on before the workers are pumped.
+    let db = hub.app.db.clone();
+    let mut held = db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE session_mutes")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let pid = backend(&mut held).await;
+    let path = format!("/api/sessions/{sid}");
+    let mut read = Box::pin(hub.get(&path));
+    let tick = Duration::from_millis(20);
+    loop {
+        tokio::select! {
+            r = &mut read => panic!("the read did not wait for the table: {r:?}"),
+            () = tokio::time::sleep(tick) => if behind(&db, pid).await >= 1 { break; }
+        }
+    }
+    let ended = f.pump(&hub, async {
+        while !hqc_hub::transfers::moves(&hub.app).is_empty() {
+            tokio::time::sleep(tick).await;
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(20), ended)
+        .await
+        .expect("the move did not end");
+    held.commit().await.unwrap();
+    let (st, v) = read.await;
+    assert_eq!(st, 200, "{v}");
+    let b = f.worker_b(&hub).await;
+    assert!(!v["move"].is_null() || v["worker_id"] == b.as_str(), "{v}");
+    let (_, v) = hub.get(&path).await;
+    assert!(v["move"].is_null(), "{v}");
+    assert_eq!(v["worker_id"], b.as_str());
+    hub.finish().await;
+}
+
 /// A switch the database refuses at its commit makes nothing on the new worker: the project and
 /// the folder it would land in are written in the same transaction.
 #[tokio::test]

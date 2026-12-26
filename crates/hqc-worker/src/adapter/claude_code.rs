@@ -152,6 +152,28 @@ const TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// `hqc_attach` and `hqc_publish`, as the hqc chat expects.
 const ARTIFACT_OFF_ENV: &str = "CLAUDE_CODE_DISABLE_ARTIFACT";
 
+/// The variable whose names the CLI puts in the beta header of its API requests, fixed at its
+/// start.
+const BETAS_ENV: &str = "ANTHROPIC_BETAS";
+
+/// The variable whose JSON the CLI puts over the body of each API request, read anew for
+/// every one.
+const EXTRA_BODY_ENV: &str = "CLAUDE_CODE_EXTRA_BODY";
+
+/// The beta without which the API refuses `thinking.display: "titles"`.
+const TITLES_BETA: &str = "thinking-display-titles-2026-12-01";
+
+/// Whether the process of this start may show the thinking as live titles: it then carries
+/// [`TITLES_BETA`] from the start, and [`Core`] switches the request body by the model. Not
+/// with a provider, whose endpoint may not know the beta, and not where the environment sets
+/// either variable: the owner's own value stays.
+fn may_show_titles(spec: &StartSpec) -> bool {
+    spec.provider.is_none()
+        && !spec.environment.process_env().iter().any(|(k, _)| {
+            crate::sys::same_var(k, BETAS_ENV) || crate::sys::same_var(k, EXTRA_BODY_ENV)
+        })
+}
+
 /// Variables of the worker's own environment besides every `ANTHROPIC_*` one that a session with
 /// a provider does not get (SPEC §8.1): the CLI would send these credentials to the provider's
 /// endpoint, which since 0.370 is any URL the hub names (the subscription's OAuth tokens, the
@@ -927,7 +949,10 @@ impl ClaudeCodeAdapter {
 
     /// The CLI command line (SPEC §8.1). Besides the protocol flags:
     /// - `--thinking-display summarized`, as the VS Code extension passes it: without it the
-    ///   thinking blocks of newer models (opus 5.5 on 2.1.312) come with empty text;
+    ///   thinking blocks of newer models (opus 5.5 on 2.1.312) come with empty text. Where the
+    ///   start may show titles ([`may_show_titles`]), `--settings` also sets [`BETAS_ENV`] to
+    ///   [`TITLES_BETA`], over the user's settings file, which could otherwise drop it: the CLI
+    ///   has no flag for the `titles` display, so [`Core`] asks for it in the request body;
     /// - `--setting-sources user,local` and `--permission-mode` (the ask mode, `auto` or
     ///   `bypassPermissions`, T38; with `[permissions] allow_all` also `--allow-dangerously-skip-permissions`, so that a switch to `allow_all` takes): a
     ///   repository's own `.claude/settings.json` (hooks, `defaultMode`) is not applied;
@@ -1071,6 +1096,9 @@ impl ClaudeCodeAdapter {
             args.extend(disallowed);
         }
         let mut settings = spec.environment.permissions.settings();
+        if may_show_titles(spec) {
+            settings["env"] = serde_json::json!({ BETAS_ENV: TITLES_BETA });
+        }
         if decider {
             settings["enabledPlugins"] = plugins_off(
                 self.opts.config_dir.as_deref(),
@@ -1493,11 +1521,13 @@ impl ClaudeCodeAdapter {
             .with_new_conversation(launch.new_conversation())
             .with_resumed_cron(cron_jobs)
             .with_resumed_tasks(tasks)
+            .with_titles(may_show_titles(spec))
             .with_long_run_note(self.opts.long_run_note);
         if let Some(rules) = &spec.folder_rules {
             core = core.with_folder(rules.clone(), spec.workspace.clone());
         }
-        let initialize = core.initialize();
+        let mut first = vec![core.initialize()];
+        first.extend(core.ask_model());
         let resumed_live = core.resumed_live();
         let core = Arc::new(Mutex::new(core));
         let goals = tokio::sync::Mutex::new(rate::GoalTail::start(transcript.clone()).await);
@@ -1585,9 +1615,10 @@ impl ClaudeCodeAdapter {
             anyhow::bail!("claude exited right after start ({info}): {}", tail.trim());
         }
         let _ = proc.started.send(true);
-        // The first line of its stdin, before any input can come (SPEC §8.1): the CLI takes
-        // `initialize` only before the first user message.
-        let init = proc.io.run(vec![initialize]).await;
+        // The first lines of its stdin, before any input can come (SPEC §8.1): the CLI takes
+        // `initialize` only before the first user message, and its first API request has the
+        // thinking display of the model `ask_model` learns.
+        let init = proc.io.run(first).await;
         self.proc = Some(proc);
         init?;
         if generated {

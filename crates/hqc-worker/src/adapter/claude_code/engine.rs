@@ -154,6 +154,11 @@
 //!   is taken, carried into the next turn or not taken by its last `command_lifecycle` (SPEC
 //!   §17.2); a carried input `cancelled` after the `result` ends the turn it was carried
 //!   into; a carried local command is taken by its own `result`;
+//! - the main model, from the CLI's answer to our `get_settings` ([`Core::ask_model`]), `system`
+//!   `init`, the answer to our `set_model` or a switch the CLI made itself, where the process
+//!   may show titles ([`Core::with_titles`]) → `apply_flag_settings` on stdin when the wanted
+//!   thinking display changes: live titles for the models of [`titles_model`], the CLI's own
+//!   `summarized` for every other;
 //! - `system` `init` → the model, and [`AdapterEvent::Commands`] when the commands differ
 //!   from what this process reported (the CLI sends `init` before every turn): those of the
 //!   CLI's answer to our `initialize` or of its latest `system` `commands_changed`, with
@@ -193,7 +198,9 @@
 //!   on every success of our `set_permission_mode`;
 //! - an `error` answer to our latest `set_model` → `system model_not_switched` with the reason
 //!   and the model the CLI kept, and [`AdapterEvent::ModelKept`]; the other answers to our
-//!   `set_model`, and those to `background_tasks` and `stop_task`, are only logged;
+//!   `set_model` are logged, and a `success` may switch the thinking display
+//!   ([`Core::titles_for`]); those to `background_tasks` and `stop_task` are only logged, as is
+//!   an `error` answer to our `get_settings` or `apply_flag_settings`;
 //! - the other `control_response` lines, the CLI's echo of ours, are skipped.
 //!
 //! U+0000 in any text taken from the CLI (binary tool output) becomes U+FFFD ([`text`],
@@ -358,6 +365,8 @@ pub const SYNTHETIC_MODEL: &str = "<synthetic>";
 pub const NO_CONTENT: &str = "(no content)";
 /// `request_id` prefix of our `initialize` control request.
 const INIT_REQUEST: &str = "hqc-init-";
+/// `request_id` prefix of our `get_settings` control request ([`Core::ask_model`]).
+const SETTINGS_REQUEST: &str = "hqc-settings-";
 /// `message.stop_reason` of the CLI's own reply to a model refusal (2.1.312, stream-json and
 /// transcript alike): `agent.message` with `refusal: true`.
 pub const REFUSAL: &str = "refusal";
@@ -365,6 +374,11 @@ pub const REFUSAL: &str = "refusal";
 const MODE_REQUEST: &str = "hqc-mode-";
 /// `request_id` prefix of our `set_model` control requests.
 const MODEL_REQUEST: &str = "hqc-model-";
+/// `request_id` prefix of our `apply_flag_settings` control requests for the thinking display
+/// ([`Core::titles_for`]).
+const TITLES_REQUEST: &str = "hqc-titles-";
+/// The [`super::EXTRA_BODY_ENV`] that asks the API for live titles of the thinking.
+const TITLES_BODY: &str = r#"{"thinking":{"type":"adaptive","display":"titles"}}"#;
 /// `request_id` prefix of our `background_tasks` control requests.
 const BACKGROUND_REQUEST: &str = "hqc-background-";
 /// `request_id` prefix of our `cancel_async_message` control requests.
@@ -379,6 +393,23 @@ const STOP_TASK_REQUEST: &str = "hqc-stop-task-";
 const INTERRUPT_REQUEST: &str = "hqc-interrupt-";
 /// `patch.status` of a `task_updated` that ends a foreground call ([`Core::foreground`]).
 const CALL_ENDED: [&str; 3] = ["completed", "failed", "killed"];
+
+/// Whether `model` sends a summarized thinking only when it is over and so is shown its live
+/// titles; the name may carry `[1m]` or a cloud prefix.
+fn titles_model(model: &str) -> bool {
+    model.contains("claude-opus-5-6") || model.contains("claude-sonnet-5-6")
+}
+
+/// The thinking display of the process ([`Core::titles_for`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Titles {
+    /// It started without the beta: the API would refuse every request that asks for titles.
+    Unavailable,
+    /// The request body is the CLI's own.
+    Off,
+    /// The request body asks for titles.
+    On,
+}
 
 // Mostly `Emit`, like `AdapterEvent` itself; boxing would only add an allocation.
 #[allow(clippy::large_enum_variant)]
@@ -648,6 +679,7 @@ pub struct Core {
     /// hqc's allow rules of the session's workspace and its path (T48); `None` without one.
     folder: Option<(FolderRules, std::path::PathBuf)>,
     model: Option<String>,
+    titles: Titles,
     /// `request_id` of the latest `set_model` sent ([`Core::set_model`]), and its model.
     model_request: Option<String>,
     model_requested: Option<String>,
@@ -825,6 +857,7 @@ impl Core {
             policy: Arc::default(),
             folder: None,
             model: None,
+            titles: Titles::Unavailable,
             model_request: None,
             model_requested: None,
             model_noticed: None,
@@ -900,6 +933,17 @@ impl Core {
     /// `total_cost_usd` and `modelUsage` from there, checked on 2.1.308, T27).
     pub fn with_cost_baseline(mut self, state: Option<CostState>) -> Self {
         self.cost_base = state;
+        self
+    }
+
+    /// The process started with the beta of the titles display (`may`), so its request body
+    /// may be switched to it.
+    pub fn with_titles(mut self, may: bool) -> Self {
+        self.titles = if may {
+            Titles::Off
+        } else {
+            Titles::Unavailable
+        };
         self
     }
 
@@ -1280,6 +1324,20 @@ impl Core {
         }))
     }
 
+    /// `control_request` `get_settings`, written right after `initialize` where the process may
+    /// show titles: its answer names the main model (`applied.model`) before the first input is
+    /// taken. `system` `init` is too late: the CLI builds the process's first API request some
+    /// 20 ms after it, without waiting for a switch written on it (2.1.354).
+    pub fn ask_model(&self) -> Option<Action> {
+        (self.titles != Titles::Unavailable).then(|| {
+            Action::Write(json!({
+                "type": "control_request",
+                "request_id": format!("{SETTINGS_REQUEST}{}", Uuid::now_v7()),
+                "request": {"subtype": "get_settings"},
+            }))
+        })
+    }
+
     /// `control_request` `interrupt` for the running turn, also one the CLI started by
     /// itself, with the turn's number and the request's id ([`Core::interrupt_answered`]);
     /// `None` if no turn runs. Plain, without `cancel_queued`: that one also dequeues the CLI's
@@ -1368,6 +1426,36 @@ impl Core {
             "request_id": id,
             "request": {"subtype": "set_model", "model": model},
         }))
+    }
+
+    /// Switch the thinking display to the one for the main model `model`, when it differs
+    /// from the current one: `control_request {subtype: apply_flag_settings}` sets or empties
+    /// [`super::EXTRA_BODY_ENV`] in the running process.
+    fn titles_for(&mut self, model: &str) -> Option<Action> {
+        let (want, body) = if titles_model(model) {
+            (Titles::On, TITLES_BODY)
+        } else {
+            (Titles::Off, "")
+        };
+        if self.titles == Titles::Unavailable || self.titles == want {
+            return None;
+        }
+        self.titles = want;
+        Some(Action::Write(json!({
+            "type": "control_request",
+            "request_id": format!("{TITLES_REQUEST}{}", Uuid::now_v7()),
+            "request": {
+                "subtype": "apply_flag_settings",
+                "settings": {"env": {super::EXTRA_BODY_ENV: body}},
+            },
+        })))
+    }
+
+    /// The main agent runs on `model` from now on: the model of this turn's `usage`, and the
+    /// thinking display follows it ([`Core::titles_for`]).
+    fn runs_on(&mut self, model: &str) -> Option<Action> {
+        self.model = Some(model.to_owned());
+        self.titles_for(model)
     }
 
     /// Move the foreground Bash call or subagent of tool call `call_id` to the background:
@@ -1757,7 +1845,8 @@ impl Core {
                             in_reply_to: None,
                         }));
                     }
-                    self.model = v["model"].as_str().map(str::to_owned);
+                    self.model = None;
+                    out.extend(v["model"].as_str().and_then(|m| self.runs_on(m)));
                     // The first `init` after `/clear` comes with the new conversation's id, the
                     // name of its transcript (`w1-clear`): the session goes on there.
                     let id = v["session_id"].as_str();
@@ -1984,28 +2073,26 @@ impl Core {
                     _ => vec![],
                 },
                 Some("model_fallback" | "model_consent_fallback") => {
-                    // The model of this turn's `usage` from now on.
-                    if let Some(m) = v["fallback_model"].as_str() {
-                        self.model = Some(m.to_owned());
-                    }
-                    vec![self.emit_system(MODEL_FALLBACK, switch_line(&v))]
+                    let titles = v["fallback_model"].as_str().and_then(|m| self.runs_on(m));
+                    let mut out = vec![self.emit_system(MODEL_FALLBACK, switch_line(&v))];
+                    out.extend(titles);
+                    out
                 }
                 Some("model_refusal_fallback") => {
                     // `scope` `session` (or none): the session's model is swapped; `local`:
                     // only a subagent's or a side question's answer came from it (2.1.312).
-                    if v["scope"] != "local" {
-                        if let Some(m) = v["fallback_model"].as_str() {
-                            self.model = Some(m.to_owned());
-                        }
-                    }
                     // A `local` one took back no record of the conversation: its uuids are a
                     // side question's or a subagent's.
-                    let mut out = if v["scope"] == "local" {
+                    let local = v["scope"] == "local";
+                    let mut out = if local {
                         vec![]
                     } else {
                         self.retract(&v["retracted_message_uuids"])
                     };
                     out.push(self.emit_system(MODEL_REFUSAL_FALLBACK, switch_line(&v)));
+                    if !local {
+                        out.extend(v["fallback_model"].as_str().and_then(|m| self.runs_on(m)));
+                    }
                     out
                 }
                 Some("model_refusal_no_fallback") => {
@@ -2047,11 +2134,14 @@ impl Core {
     }
 
     /// The CLI's answer to our `initialize` (its slash commands with their descriptions, its
-    /// models and account, or an error), `set_permission_mode`, `set_model` (a refusal of the
-    /// latest one is a line and the model kept, another answer logged), `background_tasks` or
-    /// `stop_task` (both logged), `side_question` (its answer, or why there is none, becomes a
-    /// [`AdapterEvent::SideAnswer`]), or `interrupt` (noted for [`Core::interrupt_answered`]);
-    /// every other `control_response`, the echo of one of ours, is skipped.
+    /// models and account, or an error), `get_settings` (the main model, which may switch the
+    /// thinking display; an error logged), `set_permission_mode`, `set_model` (a refusal of the
+    /// latest one is a line and the model kept, another answer logged; a success may switch the
+    /// thinking display, [`Core::titles_for`]), `apply_flag_settings` (an error logged),
+    /// `background_tasks` or `stop_task` (both logged), `side_question` (its answer, or why
+    /// there is none, becomes a [`AdapterEvent::SideAnswer`]), or `interrupt` (noted for
+    /// [`Core::interrupt_answered`]); every other `control_response`, the echo of one of ours,
+    /// is skipped.
     fn on_control_response(&mut self, v: &Value) -> Vec<Action> {
         let r = &v["response"];
         let id = r["request_id"].as_str().unwrap_or("");
@@ -2064,6 +2154,13 @@ impl Core {
             };
             self.listed = Some(list);
             return self.report_commands();
+        }
+        if id.starts_with(SETTINGS_REQUEST) {
+            let model = r["response"]["applied"]["model"].as_str();
+            if model.is_none() {
+                tracing::warn!(session_id = %self.session_id, error = %r["error"], "claude did not name its model");
+            }
+            return model.and_then(|m| self.titles_for(m)).into_iter().collect();
         }
         if id.starts_with(INTERRUPT_REQUEST) {
             self.interrupt_answers.insert(id.to_owned());
@@ -2119,10 +2216,17 @@ impl Core {
             }
             return vec![];
         }
+        if id.starts_with(TITLES_REQUEST) {
+            if r["subtype"] != "success" {
+                tracing::warn!(session_id = %self.session_id, error = %r["error"], "claude did not switch the thinking display");
+            }
+            return vec![];
+        }
         if id.starts_with(MODEL_REQUEST) {
             if r["subtype"] == "success" {
-                tracing::info!(session_id = %self.session_id, model = ?r["response"]["model"].as_str(), "model switched");
-                return vec![];
+                let model = r["response"]["model"].as_str();
+                tracing::info!(session_id = %self.session_id, model = ?model, "model switched");
+                return model.and_then(|m| self.titles_for(m)).into_iter().collect();
             }
             tracing::warn!(session_id = %self.session_id, error = %r["error"], "claude refused the model switch");
             // A refusal of a switch the user made again since: the model it names is not the
@@ -4273,7 +4377,7 @@ impl Core {
     /// The CLI refused the model asked for (`asked`, when it says) and runs on `kept`
     /// (`system/informational` with `model_restriction`, 2.1.325): `system model_not_switched`
     /// with `kept` and [`AdapterEvent::ModelKept`], as for a refused `set_model`, so the
-    /// session's model is the one that answers; the model of this turn's `usage` from now on.
+    /// session's model is the one that answers ([`Core::runs_on`]).
     /// A line `at: switch` about a model other than the latest `set_model`'s is about an
     /// earlier pick, and its `kept` may be outdated ("a later switch can outdate it"): only
     /// logged. One of the latest `set_model`'s comes before that request's `restricted_by_org`
@@ -4298,8 +4402,8 @@ impl Core {
             }
             None => format!("Model not switched. The agent runs on {kept}"),
         };
-        self.model = Some(kept.clone());
-        vec![
+        let titles = self.runs_on(&kept);
+        let mut out = vec![
             self.emit_new(EventKind::System {
                 level: None,
                 text: t,
@@ -4316,7 +4420,9 @@ impl Core {
                 shared_secret: None,
             }),
             Action::Emit(AdapterEvent::ModelKept(kept)),
-        ]
+        ];
+        out.extend(titles);
+        out
     }
 
     fn emit_event(&self, kind: EventKind) -> Event {

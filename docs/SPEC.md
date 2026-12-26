@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.394, 2026-12-27. Status: the architecture agreed after six reviews and a survey of
+Version 0.395, 2026-12-27. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7087,7 +7087,38 @@ stream-json and in the transcript under the same `uuid` (checked live on 2.1.312
 The flag is not in `--help` (`choices: summarized, omitted, highlights`); the binaries of
 2.1.233, 2.1.277 and 2.1.312 have it. The worker passes it without a version check, and the CLI
 refuses an option it does not know (`error: unknown option`, 2.1.312), so a CLI that drops the
-flag fails every session start. With summarized thinking the API may return the prose the model
+flag fails every session start. Opus 5.6 and Sonnet 5.6 send a summarized thinking only when it is
+over, a minute or more after it began, so since 0.395 their thinking is shown as live titles
+instead: `thinking: {"type": "adaptive", "display": "titles"}` with the beta header
+`thinking-display-titles-2026-12-01`, a short line every few seconds, each a `thinking_delta` that
+ends in a newline, and no summary after them. The CLI has no flag for it. It fixes the beta header
+at its start, so every process gets the beta as `ANTHROPIC_BETAS` in the `env` of `--settings` (over
+the user's settings file, which could drop it); the header alone changes nothing. It reads
+`CLAUDE_CODE_EXTRA_BODY`, JSON laid over the body of each request that has `thinking`, anew every
+time: while the main model is one of the two, the adapter has it set with `control_request
+{subtype: apply_flag_settings, settings: {env: …}}`, and it empties it when the model becomes
+another, which keeps the summarized text; the rules of `--settings` stay (checked on 2.1.354). The
+main model is learned before the first input, from the answer to a `control_request {subtype:
+get_settings}` written right after `initialize` (its `applied.model` is the full name, also for a
+session without a model of its own or with an alias). `system init` is too late for that: the CLI
+builds the process's first request some 20 ms after it and does not wait for the switch, which then
+missed it in 29 of 40 starts, and in none of 35 with `get_settings`. Later it follows `init`, the
+answer to a `set_model`, `model_fallback`, `model_consent_fallback`, a `model_refusal_fallback` that
+is not `local`, and a `model_restriction`. Its limits:
+- a switch the CLI makes itself in the middle of a turn may be a request ahead of the adapter's, and
+  that request still asks for titles; Opus 4.8 and Opus 5, which answer for Opus 5.6 after a refusal,
+  accept them;
+- the body is the process's, so a session on one of the two models has titles for its subagents on
+  other models too, and a subagent on a model without adaptive thinking (Haiku 4.5) is refused with
+  400;
+- a gateway in front of the API that does not know `titles` refuses every such request with 400. An
+  environment (§14) whose `env` sets either variable keeps its own value and gets no titles
+  (`ANTHROPIC_BETAS = ""` is enough); neither does a session on a provider;
+- the agent's commands inherit both variables, so a `claude` started from one shows titles as well;
+- the prose the model writes between tool calls and the API returns as a `narration` block (below)
+  is one title too.
+
+With summarized thinking the API may return the prose the model
 wrote to the user between tool calls not as a `text` block but as a `thinking` block whose
 `signature` carries the block kind `narration`: the signature is base64 of a protobuf message,
 the kind is its field 2 → 1 → 8 as a UTF-8 string (the last occurrence of a field wins), and an
@@ -8165,7 +8196,8 @@ is reported, also of the mode the session already had (since 0.43).
 
 Model (since 0.74). `agent.model` goes to `--model`; `session.model` for a running process is
 `{"type": "control_request", "request_id": "hqc-model-<uuid>", "request": {"subtype":
-"set_model", "model": "<name>"}}`, whose `success` answer is only logged. Checked live on 2.1.312
+"set_model", "model": "<name>"}}`, whose `success` answer is logged and may switch the thinking
+display (above). Checked live on 2.1.312
 with haiku: the CLI answers `success` with the full model name at once, also during a Bash call,
 and the next model call of the same turn already uses the new model (the turn's `modelUsage` has
 both). Since 0.179 an `error` answer (2.1.312, read in the CLI's code: `error`, `error_code`
@@ -11927,6 +11959,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.394 → 0.395 (live titles of the thinking on Opus 5.6 and Sonnet 5.6)
+§8.1: these models send the summary of a thinking only when it is over, so for a minute or more the
+chat had a count of tokens and nothing else. The adapter now asks the API for `titles`: a short line
+every few seconds says what the model works on. The price: the text of the thinking does not come at
+all on these models, and a longer note the agent writes between two tool calls is cut to one line
+(about half of its messages between calls: 1537 of 3098 in three days of sessions on Opus 5.6). The
+answer at the end of a turn is whole. Every other model keeps the summarized text. Worker only.
+
 ### 0.391 → 0.394 (the row above the input says what the agent does)
 §17.1: the main agent's row named a running shell command by its first line, which in a script is
 often a variable or a `cd` ("Command: B=/private/tmp/…"), while the agent had said in the call's

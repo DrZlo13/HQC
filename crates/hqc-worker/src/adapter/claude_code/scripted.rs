@@ -3,8 +3,8 @@
 //! `control_request` waits for one more stdin line (the answer), like the real CLI. After
 //! the script it stays "running" until signalled (a signal it [`ScriptedClaude::ignoring`]
 //! is recorded and survived). Every stdin line, command and signal is recorded; a
-//! `control_request` `initialize` is no prompt or answer, like the real CLI's handshake, and is
-//! recorded apart ([`ScriptedClaude::initialize`]). It answers no `interrupt` unless
+//! `control_request` `initialize` or `get_settings` is no prompt or answer, like the real CLI's
+//! handshake, and is recorded apart ([`ScriptedClaude::handshake`]). It answers no `interrupt` unless
 //! [`ScriptedClaude::answering_interrupts`], no `cancel_async_message` unless
 //! [`ScriptedClaude::answering_cancels`], and exits at the end of its stdin only if
 //! [`ScriptedClaude::exiting_on_eof`].
@@ -21,8 +21,9 @@ use super::process::{CommandSpec, ExitInfo, Sig, Spawned, Spawner};
 #[derive(Default)]
 struct State {
     stdin: Vec<Value>,
-    /// Each `initialize` request with the number of [`State::stdin`] lines before it.
-    initialize: Vec<(usize, Value)>,
+    /// Each `initialize` and `get_settings` request with the number of [`State::stdin`] lines
+    /// before it.
+    handshake: Vec<(usize, Value)>,
     commands: Vec<CommandSpec>,
     signals: Vec<Sig>,
 }
@@ -35,7 +36,7 @@ struct Answers {
     cancels: Option<bool>,
 }
 
-/// Reads stdin up to the next line that is not an `initialize` request and records what it
+/// Reads stdin up to the next line that is not a request of the handshake and records what it
 /// read, answering an `interrupt` or a `cancel_async_message` on `out` as `answer` says; `None`
 /// at EOF.
 async fn next_line(
@@ -54,9 +55,14 @@ async fn next_line(
         };
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            if v["type"] == "control_request" && v["request"]["subtype"] == "initialize" {
+            if v["type"] == "control_request"
+                && matches!(
+                    v["request"]["subtype"].as_str(),
+                    Some("initialize" | "get_settings")
+                )
+            {
                 let before = s.stdin.len();
-                s.initialize.push((before, v));
+                s.handshake.push((before, v));
                 continue;
             }
             s.stdin.push(v.clone());
@@ -149,10 +155,10 @@ impl ScriptedClaude {
         self.lock().stdin.clone()
     }
 
-    /// The `initialize` requests read, each with the number of [`ScriptedClaude::stdin`] lines
-    /// read before it.
-    pub fn initialize(&self) -> Vec<(usize, Value)> {
-        self.lock().initialize.clone()
+    /// The `initialize` and `get_settings` requests read, each with the number of
+    /// [`ScriptedClaude::stdin`] lines read before it.
+    pub fn handshake(&self) -> Vec<(usize, Value)> {
+        self.lock().handshake.clone()
     }
 
     pub fn commands(&self) -> Vec<CommandSpec> {

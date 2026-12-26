@@ -866,9 +866,9 @@ async fn command_line_new_then_resume() {
     let cmd = &claude.commands()[0];
     assert_eq!(cmd.program, std::path::PathBuf::from("/opt/test/claude"));
     assert_eq!(cmd.cwd, s.workdir);
-    let settings = crate::permissions::Permissions::default()
-        .settings()
-        .to_string();
+    let mut settings = crate::permissions::Permissions::default().settings();
+    settings["env"] = json!({"ANTHROPIC_BETAS": "thinking-display-titles-2026-12-01"});
+    let settings = settings.to_string();
     let allowed = hqc_allowed();
     let expect = |mode: &str| -> Vec<String> {
         [
@@ -1197,7 +1197,8 @@ async fn command_line_carries_permissions() {
             .unwrap_or_else(|| panic!("--settings missing: {args:?}"));
         serde_json::from_str(&args[i + 1]).unwrap()
     };
-    let want = json!({"voiceEnabled": false, "permissions": {
+    let env = json!({"ANTHROPIC_BETAS": "thinking-display-titles-2026-12-01"});
+    let want = json!({"voiceEnabled": false, "env": env, "permissions": {
         "allow": ["Bash(cargo test:*)", "Read"],
         "deny": ["Bash(git push:*)"],
     }});
@@ -1211,7 +1212,7 @@ async fn command_line_carries_permissions() {
         ..Permissions::default()
     });
     a.start(&s).await.unwrap();
-    assert_eq!(settings(1), json!({"voiceEnabled": false}));
+    assert_eq!(settings(1), json!({"voiceEnabled": false, "env": env}));
     a.kill().await.unwrap();
 
     // The worker config gives the CLI's ask mode; the session's mode picks the flag (T38).
@@ -1439,6 +1440,182 @@ environment = "infra"
     );
     assert!(other.args.contains(&"--strict-mcp-config".to_string()));
     assert_eq!(var(&other.env, "GITHUB_TOKEN"), None);
+}
+
+/// `--settings` carries the beta of the titles display, except with a provider, whose endpoint
+/// may not know it, and where the environment sets `ANTHROPIC_BETAS` or
+/// `CLAUDE_CODE_EXTRA_BODY` itself.
+#[tokio::test]
+async fn command_line_carries_the_titles_beta() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonical().unwrap();
+    for d in ["plain", "betas", "body"] {
+        std::fs::create_dir(root.join(d)).unwrap();
+    }
+    let cfg = crate::config::Config::parse(&format!(
+        r#"hub_url = "https://h"
+allowed_roots = [{root:?}]
+[environments.betas]
+env = {{ ANTHROPIC_BETAS = "own-beta" }}
+[environments.body]
+env = {{ CLAUDE_CODE_EXTRA_BODY = "{{}}" }}
+[[env_bindings]]
+path = "{}"
+environment = "betas"
+[[env_bindings]]
+path = "{}"
+environment = "body"
+"#,
+        root.join("betas").display(),
+        root.join("body").display()
+    ))
+    .unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let claude = ScriptedClaude::new("");
+    let factory = ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone()));
+    let a = ClaudeCodeAdapter {
+        session_id: Uuid::nil(),
+        opts: factory.opts.clone(),
+        spawner: factory.spawner.clone(),
+        events: mpsc::channel(1).0,
+        proc: None,
+    };
+    let session = |dir: &str| {
+        let mut s = spec(Uuid::now_v7(), &root.join(dir), Uuid::new_v4());
+        s.environment = cfg.environment(&s.workspace);
+        s
+    };
+    let env = |s: &StartSpec| -> Value {
+        let args = a.command(s, &Uuid::nil(), Launch::New, None, None).args;
+        let i = args.iter().position(|a| a == "--settings").unwrap();
+        serde_json::from_str::<Value>(&args[i + 1]).unwrap()["env"].clone()
+    };
+    let mut s = session("plain");
+    assert_eq!(
+        env(&s),
+        json!({"ANTHROPIC_BETAS": "thinking-display-titles-2026-12-01"})
+    );
+    s.provider = Some(crate::config::SessionProvider {
+        name: "qwen-local".into(),
+        base_url: "http://192.168.1.229:8082".into(),
+        model: "qwen3.8-27b".into(),
+        context_tokens: None,
+        api_key: None,
+        api_key_vault: None,
+    });
+    assert_eq!(env(&s), Value::Null, "a provider");
+    for dir in ["betas", "body"] {
+        assert_eq!(env(&session(dir)), Value::Null, "{dir}");
+    }
+}
+
+/// The thinking display follows the main model where the process may show titles: live titles
+/// for Opus 5.6 and Sonnet 5.6, the CLI's own for every other, written only when it changes.
+#[test]
+fn the_thinking_display_follows_the_model() {
+    let writes = |core: &mut Core, line: &str| -> Vec<Value> {
+        core.on_line(line)
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Write(v) => Some(v),
+                Action::Emit(_) => None,
+            })
+            .collect()
+    };
+    let init = |model: &str| {
+        json!({"type": "system", "subtype": "init", "session_id": Uuid::nil(), "model": model})
+            .to_string()
+    };
+    let switched = |model: &str| {
+        json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "hqc-model-1", "response": {"model": model},
+        }})
+        .to_string()
+    };
+    let body = |out: &[Value]| -> String {
+        let [v] = out else {
+            panic!("{out:?}");
+        };
+        assert_eq!(v["type"], "control_request");
+        assert_eq!(v["request"]["subtype"], "apply_flag_settings");
+        assert!(v["request_id"].as_str().unwrap().starts_with("hqc-titles-"));
+        v["request"]["settings"]["env"]["CLAUDE_CODE_EXTRA_BODY"]
+            .as_str()
+            .unwrap()
+            .into()
+    };
+
+    let mut core = Core::new(Uuid::now_v7()).with_titles(true);
+    let on = body(&writes(&mut core, &init("claude-opus-5-6[1m]")));
+    assert_eq!(
+        serde_json::from_str::<Value>(&on).unwrap(),
+        json!({"thinking": {"type": "adaptive", "display": "titles"}})
+    );
+    assert!(writes(&mut core, &init("claude-opus-5-6[1m]")).is_empty());
+    assert_eq!(
+        body(&writes(&mut core, &switched("claude-opus-5-5"))),
+        "",
+        "off"
+    );
+    assert!(writes(&mut core, &init("claude-opus-5-5")).is_empty());
+    assert_eq!(
+        body(&writes(
+            &mut core,
+            &switched("us.anthropic.claude-sonnet-5-6")
+        )),
+        on
+    );
+    assert!(core
+        .on_line(r#"{"type":"control_response","response":{"subtype":"error","request_id":"hqc-titles-1","error":"nope"}}"#)
+        .is_empty());
+
+    // A switch the CLI makes itself, in the middle of a turn.
+    let fallback = |subtype: &str, scope: &str, model: &str| {
+        json!({"type": "system", "subtype": subtype, "scope": scope, "content": "Switched.",
+            "fallback_model": model})
+        .to_string()
+    };
+    let refusal = "model_refusal_fallback";
+    assert!(writes(&mut core, &fallback(refusal, "local", "claude-opus-4-8")).is_empty());
+    assert_eq!(
+        body(&writes(
+            &mut core,
+            &fallback(refusal, "session", "claude-opus-4-8")
+        )),
+        ""
+    );
+    assert_eq!(body(&writes(&mut core, &init("claude-opus-5-6"))), on);
+    assert_eq!(
+        body(&writes(
+            &mut core,
+            &fallback("model_fallback", "session", "claude-sonnet-5")
+        )),
+        ""
+    );
+    let restricted = json!({"type": "system", "subtype": "informational", "content": "Restricted.",
+        "model_restriction": {"requested_model": "claude-opus-4-1", "effective_model": "claude-opus-5-6",
+            "at": "start"}});
+    assert_eq!(body(&writes(&mut core, &restricted.to_string())), on);
+
+    // The model is known before the first `init`: the first API request follows that at once.
+    let mut core = Core::new(Uuid::now_v7()).with_titles(true);
+    let Some(Action::Write(ask)) = core.ask_model() else {
+        panic!("the model is not asked for");
+    };
+    let named = |model: &str| {
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": ask["request_id"], "response": {"applied": {"model": model}}}})
+        .to_string()
+    };
+    assert_eq!(body(&writes(&mut core, &named("claude-opus-5-6"))), on);
+    assert!(writes(&mut core, &init("claude-opus-5-6[1m]")).is_empty());
+    let mut core = Core::new(Uuid::now_v7()).with_titles(true);
+    assert!(writes(&mut core, &named("claude-opus-5-5")).is_empty());
+
+    let mut core = Core::new(Uuid::now_v7()).with_titles(false);
+    assert!(core.ask_model().is_none());
+    assert!(writes(&mut core, &init("claude-opus-5-6")).is_empty());
+    assert!(writes(&mut core, &switched("claude-sonnet-5-6")).is_empty());
 }
 
 /// SPEC §8.1, §14: a session in a folder whose environment has `project_settings` reads the
@@ -2462,7 +2639,8 @@ fn a_lost_transcript_write_is_a_feed_line() {
 /// SPEC §8.1: every process, a new one and a resumed one, gets `initialize` with only
 /// `perTaskStopAffordance: true` as the first line of its stdin, before the prompt: the CLI
 /// takes it only before the first user message, and with it Stop spares the background
-/// subagents.
+/// subagents. `get_settings` follows it, also before the prompt: its answer names the model for
+/// the thinking display.
 #[tokio::test]
 async fn every_process_gets_initialize_first() {
     let fx = fixture!("permission-allow");
@@ -2483,21 +2661,26 @@ async fn every_process_gets_initialize_first() {
     assert!(h.claude.commands()[1]
         .args
         .contains(&"--resume".to_string()));
-    let inits = tokio::time::timeout(Duration::from_secs(5), async {
+    let lines = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let i = h.claude.initialize();
-            if i.len() == 2 {
-                return i;
+            let l = h.claude.handshake();
+            if l.len() == 4 {
+                return l;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("no initialize on the stdin of both processes");
+    .expect("no initialize and get_settings on the stdin of both processes");
     // Before the first process's prompt, and before anything else of the second.
-    assert_eq!(inits[0].0, 0);
-    assert_eq!(inits[1].0, h.claude.stdin().len());
-    for (_, v) in &inits {
+    let before: Vec<usize> = lines.iter().map(|(n, _)| *n).collect();
+    let all = h.claude.stdin().len();
+    assert_eq!(before, [0, 0, all, all]);
+    for (_, v) in [&lines[1], &lines[3]] {
+        assert_eq!(v["request"], json!({"subtype": "get_settings"}));
+    }
+    let inits = [&lines[0], &lines[2]];
+    for (_, v) in inits {
         assert_eq!(v["type"], "control_request");
         assert_eq!(
             v["request"],
@@ -5133,7 +5316,11 @@ async fn native_messaging_follows_the_worker_config() {
 
     // Default: the whole command line, as without these options.
     let deny = crate::permissions::DEFAULT_DENY;
-    let plain = json!({"voiceEnabled": false, "permissions": {"allow": [], "deny": deny}});
+    let plain = json!({
+        "voiceEnabled": false,
+        "env": {"ANTHROPIC_BETAS": "thinking-display-titles-2026-12-01"},
+        "permissions": {"allow": [], "deny": deny},
+    });
     let allowed = hqc_allowed();
     let want: Vec<String> = [
         "-p",

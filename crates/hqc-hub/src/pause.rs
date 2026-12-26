@@ -164,8 +164,9 @@ fn not_room(s: &db::SessionRow) -> ApiResult<()> {
 }
 
 async fn view(app: &AppState, user: &CurrentUser, id: Uuid) -> ApiResult<Json<Value>> {
+    let moves = crate::transfers::moves(app);
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
-    Ok(Json(json!(state::view(app, user.id, s).await?)))
+    Ok(Json(json!(state::view(app, user.id, &moves, s).await?)))
 }
 
 #[cfg(test)]

@@ -372,6 +372,7 @@ struct ListArgs {
 async fn list_sessions(app: &AppState, caller: &SessionRow, v: Value) -> ToolResult {
     let a: ListArgs = args(v)?;
     let owner = caller.owner_id;
+    let moves = crate::transfers::moves(app);
     let rows = match a.project {
         Some(p) => db::sessions_of_project(&app.db, owner_project(app, owner, &p).await?).await,
         None => db::sessions_of_owner(&app.db, owner).await,
@@ -391,7 +392,7 @@ async fn list_sessions(app: &AppState, caller: &SessionRow, v: Value) -> ToolRes
         .into_iter()
         .map(|p| (p.id, p.slug))
         .collect();
-    let views = crate::state::views(app, owner, rows)
+    let views = crate::state::views(app, owner, &moves, rows)
         .await
         .map_err(internal)?;
     let sessions: Vec<Value> = views

@@ -405,12 +405,13 @@ impl Client {
                 if !self.summary {
                     return true;
                 }
+                let moves = crate::transfers::moves(&self.app);
                 let row = match db::session(&self.app.db, *session_id).await {
                     Ok(Some(s)) if s.owner_id == self.user.id => s,
                     _ => return true,
                 };
                 // The summary carries no command_info: built as in a list.
-                match state::views(&self.app, self.user.id, vec![row])
+                match state::views(&self.app, self.user.id, &moves, vec![row])
                     .await
                     .map(|mut v| v.pop())
                 {
@@ -427,8 +428,9 @@ impl Client {
     }
 
     async fn send_summary(&mut self) -> bool {
+        let moves = crate::transfers::moves(&self.app);
         let views = match db::sessions_of_owner(&self.app.db, self.user.id).await {
-            Ok(rows) => state::views(&self.app, self.user.id, rows).await,
+            Ok(rows) => state::views(&self.app, self.user.id, &moves, rows).await,
             Err(e) => Err(e),
         };
         match views {

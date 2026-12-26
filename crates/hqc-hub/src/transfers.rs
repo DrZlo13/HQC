@@ -219,12 +219,20 @@ impl MoveJob {
     }
 }
 
-/// `move` of session `session_id`, when a move of it is under way or failed.
-pub fn view(app: &AppState, session_id: Uuid) -> Option<SessionMove> {
-    match app.moving.lock().unwrap().get(&session_id) {
-        Some(Slot::Job(j)) => Some(j.view()),
-        _ => None,
-    }
+/// `move` of every session whose move is under way or failed, as it is now. A view of sessions
+/// takes it before it reads their rows ([`crate::state::views`]): the switch writes the new worker
+/// into the row before the move ends, so the row read first and `move` read after a move that
+/// ends in between would show the old worker with no `move`.
+pub fn moves(app: &AppState) -> crate::state::Moves {
+    app.moving
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(id, slot)| match slot {
+            Slot::Job(j) => Some((*id, j.view())),
+            Slot::Reserved => None,
+        })
+        .collect()
 }
 
 /// `409 moving` while the session is in a move that has not switched it yet.

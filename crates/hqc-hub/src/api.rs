@@ -1135,8 +1135,9 @@ pub async fn takeover(
     let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     crate::mirror::takeover(&app, &s).await?;
+    let moves = crate::transfers::moves(&app);
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
-    Ok(Json(json!(state::view(&app, user.id, s).await?)))
+    Ok(Json(json!(state::view(&app, user.id, &moves, s).await?)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1183,17 +1184,20 @@ pub async fn move_session(
             },
         )
         .await?;
+        let moves = crate::transfers::moves(&app);
         let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
         return Ok((
             StatusCode::ACCEPTED,
-            Json(json!(state::view(&app, user.id, s).await?)),
+            Json(json!(state::view(&app, user.id, &moves, s).await?)),
         ));
     }
     let project = b.project.as_deref();
-    let m = crate::moves::move_session(&app, &s, &b.path, project, b.create, None).await?;
+    crate::moves::move_session(&app, &s, &b.path, project, b.create, None).await?;
+    let moves = crate::transfers::moves(&app);
+    let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     Ok((
         StatusCode::OK,
-        Json(json!(state::view(&app, user.id, m.session).await?)),
+        Json(json!(state::view(&app, user.id, &moves, s).await?)),
     ))
 }
 
@@ -1208,9 +1212,10 @@ pub async fn project_sessions(
         Some(p) if p.owner_id == user.id => {}
         _ => return Err(ApiError::NotFound),
     }
+    let moves = crate::transfers::moves(&app);
     let rows = db::sessions_of_project(&app.db, id).await?;
     Ok(Json(SessionList {
-        sessions: state::views(&app, user.id, rows).await?,
+        sessions: state::views(&app, user.id, &moves, rows).await?,
     }))
 }
 
@@ -1220,9 +1225,10 @@ pub async fn all_sessions(
     State(app): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<SessionList>> {
+    let moves = crate::transfers::moves(&app);
     let rows = db::sessions_of_owned_projects(&app.db, user.id).await?;
     Ok(Json(SessionList {
-        sessions: state::views(&app, user.id, rows).await?,
+        sessions: state::views(&app, user.id, &moves, rows).await?,
     }))
 }
 
@@ -1529,6 +1535,7 @@ pub async fn create_session(
     Json(b): Json<CreateSessionRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let project = project_for(&app, &user, project_id).await?;
+    let moves = crate::transfers::moves(&app);
     let s = match b.isolation.as_deref() {
         None if b.branch.is_some() || b.base.is_some() || b.existing_branch => {
             return Err(ApiError::BadRequest(
@@ -1544,7 +1551,7 @@ pub async fn create_session(
             )))
         }
     };
-    let v = state::view(&app, user.id, s).await?;
+    let v = state::view(&app, user.id, &moves, s).await?;
     Ok((StatusCode::CREATED, Json(json!(v))))
 }
 
@@ -1789,8 +1796,9 @@ pub async fn create_room(
     Json(b): Json<CreateRoomRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let project = project_for(&app, &user, project_id).await?;
+    let moves = crate::transfers::moves(&app);
     let room = new_room(&app, user.id, &project, &b, None).await?;
-    let v = state::view(&app, user.id, room).await?;
+    let v = state::view(&app, user.id, &moves, room).await?;
     Ok((StatusCode::CREATED, Json(json!(v))))
 }
 
@@ -1925,8 +1933,9 @@ pub async fn fork_session(
     let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     crate::transfers::refuse_if_moving(&app, id)?;
+    let moves = crate::transfers::moves(&app);
     let new = crate::fork::fork(&app, &s, b.event_id).await?;
-    let v = state::view(&app, user.id, new).await?;
+    let v = state::view(&app, user.id, &moves, new).await?;
     Ok((StatusCode::CREATED, Json(json!(v))))
 }
 
@@ -1935,8 +1944,9 @@ pub async fn get_session(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
+    let moves = crate::transfers::moves(&app);
     let s = session_for(&app, &user, id).await?;
-    Ok(Json(json!(state::view(&app, user.id, s).await?)))
+    Ok(Json(json!(state::view(&app, user.id, &moves, s).await?)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2197,8 +2207,9 @@ pub async fn patch_session(
         );
     }
     app.session_changed(id);
+    let moves = crate::transfers::moves(&app);
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
-    Ok(Json(json!(state::view(&app, user.id, s).await?)))
+    Ok(Json(json!(state::view(&app, user.id, &moves, s).await?)))
 }
 
 /// `approver` of a `PATCH` (SPEC 0.300): session `s` gives its permission requests to the session
@@ -3442,8 +3453,9 @@ pub async fn archive(
     let s = session_for(&app, &user, id).await?;
     not_system(&s)?;
     archive_session(&app, &s).await?;
+    let moves = crate::transfers::moves(&app);
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
-    Ok(Json(json!(state::view(&app, user.id, s).await?)))
+    Ok(Json(json!(state::view(&app, user.id, &moves, s).await?)))
 }
 
 /// SPEC §17.4: kill the process, cancel open requests, fail pending input, delete the session's
@@ -3503,11 +3515,12 @@ pub async fn unarchive(
         .await?;
     app.session_changed(id);
     crate::approver::related_changed(&app, id).await;
+    let moves = crate::transfers::moves(&app);
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     if let Some(a) = s.approver_id {
         crate::approver::sync_decider(&app, a).await;
     }
-    Ok(Json(json!(state::view(&app, user.id, s).await?)))
+    Ok(Json(json!(state::view(&app, user.id, &moves, s).await?)))
 }
 
 pub async fn answer_request(

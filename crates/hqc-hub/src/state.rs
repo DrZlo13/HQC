@@ -1,9 +1,13 @@
 //! Computed session state and queue length (SPEC §17.1). Neither is stored: both are derived
 //! on every read from the session row, its events, open requests and worker presence.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use hqc_proto::{
-    api::{Agent, ApproverInfo, RoomMode, Session, SessionTrigger, SpawnedBy, TriggerKind},
+    api::{
+        Agent, ApproverInfo, RoomMode, Session, SessionMove, SessionTrigger, SpawnedBy, TriggerKind,
+    },
     event::SessionState,
     frame::{LockedBy, PermissionMode, ProcessState, Runtime, SlashCommand, TitleSource},
 };
@@ -218,21 +222,27 @@ async fn aggregates(db: &PgPool, user: Uuid, ids: &[Uuid]) -> sqlx::Result<Vec<A
     .await
 }
 
+/// The sessions' `move` by session id: [`crate::transfers::moves`].
+pub type Moves = HashMap<Uuid, SessionMove>;
+
 /// The session objects (SPEC §6) of the given rows for `user` (unread, favorite_at, muted_at and
 /// input_at are per user), in the order given, as a list gives them: without `command_info`,
-/// which only the answer about one session carries ([`view`]).
+/// which only the answer about one session carries ([`view`]). `moves` is taken before the rows
+/// are read (see [`crate::transfers::moves`]).
 pub async fn views(
     app: &AppState,
     user: Uuid,
+    moves: &Moves,
     rows: Vec<SessionRow>,
 ) -> sqlx::Result<Vec<Session>> {
-    build(app, user, rows, false).await
+    build(app, user, moves, rows, false).await
 }
 
 /// [`views`], with `command_info` when `info`.
 async fn build(
     app: &AppState,
     user: Uuid,
+    moves: &Moves,
     rows: Vec<SessionRow>,
     info: bool,
 ) -> sqlx::Result<Vec<Session>> {
@@ -340,7 +350,7 @@ async fn build(
                     title: a.approver_title.clone(),
                 }),
                 approver_for: count(a.approver_for) as u32,
-                r#move: crate::transfers::view(app, s.id),
+                r#move: moves.get(&s.id).cloned(),
                 trigger: a.armed.then(|| SessionTrigger {
                     kind: TriggerKind::Hook,
                     timezone: a.trigger_cron.as_ref().and(a.trigger_timezone.clone()),
@@ -353,8 +363,14 @@ async fn build(
         .collect())
 }
 
-pub async fn view(app: &AppState, user: Uuid, row: SessionRow) -> sqlx::Result<Option<Session>> {
-    Ok(build(app, user, vec![row], true).await?.pop())
+/// The session object of `row` with `command_info`; `moves` as for [`views`].
+pub async fn view(
+    app: &AppState,
+    user: Uuid,
+    moves: &Moves,
+    row: SessionRow,
+) -> sqlx::Result<Option<Session>> {
+    Ok(build(app, user, moves, vec![row], true).await?.pop())
 }
 
 #[cfg(test)]

@@ -1581,9 +1581,12 @@ function CloneRepository({
 /** "New worktree" of a workspace (T46, SPEC §13.1), under its row: a branch, new (made from
  *  the origin's current commit, or from a branch, tag or commit typed, SPEC 0.265) or existing,
  *  and the folder, by default next to the origin
- *  (`<origin-name>-<branch>`, following the branch until it is edited). The worker checks the
- *  origin is a git repository and the branch is not checked out elsewhere; the new row shows
- *  the worktree until it is added, or why it was not. */
+ *  (`<origin-name>-<branch>`, following the branch until it is edited), with the folder picker
+ *  over the origin's worker above the typed field: its list shows the folders next to the new
+ *  one, and the form says whether the folder is there already (a worktree needs a new one) or
+ *  the worktree makes it. The worker checks the origin is a git repository and the branch is
+ *  not checked out elsewhere; the new row shows the worktree until it is added, or why it was
+ *  not. */
 function NewWorktree({
   app,
   projectId,
@@ -1600,10 +1603,24 @@ function NewWorktree({
   const [base, setBase] = useState('');
   // `null`: the hub's default, shown as it will be.
   const [path, setPath] = useState<string | null>(null);
+  // The picker's field: `null` follows the folder shown (or, before a branch is typed, the
+  // origin's parent folder, so the list shows the folders next to it).
+  const [typed, setTyped] = useState<string | null>(null);
+  // What the picker read of the field's folder.
+  const [picked, setPicked] = useState<PickedFolder | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ReturnType<typeof addError> | null>(null);
 
   const shown = path ?? worktreePath(origin.path, branch.trim());
+  const workerName = app.workerName(origin.worker_id) ?? origin.worker_id;
+  const originParent = origin.path.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
+  const pickerValue = typed ?? (shown || (originParent === '/' ? '/' : `${originParent}/`));
+  // The picker's answer is about the folder the form would send.
+  const target = shown.trim().replace(/\/+$/, '');
+  const known = picked && picked.path === target ? picked : null;
+  const taken = known?.exists === true;
+  const outside = known !== null && !known.inside;
   const create = async (e: Event) => {
     e.preventDefault();
     setBusy(true);
@@ -1629,7 +1646,7 @@ function NewWorktree({
   };
 
   return (
-    <form class="new-worktree" onSubmit={create}>
+    <form ref={form} class="new-worktree" onSubmit={create}>
       <div class="row clone-fields">
         <label class="field">
           <span class="muted small">Branch</span>
@@ -1666,6 +1683,24 @@ function NewWorktree({
           />
         </label>
       )}
+      <FolderPicker
+        key={origin.worker_id}
+        app={app}
+        worker={origin.worker_id}
+        workerName={workerName}
+        value={pickerValue}
+        // The field is never empty, so the picker opens no root of its own.
+        onChange={(v, auto) => !auto && setTyped(v)}
+        rootIsFolder
+        onPick={(f) => {
+          setPicked(f);
+          // Until the field is touched the folder follows the branch; a path the picker does not
+          // read (not absolute) changes nothing.
+          if (typed === null || f.path === null || f.path === target) return;
+          setPath(f.path);
+        }}
+        onSubmit={() => !busy && branch.trim() && shown.trim() && !taken && !outside && form.current?.requestSubmit()}
+      />
       <label class="field">
         <span class="muted small">Folder on the worker</span>
         <input
@@ -1673,16 +1708,27 @@ function NewWorktree({
           name="path"
           placeholder={worktreePath(origin.path, 'branch')}
           value={shown}
-          onInput={(e) => setPath((e.target as HTMLInputElement).value)}
+          onInput={(e) => {
+            const v = (e.target as HTMLInputElement).value;
+            setPath(v);
+            setTyped(v);
+          }}
         />
       </label>
+      {taken ? (
+        <div class="error-text worktree-folder-note">
+          {homePath(target)} is on {workerName} already: a worktree needs a new folder. Type its name after the “/”.
+        </div>
+      ) : known?.exists === false && known.inside ? (
+        <div class="muted small worktree-folder-note">The worktree makes {homePath(target)} on {workerName}.</div>
+      ) : null}
       {error && (
         <div class="error-text">
           {error.text} {error.link && <a href={error.link.href}>{error.link.label}</a>}
         </div>
       )}
       <div class="row">
-        <button type="submit" class="btn btn-small btn-primary" disabled={busy || !branch.trim() || !shown.trim()}>
+        <button type="submit" class="btn btn-small btn-primary" disabled={busy || !branch.trim() || !shown.trim() || taken || outside}>
           Create worktree
         </button>
         <button type="button" class="btn btn-small" onClick={onDone}>

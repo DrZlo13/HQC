@@ -607,6 +607,9 @@ it('makes a worktree of a workspace, shows it under its origin and deletes it th
   type('.new-worktree input[name=branch]', 'hqc/hold-fix');
   await settle();
   expect($<HTMLInputElement>('.new-worktree input[name=path]')!.value).toBe('/Users/home-mac/work/hold-wt-hqc-hold-fix');
+  // The folder picker over the worker follows the folder too, and says the worktree makes it.
+  expect($<HTMLTextAreaElement>('.new-worktree textarea[name=folder-path]')!.value).toBe('/Users/home-mac/work/hold-wt-hqc-hold-fix');
+  await until('a new folder', () => $('.new-worktree .worktree-folder-note')?.textContent === 'The worktree makes ~/work/hold-wt-hqc-hold-fix on home-mac.');
   submit('.new-worktree');
   await until('worktree adding', () => row('/work/hold-wt-hqc-hold-fix')?.querySelector('.workspace-progress'));
   expect($('.new-worktree')).toBeNull();
@@ -626,7 +629,19 @@ it('makes a worktree of a workspace, shows it under its origin and deletes it th
   type('.new-worktree input[name=branch]', 'dirty');
   expect($('.new-worktree input[name=base]')).not.toBeNull();
   $<HTMLInputElement>('.new-worktree input[value=existing]')!.click();
+  // The picker lists the folders next to the new one; one of them is there already, so it is
+  // no worktree's folder.
+  const wtEntry = (name: string) =>
+    $$('.new-worktree .folder-picker-trow:not(.is-up) button').find((b) => b.querySelector('.folder-picker-pname')?.textContent === name);
+  type('.new-worktree textarea[name=folder-path]', '/Users/home-mac/work/');
+  (await until('folders next to the origin', () => wtEntry('kicad')))!.click();
+  await until('kicad picked', () => $<HTMLInputElement>('.new-worktree input[name=path]')!.value === '/Users/home-mac/work/kicad');
+  await until('a folder there already', () => $('.new-worktree .worktree-folder-note.error-text'));
+  expect($('.new-worktree .worktree-folder-note')!.textContent).toContain('~/work/kicad is on home-mac already');
+  expect(button('Create worktree', '.new-worktree')!.disabled).toBe(true);
   type('.new-worktree input[name=path]', '/Users/home-mac/work/wt-dirty');
+  await until('a new folder', () => $('.new-worktree .worktree-folder-note')?.textContent === 'The worktree makes ~/work/wt-dirty on home-mac.');
+  expect($<HTMLTextAreaElement>('.new-worktree textarea[name=folder-path]')!.value).toBe('/Users/home-mac/work/wt-dirty');
   await settle();
   // An existing branch starts from nothing (SPEC 0.265).
   expect($('.new-worktree input[name=base]')).toBeNull();

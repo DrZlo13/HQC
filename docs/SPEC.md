@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.391, 2026-12-25. Status: the architecture agreed after six reviews and a survey of
+Version 0.393, 2026-12-26. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2386,7 +2386,13 @@ the rest is marked "later"):
   on a ready workspace that is not a worktree (the client cannot tell a git folder; the worker
   can, and the worktree fails otherwise) opens a form under its row — the branch, "New, from the
   current commit" or "Existing branch", and the folder, showing the hub's default until edited
-  (sent only when edited). Worktrees are listed right under their origin, indented, with their
+  (sent only when edited). Since 0.393 the folder has the folder tree of the origin's worker
+  over its field, as "Add a workspace" and a clone's parent do: it starts at the folder shown
+  (before a branch is typed, at the origin's parent folder), a pick or a path typed in it becomes
+  the folder, and the form says "The worktree makes <path> on <worker>" for a folder the listing
+  lacks, or that the folder is there already and a worktree needs a new one, with "Create
+  worktree" off (the hub would answer `400 path_exists`); a path outside the allowed roots turns
+  it off too. Worktrees are listed right under their origin, indented, with their
   branch; while the worker adds one the row says "Adding worktree…", then the workspace or
   "Worktree failed" with the reason. The deletion dialog of a worktree lists the worktree's own
   branch with its commits on no remote and says they stay (the branch stays in the origin, only
@@ -11924,6 +11930,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.391 → 0.393 (a new worktree's folder from the folder tree)
+§6: the folder of "New worktree" in the project settings was a bare field: a path other than the
+default had to be typed from memory, and a folder that was there already showed up only as the
+hub's `path_exists` after "Create worktree". The field now has the worker's folder tree over it,
+as "Add a workspace" and a clone's parent have, and the form says whether the worktree makes the
+folder or it is there already (then "Create worktree" is off). Client only. 0.392 is taken by an
+open pull request.
+
 ### 0.390 → 0.391 (the subagents a background subagent waits for)
 §8.1, §10.1: a subagent the CLI runs in the foreground (`is_backgrounded: false`) stopped counting at
 the main turn's `result`, also when a background subagent had started it and waited for it: at the

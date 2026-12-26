@@ -6,7 +6,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Reaction, ReactionOption } from '../proto';
 import { placePanel, reactionTarget, type ReactionTarget } from './reactions';
 
-/** As long after a mouse button's release as a double click's word selection may come. */
+/** This long after a mouse button's release the selection it made may still change: a double click's
+ *  word, and a drag in WebKit, whose last `selectionchange` can come after the `pointerup`. */
 const AFTER_RELEASE_MS = 400;
 /** A selection that holds still this long on a touch screen (no button to release) is settled. */
 const SETTLE_MS = 250;
@@ -53,7 +54,6 @@ export function ReactionPanel({
     let pressTimer: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
       clearTimeout(timer);
-      releasedAt = 0;
       if (!held) setTarget(reactionTarget(scope.current));
     };
     const sync = () => {

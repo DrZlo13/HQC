@@ -21,6 +21,7 @@ import {
   parseProject,
   parseProjectList,
   parseSearchPage,
+  parseUsageReport,
   parseFilePage,
   parseScheduleList,
   parseSchedule,
@@ -68,6 +69,7 @@ import {
   type ProjectColor,
   type SearchKind,
   type SearchPage,
+  type UsageReport,
   type FilePage,
   type FileType,
   type Schedule,
@@ -841,6 +843,13 @@ export class Api {
     if (opts.limit) p.set('limit', String(opts.limit));
     if (opts.cursor) p.set('cursor', opts.cursor);
     return parseSearchPage(await this.req('GET', `/api/search?${p}`));
+  }
+
+  /** `GET /api/usage` (SPEC §6 "Usage"): what the user's sessions spent and how long their agents
+   *  worked over a period of the browser's time zone. */
+  async usage(period: 'day' | 'week' | 'month' | 'all'): Promise<UsageReport> {
+    const p = new URLSearchParams({ period, tz: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    return parseUsageReport(await this.req('GET', `/api/usage?${p}`));
   }
 
   /** `GET /api/files` (SPEC 0.392, §15): the files of the user's sessions, newest first, whose

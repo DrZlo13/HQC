@@ -9,13 +9,13 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { SearchOptions } from '../api';
 import type { AppState } from '../app';
-import { goUp, onBack } from '../nav';
 import { FILE_TYPES, SEARCH_KINDS, type FileType, type Project, type SearchCounts, type SearchHit, type SearchKind } from '../proto';
 import { FILE_TABS, SearchFiles } from './SearchFiles';
 import { ProjectGlyph, projectName, tileBackground } from './Appearance';
 import { useSubscription } from './hooks';
-import { IconBack, IconChevronDown, IconCommand, IconMessage, IconOutput, IconQuestion, IconSearch } from './icons';
+import { IconChevronDown, IconCommand, IconMessage, IconOutput, IconQuestion, IconSearch } from './icons';
 import { count, formatAge, formatWhen } from './labels';
+import { PageBack, usePageEsc } from './pageback';
 
 /** Shortest query sent to the hub, and shortest fuzzy one (the hub refuses shorter). */
 export const MIN_QUERY = 2;
@@ -173,19 +173,7 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
   useEffect(() => {
     history.replaceState(history.state, '', searchHash(state));
   }, [state]);
-  // Esc goes back, unless something else took it (the project bar's search, a menu) or the
-  // session column is slid out over the page (a narrow window: its Esc puts the column away).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.sidebar-slide')) return;
-      const t = e.target as Node | null;
-      if (t && t !== document.body && !root.current?.contains(t)) return;
-      e.preventDefault();
-      goUp(back);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [back]);
+  usePageEsc(root, back);
 
   useEffect(() => {
     generation.current++;
@@ -281,7 +269,6 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
   const dense = app.lookName() === 'compact';
   const apart = dense && !phone;
   const now = Date.now();
-  const current = app.currentProject();
   const total = counts?.[state.kind ?? 'all'];
   // The files' time, kept for the page's life so a render does not ask again (`since` moves).
   const fileSince = useMemo(() => {
@@ -383,15 +370,7 @@ export function SearchPage({ app, phone, back }: { app: AppState; phone?: boolea
   return (
     <section ref={root} class={`page search-page ${dense ? 'is-dense' : ''}`} aria-label="Search" aria-busy={busy}>
       <header class="bar sp-bar">
-        <a
-          class="sp-back"
-          href={back}
-          aria-label={`Back to ${current ? projectName(current) : 'the sessions'}`}
-          onClick={(e) => onBack(e, back)}
-        >
-          <IconBack size={16} />
-          {!phone && <span class="sp-back-name">{current ? projectName(current) : 'Back'}</span>}
-        </a>
+        <PageBack app={app} back={back} phone={phone} />
         <label class="sp-q">
           <IconSearch size={phone ? 16 : 18} />
           <input

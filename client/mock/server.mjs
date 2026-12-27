@@ -1874,9 +1874,127 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     const page = list.slice(offset, offset + limit);
     return { results: page, next_cursor: offset + limit < list.length ? String(offset + limit) : undefined };
   });
+  // `GET /api/usage` (SPEC §6 "Usage"): made-up spending, the same on every request. The
+  // sessions of the first project are the mock hub's own, so their links open.
+  const USAGE_PROJECTS = [
+    // [name, how much it spends, the share of the columns it works in]
+    ['Personal', 1, 0.8],
+    ['ukuetis_controller_backend', 0.08, 0.55],
+    ['home-network', 0.45, 0.9],
+    ['hammerola', 0.3, 0.4],
+    ['kiln', 0.12, 0.25],
+  ];
+  const USAGE_TITLES = [
+    'Vent controller: the firmware loses the schedule after a power cut in the middle of a firing',
+    'Свои реализации роутеров и сравнение на платах со сложной разводкой питания и земли',
+    'CI',
+    'Move the history of the logger into the new database without stopping the old one',
+    // An untitled session is named by its slug.
+    'session-14',
+  ];
+  const usageModels = [
+    // [model, share of the tokens, $ per million input / output / cache read / cache write]
+    ['claude-opus-5-6', 0.62, [5, 25, 0.5, 6.25]],
+    ['claude-sonnet-5-6', 0.24, [3, 15, 0.3, 3.75]],
+    ['claude-haiku-5-5', 0.04, [1, 5, 0.1, 1.25]],
+    // Comes in halfway through the period.
+    ['gpt-6.2-sol', 0.3, [5, 30, 0.5, 5]],
+    ['local-model', 0.03, undefined],
+  ];
+  route('GET', '/api/usage', (_, __, q) => {
+    const period = q.get('period');
+    if (!['day', 'week', 'month', 'all'].includes(period)) throw fail(400, 'bad_request', 'period is day, week, month or all');
+    const step = period === 'day' ? 'hour' : 'day';
+    const at = new Date();
+    const count = { day: at.getHours() + 1, week: 7, month: at.getDate(), all: 60 }[period];
+    const columns = Array.from({ length: count }, (_, i) => {
+      const d = new Date(at);
+      if (step === 'hour') d.setHours(i, 0, 0, 0);
+      else {
+        d.setDate(d.getDate() - (count - 1 - i));
+        d.setHours(0, 0, 0, 0);
+      }
+      return d.toISOString();
+    });
+    // 0..1, fixed by its arguments: a column keeps its numbers across periods.
+    const noise = (a, b) => {
+      const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+      return v - Math.floor(v);
+    };
+    const own = [...sessions.values()].filter((s) => !s.system && s.project_id === project.id);
+    const projects = USAGE_PROJECTS.map(([name], i) => ({ id: i ? `mock-usage-project-${i}` : project.id, name }));
+    const list = USAGE_PROJECTS.flatMap((_, p) =>
+      p === 0
+        ? own.map((s) => ({ id: s.id, project: p, title: s.title || s.slug }))
+        : Array.from({ length: p === 1 ? 16 : 3 }, (_, i) => ({
+            id: `0199f3a2-7c10-7000-8000-${String(p * 100 + i).padStart(12, '0')}`,
+            project: p,
+            title: USAGE_TITLES[(p + i) % USAGE_TITLES.length],
+          })),
+    );
+    const cells = [];
+    const modelCells = new Map();
+    const models = usageModels.map(([model, , price]) => {
+      const kinds = () => ({ input: 0, output: 0, cache_read: 0, cache_write: 0 });
+      return price ? { model, tokens: kinds(), cost_usd: 0, cost_parts: kinds() } : { model, tokens: kinds() };
+    });
+    const hours = Array.from({ length: 24 }, () => ({ cost_usd: 0, tokens: 0, work_ms: 0 }));
+    list.forEach((session, s) => {
+      const [, weight, busy] = USAGE_PROJECTS[session.project];
+      columns.forEach((start, column) => {
+        const key = Math.round(Date.parse(start) / 3_600_000);
+        // A project rests or works as a whole; in a working column some of its sessions do.
+        if (noise(key, session.project) > busy || noise(key, s + 40) > (session.project === 1 ? 0.95 : 0.6)) return;
+        const size = weight * (0.05 + noise(key, s + 11) ** 2) * (step === 'hour' ? 0.15 : 1);
+        const cell = { session: s, column, cost_usd: 0, tokens: 0, work_ms: Math.round(size * 5_400_000) };
+        usageModels.forEach(([, share, price], m) => {
+          if (m === 3 && column < columns.length / 2) return;
+          const n = size * 60e6 * share;
+          const tokens = {
+            input: Math.round(n * 0.004),
+            output: Math.round(n * 0.006),
+            cache_read: Math.round(n * 0.96),
+            cache_write: Math.round(n * 0.03),
+          };
+          const of = { model: m, column, cost_usd: 0, tokens: 0 };
+          Object.entries(tokens).forEach(([kind, count], k) => {
+            models[m].tokens[kind] += count;
+            of.tokens += count;
+            if (!price) return;
+            const cost = (count * price[k]) / 1e6;
+            models[m].cost_parts[kind] += cost;
+            models[m].cost_usd += cost;
+            of.cost_usd += cost;
+          });
+          const sum = modelCells.get(`${m}/${column}`);
+          if (sum) {
+            sum.cost_usd += of.cost_usd;
+            sum.tokens += of.tokens;
+          } else modelCells.set(`${m}/${column}`, of);
+          cell.cost_usd += of.cost_usd;
+          cell.tokens += of.tokens;
+        });
+        cells.push(cell);
+        // The hour of the day: the column's own, else one of the working hours.
+        const hour = hours[step === 'hour' ? column : 9 + Math.floor(noise(key, s + 71) * noise(key, s + 5) * 15)];
+        hour.cost_usd += cell.cost_usd;
+        hour.tokens += cell.tokens;
+        hour.work_ms += cell.work_ms;
+      });
+    });
+    return { step, columns, projects, sessions: list, cells, models, model_cells: [...modelCells.values()], hours };
+  });
   // Workers as the hub lists them (SPEC §6): `revoked` only with `include_revoked=1`.
+  const mockLimits = (session, week) => {
+    const at = Math.floor(Date.now() / 1000);
+    return {
+      five_hour: { utilization: session, resets_at: at + 2 * 3600 },
+      seven_day: { utilization: week, resets_at: at + 4 * 86_400 },
+      reported_at: new Date().toISOString(),
+    };
+  };
   const allWorkers = () =>
-    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, vault_list: true, acp_agents: [{ name: 'agy', version: '1.5.20', config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
+    [{ id: workerId, name: 'home-mac', os: 'macos', status: 'online', limits: mockLimits(0.34, 0.61), codex_limits: mockLimits(0.08, 0.22), session_secrets: true, browser: true, env_bindings: ENV_BINDINGS, capabilities: { claude_code: { version: '2.1.322', login: true }, vault_list: true, acp_agents: [{ name: 'agy', version: '1.5.20', config: AGY_CONFIG }], worktree_origins: true, codex: { version: '0.172.0', signed_in: true, models: [{ id: 'gpt-5.6', name: 'GPT-5.6 Terra', default: true, efforts: ['low', 'medium', 'high'] }, { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', default: false, efforts: ['medium', 'high'] }] } } }, ...enrolled].map((w) =>
       revoked.has(w.id) ? { ...w, status: 'revoked', revoked_at: new Date().toISOString() } : w,
     );
   route('GET', '/api/workers', (_, __, q) => ({

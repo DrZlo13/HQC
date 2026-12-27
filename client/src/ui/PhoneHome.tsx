@@ -2,7 +2,7 @@
 // those with one at work, the favorites, then the others, each project once and in the bar's
 // order — or, picked from the title's menu, every project's live sessions by state, each
 // with its project's tile. One header row: the title with that menu, Requests, the search, the
-// settings and who is signed in; the workers are one line at the bottom. Above the list, scrolled
+// usage page, the settings and who is signed in; the workers are one line at the bottom. Above the list, scrolled
 // out of sight until the list is pulled down, a field searches the projects as the bar's does,
 // the matches taking the list's place. A project opens its own screen, `#/p/<id>`
 // (`SessionList`).
@@ -14,7 +14,7 @@ import { colorHex } from '../theme';
 import { PhoneTile, projectName, tileBackground } from './Appearance';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { useSubscription } from './hooks';
-import { IconChevronDown, IconPlus, IconSearch, IconSettings } from './icons';
+import { IconChevronDown, IconPlus, IconSearch, IconSettings, IconUsage } from './icons';
 import { HomeCards } from './LiveCard';
 import { MarkedName, ProjectUndo, RailRun, projectHits, projectTotal, type ProjectHit } from './ProjectRail';
 import { RequestsLink } from './requests';
@@ -98,6 +98,9 @@ export function PhoneHome({ app }: { app: AppState }) {
         <RequestsLink app={app} phone />
         <a class="icon-btn btn-search" href="#/search" aria-label="Search sessions and messages">
           <IconSearch />
+        </a>
+        <a class="icon-btn btn-usage" href="#/usage" aria-label="Usage">
+          <IconUsage />
         </a>
         <a class="icon-btn btn-settings" href="#/settings" aria-label="Settings">
           <IconSettings />

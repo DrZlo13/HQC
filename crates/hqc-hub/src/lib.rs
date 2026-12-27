@@ -42,6 +42,7 @@ pub mod moves;
 pub mod native;
 pub mod pause;
 pub mod peers;
+pub mod prices;
 pub mod providers;
 pub mod publish;
 pub mod push;
@@ -59,6 +60,7 @@ pub mod state;
 pub mod titles;
 pub mod transfers;
 pub mod triggers;
+pub mod usage;
 pub mod voice;
 pub mod watchdog;
 pub mod worker_ws;
@@ -132,6 +134,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/sessions/{id}/own_messages", get(api::own_messages))
         .route("/api/search", get(api::search))
         .route("/api/files", get(files::files))
+        .route("/api/usage", get(usage::usage))
         .route("/api/sessions/{id}/input", post(api::input))
         .route("/api/sessions/{id}/stop", post(api::stop))
         .route("/api/sessions/{id}/background", post(api::background))

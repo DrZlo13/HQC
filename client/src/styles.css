@@ -9595,22 +9595,27 @@ button.ps-look {
   padding: 8px var(--sp-x);
   border-bottom-color: var(--sp-hair);
 }
+/* "‹ <project>" in the bar of Search and Usage (pageback.tsx). */
 .sp-back {
   flex: none;
   max-width: 220px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: var(--sp-ib);
+  height: 34px;
   padding: 0 8px 0 4px;
   border-radius: 7px;
   color: var(--accent-text);
-  font-size: var(--sp-sm);
+  font-size: 13px;
   font-weight: 600;
   text-decoration: none;
 }
 .sp-back:hover {
   background: var(--row-hover);
+}
+.search-page .sp-back {
+  height: var(--sp-ib);
+  font-size: var(--sp-sm);
 }
 .sp-back-name {
   min-width: 0;
@@ -11466,4 +11471,581 @@ button.ps-look {
   font-size: var(--sp-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The usage page (Usage.tsx): in the place of the session column and the chat (on a
+   phone the whole screen). */
+.layout.route-usage > .main {
+  grid-column: 2 / -1;
+}
+.usage-page {
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.usage-page button {
+  font-family: var(--sans);
+  cursor: pointer;
+}
+.usage-page .usage-head {
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 50px;
+  padding: 7px 20px 7px 12px;
+  padding-top: calc(7px + env(safe-area-inset-top));
+}
+.usage-head h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.usage-head .usage-periods {
+  grid-template-columns: repeat(4, auto);
+  margin-left: auto;
+}
+.usage-periods .seg {
+  height: 28px;
+  padding: 0 13px;
+  white-space: nowrap;
+}
+.usage-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.usage-body {
+  max-width: 1240px;
+  padding: 12px 24px 28px;
+}
+.usage-limits {
+  display: grid;
+  grid-template-columns: repeat(2, auto) 1fr;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+  color: var(--text2);
+  font-size: 13px;
+}
+.usage-limit {
+  display: contents;
+}
+.usage-limit-used {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.usage-limit-rest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  color: var(--muted);
+}
+.usage-limit-bar {
+  width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--border);
+}
+.usage-limit-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.usage-limit-warn {
+  color: var(--waiting);
+  font-weight: 500;
+}
+.usage-report.is-loading {
+  opacity: 0.5;
+}
+.usage-state {
+  padding: 48px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.usage-figures {
+  display: flex;
+  gap: 6px;
+}
+.usage-figure {
+  min-width: 134px;
+  padding: 8px 14px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+.usage-figure:hover {
+  background: var(--row-hover);
+}
+.usage-figure.is-on {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.usage-figure span {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.usage-figure.is-on span {
+  color: var(--accent-text);
+}
+.usage-figure b {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+.usage-note {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* The chart of the columns' sums: over the map's columns, or over a phone's strips. */
+.usage-chart {
+  position: relative;
+  min-width: 0;
+  padding-top: 18px;
+}
+.usage-bars {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: inherit;
+  height: 64px;
+}
+.usage-bar-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.usage-bar-col span {
+  width: 100%;
+  max-width: 72px;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+  opacity: 0.85;
+}
+.usage-bar-col:hover span {
+  opacity: 1;
+}
+.usage-peak {
+  position: absolute;
+  bottom: 100%;
+  padding-bottom: 2px;
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.usage-axis {
+  display: flex;
+  gap: inherit;
+  height: 17px;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.usage-axis > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+.usage-axis > span.is-first {
+  justify-content: flex-start;
+}
+.usage-axis > span.is-last {
+  justify-content: flex-end;
+}
+.usage-axis > span > span {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The map: a grid of the project's name, a track per column and the three figures. */
+.usage-map {
+  --usage-figures: 78px 84px 122px 22px;
+  display: grid;
+  row-gap: 2px;
+  align-items: center;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.usage-map .usage-chart {
+  column-gap: inherit;
+}
+.usage-map .usage-row {
+  display: contents;
+}
+.usage-th {
+  align-self: end;
+  height: 17px;
+  padding: 0 0 0 14px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: right;
+  white-space: nowrap;
+}
+.usage-th.is-on {
+  color: var(--text);
+}
+.usage-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.usage-map .usage-row > .usage-name {
+  width: max-content;
+  max-width: 200px;
+  padding-right: 12px;
+}
+.usage-value {
+  padding-left: 14px;
+  color: var(--text2);
+  text-align: right;
+  white-space: nowrap;
+}
+.usage-value.is-on {
+  color: var(--text);
+  font-weight: 600;
+}
+.usage-cell {
+  display: block;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) var(--strength), var(--surface));
+}
+.usage-cell.is-empty {
+  background: color-mix(in srgb, var(--border) 30%, var(--bg));
+}
+.usage-cell.is-open {
+  outline: 2px solid var(--text);
+  outline-offset: 0;
+}
+
+/* The sessions of a cell: in the map's own tracks, so its figures stand under the rows'. */
+.usage-pick {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  margin: 4px 0 8px;
+  padding: 8px 0;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.usage-pick h3 {
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+  padding-left: 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.usage-session {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: 3px 0;
+  color: var(--text2);
+  text-decoration: none;
+}
+.usage-session:hover {
+  background: var(--row-hover);
+}
+.usage-session-name {
+  grid-column: 1 / -5;
+  min-width: 0;
+  /* A long title does not widen the map's tracks. */
+  contain: inline-size;
+  padding-left: 14px;
+}
+.usage-session-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usage-session:hover .usage-session-title {
+  text-decoration: underline;
+}
+.usage-go {
+  padding-left: 8px;
+  color: var(--muted);
+}
+.usage-more {
+  grid-column: 1 / -1;
+  justify-self: start;
+  padding: 5px 14px;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.usage-tip {
+  position: fixed;
+  z-index: 30;
+  margin: -34px 0 0 12px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 12.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.usage-tip.is-left {
+  margin-left: -12px;
+  transform: translateX(-100%);
+}
+
+/* Two rows of two: the models and their shares by week, the kinds and the hours. */
+.usage-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 48px;
+  max-width: 1160px;
+}
+.usage-split h2 {
+  margin: 24px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.usage-shares ul {
+  display: grid;
+  grid-template-columns: auto minmax(40px, 1fr) auto auto;
+  gap: 7px 12px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13.5px;
+}
+.usage-shares li {
+  display: contents;
+}
+.usage-share-name {
+  color: var(--text2);
+}
+.usage-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+.usage-share-track span {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.85;
+}
+.usage-share-value {
+  font-weight: 500;
+  text-align: right;
+}
+.usage-share-part {
+  min-width: 34px;
+  color: var(--muted);
+  text-align: right;
+}
+/* A chart is as high as the list beside it. */
+.usage-weeks,
+.usage-hours,
+.usage-split .usage-chart {
+  display: flex;
+  flex-direction: column;
+}
+.usage-split .usage-chart {
+  flex: 1;
+  margin-top: 0;
+}
+.usage-split .usage-bars {
+  flex: 1;
+  height: auto;
+  min-height: 110px;
+}
+.usage-split .usage-bar-col {
+  height: auto;
+  align-self: stretch;
+}
+.usage-split .usage-bars,
+.usage-split .usage-axis {
+  gap: inherit;
+}
+.usage-weeks .usage-chart {
+  column-gap: 4px;
+  padding-top: 0;
+}
+.usage-weeks .usage-bars > span,
+.usage-weeks .usage-axis > span {
+  max-width: 90px;
+}
+.usage-bar-col.usage-stack {
+  flex-direction: column-reverse;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 2px;
+}
+.usage-stack i {
+  flex-basis: 0;
+  opacity: 0.85;
+}
+.usage-stack i:hover {
+  opacity: 1;
+}
+.usage-hours .usage-chart {
+  column-gap: 2px;
+}
+.usage-hours .usage-bar-col span {
+  opacity: 0.45;
+}
+.usage-hours .usage-bar-col:hover span {
+  opacity: 0.85;
+}
+.usage-hours .usage-bar-col.is-peak span {
+  opacity: 1;
+}
+
+/* A narrower window: the figures take only what they are wide. */
+@media (max-width: 1199px) {
+  .usage-map {
+    --usage-figures: max-content max-content max-content 12px;
+  }
+}
+
+/* A phone: the period in a row of its own, a project's cells in a strip under its name. */
+@media (max-width: 899px) {
+  .usage-page .usage-head {
+    padding-left: 8px;
+    padding-right: 14px;
+  }
+  .usage-page .sp-back {
+    min-width: 40px;
+    height: 40px;
+    justify-content: center;
+  }
+  .usage-head .usage-periods {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    margin: 0 0 3px 6px;
+  }
+  .usage-periods .seg {
+    height: 36px;
+    padding: 0 4px;
+  }
+  .usage-body {
+    padding: 10px 14px 28px;
+  }
+  .usage-limits {
+    display: block;
+  }
+  .usage-limit {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    margin-bottom: 8px;
+  }
+  .usage-limit-rest {
+    flex-basis: 100%;
+  }
+  .usage-figures {
+    gap: 4px;
+    margin-top: 16px;
+  }
+  .usage-figure {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 9px;
+  }
+  .usage-figure b {
+    font-size: 19px;
+  }
+  .usage-chart {
+    gap: 1px;
+    margin-top: 6px;
+  }
+  .usage-bars,
+  .usage-axis {
+    gap: 1px;
+  }
+  .usage-bars {
+    height: 84px;
+  }
+  .usage-row {
+    padding-top: 9px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  }
+  .usage-row-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  /* 44 px for a finger around cells of 20. */
+  .usage-strip {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    height: 44px;
+    margin: -7px 0 -3px;
+  }
+  .usage-strip .usage-cell {
+    flex: 1;
+    height: 20px;
+    border-radius: 2px;
+  }
+  .usage-pick {
+    display: block;
+    margin: 0 0 9px;
+  }
+  .usage-pick h3 {
+    padding-left: 10px;
+  }
+  .usage-session {
+    display: flex;
+    min-height: 40px;
+    padding: 4px 10px;
+  }
+  .usage-session-name {
+    flex: 1;
+    padding-left: 0;
+  }
+  .usage-session-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .usage-session-rest {
+    display: block;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .usage-more {
+    min-height: 40px;
+    padding-left: 10px;
+  }
+  .usage-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

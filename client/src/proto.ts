@@ -597,6 +597,12 @@ export interface AgentTask {
 export interface Tasks {
   items: AgentTask[];
 }
+export interface CostTokens {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+}
 export interface Usage {
   input_tokens: number;
   output_tokens: number;
@@ -606,7 +612,7 @@ export interface Usage {
   cost_usd?: number;
   /** The tokens behind `cost_usd`, where they are not this turn's own: what the runtime's
    *  counts grew by over the span of the cost, background subagents included (SPEC 0.285). */
-  cost_tokens?: { input: number; output: number; cache_read: number; cache_write: number };
+  cost_tokens?: CostTokens;
   /** The runtime's running total of the whole session after this turn (T27). */
   session_cost_usd?: number;
   /** The runtime's running token total of the whole session after this turn: input, output,
@@ -2549,6 +2555,102 @@ function optSpawnedBy(o: Obj): SpawnedBy | undefined {
   if (!present(o, 'spawned_by')) return undefined;
   const p = obj(o.spawned_by, 'spawned_by');
   return { session_id: str(p, 'session_id'), address: str(p, 'address') };
+}
+
+export type UsageStep = 'hour' | 'day' | 'week' | 'month';
+
+/** `GET /api/usage` (SPEC §6 "Usage"): what the owner's sessions spent and how long their agents
+ *  worked over a period. */
+export interface UsageReport {
+  /** How long one column is. */
+  step: UsageStep;
+  /** The start of each column, oldest first; the last one is the current one. */
+  columns: string[];
+  /** The projects of `sessions`, by name. */
+  projects: { id: string; name: string }[];
+  /** The sessions of `cells`; `project` is an index in `projects`, `title` the slug of a
+   *  session without one. */
+  sessions: { id: string; project: number; title: string }[];
+  cells: UsageCell[];
+  /** One per model of the whole period. */
+  models: UsageModel[];
+  /** What one model spent in one column: indexes in `models` and `columns`; `cost_usd` is 0 for a
+   *  model whose price is not known. */
+  model_cells: { model: number; column: number; cost_usd: number; tokens: number }[];
+  /** The whole period by the hour of the day, 24 of them. */
+  hours: { cost_usd: number; tokens: number; work_ms: number }[];
+}
+
+/** What one session spent and how long its agent worked in one column. */
+export interface UsageCell {
+  /** Index in `sessions`. */
+  session: number;
+  /** Index in `columns`. */
+  column: number;
+  /** At API prices, without what a model whose price is not known spent. */
+  cost_usd: number;
+  /** Of every kind, summed. */
+  tokens: number;
+  work_ms: number;
+}
+
+export interface UsageModel {
+  /** Absent when the runtime did not name it. */
+  model?: string;
+  tokens: CostTokens;
+  /** At API prices; absent for a model whose price is not known. */
+  cost_usd?: number;
+  /** `cost_usd` by what it was paid for, in dollars; absent when only the sum is known. */
+  cost_parts?: CostTokens;
+}
+
+export function parseUsageReport(v: unknown): UsageReport {
+  const o = obj(v, 'usage report');
+  const kinds = (p: Obj): CostTokens => ({
+    input: num(p, 'input'),
+    output: num(p, 'output'),
+    cache_read: num(p, 'cache_read'),
+    cache_write: num(p, 'cache_write'),
+  });
+  return {
+    step: oneOf(o, 'step', ['hour', 'day', 'week', 'month']) ?? 'day',
+    columns: arr(o, 'columns').map(String),
+    projects: arr(o, 'projects').map((x) => {
+      const p = obj(x, 'usage project');
+      return { id: str(p, 'id'), name: str(p, 'name') };
+    }),
+    sessions: arr(o, 'sessions').map((x) => {
+      const p = obj(x, 'usage session');
+      return { id: str(p, 'id'), project: num(p, 'project'), title: str(p, 'title') };
+    }),
+    cells: arr(o, 'cells').map((x) => {
+      const p = obj(x, 'usage cell');
+      return {
+        session: num(p, 'session'),
+        column: num(p, 'column'),
+        cost_usd: num(p, 'cost_usd'),
+        tokens: num(p, 'tokens'),
+        work_ms: num(p, 'work_ms'),
+      };
+    }),
+    models: arr(o, 'models').map((x) => {
+      const p = obj(x, 'usage model');
+      return {
+        model: optStr(p, 'model'),
+        tokens: kinds(obj(p.tokens, 'tokens')),
+        cost_usd: optNum(p, 'cost_usd'),
+        cost_parts: present(p, 'cost_parts') ? kinds(obj(p.cost_parts, 'cost_parts')) : undefined,
+      };
+    }),
+    model_cells: arr(o, 'model_cells').map((x) => {
+      const p = obj(x, 'usage model cell');
+      return { model: num(p, 'model'), column: num(p, 'column'), cost_usd: num(p, 'cost_usd'), tokens: num(p, 'tokens') };
+    }),
+    hours: arr(o, 'hours').map((x) => {
+      const p = obj(x, 'usage hour');
+      return { cost_usd: num(p, 'cost_usd'), tokens: num(p, 'tokens'), work_ms: num(p, 'work_ms') };
+    }),
+  };
 }
 
 /** `{sessions: [...]}` of `GET /api/projects/{id}/sessions`. */

@@ -93,6 +93,13 @@ export const STATUS_LIGHT: typeof STATUS = {
   permissionBorder: '#E3C48A',
 };
 
+/** The colors of the models on the usage page, in the order they are taken: checked for color
+ *  blindness against the bases' backgrounds. */
+const MODEL_COLORS = {
+  dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
+  light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
+};
+
 const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
 /** `t` of color `a` over color `b`. */
@@ -134,6 +141,8 @@ export function themeVars(projectColor: string, base: Theme = 'warm'): Record<st
     '--bubble': B.surface,
     '--mark-bg': mix(c, B.rail, 0.42), // current project tile in the rail, with an accent pill
     '--shade': B.shade, // overlays and shadows
+    // `--model-1` … `--model-8`
+    ...Object.fromEntries((B.light ? MODEL_COLORS.light : MODEL_COLORS.dark).map((color, i) => [`--model-${i + 1}`, color])),
   };
 }
 

@@ -142,7 +142,8 @@ There is no master key for `api_keys` (§3, §20) in iteration 1: user keys are 
 
 The hub needs outbound HTTPS: to `<team>.cloudflareaccess.com` (JWKS) and to browser push
 services (`fcm.googleapis.com`, `web.push.apple.com`, `updates.push.services.mozilla.com`
-etc.).
+etc.); for the usage page also to `raw.githubusercontent.com`, the table of model prices (SPEC §6
+`GET /api/usage`).
 
 Check after start: `curl http://127.0.0.1:8080/health` → `ok`; in the log
 `hqc-hub listening addr=… protocol=1`.

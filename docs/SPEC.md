@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.393, 2026-12-26. Status: the architecture agreed after six reviews and a survey of
+Version 0.394, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -11741,6 +11741,19 @@ is not asked, does not see the question or the answer, and does not work on it.
   `HQC_HUB_LISTEN` address and without `HQC_ACCESS_*` or `HQC_OIDC_*`; otherwise the hub does
   not start (§6).
 - Worker tokens: random 256 bits, only the hash in the database; revocation from the UI.
+- Frame and request parsing (fixed since 0.394): the hub parses every worker frame (and the REST
+  bodies that deserialize into `Value`) into a `serde_json::Value` first, before any field-size
+  check (`worker_ws.rs` `handle_text`), with serde_json's `raw_value` feature on (`prices.rs` uses
+  it, and `axum` and `sqlx` pull it in regardless). Before serde_json 1.0.157 a map keyed by
+  serde_json's private RawValue token was re-parsed with a fresh recursion budget, so nested such
+  maps recursed without bound and overflowed the tokio worker's 2 MiB stack, aborting the whole hub
+  — and with it every session (serde-rs/json#1383). Reproduced on the real hub: a debug build
+  aborts on a frame of a few KiB, a release build at about 80 KiB. An agent reaches this parse
+  through a frame's object fields: `mcp.call` arguments the worker caps at 64 KiB — below the
+  release threshold, so that path alone crashes a debug hub but not a release one — and event
+  fields such as a live card's `values`, bounded only by the 1 MiB frame limit, which do crash a
+  release hub. serde_json 1.0.157 rejects a nested RawValue with an error, which `handle_text`
+  already turns into `invalid_frame` (§5.2), covering every parse into `Value` at once.
 - The worker's TLS roots (since 0.290): every HTTPS connection of the worker, not only to the hub
   (the hub WebSocket, enroll, artifacts and skills, a local MCP server over HTTP,
   `provider.probe`), trusts the public roots (`webpki-roots`) and the machine's certificate
@@ -11991,6 +12004,22 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.393 → 0.394 (nested RawValue no longer crashes the hub)
+A worker frame whose JSON nests serde_json's private RawValue token aborted the hub by stack
+overflow. The hub parses every frame into a `serde_json::Value` first (worker_ws.rs `handle_text`),
+before any field-size check, with the `raw_value` feature on; before serde_json 1.0.157 each nested
+token re-parsed its string with a fresh 128-deep recursion budget, so the levels recursed into each
+other without bound and overflowed the tokio worker's 2 MiB stack, taking the hub and every session
+on it down. Reproduced on the real hub on the test stand: a debug build aborts on a frame of a few
+KiB (a ~27 KiB `mcp.call` killed it), a release build at about 80 KiB. The agent reaches this parse
+through a frame's object fields: `mcp.call` arguments, which the worker caps at 64 KiB — below the
+release threshold, so on a release hub that path alone does not crash it (only a debug one) — and
+event fields such as a live card's `values`, bounded only by the 1 MiB frame limit, which do. The
+worker does not resolve `raw_value`, so it forwards such an object untouched. serde_json 1.0.154 →
+1.0.157 (serde-rs/json#1383, #1384) rejects a nested RawValue with an error, which `handle_text`
+already answers with `invalid_frame` (§5.2); the fix covers every parse into `Value` at once. §20.
+Regression test. Hub (dependency).
+
 ### 0.392 → 0.393 (a new worktree's folder from the folder tree)
 §6: the folder of "New worktree" in the project settings was a bare field: a path other than the
 default had to be typed from memory, and a folder that was there already showed up only as the

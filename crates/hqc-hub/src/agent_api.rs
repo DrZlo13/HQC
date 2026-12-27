@@ -14,6 +14,9 @@
 //!   in `ask`, and in a session with an approver, the owner is asked (a request of kind
 //!   [`KIND`], one at a time per session); in `auto` and `allow_all` it runs at once. Some
 //!   changes ask in every mode ([`Class::AlwaysAsk`]).
+//! - The owner is asked only about a change that can be made: a body the route would refuse is
+//!   the agent's error before any card ([`can_be_made`]). A change that runs at once has the
+//!   route's own answer.
 //! - The call runs through `router(app)` as a service, with the owner's user id in a hub-private
 //!   extension ([`AgentCaller`]) instead of a sign-in, off the connection's loop and, for a
 //!   change, in a task of its own: a route that asks the caller's own worker would otherwise
@@ -27,22 +30,30 @@ use axum::{
     http::{header, Method, Request},
 };
 use hqc_proto::{
+    api::{
+        AddWorkspaceRules, CreateProject, CreateWorkspaceImport, EnrollConfirmRequest,
+        McpServerRequest, PatchMe, PatchProject, PatchSchedule, PatchWorkspace, ProviderRequest,
+        PutProjectOrder, PutSessionOrder, SkillRequest,
+    },
     event::CancelReason,
     frame::{worker_approval, McpCall, McpError, McpResult, PermissionMode},
     mcp::{error_code, ApiCall, API},
 };
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
+    api::{BackgroundRequest, ForkSession, MoveSession, PatchSession, ReadCursor},
     app::AppState,
     auth::AgentCaller,
+    claude_login::CodeBody,
     db::{self, PendingRow, SessionRow},
     events,
     mcp::{args, internal, Answer},
-    requests,
+    mcp_servers, providers, requests, schedules,
 };
 
 /// `kind` of the PendingRequest of an `hqc_api` change that waits for the owner (SPEC §3).
@@ -71,107 +82,257 @@ enum Class {
     AlwaysAsk,
 }
 
+/// For a route that takes a JSON body, [`body`] of the type its handler takes, so a missing or
+/// wrong body is refused; `None` for a route without one, whatever an agent sends it.
+type BodyCheck = Option<fn(&Value) -> Result<(), String>>;
+
+/// Whether `v` reads as `T`; the error is serde's.
+fn body<T: DeserializeOwned>(v: &Value) -> Result<(), String> {
+    T::deserialize(v).map(drop).map_err(|e| e.to_string())
+}
+
 /// The changes an agent may make, by method and route (`{id}` is one segment), and how each is
 /// run: what the user does with the web client's buttons. Any other route that is not a read is
 /// refused: a message in the user's name, a new session, room, schedule or trigger have tools of
 /// their own, the answer to a request and a secret are the user's. A body or a query can make a
-/// listed change ask in every mode ([`raised`]).
-const CHANGES: &[(&str, &str, Class)] = &[
+/// listed change ask in every mode ([`raised`]). The last of an entry is how its body is checked
+/// before the owner is asked ([`BodyCheck`]).
+const CHANGES: &[(&str, &str, Class, BodyCheck)] = &[
     // Sessions.
-    ("POST", "/api/sessions/{id}/archive", Class::Change),
-    ("POST", "/api/sessions/{id}/unarchive", Class::Change),
-    ("POST", "/api/sessions/{id}/stop", Class::Change),
-    ("POST", "/api/sessions/{id}/pause", Class::Change),
-    ("POST", "/api/sessions/{id}/resume", Class::Change),
-    ("POST", "/api/sessions/{id}/restart", Class::Change),
-    ("PATCH", "/api/sessions/{id}", Class::Change),
-    ("PUT", "/api/sessions/{id}/favorite", Class::Change),
-    ("DELETE", "/api/sessions/{id}/favorite", Class::Change),
-    ("PUT", "/api/sessions/{id}/unread", Class::Change),
-    ("PUT", "/api/sessions/{id}/mute", Class::Change),
-    ("DELETE", "/api/sessions/{id}/mute", Class::Change),
-    ("PUT", "/api/sessions/{id}/read_cursor", Class::Change),
-    ("POST", "/api/sessions/{id}/fork", Class::Change),
-    ("POST", "/api/sessions/{id}/takeover", Class::Change),
-    ("POST", "/api/sessions/{id}/background", Class::Change),
-    ("POST", "/api/sessions/{id}/tasks/{id}/stop", Class::Change),
-    ("POST", "/api/sessions/{id}/retry", Class::Change),
-    ("POST", "/api/sessions/{id}/inputs/{id}/now", Class::Change),
+    ("POST", "/api/sessions/{id}/archive", Class::Change, None),
+    ("POST", "/api/sessions/{id}/unarchive", Class::Change, None),
+    ("POST", "/api/sessions/{id}/stop", Class::Change, None),
+    ("POST", "/api/sessions/{id}/pause", Class::Change, None),
+    ("POST", "/api/sessions/{id}/resume", Class::Change, None),
+    ("POST", "/api/sessions/{id}/restart", Class::Change, None),
+    (
+        "PATCH",
+        "/api/sessions/{id}",
+        Class::Change,
+        Some(body::<PatchSession>),
+    ),
+    ("PUT", "/api/sessions/{id}/favorite", Class::Change, None),
+    ("DELETE", "/api/sessions/{id}/favorite", Class::Change, None),
+    ("PUT", "/api/sessions/{id}/unread", Class::Change, None),
+    ("PUT", "/api/sessions/{id}/mute", Class::Change, None),
+    ("DELETE", "/api/sessions/{id}/mute", Class::Change, None),
+    (
+        "PUT",
+        "/api/sessions/{id}/read_cursor",
+        Class::Change,
+        Some(body::<ReadCursor>),
+    ),
+    (
+        "POST",
+        "/api/sessions/{id}/fork",
+        Class::Change,
+        Some(body::<ForkSession>),
+    ),
+    ("POST", "/api/sessions/{id}/takeover", Class::Change, None),
+    (
+        "POST",
+        "/api/sessions/{id}/background",
+        Class::Change,
+        Some(body::<BackgroundRequest>),
+    ),
+    (
+        "POST",
+        "/api/sessions/{id}/tasks/{id}/stop",
+        Class::Change,
+        None,
+    ),
+    ("POST", "/api/sessions/{id}/retry", Class::Change, None),
+    (
+        "POST",
+        "/api/sessions/{id}/inputs/{id}/now",
+        Class::Change,
+        None,
+    ),
     // A live card's ■, but not its buttons: the script cannot tell an agent's press from the
     // user's.
-    ("POST", "/api/cards/{id}/stop", Class::Change),
+    ("POST", "/api/cards/{id}/stop", Class::Change, None),
     // Projects, the lists and the user's settings: the order and the sections of a project's
     // session list are its `session_order`.
-    ("POST", "/api/projects", Class::Change),
-    ("PATCH", "/api/projects/{id}", Class::Change),
-    ("POST", "/api/projects/{id}/archive", Class::Change),
-    ("POST", "/api/projects/{id}/unarchive", Class::Change),
-    ("PUT", "/api/projects/{id}/favorite", Class::Change),
-    ("DELETE", "/api/projects/{id}/favorite", Class::Change),
-    ("PUT", "/api/projects/{id}/session_order", Class::Change),
-    ("PUT", "/api/me/project_order", Class::Change),
-    ("PATCH", "/api/me", Class::Change),
+    (
+        "POST",
+        "/api/projects",
+        Class::Change,
+        Some(body::<CreateProject>),
+    ),
+    (
+        "PATCH",
+        "/api/projects/{id}",
+        Class::Change,
+        Some(body::<PatchProject>),
+    ),
+    ("POST", "/api/projects/{id}/archive", Class::Change, None),
+    ("POST", "/api/projects/{id}/unarchive", Class::Change, None),
+    ("PUT", "/api/projects/{id}/favorite", Class::Change, None),
+    ("DELETE", "/api/projects/{id}/favorite", Class::Change, None),
+    (
+        "PUT",
+        "/api/projects/{id}/session_order",
+        Class::Change,
+        Some(body::<PutSessionOrder>),
+    ),
+    (
+        "PUT",
+        "/api/me/project_order",
+        Class::Change,
+        Some(body::<PutProjectOrder>),
+    ),
+    ("PATCH", "/api/me", Class::Change, Some(body::<PatchMe>)),
     // Workspaces, schedules, MCP servers.
-    ("PATCH", "/api/workspaces/{id}", Class::Change),
-    ("PATCH", "/api/schedules/{id}", Class::Change),
-    ("POST", "/api/mcp/servers/{id}/test", Class::Change),
+    (
+        "PATCH",
+        "/api/workspaces/{id}",
+        Class::Change,
+        Some(body::<PatchWorkspace>),
+    ),
+    (
+        "PATCH",
+        "/api/schedules/{id}",
+        Class::Change,
+        Some(body::<PatchSchedule>),
+    ),
+    ("POST", "/api/mcp/servers/{id}/test", Class::Change, None),
     // A delete the owner cannot undo: asked in every mode. A session's or a project's goes from
     // the hub for good (a project's with its sessions, whose agents are stopped); a workspace's,
     // also of the record alone; a workspace key's removes a credential on the worker that holds
     // the workspace; a schedule's. A publication's link answers 404 for good (publishing again
     // gives a new one), and a waiting message of the owner taken back is shown by no client and
     // delivered to nobody.
-    ("DELETE", "/api/sessions/{id}", Class::AlwaysAsk),
-    ("DELETE", "/api/projects/{id}", Class::AlwaysAsk),
-    ("DELETE", "/api/workspaces/{id}", Class::AlwaysAsk),
-    ("DELETE", "/api/workspaces/{id}/keys/{id}", Class::AlwaysAsk),
-    ("DELETE", "/api/schedules/{id}", Class::AlwaysAsk),
+    ("DELETE", "/api/sessions/{id}", Class::AlwaysAsk, None),
+    ("DELETE", "/api/projects/{id}", Class::AlwaysAsk, None),
+    ("DELETE", "/api/workspaces/{id}", Class::AlwaysAsk, None),
+    (
+        "DELETE",
+        "/api/workspaces/{id}/keys/{id}",
+        Class::AlwaysAsk,
+        None,
+    ),
+    ("DELETE", "/api/schedules/{id}", Class::AlwaysAsk, None),
     (
         "DELETE",
         "/api/artifacts/{id}/publication",
         Class::AlwaysAsk,
+        None,
     ),
     (
         "POST",
         "/api/sessions/{id}/inputs/{id}/withdraw",
         Class::AlwaysAsk,
+        None,
     ),
     // What gives agents more, or reaches past the session's own machine: asked in every mode.
     // A move may land a session in another environment or a folder that is no workspace yet,
     // which `hqc_move` asks the owner for in every mode.
-    ("POST", "/api/sessions/{id}/move", Class::AlwaysAsk),
-    ("POST", "/api/workspaces", Class::AlwaysAsk),
-    ("POST", "/api/workspaces/{id}/rules", Class::AlwaysAsk),
+    (
+        "POST",
+        "/api/sessions/{id}/move",
+        Class::AlwaysAsk,
+        Some(body::<MoveSession>),
+    ),
+    (
+        "POST",
+        "/api/workspaces",
+        Class::AlwaysAsk,
+        Some(body::<CreateWorkspaceImport>),
+    ),
+    (
+        "POST",
+        "/api/workspaces/{id}/rules",
+        Class::AlwaysAsk,
+        Some(body::<AddWorkspaceRules>),
+    ),
     (
         "DELETE",
         "/api/workspaces/{id}/rules/{id}",
         Class::AlwaysAsk,
+        None,
     ),
-    ("POST", "/api/workers/enroll/confirm", Class::AlwaysAsk),
-    ("DELETE", "/api/workers/{id}", Class::AlwaysAsk),
-    ("POST", "/api/workers/{id}/claude/login", Class::AlwaysAsk),
+    (
+        "POST",
+        "/api/workers/enroll/confirm",
+        Class::AlwaysAsk,
+        Some(body::<EnrollConfirmRequest>),
+    ),
+    ("DELETE", "/api/workers/{id}", Class::AlwaysAsk, None),
+    (
+        "POST",
+        "/api/workers/{id}/claude/login",
+        Class::AlwaysAsk,
+        None,
+    ),
     (
         "POST",
         "/api/workers/{id}/claude/login/{id}",
         Class::AlwaysAsk,
+        Some(body::<CodeBody>),
     ),
     (
         "DELETE",
         "/api/workers/{id}/claude/login/{id}",
         Class::AlwaysAsk,
+        None,
     ),
-    ("POST", "/api/mcp/servers", Class::AlwaysAsk),
-    ("PATCH", "/api/mcp/servers/{id}", Class::AlwaysAsk),
-    ("DELETE", "/api/mcp/servers/{id}", Class::AlwaysAsk),
-    ("POST", "/api/mcp/servers/{id}/sign_in", Class::AlwaysAsk),
-    ("DELETE", "/api/mcp/servers/{id}/sign_in", Class::AlwaysAsk),
-    ("POST", "/api/mcp/probe", Class::AlwaysAsk),
-    ("PATCH", "/api/skills/{id}", Class::AlwaysAsk),
-    ("DELETE", "/api/skills/{id}", Class::AlwaysAsk),
-    ("POST", "/api/providers", Class::AlwaysAsk),
-    ("POST", "/api/providers/probe", Class::AlwaysAsk),
-    ("PATCH", "/api/providers/{id}", Class::AlwaysAsk),
-    ("DELETE", "/api/providers/{id}", Class::AlwaysAsk),
+    (
+        "POST",
+        "/api/mcp/servers",
+        Class::AlwaysAsk,
+        Some(body::<McpServerRequest>),
+    ),
+    (
+        "PATCH",
+        "/api/mcp/servers/{id}",
+        Class::AlwaysAsk,
+        Some(body::<McpServerRequest>),
+    ),
+    ("DELETE", "/api/mcp/servers/{id}", Class::AlwaysAsk, None),
+    (
+        "POST",
+        "/api/mcp/servers/{id}/sign_in",
+        Class::AlwaysAsk,
+        None,
+    ),
+    (
+        "DELETE",
+        "/api/mcp/servers/{id}/sign_in",
+        Class::AlwaysAsk,
+        None,
+    ),
+    (
+        "POST",
+        "/api/mcp/probe",
+        Class::AlwaysAsk,
+        Some(body::<mcp_servers::ProbeBody>),
+    ),
+    (
+        "PATCH",
+        "/api/skills/{id}",
+        Class::AlwaysAsk,
+        Some(body::<SkillRequest>),
+    ),
+    ("DELETE", "/api/skills/{id}", Class::AlwaysAsk, None),
+    (
+        "POST",
+        "/api/providers",
+        Class::AlwaysAsk,
+        Some(body::<ProviderRequest>),
+    ),
+    (
+        "POST",
+        "/api/providers/probe",
+        Class::AlwaysAsk,
+        Some(body::<providers::ProbeBody>),
+    ),
+    (
+        "PATCH",
+        "/api/providers/{id}",
+        Class::AlwaysAsk,
+        Some(body::<ProviderRequest>),
+    ),
+    ("DELETE", "/api/providers/{id}", Class::AlwaysAsk, None),
 ];
 
 /// Whether the body of a listed change makes it ask in every mode (SPEC 0.314): a session's
@@ -208,9 +369,12 @@ fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
 }
 
 /// A call that passed [`check`].
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct Checked {
     method: &'static str,
+    /// The route of [`CHANGES`] and how its body is checked; empty and `None` for a read.
+    pattern: &'static str,
+    body_check: BodyCheck,
     /// The path and the query, as the request carries them.
     target: String,
     class: Class,
@@ -299,14 +463,16 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
         }
         return Ok(Checked {
             method,
+            pattern: "",
+            body_check: None,
             target,
             class: Class::Read,
             mcp_servers,
         });
     }
-    let Some((_, pattern, class)) = CHANGES
+    let Some((_, pattern, class, body_check)) = CHANGES
         .iter()
-        .find(|(m, p, _)| *m == method && matches(p, &segs))
+        .find(|(m, p, ..)| *m == method && matches(p, &segs))
     else {
         return Err(unavailable(format!(
             "{what}: not a call an agent may make with hqc_api (a message in the user's name, a new session, room, schedule or trigger have their own tools; answering a request, a secret and a live card's button are the user's)"
@@ -331,10 +497,52 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
     };
     Ok(Checked {
         method,
+        pattern,
+        body_check: *body_check,
         target,
         class: *class,
         mcp_servers,
     })
+}
+
+// ---------------------------------------------------------------- before the card
+
+/// Refuses a change its route would refuse for the body (and, for a schedule, for what it asks
+/// of the owner's row), so the owner is asked only about a change that can be made. The call is
+/// not run to find out: a wrong check must not make a change without the card.
+async fn can_be_made(
+    app: &AppState,
+    owner: Uuid,
+    call: &Checked,
+    body: Option<&Value>,
+) -> Result<(), McpError> {
+    let Some(check_body) = call.body_check else {
+        return Ok(());
+    };
+    let refused = |mut e: McpError| {
+        e.message = format!(
+            "{} {}: {}; the user was not asked",
+            call.method, call.target, e.message
+        );
+        e
+    };
+    let body = body.ok_or_else(|| refused(invalid("the call needs a body")))?;
+    check_body(body).map_err(|m| refused(invalid(m)))?;
+    if (call.method, call.pattern) == ("PATCH", "/api/schedules/{id}") {
+        let path = call.target.split('?').next().unwrap_or_default();
+        let row = match path.rsplit('/').next().and_then(|s| s.parse().ok()) {
+            Some(id) => schedules::row(app, id).await.map_err(internal)?,
+            None => None,
+        };
+        let row = row
+            .filter(|r| r.owner_id == owner)
+            .ok_or_else(|| refused(invalid("no such schedule")))?;
+        let change: PatchSchedule = serde_json::from_value(body.clone()).map_err(internal)?;
+        schedules::planned(app, &app.db, &row, &change)
+            .await
+            .map_err(|e| refused(e.mcp()))?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- the tool
@@ -371,6 +579,9 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         })));
     }
     let ask = call.class == Class::AlwaysAsk || crate::peers::asks_owner(caller);
+    if ask {
+        can_be_made(app, owner, &call, a.body.as_ref()).await?;
+    }
     let mut shown = json!({"method": call.method, "path": call.target});
     let mut stored = json!({
         "request_id": c.request_id,

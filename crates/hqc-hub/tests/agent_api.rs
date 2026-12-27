@@ -576,11 +576,11 @@ async fn some_changes_ask_in_every_mode() {
         json!({"method": "DELETE", "path": format!("/api/mcp/servers/{missing}")}),
         post(
             &format!("/api/workspaces/{missing}/rules"),
-            json!({"rule": "Bash(rm:*)"}),
+            json!({"rules": ["Bash(rm:*)"]}),
         ),
         post(
             "/api/providers",
-            json!({"name": "x", "base_url": "https://x.example"}),
+            json!({"name": "x", "label": "X", "base_url": "https://x.example", "model": "m"}),
         ),
         json!({"method": "PATCH", "path": format!("/api/sessions/{b}"),
                "body": {"permission_mode": "allow_all"}}),
@@ -615,6 +615,103 @@ async fn some_changes_ask_in_every_mode() {
         .get(&format!("/api/schedules?session_id={}", a.sid))
         .await;
     assert_eq!(list["schedules"][0]["message"], "as made", "{list}");
+    hub.finish().await;
+}
+
+/// A schedule of the agent's session at 09:00 every day: the path of its `PATCH`.
+async fn a_schedule(hub: &TestHub, a: &Agent) -> String {
+    let (s, v) = hub
+        .post(
+            "/api/schedules",
+            json!({"session_id": a.sid, "cron": "0 9 * * *", "message": "Morning report"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    format!("/api/schedules/{}", v["id"].as_str().unwrap())
+}
+
+async fn next_run(hub: &TestHub, a: &Agent) -> String {
+    let (_, l) = hub
+        .get(&format!("/api/schedules?session_id={}", a.sid))
+        .await;
+    l["schedules"][0]["next_run"].as_str().unwrap().into()
+}
+
+fn patch(path: &str, body: Value) -> Value {
+    json!({"method": "PATCH", "path": path, "body": body})
+}
+
+/// In `ask` a change its route would refuse is the agent's error at once, with no card and
+/// nothing waiting; a change that can be made gets its card.
+#[tokio::test]
+async fn in_ask_a_change_that_cannot_be_made_gets_no_card() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    set_mode(&hub, &a.sid, "ask").await;
+    let path = a_schedule(&hub, &a).await;
+    let missing = format!("/api/schedules/{}", Uuid::now_v7());
+    let session = format!("/api/sessions/{}", a.sid);
+    let before = next_run(&hub, &a).await;
+    for (call, why) in [
+        (patch(&path, json!({"crom": "0 14 * * *"})), "crom"),
+        (patch(&path, json!({"cron": "0 14 * *"})), "cron"),
+        (
+            patch(&path, json!({"timezone": "Mars/Olympus"})),
+            "time zone",
+        ),
+        (
+            patch(&path, json!({"at": "2000-01-01T00:00:00Z"})),
+            "future",
+        ),
+        (
+            patch(&missing, json!({"enabled": false})),
+            "no such schedule",
+        ),
+        (json!({"method": "PATCH", "path": path}), "needs a body"),
+        (patch("/api/me", json!({"theme": 5})), "integer"),
+        (post("/api/projects", json!({})), "name"),
+        (patch(&session, json!({"title": 5})), "string"),
+    ] {
+        let (code, m) = refused(&api(&mut a, &rid(), call.clone()).await);
+        assert_eq!(code, "invalid_args", "{call}: {m}");
+        let path = call["path"].as_str().unwrap();
+        assert!(
+            m.contains(path) && m.contains(why) && m.contains("the user was not asked"),
+            "{call}: {m}"
+        );
+    }
+    assert!(of_type(&hub.events(&a.sid).await, "approval.request").is_empty());
+    assert_eq!(open_api_requests(&hub).await, 0);
+    assert_eq!(next_run(&hub, &a).await, before);
+
+    let rid = rid();
+    let f = api(&mut a, &rid, patch(&path, json!({"cron": "30 14 * * *"}))).await;
+    assert_eq!(f["type"], "ack", "{f}");
+    assert_eq!(
+        of_type(&hub.events(&a.sid).await, "approval.request").len(),
+        1
+    );
+    let r = answer(&hub, &mut a, &rid, "once").await;
+    assert_eq!(r["result"]["status"], 200, "{r}");
+    let after = next_run(&hub, &a).await;
+    assert!(after.ends_with("T14:30:00Z"), "{after}");
+    hub.finish().await;
+}
+
+/// In `auto` a change of a schedule's time runs with no card, and a refusal is the route's.
+#[tokio::test]
+async fn in_auto_a_schedules_time_changes_at_once() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    set_mode(&hub, &a.sid, "auto").await;
+    let path = a_schedule(&hub, &a).await;
+    let r = result(&api(&mut a, &rid(), patch(&path, json!({"cron": "30 14 * * *"}))).await);
+    assert_eq!(r["status"], 200, "{r}");
+    let after = next_run(&hub, &a).await;
+    assert!(after.ends_with("T14:30:00Z"), "{after}");
+    let r = result(&api(&mut a, &rid(), patch(&path, json!({"cron": "bad"}))).await);
+    assert_eq!(r["status"], 400, "{r}");
+    assert!(of_type(&hub.events(&a.sid).await, "approval.request").is_empty());
     hub.finish().await;
 }
 

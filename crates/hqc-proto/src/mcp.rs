@@ -709,7 +709,8 @@ pub const TOOLS: &[Tool] = &[
             and a `cron` with closer runs is refused with it) in `timezone` \
             (IANA, e.g. Europe/Berlin; your owner's zone when absent). A run missed while the \
             hub was down is skipped unless `catch_up` is true. The owner sees, pauses and \
-            deletes schedules in the hqc client.",
+            deletes schedules in the hqc client. To change one, do not make another: PATCH \
+            /api/schedules/{id} with hqc_api, where you have it.",
         input_schema: || {
             json!({
                 "type": "object",
@@ -834,10 +835,9 @@ pub const TOOLS: &[Tool] = &[
             that is a workspace already comes with its project. Into one of the user's \
             workspaces in the environment of your folder now the session moves at once; any \
             other folder (a new one, one that is no workspace yet, one in another environment) \
-            waits until the user allows it in the chat, and the call fails if the user denies it \
-            or does not answer before the tool call times out. On this machine a missing folder \
-            is created once allowed; it must lie inside the machine's allowed roots and neither \
-            inside nor around another workspace. Returns `{address, project, path}`: your new \
+            waits until the user allows it in the chat, and the call fails if the user denies \
+            it. On this machine a missing folder is created once allowed; it must lie inside the \
+            machine's allowed roots and neither inside nor around another workspace. Returns `{address, project, path}`: your new \
             address, the project's slug and the folder's canonical path. After the call, end \
             your turn: you work in `path` from the message \"You moved to ...\" on, and in your \
             old folder until it comes, also on a message that comes before it; the conversation \
@@ -873,11 +873,10 @@ pub const TOOLS: &[Tool] = &[
         description: "Ask the user for a secret without it entering the conversation: a \
             password (`kind: secret`, the default) or an ssh private key (`kind: ssh_key`). The \
             user sees a card with `name` and `purpose` and fills it in, from a password manager \
-            too; the call waits for the answer and fails if the user declines or does not answer \
-            before the tool call times out. A secret becomes the file \"$HQC_SECRETS/<name>\" \
-            for as long as your process runs: use it inside a command, as \
-            \"$(cat \"$HQC_SECRETS/<name>\")\", never print it, echo it or write it into a reply \
-            or a file of the repository. A key is loaded into your ssh-agent (ssh and git use \
+            too; the call waits for the answer and fails if the user declines. A secret becomes \
+            the file \"$HQC_SECRETS/<name>\" for as long as your process runs: use it inside a \
+            command, as \"$(cat \"$HQC_SECRETS/<name>\")\", never print it, echo it or write it \
+            into a reply or a file of the repository. A key is loaded into your ssh-agent (ssh and git use \
             it); the user may keep it for this workspace. Where the worker reads Vaultwarden \
             (Bitwarden) and you know the entry that holds it, pass it as `vault`: the card shows \
             it for the user to confirm or change and the worker reads the value itself; \
@@ -984,9 +983,8 @@ pub const TOOLS: &[Tool] = &[
             or relative to your working directory, inside the session's \
             workspace; the hub limits the files and the size of what is packed, and a call over a \
             limit is refused with it. The user is asked in the chat first, with the \
-            list of files; the call fails if the user denies it or does not answer before the \
-            tool call times out. Returns `{url, event_id}`: give the user the `url` in your \
-            answer.",
+            list of files; the call fails if the user denies it. Returns `{url, event_id}`: give \
+            the user the `url` in your answer.",
         input_schema: || {
             json!({
                 "type": "object",
@@ -1034,8 +1032,8 @@ pub const TOOLS: &[Tool] = &[
             /api/projects/{id}/archive, /unarchive; PUT, DELETE /api/projects/{id}/favorite; \
             PUT /api/projects/{id}/session_order (the order and the sections of its session \
             list); PUT /api/me/project_order; PATCH /api/me (the user's settings)\n\
-            - PATCH /api/workspaces/{id}; PATCH /api/schedules/{id}; POST \
-            /api/mcp/servers/{id}/test; POST /api/cards/{id}/stop\n\
+            - PATCH /api/workspaces/{id}; PATCH /api/schedules/{id} (enabled, cron or at, \
+            timezone); POST /api/mcp/servers/{id}/test; POST /api/cards/{id}/stop\n\
             In every mode the user is asked first for a delete that cannot be undone and for what \
             gives agents more:\n\
             - DELETE /api/sessions/{id}, /api/projects/{id}, /api/workspaces/{id} (with any \
@@ -1403,7 +1401,7 @@ pub fn valid_server_name(name: &str) -> bool {
 
 /// `mcp.cancel.reason` values (SPEC §7.2).
 pub mod cancel_reason {
-    /// The runtime sent `notifications/cancelled` (e.g. its tool timeout).
+    /// The runtime sent `notifications/cancelled` (e.g. the turn was stopped).
     pub const CANCELLED: &str = "cancelled";
     /// The MCP process exited (EOF on its stdio) with the call open.
     pub const EOF: &str = "eof";

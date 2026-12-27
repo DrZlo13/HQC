@@ -20,7 +20,8 @@
 //!   open calls fail and the next call connects again.
 //! - While a call waits (`hqc_ask` waits for another session's reply), the server sends
 //!   `notifications/progress` with the call's `progressToken` every [`PROGRESS_EVERY`]:
-//!   without them Claude Code cuts a stdio call off after 30 minutes of silence (SPEC §7.2).
+//!   without them Claude Code cuts a stdio call off after 30 minutes of silence, unless the
+//!   server's `timeout` in its config is longer, as that of the hqc server is (SPEC §7.1).
 //! - `hqc_react` (SPEC 0.311) is listed only while the owner lets agents react, its `emoji` an
 //!   `enum` of the owner's list, which the daemon has from the hub ([`ToDaemon::Reactions`]):
 //!   `initialize` connects to the daemon to learn whether to put its lines into the

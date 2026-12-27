@@ -1611,6 +1611,9 @@ export type PatchProject = {
 export type PatchSchedule = {
   enabled?: boolean | null,
   message?: string | null,
+  cron?: string | null,
+  at?: string | null,
+  timezone?: string | null,
 };
 
 export type PatchWorkspace = {

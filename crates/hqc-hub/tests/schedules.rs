@@ -807,3 +807,117 @@ async fn schedules_live_follows_the_schedules_of_the_session() {
     assert_eq!(next_live(&mut c).await, json!([]));
     hub.finish().await;
 }
+
+/// SPEC 0.394: `hqc_schedule` lists the schedules the calling session made or that send into
+/// it, and deletes only one it made; the owner's schedules and another session's are refused.
+#[tokio::test]
+async fn an_agent_lists_and_deletes_its_own_schedules() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (a, ta) = started(&hub, &mut w, "Maker").await;
+    let (b, tb) = started(&hub, &mut w, "Target").await;
+    hub.app.clock.set(utc("2026-06-01T08:00:00Z"));
+    let rid = || Uuid::now_v7().to_string();
+
+    // A schedules a check into B; the owner schedules one into A.
+    let r = schedule(
+        &mut w,
+        &ta,
+        json!({"session": "personal/target", "message": "Check PR", "cron": "0 9,21 * * *"}),
+        &rid(),
+    )
+    .await;
+    let mine = r["result"]["schedule_id"].as_str().unwrap().to_string();
+    let (s, o) = hub
+        .post(
+            "/api/schedules",
+            json!({"session_id": a, "at": "2026-06-02T09:00:00Z", "message": "Owner's"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{o}");
+    let owners = o["id"].as_str().unwrap().to_string();
+
+    // A sees both: the one it made and the one that sends into it.
+    let l = schedule(&mut w, &ta, json!({"list": true}), &rid()).await;
+    let list = l["result"]["schedules"].as_array().unwrap().clone();
+    assert_eq!(list.len(), 2, "{l}");
+    let find = |id: &str| {
+        list.iter()
+            .find(|x| x["schedule_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let m = find(&mine);
+    assert_eq!(m["session"], "personal/target");
+    assert_eq!(m["mine"], true);
+    assert_eq!(m["cron"], "0 9,21 * * *");
+    assert_eq!(m["message"], "Check PR");
+    assert_eq!(m["next_run"], "2026-06-01T09:00:00Z");
+    let ow = find(&owners);
+    assert_eq!(
+        (&ow["mine"], &ow["session"]),
+        (&json!(false), &json!("personal/maker"))
+    );
+    assert_eq!(ow["at"], "2026-06-02T09:00:00Z");
+
+    // B sees A's, not its own to delete.
+    let l = schedule(&mut w, &tb, json!({"list": true}), &rid()).await;
+    let list = l["result"]["schedules"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{l}");
+    assert_eq!(list[0]["mine"], false);
+    let e = schedule(&mut w, &tb, json!({"delete": mine}), &rid()).await;
+    assert_eq!(code(&e), "unavailable");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("personal/maker"),
+        "names who made it: {e}"
+    );
+    // A may not delete the owner's.
+    let e = schedule(&mut w, &ta, json!({"delete": owners}), &rid()).await;
+    assert_eq!(code(&e), "unavailable");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("your owner"),
+        "{e}"
+    );
+
+    // Wrong shapes.
+    for args in [
+        json!({}),
+        json!({"list": true, "delete": mine}),
+        json!({"list": true, "session": "personal/target"}),
+        json!({"delete": mine, "message": "x"}),
+        json!({"session": "personal/target"}),
+    ] {
+        let e = schedule(&mut w, &ta, args.clone(), &rid()).await;
+        assert_eq!(code(&e), "invalid_args", "{args}");
+    }
+    for id in ["nope", &Uuid::now_v7().to_string()] {
+        let e = schedule(&mut w, &ta, json!({"delete": id}), &rid()).await;
+        assert_eq!(code(&e), "not_found", "{id}");
+    }
+
+    // A deletes its own: gone from the table and from the runs; a second delete finds nothing.
+    let d = schedule(&mut w, &ta, json!({"delete": mine}), &rid()).await;
+    assert_eq!(
+        d["result"],
+        json!({"schedule_id": mine, "deleted": true}),
+        "{d}"
+    );
+    assert_eq!(get_schedule(&hub, &b, &mine).await, Value::Null);
+    assert_eq!(run_at(&hub, "2026-06-01T09:00:00Z").await, 0);
+    let e = schedule(&mut w, &ta, json!({"delete": mine}), &rid()).await;
+    assert_eq!(code(&e), "not_found");
+    let (_, l) = hub.get("/api/schedules").await;
+    assert_eq!(
+        l["schedules"].as_array().unwrap().len(),
+        1,
+        "the owner's stays: {l}"
+    );
+    hub.finish().await;
+}

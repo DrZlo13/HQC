@@ -708,8 +708,11 @@ pub const TOOLS: &[Tool] = &[
             minute hour day-of-month month day-of-week; the hub may set a shortest gap between runs, \
             and a `cron` with closer runs is refused with it) in `timezone` \
             (IANA, e.g. Europe/Berlin; your owner's zone when absent). A run missed while the \
-            hub was down is skipped unless `catch_up` is true. The owner sees, pauses and \
-            deletes schedules in the hqc client. To change one, do not make another: PATCH \
+            hub was down is skipped unless `catch_up` is true. `list: true` alone lists the \
+            schedules this session made or that send into it, with their `schedule_id`; \
+            `delete` alone, a `schedule_id`, deletes one this session made, once its work is \
+            done (e.g. the check of a PR that was merged). The owner sees, pauses and deletes \
+            every schedule in the hqc client. To change one, do not make another: PATCH \
             /api/schedules/{id} with hqc_api, where you have it.",
         input_schema: || {
             json!({
@@ -735,9 +738,16 @@ pub const TOOLS: &[Tool] = &[
                     "catch_up": {
                         "type": "boolean",
                         "description": "Send a run missed while the hub was down once, late."
+                    },
+                    "list": {
+                        "type": "boolean",
+                        "description": "Alone: list the schedules this session made or that send into it."
+                    },
+                    "delete": {
+                        "type": "string",
+                        "description": "Alone: the schedule_id of a schedule this session made, to delete it."
                     }
                 },
-                "required": ["session", "message"],
                 "additionalProperties": false
             })
         },
@@ -1463,6 +1473,17 @@ mod tests {
         assert!(tool(RENAME).is_some());
         assert!(tool(DECIDE).is_some());
         assert!(tool(TRIGGER).is_some() && tool(TRIGGER_MEMORY).is_some());
+    }
+
+    /// SPEC 0.394: `hqc_schedule` creates, lists (`list: true`) or deletes (`delete`), so no
+    /// argument is required; the hub checks which one the call is.
+    #[test]
+    fn hqc_schedule_schema() {
+        let schema = tool(SCHEDULE).unwrap().listing()["inputSchema"].clone();
+        assert!(schema.get("required").is_none());
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(schema["properties"]["list"]["type"], "boolean");
+        assert_eq!(schema["properties"]["delete"]["type"], "string");
     }
 
     /// SPEC 0.354: `hqc_trigger` needs no argument of its own (without `session` it checks

@@ -101,7 +101,6 @@ import {
   modelName,
   oneLine,
   count,
-  thinkingCount,
 } from './labels';
 import { activityOf, elapsed, stats, Stats } from './LiveSubagents';
 import { ChipsLine, CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlainRun, markPlain, Plain, safeHref, type TextMark } from './Markdown';
@@ -497,13 +496,6 @@ export function onlyRequests(items: Item[]): Item[] {
  *  the agent's quick calls (a Read, a grep) would swap the line for a moment each. */
 const CALL_SHOWN_AFTER_MS = 2000;
 
-/** The last line of the thinking being written: its latest title when the API sends titles, else
- *  the paragraph being written. Empty while there is no text of it. */
-function thoughtNow(timeline: Timeline): string {
-  const text = timeline.thinking?.payload.text.trimEnd() ?? '';
-  return oneLine(text.slice(text.lastIndexOf('\n') + 1), 400);
-}
-
 /** Whether `ActivityLine` has a row for the session (SPEC §17.1): a turn is on, input waits, or
  *  the session waits for an approval that is not an open request of the feed. */
 export function activityShown(state: SessionState, timeline: Timeline): boolean {
@@ -516,8 +508,7 @@ export function activityShown(state: SessionState, timeline: Timeline): boolean 
  *  line without that; otherwise "Running <tool>"); a command or subagent the runtime runs in the foreground (`foreground`, the
  *  session's `foreground_calls`) gets "Run in background", which calls `onBackground` with its
  *  `call_id`. With no command running, what the agent waits on (`activity`, the session's)
- *  stands instead of "Working", and instead of "Input queued" too; while it thinks, the line its
- *  thinking is at (`thoughtNow`), with the estimate of its tokens at the right. In a room each working agent
+ *  stands instead of "Working", and instead of "Input queued" too. In a room each working agent
  *  has a row of its own, led by its `name` in place of "Main agent: ". It is a list item of
  *  `LiveSubagents`' list. */
 export function ActivityLine({
@@ -561,7 +552,7 @@ export function ActivityLine({
   const who = name ? <span class="live-agents-kind">{name} · </span> : undefined;
   const lead = who ?? <span class="live-agents-kind">Main agent: </span>;
   let body: ComponentChildren;
-  let right: ComponentChildren = '';
+  let right = '';
   let callId: string | undefined;
   const tone = busy ? '' : ` live-agents-lead-${state}`;
   // A request of the agent itself that an approver decides: the owner sees no card, only this.
@@ -604,24 +595,7 @@ export function ActivityLine({
     }
   } else {
     const shown = activity?.kind === 'thinking' && thinking !== undefined ? { ...activity, estimated_tokens: thinking } : activity;
-    const thought = busy && (!shown || shown.kind === 'thinking') ? thoughtNow(timeline) : '';
-    if (thought && shown?.kind === 'thinking')
-      right = (
-        <>
-          {thinkingCount(shown.estimated_tokens)}
-          {/* A phone hides the word for the room of the thought, as in a subagent's row. */}
-          <span class="stats-word"> tokens</span>
-        </>
-      );
-    const label = thought
-      ? `Thinking · ${thought}`
-      : busy
-        ? shown
-          ? activityLabel(shown)
-          : 'Working'
-        : state === 'queued'
-          ? 'Input queued'
-          : 'Waiting for approval';
+    const label = busy ? (shown ? activityLabel(shown) : 'Working') : state === 'queued' ? 'Input queued' : 'Waiting for approval';
     body = (
       <>
         {lead}

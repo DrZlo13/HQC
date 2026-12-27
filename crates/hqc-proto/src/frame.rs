@@ -97,7 +97,8 @@ pub enum Activity {
     Retrying(crate::event::ApiRetry),
     /// The runtime compacts the conversation.
     Compacting,
-    /// The model thinks, `estimated_tokens` so far by the runtime's estimate.
+    /// The model thinks, `estimated_tokens` so far by the runtime's estimate; 0 before the
+    /// first one, from the request on.
     Thinking { estimated_tokens: u64 },
     /// A kind this hub does not know (a newer worker's): the rest of `session.state` still
     /// reads, and clients show none.

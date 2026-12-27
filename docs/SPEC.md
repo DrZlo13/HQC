@@ -2066,7 +2066,7 @@ MCP calls (worker → hub → worker):
   — a request to the model API failed and is retried after `retry_delay_ms` (`error_status`
   absent: the attempt got no response); `{kind: compacting}` — the runtime compacts the
   context; `{kind: thinking, estimated_tokens}` — the model thinks, about that many tokens into
-  its thinking block; a kind the hub does not know reads as none (a newer worker's), and the
+  its thinking block, since 0.394 with 0 from the request on, before the first estimate; a kind the hub does not know reads as none (a newer worker's), and the
   rest of the frame still reads. Absent — none, and like `subagents` every report says it; the worker
   sends a `session.state` whenever it changes, a new thinking estimate at most once per 2 s.
   The hub keeps it in memory, not in the database, as the session's `activity` (§6), and drops
@@ -4101,8 +4101,8 @@ Hidden (since 0.392): no thinking, stored or being written, is drawn, nor any tr
 calls before and after it are one run, as if it were not there, and a run is never a run of
 thinking only. **[decision]** No trace rather than a faint line: the owner hides thinking to
 scroll and search past it, and a line per thinking keeps most of the scrolling; that the agent
-thinks now, and about what, is told by the activity row above the input (§17.1), not by the
-feed. A thinking tagged narration is the agent's text (§8.1) and stays; a reaction to
+thinks now is told by the activity row above the input (its state and tokens per second, §6),
+not by the feed. A thinking tagged narration is the agent's text (§8.1) and stays; a reaction to
 a thinking stays a line of the feed whose jump finds nothing to open.
 Since 0.329 the calls of the agent's task tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
 `TaskList`, `TaskGet`) are not rows of a run: they end the run, and the ones that follow each other
@@ -7898,13 +7898,18 @@ attempt got no response, `error`; sent in the CLI's retry loop before it waits, 
 requesting` comes before the retried request) → `retrying` with those numbers; `system` `status`
 `compacting` → `compacting`; `system` `thinking_tokens` (`estimated_tokens`, the CLI's estimate of
 the thinking block so far, from 0 at each block, `estimated_tokens_delta`; sent before each thinking
-delta) → `thinking` with its `estimated_tokens`. It ends at any other `system` `status` that does
-not report the permission mode (`requesting`, `null` at a compaction's end; one with
-`permissionMode` changes nothing), at the main agent's `stream_event` `message_start` (a response
-begins: a retry went through), `content_block_start` or `content_block_stop` (a thinking block ends,
-another block begins), at its `assistant` line and at `result`; the deltas of a block and `ping`
+delta) → `thinking` with its `estimated_tokens`. Since 0.394 `thinking` with 0 starts at `system`
+`status` `requesting` (a request goes to the model; the CLI sends none for a subagent's) or `null` (a
+compaction ended: the request it held up goes next, with no `requesting` of its own, or, after
+`/compact` and a compaction at the turn's end, `result`), at the main agent's `stream_event` `message_start` (a response begins: a
+retry went through) and at its `content_block_start` of a thinking block: the first estimate comes
+about half a second into the block. It ends at the main agent's `content_block_start` of any other
+block or `content_block_stop` (text or a call is being written, a thinking block ends), at its
+`assistant` line and at `result`; a `status` with `permissionMode`, the deltas of a block and `ping`
 leave it, as do a subagent's lines. A later `api_retry`, `compacting` or `thinking_tokens` replaces
-it. These lines were read in the CLI's code, not checked live.
+it. `api_retry` was read in the CLI's code, not checked live; `compacting` and its `null` are from a
+recorded `/compact` of 2.1.308, the order of `requesting`, `message_start`, a thinking block and its
+estimates from recorded turns of 2.1.354.
 Since 0.267 the worker reports where the agent's process works as `session.state.agent_cwd`
 (§5.4): at the end of each turn the adapter reads the transcript, as it does for the title, and
 takes the `cwd` of its last record that has one (2.1.312 writes `process.cwd()` into every
@@ -11136,9 +11141,8 @@ session's `activity`, §6, stands in place of "Working": "Retrying 3/10 (529), n
 whole seconds and left out when it is 0 —, "Compacting the conversation…", "Thinking · 12.34k
 tokens" — since 0.227 a count that runs up to each new estimate, as in the VS Code tab: from the
 number shown, linearly, over the time since the estimate before it (0.3–3 s), redrawn every
-100 ms, the first estimate and a smaller one (a new thinking block) shown at once; since 0.394, as
-soon as the thinking being written has text, "Thinking · " and the last line of that text, with the
-estimate at the row's right, `12.34k tokens`, on a phone `12.34k` —; a waiting
+100 ms, a smaller one (a new thinking block) shown at once; since 0.394 "Thinking" alone while the
+count is 0, from which the first estimate runs up —; a waiting
 `hqc_ask` is "Waiting for a reply from <session>"), `queued` — "Main agent:
 Input queued"; since 0.233, when the session has an `activity`, that activity in its place, the
 row drawn as a running one (Claude Code echoes an input, which opens its turn, only after the
@@ -11998,10 +12002,13 @@ without a hub each of these would have to be done peer-to-peer.
 §17.1: the main agent's row named a running shell command by its first line, which in a script is
 often a variable or a `cd` ("Command: B=/private/tmp/…"), while the agent had said in the call's
 `description` what the command does. It now shows the description, as the rows of background commands
-do. While the agent thinks, the row shows the line its thinking is at, not the count of tokens alone:
-in the folded look the thinking being written is inside a closed run, so nothing on the screen said
-what the agent thinks about. The count moves to the row's right, on a phone without the word
-"tokens", as in a subagent's row. Client only.
+do.
+§5.4, §8.1: Opus 5.6 and Sonnet 5.6 send the text of a thinking only when it is over, so while they
+think the feed is still, and the row said "Working" until the CLI's first estimate of the thinking's
+tokens: through the wait for the response and about half a second of the thinking, so a short one
+never showed. Of 13.8 s that Opus 5.6 was silent in a recorded turn of five requests, the row said
+"Thinking" for 2.7 s. The activity is now `thinking`, with 0 tokens until the first estimate, from
+the request until the model writes text or a call. Worker, client.
 
 ### 0.392 → 0.393 (a new worktree's folder from the folder tree)
 §6: the folder of "New worktree" in the project settings was a bare field: a path other than the

@@ -52,10 +52,11 @@
 //!   `compact_error`;
 //! - [`AdapterEvent::Activity`] when it changes, a new estimate of the thinking at most once
 //!   per 2 s: `system` `api_retry` → retrying, `system` `status` `compacting` → compacting,
-//!   `system` `thinking_tokens` → thinking with its `estimated_tokens`; any other `system`
-//!   `status` that does not report the permission mode (`requesting`, `null` at a
-//!   compaction's end), a main agent's `stream_event` `message_start`, `content_block_start`
-//!   or `content_block_stop`, its `assistant` line and `result` → none ([`activity_of`]);
+//!   `system` `status` `requesting` or `null` (a compaction's end), a main agent's
+//!   `stream_event` `message_start` and the start of a thinking block → thinking, 0 tokens so
+//!   far, `system` `thinking_tokens` → thinking with its `estimated_tokens`; a main agent's
+//!   start of any other block or `content_block_stop`, its `assistant` line and `result` →
+//!   none ([`activity_of`]);
 //! - `tool_progress` with `heartbeat: true` (a long call of the main agent, every 30 s) →
 //!   [`AdapterEvent::Heartbeat`]; with `subagent_retry` → `retry` of the subagent's row of
 //!   [`AdapterEvent::LiveSubagents`] (`agent_id` is its `task_id`), until a `tool_progress` of
@@ -4475,32 +4476,47 @@ fn command_list(v: &Value) -> Option<Vec<SlashCommand>> {
 /// What the main agent waits on after stdout line `v` of type `ty` (`sub`: it has a
 /// `parent_tool_use_id`), `None` when the line changes nothing: `system` `api_retry` (2.1.312:
 /// `attempt`, `max_retries`, `retry_delay_ms`, `error_status`, `null` without a response) →
-/// retrying; `system` `status` `compacting` → compacting; `system` `thinking_tokens` → thinking
-/// with its `estimated_tokens`, the estimate of the thinking block being written. It ends with
-/// any other `system` `status` that does not report the permission mode (`requesting` before a
-/// request, `null` at a compaction's end), with a main agent's `stream_event` `message_start`
-/// (a response begins: a retry went through), `content_block_start` or `content_block_stop` (a
-/// thinking block ends, another block begins), with its `assistant` line and with `result`.
-/// The deltas of a block and `ping` leave it: the CLI sends `thinking_tokens` before each
-/// thinking delta.
+/// retrying; `system` `status` `compacting` → compacting; `system` `status` `requesting` (a
+/// request goes to the model) or `null` (a compaction ended: the request it held up goes next,
+/// with no `requesting` of its own, or, after `/compact` and a compaction at the turn's end,
+/// `result`), a main agent's `stream_event` `message_start` (a response begins: a retry went
+/// through) and `content_block_start` of a thinking block → thinking, 0 tokens so far;
+/// `system` `thinking_tokens` → thinking with its `estimated_tokens`, the estimate of the
+/// thinking block being written. The first estimate comes about half a second
+/// into the block, and a model that sends its thinking's text only at the end gives no other
+/// sign that it thinks. It ends with any other `system` `status`, with a main agent's
+/// `content_block_start` of any other block (text or a call is being written) or
+/// `content_block_stop`, with its `assistant` line and with `result`. A `status` that reports
+/// the permission mode, the deltas of a block and `ping` leave it: the CLI sends
+/// `thinking_tokens` before each thinking delta.
 fn activity_of(ty: &str, sub: bool, v: &Value) -> Option<Option<Activity>> {
+    const THINKING: Activity = Activity::Thinking {
+        estimated_tokens: 0,
+    };
     match (ty, v["subtype"].as_str()) {
         ("system", Some("api_retry")) => Some(Some(Activity::Retrying(api_retry(v)))),
         ("system", Some("status")) if v["permissionMode"].is_null() => {
-            Some((v["status"] == "compacting").then_some(Activity::Compacting))
+            Some(match v["status"].as_str() {
+                Some("compacting") => Some(Activity::Compacting),
+                Some("requesting") | None => Some(THINKING),
+                Some(_) => None,
+            })
         }
         ("system", Some("thinking_tokens")) => Some(Some(Activity::Thinking {
             estimated_tokens: v["estimated_tokens"].as_u64().unwrap_or(0),
         })),
-        ("stream_event", _)
-            if !sub
-                && matches!(
-                    v["event"]["type"].as_str(),
-                    Some("message_start" | "content_block_start" | "content_block_stop")
-                ) =>
-        {
-            Some(None)
-        }
+        ("stream_event", _) if !sub => match v["event"]["type"].as_str() {
+            Some("message_start") => Some(Some(THINKING)),
+            Some("content_block_start") => Some(
+                matches!(
+                    v["event"]["content_block"]["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                )
+                .then_some(THINKING),
+            ),
+            Some("content_block_stop") => Some(None),
+            _ => None,
+        },
         ("assistant", _) if !sub => Some(None),
         ("result", _) => Some(None),
         _ => None,

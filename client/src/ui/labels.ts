@@ -332,15 +332,13 @@ export function activityLabel(a: Activity): string {
       return retryLabel(a);
     case 'compacting':
       return 'Compacting the conversation…';
-    case 'thinking':
-      return `Thinking · ${thinkingCount(a.estimated_tokens)} tokens`;
+    case 'thinking': {
+      // Two decimals from 1k up: the count runs up (`useRunUp`), and whole thousands would
+      // hold still for seconds. 0: before the first estimate.
+      const n = a.estimated_tokens;
+      return n ? `Thinking · ${n < 1000 ? n : `${(n / 1000).toFixed(2)}k`} tokens` : 'Thinking';
+    }
   }
-}
-
-/** The runtime's estimate of the tokens of a thinking under way: `840`, `12.34k`. Two decimals
- *  from 1k up: the count runs up (`useRunUp`), and whole thousands would hold still for seconds. */
-export function thinkingCount(n: number): string {
-  return n < 1000 ? String(n) : `${(n / 1000).toFixed(2)}k`;
 }
 
 /** After "Context compacted" (SPEC 0.179): ` · auto · 153k tokens freed`; what the runtime did

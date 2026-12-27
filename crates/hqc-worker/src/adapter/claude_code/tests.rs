@@ -7340,10 +7340,11 @@ fn a_failed_compaction_is_a_line() {
 
 /// SPEC §8.1: what the agent waits on, line by line (lines after the CLI's code, 2.1.312:
 /// `api_retry` cli:768796, `thinking_tokens` before each thinking delta cli:768702, `status`
-/// cli:768731): set by `api_retry`, `status compacting` and `thinking_tokens`, ended by a
-/// response that starts, a block that starts or ends, another `status` that is no report of
-/// the permission mode, the agent's `assistant` line and `result`. A thinking delta, `ping`, a
-/// subagent's line and a report of the mode leave it.
+/// cli:768731): set by `api_retry`, `status compacting`, `thinking_tokens` and, as a thinking of
+/// 0 tokens, by `status requesting`, a compaction that ends, a response that starts and a
+/// thinking block that starts; ended by any other block that starts, a block that ends, the
+/// agent's `assistant` line and `result`. A thinking delta, `ping`, a subagent's line and a
+/// report of the permission mode leave it.
 #[test]
 fn the_activity_follows_the_stream() {
     let sid = Uuid::now_v7();
@@ -7378,12 +7379,23 @@ fn the_activity_follows_the_stream() {
         ),
         (
             main(json!({"type": "message_start", "message": {}})),
-            vec![None],
+            vec![thinking(0)],
         ),
         (
             main(json!({"type": "content_block_start", "index": 0,
                 "content_block": {"type": "thinking", "thinking": ""}})),
             vec![],
+        ),
+        // The first estimate within 2 s of the 0 waits.
+        (
+            json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 5,
+                "estimated_tokens_delta": 5}),
+            vec![],
+        ),
+        (
+            main(json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}})),
+            vec![None],
         ),
         (
             json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 12,
@@ -7407,9 +7419,19 @@ fn the_activity_follows_the_stream() {
             vec![None],
         ),
         (
-            json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 5,
-                "estimated_tokens_delta": 5}),
-            vec![thinking(5)],
+            main(json!({"type": "content_block_start", "index": 1,
+                "content_block": {"type": "redacted_thinking", "data": "x"}})),
+            vec![thinking(0)],
+        ),
+        (
+            main(json!({"type": "content_block_start", "index": 2,
+                "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}})),
+            vec![None],
+        ),
+        (
+            main(json!({"type": "content_block_start", "index": 3,
+                "content_block": {"type": "thinking", "thinking": ""}})),
+            vec![thinking(0)],
         ),
         (
             json!({"type": "assistant", "parent_tool_use_id": null,
@@ -7430,7 +7452,11 @@ fn the_activity_follows_the_stream() {
         (
             json!({"type": "system", "subtype": "status", "status": null,
                 "compact_result": "success"}),
-            vec![None],
+            vec![thinking(0)],
+        ),
+        (
+            main(json!({"type": "message_start", "message": {}})),
+            vec![],
         ),
         (
             json!({"type": "system", "subtype": "status", "status": "compacting"}),
@@ -7438,7 +7464,7 @@ fn the_activity_follows_the_stream() {
         ),
         (
             json!({"type": "system", "subtype": "status", "status": "requesting"}),
-            vec![None],
+            vec![thinking(0)],
         ),
         (
             json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10,

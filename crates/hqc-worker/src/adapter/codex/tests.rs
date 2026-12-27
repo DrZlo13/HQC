@@ -29,6 +29,11 @@ struct FakeCodex {
     signed_out: bool,
     /// `thread/resume` answers with another thread (it lost the old one).
     lost: bool,
+    /// The stored token count Codex replays to a client that resumed a thread.
+    replay: Option<Value>,
+    /// The replay comes before `thread/resume` is answered, so before the adapter knows the
+    /// thread; else with the first `turn/start`.
+    replay_early: bool,
     /// The signals sent to the processes it spawned.
     signals: Arc<Mutex<Vec<Sig>>>,
 }
@@ -97,21 +102,28 @@ impl Spawner for FakeCodex {
                                 "secondary": w(40, 10080, 1796918200), "rateLimitReachedType": null}, "rateLimitsByLimitId": null}))).await
                         }
                         Some("thread/start") => {
-                            send(&mut out, reply(json!({"thread": {"id": "th1"}}))).await
+                            send(&mut out, reply(json!({"thread": {"id": "th1"}, "model": "gpt-5.6-codex"}))).await
                         }
                         Some("thread/resume") => {
+                            if let Some(r) = me.replay.clone().filter(|_| me.replay_early) {
+                                send(&mut out, r).await;
+                            }
                             let tid = if me.lost {
                                 "other"
                             } else {
                                 v["params"]["threadId"].as_str().unwrap()
                             };
-                            send(&mut out, reply(json!({"thread": {"id": tid}}))).await
+                            send(&mut out, reply(json!({"thread": {"id": tid}, "model": "gpt-5.4"}))).await
                         }
                         Some("turn/start") if v["params"]["input"][0]["text"] == "toobig" => {
                             send(&mut out, json!({"id": id, "error": {"code": -32600, "message": "input too large"}})).await
                         }
                         Some("turn/start") => {
                             turns += 1;
+                            let first = me.replay.clone().filter(|_| turns == 1);
+                            if let Some(r) = first.filter(|_| !me.replay_early) {
+                                send(&mut out, r).await;
+                            }
                             let tid = format!("u{turns}");
                             let text = v["params"]["input"][0]["text"]
                                 .as_str()
@@ -179,7 +191,7 @@ impl Spawner for FakeCodex {
                                 send(&mut out, note("thread/tokenUsage/updated", json!({"threadId": "th1", "turnId": tid,
                                     "tokenUsage": {"modelContextWindow": 400000,
                                         "last": {"inputTokens": 1000, "outputTokens": 20, "cachedInputTokens": 700, "cacheWriteInputTokens": 100, "reasoningOutputTokens": 5, "totalTokens": 1020},
-                                        "total": {"inputTokens": 5000, "outputTokens": 100, "cachedInputTokens": 0, "reasoningOutputTokens": 5, "totalTokens": 5100}}}))).await;
+                                        "total": {"inputTokens": 5000, "outputTokens": 100, "cachedInputTokens": 700, "cacheWriteInputTokens": 100, "reasoningOutputTokens": 5, "totalTokens": 5100}}}))).await;
                                 send(&mut out, note("turn/completed", json!({"threadId": "th1", "turn": {"id": tid, "items": [], "status": "completed"}}))).await;
                             }
                         }
@@ -1650,6 +1662,179 @@ async fn a_web_search_is_one_call_with_its_query_and_results_and_a_change_names_
             json!({"file_path": "src/a.rs", "paths": ["src/a.rs", "src/b.rs"]})
         )]
     );
+    ad.kill().await.unwrap();
+}
+
+/// A `thread/tokenUsage/updated` of turn `u<turn>`: `total` and `last` as
+/// `[input, cached input, cache write input, output]`.
+fn token_usage(turn: u32, total: [u64; 4], last: [u64; 4]) -> Value {
+    let counts = |[input, cached, written, output]: [u64; 4]| {
+        json!({"inputTokens": input, "cachedInputTokens": cached, "cacheWriteInputTokens": written,
+            "outputTokens": output, "reasoningOutputTokens": 0, "totalTokens": input + output})
+    };
+    note(
+        "thread/tokenUsage/updated",
+        json!({"threadId": "th1", "turnId": format!("u{turn}"), "tokenUsage":
+            {"modelContextWindow": 400000, "total": counts(total), "last": counts(last)}}),
+    )
+}
+
+/// Runs turn `u<turn>` with these frames before its end; the `usage` it gives, as `(input,
+/// output, cache read, cache write, context tokens, model)`.
+#[allow(clippy::type_complexity)]
+async fn usage_of_turn(
+    ad: &mut Box<dyn Adapter>,
+    rx: &mut mpsc::Receiver<AdapterEvent>,
+    turn: u32,
+    mut frames: Vec<Value>,
+) -> Vec<(
+    u64,
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<String>,
+)> {
+    frames.push(note(
+        "turn/completed",
+        json!({"threadId": "th1", "turn": {"id": format!("u{turn}"), "items": [], "status": "completed"}}),
+    ));
+    ad.input(&play(json!(frames), json!({}))).await.unwrap();
+    let seen = until(rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    kinds(&seen)
+        .into_iter()
+        .filter_map(|k| match k {
+            EventKind::Usage {
+                input_tokens,
+                output_tokens,
+                cache_read,
+                cache_write,
+                context_tokens,
+                model,
+                ..
+            } => Some((
+                *input_tokens,
+                *output_tokens,
+                *cache_read,
+                *cache_write,
+                *context_tokens,
+                model.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A turn's `usage` counts every request of it, as the growth of the thread's totals; a turn
+/// Codex counted nothing in gives none.
+#[tokio::test]
+async fn a_turns_usage_counts_all_its_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let model = Some("gpt-5.6".to_string());
+    let turn = usage_of_turn(
+        &mut ad,
+        &mut rx,
+        1,
+        vec![
+            token_usage(1, [1000, 700, 100, 20], [1000, 700, 100, 20]),
+            token_usage(1, [3000, 1700, 300, 50], [2000, 1000, 200, 30]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        turn,
+        [(1000, 50, Some(1700), Some(300), Some(2030), model.clone())]
+    );
+    assert_eq!(usage_of_turn(&mut ad, &mut rx, 2, vec![]).await, []);
+    let turn = usage_of_turn(
+        &mut ad,
+        &mut rx,
+        3,
+        vec![token_usage(3, [3500, 2000, 300, 60], [500, 300, 0, 10])],
+    )
+    .await;
+    assert_eq!(
+        turn,
+        [(200, 10, Some(300), Some(0), Some(510), model.clone())]
+    );
+    // The context overflowed: Codex starts `total` over in the middle of the turn.
+    let turn = usage_of_turn(
+        &mut ad,
+        &mut rx,
+        4,
+        vec![
+            token_usage(4, [4500, 2600, 300, 80], [1000, 600, 0, 20]),
+            token_usage(4, [0, 0, 0, 0], [0, 0, 0, 0]),
+            token_usage(4, [800, 300, 0, 20], [800, 300, 0, 20]),
+        ],
+    )
+    .await;
+    assert_eq!(turn, [(900, 40, Some(900), Some(0), Some(820), model)]);
+    ad.kill().await.unwrap();
+}
+
+/// A resumed thread's totals hold its earlier turns, whose last request Codex counts again in
+/// the replay it sends on resume: the turns here count only their own requests, whether the
+/// replay is seen or comes before the adapter knows the thread. A session without a model of
+/// its own names the one Codex answered `thread/resume` with.
+#[tokio::test]
+async fn a_resumed_threads_usage_leaves_out_its_earlier_turns() {
+    for replay_early in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeCodex {
+            replay: Some(token_usage(0, [89000, 59300, 0, 880], [3000, 2000, 0, 40])),
+            replay_early,
+            ..FakeCodex::default()
+        };
+        let mut s = spec(dir.path());
+        s.runtime_session_id = Some("th1".into());
+        s.model = None;
+        let (mut ad, mut rx) = started(&fake, &s).await;
+        assert_eq!(usage_of_turn(&mut ad, &mut rx, 1, vec![]).await, []);
+        let turn = usage_of_turn(
+            &mut ad,
+            &mut rx,
+            2,
+            vec![
+                token_usage(2, [90000, 60000, 0, 900], [1000, 700, 0, 20]),
+                token_usage(2, [92000, 61000, 0, 950], [2000, 1000, 0, 50]),
+            ],
+        )
+        .await;
+        assert_eq!(
+            turn,
+            [(
+                1300,
+                70,
+                Some(1700),
+                Some(0),
+                Some(2050),
+                Some("gpt-5.4".to_string())
+            )],
+            "early: {replay_early}"
+        );
+        ad.kill().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_session_on_codexs_default_model_names_the_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let mut s = spec(dir.path());
+    s.model = None;
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let turn = usage_of_turn(
+        &mut ad,
+        &mut rx,
+        1,
+        vec![token_usage(1, [10, 0, 0, 1], [10, 0, 0, 1])],
+    )
+    .await;
+    assert_eq!(turn[0].5.as_deref(), Some("gpt-5.6-codex"));
     ad.kill().await.unwrap();
 }
 

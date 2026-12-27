@@ -570,13 +570,22 @@ pub struct TaskUsage {
 }
 
 /// The tokens behind a `usage`'s `cost_usd` (SPEC §4, since 0.285).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CostTokens {
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+}
+
+/// One model's part of a `usage`'s `cost_usd` (SPEC §4, since 0.396).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ModelCost {
+    pub model: String,
+    pub tokens: CostTokens,
+    pub cost_usd: f64,
 }
 
 /// How far a task of the agent's task list is (SPEC §4, since 0.223).
@@ -939,6 +948,10 @@ pub enum EventKind {
         /// since SPEC 0.285.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_tokens: Option<CostTokens>,
+        /// The models behind `cost_usd` with the part of each, where another one than `model`
+        /// had a part in it (a subagent on another model); since SPEC 0.396.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cost_models: Vec<ModelCost>,
         /// The runtime's cumulative cost of the whole runtime session after this turn
         /// (Claude Code: `result.total_cost_usd`, carried over `--resume`), if it reports one.
         #[serde(default, skip_serializing_if = "Option::is_none")]

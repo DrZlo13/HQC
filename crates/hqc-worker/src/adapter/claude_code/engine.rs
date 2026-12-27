@@ -209,12 +209,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail};
-use hqc_claude_jsonl::{model_usage_tokens, CostState, GoalRecord, GoalState, TokenSums};
+use hqc_claude_jsonl::{
+    model_usage, token_sums, CostState, GoalRecord, GoalState, ModelUsage, TokenSums,
+};
 use hqc_proto::event::{
     AgentTask, AnswerInput, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason,
     ClarifyAction, ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind,
-    GoalStatus, GrantPlace, LiveKind, LiveSubagent, OptionGrant, RequestSubagent, SessionState,
-    TaskStatus, TaskUsage, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS, OPTION_SERVER_SESSION,
+    GoalStatus, GrantPlace, LiveKind, LiveSubagent, ModelCost, OptionGrant, RequestSubagent,
+    SessionState, TaskStatus, TaskUsage, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS,
+    OPTION_SERVER_SESSION,
 };
 use hqc_proto::frame::{
     Activity, LeftoverCommand, LongRun, PermissionMode, SessionInput, SlashCommand,
@@ -655,7 +658,7 @@ pub struct Core {
     /// The `request_id` of a `set_model` whose refusal a `model_restriction` line has shown
     /// ([`Core::model_restricted`]; 2.1.325 sends it before the `restricted_by_org` error).
     model_noticed: Option<String>,
-    /// The session's cumulative cost and `modelUsage` token sums as of the last `usage` with a
+    /// The session's cumulative cost and `modelUsage` as of the last `usage` with a
     /// `cost_usd` (or the transcript's last `cost-state` when resumed, none after `/clear`):
     /// the baseline of the next turn's cost and of a compaction's tokens, one value so that
     /// both move together.
@@ -896,7 +899,7 @@ impl Core {
         self
     }
 
-    /// The session's cumulative cost and `modelUsage` tokens before this process: the
+    /// The session's cumulative cost and `modelUsage` before this process: the
     /// transcript's last `cost-state` when the process resumes it (the CLI starts its
     /// `total_cost_usd` and `modelUsage` from there, checked on 2.1.308, T27).
     pub fn with_cost_baseline(mut self, state: Option<CostState>) -> Self {
@@ -2329,16 +2332,40 @@ impl Core {
     }
 
     /// This turn's share of the CLI's cumulative `total_cost_usd`: never negative, and a total
-    /// below the baseline (a CLI that did not carry the cost over) does not lower it. The
-    /// token baseline moves with it, to the result's `modelUsage` sums, likewise never lowered.
-    fn turn_cost(&mut self, total: f64, tokens: TokenSums) -> f64 {
-        let base = self.cost_base.unwrap_or_default();
-        self.cost_base = Some(CostState {
-            total_cost_usd: base.total_cost_usd.max(total),
-            tokens: base.tokens.max(tokens),
-        });
-        // Rounded to 1e-10 USD: the difference of two decimals is not one in binary.
-        ((total - base.total_cost_usd).max(0.0) * 1e10).round() / 1e10
+    /// below the baseline (a CLI that did not carry the cost over) does not lower it. With it
+    /// the part of each model that grew, by its name without a `[…]` suffix. The baseline of
+    /// the models moves with that of the cost, to the result's `modelUsage`, likewise never
+    /// lowered.
+    fn turn_cost(
+        &mut self,
+        total: f64,
+        models: BTreeMap<String, ModelUsage>,
+    ) -> (f64, Vec<ModelCost>) {
+        let base = self.cost_base.get_or_insert_with(CostState::default);
+        let cost_usd = growth_usd(total, base.total_cost_usd);
+        base.total_cost_usd = base.total_cost_usd.max(total);
+        let mut grown: BTreeMap<&str, ModelUsage> = BTreeMap::new();
+        for (name, now) in &models {
+            let was = base.models.entry(name.clone()).or_default();
+            let tokens = now.tokens.since(was.tokens);
+            let cost = growth_usd(now.cost_usd, was.cost_usd);
+            was.tokens = was.tokens.max(now.tokens);
+            was.cost_usd = was.cost_usd.max(now.cost_usd);
+            if tokens.total() > 0 || cost > 0.0 {
+                let sum = grown.entry(model_name(name)).or_default();
+                sum.tokens = sum.tokens.plus(tokens);
+                sum.cost_usd += cost;
+            }
+        }
+        let grown = grown
+            .into_iter()
+            .map(|(model, m)| ModelCost {
+                model: model.to_owned(),
+                tokens: cost_tokens_of(m.tokens),
+                cost_usd: m.cost_usd,
+            })
+            .collect();
+        (cost_usd, grown)
     }
 
     fn on_stream_event(&mut self, v: &Value) -> Vec<Action> {
@@ -3464,8 +3491,8 @@ impl Core {
         let total = v["total_cost_usd"]
             .as_f64()
             .filter(|c| c.is_finite() && *c >= 0.0);
-        let base = self.cost_base.unwrap_or_default();
-        let spent = total.is_some_and(|t| t > base.total_cost_usd);
+        let base_total = self.cost_base.as_ref().map_or(0.0, |b| b.total_cost_usd);
+        let spent = total.is_some_and(|t| t > base_total);
         let compacted = std::mem::take(&mut self.compacted);
         let model = self.model.clone().or_else(|| {
             v["modelUsage"]
@@ -3479,11 +3506,13 @@ impl Core {
         // costs, so it keeps its `usage`; its tokens are in the cumulative `modelUsage`, and are
         // the growth of it since the baseline of the cost.
         let has_tokens = input_tokens + output_tokens > 0;
-        let model_tokens = model_usage_tokens(&v["modelUsage"]);
+        let models = model_usage(&v["modelUsage"]);
+        let model_tokens = token_sums(&models);
         let session_tokens = v["modelUsage"].is_object().then(|| model_tokens.total());
         let compaction = !has_tokens && spent && compacted;
         if has_tokens || compaction {
-            let grown = model_tokens.since(base.tokens);
+            let base_tokens = self.cost_base.as_ref().map(|b| token_sums(&b.models));
+            let grown = model_tokens.since(base_tokens.unwrap_or_default());
             let (input_tokens, output_tokens, cache_read, cache_write) = if compaction {
                 (
                     grown.input,
@@ -3499,7 +3528,18 @@ impl Core {
                     num("cache_creation_input_tokens"),
                 )
             };
-            let cost_usd = total.map(|t| self.turn_cost(t, model_tokens));
+            let (cost_usd, mut cost_models) = match total {
+                Some(t) => {
+                    let (cost, models) = self.turn_cost(t, models);
+                    (Some(cost), models)
+                }
+                None => (None, Vec::new()),
+            };
+            // By model only where another one than the turn's had a part in the cost.
+            let main = model.as_deref().map(model_name);
+            if cost_models.iter().all(|m| Some(m.model.as_str()) == main) {
+                cost_models.clear();
+            }
             // The tokens behind the cost, where they are more than the turn's own: what
             // background subagents spent meanwhile is in the cost, not in `usage`.
             let own = TokenSums {
@@ -3510,12 +3550,7 @@ impl Core {
             };
             let cost_tokens =
                 (!compaction && cost_usd.is_some() && v["modelUsage"].is_object() && grown != own)
-                    .then_some(CostTokens {
-                        input: grown.input,
-                        output: grown.output,
-                        cache_read: grown.cache_read,
-                        cache_write: grown.cache_write,
-                    });
+                    .then(|| cost_tokens_of(grown));
             let context = self.context.as_ref();
             let entry = usage_entry(
                 &v["modelUsage"],
@@ -3531,6 +3566,7 @@ impl Core {
                 cache_write,
                 cost_usd,
                 cost_tokens,
+                cost_models,
                 session_cost_usd: total,
                 session_tokens,
                 model,
@@ -3550,6 +3586,7 @@ impl Core {
                 cache_write: None,
                 cost_usd: None,
                 cost_tokens: None,
+                cost_models: Vec::new(),
                 session_cost_usd: total,
                 session_tokens,
                 model,
@@ -4628,6 +4665,29 @@ impl ContextUse {
     #[cfg(test)]
     fn rewind(&mut self, by: Duration) {
         self.started = self.started.and_then(|t| t.checked_sub(by));
+    }
+}
+
+/// The growth of a cumulative USD amount since `base`, never negative.
+fn growth_usd(now: f64, base: f64) -> f64 {
+    // Rounded to 1e-10 USD: the difference of two decimals is not one in binary.
+    ((now - base).max(0.0) * 1e10).round() / 1e10
+}
+
+/// A model's name without the trailing `[…]` a runtime may add to it (`claude-opus-5-5[1m]`).
+fn model_name(model: &str) -> &str {
+    model
+        .strip_suffix(']')
+        .and_then(|m| m.rsplit_once('['))
+        .map_or(model, |(name, _)| name)
+}
+
+fn cost_tokens_of(t: TokenSums) -> CostTokens {
+    CostTokens {
+        input: t.input,
+        output: t.output,
+        cache_read: t.cache_read,
+        cache_write: t.cache_write,
     }
 }
 

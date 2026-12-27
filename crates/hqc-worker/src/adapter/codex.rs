@@ -324,6 +324,8 @@ struct Turn {
     tools: HashMap<String, std::time::Instant>,
     /// The model Codex rerouted the turn to (`model/rerouted`): its usage names it.
     model: Option<String>,
+    /// The tokens of the turn's requests so far ([`Shared::count_tokens`]).
+    spent: TokenCounts,
 }
 
 /// A subagent of the session's thread (SPEC §8.6): a thread Codex started for it, whose
@@ -359,6 +361,47 @@ impl Child {
     }
 }
 
+/// The counts of a `tokenUsage` breakdown (`total` or `last`); `input` holds the cached input
+/// and the cache writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TokenCounts {
+    input: u64,
+    cached: u64,
+    written: u64,
+    output: u64,
+}
+
+impl TokenCounts {
+    fn of(v: &Value) -> Self {
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        Self {
+            input: n("inputTokens"),
+            cached: n("cachedInputTokens"),
+            written: n("cacheWriteInputTokens"),
+            output: n("outputTokens"),
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(other.input),
+            cached: self.cached.saturating_add(other.cached),
+            written: self.written.saturating_add(other.written),
+            output: self.output.saturating_add(other.output),
+        }
+    }
+
+    /// The growth since `base`, per count; never negative.
+    fn since(self, base: Self) -> Self {
+        Self {
+            input: self.input.saturating_sub(base.input),
+            cached: self.cached.saturating_sub(base.cached),
+            written: self.written.saturating_sub(base.written),
+            output: self.output.saturating_sub(base.output),
+        }
+    }
+}
+
 struct Shared {
     session_id: Uuid,
     events: EventSink,
@@ -371,11 +414,16 @@ struct Shared {
     turn: Option<Turn>,
     asked: BTreeMap<String, Asked>,
     usage: Value,
+    /// The thread's totals as last counted; `None` until Codex's first count in this process.
+    counted: Option<TokenCounts>,
     /// The mode the next `turn/start` runs in, and the one the last turn ran in.
     mode: PermissionMode,
     sent_mode: Option<PermissionMode>,
     model: Option<String>,
     sent_model: Option<String>,
+    /// The model the thread started on, as Codex answered `thread/start` or `thread/resume`:
+    /// the one of a session that names none.
+    thread_model: Option<String>,
     /// What the agent waits on that its output does not show, as last sent.
     activity: Option<Activity>,
     /// A compaction under way: the context's tokens before it, and after it once Codex counted
@@ -598,6 +646,7 @@ impl Shared {
             }
             "thread/tokenUsage/updated" => {
                 self.usage = p["tokenUsage"].clone();
+                self.count_tokens(p["turnId"].as_str());
                 // During a compaction Codex counts the compacted history, before the item ends.
                 if let Some((_, post)) = self.compaction.as_mut() {
                     *post = self.usage["last"]["totalTokens"].as_u64();
@@ -1146,6 +1195,27 @@ impl Shared {
         ))
     }
 
+    /// Adds to the running turn what the thread's totals grew by with the request
+    /// `thread/tokenUsage/updated` counts. An update of another turn (Codex replays the stored
+    /// count after `thread/resume`, with the earlier turn's id) only moves the base to its
+    /// totals. Without one, a resumed thread's base is what its totals were before the first
+    /// request seen. Codex starts `total` over when the context overflows: a total below the
+    /// base starts the base over, losing that step only.
+    fn count_tokens(&mut self, turn_id: Option<&str>) {
+        let total = TokenCounts::of(&self.usage["total"]);
+        let running = self
+            .turn
+            .as_mut()
+            .filter(|t| t.id.is_some() && t.id.as_deref() == turn_id);
+        if let Some(turn) = running {
+            let base = self
+                .counted
+                .unwrap_or_else(|| total.since(TokenCounts::of(&self.usage["last"])));
+            turn.spent = turn.spent.plus(total.since(base));
+        }
+        self.counted = Some(total);
+    }
+
     /// `turn/completed`: the final message, usage, `status idle`, the end.
     fn end_turn(&mut self, t: &Value) -> Vec<AdapterEvent> {
         let mut out = Vec::new();
@@ -1198,29 +1268,33 @@ impl Shared {
                 approval_turn: false,
             })),
         }
-        let last = &self.usage["last"];
-        if last.is_object() {
-            let n = |v: &Value, k: &str| v[k].as_u64();
-            // Codex counts the input read from the cache and the input written to it inside
-            // `inputTokens` (both come from its `input_tokens_details`); `input_tokens` is the
-            // part outside the cache, as for every runtime.
-            let cached = n(last, "cachedInputTokens");
-            let written = n(last, "cacheWriteInputTokens");
+        // All the requests of the turn: none when Codex counted nothing in it.
+        let spent = turn.spent;
+        if spent != TokenCounts::default() {
+            let has = |k: &str| !self.usage["total"][k].is_null();
             out.push(
                 self.event(EventKind::Usage {
-                    input_tokens: n(last, "inputTokens")
-                        .unwrap_or(0)
-                        .saturating_sub(cached.unwrap_or(0))
-                        .saturating_sub(written.unwrap_or(0)),
-                    output_tokens: n(last, "outputTokens").unwrap_or(0),
-                    cache_read: cached,
-                    cache_write: written,
+                    // Codex counts the input read from the cache and the input written to it
+                    // inside `inputTokens` (both come from its `input_tokens_details`);
+                    // `input_tokens` is the part outside the cache, as for every runtime.
+                    input_tokens: spent
+                        .input
+                        .saturating_sub(spent.cached)
+                        .saturating_sub(spent.written),
+                    output_tokens: spent.output,
+                    cache_read: has("cachedInputTokens").then_some(spent.cached),
+                    cache_write: has("cacheWriteInputTokens").then_some(spent.written),
                     cost_usd: None,
                     cost_tokens: None,
+                    cost_models: Vec::new(),
                     session_cost_usd: None,
-                    session_tokens: n(&self.usage["total"], "totalTokens"),
-                    model: turn.model.clone().or_else(|| self.sent_model.clone()),
-                    context_tokens: n(last, "totalTokens"),
+                    session_tokens: self.usage["total"]["totalTokens"].as_u64(),
+                    model: turn
+                        .model
+                        .clone()
+                        .or_else(|| self.sent_model.clone())
+                        .or_else(|| self.thread_model.clone()),
+                    context_tokens: self.usage["last"]["totalTokens"].as_u64(),
                     context_limit: self.usage["modelContextWindow"].as_u64(),
                     cache_ttl_s: None,
                 }),
@@ -2019,10 +2093,12 @@ impl CodexAdapter {
             turn: None,
             asked: BTreeMap::new(),
             usage: Value::Null,
+            counted: None,
             mode: spec.permission_mode,
             sent_mode: None,
             model: spec.model.clone(),
             sent_model: None,
+            thread_model: None,
             activity: None,
             compaction: None,
             limits: no_limits(),
@@ -2145,6 +2221,8 @@ impl CodexAdapter {
             .as_deref()
             .filter(|p| !p.trim().is_empty());
         let mut thread = None;
+        let mut thread_model = None;
+        let model_of = |v: &Value| v["model"].as_str().map(str::to_owned);
         if let Some(id) = &spec.runtime_session_id {
             let mut params = json!({"threadId": id, "cwd": cwd, "approvalPolicy": approval,
                 "approvalsReviewer": reviewer, "sandbox": sandbox, "config": config,
@@ -2156,7 +2234,10 @@ impl CodexAdapter {
                 params["developerInstructions"] = json!(r);
             }
             match rpc.request("thread/resume", params).await {
-                Ok(v) => thread = v["thread"]["id"].as_str().map(str::to_owned),
+                Ok(v) => {
+                    thread = v["thread"]["id"].as_str().map(str::to_owned);
+                    thread_model = model_of(&v);
+                }
                 Err(err) => {
                     tracing::warn!(session_id = %self.session_id, "Codex could not resume thread {id}: {err}");
                 }
@@ -2186,6 +2267,7 @@ impl CodexAdapter {
                     .as_str()
                     .context("thread/start answered without a thread id")?
                     .to_string();
+                thread_model = model_of(&v);
                 let _ = self
                     .events
                     .send(AdapterEvent::RuntimeSessionId(id.clone()))
@@ -2199,6 +2281,7 @@ impl CodexAdapter {
             // The thread runs in this mode and model from its start.
             s.sent_mode = Some(mode);
             s.sent_model = spec.model.clone();
+            s.thread_model = thread_model;
         }
         let _ = self.events.send(AdapterEvent::PermissionMode(mode)).await;
         Ok(())
@@ -2329,6 +2412,7 @@ impl Adapter for CodexAdapter {
                 thinking: String::new(),
                 tools: HashMap::new(),
                 model: None,
+                spent: TokenCounts::default(),
             });
             (params, sending)
         };

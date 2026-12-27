@@ -613,6 +613,7 @@ export type Event = {
     cache_write?: number | null,
     cost_usd?: number | null,
     cost_tokens?: CostTokens | null,
+    cost_models?: Array<ModelCost>,
     session_cost_usd?: number | null,
     session_tokens?: number | null,
     model?: string | null,
@@ -885,6 +886,7 @@ export type EventKind = {
     cache_write?: number | null,
     cost_usd?: number | null,
     cost_tokens?: CostTokens | null,
+    cost_models?: Array<ModelCost>,
     session_cost_usd?: number | null,
     session_tokens?: number | null,
     model?: string | null,
@@ -1538,6 +1540,12 @@ export type MirrorSet = {
 export type MirrorSince = {
   runtime_session_id: string,
   since_ts: string,
+};
+
+export type ModelCost = {
+  model: string,
+  tokens: CostTokens,
+  cost_usd: number,
 };
 
 export type ModelProvider = {

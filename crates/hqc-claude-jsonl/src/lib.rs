@@ -11,6 +11,7 @@
 //! 2.1.307, SPEC §8.1), which is what makes mirror/adapter event ids line up.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -353,7 +354,7 @@ pub fn last_ai_title(s: &str) -> Option<String> {
         })
 }
 
-/// Token counts summed over the models of a `modelUsage` object.
+/// Token counts of one model of a `modelUsage` object, or summed over several.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TokenSums {
     pub input: u64,
@@ -383,6 +384,16 @@ impl TokenSums {
         }
     }
 
+    /// Both counts added together; saturating.
+    pub fn plus(self, other: TokenSums) -> TokenSums {
+        TokenSums {
+            input: self.input.saturating_add(other.input),
+            output: self.output.saturating_add(other.output),
+            cache_read: self.cache_read.saturating_add(other.cache_read),
+            cache_write: self.cache_write.saturating_add(other.cache_write),
+        }
+    }
+
     /// All four counts added together; saturating.
     pub fn total(self) -> u64 {
         self.input
@@ -392,34 +403,59 @@ impl TokenSums {
     }
 }
 
-/// The `inputTokens`, `outputTokens`, `cacheReadInputTokens` and `cacheCreationInputTokens`
-/// of a `modelUsage` object (a stream-json `result`'s or a `cost-state`'s: one entry per
-/// model, cumulative over the CLI session) summed over its models. A missing or malformed
-/// object and missing counts are zeros.
-pub fn model_usage_tokens(model_usage: &serde_json::Value) -> TokenSums {
-    let mut sums = TokenSums::default();
-    for m in model_usage.as_object().into_iter().flat_map(|o| o.values()) {
-        let n = |k: &str| m[k].as_u64().unwrap_or(0);
-        sums.input = sums.input.saturating_add(n("inputTokens"));
-        sums.output = sums.output.saturating_add(n("outputTokens"));
-        sums.cache_read = sums.cache_read.saturating_add(n("cacheReadInputTokens"));
-        sums.cache_write = sums
-            .cache_write
-            .saturating_add(n("cacheCreationInputTokens"));
-    }
-    sums
+/// What one model of a `modelUsage` object has spent.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ModelUsage {
+    pub tokens: TokenSums,
+    pub cost_usd: f64,
+}
+
+/// The entries of a `modelUsage` object (a stream-json `result`'s or a `cost-state`'s: one
+/// per model, cumulative over the CLI session) by the model's name as the object has it:
+/// `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` and
+/// `costUSD`. A missing or malformed object has no entries, missing values are zeros.
+pub fn model_usage(model_usage: &serde_json::Value) -> BTreeMap<String, ModelUsage> {
+    model_usage
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(model, m)| {
+            let n = |k: &str| m[k].as_u64().unwrap_or(0);
+            let usage = ModelUsage {
+                tokens: TokenSums {
+                    input: n("inputTokens"),
+                    output: n("outputTokens"),
+                    cache_read: n("cacheReadInputTokens"),
+                    cache_write: n("cacheCreationInputTokens"),
+                },
+                cost_usd: m["costUSD"]
+                    .as_f64()
+                    .filter(|c| c.is_finite() && *c >= 0.0)
+                    .unwrap_or(0.0),
+            };
+            (model.clone(), usage)
+        })
+        .collect()
+}
+
+/// The token counts of `models` summed over them.
+pub fn token_sums(models: &BTreeMap<String, ModelUsage>) -> TokenSums {
+    models
+        .values()
+        .fold(TokenSums::default(), |sum, m| sum.plus(m.tokens))
 }
 
 /// The cumulative cost state a CLI process starts from: see [`last_cost_state`].
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CostState {
     pub total_cost_usd: f64,
-    pub tokens: TokenSums,
+    /// Its `modelUsage` ([`model_usage`]).
+    pub models: BTreeMap<String, ModelUsage>,
 }
 
-/// `totalCostUSD` and the summed `modelUsage` of the last `cost-state` record of a
-/// transcript: the session's cumulative cost and tokens the CLI writes when its process ends
-/// and starts from again on `--resume` (checked on 2.1.308, T27; SPEC §8.1). A record with a
+/// `totalCostUSD` and `modelUsage` of the last `cost-state` record of a transcript: the
+/// session's cumulative cost, tokens and models the CLI writes when its process ends and
+/// starts from again on `--resume` (checked on 2.1.308, T27; SPEC §8.1). A record with a
 /// bad `totalCostUSD` is skipped. Cheap like [`last_ai_title`].
 pub fn last_cost_state(s: &str) -> Option<CostState> {
     s.lines()
@@ -435,7 +471,7 @@ pub fn last_cost_state(s: &str) -> Option<CostState> {
                 .filter(|c| c.is_finite() && *c >= 0.0)?;
             Some(CostState {
                 total_cost_usd,
-                tokens: model_usage_tokens(&v["modelUsage"]),
+                models: model_usage(&v["modelUsage"]),
             })
         })
 }
@@ -673,38 +709,48 @@ mod tests {
     /// the resume (up to the first `cost-state`) has the first process's total.
     #[test]
     fn last_cost_state_from_fixture() {
-        let state = |total_cost_usd, input, output, cache_read, cache_write| {
-            Some(CostState {
-                total_cost_usd,
-                tokens: TokenSums {
-                    input,
-                    output,
-                    cache_read,
-                    cache_write,
-                },
+        // The total and the token sums over the models.
+        let state = |s: &str| {
+            last_cost_state(s).map(|c| {
+                let t = token_sums(&c.models);
+                let tokens = (t.input, t.output, t.cache_read, t.cache_write);
+                (c.total_cost_usd, tokens)
             })
         };
         let full = include_str!("../fixtures/cost-resume-2.1.308.jsonl");
-        let last = state(0.0043361, 6, 90, 51870, 18859);
-        assert_eq!(last_cost_state(full), last);
+        let last = Some((0.0043361, (6, 90, 51870, 18859)));
+        assert_eq!(state(full), last);
         let cut = full.find("\"cost-state\"").unwrap();
         let before_resume = &full[..full[cut..].find('\n').unwrap() + cut];
         assert_eq!(
-            last_cost_state(before_resume),
-            state(0.00398629, 4, 85, 27739, 18330)
+            state(before_resume),
+            Some((0.00398629, (4, 85, 27739, 18330)))
         );
         assert_eq!(
-            last_cost_state(FIXTURE),
-            state(0.00393462, 1199, 120, 60832, 15732)
+            state(FIXTURE),
+            Some((0.00393462, (1199, 120, 60832, 15732)))
         );
         let first_turn = &full[..full.find("\"cost-state\"").unwrap()];
-        assert_eq!(last_cost_state(first_turn), None, "process still running");
+        assert_eq!(state(first_turn), None, "process still running");
         let broken = format!("{full}{}\n", r#"{"type":"cost-state","totalCostUSD":"x"}"#);
-        assert_eq!(last_cost_state(&broken), last);
+        assert_eq!(state(&broken), last);
         let no_usage = r#"{"type":"cost-state","totalCostUSD":1.5}"#;
-        assert_eq!(last_cost_state(no_usage), state(1.5, 0, 0, 0, 0));
+        assert_eq!(state(no_usage), Some((1.5, (0, 0, 0, 0))));
         let two_models = r#"{"type":"cost-state","totalCostUSD":2.5,"modelUsage":{"claude-opus-5-5":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":300,"cacheCreationInputTokens":40,"costUSD":2.0},"claude-haiku-5-5":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4,"costUSD":0.5}}}"#;
-        assert_eq!(last_cost_state(two_models), state(2.5, 11, 22, 303, 44));
+        assert_eq!(state(two_models), Some((2.5, (11, 22, 303, 44))));
+        let models = last_cost_state(two_models).unwrap().models;
+        assert_eq!(
+            models["claude-haiku-5-5"],
+            ModelUsage {
+                tokens: TokenSums {
+                    input: 1,
+                    output: 2,
+                    cache_read: 3,
+                    cache_write: 4,
+                },
+                cost_usd: 0.5,
+            }
+        );
     }
 
     /// T0 fixtures: (transcript, stream-json stdout) of the same run.

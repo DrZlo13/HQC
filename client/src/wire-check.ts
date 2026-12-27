@@ -40,6 +40,8 @@ type WirePayloads = { [T in WireEventType]: T extends 'system' ? WireSystem : Wi
 
 /** Payload fields the client does not read, by event type. */
 type PayloadIgnored = {
+  // The usage page reads the models from the hub's report, the feed's line names the main one.
+  usage: 'cost_models';
   // Not shown: the agent that passed in a room, where a fork of the transcript began.
   system: 'from_session_id' | keyof W.SessionForked;
   // The worker's own marks on the request (what it knew of the turn and of the call): the hub

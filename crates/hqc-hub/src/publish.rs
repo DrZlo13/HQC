@@ -11,8 +11,8 @@
 //!   session with the hub's `approval.request` in its feed (the path, the files, that the link
 //!   is public; "Publish" / "Deny"), one at a time per session. The call is deferred as
 //!   `hqc_ask` is. Only the session owner answers it ([`crate::requests::answer`]); stop,
-//!   archive, the agent stopping, `mcp.cancel` (the tool timeout) and a worker restart cancel
-//!   it as they cancel a move ([`crate::moves`]).
+//!   archive, the agent stopping, `mcp.cancel` (the runtime dropped the call) and a worker
+//!   restart cancel it as they cancel a move ([`crate::moves`]).
 //! - The owner allows it ([`allowed`]): once per `request_id` ([`crate::mcp::once_id`]) the
 //!   artifact gets `published_at` and a random `public_id`, the feed an `attachment` of kind
 //!   `site`, and the call `{url, event_id}`; a result that is not stored is stored again after

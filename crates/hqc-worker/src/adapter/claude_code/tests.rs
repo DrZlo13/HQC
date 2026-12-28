@@ -5653,10 +5653,11 @@ environment = "e"
     );
 }
 
-/// Every agent goes without Claude Code's Artifact tool (SPEC 0.268): the child gets
-/// `CLAUDE_CODE_DISABLE_ARTIFACT=1`, also over a value the environment sets.
+/// Every agent goes without Claude Code's Artifact tool (SPEC 0.268) and its telemetry (SPEC
+/// 0.398): the child gets `CLAUDE_CODE_DISABLE_ARTIFACT=1` and `DISABLE_TELEMETRY=1`, also over a
+/// value the environment sets.
 #[tokio::test]
-async fn the_artifact_tool_is_always_off() {
+async fn the_artifact_tool_and_telemetry_are_always_off() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonical().unwrap();
     std::fs::create_dir(root.join("ws")).unwrap();
@@ -5664,7 +5665,7 @@ async fn the_artifact_tool_is_always_off() {
         r#"hub_url = "https://h"
 allowed_roots = [{root:?}]
 [environments.e]
-env = {{ CLAUDE_CODE_DISABLE_ARTIFACT = "0" }}
+env = {{ CLAUDE_CODE_DISABLE_ARTIFACT = "0", DISABLE_TELEMETRY = "" }}
 [[env_bindings]]
 path = "{}"
 environment = "e"
@@ -5680,13 +5681,15 @@ environment = "e"
     let (tx, _rx) = mpsc::channel(16);
     let mut a = factory.create(&s, tx);
     a.start(&s).await.unwrap();
-    let vars: Vec<String> = claude.commands()[0]
-        .env
-        .iter()
-        .filter(|(k, _)| k == "CLAUDE_CODE_DISABLE_ARTIFACT")
-        .map(|(_, v)| v.clone())
-        .collect();
-    assert_eq!(vars, ["1"]);
+    let env = claude.commands()[0].env.clone();
+    for name in ["CLAUDE_CODE_DISABLE_ARTIFACT", "DISABLE_TELEMETRY"] {
+        let vars: Vec<&str> = env
+            .iter()
+            .filter(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(vars, ["1"], "{name}");
+    }
     a.kill().await.unwrap();
 }
 

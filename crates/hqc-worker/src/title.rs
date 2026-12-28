@@ -29,7 +29,7 @@ use std::time::Duration;
 use hqc_proto::frame::MAX_TITLE;
 use tokio::io::AsyncWriteExt;
 
-use crate::adapter::claude_code::child_env;
+use crate::adapter::claude_code::{child_env, TELEMETRY_OFF_ENV};
 use crate::config::Config;
 
 /// `title.request` runs at once per worker.
@@ -191,6 +191,7 @@ impl Titler {
         let mut env = child_env(std::env::vars());
         env.retain(|(k, _)| k != "CLAUDE_CODE_ENTRYPOINT" && k != "CLAUDE_CODE_DISABLE_CLAUDE_MDS");
         env.push(("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into()));
+        env.push((TELEMETRY_OFF_ENV.into(), "1".into()));
         let program = crate::mcp::local::startable(&self.program, &env);
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args())
@@ -419,6 +420,7 @@ mod tests {
             env.lines().any(|l| l == "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"),
             "{env}"
         );
+        assert!(env.lines().any(|l| l == "DISABLE_TELEMETRY=1"), "{env}");
         // The folder is gone, the root stays.
         assert!(!root.join("0").exists());
         assert!(root.exists());

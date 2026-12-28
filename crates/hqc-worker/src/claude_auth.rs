@@ -42,6 +42,7 @@ fn command(bin: &Path) -> Command {
     c.env_clear()
         .envs(env)
         .env("BROWSER", "true")
+        .env(crate::adapter::claude_code::TELEMETRY_OFF_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -340,7 +341,7 @@ mod tests {
         let bin = dir.path().join("claude");
         std::fs::write(
             &bin,
-            "#!/bin/sh\nif [ \"$2\" = status ]; then echo '{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}'; exit 0; fi\n\
+            "#!/bin/sh\n[ \"$DISABLE_TELEMETRY\" = 1 ] || exit 1\nif [ \"$2\" = status ]; then echo '{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}'; exit 0; fi\n\
              echo 'If the browser did not open, visit: https://claude.com/cai/oauth/authorize?state=s'\n\
              printf 'Paste code here if prompted > '\nread code\n\
              if [ \"$code\" = ok ]; then echo 'Login successful.'; else echo 'Invalid code'; exit 1; fi\n",

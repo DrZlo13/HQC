@@ -84,7 +84,7 @@ describe('the Compact and send button of the composer', () => {
       a.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
-  it('stands before Send only with the handler, a text to send, and no leading slash', async () => {
+  it('stands before Send only with the handler, a text to send, and no slash command', async () => {
     mount(<Composer onSend={() => {}} onCompactSend={() => {}} />);
     expect(btn(), 'nothing to send').toBeNull();
     await type('go on');
@@ -92,6 +92,8 @@ describe('the Compact and send button of the composer', () => {
     expect(btn()!.nextElementSibling!.classList.contains('btn-send')).toBe(true);
     await type('/context');
     expect(btn()).toBeNull();
+    await type('/Users/me/part.stl');
+    expect(btn(), 'a file path is no command').not.toBeNull();
     render(null, root);
     mount(<Composer onSend={() => {}} />);
     await type('go on');

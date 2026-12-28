@@ -18,7 +18,7 @@ import { ArtifactViewer, type ViewedArtifact } from './attachments';
 import { LimitBar, Limits } from './limits';
 import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, drawingBlock, onlyRequests, type ChatActions } from './cards';
 import { peerMessages } from './relay';
-import { buildFeed } from './feed';
+import { buildFeed, isSlashCommand } from './feed';
 import { useKeptOpen, useNow, useReached, useSubscription } from './hooks';
 import { ApproverPicker, type ApproverCandidate } from './ApproverPicker';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
@@ -2890,9 +2890,9 @@ export function Composer({
   // In the key mode the secret decides: the message may be only the note.
   const canSend =
     !wait && reading === 0 && !sendWhenDone && (secret.open ? secret.ready && !secret.busy : text.trim() !== '' || files.length > 0 || dictating);
-  // "Compact and send" shows for a message and not for a `/` command. A boolean of its own, since
+  // "Compact and send" shows for a message and not for a slash command. A boolean of its own, since
   // the layout effects below measure the column it stands in.
-  const compactShown = !!onCompactSend && canSend && !secret.open && voiceState === 'idle' && !text.trimStart().startsWith('/');
+  const compactShown = !!onCompactSend && canSend && !secret.open && voiceState === 'idle' && !isSlashCommand(text);
   // The slash command popup (T27): the matches, the highlighted one, and the text Esc closed
   // it at (typing on reopens it).
   const [pick, setPick] = useState(0);

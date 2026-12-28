@@ -222,7 +222,8 @@ use hqc_proto::event::{
     OPTION_SERVER_SESSION,
 };
 use hqc_proto::frame::{
-    Activity, LeftoverCommand, LongRun, PermissionMode, SessionInput, SlashCommand,
+    is_slash_command, Activity, LeftoverCommand, LongRun, PermissionMode, SessionInput,
+    SlashCommand,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -1245,10 +1246,17 @@ impl Core {
     fn write(
         &mut self,
         input: &SessionInput,
-        images: Vec<Value>,
+        mut images: Vec<Value>,
         mid_turn: bool,
         now: bool,
     ) -> Action {
+        // The CLI keeps a line whose last text starts with `/`, a command or not, out of a
+        // running turn until its end; with a blank text block after a file path it takes the
+        // line at its next step, and the agent reads the path alone (2.1.354).
+        let path = input.text.trim_start().starts_with('/') && !is_slash_command(&input.text);
+        if path && images.is_empty() && (mid_turn || self.self_turn) {
+            images.push(json!({"type": "text", "text": "\n"}));
+        }
         let uuid = Uuid::new_v4();
         self.wrote = true;
         self.awaiting_echo.push_back(Written {
@@ -4858,7 +4866,7 @@ fn agent_of(req: &Value) -> Option<String> {
 /// The owner's message answers a question of the main agent (SPEC §17.2). A slash command does
 /// not: the CLI runs it after the turn.
 fn answers_question(input: &SessionInput) -> bool {
-    input.answers_question && !input.text.trim_start().starts_with('/')
+    input.answers_question && !is_slash_command(&input.text)
 }
 
 fn allow(request_id: &str, input: &Value, permissions: Option<Vec<Value>>) -> Value {

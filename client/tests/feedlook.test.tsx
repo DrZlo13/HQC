@@ -805,6 +805,9 @@ describe('the message buttons', () => {
     // A slash command is taken back, but not sent now: the runtime runs it by itself.
     show([user(1, '  /compact now', (e) => ((e.delivery = 'pending'), (e.payload.human = true)))], { withdraw, sendNow });
     expect(labels()).toEqual(['Copy', 'Take back']);
+    // A message that starts with a file path is no slash command.
+    show([user(1, '/Users/me/part.stl', (e) => ((e.delivery = 'pending'), (e.payload.human = true)))], { withdraw, sendNow });
+    expect(labels()).toEqual(['Copy', 'Take back', 'Send now']);
     // No input to put it back into: no button.
     show([pending()], {});
     expect(labels()).toEqual(['Copy']);

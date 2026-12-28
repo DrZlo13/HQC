@@ -127,12 +127,12 @@ use std::path::{Path, PathBuf};
 
 use hqc_proto::event::{ArtifactKind, EventKind, LiveKind, PeerMode};
 use hqc_proto::frame::{
-    error_code, Ack, ClaudeAuthResult, ClaudeLoginDoneResult, ClaudeLoginResult, Envelope, HeldBy,
-    HubFrame, InputNowResult, InputWithdrawnResult, LockedBy, LongRuns, PermissionMode,
-    ProcessState, RequestResult, ResultBody, Runtime, SecretOutcome, SecretPut, SecretPutResult,
-    SecretValue, SessionInput, StartMode, SubagentHistoryResult, SubagentLeftovers, TitleRequest,
-    TitleResult, VaultListResult, WireError, WorkerFrame, WorkspaceKeyDeleteResult,
-    WorkspaceKeysResult, MAX_SUBAGENT_TASK,
+    error_code, is_slash_command, Ack, ClaudeAuthResult, ClaudeLoginDoneResult, ClaudeLoginResult,
+    Envelope, HeldBy, HubFrame, InputNowResult, InputWithdrawnResult, LockedBy, LongRuns,
+    PermissionMode, ProcessState, RequestResult, ResultBody, Runtime, SecretOutcome, SecretPut,
+    SecretPutResult, SecretValue, SessionInput, StartMode, SubagentHistoryResult,
+    SubagentLeftovers, TitleRequest, TitleResult, VaultListResult, WireError, WorkerFrame,
+    WorkspaceKeyDeleteResult, WorkspaceKeysResult, MAX_SUBAGENT_TASK,
 };
 
 /// Why `secret.put` and the workspace keys are refused on a worker without them (SPEC 0.147).
@@ -2955,8 +2955,8 @@ impl Session {
                     .iter()
                     .map(|t| &t.input)
                     .chain(self.injected.iter().map(|q| &q.input))
-                    .any(|i| !i.text.starts_with('/'));
-                if self.stopped_by_move > 0 && !q.input.text.starts_with('/') && !told {
+                    .any(|i| !is_slash_command(&i.text));
+                if self.stopped_by_move > 0 && !is_slash_command(&q.input.text) && !told {
                     input.text = format!(
                         "[hqc] Moving this session to {} stopped {} background task(s) you had \
                          running (commands or monitors started in the background); start again \
@@ -3016,7 +3016,7 @@ impl Session {
                 continue;
             }
             match &input.peer {
-                None if input.text.trim_start().starts_with('/') => break,
+                None if is_slash_command(&input.text) => break,
                 None => {
                     at = Some(i);
                     break;
@@ -3148,7 +3148,7 @@ impl Session {
             i.peer.is_none()
                 && i.approval.is_none()
                 && !i.is_hub_run()
-                && !i.text.trim_start().starts_with('/')
+                && !is_slash_command(&i.text)
         };
         // Not into the turn the owner's Stop is ending: what came after it goes after the quiet
         // lines (SPEC 0.231); nor into one a mode switch is ending, which would run it in the
@@ -3459,7 +3459,7 @@ impl Session {
                             ack(Some(event_id))
                         },
                     );
-                    (joined, t.input.text.starts_with('/'))
+                    (joined, is_slash_command(&t.input.text))
                 } else if let Some(i) = self
                     .injected
                     .iter()
@@ -3468,7 +3468,7 @@ impl Session {
                     // Taken into the running turn: delivered, no turn of its own.
                     let q = self.injected.remove(i);
                     self.reply_input(&q.frame_id, joined_ack(event_id));
-                    (true, q.input.text.starts_with('/'))
+                    (true, is_slash_command(&q.input.text))
                 } else {
                     tracing::warn!(session_id = %self.id, %event_id, "adapter accepted an input that is not in flight");
                     return;
@@ -3797,10 +3797,7 @@ impl Session {
         // there, and written later perhaps into a process with all its tools (SPEC 0.336). It
         // fails, and the hub gives the request to the owner.
         if q.input.approval.is_some()
-            || crate::peer::runtime_input(&q.input, false)
-                .text
-                .trim_start()
-                .starts_with('/')
+            || is_slash_command(&crate::peer::runtime_input(&q.input, false).text)
         {
             self.cancelled_by_stop(&q.frame_id, q.input.event_id);
         } else {

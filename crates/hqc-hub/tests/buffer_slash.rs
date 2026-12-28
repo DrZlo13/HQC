@@ -128,7 +128,8 @@ async fn a_slash_command_leaves_the_buffered_send_for_the_next_input() {
     assert_eq!(cmd["payload"]["text"], "/compact", "{cmd}");
     assert_eq!(cmd["payload"]["peer_prefix"], json!([]), "{cmd}");
 
-    let next = human_input(&hub, &mut w, &b).await;
+    // A file path is no command: it takes the buffer.
+    let next = human_text(&hub, &mut w, &b, "/Users/me/part.stl").await;
     assert_eq!(
         next["payload"]["peer_prefix"][0]["text"], "from ask",
         "{next}"

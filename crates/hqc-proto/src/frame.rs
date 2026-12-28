@@ -2649,6 +2649,19 @@ impl SessionInput {
     }
 }
 
+/// Whether the runtime runs `text` as a slash command: `/` and a name up to the first whitespace.
+/// A name with a `/` in it is a file path (`/Users/me/part.stl`, `/src/main.rs:12`), except
+/// `apps/web:deploy`, as Claude Code names a skill of a subfolder.
+pub fn is_slash_command(text: &str) -> bool {
+    text.trim_start().strip_prefix('/').is_some_and(|rest| {
+        let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+        !name.contains('/')
+            || name
+                .rsplit_once(':')
+                .is_some_and(|(_, skill)| skill.starts_with(char::is_alphabetic))
+    })
+}
+
 /// `session.input.approval` (since SPEC 0.300).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -2702,6 +2715,29 @@ mod tests {
     use super::*;
     use serde::de::DeserializeOwned;
     use serde_json::{json, Value};
+
+    #[test]
+    fn a_path_is_no_slash_command() {
+        for t in [
+            "/compact",
+            " /compact keep the plan",
+            "/hqc:kiln",
+            "/apps/web:deploy now",
+            "/x /tmp/a",
+        ] {
+            assert!(is_slash_command(t), "{t}");
+        }
+        for t in [
+            "/Users/me/part.stl",
+            "\n/Users/me/glaze mixer.f3d",
+            "/src/main.rs:12",
+            "/src/main.rs:12:5 fails",
+            "see /compact",
+            "",
+        ] {
+            assert!(!is_slash_command(t), "{t}");
+        }
+    }
 
     /// SPEC 0.179: an `activity` of a kind this hub does not know reads as `Unknown`, so the rest
     /// of a newer worker's `session.state` still reads.

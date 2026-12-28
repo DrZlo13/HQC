@@ -4437,8 +4437,15 @@ pub async fn fork_cut_before_input(
     seq: i64,
     code: &str,
 ) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT f.payload ->> 'text' FROM sessions s JOIN events f ON f.session_id = s.id
+    // The inputs between that start with `/` come along: which of them are commands is
+    // `is_slash_command`'s to say.
+    let row: Option<(Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT f.payload ->> 'text',
+                ARRAY(SELECT e.payload ->> 'text' FROM events e WHERE e.session_id = s.id
+                        AND e.delivery IN ('pending', 'delivered')
+                        AND e.payload ->> 'text' ~ '^\\s*/'
+                        AND e.seq > f.seq AND e.seq < $2)
+         FROM sessions s JOIN events f ON f.session_id = s.id
          WHERE s.id = $1 AND s.fork IS NOT NULL AND f.type = 'system'
            AND f.payload ->> 'code' = $3 AND f.origin_id IS NULL AND f.seq < $2
            AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.id
@@ -4450,8 +4457,14 @@ pub async fn fork_cut_before_input(
     .bind(seq)
     .bind(code)
     .fetch_optional(db)
-    .await
-    .map(Option::flatten)
+    .await?;
+    Ok(row.and_then(|(text, between)| {
+        text.filter(|_| {
+            between
+                .iter()
+                .all(|t| hqc_proto::frame::is_slash_command(t))
+        })
+    }))
 }
 
 /// The texts, in the order they were written, of the hub's notes that the user stopped a live card

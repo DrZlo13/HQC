@@ -9152,6 +9152,52 @@ fn a_question_is_shown_when_no_message_answers_it() {
     ));
 }
 
+/// §8.1: a text that starts with a file path has a blank text block after it when a turn runs,
+/// without which the CLI keeps it out of the turn (2.1.354); a slash command, a plain text, a path
+/// with an image and one that starts a turn go as they are. The path answers an open question as
+/// any message.
+#[test]
+fn a_path_is_written_so_that_a_running_turn_takes_it() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    core.on_line(&ask_line("q1"));
+    let path = "/Users/me/part.stl";
+    let a = core
+        .inject_with_images(&owner_input(sid, path), vec![])
+        .expect("a question does not hold it");
+    let w = writes(&a);
+    assert_eq!(
+        w[0]["message"]["content"],
+        json!([{"type": "text", "text": path}, {"type": "text", "text": "\n"}])
+    );
+    assert_eq!(denial_of(&w[1..], "q1"), Some(QUESTION_ANSWERED_BY_MESSAGE));
+    let mut content = |text: &str, images: Vec<Value>| {
+        let a = core
+            .inject_with_images(&owner_input(sid, text), images)
+            .expect("a turn runs");
+        writes(&a)[0]["message"]["content"].clone()
+    };
+    assert_eq!(content("/compact", vec![]), "/compact");
+    assert_eq!(content("see it", vec![]), "see it");
+    let image = json!({"type": "image"});
+    assert_eq!(
+        content(path, vec![image.clone()]),
+        json!([{"type": "text", "text": path}, image])
+    );
+    let first = Core::new(sid).input(&owner_input(sid, path));
+    assert_eq!(writes(&first)[0]["message"]["content"], path);
+
+    // A turn the CLI began itself: the worker gives the line as a turn of its own.
+    let mut own = Core::new(sid);
+    own.on_line(r#"{"type":"system","subtype":"init","model":"m","permissionMode":"default","uuid":"fb2b6af8-8921-4277-a09e-61e710bfcdb2"}"#);
+    let a = own.input(&owner_input(sid, path));
+    assert_eq!(
+        writes(&a)[0]["message"]["content"],
+        json!([{"type": "text", "text": path}, {"type": "text", "text": "\n"}])
+    );
+}
+
 /// SPEC 0.399: a message of the owner closes the card of the open question. It is written before
 /// the denial: the CLI takes it with the denied call's result, not a step later.
 #[test]

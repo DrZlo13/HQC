@@ -15,8 +15,8 @@ use hqc_proto::{
     client_frame::ServerFrame,
     event::PeerMode,
     frame::{
-        error_code, HubFrame, InputApproval, PeerHeader, PermissionMode, Runtime, SessionInput,
-        SessionStart, StartMode, WireError,
+        error_code, is_slash_command, HubFrame, InputApproval, PeerHeader, PermissionMode, Runtime,
+        SessionInput, SessionStart, StartMode, WireError,
     },
     skills::SkillKind,
 };
@@ -185,7 +185,7 @@ async fn kick_inner(
                 if frame.approval.is_none()
                     && !frame.quiet
                     && p.payload.get("moved").is_none()
-                    && !frame.text.trim_start().starts_with('/')
+                    && !is_slash_command(&frame.text)
                 {
                     let prefix = crate::peers::take_prefix(app, session_id, p.event_id).await?;
                     // Messages of other sessions in front of the owner's text: the line is no
@@ -198,7 +198,7 @@ async fn kick_inner(
                 // A fork's agent learns it is a copy with its first input (SPEC §6), unless it is
                 // a slash command, which text in front of it would turn into a plain message; the
                 // feed keeps the text as typed.
-                if !frame.text.trim_start().starts_with('/') {
+                if !is_slash_command(&frame.text) {
                     if let Some(note) = crate::fork::note(app, &s, p.seq).await? {
                         frame.text = format!("{note}\n\n{}", frame.text);
                     }
@@ -210,7 +210,7 @@ async fn kick_inner(
                 // leaves an owner's line human (`session.input.human`, SPEC 0.219).
                 if frame.approval.is_none()
                     && frame.peer.is_none()
-                    && !frame.text.trim_start().starts_with('/')
+                    && !is_slash_command(&frame.text)
                 {
                     let first = p.handed_at.is_none();
                     let notes =

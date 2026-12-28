@@ -4495,6 +4495,37 @@ async fn a_persons_input_does_not_pass_a_slash_command() {
     w.stop().await;
 }
 
+// SPEC §17.2: a person's input that starts with a file path is no slash command: it goes into the
+// running turn, and so does what is behind it.
+#[tokio::test]
+async fn a_persons_path_goes_into_the_turn() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, p, u) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+
+    c.frame("session.input", input(sid, p, "/Users/me/part.stl"))
+        .await;
+    c.frame("session.input", input(sid, u, "mine")).await;
+    adapters
+        .wait_for("the text into the turn", has_call(inject_call(sid, u)))
+        .await;
+    assert_eq!(
+        injected_calls(&adapters),
+        [inject_call(sid, p), inject_call(sid, u)]
+    );
+    // Send now takes it too.
+    c.frame("session.input_now", input_ref("n-1", sid, p)).await;
+    assert_eq!(c.expect("result").await["payload"]["sent_now"], true);
+    w.stop().await;
+}
+
 // SPEC §17.2: a turn started by a `send` takes a person's input; the turn of an `hqc_ask` takes
 // nothing, a `send` included (its answer goes to its sender).
 #[tokio::test]
@@ -5456,10 +5487,10 @@ async fn a_stop_in_a_turn_of_its_own_marks_what_the_runtime_drops() {
 }
 
 // SPEC 0.231: what makes an input a slash command is the text the runtime gets: a message of
-// another session that starts with a path carries a header first, is no command, and goes into
-// the history at a Stop instead of failing "cancelled by Stop".
+// another session that starts with a slash carries a header first, is no command, and goes into
+// the history at a Stop instead of failing "cancelled by Stop". So does the owner's file path.
 #[tokio::test]
-async fn a_message_from_a_session_that_starts_with_a_path_is_no_command_at_a_stop() {
+async fn a_message_that_starts_with_a_path_is_no_command_at_a_stop() {
     let env = Env::new();
     let adapters = FakeAdapters::new();
     adapters.set_injectable(true);
@@ -5468,30 +5499,35 @@ async fn a_message_from_a_session_that_starts_with_a_path_is_no_command_at_a_sto
     let sid = Uuid::now_v7();
     let mut c = hub.accept().await;
     c.handshake().await;
-    let (a, p) = (Uuid::now_v7(), Uuid::now_v7());
+    let (a, p, o) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     turn_of(&mut c, &env, &adapters, sid, a).await;
     // An ask joins the turn (SPEC 0.302) and is among what the runtime drops at the Stop.
-    let mut ask = input(sid, p, "/var/log is full");
+    let mut ask = input(sid, p, "/var is full");
     ask["peer"] = json!({"from": "hqc/y", "mode": "ask", "request_id": "r-1"});
     let fp = c.frame("session.input", ask).await;
+    let fo = c
+        .frame("session.input", input(sid, o, "/var/log is full"))
+        .await;
     adapters
-        .wait_for("the ask into the turn", has_call(inject_call(sid, p)))
+        .wait_for("the path into the turn", has_call(inject_call(sid, o)))
         .await;
     let fs = c
         .frame("session.stop", json!({"session_id": sid, "quiet": true}))
         .await;
     assert_eq!(ack_of(&mut c, &fs).await["id"], fs.as_str());
-    adapters.end_turn_carrying(sid, vec![], vec![p]).await;
+    adapters.end_turn_carrying(sid, vec![], vec![p, o]).await;
     adapters
-        .wait_for("the ask quiet", has_call(quiet_call(sid, p)))
+        .wait_for("the path quiet", has_call(quiet_call(sid, o)))
         .await;
-    adapters.quiet_taken(sid, vec![p]).await;
-    let ack = ack_of(&mut c, &fp).await;
-    assert_eq!(
-        ack["payload"],
-        json!({"event_id": p, "quiet": true}),
-        "{ack}"
-    );
+    adapters.quiet_taken(sid, vec![p, o]).await;
+    for (f, e) in [(&fp, p), (&fo, o)] {
+        let ack = ack_of(&mut c, f).await;
+        assert_eq!(
+            ack["payload"],
+            json!({"event_id": e, "quiet": true}),
+            "{ack}"
+        );
+    }
     w.stop().await;
 }
 

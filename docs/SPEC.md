@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.396, 2026-12-27. Status: the architecture agreed after six reviews and a survey of
+Version 0.397, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -843,7 +843,7 @@ the client renders only them. The "source" column is the component that produces
 | `clarify.cancel` | `request_id`, `reason` (the same set as for `approval.cancel`) | adapter, worker or hub |
 | `attachment` | `artifact_id`, `kind`, `name`, `caption?` | the agent via `hqc_attach` (since 0.34, T31): the hub writes it, `author: {kind: agent, id: <session id>}`, `kind` and `name` of the artifact; since 0.181 also the worker after a background task's end, the task's output file (§8.1), with the same `author`, `kind: text`; since 0.209 also a publication the owner allowed (`hqc_publish`, §7), with `kind: site` (`event.attachment.site.json`); the user's files go into `user.message.artifact_ids` (rule below) |
 | `peer.message` | `from_session_id`, `from?` (the sender's address `<project-slug>/<session-slug>` when it sent, since 0.35), `text`, `mode` (send/ask; since 0.311 `reaction`: the sender's reaction to a message the target sent it, §7.1), `request_id?` (for ask: the `mcp.call`'s), `artifact_ids[]?` (since 0.46, T41: the files the sender gave with `files`, artifacts of the owner; absent when none; the target's worker downloads them like a user's attachments, §5.3, §12), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the message came; absent when false; §6), `room?` (since 0.172: `{session_id, seq}`, on an input from a room to its agent, the room and the `seq` there of the message it carries, §7.1.1), `joined?` (since 0.172, on such an input, since 0.174 on a message of mode `send` and since 0.302 `ask`: as on a `user.message`, §17.2), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`: as on a `user.message`), `quiet?` (since 0.231: as on a `user.message`), `reply_to_ask?` (since 0.302, on a send stored in the asker: the `request_id` of the ask this send answered while the ask's question joined the target's running turn, §7.1; the feed leaves such a send out, as the ask's reply shows it), `aside?` (since 0.172, on an agent's post in a room: `true` for the final message of a turn the CLI started itself, which moves no circle, §7.1.1; absent when false), `notice_seq?` (since 0.172, on a room's notice to a session that wrote in it: the room's last `seq` when the round ended, §7.1.1), `reaction?` (since 0.311, with `mode: reaction`: `{emoji?, meaning?, quote}`, the sender's emoji and its meaning in the sender's list when it reacted, absent when it took its reaction back, and the piece reacted to, at most 100 characters; `text` is `quote`'s `> ` lines, then `<emoji> — <meaning>` or `took back <emoji> — <meaning>`; such a message pushes nothing and is not unread) | the hub on `hqc_send`/`hqc_ask`/`hqc_spawn` (since 0.37, the new session's first input) and, since 0.172, for a room (§7.1.1: the owner's message and a post to its agents, an agent's post in the room, a message of a session that is not one of its agents — `hqc_room`'s first message, an `hqc_send` to the room — and the room's notice to such a session when a round ends); `author` is `{kind: agent, id: <the sending session>}` (for the owner's message in a room, the room), `chain` is set (§7.1); `delivery: pending` in the input queue, none while in the send buffer (§7.1) or (since 0.47, T42) when it goes with the reply to the target's ask instead (§7.1); since 0.54 (T51) a buffered one gets `delivered_at` (still without `delivery`) when the input that carried it is acknowledged; since 0.300 `approval?{session_id, request_id}` — the hub's own message to an approver with a request of that session (§10.1); it pushes nothing and is not unread |
-| `usage` | `input_tokens`, `output_tokens`, `cache_read?`, `cache_write?`, `cost_usd?`, `cost_tokens?`, `cost_models?`, `session_cost_usd?`, `session_tokens?`, `model?`, `context_tokens?`, `context_limit?`, `cache_ttl_s?` | Claude Code adapter on `result` (since 0.69 not on one with `num_turns: 0`, no tokens and no cost; since 0.115 one with `num_turns: 0` and no tokens, since 0.161 any with no tokens, unless a compaction came in it, carries no tokens, no `cost_usd` and the grown `session_cost_usd`, and the feed draws no line for it, §8.1; since 0.170 the `usage` of a compaction carries the growth of `modelUsage` as its tokens); for ACP agents (since 0.266) at the end of a turn when the agent reported its context (`usage_update`: `context_tokens`, `context_limit`, a USD `cost` as `session_cost_usd`) or the turn's tokens in the answer to `session/prompt`, never `cost_usd`. Since 0.28 (T27): `cost_usd` is the cost of this turn (since 0.115 with what background subagents spent after the previous `usage` with a `cost_usd` of the same process, since 0.161 also with what a turn with no tokens before it cost, §8.1); `session_cost_usd` is the runtime's own running total of the whole runtime session after the turn (Claude Code: `result.total_cost_usd`, carried over `--resume`), absent if the runtime has none (§8.1). The client's header shows the latest `session_cost_usd`, else the sum of `cost_usd`; since 0.162 plus the last `session_cost_usd` before each `system conversation_cleared` (after `/clear` the runtime counts from 0 again, §8.1), so it shows the whole session's cost. Since 0.229 `session_tokens` is the runtime's cumulative tokens of the whole runtime session after the turn — input, output, cache reads and cache writes summed (Claude Code: `result.modelUsage` summed over its models), on every `usage` the adapter sends (the turn's, the compaction's and the total-only one) whose `result` has a `modelUsage`, absent otherwise; the client's header shows the latest one plus the last one before each `system conversation_cleared`, as it does the cost, but with no fallback to summing turns (§6). Since 0.222 a `usage` that carries tokens (not the one with the total only) also says how full the main agent's context is and how long its prompt cache lives: `context_tokens` is the context after the turn's last API response of the main agent (§8.1), `context_limit` the tokens it may hold before the runtime compacts it by itself, `cache_ttl_s` the seconds the session's cache has left when the turn ends, counted from the request of the response (3600 or 300, less the seconds since the response started, 0 at the least); each is absent when the runtime does not say it. `context_limit` is the threshold of the model's window; an override of the auto-compaction window or a disabled auto-compaction is not seen in the stream (§8.1). The client's header shows them (§6). Since 0.285 `input_tokens` is, for every runtime, the input neither read from the cache nor written to it (Codex counts `cachedInputTokens` and `cacheWriteInputTokens` inside its `inputTokens`, so its adapter takes both out; an ACP agent whose `inputTokens + outputTokens` is its `totalTokens` has `cachedReadTokens` and `cachedWriteTokens` taken out likewise), and a Claude Code `usage` whose `cost_usd` stands for more than the turn's own tokens (what background subagents spent, a turn with no tokens before it) carries `cost_tokens` (`input`, `output`, `cache_read`, `cache_write`): the growth of the summed `modelUsage` over the same span as the cost. The feed draws a turn's `usage` as `863k (459k cached) → 941 tokens · $3.340 (94% - uncached)`: the input is `input_tokens + cache_read + cache_write`, the reads in brackets, and after the cost the part that made most of it, "uncached" (the input and the cache writes), "cached input" or "output", weighed over `cost_tokens` when there are some, else over the turn's own tokens, by the usual ratios of a model's prices to its input's: output 5, a cache read 0.1, a cache write 2 when `cache_ttl_s` is above 300, else 1.25. A model priced otherwise gets an approximate share: Opus 5.5 reads the cache at 0.05, and a turn its prices put at 97% uncached shows 94%. Since 0.396 `cost_models` (`[{model, tokens {input, output, cache_read, cache_write}, cost_usd}]`) names the models behind `cost_usd` with the part of each, where another one than `model` had a part in it, such as a subagent on another model: the growth of each entry of `modelUsage` over the span of the cost, the names without a `[1m]`; absent when the whole cost is `model`'s. The usage page (§6) reads it; the feed's line still names `model` |
+| `usage` | `input_tokens`, `output_tokens`, `cache_read?`, `cache_write?`, `cost_usd?`, `cost_tokens?`, `cost_models?`, `session_cost_usd?`, `session_tokens?`, `model?`, `context_tokens?`, `context_limit?`, `cache_ttl_s?` | Claude Code adapter on `result` (since 0.69 not on one with `num_turns: 0`, no tokens and no cost; since 0.115 one with `num_turns: 0` and no tokens, since 0.161 any with no tokens, unless a compaction came in it, carries no tokens, no `cost_usd` and the grown `session_cost_usd`, and the feed draws no line for it, §8.1; since 0.170 the `usage` of a compaction carries the growth of `modelUsage` as its tokens); for ACP agents (since 0.266) at the end of a turn when the agent reported its context (`usage_update`: `context_tokens`, `context_limit`, a USD `cost` as `session_cost_usd`) or the turn's tokens in the answer to `session/prompt`, never `cost_usd`. Since 0.28 (T27): `cost_usd` is the cost of this turn (since 0.115 with what background subagents spent after the previous `usage` with a `cost_usd` of the same process, since 0.161 also with what a turn with no tokens before it cost, §8.1); `session_cost_usd` is the runtime's own running total of the whole runtime session after the turn (Claude Code: `result.total_cost_usd`, carried over `--resume`), absent if the runtime has none (§8.1). The client's header shows the latest `session_cost_usd`, else the sum of `cost_usd`; since 0.162 plus the last `session_cost_usd` before each `system conversation_cleared` (after `/clear` the runtime counts from 0 again, §8.1), so it shows the whole session's cost. Since 0.229 `session_tokens` is the runtime's cumulative tokens of the whole runtime session after the turn — input, output, cache reads and cache writes summed (Claude Code: `result.modelUsage` summed over its models), on every `usage` the adapter sends (the turn's, the compaction's and the total-only one) whose `result` has a `modelUsage`, absent otherwise; the client's header shows the latest one plus the last one before each `system conversation_cleared`, as it does the cost, but with no fallback to summing turns (§6). Since 0.222 a `usage` that carries tokens (not the one with the total only) also says how full the main agent's context is and how long its prompt cache lives: `context_tokens` is the context after the turn's last API response of the main agent (§8.1), `context_limit` the tokens it may hold before the runtime compacts it by itself, `cache_ttl_s` the seconds the session's cache has left when the turn ends, counted from the request of the response (3600 or 300, less the seconds since the response started, 0 at the least); each is absent when the runtime does not say it. `context_limit` is the threshold of the model's window; an override of the auto-compaction window or a disabled auto-compaction is not seen in the stream (§8.1). The client's header shows them (§6). Since 0.285 `input_tokens` is, for every runtime, the input neither read from the cache nor written to it (Codex counts `cachedInputTokens` and `cacheWriteInputTokens` inside its `inputTokens`, so its adapter takes both out; an ACP agent whose `inputTokens + outputTokens` is its `totalTokens` has `cachedReadTokens` and `cachedWriteTokens` taken out likewise), and a Claude Code `usage` whose `cost_usd` stands for more than the turn's own tokens (what background subagents spent, a turn with no tokens before it) carries `cost_tokens` (`input`, `output`, `cache_read`, `cache_write`): the growth of the summed `modelUsage` over the same span as the cost. The feed draws a turn's `usage` as `863k (459k cached) → 941 tokens · $3.340 (94% - uncached)`: the input is `input_tokens + cache_read + cache_write`, the reads in brackets, and after the cost the part that made most of it, "uncached" (the input and the cache writes), "cached input" or "output", weighed over `cost_tokens` when there are some, else over the turn's own tokens, by the usual ratios of a model's prices to its input's: output 5, a cache read 0.1, a cache write 2 when `cache_ttl_s` is above 300, else 1.25. A model priced otherwise gets an approximate share: Opus 5.5 reads the cache at 0.05, and a turn its prices put at 97% uncached shows 94%. Since 0.397 `cost_models` (`[{model, tokens {input, output, cache_read, cache_write}, cost_usd}]`) names the models behind `cost_usd` with the part of each, where another one than `model` had a part in it, such as a subagent on another model: the growth of each entry of `modelUsage` over the span of the cost, the names without a `[1m]`; absent when the whole cost is `model`'s. The usage page (§6) reads it; the feed's line still names `model` |
 | `tasks` | `items[{subject, status, active_form?}]` | Claude Code adapter (since 0.223), stored: the agent's task list after a change, the whole list each time, empty when it has none. `status` is `pending`, `in_progress` or `completed` (another value reads as "unknown", shown as pending); `subject` and `active_form` are at most 512 bytes and the list at most 200 tasks; `active_form` is what the agent is doing while the task is in progress, as the runtime names it (Claude Code: `activeForm`), absent when it names none. The latest one is the list, the client shows it as a row above the input (§6), never as a feed item; the adapter sends one only when the list changed (§8.1) |
 | `status` | `state` (§17.1), `detail?`, `in_reply_to?` (since 0.69: on the `idle` that ends a turn, the event_id of the turn's input once the runtime echoed it (§8.1; in 0.69 the input the adapter sent last once echoed), as on `agent.message`; a turn the runtime starts by itself after a background task carries the input before it; absent on other statuses and from older workers; the hub fails an `hqc_ask` by it, §7.1) | worker or hub; the Claude Code adapter sends `idle` with `in_reply_to` on `result` (§8.1; since 0.161 without `detail`: why a turn ended early is a `system` line, `turn_interrupted` or `turn_ended_early`, below), and since 0.121 `running` on the `system/init` of a turn the CLI starts by itself (§8.1), since 0.302 also the worker's `running` before the `joined` ack of an `hqc_ask` the runtime carried into its next turn (§17.2) |
 | `system` | `text`, `code`, `level?` (`warn` \| `error`, only on `worker_log`), `call_id?`, `status?`, `task_id?` (since 0.135, only on `task_notification`), `usage?{total_tokens, tool_uses, duration_ms}` (since 0.181, only on `task_notification`), `from_session_id?` (since 0.172, only on `room_passed`: the agent that passed), `trigger?`, `pre_tokens?`, `post_tokens?` (since 0.179, only on `context_compacted`), `model?` (since 0.179, only on `model_not_switched`) | hub or worker; codes below |
@@ -2066,7 +2066,7 @@ MCP calls (worker → hub → worker):
   — a request to the model API failed and is retried after `retry_delay_ms` (`error_status`
   absent: the attempt got no response); `{kind: compacting}` — the runtime compacts the
   context; `{kind: thinking, estimated_tokens}` — the model thinks, about that many tokens into
-  its thinking block, since 0.394 with 0 from the request on, before the first estimate; a kind the hub does not know reads as none (a newer worker's), and the
+  its thinking block, since 0.395 with 0 from the request on, before the first estimate; a kind the hub does not know reads as none (a newer worker's), and the
   rest of the frame still reads. Absent — none, and like `subagents` every report says it; the worker
   sends a `session.state` whenever it changes, a new thinking estimate at most once per 2 s.
   The hub keeps it in memory, not in the database, as the session's `activity` (§6), and drops
@@ -3256,7 +3256,7 @@ the rest is marked "later"):
   `audio` or `other` (anything else: `400`); `since` an RFC 3339 time (at or after); `limit`
   1–200, 50 by default; `next_cursor` as in the search. `from` of a hit is `user` or `agent`. It counts as a search toward the limits of §20 (`429
   search_limit`, `503 busy`).
-- `GET /api/usage?period=&tz=` (since 0.396) → `{step, columns[], projects[{id, name}],
+- `GET /api/usage?period=&tz=` (since 0.397) → `{step, columns[], projects[{id, name}],
   sessions[{id, project, title}], cells[{session, column, cost_usd, tokens, work_ms}],
   models[{model?, tokens {input, output, cache_read, cache_write}, cost_usd?, cost_parts?
   {input, output, cache_read, cache_write}}], model_cells[{model, column, cost_usd, tokens}],
@@ -3379,7 +3379,7 @@ the rest is marked "later"):
   archived session `409 archived`, over the limit `409 schedule_limit`); `PATCH
   /api/schedules/{id}` {enabled?, message?, cron? | at?, timezone?} → the schedule (pause and
   resume; a `cron` resumed runs next after now; since 0.352 `message` replaces the text; since
-  0.395 `cron`, `at` and `timezone` change the time, §16; each is checked as on create, `400` and
+  0.396 `cron`, `at` and `timezone` change the time, §16; each is checked as on create, `400` and
   nothing stored when one fails, `409 schedule_limit` when a finished schedule would run again
   over the limit, and a field the body does not take is `422`); `DELETE
   /api/schedules/{id}` → `204`. Another user's schedule or session: `404`.
@@ -5711,7 +5711,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   becomes a `dir` workspace with the mirror on, §9.1); options `once` / `deny`. The call is
   deferred as `hqc_ask` is: `ack` now, the `mcp.result` a frame of its own later, kept in the
   request until the worker acknowledges it and sent again after `hello`. The call waits until the
-  owner answers (since 0.395, §7.1; before, at most 11 minutes). `once`: the hub moves
+  owner answers (since 0.396, §7.1; before, at most 11 minutes). `once`: the hub moves
   the session into the path on the card with `create: true` (a missing folder is made, inside
   `allowed_roots` only) and goes on as after a move at once; a move that fails then gives the
   call its error; a result the hub fails to store is stored again after a pause (1 s at first,
@@ -6114,7 +6114,7 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   agent's press from the user's). The owner's card is a
   PendingRequest `api` (§3) and the hub's `approval.request` (`tool: hqc_api`, `METHOD path` as
   `description`, the body as JSON, options `once` "Run" / `deny`, `api`, §4); a session has at
-  most one open (`unavailable`). Since 0.395 a call its route would refuse for the body gets no
+  most one open (`unavailable`). Since 0.396 a call its route would refuse for the body gets no
   card: before the owner is asked the hub reads the body as the route does (its type, its fields,
   a missing body) and, for `PATCH /api/schedules/{id}`, checks the change on the owner's schedule
   (that it is there, the `cron`, zone and time, the limit); the agent gets `invalid_args` or
@@ -6254,11 +6254,11 @@ The reply to an ask:
 - Target session `locked_vscode`: an immediate error. `worker_offline`: waits until the
   timeout. The default timeout is 10 minutes (`ask_timeout_s` in `session.start`).
 - An `hqc_ask` ends at its timeout by the hub. A call that waits for the owner (`hqc_move`,
-  `hqc_publish`, `hqc_card`, `hqc_api`, `hqc_secret`) has no limit (since 0.395): it waits until
+  `hqc_publish`, `hqc_card`, `hqc_api`, `hqc_secret`) has no limit (since 0.396): it waits until
   the owner answers, as a permission request does, until the runtime drops it (Stop) or until
   the hub cancels the request (§10.1).
 - So the worker gives hqc's own server the longest tool timeout the runtime takes: Claude Code —
-  `timeout` of the server in `--mcp-config`, 2147483647 ms (almost 25 days; since 0.395), which
+  `timeout` of the server in `--mcp-config`, 2147483647 ms (almost 25 days; since 0.396), which
   for this server outranks `MCP_TOOL_TIMEOUT` (by the 2.1.307 and 2.1.325 binaries). The other
   servers keep `MCP_TOOL_TIMEOUT` in the process env, in milliseconds; by default
   it is practically unlimited (1e8 ms), so the worker always sets it explicitly to
@@ -6267,10 +6267,10 @@ The reply to an ask:
   30-minute idle timeout to stdio MCP servers (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`): a call with
   no reply and no progress notifications is cut off after 1800 s even with a large
   `MCP_TOOL_TIMEOUT` (checked on 2.1.307), so the hqc MCP server sends progress while a call waits
-  (§7.2). A server's own `timeout` raises the idle one to itself, so since 0.395 it does not cut
+  (§7.2). A server's own `timeout` raises the idle one to itself, so since 0.396 it does not cut
   hqc's calls either way;
   Codex (since 0.342) — `tool_timeout_sec` of hqc's server in the thread's `config.mcp_servers`
-  (§8.6), since 0.395 the same 2147483 s; without it Codex cuts a call at 300 s (checked on
+  (§8.6), since 0.396 the same 2147483 s; without it Codex cuts a call at 300 s (checked on
   0.172.0);
   Hermes — `mcp.tool_call` in the profile config (300 s by default, checked in the source); other
   ACP agents — per their documentation **[verify]**.
@@ -7277,7 +7277,7 @@ from a `success` (below, "Slash commands"), which come before the first turn, an
 The hqc MCP server (since 0.33, T30): `--mcp-config '{"mcpServers": {"hqc": {"type": "stdio",
 "command": "<the worker's own binary>", "args": ["mcp", "--socket", "<$HQC_HOME/mcp.sock>"],
 "env": {"HQC_SESSION_TOKEN": "<session_token>"}, "timeout": 2147483647}}}'`, built per process
-start with the session's latest token (§7, §7.2) and (since 0.395) the timeout of its calls
+start with the session's latest token (§7, §7.2) and (since 0.396) the timeout of its calls
 (§7.1), and `MCP_TOOL_TIMEOUT = (ask_timeout_s + 60) * 1000` for the other servers in
 the CLI's environment on every start. Checked live on 2.1.308 (`live_mcp`): `system/init`
 lists `mcp_servers: [{name: hqc, status: connected, source: dynamic}]` and nothing else — with
@@ -7983,7 +7983,7 @@ attempt got no response, `error`; sent in the CLI's retry loop before it waits, 
 requesting` comes before the retried request) → `retrying` with those numbers; `system` `status`
 `compacting` → `compacting`; `system` `thinking_tokens` (`estimated_tokens`, the CLI's estimate of
 the thinking block so far, from 0 at each block, `estimated_tokens_delta`; sent before each thinking
-delta) → `thinking` with its `estimated_tokens`. Since 0.394 `thinking` with 0 starts at `system`
+delta) → `thinking` with its `estimated_tokens`. Since 0.395 `thinking` with 0 starts at `system`
 `status` `requesting` (a request goes to the model; the CLI sends none for a subagent's) or `null` (a
 compaction ended: the request it held up goes next, with no `requesting` of its own, or, after
 `/compact` and a compaction at the turn's end, `result`), at the main agent's `stream_event` `message_start` (a response begins: a
@@ -8069,7 +8069,7 @@ process ends) — the resumed turn reported 0.0043361 = 0.00398629 + its own cos
 is cumulative the same way (since 0.170 the adapter keeps its token sums, `inputTokens`,
 `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` over all models, as the baseline
 of a compaction's tokens, moved together with the cost's baseline and read from the `cost-state`'s
-`modelUsage` after `--resume`, reset with it on `/clear`; since 0.396 it keeps them per model, with
+`modelUsage` after `--resume`, reset with it on `/clear`; since 0.397 it keeps them per model, with
 each model's `costUSD`, and `cost_models` is the growth of each); the token counts in `result.usage` are
 the turn's. The adapter emits `usage.cost_usd` = this `total_cost_usd` minus the previous total of
 the same session: that of the previous `usage` with a `cost_usd` of the process (since 0.115; a
@@ -8938,7 +8938,7 @@ the server's `disabled_tools`, so a deny holds in every mode; `hqc` (allowed in 
 classifier to give `hqc_card` and the like to, since 0.333, §8.1) and a server its allow rules name as a whole
 get `default_tools_approval_mode = "approve"`, the tools they name `tools.<tool>.approval_mode =
 "approve"`: Codex runs those without asking anyone. `hqc` gets `tool_timeout_sec =
-2147483` (since 0.395; since 0.342 `ask_timeout_s + 60`, §7.1): its calls that wait for the owner
+2147483` (since 0.396; since 0.342 `ask_timeout_s + 60`, §7.1): its calls that wait for the owner
 or another session outlast Codex's own 300 s. The session token is
 in no config: the App Server's own environment holds `HQC_SESSION_TOKEN`, each server's entry
 names it in `env_vars`, and the thread's `shell_environment_policy.exclude = ["HQC_*"]` keeps it
@@ -8977,7 +8977,7 @@ search (`"queries"` too when it ran several), `{"url"}` of an opened page, else 
 (a find in a page: `'<pattern>' in <url>`); the result "N results" and a line "title — url" per
 result, or "No results". A result's `duration_ms` is the completed item's `durationMs`, else the
 time since `item/started`; `turn/plan/updated` → `tasks`; `thread/tokenUsage/updated` → `usage` (since
-0.396 the tokens of all the turn's requests: the growth of `total` from update to update, starting
+0.397 the tokens of all the turn's requests: the growth of `total` from update to update, starting
 from the count of an earlier turn, which Codex repeats after `thread/resume` under that turn's id,
 else from the turn's first `total` less its `last`; before, the last response's alone; the context after the last response, the model's window, the thread's total; the model
 is, for a session on Codex's default, the one `thread/start` or `thread/resume` answers with);
@@ -9774,7 +9774,7 @@ it takes no `message` (`400`); `auto_approve` never answers it. It counts as any
 the session is `waiting` (§17.1), it is in the Requests list and in the feeds of the sessions
 waiting on this one, it pushes (§16). The answer is the usual `approval.response` event; no
 `approval.response` frame goes to the worker, the call gets its `mcp.result` (§7). It has no
-`expires_at` and the call waits as long as it is open (since 0.395, §7.1); the turn watchdog (§17.3) leaves a session
+`expires_at` and the call waits as long as it is open (since 0.396, §7.1); the turn watchdog (§17.3) leaves a session
 waiting on it alone, as one waiting on an `hqc_ask`; `POST /stop`, archiving and the agent's process stopping cancel it as an
 approval, with `approval.cancel` and the call's `mcp.result` error; a worker restart writes
 only the event, and so does `mcp.cancel` of the call (§5.2), with `approval.cancel {stopped}`.
@@ -11110,7 +11110,7 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
   warn in the hub's log), not queued. Since 0.160 so are the runs of a `cron` while the session is
   paused (§17.3), which would pile up for the resume; a run of an `at` is stored and waits for
   it.
-- Since 0.395 the time of a schedule can be changed (`PATCH /api/schedules/{id}`, §6): a new
+- Since 0.396 the time of a schedule can be changed (`PATCH /api/schedules/{id}`, §6): a new
   `cron` or `at` takes the place of the old time, of either kind (both at once are refused),
   `timezone` alone reads the `cron` it has in another zone. It is checked as on create, `next_run`
   is the first run of the new time after now, a paused schedule stays paused, and a finished one
@@ -11208,7 +11208,7 @@ The client shows the turn from `state` (from `summary`/`session.summary` and the
 with no separate events: `running` — a pulsing "Running" pill in the header and, since 0.189, the
 main agent's row, the first of the live block above the input (§6), not a line at the bottom of
 the feed: "Main agent: Working" (while a `tool.call` has no `tool.result`, "Command: " for a shell
-command, T26, and since 0.394 its `description`, what the agent says it does, or its first line when
+command, T26, and since 0.395 its `description`, what the agent says it does, or its first line when
 the call has none, otherwise "Main agent: Running <tool and its argument>"; since 0.381 in a
 Claude Code session the first such call, not the last: the model may make several calls at once,
 and Claude Code starts them in order, so a later one may still wait; Codex and ACP agents start a
@@ -11234,7 +11234,7 @@ session's `activity`, §6, stands in place of "Working": "Retrying 3/10 (529), n
 whole seconds and left out when it is 0 —, "Compacting the conversation…", "Thinking · 12.34k
 tokens" — since 0.227 a count that runs up to each new estimate, as in the VS Code tab: from the
 number shown, linearly, over the time since the estimate before it (0.3–3 s), redrawn every
-100 ms, a smaller one (a new thinking block) shown at once; since 0.394 "Thinking" alone while the
+100 ms, a smaller one (a new thinking block) shown at once; since 0.395 "Thinking" alone while the
 count is 0, from which the first estimate runs up —; a waiting
 `hqc_ask` is "Waiting for a reply from <session>"), `queued` — "Main agent:
 Input queued"; since 0.233, when the session has an `activity`, that activity in its place, the
@@ -11841,6 +11841,19 @@ is not asked, does not see the question or the answer, and does not work on it.
   `HQC_HUB_LISTEN` address and without `HQC_ACCESS_*` or `HQC_OIDC_*`; otherwise the hub does
   not start (§6).
 - Worker tokens: random 256 bits, only the hash in the database; revocation from the UI.
+- Frame and request parsing (fixed since 0.394): the hub parses every worker frame (and the REST
+  bodies that deserialize into `Value`) into a `serde_json::Value` first, before any field-size
+  check (`worker_ws.rs` `handle_text`), with serde_json's `raw_value` feature on (`prices.rs` uses
+  it, and `axum` and `sqlx` pull it in regardless). Before serde_json 1.0.157 a map keyed by
+  serde_json's private RawValue token was re-parsed with a fresh recursion budget, so nested such
+  maps recursed without bound and overflowed the tokio worker's 2 MiB stack, aborting the whole hub
+  — and with it every session (serde-rs/json#1383). Reproduced on the real hub: a debug build
+  aborts on a frame of a few KiB, a release build at about 80 KiB. An agent reaches this parse
+  through a frame's object fields: `mcp.call` arguments the worker caps at 64 KiB — below the
+  release threshold, so that path alone crashes a debug hub but not a release one — and event
+  fields such as a live card's `values`, bounded only by the 1 MiB frame limit, which do crash a
+  release hub. serde_json 1.0.157 rejects a nested RawValue with an error, which `handle_text`
+  already turns into `invalid_frame` (§5.2), covering every parse into `Value` at once.
 - The worker's TLS roots (since 0.290): every HTTPS connection of the worker, not only to the hub
   (the hub WebSocket, enroll, artifacts and skills, a local MCP server over HTTP,
   `provider.probe`), trusts the public roots (`webpki-roots`) and the machine's certificate
@@ -11980,7 +11993,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `hqc_attach` file (§7, since 0.34) | a regular file of at most 100 MB (the artifact limit above), inside the session's workspace and `allowed_roots` after resolving symlinks; streamed, exactly the size of the open handle | `mcp.result` `error invalid_args` from the worker, nothing is uploaded |
   | `PUT /worker/artifacts` (§5.4) | 100 MB (since 0.373 `HQC_ARTIFACT_MAX_MB`, from 1, `0` or `off` no limit; `Content-Length` checked first, then the stream); a session of this worker | `413 too_large` / `404` |
   | the worker's MCP socket (§7.2) | a line up to 64 KB + 4 KB; peers of the same OS user only | the connection is closed |
-  | schedules per owner (§16, since 0.38) | 100 (since 0.373 `HQC_SCHEDULES_PER_OWNER`, from 1, `0` or `off` no limit) that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules` and (since 0.395) a `PATCH` that gives a finished one a new time: `409 schedule_limit` |
+  | schedules per owner (§16, since 0.38) | 100 (since 0.373 `HQC_SCHEDULES_PER_OWNER`, from 1, `0` or `off` no limit) that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules` and (since 0.396) a `PATCH` that gives a finished one a new time: `409 schedule_limit` |
   | `cron` of a schedule (§16) | runs at least 5 minutes apart (since 0.373 `HQC_SCHEDULE_MIN_INTERVAL_MIN`, whole minutes from 1, `0` or `off` no minimum), checked over its next 100 runs; a pattern that never runs is refused | `error invalid_args` / `400` |
   | `at` of a schedule | in the future | `error invalid_args` / `400` |
   | `message` of a schedule | non-blank, up to 16 KiB | `error invalid_args` / `400` |
@@ -12091,7 +12104,7 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
-### 0.395 → 0.396 (a usage page)
+### 0.396 → 0.397 (a usage page)
 Owner's request: what a project and its sessions cost, in money, tokens and time, this month and
 over all time. §6: `GET /api/usage` and the page `#/usage`, a map of projects by days with the
 sessions behind each cell, the models by week, the busiest hour and the weekly limits. The history is there from the first
@@ -12104,7 +12117,7 @@ Turns before this stay as they were. Worker.
 §8.6: a Codex turn's `usage` counted the tokens of its last request alone, 110 thousand in a turn
 that had spent 1.8 million; now all of them. Its `model` is there on Codex's default too. Worker.
 
-### 0.394 → 0.395 (a card waits for its answer, asks only what can be done; a schedule's time changes)
+### 0.395 → 0.396 (a card waits for its answer, asks only what can be done; a schedule's time changes)
 An agent asked to change the time of a schedule with `hqc_api`. Its card went after 11 minutes, twice,
 before the owner saw it, and the third one, allowed, failed: the route took no `cron`.
 §7.1, §8.1, §8.6: a call that waits for the owner (`hqc_move`, `hqc_publish`, `hqc_card`, `hqc_api`,
@@ -12117,7 +12130,7 @@ refused before the owner is asked. Hub.
 §6, §16: `PATCH /api/schedules/{id}` takes `cron`, `at` and `timezone`; in `hqc_api` a change of
 time follows the session's mode. Hub.
 
-### 0.393 → 0.394 (the row above the input says what the agent does)
+### 0.394 → 0.395 (the row above the input says what the agent does)
 §17.1: the main agent's row named a running shell command by its first line, which in a script is
 often a variable or a `cd` ("Command: B=/private/tmp/…"), while the agent had said in the call's
 `description` what the command does. It now shows the description, as the rows of background commands
@@ -12128,6 +12141,22 @@ tokens: through the wait for the response and about half a second of the thinkin
 never showed. Of 13.8 s that Opus 5.6 was silent in a recorded turn of five requests, the row said
 "Thinking" for 2.7 s. The activity is now `thinking`, with 0 tokens until the first estimate, from
 the request until the model writes text or a call. Worker, client.
+
+### 0.393 → 0.394 (nested RawValue no longer crashes the hub)
+A worker frame whose JSON nests serde_json's private RawValue token aborted the hub by stack
+overflow. The hub parses every frame into a `serde_json::Value` first (worker_ws.rs `handle_text`),
+before any field-size check, with the `raw_value` feature on; before serde_json 1.0.157 each nested
+token re-parsed its string with a fresh 128-deep recursion budget, so the levels recursed into each
+other without bound and overflowed the tokio worker's 2 MiB stack, taking the hub and every session
+on it down. Reproduced on the real hub on the test stand: a debug build aborts on a frame of a few
+KiB (a ~27 KiB `mcp.call` killed it), a release build at about 80 KiB. The agent reaches this parse
+through a frame's object fields: `mcp.call` arguments, which the worker caps at 64 KiB — below the
+release threshold, so on a release hub that path alone does not crash it (only a debug one) — and
+event fields such as a live card's `values`, bounded only by the 1 MiB frame limit, which do. The
+worker does not resolve `raw_value`, so it forwards such an object untouched. serde_json 1.0.154 →
+1.0.157 (serde-rs/json#1383, #1384) rejects a nested RawValue with an error, which `handle_text`
+already answers with `invalid_frame` (§5.2); the fix covers every parse into `Value` at once. §20.
+Regression test. Hub (dependency).
 
 ### 0.392 → 0.393 (a new worktree's folder from the folder tree)
 §6: the folder of "New worktree" in the project settings was a bare field: a path other than the

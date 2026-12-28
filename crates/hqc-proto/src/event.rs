@@ -579,7 +579,7 @@ pub struct CostTokens {
     pub cache_write: u64,
 }
 
-/// One model's part of a `usage`'s `cost_usd` (SPEC §4, since 0.396).
+/// One model's part of a `usage`'s `cost_usd` (SPEC §4, since 0.397).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ModelCost {
@@ -949,7 +949,7 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_tokens: Option<CostTokens>,
         /// The models behind `cost_usd` with the part of each, where another one than `model`
-        /// had a part in it (a subagent on another model); since SPEC 0.396.
+        /// had a part in it (a subagent on another model); since SPEC 0.397.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cost_models: Vec<ModelCost>,
         /// The runtime's cumulative cost of the whole runtime session after this turn

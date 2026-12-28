@@ -1,4 +1,4 @@
--- SPEC 0.396 (usage of the owner's sessions, SPEC §6 "Usage", `GET /api/usage`).
+-- SPEC 0.397 (usage of the owner's sessions, SPEC §6 "Usage", `GET /api/usage`).
 
 -- The `usage` events of a period, a small share of all, which the report reads without the
 -- rest. The predicate is the one the queries in `src/usage.rs` repeat word for word.

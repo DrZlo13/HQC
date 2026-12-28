@@ -2223,6 +2223,86 @@ async fn a_subagent_is_a_background_call_a_row_with_its_work_and_one_end() {
     ad.kill().await.unwrap();
 }
 
+/// What a subagent spends is in the session's next `usage`, by model: in its turn's, or in the
+/// one after it when the subagent goes on past the turn. One with its parent's context counts
+/// from the parent's totals, which Codex repeats after a first request that failed.
+#[tokio::test]
+async fn a_subagents_tokens_are_in_the_sessions_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let mut kid_started = agent_item("item/completed", "call_sp1", "started");
+    kid_started["params"]["item"]["model"] = json!("gpt-5.6-mini");
+    let kid_usage = |total: [u64; 4], last: [u64; 4]| {
+        let mut n = token_usage(9, total, last);
+        n["params"]["threadId"] = json!("kid");
+        n
+    };
+    let mut turn = async |n: u32, frames: Vec<Value>| {
+        let end = note(
+            "turn/completed",
+            json!({"threadId": "th1", "turn": {"id": format!("u{n}"), "items": [], "status": "completed"}}),
+        );
+        let frames: Vec<Value> = frames.into_iter().chain([end]).collect();
+        ad.input(&play(json!(frames), json!({}))).await.unwrap();
+        let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+        let usage = kinds(&seen).into_iter().find_map(|k| match k {
+            EventKind::Usage {
+                input_tokens,
+                output_tokens,
+                cost_models,
+                ..
+            } => Some((*input_tokens, *output_tokens, cost_models.clone())),
+            _ => None,
+        });
+        usage.expect("no usage")
+    };
+    let part = |model: &str, [input, output, cache_read, cache_write]: [u64; 4]| ModelCost {
+        model: model.into(),
+        tokens: CostTokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        },
+        cost_usd: None,
+    };
+    let got = turn(
+        1,
+        vec![
+            token_usage(1, [1000, 700, 100, 20], [1000, 700, 100, 20]),
+            kid_started,
+            kid_usage([1000, 700, 100, 20], [1000, 700, 100, 20]),
+            kid_usage([3000, 1700, 300, 50], [2000, 1000, 200, 30]),
+            kid_usage([3500, 2100, 300, 60], [500, 400, 0, 10]),
+        ],
+    )
+    .await;
+    let both = vec![
+        part("gpt-5.6", [200, 20, 700, 100]),
+        part("gpt-5.6-mini", [900, 40, 1400, 200]),
+    ];
+    assert_eq!(got, (200, 20, both));
+    // The subagent goes on while the session has no turn, then says no more.
+    let got = turn(
+        2,
+        vec![
+            kid_usage([3600, 2100, 300, 65], [100, 0, 0, 5]),
+            token_usage(2, [1100, 700, 100, 25], [100, 0, 0, 5]),
+        ],
+    )
+    .await;
+    let both = vec![
+        part("gpt-5.6", [100, 5, 0, 0]),
+        part("gpt-5.6-mini", [100, 5, 0, 0]),
+    ];
+    assert_eq!(got, (100, 5, both));
+    let last = token_usage(3, [1200, 700, 100, 30], [100, 0, 0, 5]);
+    assert_eq!(turn(3, vec![last]).await, (100, 5, vec![]));
+    ad.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_subagent_outlives_the_turn_with_its_request_and_its_stop_interrupts_its_turn() {
     let dir = tempfile::tempdir().unwrap();

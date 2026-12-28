@@ -1552,7 +1552,7 @@ export type MirrorSince = {
 export type ModelCost = {
   model: string,
   tokens: CostTokens,
-  cost_usd: number,
+  cost_usd?: number | null,
 };
 
 export type ModelProvider = {

@@ -2362,7 +2362,7 @@ impl Core {
             .map(|(model, m)| ModelCost {
                 model: model.to_owned(),
                 tokens: cost_tokens_of(m.tokens),
-                cost_usd: m.cost_usd,
+                cost_usd: Some(m.cost_usd),
             })
             .collect();
         (cost_usd, grown)

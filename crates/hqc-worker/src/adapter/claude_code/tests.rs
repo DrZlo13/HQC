@@ -5812,7 +5812,10 @@ fn cost_models(actions: Vec<Action>) -> Vec<Vec<(String, u64, u64, f64)>> {
             EventKind::Usage { cost_models, .. } => Some(
                 cost_models
                     .iter()
-                    .map(|m| (m.model.clone(), m.tokens.input, m.tokens.output, m.cost_usd))
+                    .map(|m| {
+                        let cost = m.cost_usd.unwrap();
+                        (m.model.clone(), m.tokens.input, m.tokens.output, cost)
+                    })
                     .collect(),
             ),
             _ => None,

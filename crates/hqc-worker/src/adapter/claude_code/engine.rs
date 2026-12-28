@@ -178,7 +178,8 @@
 //!   changed ([`apply_task_result`]); `conversation_reset` empties it;
 //! - `control_request` `can_use_tool` → `approval.request` (with `policy_hint`, the hqc
 //!   rules suggested for the call and the subagent whose `agent_id` it names) /
-//!   `clarify.request` (with that subagent too), an immediate allow by a `session`
+//!   `clarify.request` (with that subagent too), an immediate deny of the main agent's question
+//!   when a message of the owner waits in the CLI, an immediate allow by a `session`
 //!   rule or by the folder's hqc rules (T48), or an immediate deny plus `system
 //!   policy_denied` when a deny rule of `[permissions]` matches (checked first); a request
 //!   only a person may answer gets no allow by a rule and only `once` / `deny`;
@@ -269,6 +270,12 @@ pub const DENY_MESSAGE: &str = "The user doesn't want to proceed with this tool 
 /// but took it for an instruction from the tool result and did not follow it.
 pub const DENY_WITH_TEXT: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). The user provided the following reason for the rejection:  ";
 pub const CLARIFY_CANCEL_MESSAGE: &str = "The user did not answer the questions.";
+/// The answer to questions the owner had open when they sent a message; the CLI puts the message
+/// right behind it.
+pub const QUESTION_ANSWERED_BY_MESSAGE: &str = "The user wrote a message instead of answering these questions; it follows. Read it first, then ask again only what it leaves open.";
+/// The answer to questions that came while a message of the owner waited for the agent; the CLI
+/// puts the message right behind it.
+pub const QUESTION_NOT_SHOWN: &str = "The user has not seen these questions: they sent a message while you wrote them, and it follows. Read it first, then ask again only what it leaves open.";
 pub const POLICY_DENY_MESSAGE: &str = "Denied by the worker's permission policy";
 /// `system.code` of a tool call refused by a deny rule of `[permissions]` (SPEC §4).
 pub const POLICY_DENIED: &str = "policy_denied";
@@ -439,6 +446,8 @@ struct Written {
     event_id: Uuid,
     /// Written into the turn running then (SPEC §17.2).
     mid_turn: bool,
+    /// It answers a question of the main agent ([`answers_question`]).
+    answers: bool,
     /// The last `state` of its `command_lifecycle`: `queued`, `started`, `completed`,
     /// `cancelled`; none yet, or a CLI without those lines.
     state: Option<String>,
@@ -447,6 +456,18 @@ struct Written {
     /// The `request_id` of the `cancel_async_message` asking the CLI to drop it (SPEC 0.219),
     /// until the CLI answers.
     withdrawing: Option<String>,
+}
+
+impl Written {
+    /// It waits in the CLI for the agent's next step and answers a question.
+    fn answers_now(&self) -> bool {
+        self.answers
+            && self.withdrawing.is_none()
+            && !matches!(
+                self.state.as_deref(),
+                Some("started" | "completed" | "cancelled")
+            )
+    }
 }
 
 /// An input written as a quiet line ([`Core::input_quiet_with_images`]), until the `result` that
@@ -531,6 +552,12 @@ impl Pending {
             }
             Pending::Elicitation { .. } => None,
         }
+    }
+
+    /// A question of the main agent. A subagent's is not: the CLI gives a message of the owner
+    /// to the main agent only.
+    fn is_main_question(&self) -> bool {
+        matches!(self, Pending::Clarify { agent_id: None, .. })
     }
 }
 
@@ -1123,12 +1150,20 @@ impl Core {
             out.extend(self.drop_held());
         }
         out.push(self.write(input, images, false, false));
+        out.extend(self.answer_by(input));
         out
     }
 
     /// An input that may join (a person's input or a `send`, SPEC §17.2) may go into the
-    /// running turn: a turn runs and no permission request or question is open.
+    /// running turn: a turn runs and nothing is open but questions of the main agent. The
+    /// owner's message answers those ([`Core::answer_by`]); another input waits in the CLI and
+    /// reaches the agent together with the answer.
     pub fn can_inject(&self) -> bool {
+        self.in_turn && self.pending.values().all(Pending::is_main_question)
+    }
+
+    /// An input may be written with `priority: "now"`: a turn runs and nothing is open.
+    pub fn can_inject_now(&self) -> bool {
         self.in_turn && self.pending.is_empty()
     }
 
@@ -1143,10 +1178,38 @@ impl Core {
         if !self.can_inject() {
             return None;
         }
-        Some(vec![self.write(input, images, true, false)])
+        let mut out = vec![self.write(input, images, true, false)];
+        out.extend(self.answer_by(input));
+        Some(out)
     }
 
-    /// [`Core::inject_with_images`] with `priority: "now"` (SPEC 0.219): the CLI moves the
+    /// Closes the main agent's open questions when `input`, written to the CLI just before,
+    /// answers them ([`answers_question`]). The order matters: the CLI hands a waiting line over
+    /// with the result of the call it is in, so a line already there goes into the same model
+    /// request as the closed question, and one written after it comes a step later.
+    fn answer_by(&mut self, input: &SessionInput) -> Vec<Action> {
+        if !answers_question(input) {
+            return vec![];
+        }
+        let (mut open, kept): (Vec<(String, Pending)>, Vec<_>) = self
+            .pending
+            .drain()
+            .partition(|(_, p)| p.is_main_question());
+        self.pending.extend(kept);
+        open.sort_by(|a, b| a.0.cmp(&b.0));
+        open.into_iter()
+            .flat_map(|(request_id, p)| {
+                tracing::info!(session_id = %self.session_id, event_id = %input.event_id, "clarify answered by a message");
+                [
+                    Action::Write(deny(&request_id, QUESTION_ANSWERED_BY_MESSAGE)),
+                    self.cancel_event(request_id, &p, CancelReason::Message),
+                ]
+            })
+            .collect()
+    }
+
+    /// [`Core::inject_with_images`] with `priority: "now"` (SPEC 0.219), `None` unless
+    /// [`Core::can_inject_now`]: the CLI moves the
     /// running Bash, MCP call or subagent to the background and takes the line into the same
     /// turn at once, instead of at the end of the call; a turn with no open call ends
     /// `aborted_streaming` and runs the line as a turn of its own, which comes back as a
@@ -1156,7 +1219,7 @@ impl Core {
         input: &SessionInput,
         images: Vec<Value>,
     ) -> Option<Vec<Action>> {
-        if !self.can_inject() {
+        if !self.can_inject_now() {
             return None;
         }
         Some(vec![self.write(input, images, true, true)])
@@ -1178,6 +1241,7 @@ impl Core {
             uuid,
             event_id: input.event_id,
             mid_turn,
+            answers: answers_question(input),
             state: None,
             carried: false,
             withdrawing: None,
@@ -3692,6 +3756,12 @@ impl Core {
 
         if tool == "AskUserQuestion" {
             if let Some((questions, texts)) = parse_questions(&input) {
+                // The owner wrote before the question came, and the CLI hands the message over
+                // only with this call's result: a card would hold it.
+                if agent_of(req).is_none() && self.awaiting_echo.iter().any(Written::answers_now) {
+                    tracing::info!(session_id = %self.session_id, "clarify not shown: a message of the owner waits");
+                    return vec![Action::Write(deny(&request_id, QUESTION_NOT_SHOWN))];
+                }
                 tracing::info!(session_id = %self.session_id, questions = texts.len(), "clarify requested");
                 self.pending.insert(
                     request_id.clone(),
@@ -4740,6 +4810,12 @@ fn compact_metadata(m: &Value) -> Option<ContextCompacted> {
 /// a `run_in_background` subagent's Bash call).
 fn agent_of(req: &Value) -> Option<String> {
     req["agent_id"].as_str().map(str::to_owned)
+}
+
+/// The owner's message answers a question of the main agent (SPEC §17.2). A slash command does
+/// not: the CLI runs it after the turn.
+fn answers_question(input: &SessionInput) -> bool {
+    input.answers_question && !input.text.trim_start().starts_with('/')
 }
 
 fn allow(request_id: &str, input: &Value, permissions: Option<Vec<Value>>) -> Value {

@@ -39,7 +39,7 @@ export type GrantPlace = (typeof GRANT_PLACES)[number] | Unknown;
 export const POLICY_HINTS = ['allow', 'deny'] as const;
 export type PolicyHint = (typeof POLICY_HINTS)[number] | Unknown;
 
-export const CANCEL_REASONS = ['timeout', 'stopped', 'worker_restart', 'archived', 'withdrawn'] as const;
+export const CANCEL_REASONS = ['timeout', 'stopped', 'worker_restart', 'archived', 'withdrawn', 'message'] as const;
 export type CancelReason = (typeof CANCEL_REASONS)[number] | Unknown;
 
 /** What the person did with an MCP server's request (`clarify.response.action`, since 0.180);

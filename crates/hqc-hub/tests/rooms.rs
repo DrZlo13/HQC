@@ -323,6 +323,7 @@ async fn a_council_posts_its_agents_answers_and_shows_each_the_others_posts() {
         assert!(i["payload"].get("peer").is_none(), "{i}");
         // The room's text stands in the owner's place: no `human` mark (SPEC 0.219).
         assert!(i["payload"].get("human").is_none(), "{i}");
+        assert!(i["payload"].get("answers_question").is_none(), "{i}");
     }
     // In the agent's feed: a message from the room with the text as typed.
     let ev = hub

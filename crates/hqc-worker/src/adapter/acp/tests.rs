@@ -628,6 +628,7 @@ fn input(text: &str) -> SessionInput {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     }
 }
 

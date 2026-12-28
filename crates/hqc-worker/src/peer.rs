@@ -168,6 +168,7 @@ mod tests {
             approval: None,
             quiet: false,
             moved: false,
+            answers_question: false,
         }
     }
 

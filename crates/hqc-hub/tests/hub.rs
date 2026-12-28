@@ -443,7 +443,7 @@ async fn pending_input_is_delivered_after_hello() {
     assert_eq!(
         si["payload"],
         json!({"session_id": sid, "event_id": input["event_id"], "text": "Run the tests",
-               "artifact_ids": [], "peer_prefix": [], "human": true})
+               "artifact_ids": [], "peer_prefix": [], "human": true, "answers_question": true})
     );
     w.reply(&si["id"], "ack", json!({"event_id": input["event_id"]}))
         .await;
@@ -2790,6 +2790,7 @@ async fn subagent_leftovers_give_the_agent_a_note() {
     let si = &got[1];
     // The hub's own note: no `human` mark (SPEC 0.219).
     assert!(si["payload"].get("human").is_none(), "{si}");
+    assert!(si["payload"].get("answers_question").is_none(), "{si}");
     assert_eq!(
         si["payload"]["text"],
         "[hqc] Subagent \"Heightmap: 25 frames\" reported 30 min ago, but background commands it \

@@ -142,7 +142,7 @@ export type Author = {
   "kind": "system",
 };
 
-export type CancelReason = "timeout" | "stopped" | "worker_restart" | "archived" | "withdrawn" | "unknown";
+export type CancelReason = "timeout" | "stopped" | "worker_restart" | "archived" | "withdrawn" | "message" | "unknown";
 
 export type Candidate = {
   path: string,
@@ -2109,6 +2109,7 @@ export type SessionInput = {
   approval?: InputApproval | null,
   quiet?: boolean,
   moved?: boolean,
+  answers_question?: boolean,
 };
 
 export type SessionList = {

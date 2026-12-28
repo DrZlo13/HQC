@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
 use hqc_proto::frame::{ClaudeAuthStatus, ClaudeLogin, ClaudeLoginDone};
@@ -35,6 +35,15 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 pub const LOGIN_TTL: Duration = Duration::from_secs(600);
 /// The most of the CLI's words a failed sign-in reports.
 const MESSAGE_LIMIT: usize = 300;
+
+/// The CLI's words for a line that is not the `<code>#<state>` it takes: it then waits for another
+/// one (2.1.325, 2.1.354).
+const REFUSED: &[&str] = &[
+    "full code",
+    "That looks like a verification code",
+    "That's a web address",
+    "That address only works in a browser",
+];
 
 /// The CLI's environment: the agents' allowlist (no `HQC_*`), and a browser that opens
 /// nothing on the machine's screen, where nobody signs in (**[verify]** that the CLI honours
@@ -131,6 +140,7 @@ struct Login {
     /// What the CLI printed, stdout and stderr together.
     out: Arc<Mutex<String>>,
     readers: Readers,
+    started: Instant,
 }
 
 /// The tasks that read the CLI's stdout and stderr, each until its end.
@@ -223,6 +233,7 @@ impl Logins {
                 stdin,
                 out,
                 readers,
+                started: Instant::now(),
             },
         );
         drop(map);
@@ -238,7 +249,8 @@ impl Logins {
         Ok(ClaudeLogin { login_id: id, url })
     }
 
-    /// Writes `code` to the sign-in's CLI and waits for its verdict; the status after it.
+    /// Writes `code` to the sign-in's CLI and waits for its verdict; the status after it. A
+    /// sign-in whose CLI asks for the code again ([`REFUSED`]) waits for the next one.
     pub async fn code(&self, bin: &Path, id: &str, code: &str) -> anyhow::Result<ClaudeLoginDone> {
         let code = code.trim();
         if code.is_empty() || code.len() > 2048 || code.chars().any(|c| c.is_control()) {
@@ -257,20 +269,29 @@ impl Logins {
             .context("writing the code to claude auth login")?;
         let _ = l.stdin.flush().await;
         let deadline = tokio::time::Instant::now() + CODE_TIMEOUT;
-        let (ok, said) = loop {
+        let (ok, again, said) = loop {
             let ended = ended(&mut l.child, &l.readers).await;
             let text = l.out.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let after = text.get(start..).unwrap_or("").to_string();
             if after.contains("Login successful") {
-                break (true, after);
+                break (true, false, after);
             }
-            if ended || tokio::time::Instant::now() > deadline {
-                break (false, after);
+            let again = !ended && REFUSED.iter().any(|w| after.contains(w));
+            if ended || again || tokio::time::Instant::now() > deadline {
+                break (false, again, after);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
-        let _ = l.child.start_kill();
-        tracing::info!(login_id = %id, ok, "Claude Code sign-in ended");
+        let mut map = self.map.lock().await;
+        // Not one that expired meanwhile: its timer found nothing to end.
+        let waits = again && map.is_empty() && l.started.elapsed() < LOGIN_TTL;
+        if waits {
+            map.insert(id.to_string(), l);
+        } else {
+            let _ = l.child.start_kill();
+        }
+        drop(map);
+        tracing::info!(login_id = %id, ok, waits, "Claude Code sign-in was given a code");
         Ok(ClaudeLoginDone {
             ok,
             message: (!ok).then(|| {
@@ -448,5 +469,38 @@ mod tests {
         script("(sleep 0.3; echo 'No network') & exit 1");
         let e = logins.start(&bin).await.unwrap_err().to_string();
         assert!(e.contains("No network"), "{e}");
+    }
+
+    /// A line that is no code: the CLI's words come at once, and the same sign-in takes the next.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_line_leaves_the_sign_in_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$2\" = status ]; then echo '{\"loggedIn\": true}'; exit 0; fi\n\
+             echo 'visit: https://claude.com/cai/oauth/authorize?state=s'\n\
+             while read code; do case $code in *#*) echo 'Login successful.'; exit 0;; esac\n\
+             echo \"$code.\" >&2; done\n",
+        )
+        .unwrap();
+        executable(&bin);
+        let logins = Logins::default();
+        let l = logins.start(&bin).await.unwrap();
+        for words in REFUSED {
+            let done = tokio::time::timeout(
+                Duration::from_secs(20),
+                logins.code(&bin, &l.login_id, words),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(!done.ok);
+            assert_eq!(done.message.unwrap(), format!("{words}."));
+        }
+        let done = logins.code(&bin, &l.login_id, "code#state").await.unwrap();
+        assert!(done.ok, "{done:?}");
+        assert!(logins.map.lock().await.is_empty());
     }
 }

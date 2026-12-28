@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.401, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.402, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1864,7 +1864,10 @@ MCP calls (worker → hub → worker):
   subdomains; one sign-in at a time (`error {invalid_frame, "login_running: …"}`), dropped after
   10 minutes. `claude.login_code` {request_id, login_id, code} → `result {request_id, login_done
   {ok, message?, status}}` — the code the page gave, written to the CLI's input; `ok` once the
-  CLI says it signed in, `status` as `claude.auth` after it; an unknown `login_id` is `error
+  CLI says it signed in, `status` as `claude.auth` after it; since 0.401 a line the CLI does not
+  take for a code and asks for again (a code cut short, a verification code, an address) is
+  answered at once with its words in `message`, and the sign-in waits for the next `code`; an
+  unknown `login_id` is `error
   {invalid_frame, "no_login: …"}`. `claude.login_cancel` {request_id, login_id} → `ack` — stops
   the CLI. The tokens stay where the CLI keeps them on the machine (the Keychain on macOS); the
   hub never sees them. `code` is a secret used once: never logged, stored or put into an event,
@@ -7424,7 +7427,7 @@ or not, so a repository made after the first file came (the agent's `git init` w
 `image/png|jpeg|gif|webp`, up to 5 MB) also go into the stream-json user message: `content` is
 an array of a text block and blocks `{type: image, source: {type: base64, media_type, data}}`
 (Messages API format; **[verify]** on a live CLI, fixture `crates/hqc-worker/fixtures/inbox`).
-Since 0.401 a text without images that starts with a file path (§17.2) and is written while a turn
+Since 0.402 a text without images that starts with a file path (§17.2) and is written while a turn
 runs is such an array too, a text block and a blank text block (`"\n"`): the CLI keeps a line whose
 last text starts with `/`, a command or not, out of a running turn until its end, and takes this
 one at its next step (2.1.354).
@@ -11311,7 +11314,7 @@ takes a person's input as the VS Code tab does: while a turn runs, the worker wr
 waiting input that may join into it. A person's input may join when it has no `peer` and no
 `schedule_id` (a run of a schedule, §16), and is no slash command (since 0.71): its `text`,
 after leading whitespace, does not start with `/` and a name up to the next whitespace. Since
-0.401 a name with a `/` in it is a file path and no command (`/Users/me/part.stl`,
+0.402 a name with a `/` in it is a file path and no command (`/Users/me/part.stl`,
 `/src/main.rs:12`), except one that ends in `:` and a word that starts with a letter
 (`/apps/web:deploy`, a skill of a subfolder in Claude Code). Since 0.174 a `send` of another session may join too, and
 since 0.302 an `hqc_ask` under the same rules: a `peer` of mode `send` or `ask` with no
@@ -12158,7 +12161,7 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
-### 0.400 → 0.401 (a message that starts with a file path is no slash command)
+### 0.401 → 0.402 (a message that starts with a file path is no slash command)
 Owner's report: two messages with only a file path (`/Users/…/Body3.stl`) and the plain message
 after them stayed `queued` while the agent worked. The worker took every text that starts with `/`
 for a slash command, which waits for the end of the turn and holds the person's inputs behind it,
@@ -12169,6 +12172,12 @@ question and has "Send now" and "Compact and send". §8.1: Claude Code itself ke
 starts with `/` out of a running turn, so the worker writes a path into one with a blank text block
 after it. A path of one part (`/tmp`) still counts as a command, and a command whose own name has a
 `/` in it and no such `:` (an MCP server's prompt may be named so) as a path.
+
+### 0.400 → 0.401 (a sign-in's verdict)
+§5.3 `claude.login_code`: a sign-in that went through could be reported as failed, when the CLI said
+so and ended between two looks of the worker at it. A line that is no code (a code cut short, a
+verification code, an address) was answered after 60 s, though the CLI had refused it at once, and
+the sign-in was gone, though the CLI and the form asked for the code again. Worker only.
 
 ### 0.399 → 0.400 (the row says that the agent writes a call)
 Owner's report: the agent's text was finished and the row said "Working" for 38 s, as if it hung; it

@@ -420,6 +420,7 @@ impl McpLaunch {
     /// The token is thereby on the CLI's command line, which on macOS other users cannot
     /// read (T30, SPEC §7), and not in the CLI's environment, which the agent's Bash tool
     /// inherits. `offer`: what the server offers beyond the common tools, in the same `env`.
+    /// `timeout`: the CLI's limit of a call to this server alone, [`HQC_CALL_TIMEOUT_MS`].
     ///
     /// `upstreams` (SPEC 0.235): the hub's remote MCP servers, each under its own name as a relay
     /// `<program> mcp --socket <socket> --upstream <name>` with the same token: the CLI names
@@ -447,6 +448,7 @@ impl McpLaunch {
                 "command": self.program,
                 "args": ["mcp", "--socket", self.socket],
                 "env": env,
+                "timeout": HQC_CALL_TIMEOUT_MS,
             }
         });
         for name in upstreams {
@@ -469,8 +471,14 @@ impl McpLaunch {
     }
 }
 
-/// `MCP_TOOL_TIMEOUT` for a session (SPEC §7.1): a minute more than `ask_timeout_s`, in ms.
-pub fn mcp_tool_timeout_ms(ask_timeout_s: u32) -> u64 {
+/// How long the runtime waits for a call of hqc's own MCP server, in ms (SPEC §7.1): the longest
+/// Claude Code takes, almost 25 days, so that a call that waits for the owner waits until they
+/// answer, as a permission request does. The hub ends an `hqc_ask` itself at its `timeout_s`.
+pub const HQC_CALL_TIMEOUT_MS: u64 = i32::MAX as u64;
+
+/// `MCP_TOOL_TIMEOUT` for a session (SPEC §7.1), the limit of a call to its other MCP servers: a
+/// minute more than `ask_timeout_s`, in ms.
+fn mcp_tool_timeout_ms(ask_timeout_s: u32) -> u64 {
     (u64::from(ask_timeout_s) + 60) * 1000
 }
 

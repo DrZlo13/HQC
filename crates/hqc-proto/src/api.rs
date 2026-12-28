@@ -1662,8 +1662,8 @@ pub struct CreateSchedule {
     pub catch_up: bool,
 }
 
-/// `PATCH /api/schedules/{id}`: pause (`enabled: false`), resume, or replace the text; a
-/// field not named here is refused.
+/// `PATCH /api/schedules/{id}`: pause (`enabled: false`), resume, replace the text or change
+/// the time; a field not named here is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
@@ -1673,6 +1673,17 @@ pub struct PatchSchedule {
     /// The new text, checked as on create.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The new time of a recurring schedule, checked as on create; a one-off becomes
+    /// recurring. Not with `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
+    /// The new time of a one-off, in the future; a recurring schedule becomes a one-off. Not
+    /// with `cron`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<DateTime<Utc>>,
+    /// The new zone, an IANA name; a `cron` is read in it from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
 }
 
 /// `GET /api/me`, and the reply to `PATCH /api/me`.

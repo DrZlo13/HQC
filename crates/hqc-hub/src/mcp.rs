@@ -212,6 +212,16 @@ pub async fn call(app: &AppState, worker_id: Uuid, c: &McpCall) -> Called {
     }
 }
 
+/// The text of a refusal for the hub's log. That of an `hqc_api` is left out: it may quote a
+/// value of the call's body, a header with a key among them.
+fn logged<'a>(tool: &str, e: &'a McpError) -> &'a str {
+    if tool == hqc_proto::mcp::API {
+        "(the text is the agent's alone)"
+    } else {
+        &e.message
+    }
+}
+
 /// Logs the call's outcome; its `mcp.result`.
 fn finished(worker_id: Uuid, c: &McpCall, outcome: ToolResult) -> McpResult {
     match outcome {
@@ -220,7 +230,7 @@ fn finished(worker_id: Uuid, c: &McpCall, outcome: ToolResult) -> McpResult {
             McpResult::ok(&c.request_id, v)
         }
         Err(e) => {
-            tracing::info!(%worker_id, request_id = %c.request_id, tool = %c.tool, code = %e.code, "mcp call refused: {}", e.message);
+            tracing::info!(%worker_id, request_id = %c.request_id, tool = %c.tool, code = %e.code, "mcp call refused: {}", logged(&c.tool, &e));
             McpResult {
                 request_id: c.request_id.clone(),
                 result: None,
@@ -966,6 +976,16 @@ mod tests {
         let hub: Vec<&str> = REGISTRY.iter().map(|t| t.name).collect();
         let listed: Vec<&str> = hqc_proto::mcp::TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(hub, listed);
+    }
+
+    #[test]
+    fn a_refused_api_call_is_logged_without_its_text() {
+        let e = McpError::new(
+            error_code::INVALID_ARGS,
+            "invalid type: string \"Authorization: Bearer key\"",
+        );
+        assert!(!logged(hqc_proto::mcp::API, &e).contains("Bearer"));
+        assert_eq!(logged(hqc_proto::mcp::SEND, &e), e.message);
     }
 
     #[test]

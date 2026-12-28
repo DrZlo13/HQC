@@ -6,7 +6,8 @@
 //!   `pending`, then `session.input` when the worker is there.
 //! - When: once at `at` (RFC 3339), or by `cron` (5 fields, [`croner`]) in `timezone` (IANA,
 //!   [`chrono_tz`]; the owner's by default). DST follows Vixie cron: a fixed time in the
-//!   skipped hour runs right after the gap, one in the repeated hour runs once.
+//!   skipped hour runs right after the gap, one in the repeated hour runs once. `PATCH` may
+//!   change it ([`decide`]).
 //! - `next_run` lives in the table, so the loop survives a restart. A run found more than
 //!   [`MISSED_AFTER`] late was missed (the hub was down): with `catch_up` it is sent once,
 //!   otherwise skipped; either way the next run is the first one after now.
@@ -17,8 +18,8 @@
 //! - A target that is archived, or driven from VS Code, takes no input (SPEC §6, §9.3): the
 //!   run is skipped. So is a `cron` run while the target is paused (§17.3); an `at` run is
 //!   stored and waits for the resume.
-//! - Limits (SPEC §20): `Limits::schedules_per_owner` (counted and inserted under the owner's
-//!   lock), `Limits::schedule_min_interval`, [`MAX_MESSAGE`].
+//! - Limits (SPEC §20): `Limits::schedules_per_owner` (the schedules that may still run; counted
+//!   and stored under the owner's lock), `Limits::schedule_min_interval`, [`MAX_MESSAGE`].
 //! - A schedule an agent creates keeps the chain of its call, moved on like a send (SPEC
 //!   §7.1); its runs carry it, so a turn they start continues that chain.
 
@@ -43,7 +44,7 @@ use hqc_proto::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::FromRow;
+use sqlx::{FromRow, PgExecutor};
 use uuid::Uuid;
 
 use crate::{
@@ -157,6 +158,29 @@ fn check_message(message: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+/// The first run after `now` of a schedule's time, as `create` and `patch` take it: a `cron` in
+/// `tz` with runs at least `min_interval` apart, or an `at` in the future.
+fn first_run(
+    cron: Option<&str>,
+    at: Option<DateTime<Utc>>,
+    tz: Tz,
+    now: DateTime<Utc>,
+    min_interval: TimeDelta,
+) -> Result<DateTime<Utc>, Refused> {
+    match (cron, at) {
+        (Some(c), None) => {
+            let cron = parse_cron(c).map_err(Refused::Invalid)?;
+            check_cron(&cron, tz, now, min_interval).map_err(Refused::Invalid)
+        }
+        (None, Some(at)) if at > now => Ok(at),
+        (None, Some(at)) => Err(Refused::Invalid(format!(
+            "at {} is not in the future",
+            at.to_rfc3339()
+        ))),
+        _ => Err(Refused::Invalid("give exactly one of at and cron".into())),
+    }
+}
+
 /// What a new schedule asks for, before the checks.
 struct NewSchedule {
     session_id: Uuid,
@@ -171,7 +195,7 @@ struct NewSchedule {
     catch_up: bool,
 }
 
-enum Refused {
+pub(crate) enum Refused {
     Invalid(String),
     Limit(String),
     Internal(anyhow::Error),
@@ -184,7 +208,7 @@ impl<E: Into<anyhow::Error>> From<E> for Refused {
 }
 
 impl Refused {
-    fn mcp(self) -> McpError {
+    pub(crate) fn mcp(self) -> McpError {
         match self {
             Refused::Invalid(m) => McpError::new(error_code::INVALID_ARGS, m),
             Refused::Limit(m) => McpError::new(error_code::LIMIT_EXCEEDED, m),
@@ -214,38 +238,18 @@ async fn create(
     }
     check_message(&n.message)?;
     let tz = parse_tz(&n.timezone).map_err(Refused::Invalid)?;
-    let now = app.clock.now();
-    let next_run = match (&n.cron, n.at) {
-        (Some(c), None) => {
-            let cron = parse_cron(c).map_err(Refused::Invalid)?;
-            check_cron(&cron, tz, now, app.config.limits.schedule_min_interval)
-                .map_err(Refused::Invalid)?
-        }
-        (None, Some(at)) if at > now => at,
-        (None, Some(at)) => {
-            return Err(Refused::Invalid(format!(
-                "at {} is not in the future",
-                at.to_rfc3339()
-            )))
-        }
-        _ => return Err(Refused::Invalid("give exactly one of at and cron".into())),
-    };
+    let next_run = first_run(
+        n.cron.as_deref(),
+        n.at,
+        tz,
+        app.clock.now(),
+        app.config.limits.schedule_min_interval,
+    )?;
     let _lock = app.owner_lock("schedule", owner).await;
     if let Some(row) = row(app, id).await? {
         return Ok(row);
     }
-    let active: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM scheduled_messages WHERE owner_id = $1 AND next_run IS NOT NULL",
-    )
-    .bind(owner)
-    .fetch_one(&app.db)
-    .await?;
-    let max_active = app.config.limits.schedules_per_owner;
-    if active >= max_active {
-        return Err(Refused::Limit(format!(
-            "at most {max_active} schedules; delete some in the hqc client"
-        )));
-    }
+    check_limit(app, &app.db, owner).await?;
     sqlx::query(
         "INSERT INTO scheduled_messages
            (id, owner_id, session_id, cron, at, timezone, message, catch_up, next_run, chain,
@@ -272,9 +276,94 @@ async fn create(
         .ok_or_else(|| Refused::Internal(anyhow::anyhow!("schedule {id} vanished")))
 }
 
+/// Room for one more schedule of `owner` that may still run (`Limits::schedules_per_owner`).
+/// Whoever stores on the answer holds the owner's "schedule" lock.
+async fn check_limit(app: &AppState, db: impl PgExecutor<'_>, owner: Uuid) -> Result<(), Refused> {
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scheduled_messages WHERE owner_id = $1 AND next_run IS NOT NULL",
+    )
+    .bind(owner)
+    .fetch_one(db)
+    .await?;
+    let max_active = app.config.limits.schedules_per_owner;
+    if active >= max_active {
+        return Err(Refused::Limit(format!(
+            "at most {max_active} schedules; delete some in the hqc client"
+        )));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- a change
+
+/// The row `r` as the change `b` at `now` leaves it, `None` when it changes nothing; a field
+/// equal to the stored one is no change. A new time (`cron`, `at`, or the zone of a `cron`) is
+/// checked as on create and gives the next run; a `cron` resumed runs next after `now`.
+fn decide(
+    r: &ScheduleRow,
+    b: &PatchSchedule,
+    now: DateTime<Utc>,
+    min_interval: TimeDelta,
+) -> Result<Option<ScheduleRow>, Refused> {
+    if b.cron.is_some() && b.at.is_some() {
+        return Err(Refused::Invalid("give at most one of at and cron".into()));
+    }
+    let mut new = r.clone();
+    if let Some(m) = b.message.as_ref().filter(|m| **m != r.message) {
+        check_message(m)?;
+        new.message = m.clone();
+    }
+    if let Some(c) = b.cron.as_deref().map(str::trim) {
+        if r.cron.as_deref() != Some(c) {
+            (new.cron, new.at) = (Some(c.into()), None);
+        }
+    }
+    if let Some(at) = b.at.filter(|at| r.at != Some(*at)) {
+        (new.cron, new.at) = (None, Some(at));
+    }
+    if let Some(name) = &b.timezone {
+        new.timezone = parse_tz(name).map_err(Refused::Invalid)?.name().into();
+    }
+    new.enabled = b.enabled.unwrap_or(r.enabled);
+    let zone_of_cron = new.cron.is_some() && new.timezone != r.timezone;
+    if new.cron != r.cron || new.at != r.at || zone_of_cron {
+        let tz = parse_tz(&new.timezone).map_err(Refused::Invalid)?;
+        new.next_run = Some(first_run(
+            new.cron.as_deref(),
+            new.at,
+            tz,
+            now,
+            min_interval,
+        )?);
+    } else if new.enabled && !r.enabled && r.cron.is_some() {
+        new.next_run = r.next_after(now);
+    }
+    Ok((new != *r).then_some(new))
+}
+
+/// [`decide`] on the hub's clock and limits: a spent schedule that would run again needs room
+/// in `schedules_per_owner`, as a new one does.
+pub(crate) async fn planned(
+    app: &AppState,
+    db: impl PgExecutor<'_>,
+    r: &ScheduleRow,
+    b: &PatchSchedule,
+) -> Result<Option<ScheduleRow>, Refused> {
+    let new = decide(
+        r,
+        b,
+        app.clock.now(),
+        app.config.limits.schedule_min_interval,
+    )?;
+    if r.next_run.is_none() && new.as_ref().is_some_and(|n| n.next_run.is_some()) {
+        check_limit(app, db, r.owner_id).await?;
+    }
+    Ok(new)
+}
+
 // ---------------------------------------------------------------- rows
 
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct ScheduleRow {
     pub id: Uuid,
     pub owner_id: Uuid,
@@ -321,7 +410,7 @@ impl ScheduleRow {
     }
 }
 
-async fn row(app: &AppState, id: Uuid) -> sqlx::Result<Option<ScheduleRow>> {
+pub(crate) async fn row(app: &AppState, id: Uuid) -> sqlx::Result<Option<ScheduleRow>> {
     sqlx::query_as("SELECT * FROM scheduled_messages WHERE id = $1")
         .bind(id)
         .fetch_optional(&app.db)
@@ -541,54 +630,58 @@ pub async fn create_api(
     Ok((StatusCode::CREATED, Json(r.to_api())))
 }
 
-/// `PATCH /api/schedules/{id}` {enabled?, message?}: pause, resume, or replace the text
-/// (`400` for a text that `create` would refuse; nothing is written then). A `cron` resumed
-/// runs next after now: the runs it missed while paused are not sent.
+/// `PATCH /api/schedules/{id}` {enabled?, message?, cron?, at?, timezone?}: pause, resume,
+/// replace the text or change the time ([`decide`]). A refusal (`400` for what `create` would
+/// refuse, `409` over the limit) writes nothing. A `cron` resumed runs next after now: the runs
+/// it missed while paused are not sent. A paused schedule given a new time stays paused.
 pub async fn patch(
     State(app): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(b): Json<PatchSchedule>,
 ) -> ApiResult<Json<Schedule>> {
-    let r = own_schedule(&app, &user, id).await?;
-    let enabled = b.enabled.filter(|e| *e != r.enabled);
-    let message = b.message.filter(|m| *m != r.message);
-    if let Some(m) = &message {
-        check_message(m).map_err(Refused::api)?;
-    }
-    if enabled.is_none() && message.is_none() {
-        return Ok(Json(r.to_api()));
-    }
-    // One transaction, so a run the cron loop sends in between never sees a resumed schedule
-    // with its old text.
+    let _lock = app.owner_lock("schedule", user.id).await;
+    // The row stays locked, so a run of the cron loop is wholly before or after the change.
     let mut tx = app.db.begin().await?;
-    if let Some(enabled) = enabled {
-        let next_run = match (&r.cron, enabled) {
-            (Some(_), true) => r.next_after(app.clock.now()),
-            _ => r.next_run,
-        };
-        sqlx::query(
-            "UPDATE scheduled_messages SET enabled = $2, next_run = $3, updated_at = now()
-             WHERE id = $1",
-        )
-        .bind(id)
-        .bind(enabled)
-        .bind(next_run)
-        .execute(&mut *tx)
-        .await?;
-        tracing::info!(%id, enabled, "schedule changed");
+    let r: ScheduleRow = sqlx::query_as(
+        "SELECT * FROM scheduled_messages WHERE id = $1 AND owner_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let Some(new) = planned(&app, &mut *tx, &r, &b)
+        .await
+        .map_err(Refused::api)?
+    else {
+        return Ok(Json(r.to_api()));
+    };
+    let stored: ScheduleRow = sqlx::query_as(
+        "UPDATE scheduled_messages SET cron = $2, at = $3, timezone = $4, message = $5,
+         enabled = $6, next_run = $7, updated_at = now() WHERE id = $1 RETURNING *",
+    )
+    .bind(id)
+    .bind(&new.cron)
+    .bind(new.at)
+    .bind(&new.timezone)
+    .bind(&new.message)
+    .bind(new.enabled)
+    .bind(new.next_run)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if new.enabled != r.enabled {
+        tracing::info!(%id, enabled = new.enabled, "schedule changed");
     }
-    if let Some(m) = message {
-        sqlx::query("UPDATE scheduled_messages SET message = $2, updated_at = now() WHERE id = $1")
-            .bind(id)
-            .bind(m)
-            .execute(&mut *tx)
-            .await?;
+    if new.message != r.message {
         tracing::info!(%id, "schedule text changed");
     }
-    tx.commit().await?;
+    if (&new.cron, new.at, &new.timezone) != (&r.cron, r.at, &r.timezone) {
+        tracing::info!(%id, next_run = ?new.next_run, "schedule time changed");
+    }
     changed(&app, r.session_id).await;
-    Ok(Json(own_schedule(&app, &user, id).await?.to_api()))
+    Ok(Json(stored.to_api()))
 }
 
 /// `DELETE /api/schedules/{id}` → `204`.

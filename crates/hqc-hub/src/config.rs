@@ -539,9 +539,9 @@ pub struct Timing {
     pub expiry_interval: Duration,
     /// Lifetime of an enrollment code (SPEC §5.1).
     pub enroll_ttl: Duration,
-    /// `ask_timeout_s` in `session.start` (SPEC §7.1): how long an `hqc_ask` and the calls that
-    /// wait for the owner wait, which the worker's MCP tool timeout follows; `HQC_ASK_TIMEOUT_S`,
-    /// it cannot be off.
+    /// `ask_timeout_s` in `session.start` (SPEC §7.1): how long an `hqc_ask` waits, which the
+    /// worker's tool timeout of the MCP servers other than hqc's own follows;
+    /// `HQC_ASK_TIMEOUT_S`, it cannot be off.
     pub ask_timeout_s: u32,
     /// A `running` session with no event from its worker for this long loses its turn
     /// (SPEC §17.3); `HQC_TURN_WATCHDOG_S`, `None` (0) turns the watchdog off. Checked every
@@ -728,8 +728,9 @@ pub fn size_limit_from(
     })
 }
 
-/// `HQC_ASK_TIMEOUT_S`: whole seconds from 1, unset or blank = `default`. It cannot be off: the
-/// worker's MCP tool timeout is this plus a minute.
+/// `HQC_ASK_TIMEOUT_S`: whole seconds from 1, unset or blank = `default`. It cannot be off: an
+/// `hqc_ask` always ends, and the worker's tool timeout of the other MCP servers is this plus a
+/// minute.
 pub fn ask_timeout_from(default: u32, v: Option<&str>) -> anyhow::Result<u32> {
     match v.map(str::trim).filter(|v| !v.is_empty()) {
         None => Ok(default),
@@ -1328,7 +1329,7 @@ AAAA
         assert_eq!(ask_timeout_from(d, None).unwrap(), 600);
         assert_eq!(ask_timeout_from(d, Some(" ")).unwrap(), 600);
         assert_eq!(ask_timeout_from(d, Some(" 1800 ")).unwrap(), 1800);
-        // It cannot be off: the worker's tool timeout is this and a minute.
+        // It cannot be off: an `hqc_ask` always ends.
         for bad in ["0", "off", "-5", "10m"] {
             let e = ask_timeout_from(d, Some(bad)).unwrap_err().to_string();
             assert!(e.contains("HQC_ASK_TIMEOUT_S"), "{bad}: {e}");

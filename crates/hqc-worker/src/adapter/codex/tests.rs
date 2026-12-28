@@ -911,9 +911,9 @@ async fn the_worker_rules_on_mcp_tools_go_into_codexs_server_config() {
     // hqc's own server runs without approval, as for Claude Code.
     assert_eq!(servers["hqc"]["default_tools_approval_mode"], "approve");
     assert!(servers["hqc"].get("disabled_tools").is_none());
-    // Its calls that wait for the owner wait `ask_timeout_s` (600) plus a minute, not Codex's
-    // 300 s (SPEC §7.1); other servers keep Codex's limit.
-    assert_eq!(servers["hqc"]["tool_timeout_sec"], 660);
+    // Its calls that wait for the owner wait for the answer, not Codex's 300 s nor
+    // `ask_timeout_s` (600) (SPEC §7.1); other servers keep Codex's limit.
+    assert_eq!(servers["hqc"]["tool_timeout_sec"], 2_147_483);
     let gh = &servers["gh"];
     assert!(gh.get("tool_timeout_sec").is_none(), "{gh}");
     assert!(gh.get("default_tools_approval_mode").is_none(), "{gh}");

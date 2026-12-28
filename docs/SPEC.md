@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.395, 2026-12-27. Status: the architecture agreed after six reviews and a survey of
+Version 0.396, 2026-12-27. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -684,8 +684,8 @@ A `move` (since 0.76) is a row of the session whose agent's `hqc_move` waits for
 answer (§7, §10.1): `request_id` — the `mcp.call`'s, `worker_id` — the session's worker,
 `payload` — the hub's `approval.request` in the session's feed plus `move: {path, project,
 turn}` (the folder, the call's `project`, the chain of the call's turn, §7.1), no `expires_at`
-(the call itself ends at the runtime's tool timeout, `ask_timeout_s` plus a minute, §7.2, and its
-`mcp.cancel` closes the row),
+(the call waits until the owner answers, §7.1; when the runtime ends it sooner, its `mcp.cancel`
+closes the row),
 `result` — the `mcp.result` frame once the move was carried out or refused, the owner denied it
 or the hub cancelled the request. An allowed move closes the row first, without a `result`, and
 fills it in when the move is done. On start, before it serves anything, the hub finds every
@@ -715,8 +715,8 @@ agent's purpose, `secret: {name, kind, vault?, vault_field?, reads_vault?}` — 
 Vaultwarden (§14); `vault_field` (since 0.243) the field of it the agent named and `reads_vault:
 true` (since 0.243), with an entry or without, only when that worker also reads fields
 (`vault_fields`, §5.4) — the one option
-`deny`), no `expires_at` (the call ends
-at the runtime's tool timeout, as a move's), `result` — the `mcp.result` frame once the owner
+`deny`), no `expires_at` (the call waits
+until the owner answers, as a move's), `result` — the `mcp.result` frame once the owner
 gave it (`POST /api/sessions/{id}/secrets` with `request_id`, §6: the worker's note, the path or
 the key's fingerprint) or declined it. The runtime's `mcp.cancel` and a worker restart close the
 row without a frame. Nothing of the secret is in it.
@@ -1411,7 +1411,7 @@ MCP calls (worker → hub → worker):
   the worker calls the adapter's `start` or `resume` (§8);
   on `new` the Claude Code adapter still checks for a jsonl with this uuid and, if there is one,
   continues it with `--resume` (§8.1); `ask_timeout_s` — to set the
-  runtime's MCP tool timeout (§7.1); `max_artifact_bytes`, `max_input_bytes`,
+  runtime's tool timeout of the MCP servers other than hqc's own (§7.1); `max_artifact_bytes`, `max_input_bytes`,
   `publish_max_files` and `publish_max_unpacked_bytes` (since 0.373) — the hub's size limits of
   files (§20: `HQC_ARTIFACT_MAX_MB`, `HQC_INPUT_FILES_MAX_MB`, `HQC_PUBLISH_MAX_FILES`,
   `HQC_PUBLISH_MAX_MIB`), which the worker checks `hqc_attach`, `hqc_publish` and the download of
@@ -3311,9 +3311,11 @@ the rest is marked "later"):
   {session_id, cron? | at?, timezone?, message, catch_up?} → `201` and the schedule
   (`api.schedule.request.json`, `api.schedule.json`; the checks of §16 and §20 give `400`, an
   archived session `409 archived`, over the limit `409 schedule_limit`); `PATCH
-  /api/schedules/{id}` {enabled?, message?} → the schedule (pause and resume; a `cron` resumed
-  runs next after now; since 0.352 `message` replaces the text, checked as on create, `400` and
-  nothing stored when it fails, and a field the body does not take is `422`); `DELETE
+  /api/schedules/{id}` {enabled?, message?, cron? | at?, timezone?} → the schedule (pause and
+  resume; a `cron` resumed runs next after now; since 0.352 `message` replaces the text; since
+  0.396 `cron`, `at` and `timezone` change the time, §16; each is checked as on create, `400` and
+  nothing stored when one fails, `409 schedule_limit` when a finished schedule would run again
+  over the limit, and a field the body does not take is `422`); `DELETE
   /api/schedules/{id}` → `204`. Another user's schedule or session: `404`.
   The schedule object is `{id, owner_id, session_id, cron?, at?, timezone, message, enabled,
   catch_up, next_run?, last_run?, created_at, updated_at}`. The client lists, pauses, resumes
@@ -5555,8 +5557,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   exactly one of the two, else `invalid_args`, as are a bad pattern, zone or time and the limits
   of §20 except the count (`limit_exceeded`). The result is `{schedule_id, session, next_run,
   timezone}` (`session` — the target's address). Once per `request_id` (§5.2): the schedule's id
-  is `once_id("hqc_schedule", …)`, and a repeat answers from that row. The agent can neither
-  list nor delete schedules; the owner does that in the client (§6).
+  is `once_id("hqc_schedule", …)`, and a repeat answers from that row. The tool only makes
+  schedules: the owner lists, pauses and deletes them in the client (§6), an agent lists, changes
+  and deletes them with `hqc_api` where the hub has it on.
 - `hqc_trigger(session?, title?, prompt?, project?, workspace?, cron?, timezone?, new_url?,
   delete?)` (since 0.354) — arms a session of the owner with a `SessionTrigger` (§3), which wakes
   it from outside: a `POST` to its URL or its `cron` (§16). Without `session` it creates a new
@@ -5641,10 +5644,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   line "It becomes a mirrored workspace: Claude Code sessions in it are imported into hqc." (it
   becomes a `dir` workspace with the mirror on, §9.1); options `once` / `deny`. The call is
   deferred as `hqc_ask` is: `ack` now, the `mcp.result` a frame of its own later, kept in the
-  request until the worker acknowledges it and sent again after `hello`. The call waits at most
-  the runtime's tool timeout (`ask_timeout_s` plus a minute, 11 minutes by default, §7.2): then
-  the runtime cancels it, its `mcp.cancel` closes the request (below), and an answer after that
-  gets `409 request_closed`. `once`: the hub moves
+  request until the worker acknowledges it and sent again after `hello`. The call waits until the
+  owner answers (since 0.396, §7.1; before, at most 11 minutes). `once`: the hub moves
   the session into the path on the card with `create: true` (a missing folder is made, inside
   `allowed_roots` only) and goes on as after a move at once; a move that fails then gives the
   call its error; a result the hub fails to store is stored again after a pause (1 s at first,
@@ -5880,8 +5881,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   the files of another. Options `once` ("Publish") / `deny` ("Deny"). A session has at most one such
   request open: while that of another call waits, the call is `unavailable` ("a publication already waits for the user's
   answer"). The call is deferred as that of `hqc_move`: `ack` now, the `mcp.result` a frame of
-  its own later, kept in the request until the worker acknowledges it; the runtime's tool
-  timeout, `mcp.cancel`, stop, archiving, the agent stopping and a worker restart cancel it as a
+  its own later, kept in the request until the worker acknowledges it; `mcp.cancel`, stop,
+  archiving, the agent stopping and a worker restart cancel it as a
   move's. `deny`: `unavailable` ("the user did not allow the publication; nothing is
   published"); a cancellation: `unavailable` too. `once`, once per `request_id`: the artifact
   gets `published_at`, a `public_id` and the calling session as its `session_id` (§3), the feed
@@ -6047,9 +6048,16 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   agent's press from the user's). The owner's card is a
   PendingRequest `api` (§3) and the hub's `approval.request` (`tool: hqc_api`, `METHOD path` as
   `description`, the body as JSON, options `once` "Run" / `deny`, `api`, §4); a session has at
-  most one open (`unavailable`); the call is deferred and cancelled as that of `hqc_publish`
-  (nothing is made); `deny` answers `{denied: true}`. The owner answers it with a click only, not
-  with Enter or Esc. The hub makes the call through its own router
+  most one open (`unavailable`). Since 0.396 a call its route would refuse for the body gets no
+  card: before the owner is asked the hub reads the body as the route does (its type, its fields,
+  a missing body) and, for `PATCH /api/schedules/{id}`, checks the change on the owner's schedule
+  (that it is there, the `cron`, zone and time, the limit); the agent gets `invalid_args` or
+  `limit_exceeded` with the reason and that the user was not asked, and nothing is made; the hub's
+  log has the code alone, as the reason may quote a value of the body. A refusal for another
+  reason (a session that is gone, a state the route does not take) comes after "Run". A change
+  that runs at once gets the route's own answer, as before. The call is deferred and cancelled as
+  that of `hqc_publish` (nothing is made); `deny` answers `{denied: true}`. The owner answers it
+  with a click only, not with Enter or Esc. The hub makes the call through its own router
   (`tower::ServiceExt::oneshot`), as the session's owner, with no header of the agent's and no
   Origin; a change runs in a task of its own that a closed connection does not cancel (its
   result is sent after the worker's next `hello`), a read is dropped with the connection. The
@@ -6179,15 +6187,25 @@ The reply to an ask:
   that joined a running turn has another reply (since 0.302, below).
 - Target session `locked_vscode`: an immediate error. `worker_offline`: waits until the
   timeout. The default timeout is 10 minutes (`ask_timeout_s` in `session.start`).
-- The worker sets the runtime's tool timeout to no less than `ask_timeout_s` plus a
-  minute: Claude Code — `MCP_TOOL_TIMEOUT` in the process env, in milliseconds; by default
+- An `hqc_ask` ends at its timeout by the hub. A call that waits for the owner (`hqc_move`,
+  `hqc_publish`, `hqc_card`, `hqc_api`, `hqc_secret`) has no limit (since 0.396): it waits until
+  the owner answers, as a permission request does, until the runtime drops it (Stop) or until
+  the hub cancels the request (§10.1).
+- So the worker gives hqc's own server the longest tool timeout the runtime takes: Claude Code —
+  `timeout` of the server in `--mcp-config`, 2147483647 ms (almost 25 days; since 0.396), which
+  for this server outranks `MCP_TOOL_TIMEOUT` (by the 2.1.307 and 2.1.325 binaries). The other
+  servers keep `MCP_TOOL_TIMEOUT` in the process env, in milliseconds; by default
   it is practically unlimited (1e8 ms), so the worker always sets it explicitly to
-  `(ask_timeout_s + 60) * 1000` (checked on 2.1.307). Separately, Claude Code applies a 30-minute
-  idle timeout to stdio MCP servers (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`): a call with no reply
-  and no progress notifications is cut off after 1800 s even with a large `MCP_TOOL_TIMEOUT`, so
-  the hqc MCP server sends progress while waiting on `hqc_ask` (§7.2; checked on 2.1.307);
+  `(ask_timeout_s + 60) * 1000` (checked on 2.1.307). Any hqc call is sent through the worker's
+  outbox, so one made while the hub is away waits for the hub. Separately, Claude Code applies a
+  30-minute idle timeout to stdio MCP servers (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`): a call with
+  no reply and no progress notifications is cut off after 1800 s even with a large
+  `MCP_TOOL_TIMEOUT` (checked on 2.1.307), so the hqc MCP server sends progress while a call waits
+  (§7.2). A server's own `timeout` raises the idle one to itself, so since 0.396 it does not cut
+  hqc's calls either way;
   Codex (since 0.342) — `tool_timeout_sec` of hqc's server in the thread's `config.mcp_servers`
-  (§8.6), `ask_timeout_s + 60`; without it Codex cuts a call at 300 s (checked on 0.172.0);
+  (§8.6), since 0.396 the same 2147483 s; without it Codex cuts a call at 300 s (checked on
+  0.172.0);
   Hermes — `mcp.tool_call` in the profile config (300 s by default, checked in the source); other
   ACP agents — per their documentation **[verify]**.
 - Open `ask`s are stored in `PendingRequest`; after the sending worker restarts, the
@@ -6885,7 +6903,7 @@ files on the worker cleaned up), then the room: no agent is left behind as a ses
   `notifications/cancelled` in that case. Since 0.35 (T32): every 30 s for every open call
   that has a `progressToken`, with `progress` 1, 2, … and the message "waiting for the hub",
   until the answer or the cancel.
-- If the runtime cancelled the call (`notifications/cancelled`, e.g. on `MCP_TOOL_TIMEOUT`)
+- If the runtime cancelled the call (`notifications/cancelled`, e.g. on Stop)
   or the MCP process exited with an open call (EOF on stdio: the process exits and the daemon
   sees its socket close), the worker daemon closes
   the corresponding ask `PendingRequest` with an `mcp.cancel {request_id, reason}` frame (§5.4);
@@ -7192,8 +7210,9 @@ from a `success` (below, "Slash commands"), which come before the first turn, an
 
 The hqc MCP server (since 0.33, T30): `--mcp-config '{"mcpServers": {"hqc": {"type": "stdio",
 "command": "<the worker's own binary>", "args": ["mcp", "--socket", "<$HQC_HOME/mcp.sock>"],
-"env": {"HQC_SESSION_TOKEN": "<session_token>"}}}}'`, built per process start with the
-session's latest token (§7, §7.2), and `MCP_TOOL_TIMEOUT = (ask_timeout_s + 60) * 1000` in
+"env": {"HQC_SESSION_TOKEN": "<session_token>"}, "timeout": 2147483647}}}'`, built per process
+start with the session's latest token (§7, §7.2) and (since 0.396) the timeout of its calls
+(§7.1), and `MCP_TOOL_TIMEOUT = (ask_timeout_s + 60) * 1000` for the other servers in
 the CLI's environment on every start. Checked live on 2.1.308 (`live_mcp`): `system/init`
 lists `mcp_servers: [{name: hqc, status: connected, source: dynamic}]` and nothing else — with
 `--strict-mcp-config` neither the user's servers nor the claude.ai connectors of the logged-in
@@ -8852,8 +8871,8 @@ the server's `disabled_tools`, so a deny holds in every mode; `hqc` (allowed in 
 classifier to give `hqc_card` and the like to, since 0.333, §8.1) and a server its allow rules name as a whole
 get `default_tools_approval_mode = "approve"`, the tools they name `tools.<tool>.approval_mode =
 "approve"`: Codex runs those without asking anyone. `hqc` gets `tool_timeout_sec =
-ask_timeout_s + 60` (since 0.342, §7.1): its calls that wait for the owner or another session
-outlast Codex's own 300 s. The session token is
+2147483` (since 0.396; since 0.342 `ask_timeout_s + 60`, §7.1): its calls that wait for the owner
+or another session outlast Codex's own 300 s. The session token is
 in no config: the App Server's own environment holds `HQC_SESSION_TOKEN`, each server's entry
 names it in `env_vars`, and the thread's `shell_environment_policy.exclude = ["HQC_*"]` keeps it
 from the model's commands (Codex's default excludes `*TOKEN*` too) **[verify that the partial
@@ -9685,8 +9704,7 @@ it takes no `message` (`400`); `auto_approve` never answers it. It counts as any
 the session is `waiting` (§17.1), it is in the Requests list and in the feeds of the sessions
 waiting on this one, it pushes (§16). The answer is the usual `approval.response` event; no
 `approval.response` frame goes to the worker, the call gets its `mcp.result` (§7). It has no
-`expires_at`, but the call waits at most the runtime's tool timeout (`ask_timeout_s` plus a
-minute, §7.2), whose `mcp.cancel` closes it (below); the turn watchdog (§17.3) leaves a session
+`expires_at` and the call waits as long as it is open (since 0.396, §7.1); the turn watchdog (§17.3) leaves a session
 waiting on it alone, as one waiting on an `hqc_ask`; `POST /stop`, archiving and the agent's process stopping cancel it as an
 approval, with `approval.cancel` and the call's `mcp.result` error; a worker restart writes
 only the event, and so does `mcp.cancel` of the call (§5.2), with `approval.cancel {stopped}`.
@@ -11022,6 +11040,11 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
   warn in the hub's log), not queued. Since 0.160 so are the runs of a `cron` while the session is
   paused (§17.3), which would pile up for the resume; a run of an `at` is stored and waits for
   it.
+- Since 0.396 the time of a schedule can be changed (`PATCH /api/schedules/{id}`, §6): a new
+  `cron` or `at` takes the place of the old time, of either kind (both at once are refused),
+  `timezone` alone reads the `cron` it has in another zone. It is checked as on create, `next_run`
+  is the first run of the new time after now, a paused schedule stays paused, and a finished one
+  runs again, counted in the owner's limit (§20). A value equal to the stored one changes nothing.
 - Since 0.39 (T36): a schedule made by an agent (`hqc_schedule`) keeps the chain of its call,
   and its runs carry it (§7.1); a run runs in the target's own mode (since 0.336; from 0.43 it
   was capped by the creator's mode, T39, T40). The
@@ -11029,7 +11052,7 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
 - Since 0.169 the hub sends the session's subscribers `schedules.live` (§4, §6): the enabled
   schedules of the session with a `next_run`, ordered by it, `due_in_ms` counted from the hub's
   clock; on subscribe (when not empty) and whenever a schedule of the session is created (the
-  tool and the API), paused, resumed, its text changed, deleted or run, so a finished `at` and a
+  tool and the API), paused, resumed, its text or time changed, deleted or run, so a finished `at` and a
   paused schedule are not in it. It is made from the table each time and kept nowhere.
 - The hub's clock is injectable for tests (`AppState::clock`).
 
@@ -11894,13 +11917,13 @@ is not asked, does not see the question or the answer, and does not work on it.
   | `mcp.call.args` (§5.2, since 0.33) | 64 KB serialized; the worker refuses a bigger call before sending it, the hub checks again | `mcp.result` `error invalid_args` |
   | `mcp.call.session_token` (§5.2) | `hqcs_` + 43 base64url characters, checked before the database | `mcp.result` `error unauthorized` |
   | send buffer of a session (§7.1, since 0.35) | the newest 50 messages (since 0.373 `HQC_PEER_BUFFER_MESSAGES`, from 1, `0` or `off` no limit) and 64 KB of their texts (since 0.373 `HQC_PEER_BUFFER_KB`, KiB, the same) | the oldest dropped, `system peer_evicted` in the target |
-  | `hqc_ask.timeout_s` (§7) | 1 … `ask_timeout_s` (600 s; since 0.373 `HQC_ASK_TIMEOUT_S`, whole seconds from 1, it cannot be off: the runtime's tool timeout is it plus a minute), larger cut to it | `0`: `error invalid_args` |
+  | `hqc_ask.timeout_s` (§7) | 1 … `ask_timeout_s` (600 s; since 0.373 `HQC_ASK_TIMEOUT_S`, whole seconds from 1, it cannot be off: the runtime's tool timeout of the MCP servers other than hqc's own is it plus a minute), larger cut to it | `0`: `error invalid_args` |
   | `hqc_list_sessions` (§7) | 200 sessions per call (since 0.373 `HQC_LIST_SESSIONS_MAX`, from 1, `0` or `off` no limit) | `truncated: true` |
   | search query (§15, since 0.36): `GET /api/search`, `hqc_search_history` | `q` 1–200 characters, no U+0000 (since 0.119), fuzzy at least 3; 50 hits per page (the tool 20); 5 s `statement_timeout` | `400 bad_request` / `mcp.result` `error invalid_args` |
   | `hqc_attach` file (§7, since 0.34) | a regular file of at most 100 MB (the artifact limit above), inside the session's workspace and `allowed_roots` after resolving symlinks; streamed, exactly the size of the open handle | `mcp.result` `error invalid_args` from the worker, nothing is uploaded |
   | `PUT /worker/artifacts` (§5.4) | 100 MB (since 0.373 `HQC_ARTIFACT_MAX_MB`, from 1, `0` or `off` no limit; `Content-Length` checked first, then the stream); a session of this worker | `413 too_large` / `404` |
   | the worker's MCP socket (§7.2) | a line up to 64 KB + 4 KB; peers of the same OS user only | the connection is closed |
-  | schedules per owner (§16, since 0.38) | 100 (since 0.373 `HQC_SCHEDULES_PER_OWNER`, from 1, `0` or `off` no limit) that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules`: `409 schedule_limit` |
+  | schedules per owner (§16, since 0.38) | 100 (since 0.373 `HQC_SCHEDULES_PER_OWNER`, from 1, `0` or `off` no limit) that may still run (`next_run` set, paused ones included); since 0.39 counted and inserted under a per-owner lock | `hqc_schedule`: `error limit_exceeded`; `POST /api/schedules` and (since 0.396) a `PATCH` that gives a finished one a new time: `409 schedule_limit` |
   | `cron` of a schedule (§16) | runs at least 5 minutes apart (since 0.373 `HQC_SCHEDULE_MIN_INTERVAL_MIN`, whole minutes from 1, `0` or `off` no minimum), checked over its next 100 runs; a pattern that never runs is refused | `error invalid_args` / `400` |
   | `at` of a schedule | in the future | `error invalid_args` / `400` |
   | `message` of a schedule | non-blank, up to 16 KiB | `error invalid_args` / `400` |
@@ -12011,6 +12034,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.395 → 0.396 (a card waits for its answer, asks only what can be done; a schedule's time changes)
+An agent asked to change the time of a schedule with `hqc_api`. Its card went after 11 minutes, twice,
+before the owner saw it, and the third one, allowed, failed: the route took no `cron`.
+§7.1, §8.1, §8.6: a call that waits for the owner (`hqc_move`, `hqc_publish`, `hqc_card`, `hqc_api`,
+`hqc_secret`) was cut at `ask_timeout_s` plus a minute, the limit made for `hqc_ask`, and its card
+was withdrawn. hqc's own MCP server now has a tool timeout of its own, the longest the runtime
+takes, so the card stays until it is answered; `hqc_ask` still ends at its `timeout_s`, by the hub,
+and the other MCP servers keep the limit they had. Worker.
+§7 `hqc_api`: a body the route would refuse, and a schedule's change that cannot be made, are
+refused before the owner is asked. Hub.
+§6, §16: `PATCH /api/schedules/{id}` takes `cron`, `at` and `timezone`; in `hqc_api` a change of
+time follows the session's mode. Hub.
+
 ### 0.394 → 0.395 (the row above the input says what the agent does)
 §17.1: the main agent's row named a running shell command by its first line, which in a script is
 often a variable or a `cd` ("Command: B=/private/tmp/…"), while the agent had said in the call's

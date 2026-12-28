@@ -1,3 +1,5 @@
 {
-  "enabled": false
+  "enabled": false,
+  "cron": "0 9 * * 1-5",
+  "timezone": "Europe/Berlin"
 }

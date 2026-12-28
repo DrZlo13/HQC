@@ -832,7 +832,7 @@ async fn auto_approve_leaves_a_publication_to_the_owner() {
     hub.finish().await;
 }
 
-/// `mcp.cancel` of the waiting call (the tool timeout): `approval.cancel {stopped}`, nothing
+/// `mcp.cancel` of the waiting call (the runtime dropped it): `approval.cancel {stopped}`, nothing
 /// goes to the worker, nothing is published, and an answer after it is `409`.
 #[tokio::test]
 async fn mcp_cancel_closes_a_publication_request() {

@@ -296,7 +296,7 @@ async fn a_patch_changes_the_text_and_refuses_what_it_does_not_take() {
         .patch(&url, json!({"enabled": false, "message": "   "}))
         .await;
     assert_eq!(s, 400, "{v}");
-    let (s, _) = hub.patch(&url, json!({"cron": "* * * * *"})).await;
+    let (s, _) = hub.patch(&url, json!({"title": "new"})).await;
     assert_eq!(s, 422);
     let stored = get_schedule(&hub, &a, &id).await;
     assert_eq!(stored["message"], "new text", "{stored}");
@@ -306,6 +306,146 @@ async fn a_patch_changes_the_text_and_refuses_what_it_does_not_take() {
     let ev = scheduled_inputs(&hub, &a).await;
     assert_eq!(ev.len(), 1);
     assert_eq!(ev[0]["payload"]["text"], "new text", "{}", ev[0]);
+    hub.finish().await;
+}
+
+/// A hub with one started session and the clock at 2026-06-01T07:00Z: the hub, the worker and
+/// the session's id.
+async fn retimed_hub(limit: Option<i64>) -> (TestHub, FakeWorker, String) {
+    let hub = TestHub::start_config(|c| {
+        if let Some(n) = limit {
+            c.limits.schedules_per_owner = n;
+        }
+    })
+    .await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (a, _) = started(&hub, &mut w, "Retime").await;
+    hub.app.clock.set(utc("2026-06-01T07:00:00Z"));
+    (hub, w, a)
+}
+
+/// A new schedule of session `sid` with the time `time`: its id.
+async fn made(hub: &TestHub, sid: &str, time: Value) -> String {
+    let mut body = time;
+    body["session_id"] = json!(sid);
+    body["message"] = json!("tick");
+    let (s, v) = hub.post("/api/schedules", body).await;
+    assert_eq!(s, 201, "{v}");
+    v["id"].as_str().unwrap().into()
+}
+
+/// `PATCH` of schedule `id` that succeeds: the schedule as answered.
+async fn patched(hub: &TestHub, id: &str, body: Value) -> Value {
+    let (s, v) = hub
+        .patch(&format!("/api/schedules/{id}"), body.clone())
+        .await;
+    assert_eq!(s, 200, "{body}: {v}");
+    v
+}
+
+#[tokio::test]
+async fn a_patch_changes_the_time() {
+    let (hub, _w, a) = retimed_hub(None).await;
+    let id = made(&hub, &a, json!({"cron": "0 10 * * *"})).await;
+
+    let v = patched(&hub, &id, json!({"cron": " 0 12 * * * "})).await;
+    assert_eq!(v["cron"], "0 12 * * *", "{v}");
+    assert_eq!(v["next_run"], "2026-06-01T12:00:00Z", "{v}");
+    assert_eq!(
+        run_at(&hub, "2026-06-01T10:00:00Z").await,
+        0,
+        "the old time"
+    );
+    assert_eq!(
+        run_at(&hub, "2026-06-01T12:00:00Z").await,
+        1,
+        "the new time"
+    );
+
+    // What is stored already is no change: the next run, though due, does not move.
+    hub.app.clock.set(utc("2026-06-02T12:30:00Z"));
+    let before = get_schedule(&hub, &a, &id).await;
+    let v = patched(&hub, &id, json!({"cron": "0 12 * * *", "timezone": "UTC"})).await;
+    assert_eq!(v, before);
+
+    // A one-off, and back to a recurring one.
+    let v = patched(&hub, &id, json!({"at": "2026-06-02T15:00:00Z"})).await;
+    assert!(v.get("cron").is_none(), "{v}");
+    assert_eq!(v["at"], "2026-06-02T15:00:00Z", "{v}");
+    assert_eq!(v["next_run"], "2026-06-02T15:00:00Z", "{v}");
+    // On an `at` the zone is only stored.
+    let v = patched(&hub, &id, json!({"timezone": "Asia/Tokyo"})).await;
+    assert_eq!(v["timezone"], "Asia/Tokyo", "{v}");
+    assert_eq!(v["next_run"], "2026-06-02T15:00:00Z", "{v}");
+    let v = patched(&hub, &id, json!({"cron": "0 9 * * *", "timezone": "UTC"})).await;
+    assert!(v.get("at").is_none(), "{v}");
+    assert_eq!(v["next_run"], "2026-06-03T09:00:00Z", "{v}");
+    assert_eq!(run_at(&hub, "2026-06-02T15:00:00Z").await, 0);
+
+    // The zone alone reads the stored pattern in it: 09:00 CEST is 07:00 UTC.
+    let v = patched(&hub, &id, json!({"timezone": "Europe/Berlin"})).await;
+    assert_eq!(v["cron"], "0 9 * * *", "{v}");
+    assert_eq!(v["next_run"], "2026-06-03T07:00:00Z", "{v}");
+
+    // Paused stays paused; resumed with a new time in one body it runs at that time.
+    patched(&hub, &id, json!({"enabled": false})).await;
+    let v = patched(&hub, &id, json!({"cron": "0 20 * * *"})).await;
+    assert_eq!(v["enabled"], false, "{v}");
+    assert_eq!(v["next_run"], "2026-06-02T18:00:00Z", "{v}");
+    assert_eq!(run_at(&hub, "2026-06-02T18:00:00Z").await, 0);
+    let v = patched(&hub, &id, json!({"enabled": true, "cron": "0 22 * * *"})).await;
+    assert_eq!(v["next_run"], "2026-06-02T20:00:00Z", "{v}");
+    assert_eq!(run_at(&hub, "2026-06-02T20:00:00Z").await, 1);
+    hub.finish().await;
+}
+
+#[tokio::test]
+async fn a_spent_schedule_given_a_new_time_runs_again_within_the_limit() {
+    let (hub, _w, a) = retimed_hub(Some(1)).await;
+    let id = made(&hub, &a, json!({"at": "2026-06-01T08:00:00Z"})).await;
+    assert_eq!(run_at(&hub, "2026-06-01T08:00:00Z").await, 1);
+    let v = patched(&hub, &id, json!({"at": "2026-06-01T09:00:00Z"})).await;
+    assert_eq!(v["next_run"], "2026-06-01T09:00:00Z", "{v}");
+    assert_eq!(run_at(&hub, "2026-06-01T09:00:00Z").await, 1);
+
+    // Spent again, and another one takes the only place.
+    let other = made(&hub, &a, json!({"cron": "0 12 * * *"})).await;
+    let before = get_schedule(&hub, &a, &id).await;
+    let (s, v) = hub
+        .patch(
+            &format!("/api/schedules/{id}"),
+            json!({"at": "2026-06-01T11:00:00Z"}),
+        )
+        .await;
+    assert_eq!((s, &v["error"]), (409, &json!("schedule_limit")), "{v}");
+    assert_eq!(get_schedule(&hub, &a, &id).await, before);
+    // One that counts already changes its time at the limit.
+    let v = patched(&hub, &other, json!({"cron": "0 13 * * *"})).await;
+    assert_eq!(v["next_run"], "2026-06-01T13:00:00Z", "{v}");
+    hub.finish().await;
+}
+
+#[tokio::test]
+async fn a_refused_time_stores_nothing() {
+    let (hub, _w, a) = retimed_hub(None).await;
+    let id = made(&hub, &a, json!({"cron": "0 10 * * *"})).await;
+    let before = get_schedule(&hub, &a, &id).await;
+    for body in [
+        json!({"cron": "0 11 * * *", "at": "2026-06-02T09:00:00Z"}),
+        json!({"cron": "0 11 * *"}),
+        json!({"cron": "* * * * *"}),
+        json!({"at": "2026-06-01T06:00:00Z"}),
+        json!({"timezone": "Mars/Olympus"}),
+        json!({"message": "good", "cron": "bad"}),
+        json!({"enabled": false, "at": "2026-06-01T06:00:00Z"}),
+    ] {
+        let (s, v) = hub
+            .patch(&format!("/api/schedules/{id}"), body.clone())
+            .await;
+        assert_eq!(s, 400, "{body}: {v}");
+        assert_eq!(get_schedule(&hub, &a, &id).await, before, "{body}");
+    }
     hub.finish().await;
 }
 

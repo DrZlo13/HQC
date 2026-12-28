@@ -974,7 +974,9 @@ async fn a_missing_transcript_of_a_session_with_history_is_reported() {
 }
 
 /// T30 (SPEC §7.1, §7.2, §8.1): the hqc MCP server goes in `--mcp-config` with the session
-/// token in its own `env`, never in the CLI's environment; the CLI gets `MCP_TOOL_TIMEOUT`.
+/// token in its own `env`, never in the CLI's environment, and with a `timeout` of its own, so
+/// a call that waits for the owner is not cut by `MCP_TOOL_TIMEOUT`, which the CLI gets for the
+/// other servers.
 #[tokio::test]
 async fn command_line_carries_the_hqc_mcp_server() {
     let work = tempfile::tempdir().unwrap();
@@ -1003,6 +1005,7 @@ async fn command_line_carries_the_hqc_mcp_server() {
             "command": "/opt/hqc/hqc-worker",
             "args": ["mcp", "--socket", "/home/u/.hqc/mcp.sock"],
             "env": {"HQC_SESSION_TOKEN": "hqcs_the_token"},
+            "timeout": 2_147_483_647,
         }}})
     );
     assert!(cmd.args.contains(&"--strict-mcp-config".to_string()));
@@ -1115,6 +1118,7 @@ async fn an_approver_starts_with_the_deciders_tools_alone() {
             "command": "/opt/hqc/hqc-worker",
             "args": ["mcp", "--socket", "/home/u/.hqc/mcp.sock"],
             "env": {"HQC_SESSION_TOKEN": "hqcs_the_token"},
+            "timeout": 2_147_483_647,
         }}})
     );
     a.kill().await.unwrap();

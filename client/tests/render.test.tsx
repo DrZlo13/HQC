@@ -4325,6 +4325,7 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
     expect(line({ kind: "compacting" })).toBe("Main agent: Compacting the conversation…");
     expect(line({ kind: "thinking", estimated_tokens: 12340 })).toBe("Main agent: Thinking · 12.34k tokens");
     expect(line({ kind: "thinking", estimated_tokens: 840 })).toBe("Main agent: Thinking · 840 tokens");
+    expect(line({ kind: "thinking", estimated_tokens: 0 })).toBe("Main agent: Thinking");
     // A running command keeps its own line; an approval waited for keeps its own.
     const t = new Timeline();
     t.apply(call(1, "b", "Bash", { command: "sleep 30" }));
@@ -4427,6 +4428,20 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
     t.apply(result(4, "b"));
     render(null, root);
     expect(draw("running", t)!.textContent).toBe("Main agent: Working");
+  });
+
+  it("a shell command the agent described is told by its description", () => {
+    const row = (args: object) => {
+      const t = new Timeline();
+      t.apply(call(1, "a", "Bash", args));
+      const text = draw("running", t)!.querySelector(".live-agents-what")!.textContent;
+      render(null, root);
+      return text;
+    };
+    const script = "B=/private/tmp/bench\ncat > $B/modes.sh <<'EOF'\nrun\nEOF\nbash $B/modes.sh";
+    expect(row({ command: script, description: "Time the viewer in four ways" })).toBe("Command: Time the viewer in four ways");
+    expect(row({ command: script })).toBe("Command: B=/private/tmp/bench");
+    expect(row({ command: script, description: " " })).toBe("Command: B=/private/tmp/bench");
   });
 
   it('a call younger than 2 s leaves the row at "Main agent: Working"', () => {

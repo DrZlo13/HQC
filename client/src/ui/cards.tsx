@@ -504,8 +504,8 @@ export function activityShown(state: SessionState, timeline: Timeline): boolean 
 
 /** The main agent's row of the live block above the input (SPEC §6, §17.1), its first: what
  *  the session is doing while a turn is on or input waits. "Main agent: " and the running
- *  command with its run time ("Command: <command>" for a shell command, otherwise "Running
- *  <tool>"); a command or subagent the runtime runs in the foreground (`foreground`, the
+ *  command with its run time ("Command: " and what the agent says a shell command does, its first
+ *  line without that; otherwise "Running <tool>"); a command or subagent the runtime runs in the foreground (`foreground`, the
  *  session's `foreground_calls`) gets "Run in background", which calls `onBackground` with its
  *  `call_id`. With no command running, what the agent waits on (`activity`, the session's)
  *  stands instead of "Working", and instead of "Input queued" too. In a room each working agent
@@ -577,7 +577,7 @@ export function ActivityLine({
       );
     } else {
       const line = callLine(call.payload.tool, call.payload.args_preview);
-      const text = relativePaths(line.text, root);
+      const text = line.about ?? relativePaths(line.text, root);
       callId = call.payload.call_id;
       body =
         line.shell && text ? (

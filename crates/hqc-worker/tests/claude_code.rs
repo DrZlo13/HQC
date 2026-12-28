@@ -385,7 +385,7 @@ async fn background_tasks_go_in_session_state() {
 }
 
 /// SPEC §5.4, §8.1, §17.3: a retried API request goes to the hub in `session.state.activity`,
-/// and the response that comes ends it; each beat of a long call (`tool_progress` with
+/// and the response that comes replaces it with a thinking; each beat of a long call (`tool_progress` with
 /// `heartbeat: true`) sends `tokens.rate` again, the rate unchanged, which keeps the hub's
 /// turn watchdog off a call that prints nothing.
 #[tokio::test]
@@ -439,7 +439,7 @@ async fn activity_and_heartbeats_reach_the_hub() {
         [
             Some(json!({"kind": "retrying", "attempt": 3, "max_retries": 10,
                 "retry_delay_ms": 8000, "error_status": 529})),
-            None
+            Some(json!({"kind": "thinking", "estimated_tokens": 0}))
         ]
     );
     assert_eq!(rates, [json!(0), json!(0)]);

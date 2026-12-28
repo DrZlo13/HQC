@@ -334,9 +334,9 @@ export function activityLabel(a: Activity): string {
       return 'Compacting the conversation…';
     case 'thinking': {
       // Two decimals from 1k up: the count runs up (`useRunUp`), and whole thousands would
-      // hold still for seconds.
+      // hold still for seconds. 0: before the first estimate.
       const n = a.estimated_tokens;
-      return `Thinking · ${n < 1000 ? n : `${(n / 1000).toFixed(2)}k`} tokens`;
+      return n ? `Thinking · ${n < 1000 ? n : `${(n / 1000).toFixed(2)}k`} tokens` : 'Thinking';
     }
   }
 }

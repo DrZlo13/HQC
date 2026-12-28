@@ -71,12 +71,14 @@ async fn usage(db: &PgPool, session: Uuid, ts: DateTime<Utc>, payload: Value) ->
     event(db, session, "usage", payload, ts).await
 }
 
+/// A turn's `usage`; with `cost`, the session has cost a dollar more than it.
 fn payload(model: &str, tokens: [u64; 4], cost: Option<f64>) -> Value {
     let [input, output, cache_read, cache_write] = tokens;
     let mut v = json!({"input_tokens": input, "output_tokens": output,
         "cache_read": cache_read, "cache_write": cache_write, "model": model});
     if let Some(c) = cost {
         v["cost_usd"] = json!(c);
+        v["session_cost_usd"] = json!(c + 1.0);
     }
     v
 }
@@ -326,6 +328,58 @@ async fn the_tables_price_for_other_models_and_providers() {
     };
     close(&cell["cost_usd"], 0.0);
     assert_eq!(cell["tokens"], 14);
+    hub.finish().await;
+}
+
+/// A `cost_usd` that is the session's running total counts by the turn's own tokens, the cache
+/// writes at the one-hour rate: a worker's before SPEC 0.28, and a fork's first turn that has
+/// its source's total. The first turn of a session of its own has cost all the session has, the
+/// one after a `/clear` all since it.
+#[tokio::test]
+async fn a_running_total_is_not_a_turns_cost() {
+    let hub = priced_hub().await;
+    let db = hub.app.db.clone();
+    let user = me(&hub).await;
+    let now = Utc::now();
+    let turn = |total: Option<f64>| {
+        let mut v = payload("claude-opus-5-5", [1000, 100, 10000, 1000], Some(1284.35));
+        // The CLI's total has more digits than the worker's cost.
+        v["session_cost_usd"] = json!(total);
+        v["cost_tokens"] = json!({"input": 9, "output": 9, "cache_read": 9, "cache_write": 9});
+        v
+    };
+    let old = session(&db, user, "claude_code").await;
+    usage(&db, old, now, turn(None)).await;
+    usage(&db, old, now, turn(None)).await;
+    let fork = session(&db, user, "claude_code").await;
+    sqlx::query("UPDATE sessions SET fork = '{}' WHERE id = $1")
+        .bind(fork)
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut first = turn(Some(1284.3499999999967));
+    first["cost_models"] = json!([{"model": "claude-haiku-5-5", "cost_usd": 1284.35,
+        "tokens": {"input": 9, "output": 9, "cache_read": 9, "cache_write": 9}}]);
+    usage(&db, fork, now, first).await;
+    let next = payload("claude-opus-5-5", [1, 1, 0, 0], Some(0.5));
+    usage(&db, fork, now, next).await;
+    let cleared = json!({"code": "conversation_cleared", "text": ""});
+    event(&db, fork, "system", cleared, now).await;
+    let mut next = payload("claude-opus-5-5", [1, 1, 0, 0], Some(0.25));
+    next["session_cost_usd"] = json!(0.25);
+    usage(&db, fork, now, next).await;
+    let own = session(&db, user, "claude_code").await;
+    usage(&db, own, now, turn(Some(1284.35))).await;
+
+    let r = report(&hub, "period=all&tz=UTC").await;
+    let cost = |s: Uuid| cells(&r, s)[0].1["cost_usd"].clone();
+    // 1000*10e-6 + 100*50e-6 + 10000*1e-6 + 1000*20e-6
+    let by_tokens = 0.045;
+    close(&cost(old), 2.0 * by_tokens);
+    close(&cost(fork), by_tokens + 0.5 + 0.25);
+    close(&cost(own), 1284.35);
+    assert_eq!(cells(&r, old)[0].1["tokens"], 2 * 12100);
+    assert_eq!(r["models"].as_array().unwrap().len(), 1, "{r}");
     hub.finish().await;
 }
 

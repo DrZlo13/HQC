@@ -3276,7 +3276,11 @@ the rest is marked "later"):
   **Cost and tokens** come from the `usage` events (§4): `cost_models` when there is one, else
   `model` with `cost_tokens`, else with the turn's own tokens; the partial index `events_usage`
   (migration `0089`) keeps the report off the rest of `events`. Claude Code's own `cost_usd`
-  counts for a model with `claude` in its name in a session without a provider; it prices any
+  counts for a model with `claude` in its name in a session without a provider, unless it is the
+  session's running total: a worker before 0.28 put that into `cost_usd` (there is no
+  `session_cost_usd` then), and so did the first turn of some forks, with their source's total
+  (the two are the same, and the fork had no `/clear` before). Such a turn counts by its own tokens at the table's prices, a cache write
+  at the one-hour rate, since they are the main agent's alone. Claude Code prices any
   other model at a made-up rate, and Codex gives no turn's cost, so theirs is counted from the
   tokens at the prices of the public LiteLLM table
   (`model_prices_and_context_window.json` in its repository on GitHub), at the base rate of a

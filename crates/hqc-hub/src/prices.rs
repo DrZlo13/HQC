@@ -72,6 +72,15 @@ impl Price {
         .flatten()
         .all(|rate| (0.0..=1.0).contains(&rate))
     }
+
+    /// The rates of the tokens of Claude Code's main agent alone, which writes the cache for an
+    /// hour.
+    pub fn of_main_agent(&self) -> Price {
+        Price {
+            cache_write: self.cache_write_1h.or(self.cache_write),
+            ..*self
+        }
+    }
 }
 
 #[derive(Debug, Default)]

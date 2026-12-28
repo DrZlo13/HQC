@@ -13,6 +13,10 @@
 //! - Cost, at API prices: the runtime's own where it is there, the model is a Claude one and
 //!   the session has no model provider (Claude Code prices a model it does not know at a
 //!   made-up rate), else by the price table ([`crate::prices`]).
+//! - A `usage` whose `cost_usd` is the session's running total and not the turn's cost counts by
+//!   the turn's own tokens, at the table's prices: one without `session_cost_usd`, as workers
+//!   before SPEC 0.28 sent, and one of a fork with both the same, the first turn of a fork whose
+//!   runtime went on from its source's total. After a `/clear` of the fork both are the turn's.
 //! - Only events of the session's own: what a fork copied is its source's. Sessions with no
 //!   agent (rooms, the workers' service sessions) are left out.
 //! - The events are read through the partial index `events_usage` (migration `0089`); the
@@ -76,6 +80,8 @@ struct Group {
     model: Option<String>,
     /// The runtime's own cost counts: `cost` is it.
     own: bool,
+    /// The runtime's cost was the session's running total.
+    total: bool,
     input: i64,
     output: i64,
     cache_read: i64,
@@ -146,8 +152,9 @@ pub async fn usage(
         let price = g
             .model
             .as_deref()
-            .and_then(|m| table.as_ref().and_then(|t| t.price(m)));
-        let (cost, parts) = priced(g.cost.filter(|_| g.own), &tokens, price);
+            .and_then(|m| table.as_ref().and_then(|t| t.price(m)))
+            .map(|p| if g.total { p.of_main_agent() } else { *p });
+        let (cost, parts) = priced(g.cost.filter(|_| g.own), &tokens, price.as_ref());
 
         let column = usize::try_from(g.column).unwrap_or(0);
         let cell = cells
@@ -349,8 +356,10 @@ fn midnight(tz: Tz, day: NaiveDate) -> DateTime<Utc> {
 
 /// The `usage` events of `owner`'s sessions within `bounds` that carry tokens or a cost, each
 /// as one part per model, summed by session, column, quarter of an hour, model and by whether
-/// the runtime's own cost counts. A count is taken as no more than 10¹², more than any turn has:
-/// an agent that counts below zero reports close to 2⁶⁴, which no `bigint` holds.
+/// the runtime's own cost counts or was a running total. An event with a running total is one
+/// part, of the turn's own tokens: its `cost_tokens` and `cost_models` are of the same total. A
+/// count is taken as no more than 10¹², more than any turn has: an agent that counts below zero
+/// reports close to 2⁶⁴, which no `bigint` holds.
 async fn groups(db: &PgPool, owner: Uuid, bounds: &[DateTime<Utc>]) -> sqlx::Result<Vec<Group>> {
     sqlx::query_as(
         r"SELECT s.id AS session_id,
@@ -358,7 +367,8 @@ async fn groups(db: &PgPool, owner: Uuid, bounds: &[DateTime<Utc>]) -> sqlx::Res
                  date_bin('15 minutes', e.ts, 'epoch') AS quarter,
                  regexp_replace(p.model, '\[[^]]*\]$', '') AS model,
                  COALESCE(p.cost IS NOT NULL AND p.model LIKE '%claude%'
-                          AND s.provider_id IS NULL, false) AS own,
+                          AND s.provider_id IS NULL AND NOT t.total, false) AS own,
+                 t.total,
                  SUM(LEAST(p.input, 1e12))::bigint AS input,
                  SUM(LEAST(p.output, 1e12))::bigint AS output,
                  SUM(LEAST(p.cache_read, 1e12))::bigint AS cache_read,
@@ -367,29 +377,43 @@ async fn groups(db: &PgPool, owner: Uuid, bounds: &[DateTime<Utc>]) -> sqlx::Res
           FROM events e
           JOIN sessions s ON s.id = e.session_id
           CROSS JOIN LATERAL (
+              SELECT e.payload ->> 'cost_usd' IS NOT NULL
+                     AND (e.payload ->> 'session_cost_usd' IS NULL
+                          OR s.fork IS NOT NULL
+                             AND abs((e.payload ->> 'cost_usd')::float8
+                                     - (e.payload ->> 'session_cost_usd')::float8) < 1e-6
+                             AND NOT EXISTS (
+                                 SELECT FROM events c
+                                 WHERE c.session_id = e.session_id AND c.seq < e.seq
+                                   AND c.origin_id IS NULL AND c.type = 'system'
+                                   AND c.payload ->> 'code' = 'conversation_cleared'))
+                     AS total
+          ) AS t
+          CROSS JOIN LATERAL (
+              SELECT CASE WHEN NOT t.total THEN e.payload -> 'cost_tokens' END AS tokens,
+                     CASE WHEN NOT t.total AND jsonb_typeof(e.payload -> 'cost_models') = 'array'
+                          THEN e.payload -> 'cost_models' ELSE '[]' END AS models
+          ) AS c
+          CROSS JOIN LATERAL (
               SELECT m ->> 'model' AS model,
                      COALESCE(m -> 'tokens' ->> 'input', '0')::numeric AS input,
                      COALESCE(m -> 'tokens' ->> 'output', '0')::numeric AS output,
                      COALESCE(m -> 'tokens' ->> 'cache_read', '0')::numeric AS cache_read,
                      COALESCE(m -> 'tokens' ->> 'cache_write', '0')::numeric AS cache_write,
                      (m ->> 'cost_usd')::float8 AS cost
-              FROM jsonb_array_elements(
-                       CASE WHEN jsonb_typeof(e.payload -> 'cost_models') = 'array'
-                            THEN e.payload -> 'cost_models' ELSE '[]' END) AS m
+              FROM jsonb_array_elements(c.models) AS m
               UNION ALL
               SELECT e.payload ->> 'model',
-                     COALESCE(e.payload -> 'cost_tokens' ->> 'input',
+                     COALESCE(c.tokens ->> 'input',
                               e.payload ->> 'input_tokens', '0')::numeric,
-                     COALESCE(e.payload -> 'cost_tokens' ->> 'output',
+                     COALESCE(c.tokens ->> 'output',
                               e.payload ->> 'output_tokens', '0')::numeric,
-                     COALESCE(e.payload -> 'cost_tokens' ->> 'cache_read',
+                     COALESCE(c.tokens ->> 'cache_read',
                               e.payload ->> 'cache_read', '0')::numeric,
-                     COALESCE(e.payload -> 'cost_tokens' ->> 'cache_write',
+                     COALESCE(c.tokens ->> 'cache_write',
                               e.payload ->> 'cache_write', '0')::numeric,
                      (e.payload ->> 'cost_usd')::float8
-              WHERE COALESCE(jsonb_array_length(
-                        CASE WHEN jsonb_typeof(e.payload -> 'cost_models') = 'array'
-                             THEN e.payload -> 'cost_models' END), 0) = 0
+              WHERE jsonb_array_length(c.models) = 0
           ) AS p
           WHERE e.type = 'usage'
             AND e.ts >= $2[1] AND e.ts < $2[cardinality($2)]
@@ -400,7 +424,7 @@ async fn groups(db: &PgPool, owner: Uuid, bounds: &[DateTime<Utc>]) -> sqlx::Res
                  OR COALESCE(e.payload ->> 'output_tokens', '0') <> '0'
                  OR COALESCE(e.payload ->> 'cache_read', '0') <> '0'
                  OR COALESCE(e.payload ->> 'cache_write', '0') <> '0')
-          GROUP BY 1, 2, 3, 4, 5",
+          GROUP BY 1, 2, 3, 4, 5, 6",
     )
     .bind(owner)
     .bind(bounds)

@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::engine::{
     args_preview, grant_rules, next_cron_fire, record_event_id, resurrected_cron_jobs, Action,
-    Core, COMMAND_TEXT_LIMIT, CONVERSATION_CLEARED, CONVERSATION_CLEARED_TEXT,
+    Core, COMMAND_TEXT_LIMIT, CONVERSATION_CLEARED, CONVERSATION_CLEARED_TEXT, ESTIMATE_EVERY,
     OPTION_PREVIEW_LIMIT, OPTION_PREVIEW_TRUNCATED, PROMPT_INJECTION_TEXT,
     QUESTION_ANSWERED_BY_MESSAGE, QUESTION_NOT_SHOWN,
 };
@@ -5705,6 +5705,61 @@ environment = "e"
     a.kill().await.unwrap();
 }
 
+/// SPEC §8.1: the input of a call comes as the model writes it, unless the environment says
+/// otherwise (its gateway may refuse the field the variable adds to each tool); a session on a
+/// provider never has the variable.
+#[tokio::test]
+async fn call_input_streams_without_a_provider() {
+    const NAME: &str = "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING";
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonical().unwrap();
+    std::fs::create_dir(root.join("ws")).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let provider = crate::config::SessionProvider {
+        name: "local".into(),
+        base_url: "http://127.0.0.1:8082".into(),
+        model: "local".into(),
+        context_tokens: None,
+        api_key: None,
+        api_key_vault: None,
+    };
+    for (provider, set, want) in [
+        (None, "", Some("1")),
+        (None, r#"NAME = "0""#, Some("0")),
+        (Some(provider), r#"NAME = "1""#, None),
+    ] {
+        let cfg = crate::config::Config::parse(&format!(
+            r#"hub_url = "https://h"
+allowed_roots = [{root:?}]
+[environments.e]
+env = {{ {} }}
+[[env_bindings]]
+path = "{}"
+environment = "e"
+"#,
+            set.replace("NAME", NAME),
+            root.join("ws").display()
+        ))
+        .unwrap();
+        let claude = ScriptedClaude::new("");
+        let factory = ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone()));
+        let mut s = spec(Uuid::now_v7(), &root.join("ws"), Uuid::new_v4());
+        s.environment = cfg.environment(&s.workspace);
+        s.provider = provider;
+        let (tx, _rx) = mpsc::channel(16);
+        let mut a = factory.create(&s, tx);
+        a.start(&s).await.unwrap();
+        let env = claude.commands()[0].env.clone();
+        let got: Vec<&str> = env
+            .iter()
+            .filter(|(k, _)| k == NAME)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(got, Vec::from_iter(want));
+        a.kill().await.unwrap();
+    }
+}
+
 /// A local slash command (`/name x`): the CLI answers with a `result` and no replay echo.
 /// The input still counts as taken, otherwise the supervisor resends it forever; taken before
 /// the turn's `status idle`, whose `ack` after it would open a turn on the hub (SPEC §5.2).
@@ -8300,6 +8355,53 @@ fn a_thinking_estimate_goes_at_most_once_per_two_seconds() {
     let stop = json!({"type": "stream_event", "parent_tool_use_id": null,
         "event": {"type": "content_block_stop", "index": 0}});
     assert_eq!(activities(&mut core, stop), [None]);
+}
+
+/// SPEC §8.1: a call the main agent writes for 2 s or more is an activity with its tool and the
+/// size of its input so far, a new size at most once per 2 s; the end of its block ends it. One
+/// written faster, or by a subagent, gives none.
+#[test]
+fn a_call_written_for_long_is_an_activity() {
+    let mut core = Core::new(Uuid::now_v7());
+    let activities = |core: &mut Core, parent: Option<&str>, event: Value| {
+        let line = json!({"type": "stream_event", "parent_tool_use_id": parent, "event": event});
+        core.on_line(&line.to_string())
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Emit(AdapterEvent::Activity(a)) => Some(a),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let start = |name: &str| {
+        json!({"type": "content_block_start", "index": 1,
+            "content_block": {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}})
+    };
+    let input = |n: usize| {
+        json!({"type": "content_block_delta", "index": 1,
+            "delta": {"type": "input_json_delta", "partial_json": "ж".repeat(n)}})
+    };
+    let stop = json!({"type": "content_block_stop", "index": 1});
+    let none: Vec<Option<Activity>> = vec![];
+
+    assert_eq!(activities(&mut core, None, start("Bash")), none);
+    assert_eq!(activities(&mut core, None, input(400)), none);
+    core.writing_call.as_mut().unwrap().since -= ESTIMATE_EVERY;
+    assert_eq!(activities(&mut core, Some("toolu_sub"), input(400)), none);
+    assert_eq!(
+        activities(&mut core, None, input(80)),
+        [Some(Activity::Writing {
+            tool: "Bash".into(),
+            estimated_tokens: 120
+        })]
+    );
+    assert_eq!(activities(&mut core, None, input(400)), none);
+    assert_eq!(activities(&mut core, None, stop.clone()), [None]);
+
+    // The next call counts from its own start.
+    assert_eq!(activities(&mut core, None, start("Edit")), none);
+    assert_eq!(activities(&mut core, None, input(400)), none);
+    assert_eq!(activities(&mut core, None, stop), none);
 }
 
 /// SPEC §8.1, §17.3: the CLI's beat of a long call of the main agent (`tool_progress` with

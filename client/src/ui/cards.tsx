@@ -546,8 +546,9 @@ export function ActivityLine({
   // after the auto-compaction it runs first, so no turn is open yet (SPEC §17.1). The row then
   // says what the agent does, as a running one.
   const busy = state === 'running' || (state === 'queued' && !!activity);
-  // The thinking estimate comes every couple of seconds; it runs up between them (SPEC §17.1).
-  const thinking = useRunUp(busy && activity?.kind === 'thinking' ? activity.estimated_tokens : undefined, now);
+  // An estimate comes every couple of seconds; it runs up between them (SPEC §17.1).
+  const counted = activity?.kind === 'thinking' || activity?.kind === 'writing' ? activity : undefined;
+  const tokens = useRunUp(busy ? counted?.estimated_tokens : undefined, now);
   if (!activityShown(state, timeline)) return null;
   const who = name ? <span class="live-agents-kind">{name} · </span> : undefined;
   const lead = who ?? <span class="live-agents-kind">Main agent: </span>;
@@ -594,7 +595,7 @@ export function ActivityLine({
         );
     }
   } else {
-    const shown = activity?.kind === 'thinking' && thinking !== undefined ? { ...activity, estimated_tokens: thinking } : activity;
+    const shown = counted && tokens !== undefined ? { ...counted, estimated_tokens: tokens } : activity;
     const label = busy ? (shown ? activityLabel(shown) : 'Working') : state === 'queued' ? 'Input queued' : 'Waiting for approval';
     body = (
       <>

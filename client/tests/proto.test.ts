@@ -276,6 +276,8 @@ describe('examples/wire', () => {
       kind: 'thinking',
       estimated_tokens: 40,
     });
+    const writing = { kind: 'writing', tool: 'Bash', estimated_tokens: 40 };
+    expect(parseSessionInfo({ ...(load('api.session.json') as object), activity: writing }).activity).toEqual(writing);
     const retry = parseEvent(load('event.subagents.live.retry.json'));
     expect(retry.type === 'subagents.live' && retry.payload.agents[0].retry).toEqual({ attempt: 2, max_retries: 10, retry_delay_ms: 4000 });
     const kept = parseEvent(load('event.system.model_not_switched.json'));

@@ -19,6 +19,10 @@ export type Activity = {
   "kind": "thinking",
   estimated_tokens: number,
 } | {
+  "kind": "writing",
+  tool: string,
+  estimated_tokens: number,
+} | {
   "kind": "unknown",
 };
 

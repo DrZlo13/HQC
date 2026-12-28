@@ -156,11 +156,20 @@ const ARTIFACT_OFF_ENV: &str = "CLAUDE_CODE_DISABLE_ARTIFACT";
 /// (SPEC §8.1): [`child_env`] does not pass the worker's own.
 pub const TELEMETRY_OFF_ENV: &str = "DISABLE_TELEMETRY";
 
+/// The variable that has the input of a call come as the model writes it (SPEC §8.1). Without it
+/// the API holds a field of the input back until it is whole, so of a long command nothing comes
+/// for as long as it is written. Claude Code itself turns it on only at Anthropic's own address,
+/// by a feature flag of its server, which it does not load without telemetry
+/// ([`TELEMETRY_OFF_ENV`]). It adds a field to each tool of a request, which another endpoint may
+/// refuse.
+const INPUT_STREAMING_ENV: &str = "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING";
+
 /// Variables of the worker's own environment besides every `ANTHROPIC_*` one that a session with
 /// a provider does not get (SPEC §8.1): the CLI would send these credentials to the provider's
 /// endpoint, which since 0.370 is any URL the hub names (the subscription's OAuth tokens, the
 /// client certificate of a gateway with mutual TLS), or they would send the agent to another
-/// cloud instead of the provider (Bedrock, Vertex, Foundry).
+/// cloud instead of the provider (Bedrock, Vertex, Foundry), or add a field the endpoint may
+/// refuse ([`INPUT_STREAMING_ENV`]).
 const PROVIDER_DROPS: &[&str] = &[
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
@@ -170,6 +179,7 @@ const PROVIDER_DROPS: &[&str] = &[
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
+    INPUT_STREAMING_ENV,
 ];
 
 /// Takes the worker's own Anthropic credentials and settings out of the environment of a process
@@ -960,6 +970,8 @@ impl ClaudeCodeAdapter {
     ///   `CLAUDE_CODE_DISABLE_ARTIFACT=1` always, over any value of the environment's own
     ///   ([`ARTIFACT_OFF_ENV`], SPEC 0.268), and so is `DISABLE_TELEMETRY=1`
     ///   ([`TELEMETRY_OFF_ENV`], SPEC 0.398);
+    ///   `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1` unless the worker's environment or
+    ///   the session's sets it, never with a provider ([`INPUT_STREAMING_ENV`], SPEC 0.400);
     /// - the hub's skills and agents ([`StartSpec::skill_dir`], SPEC 0.245, 0.315) →
     ///   `--plugin-dir`, and `skillOverrides` off for the skills' names in `--settings`;
     /// - `disallowed_tools` → `--disallowedTools`, `system_prompt` →
@@ -1176,6 +1188,11 @@ impl ClaudeCodeAdapter {
                         env.retain(|(x, _)| !crate::sys::same_var(x, &k));
                         env.push((k, v));
                     }
+                } else if !env
+                    .iter()
+                    .any(|(k, _)| crate::sys::same_var(k, INPUT_STREAMING_ENV))
+                {
+                    env.push((INPUT_STREAMING_ENV.into(), "1".into()));
                 }
                 // The worker's own come last.
                 env.retain(|(k, _)| {

@@ -5042,6 +5042,16 @@ async fn the_activity_lasts_until_the_turn_ends() {
     w.expect("ack").await;
     assert!(hub.session(&sid).await.get("activity").is_none());
 
+    // A call being written, its tool's name bounded.
+    let writing = |tool: String| json!({"kind": "writing", "tool": tool, "estimated_tokens": 700});
+    w.send("session.state", with(&writing("ж".repeat(5000))))
+        .await;
+    w.expect("ack").await;
+    assert_eq!(
+        hub.session(&sid).await["activity"],
+        writing("ж".repeat(200))
+    );
+
     // The end of the turn.
     w.send("session.state", with(&json!({"kind": "compacting"})))
         .await;

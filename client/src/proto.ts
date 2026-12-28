@@ -271,7 +271,8 @@ export interface ApiRetry {
 export type Activity =
   | ({ kind: 'retrying' } & ApiRetry)
   | { kind: 'compacting' }
-  | { kind: 'thinking'; estimated_tokens: number };
+  | { kind: 'thinking'; estimated_tokens: number }
+  | { kind: 'writing'; tool: string; estimated_tokens: number };
 /** The whole list: the subagents in the order they started, then (since 0.127) the agent's
  *  background commands, and (since 0.169) its watchers, wakeup and cron jobs; empty: none.
  *  Transport only. */
@@ -1143,6 +1144,8 @@ function optActivity(o: Obj): Activity | undefined {
       return { kind: 'compacting' };
     case 'thinking':
       return { kind: 'thinking', estimated_tokens: num(a, 'estimated_tokens') };
+    case 'writing':
+      return { kind: 'writing', tool: str(a, 'tool'), estimated_tokens: num(a, 'estimated_tokens') };
     default:
       return undefined;
   }

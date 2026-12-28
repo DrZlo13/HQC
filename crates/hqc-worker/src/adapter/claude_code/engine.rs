@@ -50,13 +50,14 @@
 //!   the process's end, gives it "Context compacted";
 //! - `system` `status` with `compact_result: failed` → `system compaction_failed` with its
 //!   `compact_error`;
-//! - [`AdapterEvent::Activity`] when it changes, a new estimate of the thinking at most once
-//!   per 2 s: `system` `api_retry` → retrying, `system` `status` `compacting` → compacting,
-//!   `system` `status` `requesting` or `null` (a compaction's end), a main agent's
-//!   `stream_event` `message_start` and the start of a thinking block → thinking, 0 tokens so
-//!   far, `system` `thinking_tokens` → thinking with its `estimated_tokens`; a main agent's
-//!   start of any other block or `content_block_stop`, its `assistant` line and `result` →
-//!   none ([`activity_of`]);
+//! - [`AdapterEvent::Activity`] when it changes, a new estimate of the thinking or of a call
+//!   being written at most once per 2 s: `system` `api_retry` → retrying, `system` `status`
+//!   `compacting` → compacting, `system` `status` `requesting` or `null` (a compaction's
+//!   end), a main agent's `stream_event` `message_start` and the start of a thinking block →
+//!   thinking, 0 tokens so far, `system` `thinking_tokens` → thinking with its
+//!   `estimated_tokens`; a main agent's `input_json_delta` 2 s or more after the start of its
+//!   `tool_use` block → writing that call ([`WritingCall`]); a main agent's start of any other block
+//!   or `content_block_stop`, its `assistant` line and `result` → none ([`activity_of`]);
 //! - `tool_progress` with `heartbeat: true` (a long call of the main agent, every 30 s) →
 //!   [`AdapterEvent::Heartbeat`]; with `subagent_retry` → `retry` of the subagent's row of
 //!   [`AdapterEvent::LiveSubagents`] (`agent_id` is its `task_id`), until a `tool_progress` of
@@ -345,9 +346,10 @@ pub const MODEL_REFUSAL: &str = "model_refusal";
 pub const MCP_NOT_CONNECTED: &str = "mcp_not_connected";
 /// `system.code` of the `plugin_errors` of `system/init`.
 pub const PLUGIN_ERRORS: &str = "plugin_errors";
-/// How often a new estimate of the thinking goes as [`AdapterEvent::Activity`], as the token
-/// rate (SPEC §8.1).
-const THINKING_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often a new estimate of the thinking or of a call being written goes as
+/// [`AdapterEvent::Activity`], as the token rate (SPEC §8.1); also how long a call is written
+/// before its first one: most calls are written faster and would only flash.
+pub(super) const ESTIMATE_EVERY: Duration = Duration::from_secs(2);
 /// `system.code` of an MCP server's request for input the card cannot ask (SPEC §4, §8.1).
 pub const ELICITATION_UNSUPPORTED: &str = "elicitation_unsupported";
 /// `approval.request.reason` and `display_name` limits, in bytes (SPEC §4).
@@ -559,6 +561,15 @@ impl Pending {
     fn is_main_question(&self) -> bool {
         matches!(self, Pending::Clarify { agent_id: None, .. })
     }
+}
+
+/// A call the main agent writes: its `tool_use` block, from the block's start.
+#[derive(Debug)]
+pub(super) struct WritingCall {
+    tool: String,
+    pub(super) since: Instant,
+    /// Characters of its input so far.
+    chars: u64,
 }
 
 #[derive(Debug)]
@@ -776,6 +787,8 @@ pub struct Core {
     streamed_chars: u64,
     streamed_estimated: u64,
     streamed: u64,
+    /// The main agent's call being written, or the last one written.
+    pub(super) writing_call: Option<WritingCall>,
     /// The main agent's text deltas were sent since its last assistant text: the hub and
     /// clients show text that no `agent.message` will cover if the CLI abandons the attempt
     /// ([`Core::on_stream_event`], [`Core::on_assistant`]).
@@ -887,6 +900,7 @@ impl Core {
             streamed_chars: 0,
             streamed_estimated: 0,
             streamed: 0,
+            writing_call: None,
             live_text: false,
             live_thinking: false,
             streamed_id: None,
@@ -2466,6 +2480,14 @@ impl Core {
                 self.output_tokens += n.saturating_sub(self.streamed);
                 (self.streamed_chars, self.streamed_estimated, self.streamed) = (0, 0, 0);
             }
+            Some("content_block_start") => {
+                let block = &ev["content_block"];
+                self.writing_call = (block["type"] == "tool_use").then(|| WritingCall {
+                    tool: text(block["name"].as_str().unwrap_or("")),
+                    since: Instant::now(),
+                    chars: 0,
+                });
+            }
             _ => {}
         }
         if ev["type"] != "content_block_delta" {
@@ -2489,6 +2511,17 @@ impl Core {
         let estimate = self.streamed_estimated + self.streamed_chars / 4;
         self.output_tokens += estimate - self.streamed;
         self.streamed = estimate;
+        if let (Some(w), Some(chunk)) = (&mut self.writing_call, delta["partial_json"].as_str()) {
+            w.chars += chunk.chars().count() as u64;
+            if w.since.elapsed() < ESTIMATE_EVERY {
+                return vec![];
+            }
+            let writing = Activity::Writing {
+                tool: w.tool.clone(),
+                estimated_tokens: w.chars / 4,
+            };
+            return self.set_activity(Some(writing)).into_iter().collect();
+        }
         // A thinking chunk carries text only with `--thinking-display summarized` (2.1.312); an
         // empty one gives nothing.
         let (field, thinking) = match delta["type"].as_str() {
@@ -3179,18 +3212,27 @@ impl Core {
     }
 
     /// [`AdapterEvent::Activity`] when `a` differs from what was reported last. A new
-    /// estimate of the thinking reported goes at most once per [`THINKING_EVERY`]: the CLI
-    /// sends one with every piece of a thinking, and each report is a `session.state`.
+    /// estimate of the thinking or of the call reported goes at most once per
+    /// [`ESTIMATE_EVERY`]: one comes with every piece of either, and each report is a
+    /// `session.state`.
     fn set_activity(&mut self, a: Option<Activity>) -> Option<Action> {
         if self.activity == a {
             return None;
         }
-        let thinking = |a: &Option<Activity>| matches!(a, Some(Activity::Thinking { .. }));
-        if thinking(&self.activity)
-            && thinking(&a)
+        let estimate = matches!(
+            (&self.activity, &a),
+            (
+                Some(Activity::Thinking { .. }),
+                Some(Activity::Thinking { .. })
+            ) | (
+                Some(Activity::Writing { .. }),
+                Some(Activity::Writing { .. })
+            )
+        );
+        if estimate
             && self
                 .activity_at
-                .is_some_and(|t| t.elapsed() < THINKING_EVERY)
+                .is_some_and(|t| t.elapsed() < ESTIMATE_EVERY)
         {
             return None;
         }
@@ -4592,7 +4634,8 @@ fn command_list(v: &Value) -> Option<Vec<SlashCommand>> {
 /// thinking block being written. The first estimate comes about half a second
 /// into the block, and a model that sends its thinking's text only at the end gives no other
 /// sign that it thinks. It ends with any other `system` `status`, with a main agent's
-/// `content_block_start` of any other block (text or a call is being written) or
+/// `content_block_start` of any other block (text or a call is being written, the latter
+/// reported by [`Core::on_stream_event`] once it takes long) or
 /// `content_block_stop`, with its `assistant` line and with `result`. A `status` that reports
 /// the permission mode, the deltas of a block and `ping` leave it: the CLI sends
 /// `thinking_tokens` before each thinking delta.

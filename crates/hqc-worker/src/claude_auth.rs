@@ -14,13 +14,14 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
 use hqc_proto::frame::{ClaudeAuthStatus, ClaudeLogin, ClaudeLoginDone};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::task::JoinHandle;
 
 /// How long `claude auth status` may take.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -28,10 +29,21 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const URL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the CLI may take to take the code.
 const CODE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the CLI's output is read on after its end.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a sign-in waits for its code.
 pub const LOGIN_TTL: Duration = Duration::from_secs(600);
 /// The most of the CLI's words a failed sign-in reports.
 const MESSAGE_LIMIT: usize = 300;
+
+/// The CLI's words for a line that is not the `<code>#<state>` it takes: it then waits for another
+/// one (2.1.325, 2.1.354).
+const REFUSED: &[&str] = &[
+    "full code",
+    "That looks like a verification code",
+    "That's a web address",
+    "That address only works in a browser",
+];
 
 /// The CLI's environment: the agents' allowlist (no `HQC_*`), and a browser that opens
 /// nothing on the machine's screen, where nobody signs in (**[verify]** that the CLI honours
@@ -127,7 +139,12 @@ struct Login {
     stdin: ChildStdin,
     /// What the CLI printed, stdout and stderr together.
     out: Arc<Mutex<String>>,
+    readers: Readers,
+    started: Instant,
 }
+
+/// The tasks that read the CLI's stdout and stderr, each until its end.
+type Readers = [JoinHandle<()>; 2];
 
 /// The sign-ins under way, by id: at most one.
 #[derive(Default, Clone)]
@@ -135,7 +152,10 @@ pub struct Logins {
     map: Arc<tokio::sync::Mutex<HashMap<String, Login>>>,
 }
 
-fn read_into(mut r: impl tokio::io::AsyncRead + Unpin + Send + 'static, out: Arc<Mutex<String>>) {
+fn read_into(
+    mut r: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    out: Arc<Mutex<String>>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut buf = [0u8; 4096];
         while let Ok(n) = r.read(&mut buf).await {
@@ -146,7 +166,21 @@ fn read_into(mut r: impl tokio::io::AsyncRead + Unpin + Send + 'static, out: Arc
                 .unwrap_or_else(|e| e.into_inner())
                 .push_str(&String::from_utf8_lossy(&buf[..n]));
         }
-    });
+    })
+}
+
+/// Whether the CLI ended; when it did, all it printed is read. Its last words may still be in the
+/// pipe when its end is seen. They are waited for at most [`DRAIN_TIMEOUT`]: a process it left
+/// running may hold the pipe open.
+async fn ended(child: &mut Child, readers: &Readers) -> bool {
+    if matches!(child.try_wait(), Ok(None)) {
+        return false;
+    }
+    let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
+    while readers.iter().any(|r| !r.is_finished()) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    true
 }
 
 impl Logins {
@@ -166,15 +200,19 @@ impl Logins {
         let job = crate::job::Job::of(&child).context("starting claude auth login")?;
         let stdin = child.stdin.take().context("no stdin")?;
         let out = Arc::new(Mutex::new(String::new()));
-        read_into(child.stdout.take().context("no stdout")?, out.clone());
-        read_into(child.stderr.take().context("no stderr")?, out.clone());
+        let readers = [
+            read_into(child.stdout.take().context("no stdout")?, out.clone()),
+            read_into(child.stderr.take().context("no stderr")?, out.clone()),
+        ];
         let deadline = tokio::time::Instant::now() + URL_TIMEOUT;
         let url = loop {
+            // Before the text: the end says that the text is whole.
+            let ended = ended(&mut child, &readers).await;
             let text = out.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(u) = login_url(&text) {
                 break u;
             }
-            if !matches!(child.try_wait(), Ok(None)) {
+            if ended {
                 bail!(
                     "claude auth login ended without a page to sign in on: {}",
                     tail(&text)
@@ -194,6 +232,8 @@ impl Logins {
                 _job: job,
                 stdin,
                 out,
+                readers,
+                started: Instant::now(),
             },
         );
         drop(map);
@@ -209,7 +249,8 @@ impl Logins {
         Ok(ClaudeLogin { login_id: id, url })
     }
 
-    /// Writes `code` to the sign-in's CLI and waits for its verdict; the status after it.
+    /// Writes `code` to the sign-in's CLI and waits for its verdict; the status after it. A
+    /// sign-in whose CLI asks for the code again ([`REFUSED`]) waits for the next one.
     pub async fn code(&self, bin: &Path, id: &str, code: &str) -> anyhow::Result<ClaudeLoginDone> {
         let code = code.trim();
         if code.is_empty() || code.len() > 2048 || code.chars().any(|c| c.is_control()) {
@@ -228,20 +269,29 @@ impl Logins {
             .context("writing the code to claude auth login")?;
         let _ = l.stdin.flush().await;
         let deadline = tokio::time::Instant::now() + CODE_TIMEOUT;
-        let (ok, said) = loop {
+        let (ok, again, said) = loop {
+            let ended = ended(&mut l.child, &l.readers).await;
             let text = l.out.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let after = text.get(start..).unwrap_or("").to_string();
             if after.contains("Login successful") {
-                break (true, after);
+                break (true, false, after);
             }
-            let ended = !matches!(l.child.try_wait(), Ok(None));
-            if ended || tokio::time::Instant::now() > deadline {
-                break (false, after);
+            let again = !ended && REFUSED.iter().any(|w| after.contains(w));
+            if ended || again || tokio::time::Instant::now() > deadline {
+                break (false, again, after);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
-        let _ = l.child.start_kill();
-        tracing::info!(login_id = %id, ok, "Claude Code sign-in ended");
+        let mut map = self.map.lock().await;
+        // Not one that expired meanwhile: its timer found nothing to end.
+        let waits = again && map.is_empty() && l.started.elapsed() < LOGIN_TTL;
+        if waits {
+            map.insert(id.to_string(), l);
+        } else {
+            let _ = l.child.start_kill();
+        }
+        drop(map);
+        tracing::info!(login_id = %id, ok, waits, "Claude Code sign-in was given a code");
         Ok(ClaudeLoginDone {
             ok,
             message: (!ok).then(|| {
@@ -333,6 +383,23 @@ mod tests {
         assert!(!says_signed_out("API Error: 529 overloaded"));
     }
 
+    /// Makes the script `bin` executable and waits until it starts: a process another test forks
+    /// may still hold its write handle (`ETXTBSY`).
+    #[cfg(unix)]
+    fn executable(bin: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..100 {
+            let run = std::process::Command::new(bin)
+                .args(["auth", "status"])
+                .output();
+            if !run.is_err_and(|e| e.raw_os_error() == Some(26)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[cfg(unix)]
     /// A fake `claude` that prints a sign-in page and takes a code: `ok` signs in.
     #[tokio::test]
@@ -347,8 +414,7 @@ mod tests {
              if [ \"$code\" = ok ]; then echo 'Login successful.'; else echo 'Invalid code'; exit 1; fi\n",
         )
         .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&bin);
         let logins = Logins::default();
         let l = logins.start(&bin).await.unwrap();
         assert!(l.url.starts_with("https://claude.com/"));
@@ -373,5 +439,68 @@ mod tests {
             .unwrap_err()
             .to_string()
             .starts_with("no_login"));
+    }
+
+    /// What the CLI printed last counts although its end is seen first: here a process it leaves
+    /// prints it 300 ms after that.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_last_words_after_the_end_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude");
+        let script = |login: &str| {
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\nif [ \"$2\" = status ]; then echo '{{\"loggedIn\": true}}'; exit 0; fi\n{login}\n"
+                ),
+            )
+            .unwrap();
+            executable(&bin);
+        };
+        let logins = Logins::default();
+        script(
+            "echo 'visit: https://claude.com/cai/oauth/authorize?state=s'; read code
+             (sleep 0.3; echo 'Login successful.') & exit 0",
+        );
+        let l = logins.start(&bin).await.unwrap();
+        let done = logins.code(&bin, &l.login_id, "ok").await.unwrap();
+        assert!(done.ok, "{done:?}");
+        script("(sleep 0.3; echo 'No network') & exit 1");
+        let e = logins.start(&bin).await.unwrap_err().to_string();
+        assert!(e.contains("No network"), "{e}");
+    }
+
+    /// A line that is no code: the CLI's words come at once, and the same sign-in takes the next.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_line_leaves_the_sign_in_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$2\" = status ]; then echo '{\"loggedIn\": true}'; exit 0; fi\n\
+             echo 'visit: https://claude.com/cai/oauth/authorize?state=s'\n\
+             while read code; do case $code in *#*) echo 'Login successful.'; exit 0;; esac\n\
+             echo \"$code.\" >&2; done\n",
+        )
+        .unwrap();
+        executable(&bin);
+        let logins = Logins::default();
+        let l = logins.start(&bin).await.unwrap();
+        for words in REFUSED {
+            let done = tokio::time::timeout(
+                Duration::from_secs(20),
+                logins.code(&bin, &l.login_id, words),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(!done.ok);
+            assert_eq!(done.message.unwrap(), format!("{words}."));
+        }
+        let done = logins.code(&bin, &l.login_id, "code#state").await.unwrap();
+        assert!(done.ok, "{done:?}");
+        assert!(logins.map.lock().await.is_empty());
     }
 }

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.400, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.401, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1864,7 +1864,10 @@ MCP calls (worker → hub → worker):
   subdomains; one sign-in at a time (`error {invalid_frame, "login_running: …"}`), dropped after
   10 minutes. `claude.login_code` {request_id, login_id, code} → `result {request_id, login_done
   {ok, message?, status}}` — the code the page gave, written to the CLI's input; `ok` once the
-  CLI says it signed in, `status` as `claude.auth` after it; an unknown `login_id` is `error
+  CLI says it signed in, `status` as `claude.auth` after it; since 0.401 a line the CLI does not
+  take for a code and asks for again (a code cut short, a verification code, an address) is
+  answered at once with its words in `message`, and the sign-in waits for the next `code`; an
+  unknown `login_id` is `error
   {invalid_frame, "no_login: …"}`. `claude.login_cancel` {request_id, login_id} → `ack` — stops
   the CLI. The tokens stay where the CLI keeps them on the machine (the Keychain on macOS); the
   hub never sees them. `code` is a secret used once: never logged, stored or put into an event,
@@ -12151,6 +12154,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.400 → 0.401 (a sign-in's verdict)
+§5.3 `claude.login_code`: a sign-in that went through could be reported as failed, when the CLI said
+so and ended between two looks of the worker at it. A line that is no code (a code cut short, a
+verification code, an address) was answered after 60 s, though the CLI had refused it at once, and
+the sign-in was gone, though the CLI and the form asked for the code again. Worker only.
+
 ### 0.399 → 0.400 (the row says that the agent writes a call)
 Owner's report: the agent's text was finished and the row said "Working" for 38 s, as if it hung; it
 was writing a command of 10 KB. §5.4, §6, §8.1, §17.1: a call the model writes for 2 s or more is the

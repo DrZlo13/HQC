@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.397, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.398, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -7338,7 +7338,8 @@ then the worker's own `SSH_AUTH_SOCK` (only in an environment with
 `SSH_AUTH_SOCK` no longer passes), `CLAUDE_CODE_ENTRYPOINT`, `MCP_TOOL_TIMEOUT`,
 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` with `task_tools` (since 0.223; since 0.329 also with the
 start's `task_tools`) and
-`CLAUDE_CODE_DISABLE_ARTIFACT=1` always (since 0.268);
+`CLAUDE_CODE_DISABLE_ARTIFACT=1` always (since 0.268) and `DISABLE_TELEMETRY=1` always (since
+0.398, also in every other `claude` the worker runs: the title, the sign-in, `--version`, `--help`);
 `HQC_*` never, except `HQC_SECRETS`: a session that may have secrets (since 0.147, §14
 `session_secrets`) gets an ssh-agent of its own in any environment, empty when nothing is to be
 loaded, with its environment's `ssh_keys` and the keys kept for its workspace, so
@@ -12112,6 +12113,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.397 → 0.398 (Claude Code's telemetry is off)
+§8.1: the worker sets `DISABLE_TELEMETRY=1` in every `claude` it starts, over a value of the
+environment's `env`. The variable of the worker's own environment never reached the agent (the
+allowlist passes `CLAUDE_*` and `ANTHROPIC_*`), so telemetry was off only where a settings file or
+the environment's `env` said so, and in sessions with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
+(every session on a provider). Without telemetry the CLI does not load its feature flags from the
+server either and runs on the defaults built into it. Worker only.
+
 ### 0.396 → 0.397 (a usage page)
 Owner's request: what a project and its sessions cost, in money, tokens and time, this month and
 over all time. §6: `GET /api/usage` and the page `#/usage`, a map of projects by days with the

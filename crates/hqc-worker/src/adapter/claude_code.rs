@@ -152,6 +152,10 @@ const TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// `hqc_attach` and `hqc_publish`, as the hqc chat expects.
 const ARTIFACT_OFF_ENV: &str = "CLAUDE_CODE_DISABLE_ARTIFACT";
 
+/// The variable that turns Claude Code's telemetry off, `1` in every `claude` the worker starts
+/// (SPEC §8.1): [`child_env`] does not pass the worker's own.
+pub const TELEMETRY_OFF_ENV: &str = "DISABLE_TELEMETRY";
+
 /// Variables of the worker's own environment besides every `ANTHROPIC_*` one that a session with
 /// a provider does not get (SPEC §8.1): the CLI would send these credentials to the provider's
 /// endpoint, which since 0.370 is any URL the hub names (the subscription's OAuth tokens, the
@@ -954,7 +958,8 @@ impl ClaudeCodeAdapter {
     ///   `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` only with `task_tools` ([`ClaudeOptions::task_tools`],
     ///   SPEC 0.223) or the start's ([`StartSpec::task_tools`], SPEC 0.329);
     ///   `CLAUDE_CODE_DISABLE_ARTIFACT=1` always, over any value of the environment's own
-    ///   ([`ARTIFACT_OFF_ENV`], SPEC 0.268);
+    ///   ([`ARTIFACT_OFF_ENV`], SPEC 0.268), and so is `DISABLE_TELEMETRY=1`
+    ///   ([`TELEMETRY_OFF_ENV`], SPEC 0.398);
     /// - the hub's skills and agents ([`StartSpec::skill_dir`], SPEC 0.245, 0.315) →
     ///   `--plugin-dir`, and `skillOverrides` off for the skills' names in `--settings`;
     /// - `disallowed_tools` → `--disallowedTools`, `system_prompt` →
@@ -1178,6 +1183,7 @@ impl ClaudeCodeAdapter {
                         && k != "MCP_TOOL_TIMEOUT"
                         && k != TASK_TOOLS_ENV
                         && k != ARTIFACT_OFF_ENV
+                        && !crate::sys::same_var(k, TELEMETRY_OFF_ENV)
                 });
                 if let Some(sock) = ssh_agent {
                     env.push((crate::ssh::SSH_AUTH_SOCK.into(), sock.display().to_string()));
@@ -1195,6 +1201,7 @@ impl ClaudeCodeAdapter {
                     env.push((TASK_TOOLS_ENV.into(), "1".into()));
                 }
                 env.push((ARTIFACT_OFF_ENV.into(), "1".into()));
+                env.push((TELEMETRY_OFF_ENV.into(), "1".into()));
                 if let Some(bin) = self.opts.mcp.as_ref().filter(|_| self.opts.script_mcp) {
                     if let Err(e) = prepend_path(&mut env, &bin.bin_dir) {
                         tracing::warn!(session_id = %self.session_id, "hqc-mcp not put on the agent's PATH: {e:#}");

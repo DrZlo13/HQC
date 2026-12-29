@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::adapter::claude_code::TELEMETRY_OFF_ENV;
+
 /// Runs `claude --version` (no model call) on `claude_bin` or `claude` from `PATH`.
 /// Without a working binary `claude_code` is left out.
 pub async fn detect(claude_bin: Option<&Path>) -> Value {
@@ -122,6 +124,7 @@ async fn claude_version(bin: &Path) -> Option<String> {
         Duration::from_secs(10),
         tokio::process::Command::new(bin)
             .arg("--version")
+            .env(TELEMETRY_OFF_ENV, "1")
             .kill_on_drop(true)
             .output(),
     )
@@ -162,6 +165,7 @@ pub async fn claude_permission_mode(claude_bin: Option<&Path>) -> String {
             Duration::from_secs(10),
             tokio::process::Command::new(&bin)
                 .arg("--help")
+                .env(TELEMETRY_OFF_ENV, "1")
                 .kill_on_drop(true)
                 .output(),
         )

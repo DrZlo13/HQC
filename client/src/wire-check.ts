@@ -40,6 +40,8 @@ type WirePayloads = { [T in WireEventType]: T extends 'system' ? WireSystem : Wi
 
 /** Payload fields the client does not read, by event type. */
 type PayloadIgnored = {
+  // The usage page reads the models from the hub's report, the feed's line names the main one.
+  usage: 'cost_models';
   // Not shown: the agent that passed in a room, where a fork of the transcript began.
   system: 'from_session_id' | keyof W.SessionForked;
   // The worker's own marks on the request (what it knew of the turn and of the call): the hub
@@ -140,6 +142,16 @@ export type WireChecks = [
   Ok<Fields<P.SearchCount, W.SearchCount>>,
   Ok<Fields<P.SearchCounts, W.SearchCounts>>,
   Ok<Fields<P.SearchPage, W.SearchPage>>,
+  Ok<Fields<P.UsageReport, W.UsageReport>>,
+  Ok<Values<P.UsageStep, W.UsageStep>>,
+  Ok<Fields<P.UsageReport['projects'][number], W.UsageProject>>,
+  Ok<Fields<P.UsageReport['sessions'][number], W.UsageSession>>,
+  Ok<Fields<P.UsageCell, W.UsageCell>>,
+  Ok<Fields<P.UsageModel, W.UsageModel>>,
+  Ok<Fields<P.UsageReport['model_cells'][number], W.UsageModelCell>>,
+  Ok<Fields<P.UsageReport['hours'][number], W.UsageHour>>,
+  Ok<Fields<P.CostTokens, W.CostTokens>>,
+  Ok<Fields<P.CostTokens, W.CostParts>>,
   Ok<Fields<P.FileHit, W.FileHit>>,
   Ok<Fields<P.FilePage, W.FilePage>>,
   Ok<Fields<P.EnrollInfo, W.EnrollInfo>>,

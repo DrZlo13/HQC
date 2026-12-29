@@ -1,0 +1,54 @@
+{
+  "step": "day",
+  "columns": ["2026-12-25T21:00:00Z", "2026-12-26T21:00:00Z"],
+  "projects": [{ "id": "0199f3a2-7c10-7000-8000-0000000000a1", "name": "kiln" }],
+  "sessions": [
+    { "id": "0199f3a2-7c10-7000-8000-000000000001", "project": 0, "title": "Vent controller" },
+    { "id": "0199f3a2-7c10-7000-8000-000000000002", "project": 0, "title": "session-14" }
+  ],
+  "cells": [
+    { "session": 0, "column": 0, "cost_usd": 12.5, "tokens": 8400000, "work_ms": 5400000 },
+    { "session": 0, "column": 1, "cost_usd": 3.25, "tokens": 2100000, "work_ms": 1260000 },
+    { "session": 1, "column": 1, "cost_usd": 0.0, "tokens": 90000, "work_ms": 60000 }
+  ],
+  "models": [
+    {
+      "model": "claude-opus-5-6",
+      "tokens": { "input": 20000, "output": 180000, "cache_read": 9800000, "cache_write": 500000 },
+      "cost_usd": 15.75,
+      "cost_parts": { "input": 0.1, "output": 4.5, "cache_read": 4.9, "cache_write": 6.25 }
+    },
+    { "model": "local-model", "tokens": { "input": 85000, "output": 5000, "cache_read": 0, "cache_write": 0 } }
+  ],
+  "model_cells": [
+    { "model": 0, "column": 0, "cost_usd": 12.5, "tokens": 8400000 },
+    { "model": 0, "column": 1, "cost_usd": 3.25, "tokens": 2100000 },
+    { "model": 1, "column": 1, "cost_usd": 0.0, "tokens": 90000 }
+  ],
+  "hours": [
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 12.5, "tokens": 8400000, "work_ms": 5400000 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 },
+    { "cost_usd": 3.25, "tokens": 2190000, "work_ms": 1320000 },
+    { "cost_usd": 0.0, "tokens": 0, "work_ms": 0 }
+  ]
+}

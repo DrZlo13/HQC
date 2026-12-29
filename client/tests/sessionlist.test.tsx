@@ -1492,6 +1492,7 @@ describe('ProjectRail', () => {
     expect([...root.querySelectorAll('.rail-foot > *')].map((b) => b.getAttribute('aria-label'))).toEqual([
       'New project',
       'Project order: Custom',
+      'Usage',
       'Settings',
       'who@example.com',
     ]);

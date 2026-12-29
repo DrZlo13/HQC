@@ -36,6 +36,13 @@ export const IconSettings = ({ size }: { size?: number }) => (
   </Svg>
 );
 
+/** The usage page: a bar chart. */
+export const IconUsage = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M4 16V10M10 16V4M16 16v-8" />
+  </Svg>
+);
+
 /** Project settings (T49), the gear of the sidebar header. */
 export const IconGear = ({ size = 17 }: { size?: number }) => (
   <Svg size={size}>

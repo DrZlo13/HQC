@@ -116,6 +116,15 @@ macro_rules! types {
         v.visit::<crate::api::OwnMessage>();
         v.visit::<crate::api::SearchPage>();
         v.visit::<crate::api::SearchCounts>();
+        v.visit::<crate::api::UsageReport>();
+        v.visit::<crate::api::UsageStep>();
+        v.visit::<crate::api::UsageProject>();
+        v.visit::<crate::api::UsageSession>();
+        v.visit::<crate::api::UsageCell>();
+        v.visit::<crate::api::UsageModel>();
+        v.visit::<crate::api::UsageModelCell>();
+        v.visit::<crate::api::UsageHour>();
+        v.visit::<crate::api::CostParts>();
         v.visit::<crate::api::SearchCount>();
         v.visit::<crate::api::SearchHit>();
         v.visit::<crate::api::FilePage>();

@@ -52,6 +52,9 @@ pub struct Config {
     pub client_ip_header: Option<axum::http::HeaderName>,
     /// The remote MCP servers of owners (SPEC 0.235).
     pub mcp: McpConfig,
+    /// Where the price table of models is loaded from ([`crate::prices`]);
+    /// [`crate::prices::PRICES_URL`] on a hub from the environment. `None`: no prices.
+    pub prices_url: Option<String>,
 }
 
 /// The recognizer of voice input (SPEC 0.318).
@@ -1031,6 +1034,7 @@ impl Config {
             mcp: McpConfig {
                 key: mcp_key_from(var("HQC_MCP_KEY").as_deref())?,
             },
+            prices_url: Some(crate::prices::PRICES_URL.into()),
         })
     }
 }

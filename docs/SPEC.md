@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.396, 2026-12-27. Status: the architecture agreed after six reviews and a survey of
+Version 0.397, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -843,7 +843,7 @@ the client renders only them. The "source" column is the component that produces
 | `clarify.cancel` | `request_id`, `reason` (the same set as for `approval.cancel`) | adapter, worker or hub |
 | `attachment` | `artifact_id`, `kind`, `name`, `caption?` | the agent via `hqc_attach` (since 0.34, T31): the hub writes it, `author: {kind: agent, id: <session id>}`, `kind` and `name` of the artifact; since 0.181 also the worker after a background task's end, the task's output file (§8.1), with the same `author`, `kind: text`; since 0.209 also a publication the owner allowed (`hqc_publish`, §7), with `kind: site` (`event.attachment.site.json`); the user's files go into `user.message.artifact_ids` (rule below) |
 | `peer.message` | `from_session_id`, `from?` (the sender's address `<project-slug>/<session-slug>` when it sent, since 0.35), `text`, `mode` (send/ask; since 0.311 `reaction`: the sender's reaction to a message the target sent it, §7.1), `request_id?` (for ask: the `mcp.call`'s), `artifact_ids[]?` (since 0.46, T41: the files the sender gave with `files`, artifacts of the owner; absent when none; the target's worker downloads them like a user's attachments, §5.3, §12), `during_text?` (since 0.108, set by the hub: the agent's text or (since 0.208) its thinking was being written when the message came; absent when false; §6), `room?` (since 0.172: `{session_id, seq}`, on an input from a room to its agent, the room and the `seq` there of the message it carries, §7.1.1), `joined?` (since 0.172, on such an input, since 0.174 on a message of mode `send` and since 0.302 `ask`: as on a `user.message`, §17.2), `joined_after?` (since 0.221, with `joined` or (since 0.231) `quiet`: as on a `user.message`), `quiet?` (since 0.231: as on a `user.message`), `reply_to_ask?` (since 0.302, on a send stored in the asker: the `request_id` of the ask this send answered while the ask's question joined the target's running turn, §7.1; the feed leaves such a send out, as the ask's reply shows it), `aside?` (since 0.172, on an agent's post in a room: `true` for the final message of a turn the CLI started itself, which moves no circle, §7.1.1; absent when false), `notice_seq?` (since 0.172, on a room's notice to a session that wrote in it: the room's last `seq` when the round ended, §7.1.1), `reaction?` (since 0.311, with `mode: reaction`: `{emoji?, meaning?, quote}`, the sender's emoji and its meaning in the sender's list when it reacted, absent when it took its reaction back, and the piece reacted to, at most 100 characters; `text` is `quote`'s `> ` lines, then `<emoji> — <meaning>` or `took back <emoji> — <meaning>`; such a message pushes nothing and is not unread) | the hub on `hqc_send`/`hqc_ask`/`hqc_spawn` (since 0.37, the new session's first input) and, since 0.172, for a room (§7.1.1: the owner's message and a post to its agents, an agent's post in the room, a message of a session that is not one of its agents — `hqc_room`'s first message, an `hqc_send` to the room — and the room's notice to such a session when a round ends); `author` is `{kind: agent, id: <the sending session>}` (for the owner's message in a room, the room), `chain` is set (§7.1); `delivery: pending` in the input queue, none while in the send buffer (§7.1) or (since 0.47, T42) when it goes with the reply to the target's ask instead (§7.1); since 0.54 (T51) a buffered one gets `delivered_at` (still without `delivery`) when the input that carried it is acknowledged; since 0.300 `approval?{session_id, request_id}` — the hub's own message to an approver with a request of that session (§10.1); it pushes nothing and is not unread |
-| `usage` | `input_tokens`, `output_tokens`, `cache_read?`, `cache_write?`, `cost_usd?`, `cost_tokens?`, `session_cost_usd?`, `session_tokens?`, `model?`, `context_tokens?`, `context_limit?`, `cache_ttl_s?` | Claude Code adapter on `result` (since 0.69 not on one with `num_turns: 0`, no tokens and no cost; since 0.115 one with `num_turns: 0` and no tokens, since 0.161 any with no tokens, unless a compaction came in it, carries no tokens, no `cost_usd` and the grown `session_cost_usd`, and the feed draws no line for it, §8.1; since 0.170 the `usage` of a compaction carries the growth of `modelUsage` as its tokens); for ACP agents (since 0.266) at the end of a turn when the agent reported its context (`usage_update`: `context_tokens`, `context_limit`, a USD `cost` as `session_cost_usd`) or the turn's tokens in the answer to `session/prompt`, never `cost_usd`. Since 0.28 (T27): `cost_usd` is the cost of this turn (since 0.115 with what background subagents spent after the previous `usage` with a `cost_usd` of the same process, since 0.161 also with what a turn with no tokens before it cost, §8.1); `session_cost_usd` is the runtime's own running total of the whole runtime session after the turn (Claude Code: `result.total_cost_usd`, carried over `--resume`), absent if the runtime has none (§8.1). The client's header shows the latest `session_cost_usd`, else the sum of `cost_usd`; since 0.162 plus the last `session_cost_usd` before each `system conversation_cleared` (after `/clear` the runtime counts from 0 again, §8.1), so it shows the whole session's cost. Since 0.229 `session_tokens` is the runtime's cumulative tokens of the whole runtime session after the turn — input, output, cache reads and cache writes summed (Claude Code: `result.modelUsage` summed over its models), on every `usage` the adapter sends (the turn's, the compaction's and the total-only one) whose `result` has a `modelUsage`, absent otherwise; the client's header shows the latest one plus the last one before each `system conversation_cleared`, as it does the cost, but with no fallback to summing turns (§6). Since 0.222 a `usage` that carries tokens (not the one with the total only) also says how full the main agent's context is and how long its prompt cache lives: `context_tokens` is the context after the turn's last API response of the main agent (§8.1), `context_limit` the tokens it may hold before the runtime compacts it by itself, `cache_ttl_s` the seconds the session's cache has left when the turn ends, counted from the request of the response (3600 or 300, less the seconds since the response started, 0 at the least); each is absent when the runtime does not say it. `context_limit` is the threshold of the model's window; an override of the auto-compaction window or a disabled auto-compaction is not seen in the stream (§8.1). The client's header shows them (§6). Since 0.285 `input_tokens` is, for every runtime, the input neither read from the cache nor written to it (Codex counts `cachedInputTokens` and `cacheWriteInputTokens` inside its `inputTokens`, so its adapter takes both out; an ACP agent whose `inputTokens + outputTokens` is its `totalTokens` has `cachedReadTokens` and `cachedWriteTokens` taken out likewise), and a Claude Code `usage` whose `cost_usd` stands for more than the turn's own tokens (what background subagents spent, a turn with no tokens before it) carries `cost_tokens` (`input`, `output`, `cache_read`, `cache_write`): the growth of the summed `modelUsage` over the same span as the cost. The feed draws a turn's `usage` as `863k (459k cached) → 941 tokens · $3.340 (94% - uncached)`: the input is `input_tokens + cache_read + cache_write`, the reads in brackets, and after the cost the part that made most of it, "uncached" (the input and the cache writes), "cached input" or "output", weighed over `cost_tokens` when there are some, else over the turn's own tokens, by the usual ratios of a model's prices to its input's: output 5, a cache read 0.1, a cache write 2 when `cache_ttl_s` is above 300, else 1.25. A model priced otherwise gets an approximate share: Opus 5.5 reads the cache at 0.05, and a turn its prices put at 97% uncached shows 94% |
+| `usage` | `input_tokens`, `output_tokens`, `cache_read?`, `cache_write?`, `cost_usd?`, `cost_tokens?`, `cost_models?`, `session_cost_usd?`, `session_tokens?`, `model?`, `context_tokens?`, `context_limit?`, `cache_ttl_s?` | Claude Code adapter on `result` (since 0.69 not on one with `num_turns: 0`, no tokens and no cost; since 0.115 one with `num_turns: 0` and no tokens, since 0.161 any with no tokens, unless a compaction came in it, carries no tokens, no `cost_usd` and the grown `session_cost_usd`, and the feed draws no line for it, §8.1; since 0.170 the `usage` of a compaction carries the growth of `modelUsage` as its tokens); for ACP agents (since 0.266) at the end of a turn when the agent reported its context (`usage_update`: `context_tokens`, `context_limit`, a USD `cost` as `session_cost_usd`) or the turn's tokens in the answer to `session/prompt`, never `cost_usd`. Since 0.28 (T27): `cost_usd` is the cost of this turn (since 0.115 with what background subagents spent after the previous `usage` with a `cost_usd` of the same process, since 0.161 also with what a turn with no tokens before it cost, §8.1); `session_cost_usd` is the runtime's own running total of the whole runtime session after the turn (Claude Code: `result.total_cost_usd`, carried over `--resume`), absent if the runtime has none (§8.1). The client's header shows the latest `session_cost_usd`, else the sum of `cost_usd`; since 0.162 plus the last `session_cost_usd` before each `system conversation_cleared` (after `/clear` the runtime counts from 0 again, §8.1), so it shows the whole session's cost. Since 0.229 `session_tokens` is the runtime's cumulative tokens of the whole runtime session after the turn — input, output, cache reads and cache writes summed (Claude Code: `result.modelUsage` summed over its models), on every `usage` the adapter sends (the turn's, the compaction's and the total-only one) whose `result` has a `modelUsage`, absent otherwise; the client's header shows the latest one plus the last one before each `system conversation_cleared`, as it does the cost, but with no fallback to summing turns (§6). Since 0.222 a `usage` that carries tokens (not the one with the total only) also says how full the main agent's context is and how long its prompt cache lives: `context_tokens` is the context after the turn's last API response of the main agent (§8.1), `context_limit` the tokens it may hold before the runtime compacts it by itself, `cache_ttl_s` the seconds the session's cache has left when the turn ends, counted from the request of the response (3600 or 300, less the seconds since the response started, 0 at the least); each is absent when the runtime does not say it. `context_limit` is the threshold of the model's window; an override of the auto-compaction window or a disabled auto-compaction is not seen in the stream (§8.1). The client's header shows them (§6). Since 0.285 `input_tokens` is, for every runtime, the input neither read from the cache nor written to it (Codex counts `cachedInputTokens` and `cacheWriteInputTokens` inside its `inputTokens`, so its adapter takes both out; an ACP agent whose `inputTokens + outputTokens` is its `totalTokens` has `cachedReadTokens` and `cachedWriteTokens` taken out likewise), and a Claude Code `usage` whose `cost_usd` stands for more than the turn's own tokens (what background subagents spent, a turn with no tokens before it) carries `cost_tokens` (`input`, `output`, `cache_read`, `cache_write`): the growth of the summed `modelUsage` over the same span as the cost. The feed draws a turn's `usage` as `863k (459k cached) → 941 tokens · $3.340 (94% - uncached)`: the input is `input_tokens + cache_read + cache_write`, the reads in brackets, and after the cost the part that made most of it, "uncached" (the input and the cache writes), "cached input" or "output", weighed over `cost_tokens` when there are some, else over the turn's own tokens, by the usual ratios of a model's prices to its input's: output 5, a cache read 0.1, a cache write 2 when `cache_ttl_s` is above 300, else 1.25. A model priced otherwise gets an approximate share: Opus 5.5 reads the cache at 0.05, and a turn its prices put at 97% uncached shows 94%. Since 0.397 `cost_models` (`[{model, tokens {input, output, cache_read, cache_write}, cost_usd?}]`) names the models behind `cost_usd` with the part of each, where another one than `model` had a part in it, such as a subagent on another model: the growth of each entry of `modelUsage` over the span of the cost, the names without a `[1m]`; absent when the whole cost is `model`'s. Codex's has no `cost_usd`; it is there when a subagent spent something, on `model` too (§8.6). The usage page (§6) reads it; the feed's line still names `model` |
 | `tasks` | `items[{subject, status, active_form?}]` | Claude Code adapter (since 0.223), stored: the agent's task list after a change, the whole list each time, empty when it has none. `status` is `pending`, `in_progress` or `completed` (another value reads as "unknown", shown as pending); `subject` and `active_form` are at most 512 bytes and the list at most 200 tasks; `active_form` is what the agent is doing while the task is in progress, as the runtime names it (Claude Code: `activeForm`), absent when it names none. The latest one is the list, the client shows it as a row above the input (§6), never as a feed item; the adapter sends one only when the list changed (§8.1) |
 | `status` | `state` (§17.1), `detail?`, `in_reply_to?` (since 0.69: on the `idle` that ends a turn, the event_id of the turn's input once the runtime echoed it (§8.1; in 0.69 the input the adapter sent last once echoed), as on `agent.message`; a turn the runtime starts by itself after a background task carries the input before it; absent on other statuses and from older workers; the hub fails an `hqc_ask` by it, §7.1) | worker or hub; the Claude Code adapter sends `idle` with `in_reply_to` on `result` (§8.1; since 0.161 without `detail`: why a turn ended early is a `system` line, `turn_interrupted` or `turn_ended_early`, below), and since 0.121 `running` on the `system/init` of a turn the CLI starts by itself (§8.1), since 0.302 also the worker's `running` before the `joined` ack of an `hqc_ask` the runtime carried into its next turn (§17.2) |
 | `system` | `text`, `code`, `level?` (`warn` \| `error`, only on `worker_log`), `call_id?`, `status?`, `task_id?` (since 0.135, only on `task_notification`), `usage?{total_tokens, tool_uses, duration_ms}` (since 0.181, only on `task_notification`), `from_session_id?` (since 0.172, only on `room_passed`: the agent that passed), `trigger?`, `pre_tokens?`, `post_tokens?` (since 0.179, only on `context_compacted`), `model?` (since 0.179, only on `model_not_switched`) | hub or worker; codes below |
@@ -3256,6 +3256,76 @@ the rest is marked "later"):
   `audio` or `other` (anything else: `400`); `since` an RFC 3339 time (at or after); `limit`
   1–200, 50 by default; `next_cursor` as in the search. `from` of a hit is `user` or `agent`. It counts as a search toward the limits of §20 (`429
   search_limit`, `503 busy`).
+- `GET /api/usage?period=&tz=` (since 0.397) → `{step, columns[], projects[{id, name}],
+  sessions[{id, project, title}], cells[{session, column, cost_usd, tokens, work_ms}],
+  models[{model?, tokens {input, output, cache_read, cache_write}, cost_usd?, cost_parts?
+  {input, output, cache_read, cache_write}}], model_cells[{model, column, cost_usd, tokens}],
+  hours[{cost_usd, tokens, work_ms}]}` (`api.usage.json`): what the user's sessions,
+  archived ones too, spent and how long their agents worked. `period` is `day` (since midnight, a
+  column per hour), `week` (the last 7 days, today included), `month` (the calendar month so far)
+  or `all` (since the user's first `usage` event, but no less than `week` and `month`: a column per
+  day up to 60 days, per week, from Monday, up to 420, else per month), in the time zone `tz`, an
+  IANA name, also an old one, as browsers send (`Asia/Calcutta`); anything else is `400`. `step` (`hour`, `day`, `week`, `month`) is the length of a column, `columns` their starts,
+  the current one last. `cells` has one entry per session and column the session did something in;
+  its `session`, its `column` and a session's `project` are indexes in the lists beside them; a
+  session without a title is named by its slug.
+  `models` sums the whole period by model, `model_cells` splits those sums by column, `hours` (24)
+  splits those of the cells by the hour of the day in `tz`. The workers' service sessions and the rooms, which
+  have no agent, are left out, and so are the events a fork copied (they are its source's). A session deleted for good leaves the numbers
+  with its events; what a machine's agents spent outside hqc is not in them.
+  **Cost and tokens** come from the `usage` events (§4): `cost_models` when there is one, else
+  `model` with `cost_tokens`, else with the turn's own tokens; the partial index `events_usage`
+  (migration `0089`) keeps the report off the rest of `events`. Claude Code's own `cost_usd`
+  counts for a model with `claude` in its name in a session without a provider, unless it is the
+  session's running total: a worker before 0.28 put that into `cost_usd` (there is no
+  `session_cost_usd` then), and so did the first turn of some forks, with their source's total
+  (the two are the same, and the fork had no `/clear` before). Such a turn counts by its own tokens at the table's prices, a cache write
+  at the one-hour rate, since they are the main agent's alone. Claude Code prices any
+  other model at a made-up rate, and Codex gives no turn's cost, so theirs is counted from the
+  tokens at the prices of the public LiteLLM table
+  (`model_prices_and_context_window.json` in its repository on GitHub), at the base rate of a
+  model whose price grows with the length of the request, a cache write at the five-minute rate.
+  The hub loads the table when a report is first asked for and again after 24 hours, keeps it in
+  memory, serves the old one meanwhile, and after a failed load waits 10 minutes; without the
+  table a report has only Claude Code's own costs. An entry with a rate below zero or above a
+  dollar for a token is passed over. A model with no price has no `cost_usd` and
+  adds nothing to the cells' cost; so do the ACP agents, whose `usage` names no model. What a turn
+  spent that its process did not live to end is in no `usage` (§8.1), so it is not in the report,
+  while the chat header's total has it. `cost_parts` splits the cost by the table's prices; of Claude
+  Code's own cost, what the input, the output and the cache reads do not explain is the cache
+  writes', between their five-minute and one-hour prices, since the main agent writes the cache
+  for an hour, a subagent for five minutes, and the event does not say how much of each; the four
+  are then scaled to the cost.
+  **Working time** is the time between a session's neighbouring events while its agent was at
+  work, summed over the sessions, so two that ran side by side for an hour make two hours. Only
+  the events a turn is made of count, the others are passed over: `user.message` and
+  `peer.message` (not `quiet` ones), `agent.message`, `agent.thinking`, `tool.call`,
+  `tool.result`, `usage`, `status`, the requests with their answers and cancels, and
+  `task_notification`. A gap does not count after `approval.request` and `clarify.request` (the
+  agent waited for the owner), after the turn's end (`usage`, `status idle`) unless it ends with
+  the `task_notification` of background work within 2 hours, nor when it is longer than 15
+  minutes (a crashed turn, a machine asleep). The hub adds each gap to `session_work`
+  (`session_id`, `hour` in UTC, `ms`) as it stores the event, under the hour of the later one;
+  migration `0089` fills the table from the events already there, which on a hub with 1.8 million
+  of them takes about a minute at the first start.
+  **The page**, `#/usage`, opened by the chart button above Settings on the project bar (on a
+  phone, in the first screen's head), takes the place of the session column and the chat, as the
+  search does. Its head: back (Esc too) and the period: Today, 7 days, This month (at first), All
+  time. Under it a line per account with its weekly limit: the share used, when it runs out at
+  this pace (the share used over the share of the week gone when the worker reported it; none in
+  a window's first 12 hours) or how much will be used by the reset, and the reset (§5.4; the
+  machines that report the same reset are one account). Then the period's Cost, Tokens and Working
+  time; the chosen one is what the rest of the page follows, and it is kept in the address with
+  the period (replaced, not pushed). The map: a row per project, the biggest first, a column per
+  hour, day, week or month, the stronger a cell the more it stands for, the sums of the columns as
+  bars above and the project's three figures at the right. A click on a cell opens under the row
+  the sessions of that project and column, each a link to its chat. On a phone the row is the
+  project's name and figure with the cells in a strip below, where a tap picks the nearest filled
+  cell. At the bottom the cost (or the tokens) by model, where a model with no price reads "No
+  price", with the models' shares beside it by week (a period of up to 7 days by day, today by
+  hour, the longest ones by month), each model in a color it keeps while the page is open; the
+  cost by kind of tokens; and the chosen figure by the hour of the day, the busiest hour marked,
+  except for Today, whose map is by hour.
 - `POST /api/push/subscribe` (body is `PushSubscription.toJSON()`: `{endpoint,
   expirationTime?, keys: {p256dh, auth}}`), `DELETE /api/push/subscribe {endpoint}`,
   `GET /api/push/vapid` → `{public_key}` (base64url of the uncompressed P-256 point; `null` if
@@ -8003,7 +8073,8 @@ process ends) — the resumed turn reported 0.0043361 = 0.00398629 + its own cos
 is cumulative the same way (since 0.170 the adapter keeps its token sums, `inputTokens`,
 `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` over all models, as the baseline
 of a compaction's tokens, moved together with the cost's baseline and read from the `cost-state`'s
-`modelUsage` after `--resume`, reset with it on `/clear`); the token counts in `result.usage` are
+`modelUsage` after `--resume`, reset with it on `/clear`; since 0.397 it keeps them per model, with
+each model's `costUSD`, and `cost_models` is the growth of each); the token counts in `result.usage` are
 the turn's. The adapter emits `usage.cost_usd` = this `total_cost_usd` minus the previous total of
 the same session: that of the previous `usage` with a `cost_usd` of the process (since 0.115; a
 total-only one leaves it) or, for the first turn after `--resume`, the last `cost-state` of the
@@ -8909,8 +8980,15 @@ end, so (since 0.345) its call goes at its `item/completed`, with its result: `{
 search (`"queries"` too when it ran several), `{"url"}` of an opened page, else Codex's own `query`
 (a find in a page: `'<pattern>' in <url>`); the result "N results" and a line "title — url" per
 result, or "No results". A result's `duration_ms` is the completed item's `durationMs`, else the
-time since `item/started`; `turn/plan/updated` → `tasks`; `thread/tokenUsage/updated` → `usage` (the
-last response's tokens, the context and the model's window, the thread's total);
+time since `item/started`; `turn/plan/updated` → `tasks`; `thread/tokenUsage/updated` → `usage` (since
+0.397 the tokens of all the turn's requests: the growth of `total` from update to update, starting
+from the count of an earlier turn, which Codex repeats after `thread/resume` under that turn's id,
+else from the turn's first `total` less its `last`; before, the last response's alone; the context after the last response, the model's window, the thread's total; the model
+is, for a session on Codex's default, the one `thread/start` or `thread/resume` answers with; what
+its subagents spent since the last `usage` is in `cost_models`, by model, counted from the same
+notification of their threads in the same way, without the subagents they start themselves and those
+started before the App Server did, whose threads hqc does not know; what one spends after the
+session's last turn is in no `usage`);
 `thread/name/updated` → the runtime title. Since 0.345, as Claude Code's (§8.1): a
 `contextCompaction` item is the `compacting` activity from its start, then at its end
 `system context_compacted` "Context compacted" with
@@ -12034,6 +12112,20 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.396 → 0.397 (a usage page)
+Owner's request: what a project and its sessions cost, in money, tokens and time, this month and
+over all time. §6: `GET /api/usage` and the page `#/usage`, a map of projects by days with the
+sessions behind each cell, the models by week, the busiest hour and the weekly limits. The history is there from the first
+`usage` event on. Migration `0089`: the index `events_usage` and the table `session_work`, filled
+from the events already stored, about a minute at the first start on a hub with 1.8 million
+events. The prices of the models Claude Code does not price come from the public LiteLLM table,
+which the hub loads from GitHub.
+§4, §8.1: `usage` has `cost_models`: the cost of a subagent on another model went to the main agent's.
+Turns before this stay as they were. Worker.
+§8.6: a Codex turn's `usage` counted the tokens of its last request alone, 110 thousand in a turn
+that had spent 1.8 million; now all of them, and its subagents' in `cost_models`. Its `model` is there
+on Codex's default too. Worker.
+
 ### 0.395 → 0.396 (a card waits for its answer, asks only what can be done; a schedule's time changes)
 An agent asked to change the time of a schedule with `hqc_api`. Its card went after 11 minutes, twice,
 before the owner saw it, and the third one, allowed, failed: the route took no `cron`.

@@ -17,6 +17,7 @@ import { SearchPage } from './Search';
 import { SessionList, WidthGrip } from './SessionList';
 import { rememberSession, reopenedSession } from './sessions';
 import { Settings, settingsSection, type SettingsSection } from './Settings';
+import { UsagePage } from './Usage';
 
 export type Route =
   | { name: 'list' }
@@ -27,6 +28,7 @@ export type Route =
   | { name: 'rules'; projectId: string; workspaceId: string; sessionId?: string }
   | { name: 'session'; id: string; seq?: number }
   | { name: 'search' }
+  | { name: 'usage' }
   | { name: 'requests' }
   | { name: 'settings'; section?: SettingsSection }
   | { name: 'enroll'; code: string };
@@ -37,7 +39,7 @@ export type Route =
  *  settings, T49), `#/p/<project>/rules/<workspace>`
  *  (`?session=<id>`: opened from that session; the folder's rules, T48), `#/s/<session>` (`?seq=<seq>`:
  *  scrolled to that event, a search hit), `#/search` (the search page; `?q=…` and its filters,
- *  read by the page),
+ *  read by the page), `#/usage` (the usage page; `?period=…&by=…`, read by the page),
  *  `#/requests` (every open request, T37), `#/settings` and `#/settings/<section>` (a section of
  *  Settings; another word is none), `#/enroll?code=ABCD-1234`. */
 export function parseRoute(hash: string): Route {
@@ -49,6 +51,7 @@ export function parseRoute(hash: string): Route {
     return Number.isInteger(seq) && seq > 0 ? { name: 'session', id, seq } : { name: 'session', id };
   }
   if (parts[0] === 'search') return { name: 'search' };
+  if (parts[0] === 'usage') return { name: 'usage' };
   if (parts[0] === 'requests') return { name: 'requests' };
   if (parts[0] === 'p' && parts[1]) {
     const id = decodeURIComponent(parts[1]);
@@ -116,11 +119,11 @@ export function App({ app }: { app: AppState }) {
     if (routeProject) app.selectProject(routeProject);
   }, [app, routeProject]);
 
-  // Where the search page goes back to: the last address before it, else the project; not
-  // Settings, whose arrow may lead back to the search.
-  const beforeSearch = useRef<string | null>(null);
+  // Where the search and usage pages go back to: the last address before them, else the
+  // project; not Settings, whose arrow may lead back to them.
+  const beforePage = useRef<string | null>(null);
   useEffect(() => {
-    if (route.name !== 'search' && route.name !== 'settings' && route.name !== 'enroll') beforeSearch.current = location.hash || '#/';
+    if (!['search', 'usage', 'settings', 'enroll'].includes(route.name)) beforePage.current = location.hash || '#/';
   }, [route]);
 
   // A project opens its last session (on a desktop; a phone's project screen is its list).
@@ -202,6 +205,8 @@ export function App({ app }: { app: AppState }) {
     return from && (phone || from !== '#/') ? from : app.currentProjectId ? `#/p/${app.currentProjectId}` : '#/';
   };
 
+  const pageBack = () => beforePage.current ?? (app.currentProjectId ? `#/p/${app.currentProjectId}` : '#/');
+
   let main;
   switch (route.name) {
     case 'session':
@@ -213,11 +218,12 @@ export function App({ app }: { app: AppState }) {
     case 'newRoom':
       main = <NewRoom key={route.projectId} app={app} projectId={route.projectId} phone={phone} sessions={sessions} />;
       break;
-    case 'search': {
-      const pid = app.currentProjectId;
-      main = <SearchPage app={app} phone={phone} back={beforeSearch.current ?? (pid ? `#/p/${pid}` : '#/')} />;
+    case 'search':
+      main = <SearchPage app={app} phone={phone} back={pageBack()} />;
       break;
-    }
+    case 'usage':
+      main = <UsagePage app={app} phone={phone} back={pageBack()} />;
+      break;
     case 'requests':
       main = <RequestsScreen app={app} phone={phone} />;
       break;
@@ -274,14 +280,14 @@ export function App({ app }: { app: AppState }) {
       </div>
     );
   }
-  // The search page takes the session column's place and the chat's; a narrow window has no
+  // The search and usage pages take the session column's place and the chat's; a narrow window has no
   // column in the grid, only the one slid out over the chat. Settings put the list of their
   // sections in the column and one section in the chat's place.
-  const column = !(route.name === 'search' || narrow);
+  const column = !(route.name === 'search' || route.name === 'usage' || narrow);
   const settings = route.name === 'settings';
   return (
     <div class={`layout${narrow ? ' layout-narrow' : ''} route-${route.name}`}>
-      <ProjectRail app={app} settings={settings} />
+      <ProjectRail app={app} settings={settings} usage={route.name === 'usage'} />
       {settings && column ? (
         <Settings app={app} section={route.section} back={settingsBack()} column />
       ) : (

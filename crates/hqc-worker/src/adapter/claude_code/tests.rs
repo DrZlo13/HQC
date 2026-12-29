@@ -5804,6 +5804,112 @@ fn a_turn_after_background_spending_carries_the_tokens_behind_its_cost() {
     );
 }
 
+/// The `cost_models` of every `usage` among `actions`: name, input and output tokens, cost.
+fn cost_models(actions: Vec<Action>) -> Vec<Vec<(String, u64, u64, f64)>> {
+    events(&emitted(actions))
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Usage { cost_models, .. } => Some(
+                cost_models
+                    .iter()
+                    .map(|m| {
+                        let cost = m.cost_usd.unwrap();
+                        (m.model.clone(), m.tokens.input, m.tokens.output, cost)
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A turn's `result` with these `modelUsage` entries: key, input tokens, output tokens, cost.
+fn models_result(total: f64, models: &[(&str, u64, u64, f64)]) -> String {
+    let model_usage: serde_json::Map<String, Value> = models
+        .iter()
+        .map(|(key, input, output, cost)| {
+            let entry = json!({"inputTokens": input, "outputTokens": output, "costUSD": cost});
+            (key.to_string(), entry)
+        })
+        .collect();
+    json!({
+        "type": "result", "subtype": "success", "is_error": false, "num_turns": 1,
+        "duration_ms": 9, "result": "x", "total_cost_usd": total,
+        "usage": {"input_tokens": 3, "output_tokens": 4},
+        "modelUsage": model_usage,
+    })
+    .to_string()
+}
+
+/// A turn whose cost has a subagent's model in it carries each grown model's part
+/// (`cost_models`), by name without the `[…]` suffix, entries of one name merged; a turn of
+/// the main model alone carries none, also when `modelUsage` keys it with a suffix.
+#[test]
+fn a_turns_cost_names_the_models_behind_it() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    core.on_line(&init_line("claude-opus-5-5"));
+    let alone = core.on_line(&models_result(
+        1.0,
+        &[("claude-opus-5-5[1m]", 100, 10, 1.0)],
+    ));
+    assert_eq!(cost_models(alone), [vec![]]);
+    started(&mut core, sid);
+    let with_subagent = core.on_line(&models_result(
+        1.75,
+        &[
+            ("claude-opus-5-5[1m]", 150, 20, 1.5),
+            ("claude-haiku-5-5", 7, 8, 0.125),
+            ("claude-haiku-5-5[1m]", 1, 2, 0.125),
+        ],
+    ));
+    assert_eq!(
+        cost_models(with_subagent),
+        [vec![
+            ("claude-haiku-5-5".to_string(), 8, 10, 0.25),
+            ("claude-opus-5-5".to_string(), 50, 10, 0.5),
+        ]]
+    );
+    // The subagent's models stand still: the main model alone again.
+    started(&mut core, sid);
+    let alone = core.on_line(&models_result(
+        2.0,
+        &[
+            ("claude-opus-5-5[1m]", 160, 30, 1.75),
+            ("claude-haiku-5-5", 7, 8, 0.125),
+            ("claude-haiku-5-5[1m]", 1, 2, 0.125),
+        ],
+    ));
+    assert_eq!(cost_models(alone), [vec![]]);
+}
+
+/// After `--resume` each model's part is its growth over the last `cost-state`'s entry.
+#[test]
+fn a_resumed_turns_cost_models_start_from_the_last_cost_state() {
+    let baseline = hqc_claude_jsonl::last_cost_state(
+        r#"{"type":"cost-state","totalCostUSD":1.5,"modelUsage":{"claude-opus-5-5":{"inputTokens":100,"outputTokens":10,"costUSD":1.0},"claude-haiku-5-5":{"inputTokens":50,"outputTokens":5,"costUSD":0.5}}}"#,
+    );
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid).with_cost_baseline(baseline);
+    started(&mut core, sid);
+    core.on_line(&init_line("claude-opus-5-5"));
+    let turn = core.on_line(&models_result(
+        2.25,
+        &[
+            ("claude-opus-5-5", 130, 15, 1.5),
+            ("claude-haiku-5-5", 70, 9, 0.75),
+        ],
+    ));
+    assert_eq!(
+        cost_models(turn),
+        [vec![
+            ("claude-haiku-5-5".to_string(), 20, 4, 0.25),
+            ("claude-opus-5-5".to_string(), 30, 5, 0.5),
+        ]]
+    );
+}
+
 /// `/compact` (fixture `stream-resume-compact`, 2.1.308): `num_turns: 0` and no tokens, but the
 /// session's total grew from the transcript's last `cost-state` (0.0032966), so it keeps its
 /// `usage` with what the compaction cost, and the next turn's cost does not include it. Its
@@ -5816,7 +5922,9 @@ fn compact_keeps_its_usage() {
     let before_compact = &fx.transcript[..fx.transcript.find("\"compact_boundary\"").unwrap()];
     let baseline = hqc_claude_jsonl::last_cost_state(before_compact);
     assert!(
-        baseline.is_some_and(|b| (b.total_cost_usd - 0.0032966).abs() < 1e-12),
+        baseline
+            .as_ref()
+            .is_some_and(|b| (b.total_cost_usd - 0.0032966).abs() < 1e-12),
         "{baseline:?}"
     );
     let mut core = Core::new(sid).with_cost_baseline(baseline);
@@ -6183,11 +6291,18 @@ fn a_clear_forgets_the_context() {
 fn cost_state(total_cost_usd: f64, input: u64, output: u64) -> hqc_claude_jsonl::CostState {
     hqc_claude_jsonl::CostState {
         total_cost_usd,
-        tokens: hqc_claude_jsonl::TokenSums {
-            input,
-            output,
-            ..Default::default()
-        },
+        models: [(
+            "claude-haiku-5-5".to_string(),
+            hqc_claude_jsonl::ModelUsage {
+                tokens: hqc_claude_jsonl::TokenSums {
+                    input,
+                    output,
+                    ..Default::default()
+                },
+                cost_usd: total_cost_usd,
+            },
+        )]
+        .into(),
     }
 }
 
@@ -6501,7 +6616,8 @@ fn output_tokens_count_while_the_response_is_written() {
 fn resumed_turn_cost_starts_from_the_last_cost_state() {
     let fx = fixture!("cost-resume", "2.1.308");
     let baseline = hqc_claude_jsonl::last_cost_state(before_resume(fx.transcript));
-    assert_eq!(baseline.map(|b| b.total_cost_usd), Some(0.00398629));
+    let total = baseline.as_ref().map(|b| b.total_cost_usd);
+    assert_eq!(total, Some(0.00398629));
     let mut core = Core::new(Uuid::now_v7()).with_cost_baseline(baseline);
     let (costs, _) = costs_and_commands(&play(&mut core, fx.stream));
     assert_eq!(costs, [(0.00034981, 0.0043361)]);

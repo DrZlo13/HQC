@@ -48,6 +48,8 @@ pub struct Inner {
     /// The secrets agents shared with `hqc_share_secret`, by the id on the card, until the hub
     /// restarts: the value is in no event, row or log ([`crate::secrets::share`]).
     pub shared_secrets: Mutex<HashMap<Uuid, crate::secrets::Shared>>,
+    /// The price table of models, for the usage report ([`crate::prices`]).
+    pub prices: crate::prices::Prices,
     /// `(user_id, session_id)` -> number of client WebSockets subscribed (SPEC §16: no push
     /// while the user is watching the session).
     pub watchers: Mutex<HashMap<(Uuid, Uuid), usize>>,
@@ -266,6 +268,7 @@ impl AppState {
             fcm,
             native_codes: Mutex::new(HashMap::new()),
             shared_secrets: Mutex::new(HashMap::new()),
+            prices: Default::default(),
             watchers: Mutex::new(HashMap::new()),
             native_watchers: Mutex::new(HashMap::new()),
             limiter: RateLimiter::default(),

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::client_frame::SessionSummary;
-use crate::event::SessionState;
+use crate::event::{CostTokens, SessionState};
 use crate::frame::{
     HeldBy, LockedBy, PermissionMode, ProcessState, Runtime, SlashCommand, TitleSource,
 };
@@ -1348,6 +1348,122 @@ pub struct SearchPage {
     pub counts: Option<SearchCounts>,
 }
 
+/// `GET /api/usage?period=&tz=` (SPEC §6 "Usage"): what the owner's sessions spent and how long
+/// their agents worked over a period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageReport {
+    pub step: UsageStep,
+    /// The start of each column, oldest first; the last one is the current hour, day, week or
+    /// month.
+    pub columns: Vec<DateTime<Utc>>,
+    /// The projects of `sessions`, by name.
+    pub projects: Vec<UsageProject>,
+    /// The sessions of `cells`.
+    pub sessions: Vec<UsageSession>,
+    /// One per session and column it did something in.
+    pub cells: Vec<UsageCell>,
+    /// One per model of the whole period.
+    pub models: Vec<UsageModel>,
+    /// One per model and column it spent something in.
+    pub model_cells: Vec<UsageModelCell>,
+    /// The whole period by the hour of the day in the time zone asked for, 24 of them.
+    pub hours: Vec<UsageHour>,
+}
+
+/// How long one column of a [`UsageReport`] is, in the time zone asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum UsageStep {
+    Hour,
+    Day,
+    Week,
+    Month,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageProject {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageSession {
+    pub id: Uuid,
+    /// Index in `projects`.
+    pub project: usize,
+    /// The session's title, else its slug.
+    pub title: String,
+}
+
+/// What one session spent and how long its agent worked in one column.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageCell {
+    /// Index in `sessions`.
+    pub session: usize,
+    /// Index in `columns`.
+    pub column: usize,
+    /// At API prices, without what a model whose price is not known spent.
+    pub cost_usd: f64,
+    /// Of every kind, summed.
+    pub tokens: u64,
+    pub work_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageModel {
+    /// Absent when the runtime did not name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub tokens: CostTokens,
+    /// At API prices; absent for a model whose price is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    /// `cost_usd` by what it was paid for; absent when only the sum is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_parts: Option<CostParts>,
+}
+
+/// What one model spent in one column.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageModelCell {
+    /// Index in `models`.
+    pub model: usize,
+    /// Index in `columns`.
+    pub column: usize,
+    /// At API prices, 0 for a model whose price is not known.
+    pub cost_usd: f64,
+    /// Of every kind, summed.
+    pub tokens: u64,
+}
+
+/// What all the sessions spent and how long their agents worked in one hour of the day.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageHour {
+    /// At API prices, without what a model whose price is not known spent.
+    pub cost_usd: f64,
+    /// Of every kind, summed.
+    pub tokens: u64,
+    pub work_ms: u64,
+}
+
+/// USD by kind of token, as [`CostTokens`] counts them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CostParts {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
 /// The hits and sessions of a query (SPEC §15): all of them (title hits too) and of each
 /// kind, whatever `kind` the query asked for.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2061,6 +2177,11 @@ mod tests {
             (fp.results[1].from.as_str(), fp.results[1].seq),
             ("agent", 57)
         );
+        let usage: UsageReport = roundtrip(include_str!("../examples/wire/api.usage.json"));
+        assert_eq!(usage.step, UsageStep::Day);
+        assert_eq!(usage.cells[0].work_ms, 5_400_000);
+        assert_eq!((usage.model_cells[2].model, usage.hours.len()), (1, 24));
+        assert!(usage.models[0].cost_parts.is_some() && usage.models[1].cost_usd.is_none());
         let sp: SearchPage = roundtrip(include_str!("../examples/wire/api.search.json"));
         assert!(sp.results[0].seq.is_some() && sp.results[1].seq.is_none());
         assert!(sp.results[1].archived && sp.next_cursor.is_some());

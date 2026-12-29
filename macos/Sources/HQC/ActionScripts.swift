@@ -32,9 +32,10 @@ extension MenuAction {
     // disabled until the client has loaded the user), checking every 100 ms for up to 5 s.
     // Where the button is absent the script first brings the live list back, each step at most
     // once, and waits for the list's button: it leaves the column's archive mode, slides the list
-    // out in a narrow window ("Sessions" in the chat header), leaves the search page, goes up from
-    // a section of Settings to their list in a narrow window ("Back to Settings"), or follows the
-    // page's "Back to sessions" link (the phone layout's chat, Project settings, Settings).
+    // out in a narrow window ("Sessions" in the chat header), leaves the search or the usage page,
+    // goes up from a section of Settings to their list in a narrow window ("Back to Settings"), or
+    // follows the page's "Back to sessions" link (the phone layout's chat, Project settings,
+    // Settings).
     // Resolves to whether it clicked.
     private static let newSessionScript = """
         return await new Promise((resolve) => {

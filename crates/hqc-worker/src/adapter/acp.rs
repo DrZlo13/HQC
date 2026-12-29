@@ -842,6 +842,7 @@ impl Shared {
                 cache_write: tokens.cache_write,
                 cost_usd: None,
                 cost_tokens: None,
+                cost_models: Vec::new(),
                 session_cost_usd: self.cost,
                 session_tokens: None,
                 model: None,

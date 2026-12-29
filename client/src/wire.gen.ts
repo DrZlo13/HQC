@@ -266,6 +266,13 @@ export type ContextCompacted = {
   post_tokens?: number | null,
 };
 
+export type CostParts = {
+  input: number,
+  output: number,
+  cache_read: number,
+  cache_write: number,
+};
+
 export type CostTokens = {
   input: number,
   output: number,
@@ -613,6 +620,7 @@ export type Event = {
     cache_write?: number | null,
     cost_usd?: number | null,
     cost_tokens?: CostTokens | null,
+    cost_models?: Array<ModelCost>,
     session_cost_usd?: number | null,
     session_tokens?: number | null,
     model?: string | null,
@@ -885,6 +893,7 @@ export type EventKind = {
     cache_write?: number | null,
     cost_usd?: number | null,
     cost_tokens?: CostTokens | null,
+    cost_models?: Array<ModelCost>,
     session_cost_usd?: number | null,
     session_tokens?: number | null,
     model?: string | null,
@@ -1538,6 +1547,12 @@ export type MirrorSet = {
 export type MirrorSince = {
   runtime_session_id: string,
   since_ts: string,
+};
+
+export type ModelCost = {
+  model: string,
+  tokens: CostTokens,
+  cost_usd?: number | null,
 };
 
 export type ModelProvider = {
@@ -2385,6 +2400,58 @@ export type UpstreamArtifact = {
   size: number,
   sha256: string,
 };
+
+export type UsageCell = {
+  session: number,
+  column: number,
+  cost_usd: number,
+  tokens: number,
+  work_ms: number,
+};
+
+export type UsageHour = {
+  cost_usd: number,
+  tokens: number,
+  work_ms: number,
+};
+
+export type UsageModel = {
+  model?: string | null,
+  tokens: CostTokens,
+  cost_usd?: number | null,
+  cost_parts?: CostParts | null,
+};
+
+export type UsageModelCell = {
+  model: number,
+  column: number,
+  cost_usd: number,
+  tokens: number,
+};
+
+export type UsageProject = {
+  id: string,
+  name: string,
+};
+
+export type UsageReport = {
+  step: UsageStep,
+  columns: Array<string>,
+  projects: Array<UsageProject>,
+  sessions: Array<UsageSession>,
+  cells: Array<UsageCell>,
+  models: Array<UsageModel>,
+  model_cells: Array<UsageModelCell>,
+  hours: Array<UsageHour>,
+};
+
+export type UsageSession = {
+  id: string,
+  project: number,
+  title: string,
+};
+
+export type UsageStep = "hour" | "day" | "week" | "month";
 
 export type VapidKey = {
   public_key: string | null,

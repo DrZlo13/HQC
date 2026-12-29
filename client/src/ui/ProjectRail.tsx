@@ -5,7 +5,7 @@ import type { Project, ProjectSort } from '../proto';
 import { ProjectGlyph, projectName, tileBackground } from './Appearance';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
 import { useSubscription } from './hooks';
-import { IconArchive, IconCheck, IconCross, IconPlus, IconReorder, IconSearch, IconSettings, IconStar } from './icons';
+import { IconArchive, IconCheck, IconCross, IconPlus, IconReorder, IconSearch, IconSettings, IconStar, IconUsage } from './icons';
 import { SESSION_DRAG, draggedSession, dropSession, newProject, prefetchOn, projectMenu } from './SessionList';
 import { moveTo, reopenedSession } from './sessions';
 
@@ -124,8 +124,9 @@ export function RailRun({ rate, quiet }: { rate: number; quiet?: boolean }) {
  *  (its magnifier, or ⌘K / Ctrl+K) finds projects by name, archived ones too: with the names
  *  on (the Compact look) the field takes the place of "HQC" and the list shrinks to
  *  the matches; with tiles the bar opens 290 px wide over the column, with the names.
- *  `settings`: Settings are open, their button is marked and no project is. */
-export function ProjectRail({ app, settings = false }: { app: AppState; settings?: boolean }) {
+ *  `settings`: Settings are open, their button is marked and no project is. `usage`: the usage
+ *  page is open, its button is marked. */
+export function ProjectRail({ app, settings = false, usage = false }: { app: AppState; settings?: boolean; usage?: boolean }) {
   useSubscription((fn) => app.onChange(fn), [app]);
   const [error, setError] = useState<string | null>(null);
   const names = app.lookName() === 'compact';
@@ -392,7 +393,7 @@ export function ProjectRail({ app, settings = false }: { app: AppState; settings
   const logo = <img src="/hqc-mark-small.svg" alt={names ? '' : 'HQC'} width="38" height="38" />;
 
   // "+ project" and the order menu, or Done and Cancel: under the tiles; with the project names
-  // on, in the bottom row with the settings and the avatar.
+  // on, in the bottom row with the usage page, the settings and the avatar.
   const actions = order ? (
     <>
       <button type="button" class="rail-btn rail-done" aria-label="Done" title="Save the order" onClick={done}>
@@ -560,6 +561,15 @@ export function ProjectRail({ app, settings = false }: { app: AppState; settings
       {inPlace && hint}
       <div class="rail-foot">
         {names && actions}
+        <a
+          class={`rail-btn ${usage ? 'is-current' : ''}`}
+          href="#/usage"
+          aria-label="Usage"
+          aria-current={usage ? 'page' : undefined}
+          title="Usage"
+        >
+          <IconUsage size={18} />
+        </a>
         <a
           class={`rail-btn ${settings ? 'is-current' : ''}`}
           href="#/settings"

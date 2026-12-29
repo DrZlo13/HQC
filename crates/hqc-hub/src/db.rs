@@ -3364,6 +3364,25 @@ pub enum InsertedIn {
 /// Appends `e` to its session inside the caller's transaction: the next `seq` and the row, which
 /// the caller makes final by committing. Clients and side effects are told by the caller after
 /// the commit ([`crate::events::after_store`]).
+///
+/// With the row, the agent's working time (`session_work`, what `GET /api/usage` reports),
+/// measured between the events a turn is made of (`event_of_a_turn` in SQL): `user.message` and
+/// `peer.message` other than quiet ones (`quiet`, or a `reaction` sent without a turn),
+/// `agent.message`, `agent.thinking`, `tool.call`, `tool.result`, `usage`, `status`,
+/// `approval.request`, `approval.response`, `approval.cancel`, `clarify.request`,
+/// `clarify.response`, `clarify.cancel`, and `system task_notification`. Other events (a live
+/// card's `script_call`, an `approval.handover`, ...) are skipped, as the new event and as the
+/// previous one.
+///
+/// The time since the session's previous such event (at the highest lower `seq`) is booked to
+/// the UTC hour of the new event's `ts`. It counts when the previous event is the session's own
+/// (not one a fork copied), older by `ts` and not an `approval.request` or a `clarify.request`
+/// (the agent waits for the owner). After a `usage` or a `status idle` the turn is over, and it
+/// counts only up to 2 hours to a `system task_notification` (the agent's background work
+/// ended); after any other up to 15 minutes (a longer silence is a crashed turn or a sleeping
+/// machine). A session with no agent (`runtime = 'none'`: a room, a worker's service session)
+/// has none, and a duplicate adds nothing. The migration that made the table filled it by the
+/// same rule.
 pub async fn insert_event_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     e: &NewEvent,
@@ -3372,10 +3391,10 @@ pub async fn insert_event_in(
     // the list, which sorts by `updated_at`: a card that calls every few seconds would pin it to
     // the top.
     let quiet = e.kind == "system" && e.payload["code"] == crate::events::SCRIPT_CALL;
-    let Some(seq): Option<i64> = sqlx::query_scalar(
+    let Some((seq, has_agent)): Option<(i64, bool)> = sqlx::query_as(
         "UPDATE sessions SET last_seq = last_seq + 1,
              updated_at = CASE WHEN $2 THEN updated_at ELSE now() END
-         WHERE id = $1 RETURNING last_seq",
+         WHERE id = $1 RETURNING last_seq, runtime <> 'none'",
     )
     .bind(e.session_id)
     .bind(quiet)
@@ -3384,9 +3403,36 @@ pub async fn insert_event_in(
     else {
         return Ok(InsertedIn::UnknownSession);
     };
+    // One statement: its parts see the events as they were before it, so the newest row of the
+    // session is the previous event.
     let row = sqlx::query_as::<_, EventRow>(&format!(
-        "INSERT INTO events ({EVENT_COLS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         ON CONFLICT (event_id) DO NOTHING RETURNING {EVENT_COLS}"
+        "WITH added AS (
+             INSERT INTO events ({EVENT_COLS})
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             ON CONFLICT (event_id) DO NOTHING RETURNING {EVENT_COLS}
+         ), work AS (
+             INSERT INTO session_work (session_id, hour, ms)
+             SELECT a.session_id, date_trunc('hour', a.ts, 'UTC'),
+                    (EXTRACT(EPOCH FROM a.ts - p.ts) * 1000)::bigint
+             FROM added a
+             CROSS JOIN LATERAL (
+                 SELECT ts, type, payload, origin_id FROM events
+                 WHERE session_id = a.session_id AND seq < a.seq
+                   AND event_of_a_turn(type, payload)
+                 ORDER BY seq DESC LIMIT 1
+             ) AS p
+             WHERE $12 AND event_of_a_turn(a.type, a.payload)
+               AND p.origin_id IS NULL
+               AND p.ts < a.ts
+               AND p.type NOT IN ('approval.request', 'clarify.request')
+               AND CASE WHEN p.type = 'usage'
+                             OR (p.type = 'status' AND p.payload ->> 'state' = 'idle')
+                        THEN a.type = 'system' AND a.ts - p.ts <= interval '2 hours'
+                        ELSE a.ts - p.ts <= interval '15 minutes'
+                   END
+             ON CONFLICT (session_id, hour) DO UPDATE SET ms = session_work.ms + excluded.ms
+         )
+         SELECT {EVENT_COLS} FROM added"
     ))
     .bind(e.event_id)
     .bind(e.session_id)
@@ -3399,6 +3445,7 @@ pub async fn insert_event_in(
     .bind(&e.client_op_id)
     .bind(&e.delivery)
     .bind(e.delivered_at)
+    .bind(has_agent)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(match row {

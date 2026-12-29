@@ -339,6 +339,7 @@ impl TestHub {
             mcp: hqc_hub::config::McpConfig {
                 key: Some([7u8; 32]),
             },
+            prices_url: None,
         };
         configure(&mut config);
         std::fs::create_dir_all(&config.artifacts.dir).unwrap();

@@ -223,6 +223,7 @@ export const CANCEL_LABELS: Record<CancelReason, string> = {
   worker_restart: 'worker restarted',
   archived: 'session archived',
   withdrawn: 'withdrawn',
+  message: 'you sent a message instead',
   unknown: 'cancelled',
 };
 

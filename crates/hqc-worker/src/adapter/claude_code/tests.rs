@@ -21,6 +21,7 @@ use super::engine::{
     args_preview, grant_rules, next_cron_fire, record_event_id, resurrected_cron_jobs, Action,
     Core, COMMAND_TEXT_LIMIT, CONVERSATION_CLEARED, CONVERSATION_CLEARED_TEXT,
     OPTION_PREVIEW_LIMIT, OPTION_PREVIEW_TRUNCATED, PROMPT_INJECTION_TEXT,
+    QUESTION_ANSWERED_BY_MESSAGE, QUESTION_NOT_SHOWN,
 };
 use super::process::{CommandSpec, OsSpawner, Sig};
 use super::scripted::ScriptedClaude;
@@ -270,6 +271,7 @@ impl Harness {
                 approval: None,
                 quiet: false,
                 moved: false,
+                answers_question: false,
             })
             .await
             .unwrap();
@@ -1992,6 +1994,7 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             approval: None,
             quiet: false,
             moved: false,
+            answers_question: false,
         })
         .await
         .unwrap();
@@ -2034,6 +2037,7 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             approval: None,
             quiet: false,
             moved: false,
+            answers_question: false,
         })
         .await
         .is_err());
@@ -2071,6 +2075,7 @@ async fn stop_escalates_to_sigterm_when_sigint_does_not_end_the_turn() {
             approval: None,
             quiet: false,
             moved: false,
+            answers_question: false,
         })
         .await
         .unwrap();
@@ -2152,6 +2157,7 @@ fn another_input(h: &Harness, event_id: Uuid) -> SessionInput {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     }
 }
 
@@ -2358,6 +2364,7 @@ async fn start_the_turn(h: &mut Harness) {
             approval: None,
             quiet: false,
             moved: false,
+            answers_question: false,
         })
         .await
         .unwrap();
@@ -4007,6 +4014,7 @@ fn deny_is_the_tabs_no() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     });
     core.on_line(&can_use_tool_line(&fx, "r1", None));
     let w = writes(&core.answer_approval("r1", "deny", None).unwrap());
@@ -4908,6 +4916,7 @@ async fn image_attachments_are_image_blocks() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     };
     let a = core.input_with_images(&input, images);
     assert!(
@@ -4940,6 +4949,7 @@ fn held_text_is_not_final_before_a_tool_call() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     });
     core.on_line(&echo(&Uuid::new_v4().to_string(), "x"));
     let u1 = Uuid::new_v4();
@@ -4998,6 +5008,7 @@ fn nul_never_reaches_an_event() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     });
     let lines = [
         json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta",
@@ -5220,6 +5231,7 @@ async fn takeover_records_are_registered_as_own() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     })
     .await
     .unwrap();
@@ -6731,6 +6743,7 @@ fn written(core: &mut Core, sid: Uuid, text: &str) -> Uuid {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     });
     input
 }
@@ -8764,6 +8777,7 @@ fn a_goal_behind_a_dropped_text_is_still_sent() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     };
     assert_eq!(goal_shape(core.input(&input)), ["goal:met"]);
     assert!(core.on_exit().is_empty(), "nothing left behind");
@@ -8841,6 +8855,7 @@ fn user_input(sid: Uuid, text: &str) -> SessionInput {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     }
 }
 
@@ -8936,6 +8951,187 @@ fn trace(actions: &[Action], names: &[(Uuid, &str)]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// What the owner typed, as the hub marks it (SPEC §5.3 `answers_question`).
+fn owner_input(sid: Uuid, text: &str) -> SessionInput {
+    SessionInput {
+        answers_question: true,
+        ..user_input(sid, text)
+    }
+}
+
+/// What the agent reads as the result of the denied request `request_id`, among `written`.
+fn denial_of<'a>(written: &'a [Value], request_id: &str) -> Option<&'a str> {
+    written
+        .iter()
+        .filter(|w| w["type"] == "control_response")
+        .map(|w| &w["response"])
+        .find(|r| r["request_id"] == request_id && r["response"]["behavior"] == "deny")
+        .and_then(|r| r["response"]["message"].as_str())
+}
+
+fn question_shown(actions: &[Action]) -> bool {
+    events(&emitted(actions.to_vec()))
+        .iter()
+        .any(|e| matches!(e.kind, EventKind::ClarifyRequest { .. }))
+}
+
+/// SPEC 0.399: a message of the owner in the CLI's queue when the agent's question comes. The
+/// CLI hands it over with the result of that very call, so the question is denied at once, with
+/// no card; the agent's next question, the message taken, is a card.
+#[test]
+fn a_question_that_comes_after_a_message_is_not_shown() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let line = line_uuid(
+        &core
+            .inject_with_images(&owner_input(sid, "at home, at four"), vec![])
+            .expect("a turn runs"),
+    );
+    core.on_line(&lifecycle(&line, "queued"));
+    let a = core.on_line(&ask_line("q1"));
+    assert!(!question_shown(&a));
+    assert_eq!(denial_of(&writes(&a), "q1"), Some(QUESTION_NOT_SHOWN));
+    assert!(core.answer_clarify("q1", &BTreeMap::new(), None).is_err());
+
+    core.on_line(&echo(&line, "at home, at four"));
+    core.on_line(&lifecycle(&line, "started"));
+    let a = core.on_line(&ask_line("q2"));
+    assert!(question_shown(&a));
+    assert!(writes(&a).is_empty());
+}
+
+/// SPEC 0.399: only a message that answers it takes a question's card away: not a reaction or
+/// another session's message, not a slash command, not a message its owner is taking back, and
+/// not for a subagent, which gets no message of the owner.
+#[test]
+fn a_question_is_shown_when_no_message_answers_it() {
+    let sid = Uuid::now_v7();
+    let asked = |setup: &dyn Fn(&mut Core), line: &str| {
+        let mut core = Core::new(sid);
+        started(&mut core, sid);
+        setup(&mut core);
+        question_shown(&core.on_line(line))
+    };
+    let main = ask_line("q");
+    assert!(asked(&|_| {}, &main));
+    assert!(asked(
+        &|c| {
+            c.inject_with_images(&user_input(sid, "> done"), vec![])
+                .expect("a turn runs");
+        },
+        &main
+    ));
+    assert!(asked(
+        &|c| {
+            c.inject_with_images(&owner_input(sid, " /compact"), vec![])
+                .expect("a turn runs");
+        },
+        &main
+    ));
+    assert!(asked(
+        &|c| {
+            let input = owner_input(sid, "wait");
+            c.inject_with_images(&input, vec![]).expect("a turn runs");
+            c.withdraw(input.event_id).expect("the message waits");
+        },
+        &main
+    ));
+    let mut of_subagent: Value = serde_json::from_str(&main).unwrap();
+    of_subagent["request"]["agent_id"] = json!("a1");
+    assert!(asked(
+        &|c| {
+            c.inject_with_images(&owner_input(sid, "wait"), vec![])
+                .expect("a turn runs");
+        },
+        &of_subagent.to_string()
+    ));
+}
+
+/// SPEC 0.399: a message of the owner closes the card of the open question. It is written before
+/// the denial: the CLI takes it with the denied call's result, not a step later.
+#[test]
+fn a_message_closes_the_open_question() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    core.on_line(&ask_line("q1"));
+    let a = core
+        .inject_with_images(&owner_input(sid, "at four"), vec![])
+        .expect("a question does not hold it");
+    let w = writes(&a);
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert_eq!(w[0]["message"]["content"], "at four");
+    assert_eq!(denial_of(&w[1..], "q1"), Some(QUESTION_ANSWERED_BY_MESSAGE));
+    assert_eq!(
+        cancels(&a),
+        [("clarify", "q1".to_string(), CancelReason::Message)]
+    );
+    assert!(core.answer_clarify("q1", &BTreeMap::new(), None).is_err());
+}
+
+/// SPEC 0.399: a reaction or another session's message goes to the CLI at once too, so that the
+/// agent gets it with the answer, but the card stays; nothing is written with priority now.
+#[test]
+fn another_input_leaves_the_question_open() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    core.on_line(&ask_line("q1"));
+    let a = core
+        .inject_with_images(&user_input(sid, "> done"), vec![])
+        .expect("a question does not hold it");
+    assert_eq!(writes(&a).len(), 1);
+    assert!(cancels(&a).is_empty());
+    assert!(!core.can_inject_now());
+    assert!(core
+        .inject_now_with_images(&owner_input(sid, "now"), vec![])
+        .is_none());
+    let answers = BTreeMap::from([("1".to_string(), ClarifyAnswer::One("A".into()))]);
+    assert!(core.answer_clarify("q1", &answers, None).is_ok());
+}
+
+/// A permission request, an MCP server's request and a subagent's question hold every input, as
+/// before SPEC 0.399, also beside a question of the main agent.
+#[test]
+fn another_open_request_still_holds_a_message() {
+    let fx = fixture!("permission-allow");
+    let sid = Uuid::now_v7();
+    let mut of_subagent: Value = serde_json::from_str(&ask_line("q2")).unwrap();
+    of_subagent["request"]["agent_id"] = json!("a1");
+    for held_by in [
+        can_use_tool_line(&fx, "r1", None),
+        elicitation("e1", json!({})),
+        of_subagent.to_string(),
+    ] {
+        let mut core = Core::new(sid);
+        started(&mut core, sid);
+        core.on_line(&ask_line("q1"));
+        core.on_line(&held_by);
+        assert!(!core.can_inject(), "{held_by}");
+        assert!(core
+            .inject_with_images(&owner_input(sid, "at four"), vec![])
+            .is_none());
+    }
+}
+
+/// SPEC 0.399: a question in a turn the CLI started by itself (after a background task): the
+/// worker has no turn of its own and gives the message as one, which closes the card too.
+#[test]
+fn a_message_closes_the_question_of_the_clis_own_turn() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    core.on_line(&ask_line("q1"));
+    let a = core.input(&owner_input(sid, "at four"));
+    let w = writes(&a);
+    assert_eq!(w[0]["message"]["content"], "at four");
+    assert_eq!(denial_of(&w[1..], "q1"), Some(QUESTION_ANSWERED_BY_MESSAGE));
+    assert_eq!(
+        cancels(&a),
+        [("clarify", "q1".to_string(), CancelReason::Message)]
+    );
 }
 
 /// Each message written gets a fresh v4 `uuid`, not its `event_id`: a line with a uuid the
@@ -10886,6 +11082,7 @@ async fn task_lists_after_input(
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     })
     .await
     .unwrap();
@@ -13076,6 +13273,7 @@ async fn after_clear_the_process_writes_the_new_transcript() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     };
     a.input(&input("x")).await.unwrap();
     let mut titles = Vec::new();
@@ -13171,6 +13369,7 @@ async fn a_cleared_folder_is_marked_until_init() {
         approval: None,
         quiet: false,
         moved: false,
+        answers_question: false,
     })
     .await
     .unwrap();
@@ -13380,6 +13579,7 @@ async fn a_title_written_during_a_turn_is_reported_before_its_end() {
             approval: None,
             quiet: false,
             moved: false,
+            answers_question: false,
         })
         .await
         .unwrap();

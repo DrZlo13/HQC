@@ -166,6 +166,7 @@ async fn live_mcode_turn_asks_and_answers_over_acp() {
             approval: None,
             quiet: false,
             moved: false,
+            answers_question: false,
         })
         .await
         .unwrap();

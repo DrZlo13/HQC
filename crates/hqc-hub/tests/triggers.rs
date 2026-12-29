@@ -212,6 +212,7 @@ async fn run_inputs(w: &mut FakeWorker, sid: &str) -> (Value, Value) {
         assert_eq!(f["payload"]["session_id"], sid, "{f}");
         assert!(f["payload"]["trigger_id"].is_string(), "{f}");
         assert!(f["payload"].get("human").is_none(), "{f}");
+        assert!(f["payload"].get("answers_question").is_none(), "{f}");
     }
     assert_eq!(clear["payload"]["text"], "/clear");
     (clear, message)

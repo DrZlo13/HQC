@@ -7,6 +7,7 @@
     "text": "Run the tests again",
     "artifact_ids": [],
     "peer_prefix": [],
-    "human": true
+    "human": true,
+    "answers_question": true
   }
 }

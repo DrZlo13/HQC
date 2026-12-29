@@ -2070,26 +2070,31 @@ impl Session {
                 id,
                 request_id,
                 event_id,
-            } => match self.input_now(event_id).await {
-                Ok(Some(sent_now)) => self.link.reply(
-                    &id,
-                    WorkerFrame::Result(RequestResult {
-                        request_id,
-                        body: ResultBody::InputNow(InputNowResult { sent_now }),
-                    }),
-                ),
-                Ok(None) => self.link.reply(
-                    &id,
-                    not_now("no turn takes input now, or the agent waits for an answer"),
-                ),
-                Err(e) => {
-                    tracing::warn!(session_id = %self.id, %event_id, "input_now failed: {e:#}");
-                    self.link.reply(
+            } => {
+                match self.input_now(event_id).await {
+                    Ok(Some(sent_now)) => self.link.reply(
                         &id,
-                        wire_error(error_code::INTERNAL, format!("{e:#}"), false),
-                    );
+                        WorkerFrame::Result(RequestResult {
+                            request_id,
+                            body: ResultBody::InputNow(InputNowResult { sent_now }),
+                        }),
+                    ),
+                    Ok(None) => self.link.reply(
+                        &id,
+                        not_now("no turn takes input now, or the agent waits for an answer"),
+                    ),
+                    Err(e) => {
+                        tracing::warn!(session_id = %self.id, %event_id, "input_now failed: {e:#}");
+                        self.link.reply(
+                            &id,
+                            wire_error(error_code::INTERNAL, format!("{e:#}"), false),
+                        );
+                    }
                 }
-            },
+                // A question of the agent that came while the message was out of the runtime
+                // refuses it at once, not in the turn: the message answers the question.
+                self.pump().await;
+            }
             Cmd::Kill { id } => {
                 // Queued inputs stay `pending` in the hub and come again after `hello`.
                 self.queue.clear();
@@ -2989,8 +2994,8 @@ impl Session {
     /// owner's reaction without a turn, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
     /// the turn, and the inputs behind it still join; so is one that waits for a move
     /// ([`Session::waits_for_move`]). The turn takes nothing if its own input
-    /// is an `hqc_ask` (its result is the answer to its sender) or the runtime asks something
-    /// now.
+    /// is an `hqc_ask` (its result is the answer to its sender) or the runtime cannot take input
+    /// now ([`Adapter::can_inject`]: a request other than the main agent's question is open).
     /// False: nothing goes, what waits waits for the end of the turn.
     async fn inject_next(&mut self) -> bool {
         if self.turn.as_ref().is_some_and(|t| {
@@ -3123,8 +3128,9 @@ impl Session {
 
     /// `session.input_now` (SPEC 0.219): the owner sends input `event_id`, which has not
     /// reached the agent, into the running turn at once. `Some(true)`: written with priority
-    /// now; `Some(false)`: nothing to do, the agent took it already or the turn ended
-    /// meanwhile (the input waits as before); `None`: the turn cannot take input now (none
+    /// now; `Some(false)`: nothing to do, the agent took it already, the turn ended
+    /// meanwhile (the input waits as before) or a question of the agent came meanwhile (the
+    /// input is written as usual and answers it); `None`: the turn cannot take input now (none
     /// runs, the runtime asks for an answer, the turn answers an `hqc_ask`), or
     /// the input is no person's plain message (a slash command, one of another
     /// session, a quiet one that goes into the history without a turn), or this input is the
@@ -3157,7 +3163,7 @@ impl Session {
                     .as_ref()
                     .is_some_and(|p| p.mode != PeerMode::Send)
             })
-            && self.adapter.can_inject();
+            && self.adapter.can_inject_now();
         if let Some(i) = self.queue.iter().position(|q| q.input.event_id == event_id) {
             if !turn_takes || self.queue[i].quiet || !may(&self.queue[i].input) {
                 return Ok(None);
@@ -3194,7 +3200,8 @@ impl Session {
         Ok(match self.write_into_turn(q, true).await {
             Injected::Written => Some(true),
             Injected::Failed => Some(false),
-            // The turn ended while the message was out: it runs next, from the head.
+            // The turn ended while the message was out, or a question of the agent came: it
+            // goes next, from the head.
             Injected::Waits(q) => {
                 self.queue.push_front(*q);
                 Some(false)

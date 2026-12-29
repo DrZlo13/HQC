@@ -364,11 +364,13 @@ fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInpu
             }),
         quiet: false,
         moved: payload.get("moved").is_some(),
+        answers_question: false,
         peer,
     };
     frame.human = payload.get("human") == Some(&Value::Bool(true))
         && frame.peer.is_none()
         && !frame.is_hub_run();
+    frame.answers_question = frame.human && payload.get("reaction").is_none();
     frame
 }
 

@@ -98,6 +98,12 @@ struct State {
     /// What [`Adapter::can_inject`] answers; false by default, as for a runtime that takes
     /// no input during a turn.
     injectable: bool,
+    /// [`Adapter::can_inject_now`] answers false whatever `injectable` says (Claude Code with a
+    /// question open); false by default.
+    not_now: bool,
+    /// The next `withdraw_input` sets [`State::not_now`]: a question comes while the input is
+    /// out of the runtime.
+    question_at_withdraw: bool,
     /// What [`Adapter::runs_own_turn`] answers; false by default.
     own_turn: bool,
     /// [`Adapter::own_turn_takes_input`] answers false (ACP without `steer`); true by default.
@@ -152,6 +158,17 @@ impl FakeAdapters {
     /// Claude Code does while it asks nothing.
     pub fn set_injectable(&self, injectable: bool) {
         self.lock().injectable = injectable;
+    }
+
+    /// Whether the agents take no input at once from now on, as Claude Code with a question
+    /// open.
+    pub fn set_not_now(&self, not_now: bool) {
+        self.lock().not_now = not_now;
+    }
+
+    /// A question of the agent comes at the next `withdraw_input`, as [`FakeAdapters::set_not_now`].
+    pub fn ask_at_withdraw(&self) {
+        self.lock().question_at_withdraw = true;
     }
 
     /// Whether the agents run a turn they started by themselves from now on, as Claude Code
@@ -462,6 +479,10 @@ impl Adapter for FakeAdapter {
         self.shared.lock().injectable
     }
 
+    fn can_inject_now(&self) -> bool {
+        self.can_inject() && !self.shared.lock().not_now
+    }
+
     fn runs_own_turn(&self) -> bool {
         self.shared.lock().own_turn
     }
@@ -498,7 +519,7 @@ impl Adapter for FakeAdapter {
         input: &SessionInput,
         files: &[InboxFile],
     ) -> anyhow::Result<bool> {
-        if !self.can_inject() {
+        if !self.can_inject_now() {
             return Ok(false);
         }
         self.shared
@@ -517,7 +538,11 @@ impl Adapter for FakeAdapter {
             session_id: self.session_id,
             event_id,
         });
-        Ok(!self.shared.lock().withdraw_refused)
+        let mut shared = self.shared.lock();
+        if std::mem::take(&mut shared.question_at_withdraw) {
+            shared.not_now = true;
+        }
+        Ok(!shared.withdraw_refused)
     }
 
     async fn stop(&mut self) -> anyhow::Result<()> {

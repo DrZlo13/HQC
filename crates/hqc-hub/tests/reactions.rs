@@ -115,6 +115,8 @@ async fn a_reaction_is_stored_when_it_is_valid_and_refused_when_it_is_not() {
     assert_eq!(stored["human"], true);
     assert_eq!(stored["text"], "> the second half\n\n👍");
     let si = w.expect("session.input").await;
+    // It answers no question of the agent (SPEC 0.399).
+    assert!(si["payload"].get("answers_question").is_none(), "{si}");
     w.reply(
         &si["id"],
         "ack",

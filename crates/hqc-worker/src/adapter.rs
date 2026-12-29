@@ -281,10 +281,16 @@ pub trait Adapter: Send {
         anyhow::bail!("this runtime cannot take input without a turn")
     }
     /// Whether an input that may join (a person's input or a `send` of another session, SPEC
-    /// §17.2) can go into the running turn now (Claude Code: a turn runs and no permission
-    /// request or question is open). By default never: input waits for the end of the turn.
+    /// §17.2) can go into the running turn now (Claude Code: a turn runs and nothing is open
+    /// but questions of the main agent, which the owner's message answers). By default never:
+    /// input waits for the end of the turn.
     fn can_inject(&self) -> bool {
         false
+    }
+    /// Whether [`Adapter::inject_now_with`] can write input now. By default as
+    /// [`Adapter::can_inject`]; Claude Code takes none at once while a question is open.
+    fn can_inject_now(&self) -> bool {
+        self.can_inject()
     }
     /// Whether the runtime runs a turn it started by itself, with no input of ours (Claude
     /// Code: from `system/init` after a background task's end until its `result`, which ends
@@ -314,7 +320,8 @@ pub trait Adapter: Send {
     }
     /// [`Adapter::inject_with`] for input that must not wait for the call the agent is in
     /// (SPEC 0.219; Claude Code: `priority: "now"`, which moves the running Bash, MCP call or
-    /// subagent to the background and takes the line into the same turn at once).
+    /// subagent to the background and takes the line into the same turn at once). `Ok(false)`:
+    /// nothing written, [`Adapter::can_inject_now`] no longer holds.
     async fn inject_now_with(
         &mut self,
         input: &SessionInput,

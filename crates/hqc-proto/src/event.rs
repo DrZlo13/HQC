@@ -274,6 +274,9 @@ pub enum CancelReason {
     /// The runtime withdrew its request (Claude Code: `control_cancel_request`, since SPEC
     /// 0.180).
     Withdrawn,
+    /// The owner sent a message while the agent's question was open: the message answers it
+    /// (since SPEC 0.399).
+    Message,
     #[serde(other)]
     Unknown,
 }
@@ -2324,6 +2327,7 @@ mod tests {
             (CancelReason::WorkerRestart, "worker_restart"),
             (CancelReason::Archived, "archived"),
             (CancelReason::Withdrawn, "withdrawn"),
+            (CancelReason::Message, "message"),
         ];
         for (r, n) in reasons {
             assert_eq!(serde_json::to_value(r).unwrap(), n);

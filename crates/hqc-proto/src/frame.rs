@@ -2630,6 +2630,11 @@ pub struct SessionInput {
     /// the new folder, so while a move of the session waits the worker holds it (§5.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
+    /// The owner wrote this message, and it is no reaction (since SPEC 0.399): the agent's own
+    /// question does not hold it, the message answers the question (§17.2). Unlike `human`, true
+    /// also with buffered `send` messages in front.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_question: bool,
 }
 
 impl SessionInput {

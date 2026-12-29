@@ -3822,6 +3822,71 @@ async fn send_now_writes_the_input_into_the_turn_with_priority_now() {
     w.stop().await;
 }
 
+// SPEC 0.399: Send now of an input the runtime holds while a question of the agent is open is
+// `error not_now`, and the input stays where it is, not taken back from the runtime.
+#[tokio::test]
+async fn send_now_leaves_an_input_in_the_runtime_while_a_question_is_open() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    adapters.set_not_now(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+    c.frame("session.input", input(sid, b, "> done")).await;
+    adapters
+        .wait_for("B in the turn", has_call(inject_call(sid, b)))
+        .await;
+    c.frame("session.input_now", input_ref("n-1", sid, b)).await;
+    assert_eq!(c.expect("error").await["payload"]["code"], "not_now");
+    assert!(
+        !adapters
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::InjectNow { .. } | FakeCall::Withdraw { .. })),
+        "{:?}",
+        adapters.calls()
+    );
+    w.stop().await;
+}
+
+// SPEC 0.399: a question of the agent comes while Send now has the message out of the runtime:
+// the message is written again as an ordinary one, which answers the question, instead of waiting
+// in the worker's queue for the answer.
+#[tokio::test]
+async fn send_now_crossed_by_a_question_writes_the_message_again() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+    c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("B in the turn", has_call(inject_call(sid, b)))
+        .await;
+    adapters.ask_at_withdraw();
+    c.frame("session.input_now", input_ref("n-1", sid, b)).await;
+    assert_eq!(
+        c.expect("result").await["payload"],
+        json!({"request_id": "n-1", "sent_now": false})
+    );
+    adapters
+        .wait_for("B in the turn again", |calls: &[FakeCall]| {
+            calls.iter().filter(|c| **c == inject_call(sid, b)).count() == 2
+        })
+        .await;
+    w.stop().await;
+}
+
 // SPEC 0.219: what is no person's plain message (a slash command, a message of another session)
 // waits for the end of the turn however Send now is asked: `error not_now`, and it stays queued.
 #[tokio::test]

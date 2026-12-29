@@ -1780,6 +1780,10 @@ impl Adapter for ClaudeCodeAdapter {
         self.running().is_ok_and(|p| lock(&p.core).can_inject())
     }
 
+    fn can_inject_now(&self) -> bool {
+        self.running().is_ok_and(|p| lock(&p.core).can_inject_now())
+    }
+
     fn runs_own_turn(&self) -> bool {
         self.running().is_ok_and(|p| lock(&p.core).runs_own_turn())
     }

@@ -9,6 +9,7 @@ import type {
   SessionState,
   SystemNote,
 } from '../proto';
+import { toolLabel } from './feed';
 
 /** Button captions by `canonical` (SPEC §10.1); an unknown canonical keeps the agent's label. */
 export const CANONICAL_LABELS: Record<Exclude<ApprovalCanonical, 'unknown'>, string> = {
@@ -326,18 +327,21 @@ export function retryLabel(r: ApiRetry): string {
   return `Retrying ${r.attempt}/${r.max_retries} (${why})${next}`;
 }
 
-/** What the agent waits on, in the main agent's row instead of "Working" (SPEC §17.1). */
+/** What the agent waits on or writes, in the main agent's row instead of "Working" (SPEC §17.1). */
 export function activityLabel(a: Activity): string {
   switch (a.kind) {
     case 'retrying':
       return retryLabel(a);
     case 'compacting':
       return 'Compacting the conversation…';
-    case 'thinking': {
+    case 'thinking':
+    case 'writing': {
+      const what =
+        a.kind === 'thinking' ? 'Thinking' : `Writing ${a.tool === 'Bash' ? 'a command' : a.tool === 'Write' ? 'a file' : toolLabel(a.tool)}`;
       // Two decimals from 1k up: the count runs up (`useRunUp`), and whole thousands would
       // hold still for seconds. 0: before the first estimate.
       const n = a.estimated_tokens;
-      return n ? `Thinking · ${n < 1000 ? n : `${(n / 1000).toFixed(2)}k`} tokens` : 'Thinking';
+      return n ? `${what} · ${n < 1000 ? n : `${(n / 1000).toFixed(2)}k`} tokens` : what;
     }
   }
 }

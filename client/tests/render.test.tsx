@@ -4326,6 +4326,13 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
     expect(line({ kind: "thinking", estimated_tokens: 12340 })).toBe("Main agent: Thinking · 12.34k tokens");
     expect(line({ kind: "thinking", estimated_tokens: 840 })).toBe("Main agent: Thinking · 840 tokens");
     expect(line({ kind: "thinking", estimated_tokens: 0 })).toBe("Main agent: Thinking");
+    // SPEC 0.400: a call that takes long to write.
+    expect(line({ kind: "writing", tool: "Bash", estimated_tokens: 1240 })).toBe("Main agent: Writing a command · 1.24k tokens");
+    expect(line({ kind: "writing", tool: "Write", estimated_tokens: 900 })).toBe("Main agent: Writing a file · 900 tokens");
+    expect(line({ kind: "writing", tool: "Edit", estimated_tokens: 800 })).toBe("Main agent: Writing Edit · 800 tokens");
+    expect(line({ kind: "writing", tool: "mcp__hqc__hqc_send", estimated_tokens: 150 })).toBe(
+      "Main agent: Writing hqc_send (hqc) · 150 tokens",
+    );
     // A running command keeps its own line; an approval waited for keeps its own.
     const t = new Timeline();
     t.apply(call(1, "b", "Bash", { command: "sleep 30" }));
@@ -4398,6 +4405,15 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
       wait(1000);
       draw(thinking(900));
       expect(text()).toBe("Thinking · 900 tokens");
+      // The size of a call being written runs up the same way.
+      draw(undefined);
+      wait(2000);
+      const writing = (n: number): Activity => ({ kind: "writing", tool: "Bash", estimated_tokens: n });
+      draw(writing(100));
+      wait(2000);
+      draw(writing(300));
+      wait(1000);
+      expect(text()).toBe("Writing a command · 200 tokens");
     } finally {
       render(null, root);
       vi.useRealTimers();

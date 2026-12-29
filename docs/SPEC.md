@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.399, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.400, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2066,14 +2066,17 @@ MCP calls (worker → hub → worker):
   session's `foreground_calls` (§6), and drops it when the agent stops, its worker restarts or
   the session is deleted; it keeps at most 64 unique ids of 1 to 128 bytes without whitespace
   or control characters, in the worker's order, and drops the rest (§20).
-  `activity` (since 0.179) — what the agent waits on now, while no output of the model comes
-  (Claude Code: §8.1): `{kind: retrying, attempt, max_retries, retry_delay_ms, error_status?}`
+  `activity` (since 0.179) — what the agent waits on now, while no output of the model comes, or
+  (since 0.400) writes that the feed does not show yet (Claude Code: §8.1): `{kind: retrying, attempt, max_retries, retry_delay_ms, error_status?}`
   — a request to the model API failed and is retried after `retry_delay_ms` (`error_status`
   absent: the attempt got no response); `{kind: compacting}` — the runtime compacts the
   context; `{kind: thinking, estimated_tokens}` — the model thinks, about that many tokens into
-  its thinking block, since 0.395 with 0 from the request on, before the first estimate; a kind the hub does not know reads as none (a newer worker's), and the
-  rest of the frame still reads. Absent — none, and like `subagents` every report says it; the worker
-  sends a `session.state` whenever it changes, a new thinking estimate at most once per 2 s.
+  its thinking block, since 0.395 with 0 from the request on, before the first estimate; since 0.400
+  `{kind: writing, tool, estimated_tokens}` — the model has been writing a call of `tool` for 2 s or
+  more, about that many tokens of its input so far; a kind the hub does not know reads as none (a
+  newer worker's), and the rest of the frame still reads. Absent — none, and like `subagents` every
+  report says it; the worker sends a `session.state` whenever it changes, a new estimate at most
+  once per 2 s.
   The hub keeps it in memory, not in the database, as the session's `activity` (§6), and drops
   it when an event ends the turn, the turn times out or is lost (§17.3), the agent stops, its
   worker disconnects or says `hello` again, and when the session or its project is deleted.
@@ -4778,10 +4781,10 @@ up and once down), `starting` (the session is on the new worker, its agent start
 agent has started on the new worker, and a failed one when the client ends it (`DELETE
 /api/sessions/{id}/move`, §6) or the hub restarts. `session.summary` carries it too (§6), so
 every client follows the move; a client that does not know a `step` takes it for no move.
-`activity` (since 0.179): what the agent waits on now (`retrying`, `compacting`, `thinking`),
-from `session.state` (§5.4), kept in the hub's memory; absent — none. The chat's main agent
-row (§17.1) shows it in place of "Working" and (since 0.233) of "Input queued"; a client ignores a
-`kind` it does not know.
+`activity` (since 0.179): what the agent waits on now (`retrying`, `compacting`, `thinking`) or
+writes (since 0.400 `writing`), from `session.state` (§5.4), kept in the hub's memory; absent —
+none. The chat's main agent row (§17.1) shows it in place of "Working" and (since 0.233) of "Input
+queued"; a client ignores a `kind` it does not know.
 `agent_cwd` (since 0.267): where the agent works now when it is not the session's work
 directory, from `session.state` (§5.4), kept in the hub's memory; absent — the work directory.
 The chat header above shows it as the session's folder.
@@ -7344,7 +7347,14 @@ then the worker's own `SSH_AUTH_SOCK` (only in an environment with
 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` with `task_tools` (since 0.223; since 0.329 also with the
 start's `task_tools`) and
 `CLAUDE_CODE_DISABLE_ARTIFACT=1` always (since 0.268) and `DISABLE_TELEMETRY=1` always (since
-0.398, also in every other `claude` the worker runs: the title, the sign-in, `--version`, `--help`);
+0.398, also in every other `claude` the worker runs: the title, the sign-in, `--version`, `--help`)
+and, unless the worker's own environment or the session's `env` sets it,
+`CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1`, never with a `provider` (since 0.400: the input
+of a call comes as the model writes it; without it the API holds a field of the input back until it
+is whole. The CLI then adds `eager_input_streaming` to each tool of a request, which another
+endpoint may refuse: `0` in the environment's `env` turns it off for a gateway that does. Claude
+Code itself turns it on only at Anthropic's own address, by a feature flag of its server, which it
+does not load without telemetry);
 `HQC_*` never, except `HQC_SECRETS`: a session that may have secrets (since 0.147, §14
 `session_secrets`) gets an ssh-agent of its own in any environment, empty when nothing is to be
 loaded, with its environment's `ssh_keys` and the keys kept for its workspace, so
@@ -8009,8 +8019,11 @@ retry went through) and at its `content_block_start` of a thinking block: the fi
 about half a second into the block. It ends at the main agent's `content_block_start` of any other
 block or `content_block_stop` (text or a call is being written, a thinking block ends), at its
 `assistant` line and at `result`; a `status` with `permissionMode`, the deltas of a block and `ping`
-leave it, as do a subagent's lines. A later `api_retry`, `compacting` or `thinking_tokens` replaces
-it. `api_retry` was read in the CLI's code, not checked live; `compacting` and its `null` are from a
+leave it, as do a subagent's lines. Since 0.400 a main agent's `input_json_delta` that comes 2 s or
+more after the `content_block_start` of its `tool_use` block → `writing` with the block's `name` and
+the input so far at four characters a token, a new estimate at most once per 2 s; most calls are
+written faster, and their row would only flash. The block's `content_block_stop` ends it. A later
+`api_retry`, `compacting` or `thinking_tokens` replaces it. `api_retry` was read in the CLI's code, not checked live; `compacting` and its `null` are from a
 recorded `/compact` of 2.1.308, the order of `requesting`, `message_start`, a thinking block and its
 estimates from recorded turns of 2.1.354.
 Since 0.267 the worker reports where the agent's process works as `session.state.agent_cwd`
@@ -11257,7 +11270,10 @@ whole seconds and left out when it is 0 —, "Compacting the conversation…", "
 tokens" — since 0.227 a count that runs up to each new estimate, as in the VS Code tab: from the
 number shown, linearly, over the time since the estimate before it (0.3–3 s), redrawn every
 100 ms, a smaller one (a new thinking block) shown at once; since 0.395 "Thinking" alone while the
-count is 0, from which the first estimate runs up —; a waiting
+count is 0, from which the first estimate runs up —; since 0.400 "Writing a command · 1.24k tokens"
+for a shell command being written, "Writing a file · 900 tokens" for `Write`, "Writing Edit · 800
+tokens" for another tool, named as the feed names it, the count running up as the thinking's; a
+waiting
 `hqc_ask` is "Waiting for a reply from <session>"), `queued` — "Main agent:
 Input queued"; since 0.233, when the session has an `activity`, that activity in its place, the
 row drawn as a running one (Claude Code echoes an input, which opens its turn, only after the
@@ -12001,6 +12017,7 @@ is not asked, does not see the question or the answer, and does not work on it.
   | a worker event of type `user.message`, `approval.response`, `clarify.response`, `peer.message`, (since 0.169) `schedules.live`, (since 0.232) `side.question` (§4: only the hub writes them) | forbidden in any session | `error invalid_frame` |
   | a worker event in its service session (§10.2) | only `system` with `code: worker_log` | `error invalid_frame` |
   | `session.state.foreground_calls` (§5.4, since 0.125) | 64 unique ids of 1–128 bytes without whitespace or control characters | the rest of the list is dropped |
+  | `session.state.activity.tool` (§5.4, since 0.400) | 200 characters | cut |
   | a worker event in an archived session (§17.4) | only one that ends a turn: the final `agent.message`, `status idle`/`error` | `ack` without `seq` |
   | `fs.stat`, `fs.list_dirs`, `workspace.list_candidates`, `permissions.inspect` (since 0.52), `workspace.inspect` and `workspace.delete` (since 0.58) from the API (§5.3, §6) | 4 at once per worker | `429 worker_busy`, no frame goes to the worker |
   | a clone (§5.3, since 0.58, T45) | `url` up to 2048 bytes by `check_clone_url`, `branch` up to 255 by `check_branch`; `clone_timeout` (default 600 s) on the worker | `400 invalid_url` / `invalid_branch`; the worker kills `git` and removes the folder, `failed` |
@@ -12134,6 +12151,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.399 → 0.400 (the row says that the agent writes a call)
+Owner's report: the agent's text was finished and the row said "Working" for 38 s, as if it hung; it
+was writing a command of 10 KB. §5.4, §6, §8.1, §17.1: a call the model writes for 2 s or more is the
+activity `writing`, and the row says "Writing a command · 1.24k tokens". §8.1: the worker sets
+`CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1` in a session without a provider: without it a
+command of 3.8 KB came whole after 9 s of nothing (Opus 5.6, Claude Code 2.1.354), with it in pieces
+as it is written. §20: the hub keeps 200 characters of the tool's name. Worker, hub, client; a hub
+before 0.400 takes the activity for none.
+
 ### 0.398 → 0.399 (a message answers the agent's question)
 Owner's report: "while the agent writes the question card I manage to answer with text", and the
 message stayed `queued` under the card. Claude Code hands a waiting message over with the result of

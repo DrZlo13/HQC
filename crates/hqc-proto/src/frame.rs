@@ -100,6 +100,9 @@ pub enum Activity {
     /// The model thinks, `estimated_tokens` so far by the runtime's estimate; 0 before the
     /// first one, from the request on.
     Thinking { estimated_tokens: u64 },
+    /// The model writes a call of `tool`, `estimated_tokens` of its input so far by the
+    /// worker's estimate.
+    Writing { tool: String, estimated_tokens: u64 },
     /// A kind this hub does not know (a newer worker's): the rest of `session.state` still
     /// reads, and clients show none.
     #[serde(other)]

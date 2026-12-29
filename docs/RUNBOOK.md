@@ -1164,7 +1164,9 @@ api_key = "..."                             # stays on this machine; sent only t
   too) goes to the provider's one model; the session's title is still made with Haiku on the
   subscription; the chat header shows the provider, not a cost.
 - A session without a provider runs as before: an `ANTHROPIC_BASE_URL` of the worker's own
-  environment or of an environment's `env` (a gateway of yours) passes unchanged.
+  environment or of an environment's `env` (a gateway of yours) passes unchanged. A gateway that
+  answers 400 for the tools' `eager_input_streaming` (since SPEC 0.400) needs
+  `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING = "0"` in the same `env`.
 - On macOS a provider on the local network needs Local Network access for the worker: System
   Settings → Privacy & Security → Local Network → `hqc-worker` on. Without it the CLI fails with
   `API Error: No internet route … (EHOSTUNREACH)`. A rebuilt `hqc-worker` may need it turned on

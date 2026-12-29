@@ -153,6 +153,8 @@ impl LiveText {
 
 /// Over this, a subscription mid-answer gets only the deltas after it, as before.
 const MAX_LIVE_TEXT: usize = 512 * 1024;
+/// The characters of [`Activity::Writing`](hqc_proto::frame::Activity)'s `tool` kept (SPEC §20).
+const MAX_ACTIVITY_TOOL: usize = 200;
 
 impl Deref for AppState {
     type Target = Inner;
@@ -549,11 +551,22 @@ impl AppState {
     /// The session's activity as its worker reported it in `session.state`; none drops it. In
     /// memory: a worker that comes back reports it again.
     pub fn set_activity(&self, session_id: Uuid, activity: Option<hqc_proto::frame::Activity>) {
+        use hqc_proto::frame::Activity;
         let mut all = self.activity.lock().unwrap();
-        // A kind this hub does not know (a newer worker's) is none to its clients.
-        match activity.filter(|a| *a != hqc_proto::frame::Activity::Unknown) {
+        match activity {
+            // A kind this hub does not know (a newer worker's) is none to its clients.
+            None | Some(Activity::Unknown) => all.remove(&session_id),
+            Some(Activity::Writing {
+                tool,
+                estimated_tokens,
+            }) => all.insert(
+                session_id,
+                Activity::Writing {
+                    tool: tool.chars().take(MAX_ACTIVITY_TOOL).collect(),
+                    estimated_tokens,
+                },
+            ),
             Some(a) => all.insert(session_id, a),
-            None => all.remove(&session_id),
         };
     }
 

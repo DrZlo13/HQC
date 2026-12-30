@@ -966,7 +966,7 @@ async fn the_first_input_of_a_fork_tells_its_agent_it_is_a_copy() {
 }
 
 /// SPEC §6: a slash command first in a fork goes as typed, and a failed first input does not
-/// count: the next input carries the note.
+/// count: the next input carries the note. A file path is no command: it carries the note itself.
 #[tokio::test]
 async fn a_command_or_a_failed_input_leaves_the_note_to_the_next_input() {
     let hub = TestHub::start().await;
@@ -984,6 +984,12 @@ async fn a_command_or_a_failed_input_leaves_the_note_to_the_next_input() {
     assert_eq!(sent_text(&hub, &mut w, &f, "/compact").await, "/compact");
     let text = sent_text(&hub, &mut w, &f, "Go on.").await;
     assert!(text.as_str().unwrap().starts_with(note), "{text}");
+
+    let f = fork(&hub, &sid, &m2).await;
+    ack_start(&mut w, &f).await;
+    let text = sent_text(&hub, &mut w, &f, "/Users/me/part.stl").await;
+    assert!(text.as_str().unwrap().starts_with(note), "{text}");
+    assert_eq!(sent_text(&hub, &mut w, &f, "Go on.").await, "Go on.");
 
     let f = fork(&hub, &sid, &m2).await;
     ack_start(&mut w, &f).await;

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.401, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.402, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -1483,8 +1483,8 @@ MCP calls (worker → hub → worker):
   worker writes the input into the agent's history without a turn, as a quiet line of the owner's
   Stop (§8.1), and acks it `quiet`; absent when false (any other reaction, input or runtime). Such
   an input carries no `peer_prefix`: the buffered `send` messages wait for the next input, which
-  starts a turn to read them in. Since 0.316 neither does an input
-  whose text starts with `/` (§7.1): text in front of a slash command makes it a plain message.
+  starts a turn to read them in. Since 0.316 neither does a slash command (§7.1, §17.2): text in
+  front of it makes it a plain message.
   A worker older than 0.303 ignores the
   field and runs a turn on it. Another session's reaction (`peer.message` of mode `reaction`, since
   0.311, §7.1) is never sent quiet: it waits in the send buffer (`peer_prefix`) for every runtime.
@@ -3935,7 +3935,7 @@ session is Idle (not paused, waiting or queued: there another input reaches the 
 resume note, a card's turn or the queue, and writes the cache anyway), Claude Code's, not a room,
 not held by VS Code, and not on a provider, the composer has a button "Compact and send" right
 before Send, on a computer and on a phone. It shows only while there is something to send and
-sending is allowed, and not for a text that starts with `/` (a command). The chat re-renders once
+sending is allowed, and not for a slash command (§17.2). The chat re-renders once
 the cache ends, so the button comes up without other activity. Quote moves left of it (4 px from
 it) while it stands in the row; in a phone's column it stands right over Send — attach, Compact
 and send, Send, so the column is 100 px high (132 with the key; with voice input the microphone
@@ -6251,7 +6251,7 @@ Queues (two different ones):
   with it: its entry in `peer_prefix` has its `event_id` and `artifact_ids` (§5.3). When the hub sends an input it marks the buffered
   messages not carried by another input still `pending` as carried by this one and puts them
   in its `peer_prefix`, oldest first; the input's `ack` removes them from the buffer (their
-  events keep no `delivery`; since 0.54, T51, they get `delivered_at`), a send that arrives meanwhile waits for the next input. Since 0.316 an input whose text starts with `/` (a slash command) does not carry the buffer either: text in front of the command would make it a plain message, so the buffer waits for the next input. The
+  events keep no `delivery`; since 0.54, T51, they get `delivered_at`), a send that arrives meanwhile waits for the next input. Since 0.316 a slash command (§17.2) does not carry the buffer either: text in front of the command would make it a plain message, so the buffer waits for the next input. The
   input queue takes `wake_on_send` as it is when the message is sent; there is no API to set
   it yet. Since 0.55 (T52) it is on by default and on every existing session, so a send wakes
   its target (2026-11-01: sends to idle sessions waited until the user typed there); the buffer
@@ -7427,6 +7427,10 @@ or not, so a repository made after the first file came (the agent's `git init` w
 `image/png|jpeg|gif|webp`, up to 5 MB) also go into the stream-json user message: `content` is
 an array of a text block and blocks `{type: image, source: {type: base64, media_type, data}}`
 (Messages API format; **[verify]** on a live CLI, fixture `crates/hqc-worker/fixtures/inbox`).
+Since 0.402 a text without images that starts with a file path (§17.2) and is written while a turn
+runs is such an array too, a text block and a blank text block (`"\n"`): the CLI keeps a line whose
+last text starts with `/`, a command or not, out of a running turn until its end, and takes this
+one at its next step (2.1.354).
 An artifact the hub does not serve (`401`, `403`, `404`, `410`): the input is rejected with
 `error {internal, retryable: false}` (on the hub: `input_rejected`); network and disk errors:
 `retryable: true`; whatever was partly downloaded is deleted.
@@ -11308,8 +11312,11 @@ Input from the input queue (§7.1) that arrives during a turn waits for the fina
 and starts the next turn; one turn per item, in `seq` order. Since 0.70 a Claude Code turn
 takes a person's input as the VS Code tab does: while a turn runs, the worker writes the first
 waiting input that may join into it. A person's input may join when it has no `peer` and no
-`schedule_id` (a run of a schedule, §16), its `text` does not start with `/` after leading
-whitespace (a slash command; since 0.71). Since 0.174 a `send` of another session may join too, and
+`schedule_id` (a run of a schedule, §16), and is no slash command (since 0.71): its `text`,
+after leading whitespace, does not start with `/` and a name up to the next whitespace. Since
+0.402 a name with a `/` in it is a file path and no command (`/Users/me/part.stl`,
+`/src/main.rs:12`), except one that ends in `:` and a word that starts with a letter
+(`/apps/web:deploy`, a skill of a subfolder in Claude Code). Since 0.174 a `send` of another session may join too, and
 since 0.302 an `hqc_ask` under the same rules: a `peer` of mode `send` or `ask` with no
 `schedule_id` (until 0.336 also not capped below the session's own mode, T39); it goes in with
 its peer header like any input of another session (§7.1; an ask has the header of one that joined, which
@@ -11380,7 +11387,7 @@ in `event_id` order, the hub's creation order. The agent knows them next time an
 them now. Each is acked `quiet` when the runtime has taken it, and acked `quiet` again when the hub
 resends it. A slash command among them fails, not retryable ("cancelled by Stop"): it runs or it
 does not, it is no text for the history (what decides is the text the runtime gets: a message of
-another session whose text starts with a path carries a header first and is no command).
+another session whose text starts with `/` carries a header first and is no command).
 From 0.241 to 0.334 an input with a cap below `allow_all` (T39, T40) failed there too ("dropped
 at Stop"), with a quiet note of the worker's in its place. Until the
 stopped turn ends nothing new goes into it, and what comes after the Stop is never marked: it waits,
@@ -12154,6 +12161,18 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.401 → 0.402 (a message that starts with a file path is no slash command)
+Owner's report: two messages with only a file path (`/Users/…/Body3.stl`) and the plain message
+after them stayed `queued` while the agent worked. The worker took every text that starts with `/`
+for a slash command, which waits for the end of the turn and holds the person's inputs behind it,
+and the client offered no "Send now" on it. §17.2 now says what a slash command is, and the hub, the
+worker and the client all go by it: a path joins the running turn, carries the buffered messages
+and the notes in front of an input (§5.3), goes into the history at a Stop, answers the agent's
+question and has "Send now" and "Compact and send". §8.1: Claude Code itself keeps a text that
+starts with `/` out of a running turn, so the worker writes a path into one with a blank text block
+after it. A path of one part (`/tmp`) still counts as a command, and a command whose own name has a
+`/` in it and no such `:` (an MCP server's prompt may be named so) as a path.
+
 ### 0.400 → 0.401 (a sign-in's verdict)
 §5.3 `claude.login_code`: a sign-in that went through could be reported as failed, when the CLI said
 so and ended between two looks of the worker at it. A line that is no code (a code cut short, a

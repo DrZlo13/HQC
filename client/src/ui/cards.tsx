@@ -36,6 +36,7 @@ import {
   groupDuration,
   groupState,
   isRecord,
+  isSlashCommand,
   mergeTaskEffects,
   relativePaths,
   resultLine,
@@ -1237,7 +1238,7 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
   // the turn now, unless it is a slash command, which the runtime takes only between turns, never
   // into a running one.
   const waiting = event.author.kind === 'user' && d === 'pending' && event.payload.human === true;
-  const sendable = waiting && !event.payload.text.trim().startsWith('/');
+  const sendable = waiting && !isSlashCommand(event.payload.text);
   const hasText = !!event.payload.text;
   const { lead, rest } = leadQuote(event.payload.text);
   // The owner's reactions to pieces of it and the agent's (SPEC 0.311).

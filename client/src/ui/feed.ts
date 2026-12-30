@@ -462,6 +462,14 @@ export function artifactPage(tool: string, r: EventOf<'tool.result'>['payload'] 
   return at.length === 1 ? at[0][1] : undefined;
 }
 
+/** Whether the runtime runs `text` as a slash command: `/` and a name up to the first whitespace.
+ *  A name with a `/` in it is a file path (`/Users/me/part.stl`, `/src/main.rs:12`), except
+ *  `apps/web:deploy`, as Claude Code names a skill of a subfolder. */
+export function isSlashCommand(text: string): boolean {
+  const name = /^\s*\/(\S*)/.exec(text)?.[1];
+  return name !== undefined && (!name.includes('/') || /:\p{L}[^:]*$/u.test(name));
+}
+
 /** Whether a background task's text is one line, which its line shows whole. */
 export function taskOneLine(text: string): boolean {
   return !text.trim().includes('\n');

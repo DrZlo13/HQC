@@ -516,6 +516,20 @@ pub struct SkillRequest {
     pub project_ids: Option<Vec<Uuid>>,
 }
 
+/// `POST /api/skills/from_artifact` (SPEC 0.405): the skill or the agent in an artifact of the
+/// owner. `name` is the name it has there; another one is refused, so the card that asks the
+/// owner about an agent's call names what the call replaces. A skill that has no name there
+/// (`SKILL.md` at the top without one) takes `name`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct SkillFromArtifact {
+    pub artifact_id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub kind: crate::skills::SkillKind,
+}
+
 /// One header of a server, as the owner gives it; the value is write-only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

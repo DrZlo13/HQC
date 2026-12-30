@@ -176,6 +176,7 @@ pub fn router(app: AppState) -> Router {
                 .post(skills::upload)
                 .layer(axum::extract::DefaultBodyLimit::max(skills::BODY_LIMIT)),
         )
+        .route("/api/skills/from_artifact", post(skills::from_artifact))
         .route(
             "/api/skills/{id}",
             axum::routing::patch(skills::update).delete(skills::delete),

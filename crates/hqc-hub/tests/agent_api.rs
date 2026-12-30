@@ -618,6 +618,136 @@ async fn some_changes_ask_in_every_mode() {
     hub.finish().await;
 }
 
+/// A file as `hqc_attach` leaves it on the hub: an artifact of the owner. Its id.
+async fn attached(hub: &TestHub, name: &str, bytes: Vec<u8>) -> Value {
+    let (s, v) = hub.upload(name, "", bytes, None).await;
+    assert_eq!(s, 201, "{v}");
+    v["id"].clone()
+}
+
+fn bench_zip(text: &str) -> Vec<u8> {
+    let md = format!("---\nname: bench\ndescription: Bench it.\n---\n{text}\n");
+    zip_of(&[("bench/SKILL.md", &md), ("bench/scripts/run.sh", "echo\n")])
+}
+
+const FROM_ARTIFACT: &str = "/api/skills/from_artifact";
+
+/// SPEC 0.405: an agent gives the hub a skill, or an agent definition, from a file it attached.
+/// The owner is asked in every mode, on a card that names it; a skill of that name gets the new
+/// content and keeps its projects.
+#[tokio::test]
+async fn a_skill_from_an_attached_file_is_stored_once_the_owner_allows_it() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    set_mode(&hub, &a.sid, "allow_all").await;
+    let args = json!({"artifact_id": attached(&hub, "v1.zip", bench_zip("one")).await,
+                      "name": "bench"});
+    let (s, old) = hub.post(FROM_ARTIFACT, args).await;
+    assert_eq!(s, 201, "{old}");
+    assert_eq!(old["files"], 2, "{old}");
+    let path = format!("/api/skills/{}", old["id"].as_str().unwrap());
+    let (s, v) = hub.patch(&path, json!({"all_projects": false})).await;
+    assert_eq!(s, 200, "{v}");
+
+    let body = json!({"artifact_id": attached(&hub, "v2.zip", bench_zip("two")).await,
+                      "name": "bench"});
+    let r1 = rid();
+    let f = api(&mut a, &r1, post(FROM_ARTIFACT, body.clone())).await;
+    assert_eq!(f["type"], "ack", "{f}");
+    let events = hub.events(&a.sid).await;
+    let card = &of_type(&events, "approval.request")[0]["payload"];
+    let shown: Value = serde_json::from_str(card["args_preview"].as_str().unwrap()).unwrap();
+    assert_eq!(shown, body, "{card}");
+    let (_, l) = hub.get("/api/skills").await;
+    assert_eq!(l["skills"][0]["sha256"], old["sha256"], "not yet: {l}");
+    let r = answer(&hub, &mut a, &r1, "once").await["result"].clone();
+    assert_eq!(r["status"], 200, "{r}");
+    assert_eq!(r["body"]["id"], old["id"], "{r}");
+    assert_eq!(r["body"]["all_projects"], false, "{r}");
+    assert_ne!(r["body"]["sha256"], old["sha256"], "{r}");
+
+    let md = "---\nname: scout\ndescription: Looks around.\n---\nLook.\n";
+    let body = json!({"artifact_id": attached(&hub, "scout.md", md.into()).await,
+                      "name": "scout", "kind": "agent"});
+    let r2 = rid();
+    let f = api(&mut a, &r2, post(FROM_ARTIFACT, body)).await;
+    assert_eq!(f["type"], "ack", "{f}");
+    let r = answer(&hub, &mut a, &r2, "once").await["result"].clone();
+    assert_eq!(r["status"], 201, "{r}");
+    assert_eq!(
+        (&r["body"]["kind"], &r["body"]["name"]),
+        (&json!("agent"), &json!("scout")),
+        "{r}"
+    );
+    hub.finish().await;
+}
+
+/// What the hub would not store is the agent's error at once, with no card: a file that is no
+/// skill or too large, a skill under another name than the card would show, another owner's
+/// artifact.
+#[tokio::test]
+async fn a_skill_that_cannot_be_stored_gets_no_card() {
+    let hub = agent_hub().await;
+    let mut a = agent(&hub).await;
+    let bench = attached(&hub, "bench.zip", bench_zip("one")).await;
+    let hooks = "---\nname: bench\nhooks: {}\n---\n";
+    let hooks = attached(&hub, "hooks.zip", zip_of(&[("SKILL.md", hooks)])).await;
+    let text = attached(&hub, "notes.txt", b"notes".to_vec()).await;
+    let theirs = attached(&hub, "theirs.zip", bench_zip("theirs")).await;
+    let other = Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, 'o@example.com', 'O')")
+        .bind(other)
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE artifacts SET owner_id = $2 WHERE id = $1")
+        .bind(theirs.as_str().unwrap().parse::<Uuid>().unwrap())
+        .bind(other)
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    // Refused by the size on record: the file itself is small and would pass.
+    let big = attached(&hub, "big.zip", bench_zip("big")).await;
+    sqlx::query("UPDATE artifacts SET size = 8 * 1024 * 1024 + 1 WHERE id = $1")
+        .bind(big.as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    for (body, why) in [
+        (json!({"artifact_id": bench, "name": "harmless"}), "bench"),
+        (
+            json!({"artifact_id": big, "name": "bench"}),
+            "at most 8 MiB",
+        ),
+        (json!({"artifact_id": bench}), "name"),
+        (json!({"artifact_id": hooks, "name": "bench"}), "hooks"),
+        (json!({"artifact_id": text, "name": "notes"}), "not a zip"),
+        (
+            json!({"artifact_id": text, "name": "notes", "kind": "agent"}),
+            "notes.txt",
+        ),
+        (
+            json!({"artifact_id": theirs, "name": "bench"}),
+            "no such artifact",
+        ),
+        (
+            json!({"artifact_id": Uuid::now_v7(), "name": "bench"}),
+            "no such artifact",
+        ),
+    ] {
+        let (code, m) = refused(&api(&mut a, &rid(), post(FROM_ARTIFACT, body.clone())).await);
+        assert_eq!(code, "invalid_args", "{body}: {m}");
+        assert!(
+            m.contains(why) && m.contains("the user was not asked"),
+            "{body}: {m}"
+        );
+    }
+    assert_eq!(open_api_requests(&hub).await, 0);
+    let (_, l) = hub.get("/api/skills").await;
+    assert_eq!(l["skills"], json!([]), "{l}");
+    hub.finish().await;
+}
+
 /// A schedule of the agent's session at 09:00 every day: the path of its `PATCH`.
 async fn a_schedule(hub: &TestHub, a: &Agent) -> String {
     let (s, v) = hub

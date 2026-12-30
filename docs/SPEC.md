@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.404, 2026-12-30. Status: the architecture agreed after six reviews and a survey of
+Version 0.405, 2026-12-30. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2609,6 +2609,11 @@ the rest is marked "later"):
   projects kept), a new one is `201` for all projects; a skill and an agent may have the same
   name, and at most 100 agents (`409 too_many_agents`) are kept next to the 100 skills. Hub
   migration `0073_skill_agents` (column `kind`, the unique key becomes owner, kind, name).
+  `POST /api/skills/from_artifact` (since 0.405) {artifact_id, name, kind?} (unknown fields:
+  `422`) takes the same from an artifact of the owner (§12): the `.zip` of a skill or, with
+  `kind: agent`, an agent's Markdown file, checked, stored and answered as an upload. `name` is
+  the name the skill or the agent has there; another one, or no such artifact, is `400`. A skill
+  that has no name there (`SKILL.md` at the top without one) takes `name`. An agent uses it with `hqc_api` (§7), which sends JSON only, on a file it gave `hqc_attach`.
   The client shows the section "Skills" in Settings (upload a folder or a `.zip`, the list with
   each skill's description, size, files and `allowed-tools`, the projects, delete) and the skills
   a project gets in its settings; since 0.315 also the section "Agents" (upload a `.md`, the list
@@ -6143,7 +6148,8 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
   `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
   `DELETE /api/mcp/servers/{id}` (a `PATCH` may change `url`), `POST` and `DELETE
-  /api/mcp/servers/{id}/sign_in`, `POST /api/mcp/probe`; `PATCH` and `DELETE /api/skills/{id}`;
+  /api/mcp/servers/{id}/sign_in`, `POST /api/mcp/probe`; `PATCH` and `DELETE /api/skills/{id}`,
+  (since 0.405) `POST /api/skills/from_artifact`;
   `POST /api/providers`, `POST /api/providers/probe`, `PATCH` and `DELETE /api/providers/{id}`.
   Any other route is refused, `unavailable`, naming the method and path: what has a tool of its
   own (`/input` and `/side_question`, a new session, room or schedule, a trigger's disarming and
@@ -6155,7 +6161,9 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   most one open (`unavailable`). Since 0.396 a call its route would refuse for the body gets no
   card: before the owner is asked the hub reads the body as the route does (its type, its fields,
   a missing body) and, for `PATCH /api/schedules/{id}`, checks the change on the owner's schedule
-  (that it is there, the `cron`, zone and time, the limit); the agent gets `invalid_args` or
+  (that it is there, the `cron`, zone and time, the limit) and, for `POST
+  /api/skills/from_artifact`, the artifact as the route does (the owner's, a skill or an agent
+  the hub takes, under the `name` the card shows); the agent gets `invalid_args` or
   `limit_exceeded` with the reason and that the user was not asked, and nothing is made; the hub's
   log has the code alone, as the reason may quote a value of the body. A refusal for another
   reason (a session that is gone, a state the route does not take) comes after "Run". A change
@@ -11970,8 +11978,10 @@ is not asked, does not see the question or the answer, and does not work on it.
   for those tools while it is active, which a hub could do anyway by answering the card (§2.1).
   Its `hooks` would run shell commands outside all of that, so the hub refuses, at upload, a
   skill with a `hooks` key in the frontmatter of any of its `SKILL.md` files (any case, quoted
-  or not), as a check against an accident: the owner uploads the skill, and a compromised hub
-  needs no hook to run code through an agent (§2.1). The worker writes the plugin's manifest
+  or not), as a check against an accident: the owner uploads the skill or (since 0.405) allows
+  an agent's upload on a card that shows its name and artifact, not its files or
+  `allowed-tools`, and a compromised hub needs no hook to run code through an agent (§2.1). The
+  worker writes the plugin's manifest
   itself and the skill's files only under `skills/<name>/` and (since 0.315) `agents/<name>.md`
   of its own folder, so what the hub gives cannot add a plugin's hooks, MCP servers or commands;
   it unpacks only relative paths without `..`, no links, with the limits of §6, and checks the
@@ -12184,6 +12194,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.404 → 0.405 (an agent updates a skill)
+Owner's question: why an agent cannot update a skill it has rewritten. With `hqc_api` it could
+change a skill's projects and delete it, but not upload it: `POST /api/skills` is multipart and
+the tool sends JSON, so the agent attached a `.zip` and the owner uploaded it in Settings by hand.
+§6: `POST /api/skills/from_artifact` takes a skill, or an agent, from an artifact of the owner,
+which `hqc_attach` makes. §7: an agent may call it with `hqc_api`; the owner is asked in every
+mode, on a card with the skill's name, and the archive is checked before the card. Hub and the
+tool's description, no migration.
+
 ### 0.403 → 0.404 (one turn without tokens does not hide what a model's cost was paid for)
 Owner's report: the usage page's "Cost by kind of tokens" for All time had 71% of the cost under
 "Other". It was all of one model's: a few of its turns, 0.02% of its cost, had a cost and no tokens,

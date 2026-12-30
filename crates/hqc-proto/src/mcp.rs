@@ -1064,6 +1064,9 @@ pub const TOOLS: &[Tool] = &[
             - MCP servers, skills and model providers: POST /api/mcp/servers, /api/mcp/probe, \
             /api/providers, /api/providers/probe; PATCH, DELETE /api/mcp/servers/{id}, \
             /api/skills/{id}, /api/providers/{id}; POST, DELETE /api/mcp/servers/{id}/sign_in\n\
+            - POST /api/skills/from_artifact {artifact_id, name, kind?}: adds or replaces a skill \
+            from a file you gave hqc_attach, its folder as a .zip (kind `agent`: an agent, its \
+            .md); `name` as in the file\n\
             Any other route is refused, with its method and path: a message to a session, a new \
             session, room or schedule have tools of their own (hqc_send, hqc_spawn, hqc_room, \
             hqc_schedule); answering a request, a secret and a live card's button are the \

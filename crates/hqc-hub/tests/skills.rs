@@ -4,8 +4,6 @@
 
 mod common;
 
-use std::io::Write;
-
 use common::*;
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -47,16 +45,6 @@ async fn upload_folder(hub: &TestHub, skill_md: &str, name: &str) -> (u16, Value
         ("file", ".DS_Store", b"junk".to_vec()),
     ];
     upload(hub, &parts, Some(name)).await
-}
-
-fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
-    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let o = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
-    for (p, c) in files {
-        z.start_file(*p, o).unwrap();
-        z.write_all(c.as_bytes()).unwrap();
-    }
-    z.finish().unwrap().into_inner()
 }
 
 async fn fetch(hub: &TestHub, token: &str, sha: &str) -> (u16, Vec<u8>) {

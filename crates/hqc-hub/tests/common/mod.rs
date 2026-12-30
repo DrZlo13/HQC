@@ -34,6 +34,17 @@ use uuid::Uuid;
 
 pub const WAIT: Duration = Duration::from_secs(5);
 
+/// A `.zip` of `files` (path, content), as a skill is uploaded.
+pub fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+    for (p, c) in files {
+        z.start_file(*p, o).unwrap();
+        std::io::Write::write_all(&mut z, c.as_bytes()).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
 pub fn db_url() -> String {
     std::env::var("HQC_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgresql://localhost/hqc_test".into())

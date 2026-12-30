@@ -436,10 +436,10 @@ struct ScheduleArgs {
     timezone: Option<String>,
     #[serde(default)]
     catch_up: bool,
-    /// Alone: the schedules this session made or that send into it (SPEC 0.394).
+    /// Alone: the schedules this session made or that send into it (SPEC 0.403).
     #[serde(default)]
     list: bool,
-    /// Alone: delete this schedule, one this session made (SPEC 0.394).
+    /// Alone: delete this schedule, one this session made (SPEC 0.403).
     delete: Option<String>,
 }
 

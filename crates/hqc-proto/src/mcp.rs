@@ -1475,7 +1475,7 @@ mod tests {
         assert!(tool(TRIGGER).is_some() && tool(TRIGGER_MEMORY).is_some());
     }
 
-    /// SPEC 0.394: `hqc_schedule` creates, lists (`list: true`) or deletes (`delete`), so no
+    /// SPEC 0.403: `hqc_schedule` creates, lists (`list: true`) or deletes (`delete`), so no
     /// argument is required; the hub checks which one the call is.
     #[test]
     fn hqc_schedule_schema() {

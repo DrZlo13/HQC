@@ -808,7 +808,7 @@ async fn schedules_live_follows_the_schedules_of_the_session() {
     hub.finish().await;
 }
 
-/// SPEC 0.394: `hqc_schedule` lists the schedules the calling session made or that send into
+/// SPEC 0.403: `hqc_schedule` lists the schedules the calling session made or that send into
 /// it, and deletes only one it made; the owner's schedules and another session's are refused.
 #[tokio::test]
 async fn an_agent_lists_and_deletes_its_own_schedules() {

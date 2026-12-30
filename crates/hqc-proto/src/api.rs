@@ -1424,7 +1424,8 @@ pub struct UsageModel {
     /// At API prices; absent for a model whose price is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
-    /// `cost_usd` by what it was paid for; absent when only the sum is known.
+    /// `cost_usd` by what it was paid for. A cost with no tokens or no price to split it by is left
+    /// out, so the parts may sum up to less; absent when nothing could be split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_parts: Option<CostParts>,
 }

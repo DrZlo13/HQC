@@ -268,6 +268,33 @@ async fn the_runtimes_own_cost_and_its_parts() {
     hub.finish().await;
 }
 
+/// A cost with no tokens to split it by is in its model's sum and not in its parts, which are the
+/// other turns'; a model with nothing but such a cost has no parts.
+#[tokio::test]
+async fn a_cost_without_tokens_is_left_out_of_the_parts() {
+    let hub = priced_hub().await;
+    let db = hub.app.db.clone();
+    let user = me(&hub).await;
+    let a = session(&db, user, "claude_code").await;
+    let b = session(&db, user, "claude_code").await;
+    let now = Utc::now();
+    let turn = payload("claude-opus-5-5", [1000, 100, 10000, 1000], Some(0.041));
+    usage(&db, a, now, turn).await;
+    let turn = payload("claude-opus-5-5", [0; 4], Some(3.72));
+    usage(&db, b, now, turn).await;
+    let turn = payload("claude-haiku-5-5", [0; 4], Some(0.5));
+    usage(&db, b, now, turn).await;
+
+    let r = report(&hub, "period=week&tz=UTC").await;
+    let opus = model(&r, "claude-opus-5-5");
+    close(&opus["cost_usd"], 3.761);
+    parts(opus, [0.01, 0.005, 0.01, 0.016]);
+    let haiku = model(&r, "claude-haiku-5-5");
+    close(&haiku["cost_usd"], 0.5);
+    assert!(haiku.get("cost_parts").is_none(), "{haiku}");
+    hub.finish().await;
+}
+
 /// The table's price for a model that is not Claude's and for a session on a model provider,
 /// whatever the runtime said it cost; none for a model the table does not have, whose tokens
 /// still make a cell.

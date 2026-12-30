@@ -2603,7 +2603,8 @@ export interface UsageModel {
   tokens: CostTokens;
   /** At API prices; absent for a model whose price is not known. */
   cost_usd?: number;
-  /** `cost_usd` by what it was paid for, in dollars; absent when only the sum is known. */
+  /** `cost_usd` by what it was paid for, in dollars. A cost with no tokens or no price to split it
+   *  by is left out, so the parts may sum up to less; absent when nothing could be split. */
   cost_parts?: CostTokens;
 }
 

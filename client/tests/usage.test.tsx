@@ -141,6 +141,21 @@ describe('usage arithmetic', () => {
     expect(kindShares(report.models, 'tokens').map((s) => s.name)).toEqual(['Cache read', 'Output', 'Input', 'Cache write']);
   });
 
+  it('puts only what a model has left over its parts under Other', () => {
+    const model = (cost_usd: number, input: number, output: number) => ({
+      tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 },
+      cost_usd,
+      cost_parts: { input, output, cache_read: 0, cache_write: 0 },
+    });
+    expect(kindShares([model(100, 30, 62.5), model(10, 4, 6)], 'cost').map((s) => [s.name, s.value])).toEqual([
+      ['Output', 68.5],
+      ['Input', 34],
+      ['Other', 7.5],
+    ]);
+    // 0.1 + 0.7 is less than 0.8 in floating point.
+    expect(kindShares([model(0.8, 0.1, 0.7)], 'cost').map((s) => s.name)).toEqual(['Output', 'Input']);
+  });
+
   it('sums more than seven days by calendar week, Monday first', () => {
     // Saturday Nov 28 to Monday Dec 7.
     const columns = Array.from({ length: 10 }, (_, i) => new Date(2026, 10, 28 + i).toISOString());

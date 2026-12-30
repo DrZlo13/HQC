@@ -429,19 +429,51 @@ pub(crate) async fn owner_timezone(app: &AppState, owner: Uuid) -> sqlx::Result<
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduleArgs {
-    session: String,
-    message: String,
+    session: Option<String>,
+    message: Option<String>,
     at: Option<String>,
     cron: Option<String>,
     timezone: Option<String>,
     #[serde(default)]
     catch_up: bool,
+    /// Alone: the schedules this session made or that send into it (SPEC 0.394).
+    #[serde(default)]
+    list: bool,
+    /// Alone: delete this schedule, one this session made (SPEC 0.394).
+    delete: Option<String>,
+}
+
+impl ScheduleArgs {
+    /// Anything but `list` and `delete` given.
+    fn creates(&self) -> bool {
+        self.session.is_some()
+            || self.message.is_some()
+            || self.at.is_some()
+            || self.cron.is_some()
+            || self.timezone.is_some()
+            || self.catch_up
+    }
 }
 
 /// `hqc_schedule(session, at|cron, message, timezone?, catch_up?)`: `{schedule_id, session,
-/// next_run, timezone}`. Once per `request_id`: the schedule's id is the call's.
+/// next_run, timezone}`. Once per `request_id`: the schedule's id is the call's. `list: true`
+/// alone lists, `delete` alone deletes ([`list_tool`], [`delete_tool`]).
 pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<Answer, McpError> {
     let a: ScheduleArgs = args(c.args.clone())?;
+    let invalid = |m: &str| McpError::new(error_code::INVALID_ARGS, m);
+    match (a.list, &a.delete) {
+        (true, Some(_)) => return Err(invalid("give list or delete, not both")),
+        (true, None) if a.creates() => return Err(invalid("list goes alone")),
+        (true, None) => return list_tool(app, caller).await,
+        (false, Some(_)) if a.creates() => return Err(invalid("delete goes alone")),
+        (false, Some(id)) => return delete_tool(app, caller, id).await,
+        (false, None) => {}
+    }
+    let (Some(session), Some(message)) = (a.session, a.message) else {
+        return Err(invalid(
+            "give session and message to schedule, list: true to list or delete to delete",
+        ));
+    };
     let id = crate::mcp::once_id(hqc_proto::mcp::SCHEDULE, caller.id, &c.request_id);
     let existing = row(app, id).await.map_err(internal)?;
     // The chain moves on as for a send (SPEC §7.1).
@@ -461,7 +493,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             )
         }
         None => {
-            let (t, to) = crate::peers::target(app, caller, &a.session).await?;
+            let (t, to) = crate::peers::target(app, caller, &session).await?;
             crate::peers::not_of_my_room(caller, &t, &to)?;
             crate::approver::not_an_approver(app, caller, &t, &to).await?;
             (t.id, to)
@@ -497,7 +529,7 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
             cron: a.cron,
             at,
             timezone,
-            message: a.message,
+            message,
             catch_up: a.catch_up,
         },
     )
@@ -509,6 +541,94 @@ pub async fn tool(app: &AppState, caller: &SessionRow, c: &McpCall) -> Result<An
         "next_run": r.next_run,
         "timezone": r.timezone,
     })))
+}
+
+/// The address of session `id`, `None` once it is gone.
+async fn address_of(app: &AppState, id: Uuid) -> Result<Option<String>, McpError> {
+    match db::session(&app.db, id).await.map_err(internal)? {
+        Some(s) => Ok(Some(
+            crate::peers::address(app, &s).await.map_err(internal)?,
+        )),
+        None => Ok(None),
+    }
+}
+
+/// `hqc_schedule(list: true)`: `{schedules}`, the owner's schedules this session made or that
+/// send into it, the next due first, finished ones last; `mine` marks the ones it made, which
+/// it may delete.
+async fn list_tool(app: &AppState, caller: &SessionRow) -> Result<Answer, McpError> {
+    let rows: Vec<ScheduleRow> = sqlx::query_as(
+        "SELECT * FROM scheduled_messages
+         WHERE owner_id = $1 AND (created_by = $2 OR session_id = $2)
+         ORDER BY next_run ASC NULLS LAST, created_at",
+    )
+    .bind(caller.owner_id)
+    .bind(caller.id)
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let mut v = json!({
+            "schedule_id": r.id,
+            "session": address_of(app, r.session_id).await?,
+            "message": r.message,
+            "timezone": r.timezone,
+            "enabled": r.enabled,
+            "next_run": r.next_run,
+            "last_run": r.last_run,
+            "mine": r.created_by == Some(caller.id),
+        });
+        if let Some(c) = &r.cron {
+            v["cron"] = json!(c);
+        }
+        if let Some(at) = r.at {
+            v["at"] = json!(at);
+        }
+        out.push(v);
+    }
+    Ok(Answer::Now(json!({ "schedules": out })))
+}
+
+/// `hqc_schedule(delete: id)`: `{schedule_id, deleted: true}`. Only a schedule this session made
+/// (`created_by`); one the owner or another session made is `unavailable`, naming who made it.
+/// A schedule that is not there (deleted already too) is `not_found`.
+async fn delete_tool(app: &AppState, caller: &SessionRow, id: &str) -> Result<Answer, McpError> {
+    let not_found = || McpError::new(error_code::NOT_FOUND, format!("no schedule {id}"));
+    let Ok(uuid) = id.trim().parse::<Uuid>() else {
+        return Err(not_found());
+    };
+    let r = match row(app, uuid).await.map_err(internal)? {
+        Some(r) if r.owner_id == caller.owner_id => r,
+        _ => return Err(not_found()),
+    };
+    if r.created_by != Some(caller.id) {
+        // A person's schedule carries no chain; an agent's whose session was deleted lost
+        // its `created_by`.
+        let by = match r.created_by {
+            None if r.chain.is_none() => "your owner".to_string(),
+            None => "a deleted session".to_string(),
+            Some(s) => match address_of(app, s).await? {
+                Some(a) => format!("the session {a}"),
+                None => "a deleted session".to_string(),
+            },
+        };
+        return Err(McpError::new(
+            error_code::UNAVAILABLE,
+            format!(
+                "schedule {uuid} was made by {by}, not by this session: only the session that \
+                 made it or your owner (in the hqc client) deletes it"
+            ),
+        ));
+    }
+    sqlx::query("DELETE FROM scheduled_messages WHERE id = $1")
+        .bind(uuid)
+        .execute(&app.db)
+        .await
+        .map_err(internal)?;
+    tracing::info!(id = %uuid, by = %caller.id, "schedule deleted by its agent");
+    changed(app, r.session_id).await;
+    Ok(Answer::Now(json!({ "schedule_id": uuid, "deleted": true })))
 }
 
 // ---------------------------------------------------------------- schedules.live

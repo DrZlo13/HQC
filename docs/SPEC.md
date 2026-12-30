@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.402, 2026-12-28. Status: the architecture agreed after six reviews and a survey of
+Version 0.403, 2026-12-29. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -790,7 +790,8 @@ fields) and `at` (a time); `timezone` — an IANA name, the owner's `timezone` w
 was skipped); `catch_up` false by default. Deleting the session deletes its schedules.
 Since 0.44 (T40, migration `0023`): `created_by` — the session whose agent made the schedule
 (`hqc_schedule`), not part of the API object; null for a person's schedule, and once that
-session is deleted (the schedule stays). An approver does not take the runs of another
+session is deleted (the schedule stays). Since 0.403 it is also what lets an agent list and
+delete the schedule with `hqc_schedule` (§7): only the session it names deletes it. An approver does not take the runs of another
 session's schedule (§16); until 0.336 the runs were also capped by that session's mode.
 A new text (`PATCH`, since 0.352) keeps the schedule's `chain` and `created_by`: its runs
 carry the chain of whoever made it, not of whoever wrote the text, and through `hqc_api` an
@@ -5638,9 +5639,27 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   exactly one of the two, else `invalid_args`, as are a bad pattern, zone or time and the limits
   of §20 except the count (`limit_exceeded`). The result is `{schedule_id, session, next_run,
   timezone}` (`session` — the target's address). Once per `request_id` (§5.2): the schedule's id
-  is `once_id("hqc_schedule", …)`, and a repeat answers from that row. The tool only makes
-  schedules: the owner lists, pauses and deletes them in the client (§6), an agent lists, changes
-  and deletes them with `hqc_api` where the hub has it on.
+  is `once_id("hqc_schedule", …)`, and a repeat answers from that row. Until 0.403 the agent
+  could neither list nor delete schedules; the owner does both in the client (§6), for every
+  schedule, and since 0.396 an agent lists, changes and deletes them with `hqc_api` where
+  the hub has it on.
+  Since 0.403 the tool also lists and deletes, so no argument is required (the hub checks which
+  of the three a call is): `hqc_schedule(list: true)` alone answers `{schedules}`, the owner's
+  schedules the calling session made (`created_by`, §3) or that send into it, ordered as `GET
+  /api/schedules` orders them, each `{schedule_id, session, message, cron?, at?, timezone,
+  enabled, next_run, last_run, mine}` (`session` — the target's address; `mine`
+  — the calling session made it). `hqc_schedule(delete: <schedule_id>)` alone deletes a schedule
+  the calling session made, as `DELETE /api/schedules/{id}` does (its session's
+  `schedules.live` follows, §16), and answers `{schedule_id, deleted: true}`. A schedule the
+  owner made, or another session (or one since deleted), is `unavailable`, naming who made it:
+  an agent removes only the timers it set itself, so that it can clear its own check once the
+  work is done (a PR merged) without touching the owner's reminders or another session's
+  work; the session that made it, or the owner in the client, deletes such one. The limit is the
+  session, not the chain (§7.1): a chain records hops, not the sessions along it, and a run of
+  the schedule continues the chain of its maker anyway. No owner's card: the agent can only
+  take back what it did. An id that is no schedule of the owner's (deleted already too) is
+  `not_found`; `list` or `delete` with any other argument, both together, and a call with
+  neither and without `session` and `message`, are `invalid_args`.
 - `hqc_trigger(session?, title?, prompt?, project?, workspace?, cron?, timezone?, new_url?,
   delete?)` (since 0.354) — arms a session of the owner with a `SessionTrigger` (§3), which wakes
   it from outside: a `POST` to its URL or its `cron` (§16). Without `session` it creates a new
@@ -12161,6 +12180,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.402 → 0.403 (an agent lists and deletes the schedules it made)
+Owner's request: an agent that set itself a check of a pull request's review could not take it
+off once the PR was merged; only the owner could, in the client, and `hqc_api` is off on most
+hubs. §7, §3 ScheduledMessage: `hqc_schedule(list: true)` lists the schedules the calling session
+made or that send into it (`mine` marks the first), `hqc_schedule(delete: <schedule_id>)` deletes
+one the calling session made (`created_by`); the owner's and another session's are
+`unavailable`, naming who made them. The limit is the session, not the chain: a chain records
+hops, not sessions. No card: the agent only takes back what it did. `session` and `message` are
+no longer required by the schema. Hub and the tool's description, no migration. 0.402 is
+taken by an open pull request.
+
 ### 0.401 → 0.402 (a message that starts with a file path is no slash command)
 Owner's report: two messages with only a file path (`/Users/…/Body3.stl`) and the plain message
 after them stayed `queued` while the agent worked. The worker took every text that starts with `/`

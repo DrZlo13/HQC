@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.403, 2026-12-29. Status: the architecture agreed after six reviews and a survey of
+Version 0.404, 2026-12-30. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3307,7 +3307,11 @@ the rest is marked "later"):
   Code's own cost, what the input, the output and the cache reads do not explain is the cache
   writes', between their five-minute and one-hour prices, since the main agent writes the cache
   for an hour, a subagent for five minutes, and the event does not say how much of each; the four
-  are then scaled to the cost.
+  are then scaled to the cost. The turns of one session and model in one quarter of an hour are
+  split together, so a turn with a cost and no tokens goes by the tokens of the others there. A
+  cost with no tokens to split it by, or of a model the table does not have, is in no part:
+  `cost_parts` is the split of the rest, absent when there is no rest (since 0.404; before, one
+  such cost left its model without `cost_parts`).
   **Working time** is the time between a session's neighbouring events while its agent was at
   work, summed over the sessions, so two that ran side by side for an hour make two hours. Only
   the events a turn is made of count, the others are passed over: `user.message` and
@@ -3336,8 +3340,8 @@ the rest is marked "later"):
   cell. At the bottom the cost (or the tokens) by model, where a model with no price reads "No
   price", with the models' shares beside it by week (a period of up to 7 days by day, today by
   hour, the longest ones by month), each model in a color it keeps while the page is open; the
-  cost by kind of tokens; and the chosen figure by the hour of the day, the busiest hour marked,
-  except for Today, whose map is by hour.
+  cost by kind of tokens, with what `cost_usd` has over `cost_parts` as "Other"; and the chosen
+  figure by the hour of the day, the busiest hour marked, except for Today, whose map is by hour.
 - `POST /api/push/subscribe` (body is `PushSubscription.toJSON()`: `{endpoint,
   expirationTime?, keys: {p256dh, auth}}`), `DELETE /api/push/subscribe {endpoint}`,
   `GET /api/push/vapid` → `{public_key}` (base64url of the uncompressed P-256 point; `null` if
@@ -12180,6 +12184,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.403 → 0.404 (one turn without tokens does not hide what a model's cost was paid for)
+Owner's report: the usage page's "Cost by kind of tokens" for All time had 71% of the cost under
+"Other". It was all of one model's: a few of its turns, 0.02% of its cost, had a cost and no tokens,
+and one such turn took `cost_parts` from the whole model. §6: `cost_parts` is now the split of what
+can be split, and "Other" is only what is left over it. Hub and client, no migration.
+
 ### 0.402 → 0.403 (an agent lists and deletes the schedules it made)
 Owner's request: an agent that set itself a check of a pull request's review could not take it
 off once the PR was merged; only the owner could, in the client, and `hqc_api` is off on most

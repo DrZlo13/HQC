@@ -94,9 +94,8 @@ struct Group {
 struct Model {
     tokens: CostTokens,
     cost: Option<f64>,
+    /// The split of `cost`, without the groups that could not be split.
     parts: Option<CostParts>,
-    /// A part of `cost` has no parts, so `parts` do not sum up to it.
-    unsplit: bool,
 }
 
 /// `GET /api/usage?period=&tz=` (SPEC §6 "Usage"): `period` is `day`, `week`, `month` or `all`,
@@ -177,7 +176,6 @@ pub async fn usage(
         model.tokens.cache_write += tokens.cache_write;
         if let Some(cost) = cost {
             *model.cost.get_or_insert(0.0) += cost;
-            model.unsplit |= parts.is_none() && cost > 0.0;
         }
         if let Some(p) = parts {
             let sum = model.parts.get_or_insert_with(CostParts::default);
@@ -238,7 +236,7 @@ pub async fn usage(
             model,
             tokens: m.tokens,
             cost_usd: m.cost,
-            cost_parts: m.parts.filter(|_| !m.unsplit),
+            cost_parts: m.parts,
         })
         .collect();
     // The biggest cost first, the models without a price last.

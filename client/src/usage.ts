@@ -248,8 +248,9 @@ export function kindShares(models: UsageModel[], by: 'cost' | 'tokens'): Share[]
   const out = KINDS.map((k) => ({ name: k.name, value: sum((m) => (by === 'tokens' ? m.tokens[k.id] : (m.cost_parts?.[k.id] ?? 0))) }))
     .filter((s) => s.value > 0)
     .sort((a, b) => b.value - a.value);
-  const other = by === 'cost' ? sum((m) => (m.cost_parts ? 0 : (m.cost_usd ?? 0))) : 0;
-  return other > 0 ? [...out, { name: 'Other', value: other }] : out;
+  const other = by === 'cost' ? sum((m) => m.cost_usd ?? 0) - out.reduce((n, s) => n + s.value, 0) : 0;
+  // Parts that sum up to the cost still differ from it by a rounding error.
+  return other > 1e-6 ? [...out, { name: 'Other', value: other }] : out;
 }
 
 export interface ModelColumns {

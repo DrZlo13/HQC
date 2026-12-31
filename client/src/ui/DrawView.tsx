@@ -170,7 +170,7 @@ export function DrawView({
    *  end of a touch, and then `taps.ts` presses the button before the focus leaves the field. */
   const putText = () => field.current?.blur();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     body.current?.focus();
     // On `window` in the capture phase, as the image viewer: no key reaches the chat behind.
     const key = (e: KeyboardEvent) => {

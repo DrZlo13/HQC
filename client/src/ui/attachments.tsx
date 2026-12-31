@@ -663,7 +663,9 @@ function ViewerPanel({
   // The key listener is added once and turns from the image of the latest render.
   const arrowsRef = useRef<Record<string, () => void> | null>(null);
   arrowsRef.current = turns ? { ArrowLeft: () => turn(before), ArrowRight: () => turn(after) } : null;
-  useEffect(() => {
+  // A layout effect, as in `DrawView`: Preact cleans up a plain one only after the next frame, and
+  // until then a key meant for the drawing would close the viewer it has replaced.
+  useLayoutEffect(() => {
     // The body takes the focus, not the close button: Space, the arrows and PageDown scroll
     // the text, and Space does not press "Close".
     body.current?.focus();

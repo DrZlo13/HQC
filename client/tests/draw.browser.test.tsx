@@ -384,6 +384,29 @@ describe('in the chat', () => {
     expect(thumbs()).toEqual([]);
   });
 
+  it('a key pressed before the next frame goes to what is on the screen: the drawing, then the viewer', async () => {
+    const app = await chat();
+    await renderChat(app, host!);
+    await until(() => expect($('.attachment-image img')).not.toBeNull());
+    await userEvent.click($('.attachment-image'));
+    await until(() => expect(button('Draw').disabled).toBe(false));
+    // The render of a press is a microtask: no frame comes between it and the key.
+    const rendered = async () => {
+      for (let i = 0; i < 10; i++) await null;
+    };
+    const escape = () => dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    button('Draw').click();
+    await rendered();
+    expect($('.draw-view')).not.toBeNull();
+    escape();
+    await rendered();
+    expect($('.draw-view')).toBeNull();
+    expect(button('Draw')).toBeDefined();
+    escape();
+    await rendered();
+    expect($('.viewer-scrim')).toBeNull();
+  });
+
   it('an attached picture, drawn over, is replaced by the new file', async () => {
     const app = await chat();
     const files = await Promise.all(['one.png', 'two.png'].map(async (name) => toOutgoing(new File([await picture(400, 300)], name, { type: 'image/png' }))));

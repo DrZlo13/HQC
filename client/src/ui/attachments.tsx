@@ -14,7 +14,8 @@ import { formatSize, MAX_INLINE_TEXT, MAX_OPEN_TEXT, type ArtifactStore } from '
 import { HEIC_NAME } from '../heic';
 import type { Artifact, ArtifactKind } from '../proto';
 import type { PendingAttachment } from '../timeline';
-import { IconChevron, IconCross, IconDownload } from './icons';
+import { DrawView } from './DrawView';
+import { IconChevron, IconCross, IconDownload, IconPencil } from './icons';
 import { Loading } from './Loading';
 import { listenForImageGestures, listenForTrackpadPinch } from './viewergesture';
 import { CodeBlock, Markdown } from './Markdown';
@@ -588,8 +589,31 @@ function ImageThumb({ id, gallery, store, actions }: { id: string; gallery: stri
  *  zooms the image alone (viewergesture.ts). With a `gallery` of several images its
  *  side buttons and the left and right arrows turn to the one before or after (`onTurn`), with no
  *  wrapping round. While it is open no key reaches the chat behind it (the request card takes
- *  Enter and Escape on `document`). */
-export function ArtifactViewer({
+ *  Enter and Escape on `document`). With `onDrawn` an image can be drawn over (`DrawView`, which
+ *  takes the viewer's place). */
+export function ArtifactViewer(props: ViewerProps) {
+  // The image being drawn over, as it was shown.
+  const [drawing, setDrawing] = useState<{ id: string; src: string; name: string } | null>(null);
+  if (drawing?.id === props.id && props.onDrawn) {
+    return (
+      <DrawView src={drawing.src} name={drawing.name} phone={props.phone} done="Attach" onDone={props.onDrawn} onClose={() => setDrawing(null)} />
+    );
+  }
+  return <ViewerPanel {...props} onDraw={setDrawing} />;
+}
+
+type ViewerProps = ViewedArtifact & {
+  store: ArtifactStore;
+  phone?: boolean;
+  onClose: () => void;
+  onDownload: () => void;
+  /** Shows that image of the `gallery` instead. */
+  onTurn?: (id: string) => void;
+  /** The file drawn over an image; absent: there is nowhere to attach it, and no "Draw". */
+  onDrawn?: (file: File) => void;
+};
+
+function ViewerPanel({
   id,
   name,
   kind,
@@ -599,14 +623,11 @@ export function ArtifactViewer({
   onClose,
   onDownload,
   onTurn,
-}: ViewedArtifact & {
-  store: ArtifactStore;
-  phone?: boolean;
-  onClose: () => void;
-  onDownload: () => void;
-  /** Shows that image of the `gallery` instead. */
-  onTurn?: (id: string) => void;
-}) {
+  onDrawn,
+  onDraw,
+}: ViewerProps & { onDraw(image: { id: string; src: string; name: string }): void }) {
+  // The image on screen, once it has loaded.
+  const [shown, setShown] = useState<{ id: string; src: string } | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const scrim = useRef<HTMLDivElement>(null);
   // The gesture listener closes with the callback of the latest render.
@@ -687,6 +708,17 @@ export function ArtifactViewer({
           <span class="viewer-name" title={shownName}>
             {shownName}
           </span>
+          {onDrawn && kind === 'image' && (
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              disabled={shown?.id !== id}
+              onClick={() => shown && onDraw({ id, src: shown.src, name: shownName })}
+            >
+              <IconPencil size={12} />
+              Draw
+            </button>
+          )}
           <button type="button" class="btn btn-small btn-ghost" onClick={onDownload}>
             <IconDownload size={12} />
             Download
@@ -697,7 +729,7 @@ export function ArtifactViewer({
           </button>
         </header>
         <div class="viewer-body" ref={body} tabIndex={-1}>
-          {kind === 'image' ? <ViewerImage key={id} id={id} name={shownName} store={store} /> : <ViewerMarkdown id={id} store={store} />}
+          {kind === 'image' ? <ViewerImage key={id} id={id} name={shownName} store={store} onLoad={(src) => setShown({ id, src })} /> : <ViewerMarkdown id={id} store={store} />}
         </div>
       </section>
       {turns && (
@@ -714,11 +746,11 @@ export function ArtifactViewer({
   );
 }
 
-function ViewerImage({ id, name, store }: { id: string; name: string; store: ArtifactStore }) {
+function ViewerImage({ id, name, store, onLoad }: { id: string; name: string; store: ArtifactStore; onLoad(src: string): void }) {
   const { src, failed, onError } = useImageSrc(store, id, name);
   if (failed) return <div class="error-text">The image failed to load</div>;
   if (!src) return <Loading center />;
-  return <img src={src} alt={name} onError={onError} />;
+  return <img src={src} alt={name} onError={onError} onLoad={() => onLoad(src)} />;
 }
 
 /** The text of a Markdown file as far as it is loaded: neither field while it is on its way. */

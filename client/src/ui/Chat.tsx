@@ -10,11 +10,13 @@ import { keyMatches, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
 import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand, type VoiceInput } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
+import { CANVAS_MAX } from '../sketch';
 import { duringText, type Timeline } from '../timeline';
 import { holdReload } from '../version';
 import { Dictation, STOP_PHRASE_SETTLE_MS, canDictate, cutStopPhrase, findStopPhrase, insertSaid, stopPhraseClosed, type VoiceState } from '../voice';
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
 import { ArtifactViewer, type ViewedArtifact } from './attachments';
+import { DrawView } from './DrawView';
 import { LimitBar, Limits } from './limits';
 import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, drawingBlock, onlyRequests, type ChatActions } from './cards';
 import { peerMessages } from './relay';
@@ -129,6 +131,9 @@ export function Chat({
   // there and not sent, and whether its input held the caret.
   const [handed] = useState(() => app.takeHandover(sessionId));
   const [files, setFiles] = useState<OutgoingFile[]>(handed?.files ?? []);
+  // The attached image being drawn over. The overlay is the chat's: the input goes away on a
+  // phone when a permission request comes.
+  const [marking, setMarking] = useState<OutgoingFile | null>(null);
   // Files picked and not read yet: a HEIC libheif decodes takes a second or more, and a message
   // sent meanwhile would go without it.
   const [reading, setReading] = useState(0);
@@ -1684,9 +1689,11 @@ export function Chat({
               commands={info?.commands}
               commandInfo={info?.command_info}
               files={files}
-              reading={reading}
+              // An open drawing is a file still to come: a dictation's stop phrase sends nothing.
+              reading={reading + (marking ? 1 : 0)}
               onFiles={addFiles}
               onRemove={(i) => setFiles((cur) => cur.filter((_, j) => j !== i))}
+              onDraw={setMarking}
               onSend={(text) => {
                 stick.current = true;
                 // Files cannot go with a side question: such a text goes as any message.
@@ -1742,6 +1749,31 @@ export function Chat({
           onClose={() => setViewing(null)}
           onDownload={() => actions.openArtifact(viewing.id, true)}
           onTurn={(id) => setViewing({ id, kind: 'image', gallery: viewing.gallery })}
+          onDrawn={
+            // Only where the input is.
+            actions.send
+              ? (file) => {
+                  addFiles([file]);
+                  setViewing(null);
+                  // On a phone the keyboard would cover the chat.
+                  if (!phone) section.current?.querySelector<HTMLTextAreaElement>('.composer-input')?.focus();
+                }
+              : undefined
+          }
+        />
+      )}
+      {marking?.preview && (
+        <DrawView
+          src={marking.preview}
+          name={marking.name}
+          phone={phone}
+          done="Done"
+          onDone={async (file) => {
+            const next = await toOutgoing(file);
+            setFiles((cur) => cur.map((f) => (f === marking ? next : f)));
+            setMarking(null);
+          }}
+          onClose={() => setMarking(null)}
         />
       )}
       <ReactionPanel
@@ -2555,8 +2587,6 @@ const PREVIEW_MAX = 10 * 1024 * 1024;
 /** A file up to this size is read into memory before it is sent (see `toOutgoing`); a larger
  *  one is sent as it is, and the hub's own limit (`HQC_ARTIFACT_MAX_MB`) decides on it. */
 const HELD_MAX = 100 * 1000 * 1000;
-/** iOS draws a canvas of at most this many pixels; a larger photo is scaled down to it. */
-const CANVAS_MAX = 16_000_000;
 
 /** A picked file, read into memory at once, with a `data:` preview for images (the CSP has
  *  no `blob:`). On an iPhone a HEIC file whose preview was read in full still went out cut
@@ -2618,6 +2648,7 @@ export function Composer({
   reading = 0,
   onFiles = () => {},
   onRemove = () => {},
+  onDraw,
   insertQuote,
   quoteSelection,
   quoteKey = null,
@@ -2650,6 +2681,8 @@ export function Composer({
   reading?: number;
   onFiles?: (files: FileList | File[]) => void;
   onRemove?: (index: number) => void;
+  /** An attached image was pressed, to draw over it. */
+  onDraw?: (file: OutgoingFile) => void;
   /** Set here to a function that puts a quote of the feed into the message (`withQuote`),
    *  focused, the caret at its end. */
   insertQuote?: { current: ((text: string) => void) | null };
@@ -3385,7 +3418,9 @@ export function Composer({
             {files.map((f, i) => (
               <span key={i} class="composer-file">
                 {f.preview ? (
-                  <img class="attachment-thumb" src={f.preview} alt={f.name} title={f.name} />
+                  <button type="button" class="composer-file-draw" aria-label={`Draw on ${f.name}`} onClick={() => onDraw?.(f)}>
+                    <img class="attachment-thumb" src={f.preview} alt={f.name} title={f.name} />
+                  </button>
                 ) : (
                   <span class="attachment-chip">
                     {f.name} <span class="muted">{formatSize(f.file.size)}</span>

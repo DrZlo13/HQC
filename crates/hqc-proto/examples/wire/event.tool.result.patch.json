@@ -1,0 +1,28 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-000000000108",
+  "seq": 44,
+  "ts": "2026-10-22T10:00:02Z",
+  "author": {
+    "kind": "agent",
+    "id": "0199f3a2-7c10-7000-8000-000000000001"
+  },
+  "type": "tool.result",
+  "payload": {
+    "call_id": "toolu_03",
+    "result_preview": "The file /srv/app/src/main.rs has been updated successfully.",
+    "error": false,
+    "patch": {
+      "added": 2,
+      "removed": 1,
+      "hunks": [
+        {
+          "old_start": 12,
+          "new_start": 12,
+          "lines": [" fn main() {", "-    run();", "+    let config = load();", "+    run(config);", " }"]
+        }
+      ],
+      "cut": true
+    }
+  }
+}

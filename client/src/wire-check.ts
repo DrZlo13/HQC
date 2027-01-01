@@ -96,6 +96,8 @@ export type WireChecks = [
   Ok<Fields<P.RuleSuggestion, W.RuleSuggestion>>,
   Ok<Fields<P.ClarifyQuestion, W.ClarifyQuestion>>,
   Ok<Fields<P.AgentTask, W.AgentTask>>,
+  Ok<Fields<P.Patch, W.Patch>>,
+  Ok<Fields<P.PatchHunk, W.PatchHunk>>,
   Ok<Fields<P.TaskUsage, W.TaskUsage>>,
   Ok<Fields<P.GoalNote, W.GoalStatus>>,
   Ok<Fields<P.SharedSecretNote, W.SharedSecret>>,

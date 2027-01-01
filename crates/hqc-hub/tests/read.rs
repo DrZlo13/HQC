@@ -241,6 +241,51 @@ async fn hqc_read_leaves_out_a_withdrawn_input() {
     assert_eq!(v["events"].as_array().unwrap().len(), 4, "{v}");
 }
 
+/// The `patch` of a `tool.result` is for the clients: `hqc_read` leaves it out, of a session
+/// and of a subagent.
+#[tokio::test]
+async fn hqc_read_leaves_out_the_patch() {
+    let mut rig = Rig::start().await;
+    let db = rig.hub.app.db.clone();
+    let s = session(&db, rig.owner, rig.project, "notes", "Notes").await;
+    let payload = json!({"call_id": "c1", "result_preview": "done", "error": false,
+        "patch": {"added": 1, "removed": 0,
+                  "hunks": [{"old_start": 1, "new_start": 1, "lines": ["+x"]}]}});
+    let e = NewEvent {
+        event_id: Uuid::now_v7(),
+        session_id: s,
+        ts: t(1),
+        author: json!({"kind": "system"}),
+        kind: "tool.result".into(),
+        payload: payload.clone(),
+        chain: None,
+        client_op_id: None,
+        delivery: None,
+        delivered_at: None,
+    };
+    db::insert_event(&db, &e).await.unwrap();
+    let r = rig.read(json!({"session": "personal/notes"})).await;
+    let read = &r["result"]["events"][0]["payload"];
+    assert_eq!(read["result_preview"], "done", "{r}");
+    assert!(read.get("patch").is_none(), "{r}");
+    // The client's page of the same session has it.
+    let (st, v) = rig.hub.get(&format!("/api/sessions/{s}/events")).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["events"][0]["payload"]["patch"], payload["patch"], "{v}");
+
+    let ev = agent_event(&rig.sid.clone(), "tool.result", payload);
+    let (_, r) = rig
+        .read_subagent(
+            json!({"subagent": TASK}),
+            json!({"events": [ev], "truncated": false}),
+        )
+        .await;
+    let read = &r["result"]["events"][0]["payload"];
+    assert_eq!(read["result_preview"], "done", "{r}");
+    assert!(read.get("patch").is_none(), "{r}");
+    rig.hub.finish().await;
+}
+
 #[tokio::test]
 async fn the_last_events_and_the_pages_around_them() {
     let mut rig = Rig::start().await;

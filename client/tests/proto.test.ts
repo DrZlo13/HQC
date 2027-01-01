@@ -135,6 +135,18 @@ describe('examples/wire', () => {
     expect(plain.type === 'tool.result' && plain.payload.artifact_ids).toEqual([]);
   });
 
+  it('reads the patch of tool.result, none when absent', () => {
+    const r = parseEvent(load('event.tool.result.patch.json'));
+    expect(r.type === 'tool.result' && r.payload.patch).toEqual({
+      added: 2,
+      removed: 1,
+      cut: true,
+      hunks: [{ old_start: 12, new_start: 12, lines: [' fn main() {', '-    run();', '+    let config = load();', '+    run(config);', ' }'] }],
+    });
+    const plain = parseEvent(load('event.tool.result.json'));
+    expect(plain.type === 'tool.result' && plain.payload.patch).toBeUndefined();
+  });
+
   it('reads side questions and their answers, the stored question and the request (SPEC 0.232)', () => {
     const q = parseEvent(load('event.side.question.json'));
     expect(q.type === 'side.question' && q.payload.text).toBe('Which file are you editing right now?');

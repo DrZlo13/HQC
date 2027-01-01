@@ -146,6 +146,35 @@ pub struct Chain {
     pub hops: u8,
 }
 
+/// The change an Edit, a MultiEdit or a Write made to its file (`tool.result.patch`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Patch {
+    /// Added lines of the whole change, also those `hunks` leave out.
+    pub added: u64,
+    /// Removed lines of the whole change, also those `hunks` leave out.
+    pub removed: u64,
+    /// The changed places with the lines around them; none for a new file, and none when the
+    /// first change is past the cut.
+    pub hunks: Vec<PatchHunk>,
+    /// `hunks` end before the change does; absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// One changed place of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PatchHunk {
+    /// The number, in the file before the change, of the first line the hunk has of it.
+    pub old_start: u64,
+    /// The same in the file after the change.
+    pub new_start: u64,
+    /// Lines of a unified diff: ` ` context, `-` removed, `+` added, `\` a note on the line
+    /// before (no newline at the end of the file).
+    pub lines: Vec<String>,
+}
+
 /// Delivery of `user.message` / `peer.message` to the runtime (SPEC §3 Event, §5.2).
 /// The timestamp is the sibling field `Event::delivered_at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -756,10 +785,19 @@ pub enum EventKind {
         /// The result's images, in order (since SPEC 0.180); absent when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         artifact_ids: Vec<Uuid>,
+        /// The change to the file of an Edit, a MultiEdit or a Write of Claude Code; absent
+        /// for a failed call, a change it gives no diff of (an unchanged file, one too large, a
+        /// diff that took too long) and any other call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch: Option<Patch>,
     },
     #[serde(rename = "approval.request")]
     ApprovalRequest {
         request_id: String,
+        /// The `tool.call` the request is for (Claude Code, since SPEC 0.411); a subagent's call
+        /// is not among the session's events. Absent from other runtimes and in the hub's cards.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
         tool: String,
         description: String,
         /// The call's arguments as `tool.call.args_preview` carries them: the card shows the
@@ -1711,6 +1749,24 @@ mod tests {
             serde_json::from_str(include_str!("../examples/wire/event.tool.result.json")).unwrap();
         let p = &serde_json::to_value(&plain).unwrap()["payload"];
         assert!(p.get("artifact_ids").is_none());
+    }
+
+    /// A result's `patch`, cut; without one the field is absent.
+    #[test]
+    fn tool_result_patch_roundtrip() {
+        let src = include_str!("../examples/wire/event.tool.result.patch.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::ToolResult { patch: Some(p), .. } = &e.kind else {
+            panic!("{:?}", e.kind);
+        };
+        assert_eq!((p.added, p.removed, p.cut), (2, 1, true));
+        assert_eq!((p.hunks[0].old_start, p.hunks[0].new_start), (12, 12));
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+        let plain: Event =
+            serde_json::from_str(include_str!("../examples/wire/event.tool.result.json")).unwrap();
+        let p = &serde_json::to_value(&plain).unwrap()["payload"];
+        assert!(p.get("patch").is_none());
     }
 
     /// SPEC 0.199: each option's preview, in the order and number of `options`, `""` for an

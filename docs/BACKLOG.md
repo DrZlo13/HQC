@@ -131,8 +131,6 @@ First:
 - The turn's time, tokens, stage and "Stopping…" in the "Agent is working" line.
 - Bash output: the exit code and "no output" as marks, diff lines coloured, and the full output
   the CLI saved on the worker as an attachment.
-- An edit's diff with the file's line numbers and "+N −M", from the edit result's
-  `structuredPatch`.
 - A workflow: a line above the composer with Stop, and the call's card with its phases and
   agents.
 - WebSearch links as a "title — domain" list, a WebFetch page as Markdown.

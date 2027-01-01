@@ -401,6 +401,24 @@ export interface ToolResult {
   artifact_id?: Uuid;
   /** The result's images, in order (since SPEC 0.180); empty when none. */
   artifact_ids: Uuid[];
+  /** The change to the file of an Edit, a MultiEdit or a Write (since 0.411). */
+  patch?: Patch;
+}
+export interface Patch {
+  /** Lines of the whole change, also those `hunks` leave out. */
+  added: number;
+  removed: number;
+  /** None for a new file, and none when the first change is past the cut. */
+  hunks: PatchHunk[];
+  /** `hunks` end before the change does. */
+  cut?: boolean;
+}
+export interface PatchHunk {
+  /** The number of the hunk's first line in the file before the change, and after it. */
+  old_start: number;
+  new_start: number;
+  /** Lines of a unified diff: ` `, `-`, `+` or `\` before each. */
+  lines: string[];
 }
 export interface ApprovalOption {
   id: string;
@@ -418,6 +436,8 @@ export interface OptionGrant {
 }
 export interface ApprovalRequest {
   request_id: string;
+  /** The `tool.call` the request is for (Claude Code, since SPEC 0.411). */
+  call_id?: string;
   tool: string;
   description: string;
   /** The call's arguments, as `tool.call.args_preview` (since SPEC 0.207). */
@@ -816,6 +836,18 @@ function arr(o: Obj, k: string): unknown[] {
   return v;
 }
 
+function parsePatch(p: Obj): Patch {
+  return {
+    added: num(p, 'added'),
+    removed: num(p, 'removed'),
+    hunks: arr(p, 'hunks').map((v, i) => {
+      const h = obj(v, `hunks[${i}]`);
+      return { old_start: num(h, 'old_start'), new_start: num(h, 'new_start'), lines: strArr(h, 'lines') };
+    }),
+    cut: optBool(p, 'cut'),
+  };
+}
+
 function parseGrant(g: Obj): OptionGrant {
   return {
     place: tolerantEnum(g, 'place', GRANT_PLACES),
@@ -925,9 +957,11 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     duration_ms: optNum(p, 'duration_ms'),
     artifact_id: optStr(p, 'artifact_id'),
     artifact_ids: present(p, 'artifact_ids') ? strArr(p, 'artifact_ids') : [],
+    patch: present(p, 'patch') ? parsePatch(obj(p.patch, 'patch')) : undefined,
   }),
   'approval.request': (p) => ({
     request_id: str(p, 'request_id'),
+    call_id: optStr(p, 'call_id'),
     tool: str(p, 'tool'),
     description: str(p, 'description'),
     args_preview: optStr(p, 'args_preview'),

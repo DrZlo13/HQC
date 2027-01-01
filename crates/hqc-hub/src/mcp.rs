@@ -574,6 +574,16 @@ fn events_within_budget(sizes: impl Iterator<Item = usize>, spent: usize) -> usi
     keep
 }
 
+/// Takes `tool.result.patch` out of an event an agent reads: the arguments of the call hold the
+/// change, up to their own cut.
+fn drop_patch(event: &mut Value) {
+    if event["type"] == "tool.result" {
+        if let Some(payload) = event["payload"].as_object_mut() {
+            payload.remove("patch");
+        }
+    }
+}
+
 /// `hqc_read(session?, subagent?, before_seq?, after_seq?, before_event?, after_event?,
 /// thinking?, limit?)` (SPEC §7): a session of the calling session's owner, or one of its
 /// subagents.
@@ -674,16 +684,13 @@ fn subagent_page(
     limit: usize,
 ) -> serde_json::Map<String, Value> {
     let shown = |e: &Event| thinking || !matches!(e.kind, EventKind::AgentThinking { .. });
+    let mut given: Vec<Value> = w.events.iter().map(|e| json!(e)).collect();
+    given.iter_mut().for_each(drop_patch);
     let sizes: Vec<usize> = w
         .events
         .iter()
-        .map(|e| {
-            if shown(e) {
-                serde_json::to_string(e).map_or(usize::MAX, |s| s.len())
-            } else {
-                0
-            }
-        })
+        .zip(&given)
+        .map(|(e, v)| if shown(e) { v.to_string().len() } else { 0 })
         .collect();
     let forward = w.continues;
     let (mut count, mut bytes) = (0usize, 0usize);
@@ -712,8 +719,9 @@ fn subagent_page(
     let mut out = serde_json::Map::new();
     let events: Vec<Value> = w.events[lo..hi]
         .iter()
-        .filter(|e| shown(e))
-        .map(|e| json!(e))
+        .zip(given.drain(lo..hi))
+        .filter(|(e, _)| shown(e))
+        .map(|(_, v)| v)
         .collect();
     out.insert("events".into(), Value::Array(events));
     if len > 0 && (lo > 0 || w.truncated || forward) {
@@ -734,8 +742,8 @@ fn subagent_page(
 /// `hqc_read(session, before_seq?, after_seq?, limit?)` (SPEC §7): the events of one session of
 /// the calling session's owner, as `GET /api/sessions/{id}/events` returns them, in pages of at
 /// most `limit` ([`READ_EVENTS`] by default) events and [`hqc_proto::mcp::MAX_ARGS`] bytes:
-/// `{address, title, events (oldest first, side questions and their answers left out),
-/// last_seq, earlier?, later?}`. No side effects.
+/// `{address, title, events (oldest first, side questions and their answers and the `patch` of
+/// a `tool.result` left out), last_seq, earlier?, later?}`. No side effects.
 async fn read_session(app: &AppState, caller: &SessionRow, a: ReadArgs) -> ToolResult {
     let session = a.session.as_deref().expect("checked");
     let (s, address) = crate::peers::readable(app, caller, session).await?;
@@ -761,6 +769,7 @@ async fn read_session(app: &AppState, caller: &SessionRow, a: ReadArgs) -> ToolR
     // The agent never sees a side question or its answer, not in its own session either
     // (SPEC 0.232).
     events.retain(|e| !matches!(e["type"].as_str(), Some("side.question" | "side.answer")));
+    events.iter_mut().for_each(drop_patch);
     // The values of a card that ended are cut as those of a live one, up to the budget of a
     // card (SPEC 0.313).
     for e in &mut events {

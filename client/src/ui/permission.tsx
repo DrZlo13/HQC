@@ -6,10 +6,10 @@
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { ApprovalOption, ApproverRef, EventOf, RequestSubagent, RuleSuggestion } from '../proto';
+import type { ApprovalOption, ApproverRef, EventOf, Patch, RequestSubagent, RuleSuggestion } from '../proto';
 import { ruleError } from '../rules';
 import type { ChatActions, FolderActions } from './cards';
-import { CHANGE_TOOLS, argsText, callLine, callLineText, callPaths, cutJson, fileChange, isRecord, outsidePath, relativePaths, toolLabel } from './feed';
+import { CHANGE_TOOLS, argsText, callChange, callLine, callLineText, callPaths, cutJson, isRecord, outsidePath, relativePaths, toolLabel } from './feed';
 import { ChipsLine, CodeBlock, type TextMark } from './Markdown';
 import { useAction, useNow } from './hooks';
 import { IconCheck, IconCross, IconInfo, IconKey, IconShield } from './icons';
@@ -129,6 +129,20 @@ export function requestView(event: EventOf<'approval.request'>, call?: EventOf<'
     description,
     paths: worker ? [] : callPaths(p.tool, args),
   };
+}
+
+/** "+N −M": the lines the changes of `results` added and removed; a zero side is left out. */
+export function ChangeCounts({ results }: { results: (EventOf<'tool.result'> | undefined)[] }) {
+  const added = results.reduce((n, r) => n + (r?.payload.patch?.added ?? 0), 0);
+  const removed = results.reduce((n, r) => n + (r?.payload.patch?.removed ?? 0), 0);
+  if (!added && !removed) return null;
+  return (
+    <span class="tool-counts">
+      {added > 0 && <span class="tool-added">+{added}</span>}
+      {added > 0 && removed > 0 && ' '}
+      {removed > 0 && <span class="tool-removed">{`\u2212${removed}`}</span>}
+    </span>
+  );
 }
 
 /** A call's arguments as indented JSON in a `pre` (the opened row of the feed, the permission
@@ -315,11 +329,13 @@ export const SECRET_GIVEN = 'give';
 export function PermissionBlock({
   event,
   call,
+  result,
   actions,
   sheet,
 }: {
   event: EventOf<'approval.request'>;
   call?: EventOf<'tool.call'>;
+  result?: EventOf<'tool.result'>;
   actions: ChatActions;
   sheet?: boolean;
 }) {
@@ -344,6 +360,7 @@ export function PermissionBlock({
                   .filter(Boolean)
                   .join(' ')}
         </span>
+        <ChangeCounts results={[result]} />
         <span class="perm-done-outcome outcome">
           · <OutcomeText outcome={outcome} />
         </span>
@@ -351,7 +368,7 @@ export function PermissionBlock({
           {again ? 'Hide the request' : 'Show the request again'}
         </button>
       </div>
-      {again && <PermissionCard event={event} call={call} actions={actions} />}
+      {again && <PermissionCard event={event} call={call} patch={result?.payload.patch} actions={actions} />}
     </div>
   );
 }
@@ -490,11 +507,14 @@ function onScreen(el: HTMLElement): boolean {
 function PermissionCard({
   event,
   call,
+  patch,
   actions,
   sheet,
 }: {
   event: EventOf<'approval.request'>;
   call?: EventOf<'tool.call'>;
+  /** Of the result of its call, once done. */
+  patch?: Patch;
   actions: ChatActions;
   sheet?: boolean;
 }) {
@@ -533,9 +553,9 @@ function PermissionCard({
   }, [replying]);
   const v = requestView(event, call);
   const name = toolName(p.tool, p.display_name);
-  // What an edit or a write changes, from the call's arguments (cut at 4 KB, SPEC §4): the
-  // request's own, else the call's.
-  const change = v.preview !== undefined && !v.worker ? fileChange(p.tool, v.preview) : undefined;
+  // What an edit or a write changes: of a done call the diff of its result, else from the call's
+  // arguments (cut at 4 KB, SPEC §4), the request's own or the call's.
+  const change = v.preview !== undefined && !v.worker ? callChange(p.tool, v.preview, patch) : undefined;
   const frameBox = useRef<HTMLPreElement>(null);
   const frameScrolls = useScrolls(frameBox, v.frame);
   const outside = outsidePath(v.paths, actions.workspaceRoot);
@@ -709,9 +729,9 @@ function PermissionCard({
       {change && (
         <div class="perm-change">
           {change.parts.map((c, i) => (
-            <CodeBlock key={i} code={c.code} lang={c.diff ? 'diff' : ''} title={c.title} />
+            <CodeBlock key={i} code={c.code} lang={c.diff ? 'diff' : ''} title={c.title} rows={c.rows} copy={c.copy} />
           ))}
-          {change.cut && <div class="perm-cut muted">The preview is cut at 4 KB: the rest of the change is not shown.</div>}
+          {change.cut && <div class="perm-cut muted">The preview is cut at {change.cut} KB: the rest of the change is not shown.</div>}
         </div>
       )}
       {note && (

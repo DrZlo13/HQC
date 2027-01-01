@@ -57,9 +57,10 @@ use hqc_proto::frame::{MAX_SUBAGENT_HISTORY, MAX_SUBAGENT_HISTORY_BYTES};
 use uuid::Uuid;
 
 use crate::adapter::claude_code::engine::{
-    args_preview, goal_event, parse_questions, preview, prose, result_text, text, COMMAND_OUTPUT,
-    CONTEXT_COMPACTED, CONTEXT_COMPACTED_TEXT, ERROR_TEXT_LIMIT, NO_CONTENT, PREVIEW_LIMIT,
-    REFUSAL, SYNTHETIC_MODEL, TASK_NOTIFICATION, TURN_INTERRUPTED, TURN_INTERRUPTED_TEXT,
+    args_preview, goal_event, parse_questions, patch, preview, prose, result_text, text,
+    COMMAND_OUTPUT, CONTEXT_COMPACTED, CONTEXT_COMPACTED_TEXT, ERROR_TEXT_LIMIT, NO_CONTENT,
+    PREVIEW_LIMIT, REFUSAL, SYNTHETIC_MODEL, TASK_NOTIFICATION, TURN_INTERRUPTED,
+    TURN_INTERRUPTED_TEXT,
 };
 
 /// `origin.kind` of the `user` record of a background task's notification (2.1.312), and
@@ -426,7 +427,10 @@ fn user(m: &Message) -> Vec<Event> {
         return vec![notification(m.uuid, ts(m), &m.blocks())];
     }
     let mut out = Vec::new();
-    for (i, b) in m.blocks().iter().enumerate() {
+    let blocks = m.blocks();
+    // The record's `toolUseResult` is its `tool_result`'s only when it has one.
+    let single = blocks.iter().filter(|b| b["type"] == "tool_result").count() == 1;
+    for (i, b) in blocks.iter().enumerate() {
         match b["type"].as_str() {
             Some("text") => {
                 let t = b["text"].as_str().unwrap_or("");
@@ -476,6 +480,11 @@ fn user(m: &Message) -> Vec<Event> {
                         duration_ms: None,
                         artifact_id: None,
                         artifact_ids: vec![],
+                        patch: m
+                            .tool_use_result
+                            .as_ref()
+                            .filter(|_| single && !error)
+                            .and_then(patch),
                     },
                 ));
                 out.extend(answered(m, i, call_id));
@@ -715,6 +724,31 @@ mod tests {
             EventKind::AgentThinking { .. } => "thinking".into(),
             other => format!("{other:?}"),
         }
+    }
+
+    /// The transcript's `toolUseResult` gives the result its patch, also in a subagent's
+    /// history; not when it is of a failed call.
+    #[test]
+    fn a_change_has_its_patch() {
+        let line = |error: bool| {
+            let block = serde_json::json!({"type": "tool_result", "content": "done",
+                "is_error": error, "tool_use_id": "toolu_01"});
+            serde_json::json!({"type": "user", "uuid": Uuid::new_v4(), "isSidechain": true,
+                "timestamp": "2026-11-08T23:55:39.726Z",
+                "message": {"role": "user", "content": [block]},
+                "toolUseResult": {"originalFile": "a\nb", "structuredPatch":
+                    [{"oldStart": 1, "newStart": 1, "lines": [" a", "-b", "+c"]}]}})
+            .to_string()
+        };
+        let patches: Vec<_> = subagent_events(&[line(false), line(true)].join("\n"), None)
+            .0
+            .into_iter()
+            .map(|e| match e.kind {
+                EventKind::ToolResult { patch, .. } => patch.map(|p| (p.added, p.removed)),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(patches, [Some((1, 1)), None]);
     }
 
     /// The whole fixture as the import sends it: both turns, the empty thinking skipped,

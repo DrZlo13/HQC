@@ -585,6 +585,7 @@ impl Shared {
                     duration_ms,
                     artifact_id: None,
                     artifact_ids: vec![],
+                    patch: None,
                 },
             ),
             files: ResultFiles {
@@ -1577,6 +1578,7 @@ impl Shared {
         let (thread, subagent) = self.requester(p).unzip();
         out.push(self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
+            call_id: None,
             tool,
             description: preview(&description, PREVIEW_LIMIT),
             args_preview: Some(preview(&args, PREVIEW_LIMIT)),
@@ -1810,6 +1812,7 @@ impl Shared {
         let (thread, subagent) = self.requester(p).unzip();
         let ev = self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
+            call_id: None,
             tool,
             description: preview(
                 p["message"].as_str().unwrap_or("Run an MCP tool"),

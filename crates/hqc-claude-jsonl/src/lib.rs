@@ -71,10 +71,11 @@ pub struct Message {
     pub origin: Option<serde_json::Value>,
     pub message: serde_json::Value,
     /// `toolUseResult` of a `tool_result` record, the tool's own result: for an answered
-    /// `AskUserQuestion` `{questions, answers}`, the answers keyed by question text. Only a
-    /// result with `answers` is kept: other tools' results (a whole file for `Read`) would
-    /// stay in memory with every record of a parsed transcript.
-    #[serde(default, deserialize_with = "answers_only")]
+    /// `AskUserQuestion` `{questions, answers}`, the answers keyed by question text; for a
+    /// change to a file its `{structuredPatch}`, of a new file with `type` and `content`. Only
+    /// these are kept: the rest (the whole file for a `Read` or an edit) would stay in memory
+    /// with every record of a parsed transcript.
+    #[serde(default, deserialize_with = "kept_result")]
     pub tool_use_result: Option<serde_json::Value>,
 }
 
@@ -82,10 +83,20 @@ fn whole_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D
     Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| v.as_u64()))
 }
 
-fn answers_only<'de, D: serde::Deserializer<'de>>(
+fn kept_result<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<serde_json::Value>, D::Error> {
-    Ok(Option::<serde_json::Value>::deserialize(d)?.filter(|v| v.get("answers").is_some()))
+    let result = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(result.and_then(|mut v| {
+        if v.get("structuredPatch").is_some() {
+            let new = v["type"] == "create";
+            v.as_object_mut()?
+                .retain(|k, _| k == "structuredPatch" || (new && (k == "type" || k == "content")));
+        } else {
+            v.get("answers")?;
+        }
+        Some(v)
+    }))
 }
 
 impl Message {
@@ -530,6 +541,35 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../fixtures/tool-call-2.1.307.jsonl");
+
+    /// Of `toolUseResult` only the answers and a change's patch are kept, the latter with the
+    /// file's text only when the file is new.
+    #[test]
+    fn tool_use_result_kept() {
+        let kept = |result: serde_json::Value| {
+            let line = serde_json::json!({"type": "user",
+                "uuid": "36c72c19-b4ad-4d95-a482-ce4e281952cb",
+                "message": {"role": "user", "content": []}, "toolUseResult": result});
+            let Ok(Record::User(m)) = parse_line(&line.to_string()) else {
+                panic!("not a user record");
+            };
+            m.tool_use_result
+        };
+        assert_eq!(
+            kept(
+                serde_json::json!({"structuredPatch": [], "originalFile": "x",
+                "type": "update", "content": "y"})
+            ),
+            Some(serde_json::json!({"structuredPatch": []}))
+        );
+        let new = serde_json::json!({"structuredPatch": [], "type": "create", "content": "y"});
+        assert_eq!(kept(new.clone()), Some(new));
+        assert_eq!(
+            kept(serde_json::json!({"answers": {}})),
+            Some(serde_json::json!({"answers": {}}))
+        );
+        assert_eq!(kept(serde_json::json!({"file": {"content": "x"}})), None);
+    }
 
     /// SPEC 0.267: the directory of the last record that names one.
     #[test]

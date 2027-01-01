@@ -26,13 +26,13 @@ import {
   between,
   buildFeed,
   callArgs,
+  callChange,
   callLine,
   callPeek,
   callRows,
   cutJson,
   diffTasks,
   fieldsLine,
-  fileChange,
   groupDuration,
   groupState,
   isRecord,
@@ -109,7 +109,7 @@ import {
 import { activityOf, stats, Stats } from './LiveSubagents';
 import { ChipsLine, CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlainRun, markPlain, Plain, safeHref, type TextMark } from './Markdown';
 import { SharedSecretCard } from './secrets';
-import { ApproverLink, asker, CallArgs, isSecretRequest, PermissionBlock } from './permission';
+import { ApproverLink, asker, CallArgs, ChangeCounts, isSecretRequest, PermissionBlock } from './permission';
 import { QUOTE_LINE, selectionIn, withoutQuoteLines } from './selection';
 import { PeerMessageBlock, ReplyFromBlock, ReplyToBlock, SentBlock } from './relay';
 import { agentMarks, allMarks, takesReactions, splitMarks, ownMarks, reactable } from './reactions';
@@ -413,9 +413,9 @@ export function blockSeq(b: Block): number | undefined {
 /** The index in `blocks` of the block that draws the event `seq`: the block that starts at it
  *  (a reply and the subagent's report are each in two blocks, and the one that starts at the
  *  event is the one that shows its text), else the block that holds it among its own events (an
- *  answer's usage, a request's call, the sends and files of a reply, the rows of a group of
- *  calls); undefined when none does (a hidden event). `question`: the `event_id` of the side
- *  question when the event is its answer, which is drawn in the question's block. */
+ *  answer's usage, a request's call and its result, the sends and files of a reply, the rows of a
+ *  group of calls); undefined when none does (a hidden event). `question`: the `event_id` of the
+ *  side question when the event is its answer, which is drawn in the question's block. */
 export function drawingBlock(blocks: readonly Block[], seq: number, question?: string): number | undefined {
   const is = (e: { seq?: number } | undefined) => e?.seq === seq;
   const starts = blocks.findIndex((b) => blockSeq(b) === seq);
@@ -425,7 +425,7 @@ export function drawingBlock(blocks: readonly Block[], seq: number, question?: s
       case 'agent':
         return is(b.event) || is(b.usage);
       case 'approval':
-        return is(b.event) || is(b.call);
+        return is(b.event) || is(b.call) || is(b.result);
       case 'reply-to':
         return is(b.event) || is(b.question) || b.files.some(is) || b.sends.some((s) => is(s.call) || is(s.result));
       case 'sent':
@@ -473,7 +473,7 @@ function BlockView({ block, actions }: { block: Block; actions: ChatActions }) {
       return <ReplyToBlock block={block} actions={actions} />;
     case 'approval':
       if (block.event.payload.request_id === actions.sheetRequest) return null;
-      return <PermissionBlock event={block.event} call={block.call} actions={actions} />;
+      return <PermissionBlock event={block.event} call={block.call} result={block.result} actions={actions} />;
     case 'item': {
       const it = block.item;
       switch (it.kind) {
@@ -1804,9 +1804,10 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
   });
   // One page opened twice in the run is one line.
   const unique = [...new Set(pages)];
+  const results = calls.map((row) => rowResult(row, actions.timeline));
   // The images of all its results, in order. One returned twice (the hub keeps the same bytes as
   // one artifact) is there once: the viewer finds its place among them by the id.
-  const images = [...new Set(calls.flatMap((row) => rowResult(row, actions.timeline)?.payload.artifact_ids ?? []))];
+  const images = [...new Set(results.flatMap((r) => r?.payload.artifact_ids ?? []))];
   return (
     <>
       {/* `tool-thoughts`: a stored run of thinking only, whose chevron is the gutter's in Compact. */}
@@ -1827,10 +1828,14 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
           {peek ? (
             <>
               <span class="tool-peek mono">{peek}</span>
+              <ChangeCounts results={results} />
               {peekResult && <span class="tool-result mono">{relativePaths(peekResult, actions.workspaceRoot)}</span>}
             </>
           ) : (
-            calls.length > 1 && kinds.length > 0 && <span class="tool-peek tool-kinds">({kinds.join(', ')})</span>
+            <>
+              {calls.length > 1 && kinds.length > 0 && <span class="tool-peek tool-kinds">({kinds.join(', ')})</span>}
+              <ChangeCounts results={results} />
+            </>
           )}
         </button>
         {/* Beside the head, not in it: a button cannot hold buttons. */}
@@ -2063,6 +2068,7 @@ function ToolRowView({ row, actions, gallery, bare }: { row: CallRow; actions: C
           <span class="tool-line mono">
             {line ? relativePaths(line.text, actions.workspaceRoot) : oneLine(besideImages(r?.result_preview ?? '', images.length), 80)}
           </span>
+          <ChangeCounts results={[result]} />
           {/* Empty when the result is images alone: its arrow then stands before them. */}
           {(shown || images.length > 0) && <span class="tool-result mono">{relativePaths(shown ?? '', actions.workspaceRoot)}</span>}
           <ImageThumbs ids={images} gallery={gallery} actions={actions} />
@@ -2101,8 +2107,9 @@ function ToolCallBody({
   // A call with no argument to show has no section for them; a cut one keeps its mark.
   const args = call && argsText(call.payload.args_preview);
   const hasArgs = !!call && (args ? args.text !== '' || args.cut : call.payload.args_preview !== '');
-  // An Edit, a MultiEdit or a Write shows its change, as its permission card does (SPEC §10.1).
-  const change = call ? fileChange(call.payload.tool, call.payload.args_preview) : undefined;
+  // An Edit, a MultiEdit or a Write shows its change: once done, the diff of its result's patch,
+  // else the change its arguments ask for, as its permission card does (SPEC §10.1).
+  const change = call && callChange(call.payload.tool, call.payload.args_preview, r?.patch);
   const beside = r ? besideImages(r.result_preview, r.artifact_ids.length) : '';
   // The arguments take the reactions to the call, the result's text those to the result (SPEC 0.360);
   // the marks of a result go to its error text and its text in the order they stand.
@@ -2117,11 +2124,11 @@ function ToolCallBody({
         <div class="tool-change" data-rx-seq={reactable(actions, callSeq)}>
           {change.parts.map((c, i) => (
             <Fragment key={i}>
-              <CodeBlock code={c.code} lang={c.diff ? 'diff' : ''} title={c.title} rxText={callSeq} />
+              <CodeBlock code={c.code} lang={c.diff ? 'diff' : ''} title={c.title} rxText={callSeq} rows={c.rows} copy={c.copy} />
               {changeMarks[i] && <ChipsLine marks={changeMarks[i]!} />}
             </Fragment>
           ))}
-          {change.cut && <div class="tool-cut muted">The preview is cut at 4 KB: the rest of the change is not shown.</div>}
+          {change.cut && <div class="tool-cut muted">The preview is cut at {change.cut} KB: the rest of the change is not shown.</div>}
         </div>
       ) : (
         hasArgs && (

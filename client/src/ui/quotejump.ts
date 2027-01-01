@@ -104,9 +104,11 @@ export function eventText(e: HqcEvent, t: Pick<Timeline, 'callFor'>): { text: st
     case 'tool.result': {
       const call = t.callFor(e.payload.call_id);
       if (call && hqcTool(call.payload.tool) === 'ask') return md(askResult(e).reply);
-      // The text the opened call shows, without the `[image]` lines of its thumbnails.
+      // The text the opened call shows, without the `[image]` lines of its thumbnails, and the
+      // diff of its change.
       const shown = besideImages(e.payload.result_preview, e.payload.artifact_ids.length);
-      const text = [e.payload.error_text, shown].filter(Boolean).join('\n');
+      const diff = e.payload.patch?.hunks.flatMap((h) => h.lines) ?? [];
+      const text = [e.payload.error_text, shown, ...diff].filter(Boolean).join('\n');
       return call && foregroundEnd(call, e) ? md(text) : plain(text);
     }
     default:

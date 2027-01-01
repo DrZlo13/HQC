@@ -128,6 +128,15 @@ enum MenuBuilder {
         pasteAndMatchStyle.keyEquivalentModifierMask = [.command, .option, .shift]
         menu.addItem(pasteAndMatchStyle)
 
+        // The same on ⇧⌘V, the key other browsers have it on.
+        let pasteAsText = NSMenuItem(title: "Paste and Match Style",
+                                     action: #selector(NSTextView.pasteAsPlainText(_:)),
+                                     keyEquivalent: "v")
+        pasteAsText.keyEquivalentModifierMask = [.command, .shift]
+        pasteAsText.isHidden = true
+        pasteAsText.allowsKeyEquivalentWhenHidden = true
+        menu.addItem(pasteAsText)
+
         menu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
         item.submenu = menu

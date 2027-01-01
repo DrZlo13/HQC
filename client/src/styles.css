@@ -9684,6 +9684,15 @@ button.ps-look {
   white-space: nowrap;
 }
 
+.attachment-first-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attachment-first-line + .muted {
+  flex-shrink: 0;
+}
+
 /* The textarea copyText() selects when the Clipboard API is not available. */
 .copy-buffer {
   position: fixed;

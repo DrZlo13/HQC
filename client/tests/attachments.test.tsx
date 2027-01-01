@@ -384,6 +384,49 @@ describe('composer', () => {
     expect(onFiles).toHaveBeenCalledWith([txt]);
   });
 
+  it('a long pasted text becomes a file, a short one and one pasted with Shift go into the field', async () => {
+    const onFiles = vi.fn();
+    const el = mount(<Composer files={[]} onSend={() => {}} onFiles={onFiles} />);
+    const area = el.querySelector<HTMLTextAreaElement>('textarea')!;
+    /** Pastes `text`; true when the composer took it from the field. */
+    const paste = async (text: string) => {
+      const e = new Event('paste', { bubbles: true, cancelable: true });
+      Object.assign(e, { clipboardData: { files: [], getData: () => text } });
+      await act(async () => void area.dispatchEvent(e));
+      return e.defaultPrevented;
+    };
+    const key = (type: string, init: KeyboardEventInit) => act(async () => void area.dispatchEvent(new KeyboardEvent(type, { bubbles: true, ...init })));
+    const log = `error: no such file\n${'x'.repeat(4000)}`;
+    expect(await paste('x'.repeat(3999))).toBe(false);
+    expect(await paste('a\n'.repeat(48) + 'a')).toBe(false);
+    expect(onFiles).not.toHaveBeenCalled();
+
+    expect(await paste('a\n'.repeat(49) + 'a')).toBe(true);
+    expect(await paste(log)).toBe(true);
+    expect(onFiles).toHaveBeenCalledTimes(2);
+    const file: File = onFiles.mock.calls[1][0][0];
+    expect([file.name, file.type, file.size]).toEqual(['pasted-text.txt', 'text/plain', log.length]);
+
+    // Ctrl+Shift+V, and after the keys are up a paste from the menu is an ordinary one again.
+    await key('keydown', { key: 'V', ctrlKey: true, shiftKey: true });
+    expect(await paste(log)).toBe(false);
+    await key('keyup', { key: 'Shift', ctrlKey: true });
+    expect(await paste(log)).toBe(true);
+    await key('keydown', { key: 'Insert', shiftKey: true });
+    expect(await paste(log)).toBe(true);
+    // An iPhone's keyboard after a new line, about to write a capital letter.
+    await key('keyup', { key: 'Enter', shiftKey: true });
+    expect(await paste(log)).toBe(true);
+    // The keys came up in another tab.
+    await key('keydown', { key: 'Tab', ctrlKey: true, shiftKey: true });
+    await act(async () => void area.dispatchEvent(new FocusEvent('blur')));
+    expect(await paste(log)).toBe(true);
+
+    // The chip names the text by its first line.
+    const shown = mount(<Composer files={[await toOutgoing(file)]} onSend={() => {}} />);
+    expect(shown.querySelector('.composer-files .attachment-chip')!.textContent).toBe('error: no such file 3.9 KB');
+  });
+
   it('without text and files nothing can be sent', () => {
     const el = mount(<Composer files={[]} onSend={() => {}} />);
     expect(el.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);

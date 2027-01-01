@@ -499,6 +499,12 @@ export const IconText = ({ size = 16 }: { size?: number }) => (
   </Svg>
 );
 
+export const IconCrop = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M6 2.5V14h11.5M2.5 6H14v11.5" />
+  </Svg>
+);
+
 export const IconUndo = ({ size = 16 }: { size?: number }) => (
   <Svg size={size}>
     <path d="M7 4L3.5 7.5 7 11M3.5 7.5h8a4.5 4.5 0 0 1 0 9H9" />

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.406, 2026-12-31. Status: the architecture agreed after six reviews and a survey of
+Version 0.407, 2027-01-01. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -10220,15 +10220,28 @@ around the point under the pointer, not the page; the panel grows with the image
 less the room around it (in a narrow window, which has the phone's layout, it fills the window
 already), and the browser's own scroll moves an image that is larger. Since 0.406 the viewer of an
 image has "Draw" where the session takes messages. It lays a sheet over the image and a strip of
-tools under it: pencil, line, rectangle, oval, text (in lines of the image's width at most), four
-inks (red, green, blue, black, each stroke with a white rim, so that it shows on its own colour),
-Undo (Ctrl/Cmd+Z too) and "Clear". "Attach" closes the viewer and puts a copy of the image with the
-drawing on it among the files of the message being written, named `<name>-marked`; "Cancel" and
-Escape go back to the viewer without it. An image attached and not sent yet opens in the same sheet
-by a press on its thumbnail in the composer, and "Done" puts the marked copy in its place: the agent
-gets that one alone. The copy has the image's own size, within 16 million pixels (iOS's canvas
-limit); an SVG gets at least 2000 pixels on its longer side. It is a JPEG when the image is
-a JPEG or a HEIC, a PNG otherwise. The drawing is made in the client and the hub sees one more file.
+tools under it: pencil, line, rectangle, oval, text (in lines of the width of the part of the image
+on the screen at most), since 0.407 crop, four inks (red, green, blue, black, each stroke with a
+white rim, so that it shows on its own colour), Undo (Ctrl/Cmd+Z too) and "Clear" (of the strokes
+alone). "Attach" closes the viewer and puts a copy of the image with the drawing on it among the
+files of the message being written, named `<name>-marked`; "Cancel" and Escape go back to the viewer
+without it. An image attached and not sent yet opens in the same sheet by a press on its thumbnail
+in the composer, and "Done" puts the marked copy in its place: the agent gets that one alone. The
+copy has the image's own size, within 16 million pixels (iOS's canvas limit); an SVG gets at least
+2000 pixels on its longer side. It is a JPEG when the image is a JPEG or a HEIC, a PNG otherwise.
+The drawing is made in the client and the hub sees one more file. Since 0.407 two fingers anywhere
+zoom the image being drawn over, up to five times, and move it, while one draws: the stroke the
+first of them began is given up, and the one left after them draws nothing. A trackpad's pinch zooms
+it as in the viewer.
+A stroke and a text are as thick on the screen at any zoom, so thinner in the copy when made zoomed
+in, but a text is at least 16 pixels and a hundredth of the longer side high in the copy, or an
+agent could not read it. The crop tool shows the whole image with a frame on it, dimmed outside: an
+edge or a corner is dragged (from up to 24 px off it by a finger, 10 by a mouse, beside the image
+too within the panel), a frame smaller than the image is moved by its inside, and a drag elsewhere
+draws a new one; a side is at least 24 px long. With any other tool only the part inside the frame
+is shown, fitted to the window, and drawn on, and the copy is that part, its size the part's own;
+strokes outside it are cut off. Undo takes a crop back as it does a stroke, and a frame dragged back
+to the whole image is no crop. A crop alone is enough for "Attach" and "Done".
 Since 0.124 an image named `.heic` or `.heif` that the browser does not show (one sent before 0.124
 or as it is, one an agent attached) is decoded the same way when its `<img>` fails (Safari shows
 HEIC itself), and shown in the feed
@@ -12206,6 +12219,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.406 → 0.407 (zoom and crop in the drawing)
+Owner's report after drawing over images: zoom and crop are missing. On a phone a small detail could
+not be circled, as the drawing took every finger for a pencil, and the agent got the whole screenshot
+where a part of it was the point. §12: two fingers zoom and move the image while one draws, strokes
+keep their thickness on the screen, and a crop tool leaves a part of the image, which alone goes to
+the agent. Client only.
+
 ### 0.405 → 0.406 (drawing over an image)
 Owner's request: a place in a picture is quicker to circle than to describe. §12: an image in the
 viewer over the chat (one the agent attached, one of its tool results, one of the owner's own) has

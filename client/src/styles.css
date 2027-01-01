@@ -8900,7 +8900,8 @@ button.ps-look {
 
 /* The image is never enlarged past its own size and fits the window less the room around
    the panel, its head and its border: the panel takes the image's size. */
-.viewer-image .viewer-body img {
+.viewer-image .viewer-body img,
+.viewer-image .viewer-body .draw-cut {
   display: block;
   flex: none;
   max-width: calc(100vw - 2 * var(--viewer-gap) - 2px);
@@ -8998,7 +8999,8 @@ button.ps-look {
   }
 }
 
-.modal-phone .viewer-image .viewer-body img {
+.modal-phone .viewer-image .viewer-body img,
+.modal-phone .viewer-image .viewer-body .draw-cut {
   max-width: 100%;
   max-height: 100%;
 }
@@ -9035,9 +9037,15 @@ button.ps-look {
   transition: none;
 }
 
-/* ---- drawing over a picture (DrawView): the viewer's panel, a canvas over the picture and a
-   strip of tools ---- */
+/* ---- drawing over a picture (DrawView): the viewer's panel, a canvas over the picture (or over
+   its part, another canvas in its place) and a strip of tools ---- */
 
+/* Two fingers anywhere zoom the picture by script, not the page, in a wide window's layout too. The
+   block needs the rule itself: it is a scroller. */
+.draw-view,
+.draw-view .viewer-body {
+  touch-action: none;
+}
 .draw-view .viewer-body {
   position: relative;
 }

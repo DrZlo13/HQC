@@ -1,10 +1,11 @@
-// The gestures of the image viewer. On a computer (`listenForTrackpadPinch`) a pinch on the
-// trackpad zooms the image, in a phone's layout too, which a narrow window has. On a phone
-// (`listenForImageGestures`) a pinch zooms the image alone (not the page with the header), one
-// finger moves a zoomed image, and a pull down below the header on an unzoomed image closes the
-// viewer, the panel following the finger and fading out.
+// The gestures of the image viewer and of the drawing. On a computer (`listenForTrackpadPinch`) a
+// pinch on the trackpad zooms the image, in a phone's layout too, which a narrow window has. In the
+// drawing, where one finger draws, two zoom the image and move it (`listenForTouchPinch`). In the
+// viewer on a phone (`listenForImageGestures`) a pinch zooms the image alone (not the page with the
+// header), one finger moves a zoomed image, and a pull down below the header on an unzoomed image
+// closes the viewer, the panel following the finger and fading out.
 //
-// On a phone:
+// In the viewer on a phone:
 //
 // Touch events, not pointer events: Safari on iOS fires `pointercancel` as soon as a pan strays
 // (w3c/pointerevents#303). All listeners are passive; the browser's own pan and zoom are switched
@@ -35,6 +36,10 @@ type Mode = 'none' | 'undecided' | 'pull' | 'pan' | 'pinch' | 'ignored';
 type Point = { x: number; y: number };
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const midpoint = (t: TouchList): Point => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+const distance = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+/** Where `p` is in `box`, as parts of its size. */
+const partOf = (box: DOMRect, p: Point): Point => ({ x: (p.x - box.left) / box.width, y: (p.y - box.top) / box.height });
 
 /** Listens to the touches on `scrim` and on `body` in it (the `.viewer-body` of a phone's image
  *  viewer) and calls `close` when a pull down is lifted for it. `scrim` carries the fade. Returns
@@ -97,9 +102,6 @@ export function listenForImageGestures(scrim: HTMLElement, body: HTMLElement, cl
     clampShift();
     write();
   };
-
-  const midpoint = (t: TouchList): Point => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
-  const distance = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
 
   const startPan = (t: Touch) => {
     mode = 'pan';
@@ -269,51 +271,107 @@ export function listenForImageGestures(scrim: HTMLElement, body: HTMLElement, cl
   };
 }
 
+/** The zoom of the image in `body` (the `.viewer-body` of the image viewer or of the drawing). The
+ *  image gets a larger size, not a transform: the panel grows with it up to the window, then `body`
+ *  scrolls it, as the browser scrolls anything or, where it is no scroller, by script alone. */
+export function imageZoom(body: HTMLElement) {
+  let scale = 1;
+  // The image's size at the scale of 1, fitted to the window by styles.css, and the image it is of.
+  let fitted = { width: 0, height: 0 };
+  let sized: HTMLElement | null = null;
+
+  /** The image on the screen; in a cropped drawing its part, in the image's place. None while it is
+   *  not loaded, or is a HEIC being decoded: its box is that of the alternative text. */
+  const shown = (): HTMLElement | null => {
+    const img = body.querySelector('img');
+    return body.querySelector<HTMLElement>('.draw-cut') ?? (img?.naturalWidth ? img : null);
+  };
+
+  /** Leaves the image's size to styles.css. */
+  const fit = () => {
+    scale = 1;
+    for (const p of ['width', 'height', 'max-width', 'max-height']) sized?.style.removeProperty(p);
+  };
+
+  return {
+    scale: () => scale,
+    box: () => shown()?.getBoundingClientRect(),
+    /** Zooms the image to the scale `to` with its point `part` (`partOf`) at `at` of the screen, as
+     *  far as the image scrolls. */
+    zoom(to: number, part: Point, at: Point) {
+      const img = shown();
+      if (!img) return;
+      sized = img;
+      if (scale === 1) fitted = img.getBoundingClientRect();
+      scale = clamp(to, 1, MAX_SCALE);
+      if (scale === 1) fit();
+      else {
+        img.style.width = `${fitted.width * scale}px`;
+        img.style.height = `${fitted.height * scale}px`;
+        img.style.maxWidth = img.style.maxHeight = 'none';
+      }
+      const after = img.getBoundingClientRect();
+      body.scrollLeft += after.left + part.x * after.width - at.x;
+      body.scrollTop += after.top + part.y * after.height - at.y;
+    },
+    fit,
+  };
+}
+
+/** Listens to the touches on `scrim` of a drawing (so a small image is pinched from beside it too)
+ *  and, with two fingers on the screen, zooms the image by how far apart they go and moves it with
+ *  the point between them. `onPinch` is told when a second finger goes down and when
+ *  fewer than two are left. By `touches`, not by pointer events: iOS can keep the end of a touch
+ *  until the next one starts, and `touches` is right then. Returns what removes the listeners and
+ *  the size they set. */
+export function listenForTouchPinch(scrim: HTMLElement, image: ReturnType<typeof imageZoom>, onPinch: (on: boolean) => void): () => void {
+  // What the pinch starts from: the distance of the fingers, the scale and the point between them.
+  let from: { apart: number; scale: number; part: Point } | null = null;
+  const end = () => {
+    if (!from) return;
+    from = null;
+    onPinch(false);
+  };
+  const touch = (e: TouchEvent) => {
+    if (e.touches.length < 2) return end();
+    const middle = midpoint(e.touches);
+    if (from && e.type === 'touchmove') return image.zoom((from.scale * distance(e.touches)) / from.apart, from.part, middle);
+    // Anew from the fingers there are now: they may be other two than before.
+    const box = image.box();
+    if (!box) return;
+    from = { apart: Math.max(1, distance(e.touches)), scale: image.scale(), part: partOf(box, middle) };
+    onPinch(true);
+  };
+  const types = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
+  for (const type of types) scrim.addEventListener(type, touch, { passive: true });
+  return () => {
+    for (const type of types) scrim.removeEventListener(type, touch);
+    end();
+    image.fit();
+  };
+}
+
 /** WebKit's event of a pinch, not in TypeScript's DOM types. `scale` is counted from its start. */
 type GestureEvent = MouseEvent & { scale: number };
 
-/** Listens to the pinches of a trackpad over `scrim` and zooms the image in `body` (the
- *  `.viewer-body` of the image viewer) around the pointer. The image gets a larger size,
- *  not a transform: the panel grows with it up to the window, then `body` scrolls it as the browser
- *  scrolls anything. WebKit (Safari, the macOS app) sends a pinch as gesture events, the other
- *  browsers as a wheel with `ctrlKey`. Returns what removes the listeners and the size they set. */
-export function listenForTrackpadPinch(scrim: HTMLElement, body: HTMLElement): () => void {
-  let scale = 1;
+/** Listens to the pinches of a trackpad over `scrim` and zooms the image in `body` around the
+ *  pointer. WebKit (Safari, the macOS app) sends a pinch as gesture events, the other browsers as a
+ *  wheel with `ctrlKey`. Returns what removes the listeners and the size they set. */
+export function listenForTrackpadPinch(scrim: HTMLElement, body: HTMLElement, image = imageZoom(body)): () => void {
   let scaleAtStart = 1;
-  // The image's size at the scale of 1, fitted to the window by styles.css.
-  let fitted = { width: 0, height: 0 };
   // The pointer, the point of the image nearest it (as parts of its size, and where it was on the
   // screen) and the scroll the last zoom left. A pinch keeps to the point it began at: while the
   // panel grows, the image stays in the window's middle and that point leaves the pointer.
-  let aim = { x: NaN, y: NaN, partX: 0, partY: 0, atX: 0, atY: 0, left: 0, top: 0 };
-
-  /** Leaves the image's size to styles.css. */
-  const fit = (img: HTMLElement) => {
-    for (const p of ['width', 'height', 'max-width', 'max-height']) img.style.removeProperty(p);
-  };
+  let aim = { x: NaN, y: NaN, part: { x: 0, y: 0 }, at: { x: 0, y: 0 }, left: 0, top: 0 };
 
   const zoom = (to: number, x: number, y: number) => {
-    const img = body.querySelector('img');
-    // Not loaded, or a HEIC still being decoded: its box is that of the alternative text.
-    if (!img?.naturalWidth) return;
-    const before = img.getBoundingClientRect();
-    if (scale === 1) fitted = before;
     if (x !== aim.x || y !== aim.y || body.scrollLeft !== aim.left || body.scrollTop !== aim.top) {
-      const atX = clamp(x, before.left, before.right);
-      const atY = clamp(y, before.top, before.bottom);
-      aim = { ...aim, x, y, atX, atY, partX: (atX - before.left) / before.width, partY: (atY - before.top) / before.height };
+      const box = image.box();
+      if (!box) return;
+      const at = { x: clamp(x, box.left, box.right), y: clamp(y, box.top, box.bottom) };
+      aim = { ...aim, x, y, at, part: partOf(box, at) };
     }
-    scale = clamp(to, 1, MAX_SCALE);
-    if (scale === 1) fit(img);
-    else {
-      img.style.width = `${fitted.width * scale}px`;
-      img.style.height = `${fitted.height * scale}px`;
-      img.style.maxWidth = img.style.maxHeight = 'none';
-    }
-    // The point goes back to its place, as far as the image scrolls.
-    const after = img.getBoundingClientRect();
-    body.scrollLeft += after.left + aim.partX * after.width - aim.atX;
-    body.scrollTop += after.top + aim.partY * after.height - aim.atY;
+    image.zoom(to, aim.part, aim.at);
     aim.left = body.scrollLeft;
     aim.top = body.scrollTop;
   };
@@ -323,11 +381,11 @@ export function listenForTrackpadPinch(scrim: HTMLElement, body: HTMLElement): (
     if (!e.ctrlKey) return;
     e.preventDefault();
     // Chromium's `deltaY` of a pinch is -100 times the natural logarithm of its scale.
-    zoom(scale * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+    zoom(image.scale() * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
   };
   const gestureStart = (e: Event) => {
     e.preventDefault();
-    scaleAtStart = scale;
+    scaleAtStart = image.scale();
   };
   const gestureChange = (ev: Event) => {
     const e = ev as GestureEvent;
@@ -342,7 +400,6 @@ export function listenForTrackpadPinch(scrim: HTMLElement, body: HTMLElement): (
     scrim.removeEventListener('wheel', wheel);
     scrim.removeEventListener('gesturestart', gestureStart);
     scrim.removeEventListener('gesturechange', gestureChange);
-    const img = body.querySelector('img');
-    if (img) fit(img);
+    image.fit();
   };
 }

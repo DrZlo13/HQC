@@ -1,7 +1,8 @@
 /* Round 2 redesign (T49, docs/design/redesign-2026-11-01) over T26's: dark, the colors from
    src/theme.ts, Inter and JetBrains Mono served by the hub itself (CSP font-src 'self').
    Desktop: project bar, sidebar, main column. Phone (< 900px): one screen at a time, see
-   App.tsx. */
+   App.tsx. `:hover` here is a mouse's: on a touch screen the build makes it `:active`
+   (hover.config.ts). */
 
 @font-face {
   font-family: 'Inter';
@@ -2782,6 +2783,13 @@ select.input {
   margin-right: 6px;
   opacity: 1;
 }
+/* A touch screen as wide as a computer's (a tablet) has neither a hover nor the phone's title. */
+@media (hover: none) {
+  .btn-rename-title,
+  .chat-title .btn-copy {
+    opacity: 1;
+  }
+}
 .chat-title.is-renamable {
   cursor: text;
 }
@@ -4069,10 +4077,8 @@ button.btn-mode-pill.perm-allow-all:hover,
   height: 36px;
   font-size: 21px;
 }
-@media (hover: hover) {
-  .rx-em:hover {
-    background: var(--row-hover);
-  }
+.rx-em:hover {
+  background: var(--row-hover);
 }
 
 .delivery-failed {

@@ -4,6 +4,7 @@ import { defineConfig } from 'vitest/config';
 import type { BrowserCommand } from 'vitest/node';
 import preact from '@preact/preset-vite';
 import { playwright } from '@vitest/browser-playwright';
+import { hoverPlugin } from './hover.config';
 import { versionPlugin } from './version.config';
 
 /** A point in the test page's own (its iframe's) client coordinates. */
@@ -113,7 +114,7 @@ declare module 'vitest/browser' {
 // What happy-dom cannot check, layout: in Chromium and in WebKit, the engine of the macOS app
 // (a WKWebView) and of Safari on an iPhone. `npx playwright install chromium webkit` once.
 export default defineConfig({
-  plugins: [preact(), versionPlugin()],
+  plugins: [preact(), versionPlugin(), hoverPlugin()],
   test: {
     include: ['tests/**/*.browser.test.{ts,tsx}'],
     // The tests measure the real styles.

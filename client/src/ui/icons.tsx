@@ -467,3 +467,40 @@ export const IconPanel = ({ size = 16 }: { size?: number }) => (
     <path d="M8 4v12" />
   </Svg>
 );
+
+/** "Draw" over a picture, and the pencil of the drawing's strip. */
+export const IconPencil = ({ size = 14 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M3.5 16.5l1-4 9.5-9.5 3 3-9.5 9.5zM12 5l3 3" />
+  </Svg>
+);
+
+export const IconLine = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M4 16L16 4" />
+  </Svg>
+);
+
+export const IconRect = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="3" y="5" width="14" height="10" />
+  </Svg>
+);
+
+export const IconOval = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <ellipse cx="10" cy="10" rx="7.5" ry="5.5" />
+  </Svg>
+);
+
+export const IconText = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M4 6V4h12v2M10 4v12M7.5 16h5" />
+  </Svg>
+);
+
+export const IconUndo = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M7 4L3.5 7.5 7 11M3.5 7.5h8a4.5 4.5 0 0 1 0 9H9" />
+  </Svg>
+);

@@ -4149,6 +4149,31 @@ describe('a new session', () => {
     }
   });
 
+  it('a picture being drawn over while it is created holds the window until the drawing ends', async () => {
+    let create!: (s: SessionInfo) => void;
+    const { app } = draftApp(() => new Promise((r) => (create = r)));
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    await typeMessage('Hello there');
+    await sendMessage();
+    await act(async () => {
+      const picker = root.querySelector<HTMLInputElement>('.chat-new input[type=file]')!;
+      Object.defineProperty(picker, 'files', { value: [new File(['png'], 'shot.png', { type: 'image/png' })], configurable: true });
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const thumb = () => root.querySelector<HTMLButtonElement>('.chat-new .composer-file-draw');
+    await vi.waitFor(() => expect(thumb()).not.toBeNull());
+    await act(async () => thumb()!.click());
+    await act(async () => create(created()));
+    await settle();
+    expect(location.hash).toBe('#/p/p1/new');
+    expect(root.querySelector('.draw-view')).not.toBeNull();
+    await act(async () => [...root.querySelectorAll<HTMLButtonElement>('.draw-view button')].find((b) => b.textContent === 'Cancel')!.click());
+    await vi.waitFor(() => expect(location.hash).toBe('#/s/fresh'));
+    await vi.waitFor(() => expect(root.querySelector('.main .chat .composer-files .attachment-thumb')?.getAttribute('title')).toBe('shot.png'));
+  });
+
   it('HEICs attached while it is being created and still being read go to the chat once they are read', async () => {
     let create!: (s: SessionInfo) => void;
     const { app } = draftApp(() => new Promise((r) => (create = r)));
@@ -4298,6 +4323,30 @@ describe('a new session', () => {
     expect(app.draft('fresh')).toBe('half a thought');
     expect(rowOf('Session 6').querySelector('.session-draft')!.textContent).toBe('Draft');
     expect(root.querySelector('.sidebar .notice')).toBeNull();
+  });
+
+  it('left with a picture being drawn over: what was typed is still its draft', async () => {
+    let create!: (s: SessionInfo) => void;
+    const { app } = draftApp(() => new Promise((r) => (create = r)));
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    await typeMessage('Hello there');
+    await sendMessage();
+    await typeMessage('half a thought');
+    await act(async () => {
+      const picker = root.querySelector<HTMLInputElement>('.chat-new input[type=file]')!;
+      Object.defineProperty(picker, 'files', { value: [new File(['png'], 'shot.png', { type: 'image/png' })], configurable: true });
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const thumb = () => root.querySelector<HTMLButtonElement>('.chat-new .composer-file-draw');
+    await vi.waitFor(() => expect(thumb()).not.toBeNull());
+    await act(async () => thumb()!.click());
+    location.hash = '#/s/net';
+    await settle();
+    await act(async () => create(created()));
+    await settle();
+    expect(app.draft('fresh')).toBe('half a thought');
   });
 
   it('left while it is being created and the hub refuses it: the list says so, the message was not sent', async () => {

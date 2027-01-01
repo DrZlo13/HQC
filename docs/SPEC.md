@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.405, 2026-12-30. Status: the architecture agreed after six reviews and a survey of
+Version 0.406, 2026-12-31. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -10159,10 +10159,12 @@ decode it (Chrome or Firefox on a computer) decodes it with libheif's JavaScript
 Web Worker of the page, a separate file from the hub's own origin loaded only then, and sends
 that JPEG; the file goes as it is only where this fails too. A picked file shows in the
 composer as soon as it is read, and while any is still being read the composer says "reading N
-files…" and does not send; a new session's window hands the files attached while it starts over
-to its chat once they are read. First each goes through `POST /api/artifacts`, then
-the input with `artifact_ids` (the text may be empty); retrying a failed send does not upload
-what is already uploaded. The worker puts them into `.hqc/inbox/` and substitutes the paths
+files…" and does not send; since 0.406 a press on the thumbnail of an attached image draws over it
+(below), and nothing is sent while that drawing is open; a new session's window hands the files
+attached while it starts over to its chat once they are read and a drawing over one has ended. First
+each goes through `POST /api/artifacts`, then the input with `artifact_ids` (the text may be empty);
+retrying a failed send does not upload what is already uploaded. The worker puts them into
+`.hqc/inbox/` and substitutes the paths
 (§8.1); for runtimes with vision, images are also passed as images. In the feed, attachments
 of `user.message` and `attachment` events render the same way: image — inline, diff — a code
 block with added and removed lines highlighted (up to 512 KB, larger as a card; since 0.372 its
@@ -10216,10 +10218,20 @@ or flicked down it closes the viewer, short of that it goes back. Since 0.384 a 
 computer's trackpad anywhere over the viewer of an image zooms the image too, up to five times
 around the point under the pointer, not the page; the panel grows with the image up to the window
 less the room around it (in a narrow window, which has the phone's layout, it fills the window
-already), and the browser's own scroll moves an image that is larger. Since 0.124 an
-image named `.heic` or `.heif` that the browser does not show (one sent before 0.124 or as it
-is, one an agent attached) is decoded the same way when its `<img>` fails (Safari shows HEIC
-itself), and shown in the feed
+already), and the browser's own scroll moves an image that is larger. Since 0.406 the viewer of an
+image has "Draw" where the session takes messages. It lays a sheet over the image and a strip of
+tools under it: pencil, line, rectangle, oval, text (in lines of the image's width at most), four
+inks (red, green, blue, black, each stroke with a white rim, so that it shows on its own colour),
+Undo (Ctrl/Cmd+Z too) and "Clear". "Attach" closes the viewer and puts a copy of the image with the
+drawing on it among the files of the message being written, named `<name>-marked`; "Cancel" and
+Escape go back to the viewer without it. An image attached and not sent yet opens in the same sheet
+by a press on its thumbnail in the composer, and "Done" puts the marked copy in its place: the agent
+gets that one alone. The copy has the image's own size, within 16 million pixels (iOS's canvas
+limit); an SVG gets at least 2000 pixels on its longer side. It is a JPEG when the image is
+a JPEG or a HEIC, a PNG otherwise. The drawing is made in the client and the hub sees one more file.
+Since 0.124 an image named `.heic` or `.heif` that the browser does not show (one sent before 0.124
+or as it is, one an agent attached) is decoded the same way when its `<img>` fails (Safari shows
+HEIC itself), and shown in the feed
 and in the viewer as a JPEG `data:` URL, decoded once while the chat is open. Other text opens
 in a new tab. Since 0.128 a Markdown file of kind file has "Open" in a chat too, up to 2 MB;
 elsewhere a file has only "Download" (a new tab would download it). Since 0.379 the card of a
@@ -12194,6 +12206,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.405 → 0.406 (drawing over an image)
+Owner's request: a place in a picture is quicker to circle than to describe. §12: an image in the
+viewer over the chat (one the agent attached, one of its tool results, one of the owner's own) has
+"Draw", and "Attach" puts the marked copy into the message being written; a press on the thumbnail of
+an image attached and not sent yet draws over it, and "Done" replaces it. Client only.
+
 ### 0.404 → 0.405 (an agent updates a skill)
 Owner's question: why an agent cannot update a skill it has rewritten. With `hqc_api` it could
 change a skill's projects and delete it, but not upload it: `POST /api/skills` is multipart and

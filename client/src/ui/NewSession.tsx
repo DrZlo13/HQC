@@ -18,6 +18,7 @@ import { ApproverPicker } from './ApproverPicker';
 import { ChatItems, type ChatActions } from './cards';
 import { Composer, SessionsButton, toOutgoing, type SessionsToggle } from './Chat';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
+import { DrawView } from './DrawView';
 import { useSubscription } from './hooks';
 import { IconBack, IconChevronUp, IconFolder, IconFork, IconModel, IconPlus, IconRoom, IconShield, IconWorkspace } from './icons';
 import { APPROVER_MINUTES, AUTO_NEEDS_ANTHROPIC, ROOM_MODE_LABELS, approverConfirm, ROOM_MODE_NOTES, homePath, modeConfirm, modelName } from './labels';
@@ -174,6 +175,18 @@ export function NewChatWindow({
     })();
     reads.current = Promise.all([reads.current, done.catch(() => {})]);
   };
+  // The attached image being drawn over. The create waits for it as for a file being read: the
+  // chat that takes this window's place would drop the drawing.
+  const [marking, setMarking] = useState<OutgoingFile | null>(null);
+  const marked = useRef(() => {});
+  const mark = (f: OutgoingFile) => {
+    setMarking(f);
+    reads.current = Promise.all([reads.current, new Promise<void>((done) => (marked.current = done))]);
+  };
+  const endMark = () => {
+    setMarking(null);
+    marked.current();
+  };
   const [dragging, setDragging] = useState(false);
   // The first message, while it is being created.
   const [first, setFirst] = useState<Outgoing | null>(null);
@@ -185,6 +198,7 @@ export function NewChatWindow({
   useEffect(
     () => () => {
       left.current = true;
+      marked.current();
     },
     [],
   );
@@ -388,9 +402,11 @@ export function NewChatWindow({
         wait={first ? (starting ?? 'Starting…') : undefined}
         phone={phone}
         files={files}
-        reading={reading}
+        // An open drawing is a file still to come: a dictation's stop phrase sends nothing.
+        reading={reading + (marking ? 1 : 0)}
         onFiles={addFiles}
         onRemove={(i) => setFiles((cur) => cur.filter((_, j) => j !== i))}
+        onDraw={mark}
         onSend={send}
         voice={app.me?.voice_input}
         dictationStopPhrase={app.me?.dictation_stop_phrase}
@@ -399,6 +415,23 @@ export function NewChatWindow({
           setWay(null);
         }}
       />
+      {marking?.preview && (
+        <DrawView
+          src={marking.preview}
+          name={marking.name}
+          phone={phone}
+          done="Done"
+          onDone={async (file) => {
+            const next = await toOutgoing(file);
+            const replace = (cur: OutgoingFile[]) => cur.map((f) => (f === marking ? next : f));
+            // At once too, as in `addFiles`: the create may hand the files over right after.
+            filesNow.current = replace(filesNow.current);
+            setFiles(replace);
+            endMark();
+          }}
+          onClose={endMark}
+        />
+      )}
     </section>
   );
 }

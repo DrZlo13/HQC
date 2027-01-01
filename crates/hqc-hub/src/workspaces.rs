@@ -339,6 +339,7 @@ pub async fn created(
                 if ws.mirror_enabled {
                     crate::mirror::enable(app, conn, &ws).await?;
                 }
+                crate::rules::send_to(app, conn, &ws).await?;
             }
         }
         _ => {

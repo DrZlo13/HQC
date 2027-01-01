@@ -163,6 +163,9 @@ export interface ChatActions {
   send?(text: string): void;
   resend(clientOpId: string): void;
   discard(clientOpId: string): void;
+  /** The web page of the repository the session's folder is a clone of: `#123` in the owner's
+   *  messages links into it. */
+  repository?: string;
   /** Opens the artifact in a new tab; `download`: as an attachment. */
   openArtifact(id: string, download?: boolean): void;
   /** Shows an image or a Markdown text in the viewer over the chat; absent (the requests
@@ -1294,7 +1297,7 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
           ),
         ]}
       >
-        {hasText && <UserText text={rest} tail={buttons} marks={marks} rxText={event.seq} />}
+        {hasText && <UserText text={rest} tail={buttons} marks={marks} rxText={event.seq} repository={actions.repository} />}
         {!hasText && marks && markChips(marks)}
         {ids.length > 0 && (
           <div class="attachments">
@@ -1403,8 +1406,10 @@ export function leadQuote(text: string): { lead?: ComponentChildren; rest: strin
 /** What the user typed, as the tab shows it: the text as is with its line breaks, no
  *  Markdown; `tail` (the message's buttons) at the end of its last line; `rxText` the `seq` of the
  *  event whose text it is, when it takes reactions (reactions.ts). Trailing line breaks
- *  are not shown: they would put the buttons lines below the text. */
-function UserText({ text, tail, marks, rxText }: { text: string; tail?: ComponentChildren; marks?: readonly TextMark[]; rxText?: number }) {
+ *  are not shown: they would put the buttons lines below the text. Addresses and, with
+ *  `repository`, `#123` are links outside the quotes, labelled as typed: the reactions count
+ *  the letters of the text on the page. */
+function UserText({ text, tail, marks, rxText, repository }: { text: string; tail?: ComponentChildren; marks?: readonly TextMark[]; rxText?: number; repository?: string }) {
   // The reactions of the owner and the agent's (SPEC 0.311): tinted where their piece is in the
   // typed text; a reaction to the whole message or to a piece of a quote has its chip at the end.
   const done = new Set<TextMark>();
@@ -1431,13 +1436,40 @@ function UserText({ text, tail, marks, rxText }: { text: string; tail?: Componen
     if (!lines.length) return before && after ? '\n' : null;
     return `${before ? '\n' : ''}${lines.join('\n')}${after ? '\n' : ''}`;
   });
-  // The texts are one run of letters and digits, as the DOM walk counts them past the quotes.
-  const texts = shown.filter((t): t is string => typeof t === 'string');
-  const marked = marks ? markPlainRun(texts, marks, done) : texts;
+  // Each text is cut at its links. All the pieces are one run of letters and digits, as the
+  // DOM walk counts them past the quotes, so a mark may cover or cut a link.
+  const texts = shown
+    .filter((t): t is string => typeof t === 'string')
+    .map((t) => {
+      const pieces: { text: string; href?: string }[] = [];
+      let last = 0;
+      for (const { at, end, href } of findLinks(t, repository)) {
+        if (at > last) pieces.push({ text: t.slice(last, at) });
+        pieces.push({ text: t.slice(at, end), href });
+        last = end;
+      }
+      if (last < t.length) pieces.push({ text: t.slice(last) });
+      return pieces;
+    });
+  const run = texts.flat().map((p) => p.text);
+  const marked = marks ? markPlainRun(run, marks, done) : run;
+  let piece = 0;
+  const linked = texts.map((pieces) =>
+    pieces.map(({ href }) => {
+      const body = marked[piece++];
+      return href ? (
+        <a href={href} title={href} target="_blank" rel="noopener noreferrer">
+          {body}
+        </a>
+      ) : (
+        body
+      );
+    }),
+  );
   let next = 0;
   return (
     <div class="text msg-text" data-rx-text={rxText}>
-      {parts.map((p, i) => (p.quote ? <Quote lines={p.lines} /> : typeof shown[i] === 'string' ? marked[next++] : null))}
+      {parts.map((p, i) => (p.quote ? <Quote lines={p.lines} /> : typeof shown[i] === 'string' ? linked[next++] : null))}
       {marks && markChips(marks.filter((m) => !done.has(m)))}
       {tail}
     </div>
@@ -1456,7 +1488,7 @@ function TextAnswer({ event, actions }: { event: EventOf<'approval.response'>; a
   return (
     <div class="msg-user msg-answer" data-rx-seq={reactable(actions, event.seq)}>
       <Bubble ts={event.ts} note={INSTEAD} lead={lead}>
-        <UserText text={rest} tail={buttons} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
+        <UserText text={rest} tail={buttons} marks={ownMarks(actions, event.seq)} rxText={event.seq} repository={actions.repository} />
       </Bubble>
     </div>
   );
@@ -1499,7 +1531,7 @@ function PendingBubble({ pending, actions }: { pending: PendingMessage; actions:
         {/* Being sent: a clock where the time will stand once the hub has the message, as a
             messenger shows it; the words are its tooltip and its name. */}
         {sending && <SendingClock />}
-        {rest && <UserText text={rest} />}
+        {rest && <UserText text={rest} repository={actions.repository} />}
         {pending.attachments && <PendingAttachments files={pending.attachments} />}
       </div>
       {alert}
@@ -2181,37 +2213,68 @@ function ToolCallBody({
   );
 }
 
-/** An address found in text without what closes the sentence around it: trailing punctuation,
- *  and a closing bracket only when the address has no opening one for it, so
+/** An address found in text without what closes the sentence around it: trailing punctuation and
+ *  closing quotes, and a closing bracket only when the address has no opening one for it, so
  *  `…/wiki/Rust_(programming_language)` keeps its `)` and `[x](https://a.b/c)` loses it. */
 function trimUrl(found: string): string {
-  const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
-  let url = found;
-  for (;;) {
-    const t = url.replace(/[.,;:!?]+$/, '');
-    const close = t.at(-1) ?? '';
-    const open = pairs[close];
-    if (open && t.split(open).length < t.split(close).length) url = t.slice(0, -1);
-    else return t;
+  const count = (c: string) => found.split(c).length - 1;
+  // The closing brackets without an opening one: as many may go from the end.
+  const extra: Record<string, number> = { ')': count(')') - count('('), ']': count(']') - count('['), '}': count('}') - count('{') };
+  let end = found.length;
+  for (; end > 0; end--) {
+    const c = found[end - 1];
+    if ('.,;:!?…»”’'.includes(c)) continue;
+    if (!(extra[c] > 0)) break;
+    extra[c]--;
   }
+  return found.slice(0, end);
+}
+
+/** A link found in a text: where it stands and what it opens. */
+interface TextLink {
+  at: number;
+  end: number;
+  href: string;
+}
+
+/** The links of `text`, in its order: its http and https addresses, and with `repository` (a
+ *  repository's web page) each `#123` that is a word of its own, as that issue or pull request
+ *  of it. */
+function findLinks(text: string, repository?: string): TextLink[] {
+  const addresses = [...text.matchAll(/https?:\/\/[^\s<>"'`]+/g)];
+  const links: TextLink[] = [];
+  for (const m of addresses) {
+    const url = trimUrl(m[0]);
+    const href = safeHref(url);
+    if (href) links.push({ at: m.index, end: m.index + url.length, href });
+  }
+  if (!repository) return links;
+  let next = 0;
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}/#&])#([1-9]\d{0,5})(?![\p{L}\p{N}_])/gu)) {
+    // Both lists are in the text's order: the first address that ends after the number.
+    while (next < addresses.length && addresses[next].index + addresses[next][0].length <= m.index) next++;
+    if (next < addresses.length && addresses[next].index < m.index) continue;
+    // GitHub and Gitea send a pull request's number on from `issues/` too; in GitLab `#123` is
+    // an issue.
+    const href = safeHref(`${repository}/issues/${m[1]}`);
+    if (href) links.push({ at: m.index, end: m.index + m[0].length, href });
+  }
+  return links.sort((a, b) => a.at - b.at);
 }
 
 /** `text` with its http and https addresses as links that open in a new tab (SPEC §6). */
 function withLinks(text: string): ComponentChildren {
   const out: ComponentChildren[] = [];
   let last = 0;
-  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
-    const url = trimUrl(m[0]);
-    const href = safeHref(url);
-    if (!href) continue;
+  for (const { at, end, href } of findLinks(text)) {
     out.push(
-      text.slice(last, m.index),
+      text.slice(last, at),
       // Labelled with the address it opens: a look-alike host shows in its punycode form.
-      <a key={m.index} href={href} target="_blank" rel="noopener noreferrer">
+      <a key={at} href={href} target="_blank" rel="noopener noreferrer">
         {href}
       </a>,
     );
-    last = m.index + url.length;
+    last = end;
   }
   out.push(text.slice(last));
   return out;

@@ -2858,6 +2858,8 @@ export interface Workspace {
   /** The worker reported the folder gone from its disk (SPEC 0.282): no session starts in it,
    *  and removing it deletes only the record. */
   missing: boolean;
+  /** The web page of the repository the folder is a clone of, as its worker last reported it. */
+  repository?: string;
   created_at: string;
 }
 
@@ -2885,6 +2887,7 @@ export function parseWorkspace(v: unknown): Workspace {
     state: present(o, 'state') ? tolerantEnum(o, 'state', WORKSPACE_STATES) : 'ready',
     error: optStr(o, 'error'),
     missing: o.missing === true,
+    repository: optStr(o, 'repository'),
     created_at: str(o, 'created_at'),
   };
 }

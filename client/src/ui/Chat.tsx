@@ -209,15 +209,22 @@ export function Chat({
     return () => offs.forEach((off) => off());
   }, [memberChats]);
 
-  // The folder of the session, for the header and the requests' "outside the working folder".
+  // The folder of the session, for the header, the requests' "outside the working folder" and the
+  // links of `#123`. The hub does not say that a folder changed, so the project's list is read anew
+  // for each chat and when the session gets another folder; and it is read when it is not there,
+  // never loaded or dropped since (any move into the project drops it).
+  const folders = info && !system ? app.workspaces.get(info.project_id) : undefined;
   useEffect(() => {
-    if (info && !system && !app.workspaces.has(info.project_id)) app.loadWorkspaces(info.project_id).catch(() => {});
-  }, [app, info?.project_id, system]);
+    if (info && folders) app.loadWorkspaces(info.project_id).catch(() => {});
+  }, [app, sessionId, info?.project_id, info?.workspace_id, system]);
+  useEffect(() => {
+    if (info && !system && !folders) app.loadWorkspaces(info.project_id).catch(() => {});
+  }, [app, info?.project_id, system, !folders]);
   // Where the agent works: the folder it moved to (a `cd`, a worktree it entered, SPEC 0.267),
   // else the session's own, a worktree workspace's own path included.
   const path = info && !system ? (info.agent_cwd ?? app.sessionPath(info)) : undefined;
   // The rules of the session's folder (T48).
-  const workspace = info && !system ? app.workspaces.get(info.project_id)?.find((w) => w.id === info.workspace_id) : undefined;
+  const workspace = folders?.find((w) => w.id === info?.workspace_id);
   const rulesHref = workspace && `#/p/${workspace.project_id}/rules/${workspace.id}?session=${encodeURIComponent(sessionId)}`;
 
   // The runtime's slash commands come with the session object (T27), which the summary does
@@ -310,6 +317,7 @@ export function Chat({
     artifacts,
     cardHost,
     workspaceRoot: path,
+    repository: workspace?.repository,
     system,
     folder: rulesHref && workspace
       ? {

@@ -985,6 +985,44 @@ describe('a refusal of the model', () => {
   });
 });
 
+describe("`#123` in the owner's message", () => {
+  it('reads anew a list loaded before the worker named the repository', async () => {
+    const { api, app } = setup('idle', { history: [ev('event.user.message', 1, (e) => (e.payload = { text: 'see #12', artifact_ids: [] }))] });
+    const [folder] = await api.workspaces();
+    app.workspaces.set('p1', [folder] as never);
+    api.workspaces.mockImplementation(async () => [{ ...folder, repository: 'https://git.example/a/one' }]);
+    await mount(app);
+    expect($('.msg-user .msg-text a')?.getAttribute('href')).toBe('https://git.example/a/one/issues/12');
+  });
+
+  it('links into the repository of the folder, also after a move within the project', async () => {
+    const { api, app } = setup('idle', { history: [ev('event.user.message', 1, (e) => (e.payload = { text: 'see #12', artifact_ids: [] }))] });
+    const [folder] = await api.workspaces();
+    api.workspaces.mockImplementation(async () => [
+      { ...folder, repository: 'https://git.example/a/one' },
+      { ...folder, id: 'w2', path: '/Users/me/work/two', repository: 'https://git.example/a/two' },
+    ]);
+    await mount(app);
+    const link = () => $('.msg-user .msg-text a')?.getAttribute('href');
+    expect(link()).toBe('https://git.example/a/one/issues/12');
+
+    // The render that follows a change asks for the list; the next one has it.
+    const dropped = async () => {
+      app.workspaces.delete('p1');
+      await act(async () => (app as unknown as { changed(): void }).changed());
+      await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+    };
+    // As `AppState.moveSession` leaves it: another folder, the project's list dropped.
+    app.sessions.set('s1', { ...app.sessions.get('s1')!, workspace_id: 'w2' });
+    await dropped();
+    expect(link()).toBe('https://git.example/a/two/issues/12');
+
+    // Another session moved into the project: its list is dropped, this folder is the same.
+    await dropped();
+    expect(link()).toBe('https://git.example/a/two/issues/12');
+  });
+});
+
 describe('header', () => {
   it('shows the subagents running next to the state, only while there are any', async () => {
     let { app } = setup('running', { subagents: 2 });

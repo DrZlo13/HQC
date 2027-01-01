@@ -38,6 +38,13 @@ async fn rules_crud_reach_the_worker() {
     let (_, token) = hub.enroll("w").await;
     let (mut w, _) = FakeWorker::online(&hub, &token, ROOT).await;
     w.see_rules = true;
+    // The folder's list is asked for as soon as it is added.
+    let f = w.expect("workspace.rules").await;
+    assert_eq!(
+        f["payload"],
+        json!({"workspace_path": ROOT, "allow_rules": []})
+    );
+    w.reply(&f["id"], "ack", json!({})).await;
     let ws = workspace(&hub).await;
     assert_eq!(ws["hqc_rules"], 0);
     let wid = ws["id"].as_str().unwrap().to_string();
@@ -161,6 +168,9 @@ async fn server_always_stores_the_server_rule() {
     let (_, token) = hub.enroll("w").await;
     let (mut w, _) = FakeWorker::online(&hub, &token, ROOT).await;
     w.see_rules = true;
+    // The frame of adding the folder.
+    let f = w.expect("workspace.rules").await;
+    w.reply(&f["id"], "ack", json!({})).await;
     let wid = workspace(&hub).await["id"].as_str().unwrap().to_string();
     let rules = format!("/api/workspaces/{wid}/rules");
     let sid = hub.create_session("mcp").await;

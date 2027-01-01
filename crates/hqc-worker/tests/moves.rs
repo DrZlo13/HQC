@@ -1116,6 +1116,7 @@ async fn the_answer_goes_before_the_next_inputs_ack() {
                 joined: false,
                 quiet: false,
                 turn_cut: false,
+                repository: None,
             }),
         );
         let mut answered = false;
@@ -1199,6 +1200,7 @@ async fn another_sessions_entries_do_not_hold_an_inputs_ack() {
             joined: false,
             quiet: false,
             turn_cut: false,
+            repository: None,
         }),
     );
     // The hub acks no event: the busy session's entries all wait while the `ack` arrives.

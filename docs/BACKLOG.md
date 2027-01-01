@@ -142,7 +142,6 @@ First:
   be removed or edited until it is delivered.
 - "Compact now" after a long idle time: a bar above the composer after 70 min idle with the
   context at 75 % of the window or more; needs the context fill after the last answer.
-- Links and `#123` in the person's own messages open on a click.
 
 Second:
 - What the usage limit went on over 24 hours, as the app says it: context over 150k, 4+

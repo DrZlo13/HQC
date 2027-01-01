@@ -545,6 +545,9 @@ async fn a_session_moves_to_another_worker() {
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0]["payload"]["workspace_path"], DEST);
     assert_eq!(starts[0]["payload"]["mode"], "resume");
+    // The new worker is asked for the folder's repository at once.
+    let rules = &f.b.as_ref().unwrap().rules;
+    assert!(rules.iter().any(|r| r["payload"]["workspace_path"] == DEST));
 
     // The feed.
     let events = hub.events(&sid).await;

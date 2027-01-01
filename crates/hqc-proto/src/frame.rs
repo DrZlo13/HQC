@@ -80,7 +80,15 @@ pub struct Ack {
     /// only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_cut: bool,
+    /// To `workspace.rules`: the web page of the repository the folder is a clone of, made from
+    /// its `origin` remote, e.g. `https://github.com/DrZlo13/hqc`, at most [`MAX_REPOSITORY`]
+    /// bytes. Absent when the folder has no `origin` or its address has no web page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
+
+/// The longest `Ack.repository`.
+pub const MAX_REPOSITORY: usize = 2048;
 
 /// `skip_serializing_if` of a count whose absence means 0.
 pub(crate) fn is_zero(n: &u32) -> bool {
@@ -2414,8 +2422,9 @@ pub struct ForkFrom {
 
 /// `workspace.rules {workspace_path, allow_rules[]}` -> `ack` (since SPEC 0.52, T48): the
 /// whole current list of hqc's allow rules of a workspace. The hub sends it when the list
-/// changes and, for every workspace of the worker, after `hello`; running sessions in the
-/// folder use it at their next permission check. A folder inside `allowed_roots` that does not
+/// changes, once a folder is ready and, for every workspace of the worker, after `hello`;
+/// running sessions in the folder use it at their next permission check. The `ack` names the
+/// folder's repository page (`Ack.repository`). A folder inside `allowed_roots` that does not
 /// exist (or is not a directory) is answered with `error` `workspace_missing` (SPEC 0.282);
 /// another refused path with `invalid_frame`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3291,6 +3300,10 @@ mod tests {
             "ack",
             include_str!("../examples/wire/worker.ack.turn_cut.json"),
         ),
+        (
+            "ack",
+            include_str!("../examples/wire/worker.ack.repository.json"),
+        ),
         ("error", include_str!("../examples/wire/worker.error.json")),
         (
             "error",
@@ -3745,6 +3758,7 @@ mod tests {
                 joined: false,
                 quiet: false,
                 turn_cut: false,
+                repository: None,
             })
         );
         // The same input taken into the turn already running (SPEC §17.2).
@@ -3759,6 +3773,7 @@ mod tests {
                 joined: true,
                 quiet: false,
                 turn_cut: false,
+                repository: None,
             })
         );
         // The same input written into the history on a Stop, without a turn (SPEC §8.1).
@@ -3773,6 +3788,7 @@ mod tests {
                 joined: false,
                 quiet: true,
                 turn_cut: false,
+                repository: None,
             })
         );
 
@@ -4171,6 +4187,27 @@ mod tests {
         );
         let plain = serde_json::to_value(Ack::default()).unwrap();
         assert!(plain.get("turn_cut").is_none());
+    }
+
+    /// `repository` of an `ack` is on the wire only when the folder has one.
+    #[test]
+    fn repository_of_an_ack_round_trips() {
+        let f: Envelope<WorkerFrame> =
+            serde_json::from_str(include_str!("../examples/wire/worker.ack.repository.json"))
+                .unwrap();
+        assert_eq!(
+            f.body,
+            WorkerFrame::Ack(Ack {
+                repository: Some("https://github.com/DrZlo13/hqc".into()),
+                ..Ack::default()
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&f).unwrap()["payload"],
+            json!({"repository": "https://github.com/DrZlo13/hqc"})
+        );
+        let plain = serde_json::to_value(Ack::default()).unwrap();
+        assert!(plain.get("repository").is_none());
     }
 
     /// SPEC 0.300: the approver flag of `session.start` and `session.permission_mode` and the

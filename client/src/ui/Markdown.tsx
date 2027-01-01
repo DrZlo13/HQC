@@ -262,7 +262,7 @@ class Walk {
   }
 }
 
-/** Plain texts that make one text (the pieces of an owner's message between its quotes) with the
+/** Plain texts that make one text (the pieces of an owner's message between its quotes and links) with the
  *  marks whose piece is in it: tinted, the chips after each piece. The pieces are counted as one
  *  run of letters and digits, as the DOM walk counts the message, so a mark's `at` finds its
  *  place across them. `done` gets the marks placed, so the caller can put the others (a

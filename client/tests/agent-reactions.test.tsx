@@ -106,6 +106,18 @@ describe('an agent reaction on a message', () => {
     expect(root.querySelector('.msg-text .rx-tint')!.nextElementSibling!.className).toBe('rx-chips');
   });
 
+  it('tints a piece that cuts a link, the link still one', () => {
+    const text = 'open https://a.example/page now';
+    show([user(1, text), react(2, 1, { at: 0, len: 13, quote: 'open https://a.ex', emoji: '👀', meaning: 'Seen' })]);
+    const msg = root.querySelector('.msg-user .msg-text')!;
+    const link = msg.querySelector('a')!;
+    // The chip stands where the piece ends, here inside the link.
+    expect(link.textContent).toBe('https://a.ex👀ample/page');
+    expect(link.getAttribute('href')).toBe('https://a.example/page');
+    expect(tints()).toEqual(['open ', 'https://a.ex']);
+    expect(link.querySelector('.rx-tint')!.textContent).toBe('https://a.ex');
+  });
+
   it('on the whole message: a chip at the end, nothing tinted', () => {
     show([user(1, 'Please check the build'), react(2, 1, { at: 0, len: 19, emoji: '👀', meaning: 'Seen, working on it' })]);
     expect(tints()).toEqual([]);

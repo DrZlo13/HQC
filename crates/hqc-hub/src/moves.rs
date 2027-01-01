@@ -778,6 +778,7 @@ pub async fn move_session(
         if ws.mirror_enabled {
             crate::mirror::enable(app, &conn, &ws).await?;
         }
+        crate::rules::send_to(app, &conn, &ws).await?;
         conn.st.lock().await.sessions.entry(s.id).or_default().start = StartState::NotStarted;
     }
     delivery::kick(app, s.id, s.process_state != "stopped").await;
@@ -821,7 +822,7 @@ pub(crate) async fn folder_on(
             ready(&w)?;
             // The worker has just found the folder there (SPEC 0.282).
             if w.missing {
-                crate::rules::answered(app, w.id, false).await?;
+                crate::rules::answered(app, w.id, false, None).await?;
             }
             w
         }

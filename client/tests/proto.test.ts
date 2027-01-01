@@ -451,7 +451,7 @@ describe('examples/wire', () => {
     expect(parseMe({ ...(load('api.me.json') as object), quick_messages: undefined }).quick_messages).toEqual([]);
     const w = parseWorkspace(load('api.workspace.json'));
     expect(p.default_workspace_id).toBe(w.id);
-    expect(w).toMatchObject({ project_id: p.id, kind: 'dir', label: 'home-mac' });
+    expect(w).toMatchObject({ project_id: p.id, kind: 'dir', label: 'home-mac', repository: 'https://github.com/DrZlo13/hqc' });
     expect(parseWorkspaceList(load('api.workspaces.json'))).toEqual([w]);
     // T45: a clone's state and error; a hub before T45 sends no state.
     expect(w).toMatchObject({ state: 'ready', created_by_hqc: false });

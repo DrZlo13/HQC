@@ -9,6 +9,7 @@ export type Ack = {
   joined?: boolean,
   quiet?: boolean,
   turn_cut?: boolean,
+  repository?: string | null,
 };
 
 export type Activity = {
@@ -2615,6 +2616,7 @@ export type Workspace = {
   state: WorkspaceState,
   error?: string | null,
   missing?: boolean,
+  repository?: string | null,
   created_at: string,
   updated_at: string,
 };

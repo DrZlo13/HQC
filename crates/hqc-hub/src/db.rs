@@ -1163,6 +1163,8 @@ pub struct WorkspaceRow {
     pub base: Option<String>,
     /// The worker reported the folder gone (SPEC 0.282).
     pub missing: bool,
+    /// The web page of the folder's repository, as the worker last reported it.
+    pub repository: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1172,8 +1174,8 @@ const WORKSPACE_COLS: &str = "id, project_id, owner_id, worker_id, path, label, 
     (ephemeral AND state = 'ready' AND NOT EXISTS (SELECT 1 FROM sessions s \
         WHERE s.workspace_id = workspaces.id AND NOT s.archived)) AS marked_for_deletion, \
     (SELECT count(*)::int FROM workspace_rules r WHERE r.workspace_id = workspaces.id) AS hqc_rules, \
-    state, error, clone_url, branch, origin_workspace_id, new_branch, base, missing, created_at, \
-    updated_at";
+    state, error, clone_url, branch, origin_workspace_id, new_branch, base, missing, repository, \
+    created_at, updated_at";
 
 impl WorkspaceRow {
     pub fn state(&self) -> WorkspaceState {
@@ -1199,6 +1201,7 @@ impl WorkspaceRow {
             state: self.state(),
             error: self.error.clone(),
             missing: self.missing,
+            repository: self.repository.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -1216,14 +1219,23 @@ pub async fn workspaces_of_worker(db: &PgPool, worker_id: Uuid) -> sqlx::Result<
     .await
 }
 
-/// Mark the workspace's folder missing or present again (SPEC 0.282); `true` if the flag
-/// changed.
-pub async fn set_workspace_missing(db: &PgPool, id: Uuid, missing: bool) -> sqlx::Result<bool> {
+/// Mark the workspace's folder missing or present again (SPEC 0.282) and, with `repository`,
+/// replace the repository page (`None` inside: it has none); `true` if either changed.
+pub async fn set_workspace_folder(
+    db: &PgPool,
+    id: Uuid,
+    missing: bool,
+    repository: Option<Option<&str>>,
+) -> sqlx::Result<bool> {
     let r = sqlx::query(
-        "UPDATE workspaces SET missing = $2, updated_at = now() WHERE id = $1 AND missing <> $2",
+        "UPDATE workspaces SET missing = $2,
+             repository = CASE WHEN $3 THEN $4 ELSE repository END, updated_at = now()
+         WHERE id = $1 AND (missing <> $2 OR ($3 AND repository IS DISTINCT FROM $4))",
     )
     .bind(id)
     .bind(missing)
+    .bind(repository.is_some())
+    .bind(repository.flatten())
     .execute(db)
     .await?;
     Ok(r.rows_affected() > 0)

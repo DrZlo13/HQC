@@ -1,12 +1,13 @@
 //! hqc's allow rules of a workspace (T48, SPEC §3 Workspace, §5.3, §6, §14).
 //!
 //! Stored on the hub, owner only, and handed to the worker with `session.start` and as
-//! `workspace.rules` whenever the list changes and after every `hello`; the worker applies
-//! them itself in `can_use_tool`, after its `deny`. `GET .../permissions` passes the
+//! `workspace.rules` whenever the list changes, once a folder is ready and after every `hello`;
+//! the worker applies them itself in `can_use_tool`, after its `deny`. `GET .../permissions` passes the
 //! worker's `permissions.inspect` through for the rules screen.
 //!
 //! The answer to `workspace.rules` also tells whether the folder is there (SPEC 0.282): an
-//! `error` `workspace_missing` marks the workspace `missing`, an `ack` clears the mark. A
+//! `error` `workspace_missing` marks the workspace `missing`, an `ack` clears the mark and
+//! names the folder's repository page. A
 //! missing workspace gets no `workspace.rules` but the one after each `hello`, so a worker
 //! reports a gone folder at most once per connection.
 
@@ -17,7 +18,7 @@ use axum::{
 };
 use hqc_proto::{
     api::{AddWorkspaceRules, WorkspacePermissions, WorkspaceRuleList},
-    frame::{HubFrame, PermissionsInspect, ResultBody, WorkspaceRules},
+    frame::{HubFrame, PermissionsInspect, ResultBody, WorkspaceRules, MAX_REPOSITORY},
     rules::{parse_allow_rule, MAX_RULES},
 };
 use serde::Deserialize;
@@ -163,8 +164,9 @@ pub async fn inspect(
     }
 }
 
-/// `workspace.rules` with the folder's current list, if its worker is connected and has not
-/// reported the folder missing (the next `hello` asks again).
+/// `workspace.rules` with the folder's current list, sent when the list changes and when the
+/// folder becomes ready, if its worker is connected and has not reported the folder missing
+/// (the next `hello` asks again).
 pub async fn send(app: &AppState, ws: &db::WorkspaceRow) -> anyhow::Result<()> {
     if ws.missing {
         return Ok(());
@@ -215,11 +217,34 @@ pub async fn missing_message(app: &AppState, ws: &db::WorkspaceRow) -> anyhow::R
     Ok(format!("the folder {} is gone from {worker}", ws.path))
 }
 
-/// The worker's answer to `workspace.rules`: `missing` when it is `error` `workspace_missing`,
-/// else the folder is there (SPEC 0.282); another `error` changes nothing.
-pub async fn answered(app: &AppState, workspace_id: Uuid, missing: bool) -> anyhow::Result<()> {
-    if db::set_workspace_missing(&app.db, workspace_id, missing).await? {
-        tracing::info!(%workspace_id, missing, "workspace folder presence changed");
+/// Whether the client may make links of `page`, a repository page a worker named: an `http` or
+/// `https` address without a user or a password (`https://github.com@evil.example/a/b` reads as
+/// another host) and with nothing after the path. The hub does not trust a worker's text in a
+/// link.
+fn is_repository_page(page: &str) -> bool {
+    page.len() <= MAX_REPOSITORY
+        && reqwest::Url::parse(page).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+        })
+}
+
+/// What the worker said about a workspace's folder: `missing` when it answered `workspace.rules`
+/// with `error` `workspace_missing`, else the folder is there (SPEC 0.282); another `error`
+/// changes nothing. `repository` is what an `ack` says of the folder's repository page (`None`
+/// inside: it has none) and is `None` where nothing was said, which keeps the stored one.
+pub async fn answered(
+    app: &AppState,
+    workspace_id: Uuid,
+    missing: bool,
+    repository: Option<Option<&str>>,
+) -> anyhow::Result<()> {
+    let repository = repository.map(|r| r.filter(|r| is_repository_page(r)));
+    if db::set_workspace_folder(&app.db, workspace_id, missing, repository).await? {
+        tracing::info!(%workspace_id, missing, "workspace folder state changed");
     }
     Ok(())
 }

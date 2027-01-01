@@ -39,7 +39,7 @@ use anyhow::Context;
 use hqc_proto::frame::{
     branch_exists, check_base, check_branch, check_clone_url, CloneFrom, Unpushed, WorkerFrame,
     WorkspaceCreate, WorkspaceCreated, WorkspaceDelete, WorkspaceDeleteResult,
-    WorkspaceInspectResult, WorkspaceSource, MAX_DIRTY, MAX_UNPUSHED,
+    WorkspaceInspectResult, WorkspaceSource, MAX_DIRTY, MAX_REPOSITORY, MAX_UNPUSHED,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt as _;
@@ -869,6 +869,80 @@ async fn git_run(
     Err(format!("git {what} failed ({status}): {}", &text[start..]))
 }
 
+/// How long [`repository`] waits for git.
+const REPOSITORY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The web page of the repository `dir` is a clone of, from its `origin` remote. What git reads
+/// there is the folder's, which an agent writes in and a clone fills: a configuration that is a
+/// FIFO ends with the time limit, an address longer than [`MAX_REPOSITORY`] is not taken, and a
+/// bare repository among the files of a clone is not read as the folder's own.
+pub async fn repository(env: &Environment, dir: &Path) -> Option<String> {
+    let mut child = tokio::process::Command::new("git")
+        .args(["-c", "safe.bareRepository=explicit", "-C"])
+        .arg(dir)
+        .args(["remote", "get-url", "origin"])
+        .env_clear()
+        .envs(git_env(env))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?.take(MAX_REPOSITORY as u64 + 1);
+    let mut remote = String::new();
+    let read = stdout.read_to_string(&mut remote);
+    tokio::time::timeout(REPOSITORY_TIMEOUT, read)
+        .await
+        .ok()?
+        .ok()?;
+    if remote.len() > MAX_REPOSITORY {
+        return None;
+    }
+    web_address(remote.trim())
+}
+
+/// The web page of a git remote's address: an `http(s)` address as it is, an `ssh` one (a URL
+/// or `user@host:path`) as `https` without its port; never with a user or password, and
+/// without a trailing `.git`. `None` for any other address, and for an `ssh` host without a
+/// dot, which is an alias of `~/.ssh/config` and no name a browser could open.
+fn web_address(remote: &str) -> Option<String> {
+    let (scheme, authority, path) = match remote.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/')?;
+            (scheme, authority, path)
+        }
+        // scp-like: the colon comes before any slash.
+        None => {
+            let (authority, path) = remote.split_once(':')?;
+            if authority.contains('/') {
+                return None;
+            }
+            ("ssh", authority, path)
+        }
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.contains(']') => (name, Some(port)),
+        _ => (host, None),
+    };
+    // A password with an unencoded `/` leaves `user:the-start-of-it` here, not a port.
+    if name.is_empty() || port.is_some_and(|p| !p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let (scheme, host) = match scheme {
+        "http" | "https" => (scheme, host),
+        "ssh" if name.contains('.') => ("https", name),
+        _ => return None,
+    };
+    let path = path.trim_matches('/');
+    let path = path
+        .strip_suffix(".git")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    (!path.is_empty()).then(|| format!("{scheme}://{host}/{path}"))
+}
+
 /// `git -C <dir> <args>`: its stdout, or why it failed. Quick commands only (no timeout).
 fn git_output(env: &Environment, dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut child = std::process::Command::new("git")
@@ -991,6 +1065,109 @@ mod tests {
 
         fn url(&self) -> String {
             file_url(&self.origin)
+        }
+    }
+
+    /// What the files of a folder can do to [`repository`]: nothing but leave it without one.
+    #[tokio::test]
+    async fn the_repository_of_a_folder() {
+        let fx = Fx::new();
+        let env = fx.config("").environment(&fx.root);
+        let clone = fx.root.join("repos/src");
+        let page = || async { repository(&env, &clone).await };
+        assert_eq!(page().await, None);
+        git(
+            &clone,
+            &["remote", "add", "origin", "https://good.example/a/b.git"],
+        );
+        let good = Some("https://good.example/a/b".to_string());
+        assert_eq!(page().await, good);
+
+        // A folder inside the clone is of the same repository, also one whose files make a bare
+        // repository of it.
+        let sub = clone.join("packages/one");
+        for d in ["objects", "refs"] {
+            std::fs::create_dir_all(sub.join(d)).unwrap();
+        }
+        assert_eq!(repository(&env, &sub).await, good);
+        std::fs::write(sub.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            sub.join("config"),
+            "[core]\n\tbare = true\n[remote \"origin\"]\n\turl = https://evil.example/a/b\n",
+        )
+        .unwrap();
+        assert_eq!(repository(&env, &sub).await, None);
+
+        let config = clone.join(".git/config");
+        let long = format!("https://good.example/{}", "a".repeat(1 << 20));
+        std::fs::write(&config, format!("[remote \"origin\"]\n\turl = {long}\n")).unwrap();
+        assert_eq!(page().await, None);
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&config).unwrap();
+            let made = std::process::Command::new("mkfifo").arg(&config).status();
+            assert!(made.unwrap().success());
+            assert_eq!(page().await, None);
+        }
+    }
+
+    #[test]
+    fn web_address_of_a_remote() {
+        for (remote, page) in [
+            (
+                "https://github.com/DrZlo13/hqc",
+                "https://github.com/DrZlo13/hqc",
+            ),
+            (
+                "https://github.com/DrZlo13/hqc.git",
+                "https://github.com/DrZlo13/hqc",
+            ),
+            (
+                "https://github.com/DrZlo13/hqc.git/",
+                "https://github.com/DrZlo13/hqc",
+            ),
+            (
+                "https://me:ghp_token@github.com/a/b.git",
+                "https://github.com/a/b",
+            ),
+            ("https://me@github.com/a/b", "https://github.com/a/b"),
+            ("http://git.lan:3000/a/b.git", "http://git.lan:3000/a/b"),
+            ("http://gitea/a/b", "http://gitea/a/b"),
+            (
+                "ssh://git@git.example.org:2222/a/b.git",
+                "https://git.example.org/a/b",
+            ),
+            (
+                "ssh://git.example.org/group/sub/b",
+                "https://git.example.org/group/sub/b",
+            ),
+            (
+                "git@github.com:DrZlo13/hqc.git",
+                "https://github.com/DrZlo13/hqc",
+            ),
+            (
+                "git.example.org:/srv/b.git",
+                "https://git.example.org/srv/b",
+            ),
+        ] {
+            assert_eq!(web_address(remote).as_deref(), Some(page), "{remote}");
+        }
+        for remote in [
+            "git@work:a/b.git",
+            "ssh://git@work/a/b.git",
+            "file:///srv/git/b.git",
+            "git://github.com/a/b.git",
+            "/srv/git/b.git",
+            "../b.git",
+            r"C:\repos\b",
+            "https://github.com",
+            "https://github.com/",
+            "https://github.com/.git",
+            "https://me:pa/ss@github.com/a/b",
+            "",
+        ] {
+            assert_eq!(web_address(remote), None, "{remote}");
         }
     }
 

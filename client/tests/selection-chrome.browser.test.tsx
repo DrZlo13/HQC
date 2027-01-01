@@ -1,6 +1,6 @@
 // A message selected with the mouse gives its text and nothing drawn around it: not its time, not
 // the head of a message from or to another session or of a room post, not the line between a reply
-// and the send that went with it, not a side question's caption or a reasoning's "Thinking ·", not
+// and the send that went with it, not a side question's caption or a reasoning's label, not
 // a usage line, not a file's kind, size and buttons, not why a message was not sent. A drag that
 // starts a few pixels above a message's first line starts the selection at the message's start,
 // before its time, which is first in the markup and only floated to the end of the line; a drag

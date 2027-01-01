@@ -380,6 +380,7 @@ async fn a_delta_goes_before_a_stored_event_queued_after_it() {
             sid,
             EventKind::AgentThinking {
                 text: "All done.".into(),
+                duration_ms: None,
             },
         );
         let (chunk_id, stored_id) = (chunk.event_id, stored.event_id);
@@ -1381,6 +1382,7 @@ async fn a_side_question_is_asked_and_its_answer_stored_once() {
                 sid,
                 EventKind::AgentThinking {
                     text: "probe".into(),
+                    duration_ms: None,
                 },
             )),
         )

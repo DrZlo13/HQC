@@ -321,6 +321,8 @@ struct Turn {
     id: Option<String>,
     text: String,
     thinking: String,
+    /// When the thinking being written began.
+    thinking_since: Option<std::time::Instant>,
     tools: HashMap<String, std::time::Instant>,
     /// The model Codex rerouted the turn to (`model/rerouted`): its usage names it.
     model: Option<String>,
@@ -517,8 +519,10 @@ impl Shared {
             return;
         };
         let text = std::mem::take(&mut t.thinking);
+        let since = t.thinking_since.take();
         if !text.trim().is_empty() {
-            out.push(self.event(EventKind::AgentThinking { text }));
+            let duration_ms = since.map(|s| s.elapsed().as_millis() as u64);
+            out.push(self.event(EventKind::AgentThinking { text, duration_ms }));
         }
     }
 
@@ -650,6 +654,7 @@ impl Shared {
             "item/reasoning/summaryTextDelta" => {
                 if let Some(text) = p["delta"].as_str().map(str::to_owned) {
                     if let Some(t) = self.turn.as_mut() {
+                        t.thinking_since.get_or_insert_with(std::time::Instant::now);
                         t.thinking.push_str(&text);
                     }
                     out.push(self.event(EventKind::AgentDelta {
@@ -824,6 +829,11 @@ impl Shared {
             return;
         };
         match item["type"].as_str() {
+            Some("reasoning") => {
+                if let Some(t) = self.turn.as_mut() {
+                    t.thinking_since = Some(std::time::Instant::now());
+                }
+            }
             Some("commandExecution") => {
                 // Codex runs each command as `/bin/zsh -lc '<script>'`: the card shows the
                 // script, or the whole line when it is not such a wrapper.
@@ -2468,6 +2478,7 @@ impl Adapter for CodexAdapter {
                 id: None,
                 text: String::new(),
                 thinking: String::new(),
+                thinking_since: None,
                 tools: HashMap::new(),
                 model: None,
                 spent: TokenCounts::default(),

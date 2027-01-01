@@ -709,9 +709,10 @@ async fn a_turn_streams_and_ends_with_the_final_message() {
     }));
     assert!(seen.contains(&AdapterEvent::Title("Greeting".into())));
     let k = kinds(&seen);
-    assert!(k
-        .iter()
-        .any(|k| matches!(k, EventKind::AgentThinking { text } if text == "Thinking.")));
+    assert!(k.iter().any(
+        |k| matches!(k, EventKind::AgentThinking { text, duration_ms: Some(_) }
+            if text == "Thinking.")
+    ));
     let finals: Vec<_> = k
         .iter()
         .filter_map(|k| match k {

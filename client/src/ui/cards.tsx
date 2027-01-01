@@ -53,6 +53,7 @@ import {
   taskRowParts,
   taskStatusWord,
   taskTag,
+  thoughtDuration,
   toolKind,
   toolLabel,
   type Block,
@@ -93,6 +94,7 @@ import {
   SYSTEM_WARNING_CODES,
   activityLabel,
   compactionNote,
+  elapsed,
   formatClock,
   formatCost,
   formatDay,
@@ -102,8 +104,9 @@ import {
   modelName,
   oneLine,
   count,
+  thinkingLabel,
 } from './labels';
-import { activityOf, elapsed, stats, Stats } from './LiveSubagents';
+import { activityOf, stats, Stats } from './LiveSubagents';
 import { ChipsLine, CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlainRun, markPlain, Plain, safeHref, type TextMark } from './Markdown';
 import { SharedSecretCard } from './secrets';
 import { ApproverLink, asker, CallArgs, isSecretRequest, PermissionBlock } from './permission';
@@ -1715,7 +1718,7 @@ export function StreamingMessage({ text }: { text: string }) {
   );
 }
 
-/** The text of a thinking's line, after "Thinking · ": cut where the line ends, 2000 characters
+/** The text of a thinking's line, after its label: cut where the line ends, 2000 characters
  *  are wider than any window. */
 function thinkingLine(event: EventOf<'agent.thinking' | 'agent.delta'>): string {
   return oneLine(event.payload.text.slice(0, 2000), 2000);
@@ -1746,7 +1749,7 @@ function Thinking({
       <summary>
         <IconChevron size={12} />
         <span class="thinking-peek">
-          <span class="thinking-label">Thinking · </span>
+          <span class="thinking-label">{thinkingLabel(event.type === 'agent.thinking' ? event.payload.duration_ms : undefined)}</span>
           {thinkingLine(event)}
         </span>
         {/* Folded, the buttons stand in the summary; open, at the end of the text (the CSS hides these). */}
@@ -1774,7 +1777,8 @@ function rowResult(row: CallRow, timeline: Timeline): EventOf<'tool.result'> | u
  *  which only repeats the head. Beside the head, open or not, the images its calls' results
  *  returned as thumbnails, which the viewer turns through. Under it, a line with the page each of
  *  its `Artifact` calls published. A run of thinking only (folded, SPEC 0.295) has the first
- *  thinking for its head, "Thinking · …", and the usual head once a call joins: the same element,
+ *  thinking for its head, "Thought for 12s · …" with its thinkings' time together ("Thinking · …"
+ *  without one), and the usual head once a call joins: the same element,
  *  so an open run stays open; opened, it shows each thinking's text, with no fold of its own to
  *  open again. */
 function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }>; actions: ChatActions }) {
@@ -1814,7 +1818,7 @@ function ToolGroup({ block, actions }: { block: Extract<Block, { kind: 'tools' }
           {(!thought || state === 'running') && <StateMark state={state} />}
           {thought ? (
             <span class="tool-peek">
-              <span class="thinking-label">Thinking · </span>
+              <span class="thinking-label">{thinkingLabel(thoughtDuration(block.rows))}</span>
               {thinkingLine(thought)}
             </span>
           ) : (

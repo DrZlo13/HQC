@@ -648,7 +648,10 @@ fn assistant(m: &Message, in_reply_to: Option<Uuid>) -> Vec<Event> {
                 if t.is_empty() {
                     continue;
                 }
-                EventKind::AgentThinking { text: text(t) }
+                EventKind::AgentThinking {
+                    text: text(t),
+                    duration_ms: m.thinking_duration_ms,
+                }
             }
             _ => continue,
         };
@@ -1410,6 +1413,30 @@ mod tests {
         };
         assert_eq!(record("narration"), ["agent:Let me look.:false"]);
         assert_eq!(record("thinking"), ["thinking"]);
+    }
+
+    /// A record's `thinkingDurationMs` is its thinking's time; a value that is no whole number
+    /// costs the time, not the record.
+    #[test]
+    fn a_thinking_has_its_records_time() {
+        let durations = |ms: serde_json::Value| {
+            let line = serde_json::json!({"parentUuid": null, "isSidechain": false,
+                "type": "assistant", "uuid": Uuid::new_v4(),
+                "timestamp": "2026-11-13T10:00:00.000Z", "thinkingDurationMs": ms,
+                "message": {"role": "assistant", "content":
+                    [{"type": "thinking", "thinking": "Hm.", "signature": "s"}]}});
+            let rec = hqc_claude_jsonl::parse_line(&line.to_string()).unwrap();
+            record_events(&rec, None)
+                .into_iter()
+                .filter_map(|e| match e.kind {
+                    EventKind::AgentThinking { duration_ms, .. } => Some(duration_ms),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(durations(12400.into()), [Some(12400)]);
+        assert_eq!(durations("12400".into()), [None]);
+        assert_eq!(durations(1.5.into()), [None]);
     }
 
     #[test]

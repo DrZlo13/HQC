@@ -3676,7 +3676,7 @@ button.btn-mode-pill.perm-allow-all:hover,
 /* What a message shows around its text is not selectable, and `LEFT_OUT` (selection.ts) leaves the
    same out of Quote: its time and what stands by it, the head of a message from or to another
    session and of a room post, the line between a reply and the sends that went with it, a side
-   question's caption and wait, a reasoning's "Thinking ·", the usage line, the buttons, a file's
+   question's caption and wait, a reasoning's label, the usage line, the buttons, a file's
    kind and size and its buttons, why a message or a reply's file was not sent, the notes of a
    subagent's history, the chips of the reactions on a text and the line of a reaction. A drag
    that starts just above a message's first line selects from the message's start, before the time (first in the markup, floated right), and WebKit took the time

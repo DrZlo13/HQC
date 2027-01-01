@@ -5106,6 +5106,36 @@ fn thinking_chunks_are_thinking_deltas() {
     );
 }
 
+/// The `assistant` record of one `thinking` block says how long the model thought.
+#[test]
+fn a_thinking_has_the_time_its_record_gives() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let record = |ms: Option<u64>| {
+        let mut v = json!({"type":"assistant","uuid":Uuid::new_v4(),"parent_tool_use_id":null,
+            "message":{"id":"msg_1","model":"claude-opus-5-5","role":"assistant",
+                "content":[{"type":"thinking","thinking":"Hm.","signature":"s"}]}});
+        if let Some(ms) = ms {
+            v["thinking_duration_ms"] = json!(ms);
+        }
+        v.to_string()
+    };
+    for ms in [Some(12400), None] {
+        let durations: Vec<_> = emitted(core.on_line(&record(ms)))
+            .into_iter()
+            .filter_map(|e| match e {
+                AdapterEvent::Event(e) => match e.kind {
+                    EventKind::AgentThinking { duration_ms, .. } => Some(duration_ms),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(durations, [ms]);
+    }
+}
+
 /// SPEC §8.1: Claude Code's own cross-session messaging by the worker config. By default the
 /// command line is as without these options: `ListAgents` and `SendMessage` disallowed, no
 /// `crossSessionInbound`. `allow_subagent_messages` keeps `SendMessage` and refuses other sessions' messages; `allow_native_messaging` wins over it: both

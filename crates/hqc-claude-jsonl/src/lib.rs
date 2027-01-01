@@ -61,6 +61,10 @@ pub struct Message {
     /// `error`), not for anything else it writes as a reply.
     #[serde(default)]
     pub is_api_error_message: bool,
+    /// How long the model thought, on an assistant record that is one `thinking` block; `None`
+    /// also for a value that is no whole number.
+    #[serde(default, deserialize_with = "whole_number")]
+    pub thinking_duration_ms: Option<u64>,
     /// Who wrote a `user` record that no person typed: `{"kind": "task-notification",
     /// "producer": "session-task", ...}` for a finished background task (2.1.312).
     #[serde(default)]
@@ -72,6 +76,10 @@ pub struct Message {
     /// stay in memory with every record of a parsed transcript.
     #[serde(default, deserialize_with = "answers_only")]
     pub tool_use_result: Option<serde_json::Value>,
+}
+
+fn whole_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| v.as_u64()))
 }
 
 fn answers_only<'de, D: serde::Deserializer<'de>>(

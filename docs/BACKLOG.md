@@ -129,7 +129,6 @@ First:
   and answer it with a card "retry on the fallback model / edit"; "Edit and retry" is a fork from
   the refused message with its text in the composer.
 - The turn's time, tokens, stage and "Stopping…" in the "Agent is working" line.
-- How long the model thought: "Thought for 12s".
 - Bash output: the exit code and "no output" as marks, diff lines coloured, and the full output
   the CLI saved on the worker as an attachment.
 - An edit's diff with the file's line numbers and "+N −M", from the edit result's

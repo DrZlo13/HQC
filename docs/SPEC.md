@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.409, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.410, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -832,7 +832,7 @@ the client renders only them. The "source" column is the component that produces
 | `tokens.rate` | `output_per_s` | adapter (since 0.122); transport only, not written to the database: the output tokens per second (text, thinking and tool input; reading context does not count) the agent and its subagents spent over the last 20 s (a subagent's response counts when it ends), sent when it changes, 0 once no turn and no subagent runs and when the agent's process stops, and (since 0.179) again, unchanged, at each heartbeat of a long call of the main agent (§8.1, §17.3) |
 | `schedules.live` | `schedules[{schedule_id, message, due_in_ms, cron?, at?, timezone}]` | hub (since 0.169); transport only, not written to the database: the session's enabled schedules (§16) that have a next run, the whole list each time, the next one first, empty when none. `due_in_ms` is the milliseconds until the next run when the list was sent, by the hub's clock, 0 when due; `cron` is the pattern of a recurring schedule and `at` the time of a one-off, `timezone` the zone of the schedule. A worker sending one is refused (`error invalid_frame`, §5.2) |
 | `agent.message` | `text`, `final`, `in_reply_to?` (event_id of the input that started the turn), `runtime?` (since 0.69: `true` for a reply the runtime wrote itself instead of the model — an API error, "Credit balance is too low"; absent when false), `interrupted?` (since 0.161: `true` for a reply an interrupt cut off before the runtime finished it — Stop, "No" to a permission request, §8.1; absent when false; the client shows it muted with " · interrupted" after its time), `refusal?` (since 0.168: `true` for the runtime's reply to a model refusal, Claude Code's with `stop_reason: "refusal"`; absent when false) | adapter (since 0.347 also from a `thinking` block the API tagged narration, §8.1, `final` decided as for any text). `final: true` — end of the turn; `final: false` — text between tool calls. A `runtime` message is held and ended like any other text (§8.1), so it is the turn's final message when it ends the turn; the client shows it as a service line, not as the agent's text. Under a `refusal` one, while no message of the user stands after it in the feed, the session is not archived and VS Code does not hold it (`locked_vscode`, whose chat has no input), a small "Switch model" opens a model menu: the families, each with its versions in a submenu, the user's model names (§3 User `models`, since 0.358), "Another model…" and the providers the session's worker allows (§6), the session's model checked, without Claude Code's default, which a running agent is not switched to (it takes it at its next start, §5.3 `session.model`). The checked entry itself (an alias, or the version in its family's submenu) only closes the menu; a family checked for one of its versions switches to its alias, and any other choice switches the session as the header's model pill does, and once the hub took it the line says "Switched to <model>. Send the message again." in the button's place, until a `system model_not_switched` after the choice (§8.1) brings the button back. Since 0.54 (T51) the final message that answered an `hqc_ask` carries, from the hub to clients only, `reply_delivered_at` beside `delivered_at` once the asking worker acknowledged the reply (§6, §7.1). Since 0.300 `approval_turn?` (set by the hub): `true` on the final reply of a turn an approver's request input started, no message of the owner having joined it (§10.1): it pushes nothing and is not unread |
-| `agent.thinking` | `text` | adapter, if the runtime provides it |
+| `agent.thinking` | `text`, `duration_ms?` (since 0.410: how long the model thought, §8.1, §8.2, §8.6; absent when the runtime gave no time) | adapter, if the runtime provides it |
 | `tool.call` | `call_id`, `tool`, `args_preview` | adapter |
 | `tool.result` | `call_id`, `result_preview`, `error` (bool), `error_text?` (short error text; since 0.194 an opened call row in the client shows it only when it is not the start of `result_preview`, which the Claude Code adapter cuts from the same text), `duration_ms?`, `artifact_id?` (a diff or a large result, §12; since 0.180 the Claude Code adapter's whole text of a result longer than `result_preview`, its first 2 MiB, kind `text`, §8.1), `artifact_ids[]?` (since 0.180: the result's images, kind `image`, in order; absent when none, §8.1) | adapter |
 | `approval.request` | `request_id`, `tool`, `description`, `args_preview?`, `options[{id, label, canonical, grant?}]`, `expires_at?`, `policy_hint?` (allow/deny), `rule_suggestions?[{part, rule?}]`, `secret?{name, kind, vault?, vault_field?, reads_vault?}`, `subagent?{task_id, description}` (since 0.181: the subagent that asks, §10.1; absent for the agent itself and a subagent the adapter does not know) | adapter; `options` are **the agent's real options**, `canonical` ∈ once/session/always/deny/deny_always for the client's buttons (since 0.213 also the option ids `server_session` and `server_always`, canonical `session` and `always`, on an MCP tool's card, §10.1); `args_preview` (since 0.207) — the call's arguments as `tool.call.args_preview` carries them (the same limit and form), so a card that does not stand right after its call (a subagent's, another session's, one in the Requests list) shows the whole command and every argument; absent from an older worker; `grant` of an option (since 0.207) — what choosing it grants besides this call: `{place, rules?[], exact?}`, `place` ∈ `session` (the worker's session rules, until the process ends) / `local_settings` (Claude Code writes the rules to `.claude/settings.local.json` at the root of the git repository containing the session's cwd, §8.1), `rules` — as Claude Code writes a rule, `toolName` or `toolName(ruleContent)`, at most 10, each at most 256 bytes (a rule cut there ends with `…`; past 10 the tenth item is `… N more`, the count of the rules not listed, which the option grants as well), `exact` — the exact call is allowed too; no field — the option grants nothing more (`once`, `deny`) or the worker does not say; `policy_hint` — the call matches an `allow` or `deny` rule of the worker's `[permissions]` block (§14); no field — it matches neither; the client labels the card with it; `rule_suggestions` (since 0.52, T48) — the hqc rules the worker suggests for "Allow in this folder" (§10.1): one per simple part of a Bash command (`rule` absent when it has none for that part), the tool name for another tool; absent for a session without a workspace and for a command the worker's matcher cannot split; since 0.180 `reason?` — why the runtime asks (Claude Code: `decision_reason`, at most 1024 bytes; since 0.217, for a call an ask rule caught, the rule's tool and settings file, §8.1), `display_name?` — the runtime's name of the tool (at most 256 bytes), both absent when blank, and `human_only?` — `true` when only a person may answer it (§8.1): its `options` are `once` and `deny`, it has no `rule_suggestions`, and the hub's `auto_approve` leaves it to the owner (§10.1); absent when false. The client shows `reason` under the card's title and names the tool by `display_name` when there is one, an MCP server's tool as `<tool> (<server>)` (the runtime's `display_name` of one drops the server); `secret` (since 0.147) — only in the hub's card of an `hqc_secret` (`tool: hqc_secret`, `author {kind: system}`, §7): the name and kind (`secret`, `ssh_key`) asked for and, since 0.216, the Vaultwarden entry the agent named and, since 0.243, the field of it the agent named (`vault_field`) and `reads_vault` (§7); the hub drops it from a worker's event. Since 0.300 (§10.1) the worker adds `approver_mode?` (`true`: the session has its approver flag on the worker now, §5.3; until 0.336 also `turn_cap?`, which the hub now ignores), `ask_rule?` (`true`: an ask rule of the runtime's settings caught the call, §8.1) and `safety_check?` (`true`: the runtime marks the call a safety check — Claude Code's `decision_reason_type: "safetyCheck"`, or `classifier_approvable` set, which it sends also for a safety check inside a compound command of type `subcommandResults`); the hub adds `approver?{session_id, address}` (the request is given to the session's approver) or `handover?{why: unavailable, approver}` (the session has an approver that cannot be asked now, so the card is the owner's at once), and drops both from a worker's event; `card?{title, command, replaces, replaces_title}` (since 0.313) — only in the hub's card of an `hqc_card` (`tool: hqc_card`, `author {kind: system}`, §7): the card's title and command, the id of the card the call replaces (`null` without `replaces`) and that card's title (`null` also when the card named is no live card of the session, which the new one then does not stop); the hub drops it from a worker's event; `api?{method, path}` (since 0.314) — only in the hub's card of an `hqc_api` (`tool: hqc_api`, `author {kind: system}`, §7): the call asked for, the path with its query; the body is the card's `args_preview`; the hub drops `api` from a worker's event |
@@ -4167,10 +4167,10 @@ of their own under it; after a text that ends in a code block, a table, a rule, 
 formula, on a line of their own; a message with no text (files only) has them left of its time.
 Since 0.293 what a message shows around its text is not selectable: its time and what stands by it,
 the head of a message from or to another session and of a room post, "sent with hqc_send while
-answering", a side question's "Side question" and "Answering…", "Thinking · " of a reasoning's
-summary line, the usage line, the buttons, a file card's kind, size and buttons, why a message or a
-reply's file was not sent ("Not sent: …", the alert under the owner's message) and the notes in a
-subagent's history ("Prompt"). A drag that starts above a message's first line (in WebKit it took
+answering", a side question's "Side question" and "Answering…", the label of a reasoning's
+summary line ("Thinking · " or "Thought for 12s · "), the usage line, the buttons, a file card's
+kind, size and buttons, why a message or a reply's file was not sent ("Not sent: …", the alert
+under the owner's message) and the notes in a subagent's history ("Prompt"). A drag that starts above a message's first line (in WebKit it took
 the time, first in the message's markup) or runs across messages neither highlights nor copies
 them, and Quote leaves them out (see Copy and Quote below).
 A user's text and a reasoning are shown without their trailing line breaks, which would put the
@@ -4178,16 +4178,22 @@ buttons lines below the text. Since
 0.156, until the hub answers a fork (it copies the source's history first, seconds for a long
 session) the message says "· forking…" and its "Fork from here" is disabled; the client asks for
 no second fork before the same message meanwhile.
+
+A thinking is drawn as one line that opens to its text: a label, then the start of the text. Since
+0.410 the label of a stored thinking with a `duration_ms` says how long the model thought,
+"Thought for 12s · …", from a minute on "Thought for 1m 5s · …", never less than 1s; one being
+written, and one without a time, are "Thinking · …".
 The agent's thinking is drawn as the user picked (§3 User `thinking`, since 0.295). Separate: a
 thinking, stored or being written, is a block of its own and ends the run of tool calls before it,
 so a run holds calls only and a call that follows a thinking opens a new run. Folded: a thinking
 is a row of the run it comes in and opens one when none is open, so everything between two of the
 agent's texts (or a card, a message, a subagent's card) is one run with its thinking inside, and
 a thinking is never a block of its own: a run of thinking only is a run too, its head the first
-thinking's "Thinking · …" line, which becomes the usual head when a call joins, in the same
-element, so an opened run stays open; opened, a run of thinking only shows the text of each of its
-thinkings at once, without the thinking's own "Thinking · …" line to open again (since 0.351;
-before, the run opened to that line), and a call that joins it gives each thinking its line back,
+thinking's line, which becomes the usual head when a call joins, in the same element (since
+0.410 its label gives the time of all the run's thinkings together, of those that have one, and
+is "Thinking · " while one of them is being written), so an opened run stays open; opened, a run
+of thinking only shows the text of each of its thinkings at once, without the thinking's own line
+to open again (since 0.351; before, the run opened to that line), and a call that joins it gives each thinking its line back,
 the texts already shown staying open; a request card that takes the run's only call leaves a run
 with the thinking before it, and no run when it had none. A run whose last row is the thinking
 being written is running (its mark pulses), with calls or without; in the one-column look a stored
@@ -4370,7 +4376,7 @@ a reasoning, the caption bar of a code block, the hidden text of folded blocks a
 (since 0.293 also the line between a reply and its sends, a file card's kind, size and buttons and
 why a message or a reply's file was not sent); a
 range that starts in the line a folded reasoning shows begins with its selected part of that line
-(without "Thinking · "), one that only passes through it leaves the line out; a range that ends
+(without its label), one that only passes through it leaves the line out; a range that ends
 outside the feed it starts in (a triple click on the last paragraph of the last message) is cut at
 that feed's end, and one that ends at the start of the next block gives its message's own part. A
 press on the button takes the text at once and keeps the button, though the press clears the
@@ -7266,7 +7272,9 @@ ordinary block carries `thinking`; Claude Code and its VS Code tab read the tag 
 tab drawing such a block as text. The block's text is the server's summary of that prose. Since
 0.347 the adapter treats a non-empty narration block as text: held and sent as `agent.message`
 like any text (below). A signature that does not decode, or an empty text, is ordinary thinking
-(`agent.thinking`). Checked on 2.1.300: `--resume` continues the same uuid and appends to the same
+(`agent.thinking`). Since 0.410 its `duration_ms` is the record's `thinking_duration_ms`, a whole
+number at the top level that the CLI writes when the thinking block is all the record holds (read in
+the code of 2.1.312). Checked on 2.1.300: `--resume` continues the same uuid and appends to the same
 jsonl file. `--strict-mcp-config` disables MCP servers from `~/.claude.json`
 and the project's `.mcp.json`; they can be allowed only through the environment (§14,
 `allow_local_mcp`: since 0.56 such a session runs without the flag, the hqc server still comes
@@ -8787,7 +8795,8 @@ Turns: `session/prompt` per input (the worker runs the queue, §17.2; `ack` righ
 the reply with its `stopReason` ends the turn: the held text becomes the final `agent.message`
 (`cancelled`: no final message, an `interrupted` one if text was written), then `usage` (above),
 `status idle`. `session/update`: `agent_message_chunk` → `agent.delta` and the held text,
-`agent_thought_chunk` → thinking deltas and `agent.thinking`, `tool_call` → the held text as a
+`agent_thought_chunk` → thinking deltas and `agent.thinking` (since 0.410 with `duration_ms` from
+the first chunk to what ends the thinking: ACP gives it no start or end of its own), `tool_call` → the held text as a
 non-final `agent.message`, then `tool.call` (the agent's title, `rawInput` as `args_preview`),
 `tool_call_update` with `completed`/`failed` → `tool.result` (text content, a diff as `---/+++`
 lines; longer than its preview, uploaded whole; since 0.332, an agent that reports the result in
@@ -9036,7 +9045,8 @@ Turns: `turn/start` per input (`ack` once sent); `turn/completed` ends it: `comp
 `agent.message` of the text since the last tool call, `interrupted` → none (an `interrupted`
 one if text was written), `failed` → a runtime message with Codex's error (`unauthorized`:
 `agent_signed_out`). Items: `item/agentMessage/delta` → `agent.delta`, reasoning summaries →
-thinking, `commandExecution` → `tool.call` `Bash` and its output, `fileChange` → `Edit` and its
+thinking (since 0.410 its `duration_ms` runs from the reasoning item's `item/started`, or the
+first summary delta when none came, to what ends the thinking), `commandExecution` → `tool.call` `Bash` and its output, `fileChange` → `Edit` and its
 diffs (each under a line naming the file's kind, as on its card below), `mcpToolCall` →
 `mcp__<server>__<tool>`, `webSearch` → `WebSearch`. A call's `args_preview` is JSON, as the client
 reads Claude Code's (since 0.345; before, a bare string, and the feed line
@@ -9262,7 +9272,9 @@ per §3 Event (`Event::id_from_claude_block`). Mapping: `user` with text → `us
 prompt; `tool_use` → `tool.call` (since 0.135 an `Agent` or `Task` call's `args_preview` with
 its `prompt` last, since 0.155 any call's with its fields from the shortest value to the
 longest, since 0.271 an `Agent` or `Task` call's cut at 64 KiB, as the adapter's, §8.1); non-empty
-`thinking` → `agent.thinking`, since 0.347 one tagged narration (§8.1) → `agent.message` as text.
+`thinking` → `agent.thinking` (since 0.410 with the record's `thinkingDurationMs` as its
+`duration_ms`), since 0.347 one tagged narration (§8.1) →
+`agent.message` as text.
 Since 0.69:
 `assistant` text with `message.model` `<synthetic>` → `agent.message` with `runtime: true`
 (§8.1), `final` by its `stop_reason` as any other, since 0.168 with `refusal: true` when that is
@@ -12225,6 +12237,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.409 → 0.410 (how long the model thought)
+Owner's request (backlog, from the Claude app's Code tab): "Thinking · …" read the same after two
+seconds and after two minutes. §4: `agent.thinking` has an optional `duration_ms`; §8.1 takes it
+from Claude Code's record, §9.1 from the transcript, §8.2 and §8.6 measure it for ACP agents and
+Codex. §6: a stored thinking is "Thought for 12s · …", a folded run of thinkings has their time
+together. Worker and client; the hub only passes the field on, no migration.
+
 ### 0.408 → 0.409 (a touch screen lights only what a finger is on)
 Owner's report, a recording of an iPhone: a row of the project and session lists nobody had touched
 stayed lit, at the same height in every list. It was `:hover`: iOS keeps the point of the last tap

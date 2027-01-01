@@ -2588,6 +2588,18 @@ const PREVIEW_MAX = 10 * 1024 * 1024;
  *  one is sent as it is, and the hub's own limit (`HQC_ARTIFACT_MAX_MB`) decides on it. */
 const HELD_MAX = 100 * 1000 * 1000;
 
+/** A pasted text of this many characters or lines, whichever comes first, becomes a file of the
+ *  message instead of filling the field. */
+const PASTE_FILE_CHARS = 4000;
+const PASTE_FILE_LINES = 50;
+const PASTED_NAME = 'pasted-text.txt';
+
+/** The file a long pasted text goes as; null for one short enough for the field. */
+export function pastedFile(text: string): File | null {
+  if (text.length < PASTE_FILE_CHARS && text.split('\n').length < PASTE_FILE_LINES) return null;
+  return new File([text], PASTED_NAME, { type: 'text/plain' });
+}
+
 /** A picked file, read into memory at once, with a `data:` preview for images (the CSP has
  *  no `blob:`). On an iPhone a HEIC file whose preview was read in full still went out cut
  *  off when the upload read it again ("incomplete multipart stream"), so the upload sends
@@ -2608,6 +2620,8 @@ export async function toOutgoing(file: File): Promise<OutgoingFile> {
       if (jpeg) f = { file: jpeg, name: `${f.name.replace(HEIC_NAME, '')}.jpg` };
     }
   }
+  // Also for one that comes back with a message taken back.
+  if (f.name === PASTED_NAME) return { ...f, firstLine: (await f.file.text()).trim().split('\n')[0] };
   if (!f.file.type.startsWith('image/') || f.file.size > PREVIEW_MAX || typeof FileReader === 'undefined') return f;
   return { ...f, preview: await dataUrl(f.file) };
 }
@@ -2762,6 +2776,14 @@ export function Composer({
     area.current?.focus();
   }, [autoFocus]);
   const caretToEnd = useRef(false);
+  // Shift is down with Ctrl or Cmd, so a paste now is the browser's "paste as plain text"
+  // (Ctrl+Shift+V, Cmd+Shift+V, Safari's Cmd+Option+Shift+V), which goes into the text whatever
+  // its size. Shift alone does not count: an iPhone's keyboard reports it down whenever it is
+  // about to write a capital letter, and with Insert it is the ordinary paste.
+  const pasteAsText = useRef(false);
+  const noteKeys = (e: KeyboardEvent) => {
+    pasteAsText.current = e.shiftKey && (e.ctrlKey || e.metaKey);
+  };
   const putQuote = (q: string) => {
     caretToEnd.current = true;
     setText((cur) => withQuote(cur, q));
@@ -3245,11 +3267,20 @@ export function Composer({
       onInput={(e) => edit((e.currentTarget as HTMLTextAreaElement).value)}
       onPaste={(e) => {
         const pasted = [...(e.clipboardData?.files ?? [])];
+        // While dictating the field takes no text.
+        if (pasted.length === 0 && !pasteAsText.current && voiceState === 'idle') {
+          const long = pastedFile(e.clipboardData?.getData('text/plain') ?? '');
+          if (long) pasted.push(long);
+        }
         if (pasted.length === 0) return;
         e.preventDefault();
         onFiles(pasted);
       }}
+      // The keys may come up in another tab (Ctrl+Shift+Tab).
+      onBlur={() => (pasteAsText.current = false)}
+      onKeyUp={noteKeys}
       onKeyDown={(e) => {
+        noteKeys(e);
         // While dictating the field is the dictation's: readOnly stops typing, and no key may
         // recall a message, take a command from the list or send in its place.
         if (voiceState !== 'idle') return;
@@ -3422,8 +3453,9 @@ export function Composer({
                     <img class="attachment-thumb" src={f.preview} alt={f.name} title={f.name} />
                   </button>
                 ) : (
-                  <span class="attachment-chip">
-                    {f.name} <span class="muted">{formatSize(f.file.size)}</span>
+                  <span class="attachment-chip" title={f.firstLine}>
+                    {f.firstLine ? <span class="attachment-first-line">{f.firstLine}</span> : f.name}{' '}
+                    <span class="muted">{formatSize(f.file.size)}</span>
                   </span>
                 )}
                 <button type="button" class="composer-file-remove" aria-label={`Remove ${f.name}`} onClick={() => onRemove(i)}>

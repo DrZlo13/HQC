@@ -25,6 +25,8 @@ export interface OutgoingFile {
   name: string;
   /** `data:` URL for an image. */
   preview?: string;
+  /** The first line of a pasted text, which names it better than its file name. */
+  firstLine?: string;
 }
 
 interface Outgoing {

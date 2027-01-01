@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.407, 2027-01-01. Status: the architecture agreed after six reviews and a survey of
+Version 0.408, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -10159,7 +10159,10 @@ decode it (Chrome or Firefox on a computer) decodes it with libheif's JavaScript
 Web Worker of the page, a separate file from the hub's own origin loaded only then, and sends
 that JPEG; the file goes as it is only where this fails too. A picked file shows in the
 composer as soon as it is read, and while any is still being read the composer says "reading N
-files…" and does not send; since 0.406 a press on the thumbnail of an attached image draws over it
+files…" and does not send; since 0.408 a pasted text of 4000 characters or 50 lines and more,
+whichever comes first, becomes such a file, `pasted-text.txt`, instead of filling the field, named
+in the composer by its first line; pasted with Shift (Ctrl+Shift+V, Cmd+Shift+V, in Safari
+Cmd+Option+Shift+V) it goes into the field whatever its size; since 0.406 a press on the thumbnail of an attached image draws over it
 (below), and nothing is sent while that drawing is open; a new session's window hands the files
 attached while it starts over to its chat once they are read and a drawing over one has ended. First
 each goes through `POST /api/artifacts`, then the input with `artifact_ids` (the text may be empty);
@@ -12219,6 +12222,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.407 → 0.408 (a long pasted text becomes a file)
+Backlog, "Paste long text as an attachment": a log pasted into the composer filled it and the feed.
+§12: a pasted text of 4000 characters or 50 lines and more is attached as `pasted-text.txt`, which
+the agent reads like any attached file; pasted with Shift it goes into the field as before. The
+threshold: of 9401 messages typed in 45 days on one hub 11 were that long and none reached 32 KiB.
+In the macOS app Cmd+Shift+V pastes too, as Cmd+Option+Shift+V did. Client and the macOS app.
+
 ### 0.406 → 0.407 (zoom and crop in the drawing)
 Owner's report after drawing over images: zoom and crop are missing. On a phone a small detail could
 not be circled, as the drawing took every finger for a pencil, and the agent got the whole screenshot

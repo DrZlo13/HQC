@@ -78,6 +78,7 @@ macro_rules! types {
         v.visit::<crate::api::SkillFile>();
         v.visit::<crate::api::SkillFiles>();
         v.visit::<crate::api::SkillRequest>();
+        v.visit::<crate::api::SkillFromArtifact>();
         v.visit::<crate::api::McpHeader>();
         v.visit::<crate::api::McpServerRequest>();
         v.visit::<crate::api::SessionList>();

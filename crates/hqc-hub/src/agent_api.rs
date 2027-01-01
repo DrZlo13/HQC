@@ -33,7 +33,7 @@ use hqc_proto::{
     api::{
         AddWorkspaceRules, CreateProject, CreateWorkspaceImport, EnrollConfirmRequest,
         McpServerRequest, PatchMe, PatchProject, PatchSchedule, PatchWorkspace, ProviderRequest,
-        PutProjectOrder, PutSessionOrder, SkillRequest,
+        PutProjectOrder, PutSessionOrder, SkillFromArtifact, SkillRequest,
     },
     event::CancelReason,
     frame::{worker_approval, McpCall, McpError, McpResult, PermissionMode},
@@ -51,9 +51,10 @@ use crate::{
     auth::AgentCaller,
     claude_login::CodeBody,
     db::{self, PendingRow, SessionRow},
+    error::ApiError,
     events,
     mcp::{args, internal, Answer},
-    mcp_servers, providers, requests, schedules,
+    mcp_servers, providers, requests, schedules, skills,
 };
 
 /// `kind` of the PendingRequest of an `hqc_api` change that waits for the owner (SPEC §3).
@@ -316,6 +317,12 @@ const CHANGES: &[(&str, &str, Class, BodyCheck)] = &[
     ("DELETE", "/api/skills/{id}", Class::AlwaysAsk, None),
     (
         "POST",
+        "/api/skills/from_artifact",
+        Class::AlwaysAsk,
+        Some(body::<SkillFromArtifact>),
+    ),
+    (
+        "POST",
         "/api/providers",
         Class::AlwaysAsk,
         Some(body::<ProviderRequest>),
@@ -508,8 +515,9 @@ fn check(a: &ApiCall) -> Result<Checked, McpError> {
 // ---------------------------------------------------------------- before the card
 
 /// Refuses a change its route would refuse for the body (and, for a schedule, for what it asks
-/// of the owner's row), so the owner is asked only about a change that can be made. The call is
-/// not run to find out: a wrong check must not make a change without the card.
+/// of the owner's row; for a skill from an artifact, for what is in the artifact), so the owner
+/// is asked only about a change that can be made. The call is not run to find out: a wrong check
+/// must not make a change without the card.
 async fn can_be_made(
     app: &AppState,
     owner: Uuid,
@@ -541,6 +549,15 @@ async fn can_be_made(
         schedules::planned(app, &app.db, &row, &change)
             .await
             .map_err(|e| refused(e.mcp()))?;
+    }
+    if (call.method, call.pattern) == ("POST", "/api/skills/from_artifact") {
+        let b: SkillFromArtifact = serde_json::from_value(body.clone()).map_err(internal)?;
+        skills::packed_artifact(app, owner, &b).await.map_err(|e| {
+            refused(match e {
+                ApiError::Internal(e) => internal(e),
+                e => invalid(e.to_string()),
+            })
+        })?;
     }
     Ok(())
 }
@@ -1015,6 +1032,7 @@ mod tests {
             ("PATCH", "/api/skills/x"),
             // Deletes a skill and (SPEC 0.315) an agent.
             ("DELETE", "/api/skills/x"),
+            ("POST", "/api/skills/from_artifact"),
         ] {
             assert_eq!(class(m, p), Ok(Class::AlwaysAsk), "{m} {p}");
         }

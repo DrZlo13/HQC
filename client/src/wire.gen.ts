@@ -2268,6 +2268,12 @@ export type SkillFiles = {
   files: Array<SkillFile>,
 };
 
+export type SkillFromArtifact = {
+  artifact_id: string,
+  name: string,
+  kind: SkillKind,
+};
+
 export type SkillKind = "skill" | "agent";
 
 export type SkillList = {

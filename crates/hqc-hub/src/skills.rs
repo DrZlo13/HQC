@@ -10,6 +10,10 @@
 //! An agent is uploaded as one `file` part, a Markdown file with a frontmatter (any file name),
 //! checked by [`check_agent_md`]; its archive has the one entry `AGENT.md`, and sessions get it
 //! in `session.start.agents` on the terms skills have.
+//!
+//! A skill (as a `.zip`) or an agent also comes from an artifact of the owner
+//! ([`from_artifact`], SPEC 0.405): that is how a session uploads one with `hqc_api`, which
+//! sends JSON only.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -23,7 +27,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use hqc_proto::{
-    api::{Skill, SkillFile, SkillFiles, SkillList, SkillRequest},
+    api::{Skill, SkillFile, SkillFiles, SkillFromArtifact, SkillList, SkillRequest},
     skills::{
         check_agent_md, check_path, check_skill_md, valid_sha256, valid_skill_name, SkillKind,
         SkillRef, AGENT_MD, KEY_REFUSED, MAX_AGENT_BYTES, MAX_SKILL_BYTES, MAX_SKILL_FILES,
@@ -35,6 +39,7 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
+    artifacts,
     auth::CurrentUser,
     db,
     error::{ApiError, ApiResult},
@@ -455,6 +460,60 @@ pub async fn upload(
             pack_agent(files)?
         }
     };
+    store(&app, &user, kind, p).await
+}
+
+/// `POST /api/skills/from_artifact` (SPEC 0.405): the skill or the agent in an artifact of the
+/// owner, stored as [`upload`] stores one.
+pub async fn from_artifact(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Json(b): Json<SkillFromArtifact>,
+) -> ApiResult<(StatusCode, Json<Skill>)> {
+    let p = packed_artifact(&app, user.id, &b).await?;
+    store(&app, &user, b.kind, p).await
+}
+
+/// The artifact of `b` checked and packed: the `.zip` of a skill or the Markdown file of an
+/// agent. Its name must be the one `b` gives, which a skill without a name of its own takes.
+pub async fn packed_artifact(
+    app: &AppState,
+    owner: Uuid,
+    b: &SkillFromArtifact,
+) -> ApiResult<Packed> {
+    let a = artifacts::artifact(&app.db, b.artifact_id)
+        .await?
+        .filter(|a| a.owner_id == owner)
+        .ok_or_else(|| bad("artifact_id: no such artifact"))?;
+    if a.size > MAX_ZIP as i64 {
+        return Err(too_large_upload());
+    }
+    let data = tokio::fs::read(artifacts::blob_path(&app.config.artifacts, &a.storage_key))
+        .await
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("artifact {}: {e}", a.id)))?;
+    let p = match b.kind {
+        SkillKind::Skill => pack(read_zip(&data)?, Some(&b.name))?,
+        SkillKind::Agent => pack_agent(Files::from([(a.name, (data, false))]))?,
+    };
+    if p.name != b.name {
+        return Err(bad(format!(
+            "name: the {} in the artifact is {:?}, not {:?}",
+            b.kind.as_str(),
+            p.name,
+            b.name
+        )));
+    }
+    Ok(p)
+}
+
+/// Creates the skill or the agent (`201`, every project) or replaces the content of the owner's
+/// one of that kind and name (`200`, its projects kept).
+async fn store(
+    app: &AppState,
+    user: &CurrentUser,
+    kind: SkillKind,
+    p: Packed,
+) -> ApiResult<(StatusCode, Json<Skill>)> {
     let exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM skills WHERE owner_id = $1 AND kind = $2 AND name = $3")
             .bind(user.id)
@@ -503,7 +562,7 @@ pub async fn upload(
     .fetch_one(&app.db)
     .await?;
     tracing::info!(skill_id = %id, kind = kind.as_str(), name = %p.name, sha256 = %p.sha256, size = p.size, inserted, "skill uploaded");
-    let r = own(&app, &user, id).await?;
+    let r = own(app, user, id).await?;
     let status = if inserted {
         StatusCode::CREATED
     } else {

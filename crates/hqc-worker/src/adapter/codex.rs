@@ -1996,6 +1996,7 @@ fn codex_retry(error: &Value) -> Option<ApiRetry> {
         error_status: error["codexErrorInfo"]["responseStreamDisconnected"]["httpStatusCode"]
             .as_u64()
             .and_then(|s| u16::try_from(s).ok()),
+        resets_at: None,
     })
 }
 

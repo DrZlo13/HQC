@@ -1167,6 +1167,9 @@ api_key = "..."                             # stays on this machine; sent only t
   environment or of an environment's `env` (a gateway of yours) passes unchanged. A gateway that
   answers 400 for the tools' `eager_input_streaming` (since SPEC 0.400) needs
   `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING = "0"` in the same `env`.
+- Since SPEC 0.418 a turn that meets a usage limit, or any 429 or 529, waits for it to pass, for
+  hours if need be, and goes on by itself. To have it end with the error instead, as before, put
+  `CLAUDE_CODE_RETRY_WATCHDOG = "0"` into the environment's `env`.
 - On macOS a provider on the local network needs Local Network access for the worker: System
   Settings → Privacy & Security → Local Network → `hqc-worker` on. Without it the CLI fails with
   `API Error: No internet route … (EHOSTUNREACH)`. A rebuilt `hqc-worker` may need it turned on

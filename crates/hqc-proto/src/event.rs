@@ -600,6 +600,10 @@ pub struct ApiRetry {
     /// The HTTP status of the failed attempt; absent when it got no response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_status: Option<u16>,
+    /// When the usage limit that refused the attempt resets, Unix seconds (since SPEC 0.418;
+    /// Claude Code: `usage_limit.resets_at`); absent when the answer named no such time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
 }
 
 /// The subagent that asks in `approval.request` and `clarify.request` (SPEC §4, since 0.181):
@@ -2308,6 +2312,7 @@ mod tests {
                 max_retries: 10,
                 retry_delay_ms: 4000,
                 error_status: None,
+                resets_at: None,
             })
         );
         assert_eq!(serde_json::to_value(&e).unwrap(), wire);

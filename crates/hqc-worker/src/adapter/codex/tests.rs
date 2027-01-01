@@ -2017,7 +2017,8 @@ async fn a_retry_is_an_activity_a_warning_a_line_and_a_rerouted_model_names_the_
                 attempt: 2,
                 max_retries: 5,
                 retry_delay_ms: 0,
-                error_status: Some(502)
+                error_status: Some(502),
+                resets_at: None
             })),
             &None
         ]

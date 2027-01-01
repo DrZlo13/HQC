@@ -166,6 +166,13 @@ pub const TELEMETRY_OFF_ENV: &str = "DISABLE_TELEMETRY";
 /// refuse.
 const INPUT_STREAMING_ENV: &str = "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING";
 
+/// The variable that has Claude Code wait out a limit instead of ending the turn (SPEC §8.1): a
+/// request refused with 429 or 529 goes out again until it is answered, in a subagent too, when
+/// the limit resets or `Retry-After` says (in 6 hours at the latest), without either after a pause
+/// of at most 5 minutes; a request that failed another way is retried 300 times instead of 10.
+/// Claude Code 2.1.186 or later.
+const RETRY_WATCHDOG_ENV: &str = "CLAUDE_CODE_RETRY_WATCHDOG";
+
 /// Variables of the worker's own environment besides every `ANTHROPIC_*` one that a session with
 /// a provider does not get (SPEC §8.1): the CLI would send these credentials to the provider's
 /// endpoint, which since 0.370 is any URL the hub names (the subscription's OAuth tokens, the
@@ -978,6 +985,8 @@ impl ClaudeCodeAdapter {
     ///   ([`TELEMETRY_OFF_ENV`], SPEC 0.398);
     ///   `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1` unless the worker's environment or
     ///   the session's sets it, never with a provider ([`INPUT_STREAMING_ENV`], SPEC 0.400);
+    ///   `CLAUDE_CODE_RETRY_WATCHDOG=1` unless either sets it; for a `decider` `0` in the `env`
+    ///   of `--settings` ([`RETRY_WATCHDOG_ENV`], SPEC 0.418);
     /// - the hub's skills and agents ([`StartSpec::skill_dir`], SPEC 0.245, 0.315) →
     ///   `--plugin-dir`, and `skillOverrides` off for the skills' names in `--settings`;
     /// - `disallowed_tools` → `--disallowedTools`, `system_prompt` →
@@ -1108,6 +1117,10 @@ impl ClaudeCodeAdapter {
                 &[&spec.workspace, &spec.workdir],
             )
             .into();
+            // Its request goes to the owner after 5 minutes: a turn that waited for hours would
+            // only hold the requests after it. Here it holds over the `env` of the settings files,
+            // which the CLI puts over its environment.
+            settings["env"] = serde_json::json!({ RETRY_WATCHDOG_ENV: "0" });
         }
         if self.opts.native_messaging == NativeMessaging::Subagents {
             settings["crossSessionInbound"] = "refuse".into();
@@ -1199,6 +1212,13 @@ impl ClaudeCodeAdapter {
                     .any(|(k, _)| crate::sys::same_var(k, INPUT_STREAMING_ENV))
                 {
                     env.push((INPUT_STREAMING_ENV.into(), "1".into()));
+                }
+                if !decider
+                    && !env
+                        .iter()
+                        .any(|(k, _)| crate::sys::same_var(k, RETRY_WATCHDOG_ENV))
+                {
+                    env.push((RETRY_WATCHDOG_ENV.into(), "1".into()));
                 }
                 // The worker's own come last.
                 env.retain(|(k, _)| {

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.417, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.418, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2116,9 +2116,10 @@ MCP calls (worker → hub → worker):
   the session is deleted; it keeps at most 64 unique ids of 1 to 128 bytes without whitespace
   or control characters, in the worker's order, and drops the rest (§20).
   `activity` (since 0.179) — what the agent waits on now, while no output of the model comes, or
-  (since 0.400) writes that the feed does not show yet (Claude Code: §8.1): `{kind: retrying, attempt, max_retries, retry_delay_ms, error_status?}`
+  (since 0.400) writes that the feed does not show yet (Claude Code: §8.1): `{kind: retrying, attempt, max_retries, retry_delay_ms, error_status?, resets_at?}`
   — a request to the model API failed and is retried after `retry_delay_ms` (`error_status`
-  absent: the attempt got no response); `{kind: compacting}` — the runtime compacts the
+  absent: the attempt got no response; `resets_at`, since 0.418, Unix seconds: a usage limit
+  refused it and resets then); `{kind: compacting}` — the runtime compacts the
   context; `{kind: thinking, estimated_tokens}` — the model thinks, about that many tokens into
   its thinking block, since 0.395 with 0 from the request on, before the first estimate; since 0.400
   `{kind: writing, tool, estimated_tokens}` — the model has been writing a call of `tool` for 2 s or
@@ -4805,7 +4806,8 @@ into the chat, where they scroll away): a line each, `<task>: <what it does now>
 before any progress, and since 0.202 while what it does now is the task itself, which 2.1.312
 sends after a call of a tool that does not describe itself, ToolSearch or an MCP tool;
 since 0.179, while its request to the model API waits to be retried, `<task>: Retrying 2/10
-(529), next in 4 s`, "no response" in place of a status the attempt did not get) and
+(529), next in 4 s`, "no response" in place of a status the attempt did not get; since 0.418 on
+a 429 "Rate limit (429), next try in …", as in the main agent's row, §17.1) and
 at its right `<tokens> tokens · <n> tools · <run time>` (`155.3k tokens · 188 tools · 4m 13s`;
 since 0.205 on a phone `155.3k · 4m 13s`, for the room of the task), what was not reported yet left
 out, the run time ticking every second from `duration_ms`; a long
@@ -7586,7 +7588,9 @@ of a call comes as the model writes it; without it the API holds a field of the 
 is whole. The CLI then adds `eager_input_streaming` to each tool of a request, which another
 endpoint may refuse: `0` in the environment's `env` turns it off for a gateway that does. Claude
 Code itself turns it on only at Anthropic's own address, by a feature flag of its server, which it
-does not load without telemetry);
+does not load without telemetry), and, unless either sets it, `CLAUDE_CODE_RETRY_WATCHDOG=1` (since
+0.418: a turn waits for a limit, below; a session that decides permissions gets `0` in the `env` of
+`--settings`, which holds over the settings files too);
 `HQC_*` never, except `HQC_SECRETS`: a session that may have secrets (since 0.147, §14
 `session_secrets`) gets an ssh-agent of its own in any environment, empty when nothing is to be
 loaded, with its environment's `ssh_keys` and the keys kept for its workspace, so
@@ -8020,7 +8024,10 @@ for the first time is counted as told for the marks it has already passed: a com
 subagent a subagent left running is watched only once that one reports. A task the owner turned
 the notes off for (`session.long_run_notes`, §5.3; the row's `long_run_notes`, §4) is not
 watched either, for as long as the task lives: it gets no note at its marks, and turned on again
-it is seen for the first time, so its next note comes at its next mark, not at once. The worker
+it is seen for the first time, so its next note comes at its next mark, not at once. Since 0.418 a
+mark passed while the main agent waits to retry a request (its activity is `retrying`) gives no
+note, then or later: at a usage limit the notes of hours would reach the agent all at once and ask
+it to stop subagents that waited for the same limit. The worker
 sends `long_run_notes` exactly on the rows it watches, so a task the CLI runs in the foreground
 and a subagent of a running subagent have none (the list goes again when that changes: the
 task moves to the background, its parent reports), and not at all with `long_run_note` 0; the
@@ -8273,13 +8280,26 @@ together; one over that alone is left out, and the ones before it are kept. With
 them, only the ones after it, with `continues` and not `truncated`; with `before` (since 0.182)
 the caps apply to the events before it alone; the ids it compares are of §3, from the records'
 `uuid`, so one event has the same id in every read.
+Since 0.418 a turn that meets a limit waits for it and goes on by itself. Without
+`CLAUDE_CODE_RETRY_WATCHDOG` Claude Code ends the turn at once when Anthropic's answer says the
+subscription's limit is used up, and after 10 retries, about 3 minutes, on a 429 that does not say so
+(a gateway whose accounts are all used up), and the turn's subagents end with it. With it (Claude
+Code 2.1.186) a request refused with 429 or 529 goes out again until it is answered, a subagent's
+too: when the limit resets or `Retry-After` says, in 6 hours at the latest, and without either after a
+pause of at most 5 minutes; a request that failed another way is retried 300 times instead of 10.
+Input typed meanwhile waits in the CLI with the turn; Stop ends the wait. A session that decides
+other sessions' permissions does not wait: its request goes to the owner after 5 minutes (§10.1).
 Since 0.179 the worker reports what the main agent waits on as `session.state.activity` (§5.4),
 whenever it changes, a new thinking estimate at most once per 2 s (the CLI sends one with every
 piece of a thinking, about ten a second), and none when the agent's process stops. `system`
 `api_retry` (2.1.312: `attempt`, `max_retries`, `retry_delay_ms`, `error_status`, null when the
 attempt got no response, `error`; sent in the CLI's retry loop before it waits, and no `status
-requesting` comes before the retried request) → `retrying` with those numbers; `system` `status`
-`compacting` → `compacting`; `system` `thinking_tokens` (`estimated_tokens`, the CLI's estimate of
+requesting` comes before the retried request; in 2.1.354 sent again every 30 s of a longer wait, with
+the delay that is left, and with `usage_limit {rate_limit_type, resets_at}` when a usage limit that
+names its reset refused the request) → `retrying` with those numbers; `system` `status`
+`compacting` → `compacting`; since 0.418 at each `api_retry` the worker sends the session's
+`tokens.rate` again, as at a heartbeat of a long call (below), and one between turns, a background
+subagent's that waits for a usage limit, is no activity of the main agent; `system` `thinking_tokens` (`estimated_tokens`, the CLI's estimate of
 the thinking block so far, from 0 at each block, `estimated_tokens_delta`; sent before each thinking
 delta) → `thinking` with its `estimated_tokens`. Since 0.395 `thinking` with 0 starts at `system`
 `status` `requesting` (a request goes to the model; the CLI sends none for a subagent's) or `null` (a
@@ -8293,7 +8313,8 @@ leave it, as do a subagent's lines. Since 0.400 a main agent's `input_json_delta
 more after the `content_block_start` of its `tool_use` block → `writing` with the block's `name` and
 the input so far at four characters a token, a new estimate at most once per 2 s; most calls are
 written faster, and their row would only flash. The block's `content_block_stop` ends it. A later
-`api_retry`, `compacting` or `thinking_tokens` replaces it. `api_retry` was read in the CLI's code, not checked live; `compacting` and its `null` are from a
+`api_retry`, `compacting` or `thinking_tokens` replaces it. `api_retry` is from runs of 2.1.354
+against an API that refused its requests; `compacting` and its `null` are from a
 recorded `/compact` of 2.1.308, the order of `requesting`, `message_start`, a thinking block and its
 estimates from recorded turns of 2.1.354.
 Since 0.267 the worker reports where the agent's process works as `session.state.agent_cwd`
@@ -8313,7 +8334,9 @@ attempt, max_retries, retry_delay_ms, error_status, error_category}` (a subagent
 the model API failed and is retried; `parent_tool_use_id` is the subagent's `Agent` call) puts
 `retry` on the row of the subagent whose `task_id` is `agent_id` (`subagents.live`, §4), and the
 next `tool_progress` of the same `parent_tool_use_id` without `subagent_retry` (the CLI's word
-that the retry went through) takes it off; the list is sent again at both.
+that the retry went through) takes it off; the list is sent again at both. It is a foreground
+subagent's: of one in the background, as all are that the model starts under the `claude-vscode`
+entry point (2.1.354), the CLI says nothing of a retry but the `api_retry` of a usage limit.
 Since 0.179 the CLI's notices are feed lines (`system`, §4; fields read in the CLI's code of
 2.1.312, not checked live). `system` `informational` (`content`, `level` `info` | `notice` |
 `suggestion` | `warning`; its own and its hooks' messages, "Stop hook says: …") of a level other
@@ -11465,7 +11488,8 @@ Since 0.38 (T35, `crates/hqc-hub/src/schedules.rs`):
   driven from VS Code takes no input (§6, §9.3): its runs are skipped (`next_run` moves on, a
   warn in the hub's log), not queued. Since 0.160 so are the runs of a `cron` while the session is
   paused (§17.3), which would pile up for the resume; a run of an `at` is stored and waits for
-  it.
+  it. Since 0.418 so is a run of a `cron` while the one before it is still `pending`: a turn that
+  waits for a usage limit takes hours (§8.1), and its runs would go one after another once it ends.
 - Since 0.396 the time of a schedule can be changed (`PATCH /api/schedules/{id}`, §6): a new
   `cron` or `at` takes the place of the old time, of either kind (both at once are refused),
   `timezone` alone reads the `cron` it has in another zone. It is checked as on create, `next_run`
@@ -11587,7 +11611,10 @@ failure shown as a notice; the button
 goes once the worker reports the call moved or ended; since 0.179, with no such call, the
 session's `activity`, §6, stands in place of "Working": "Retrying 3/10 (529), next in
 8 s" — "no response" in place of a status the attempt did not get, the delay rounded up to
-whole seconds and left out when it is 0 —, "Compacting the conversation…", "Thinking · 12.34k
+whole seconds and left out when it is 0; since 0.418 "Usage limit, waiting · resets 18:00"
+with `resets_at`, the time as in the limits of the "More" menu, and "Rate limit (429), next try in
+2 min 37 s" for another 429 with a delay —,
+"Compacting the conversation…", "Thinking · 12.34k
 tokens" — since 0.227 a count that runs up to each new estimate, as in the VS Code tab: from the
 number shown, linearly, over the time since the estimate before it (0.3–3 s), redrawn every
 100 ms, a smaller one (a new thinking block) shown at once; since 0.395 "Thinking" alone while the
@@ -11957,7 +11984,10 @@ sent now until that worker is connected (§6).
   period. The hub sends nothing to the worker: the process and its input queue are left alone.
   Since 0.179 the worker sends `tokens.rate` again at each heartbeat Claude Code sends every
   30 s while a tool call of the main agent runs (§8.1), so a call that runs silent for longer
-  than the limit keeps its turn. Since 0.313 a live card's events (`card`, `card.ended`,
+  than the limit keeps its turn, and since 0.418 at each `api_retry`, which Claude Code repeats
+  every 30 s while a request waits to be retried: a turn that waits for a usage limit keeps
+  running for hours.
+  Since 0.313 a live card's events (`card`, `card.ended`,
   `card.state`) do not count: they are not the agent's, and a card that updates five times a
   second would hold a hung turn forever.
 - A live card's script (since 0.313, §7 `hqc_card`). The worker runs `/bin/sh -c <command>` in
@@ -12483,6 +12513,19 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.417 → 0.418 (a turn waits for a usage limit and goes on)
+Owner's request: an agent's turn should not be lost to a usage limit. Claude Code ended the turn when
+the limit was used up, its subagents with it, and the owner had to come back after the reset and tell
+the agent to go on. §8.1: the worker starts Claude Code with `CLAUDE_CODE_RETRY_WATCHDOG=1`, and the
+turn waits for the limit, however long, and goes on by itself; the environment's `env` can turn it
+off, and a session that decides permissions never waits. §5.4, §17.1: the activity carries the time
+the limit resets, and the row says "Usage limit, waiting · resets 18:00", or "Rate limit
+(429), next try in 2 min 37 s" when nobody said when; §17.3: a wait does not read as a lost
+turn; §8.1: no long-run notes while the agent itself waits; §16: a recurring schedule does not queue
+a run while the one before it waits. Two more cases of a lost turn need nothing of hqc, checked with
+Claude Code 2.1.354: it retries a request the machine slept through, and compacts a context that
+filled up mid-turn and goes on with the same turn. Worker, hub and client, no migration.
+
 ### 0.416 → 0.417 (the agent of a new session starts when its window opens)
 Owner's request: the first message of a new session should not wait for Claude Code and its MCP
 servers to start (2.8 s of the 6.5 s to the first answer on the measured machine). §6: an open

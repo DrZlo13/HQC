@@ -24,6 +24,7 @@ import {
   type ChatActions,
 } from "../src/ui/cards";
 import { CANONICAL_LABELS, formatTime } from "../src/ui/labels";
+import { resetsLabel } from "../src/ui/limits";
 import { Stats } from "../src/ui/LiveSubagents";
 import { reloadIs } from "./reload-probe";
 import { argsText, buildFeed, cutJson, relativePaths, subagentState } from "../src/ui/feed";
@@ -4494,6 +4495,11 @@ describe("turn indicator (T13, T26): from the session state, no events of its ow
     expect(line(retry)).toBe("Main agent: Retrying 3/10 (no response), next in 8 s");
     // The next attempt goes at once: no delay to count.
     expect(line({ ...retry, retry_delay_ms: 0 })).toBe("Main agent: Retrying 3/10 (no response)");
+    // A wait for a limit (SPEC 0.418): with the reset time when the answer named it.
+    const limit = { ...retry, max_retries: 300, error_status: 429 };
+    expect(line({ ...limit, retry_delay_ms: 156_707 })).toBe("Main agent: Rate limit (429), next try in 2 min 37 s");
+    const at = Math.floor(Date.now() / 1000) + 3600;
+    expect(line({ ...limit, resets_at: at })).toBe(`Main agent: Usage limit, waiting · resets ${resetsLabel(at)}`);
     expect(line({ kind: "compacting" })).toBe("Main agent: Compacting the conversation…");
     expect(line({ kind: "thinking", estimated_tokens: 12340 })).toBe("Main agent: Thinking · 12.34k tokens");
     expect(line({ kind: "thinking", estimated_tokens: 840 })).toBe("Main agent: Thinking · 840 tokens");

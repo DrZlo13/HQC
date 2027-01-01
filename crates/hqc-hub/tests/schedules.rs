@@ -63,6 +63,14 @@ async fn scheduled_inputs(hub: &TestHub, sid: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Every input that waits is taken by its agent.
+async fn taken(hub: &TestHub) {
+    sqlx::query("UPDATE events SET delivery = 'delivered' WHERE delivery = 'pending'")
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+}
+
 async fn get_schedule(hub: &TestHub, sid: &str, id: &str) -> Value {
     let (s, v) = hub.get(&format!("/api/schedules?session_id={sid}")).await;
     assert_eq!(s, 200, "{v}");
@@ -144,6 +152,7 @@ async fn a_cron_follows_the_wall_clock_across_dst() {
     assert_eq!(v["next_run"], "2026-03-28T08:00:00Z");
 
     assert_eq!(run_at(&hub, "2026-03-28T08:00:01Z").await, 1);
+    taken(&hub).await;
     // Berlin moves to CEST on 2026-03-29: 09:00 is 07:00 UTC from then on.
     assert_eq!(
         get_schedule(&hub, &a, &id).await["next_run"],
@@ -210,6 +219,7 @@ async fn missed_runs_are_caught_up_once_or_skipped() {
     );
 
     // A run found within the grace is on time, whatever `catch_up` says.
+    taken(&hub).await;
     assert_eq!(run_at(&hub, "2026-05-01T16:01:30Z").await, 2);
     assert_eq!(scheduled_inputs(&hub, &b).await.len(), 1);
     hub.finish().await;
@@ -362,6 +372,7 @@ async fn a_patch_changes_the_time() {
         1,
         "the new time"
     );
+    taken(&hub).await;
 
     // What is stored already is no change: the next run, though due, does not move.
     hub.app.clock.set(utc("2026-06-02T12:30:00Z"));
@@ -513,6 +524,33 @@ async fn a_paused_target_skips_a_cron_run_and_keeps_an_at() {
         ),
         (1, Some("once"), Some("pending"))
     );
+    hub.finish().await;
+}
+
+/// SPEC §16: while a run of a `cron` waits for the end of a turn, as at a usage limit, its next
+/// ones are skipped; the first one after the agent took it goes.
+#[tokio::test]
+async fn a_cron_run_is_skipped_while_the_one_before_it_waits() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (a, _) = started(&hub, &mut w, "Busy").await;
+    hub.app.clock.set(utc("2026-06-01T08:00:00Z"));
+    for message in ["tick", "another"] {
+        let (s, v) = hub
+            .post(
+                "/api/schedules",
+                json!({"session_id": a, "cron": "*/10 * * * *", "message": message}),
+            )
+            .await;
+        assert_eq!(s, 201, "{v}");
+    }
+    assert_eq!(run_at(&hub, "2026-06-01T08:10:00Z").await, 2);
+    assert_eq!(run_at(&hub, "2026-06-01T08:20:00Z").await, 0);
+    assert_eq!(run_at(&hub, "2026-06-01T08:30:00Z").await, 0);
+    assert_eq!(scheduled_inputs(&hub, &a).await.len(), 2);
+    taken(&hub).await;
+    assert_eq!(run_at(&hub, "2026-06-01T08:40:00Z").await, 2);
     hub.finish().await;
 }
 

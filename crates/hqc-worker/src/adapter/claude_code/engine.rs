@@ -52,15 +52,16 @@
 //! - `system` `status` with `compact_result: failed` → `system compaction_failed` with its
 //!   `compact_error`;
 //! - [`AdapterEvent::Activity`] when it changes, a new estimate of the thinking or of a call
-//!   being written at most once per 2 s: `system` `api_retry` → retrying, `system` `status`
-//!   `compacting` → compacting, `system` `status` `requesting` or `null` (a compaction's
-//!   end), a main agent's `stream_event` `message_start` and the start of a thinking block →
+//!   being written at most once per 2 s: `system` `api_retry` during a turn → retrying (between
+//!   turns it is a background subagent's), `system` `status` `compacting` → compacting, `system`
+//!   `status` `requesting` or `null` (a compaction's end), a main agent's `stream_event` `message_start` and the start of a thinking block →
 //!   thinking, 0 tokens so far, `system` `thinking_tokens` → thinking with its
 //!   `estimated_tokens`; a main agent's `input_json_delta` 2 s or more after the start of its
 //!   `tool_use` block → writing that call ([`WritingCall`]); a main agent's start of any other block
 //!   or `content_block_stop`, its `assistant` line and `result` → none ([`activity_of`]);
-//! - `tool_progress` with `heartbeat: true` (a long call of the main agent, every 30 s) →
-//!   [`AdapterEvent::Heartbeat`]; with `subagent_retry` → `retry` of the subagent's row of
+//! - `tool_progress` with `heartbeat: true` (a long call of the main agent, every 30 s) and
+//!   `system` `api_retry` (again every 30 s of a long wait) → [`AdapterEvent::Heartbeat`];
+//!   `tool_progress` with `subagent_retry` → `retry` of the subagent's row of
 //!   [`AdapterEvent::LiveSubagents`] (`agent_id` is its `task_id`), until a `tool_progress` of
 //!   the same `parent_tool_use_id` without it, which says the retry resolved;
 //! - `system` `task_started` with `task_type: local_agent` (a subagent, in the background or
@@ -1188,7 +1189,9 @@ impl Core {
     /// seen for the first time is counted as told for the marks it has already passed: a
     /// command or a subagent a subagent left running is watched only once that one reports,
     /// long after its own start, and a task turned on again is seen anew, so its next note
-    /// comes at its next mark.
+    /// comes at its next mark. A mark a task passes while the main agent waits to retry a
+    /// request (a usage limit, for hours) is counted as told too: the notes would pile up for an
+    /// agent that cannot read them, and ask it to stop subagents that wait for the same limit.
     pub fn long_runs(&mut self, now: Instant) -> Vec<Action> {
         self.long_run_notes_off.retain(|id| {
             self.live
@@ -1209,6 +1212,7 @@ impl Core {
             .collect();
         self.long_told
             .retain(|id, _| watched.iter().any(|r| r.task_id == *id));
+        let waits = matches!(self.activity, Some(Activity::Retrying(_)));
         let mut due = Vec::new();
         for r in watched {
             let running = now.saturating_duration_since(r.since).as_secs();
@@ -1216,12 +1220,14 @@ impl Core {
             let told = self.long_told.entry(r.task_id.clone()).or_insert(periods);
             if periods > *told {
                 *told = periods;
-                due.push(LongRun {
-                    task_id: r.task_id.clone(),
-                    kind: r.kind,
-                    description: r.title.clone(),
-                    running_s: running,
-                });
+                if !waits {
+                    due.push(LongRun {
+                        task_id: r.task_id.clone(),
+                        kind: r.kind,
+                        description: r.title.clone(),
+                        running_s: running,
+                    });
+                }
             }
         }
         if due.is_empty() {
@@ -1931,7 +1937,9 @@ impl Core {
         .into_iter()
         .collect();
         // What the agent waited on ends with its next output, before that output's events.
-        if let Some(a) = activity_of(ty, sub, &v) {
+        // Between turns an `api_retry` is a background subagent's: the main agent waits on nothing.
+        let others = v["subtype"] == "api_retry" && !self.turn_open();
+        if let Some(a) = activity_of(ty, sub, &v).filter(|_| !others) {
             out.extend(self.set_activity(a));
         }
         out.extend(match ty {
@@ -2252,6 +2260,8 @@ impl Core {
                 // A CLI that exits with status 0 (after its stdin is closed) reports a disk
                 // that was full: what it could not write is lost.
                 Some("session_writes_lost") => self.on_writes_lost(&v),
+                // Its activity is reported above only when it changed.
+                Some("api_retry") => vec![Action::Emit(AdapterEvent::Heartbeat)],
                 _ => vec![],
             },
             _ => vec![],
@@ -5014,6 +5024,7 @@ fn api_retry(v: &Value) -> ApiRetry {
         error_status: v["error_status"]
             .as_u64()
             .and_then(|s| u16::try_from(s).ok()),
+        resets_at: v["usage_limit"]["resets_at"].as_i64(),
     }
 }
 

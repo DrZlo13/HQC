@@ -10,6 +10,7 @@ import type {
   SystemNote,
 } from '../proto';
 import { toolLabel } from './feed';
+import { resetsLabel } from './limits';
 
 /** Button captions by `canonical` (SPEC §10.1); an unknown canonical keeps the agent's label. */
 export const CANONICAL_LABELS: Record<Exclude<ApprovalCanonical, 'unknown'>, string> = {
@@ -336,8 +337,15 @@ export function formatTokens(n: number): string {
 }
 
 /** A retried API request (SPEC 0.179): `Retrying 3/10 (529), next in 8 s`, `(no response)`
- *  when the failed attempt got none; without the delay when the next attempt goes at once. */
+ *  when the failed attempt got none; without the delay when the next attempt goes at once. A wait
+ *  for a limit, which can take hours, says so instead of the count: `Usage limit, waiting · resets
+ *  18:00`, or, when nobody said when it resets, `Rate limit (429), next try in 2 min 37 s`. Both
+ *  are short enough for a phone's row. */
 export function retryLabel(r: ApiRetry): string {
+  if (r.resets_at) return `Usage limit, waiting · resets ${resetsLabel(r.resets_at)}`;
+  if (r.error_status === 429 && r.retry_delay_ms > 0) {
+    return `Rate limit (429), next try in ${formatDuration(Math.ceil(r.retry_delay_ms / 1000) * 1000)}`;
+  }
   const why = r.error_status ?? 'no response';
   const next = r.retry_delay_ms > 0 ? `, next in ${Math.ceil(r.retry_delay_ms / 1000)} s` : '';
   return `Retrying ${r.attempt}/${r.max_retries} (${why})${next}`;

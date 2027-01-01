@@ -96,6 +96,7 @@ export type ApiRetry = {
   max_retries: number,
   retry_delay_ms: number,
   error_status?: number | null,
+  resets_at?: number | null,
 };
 
 export type ApprovalCanonical = "once" | "session" | "always" | "deny" | "deny_always" | "unknown";

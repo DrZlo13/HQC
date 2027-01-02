@@ -243,6 +243,7 @@ pub fn event(session_id: Uuid, line: &LogLine) -> serde_json::Value {
             task_id: None,
             from_session_id: None,
             usage: None,
+            workflow: None,
             fork: None,
             compaction: None,
             model: None,

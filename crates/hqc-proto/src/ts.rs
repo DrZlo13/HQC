@@ -41,6 +41,9 @@ macro_rules! types {
         v.visit::<crate::event::LiveSchedule>();
         v.visit::<crate::event::LiveKind>();
         v.visit::<crate::event::ApiRetry>();
+        v.visit::<crate::event::WorkflowProgress>();
+        v.visit::<crate::event::WorkflowAgent>();
+        v.visit::<crate::event::WorkflowAgentState>();
         v.visit::<crate::event::CardState>();
         v.visit::<crate::event::RequestSubagent>();
         v.visit::<crate::event::TaskUsage>();

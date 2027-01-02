@@ -10,7 +10,8 @@ use std::time::Duration;
 use hqc_proto::event::{
     AgentTask, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason, ClarifyAction,
     ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind, GrantPlace,
-    LiveKind, LiveSubagent, OptionGrant, Patch, PatchHunk, SessionState, TaskStatus,
+    LiveKind, LiveSubagent, OptionGrant, Patch, PatchHunk, SessionState, TaskStatus, TaskUsage,
+    WorkflowAgentState, WorkflowProgress,
 };
 use hqc_proto::frame::{Activity, LeftoverCommand, LongRun, Runtime, SessionInput, SlashCommand};
 use serde_json::{json, Value};
@@ -8102,6 +8103,7 @@ fn a_refused_model_switch_is_a_line_and_the_kept_model() {
             task_id: None,
             from_session_id: None,
             usage: None,
+            workflow: None,
             fork: None,
             compaction: None,
             model: Some("claude-opus-5-5".into()),
@@ -15187,4 +15189,248 @@ fn is_narration_reads_the_block_kind_of_the_signature() {
     ]
     .concat();
     assert!(is_narration(&block("Hello.", &nested(&fixed))));
+}
+
+// ---- a Workflow (SPEC §8.1): lines of captures of 2.1.354, cut to the fields read ----
+
+const FLOW_LISTED: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"wv9g57s71","task_type":"local_workflow","description":"Probe","start_time":1798840027417}]}"#;
+const FLOW_STARTED: &str = r#"{"type":"system","subtype":"task_started","task_id":"wv9g57s71","tool_use_id":"toolu_01TodDWkR2AZncpncKGUM6Ru","description":"Probe","task_type":"local_workflow","workflow_name":"probe-flow"}"#;
+const FLOW_PHASES: &str = r#"{"type":"system","subtype":"task_progress","task_id":"wv9g57s71","tool_use_id":"toolu_01TodDWkR2AZncpncKGUM6Ru","description":"Probe","usage":{"total_tokens":0,"tool_uses":0,"duration_ms":114},"summary":"Probe","workflow_progress":[{"type":"workflow_phase","index":1,"title":"Collect"},{"type":"workflow_phase","index":2,"title":"Check"}]}"#;
+const FLOW_RUNNING: &str = r#"{"type":"system","subtype":"task_progress","task_id":"wv9g57s71","tool_use_id":"toolu_01TodDWkR2AZncpncKGUM6Ru","description":"Collect: two","usage":{"total_tokens":0,"tool_uses":0,"duration_ms":1186},"summary":"Probe","workflow_progress":[{"type":"workflow_phase","index":1,"title":"Collect"},{"type":"workflow_phase","index":2,"title":"Check"},{"type":"workflow_agent","index":1,"label":"one","phaseIndex":1,"state":"start","startedAt":1798840027557,"queuedAt":1798840027544,"lastProgressAt":1798840027560},{"type":"workflow_agent","index":2,"label":"two","phaseIndex":1,"state":"start","startedAt":1798840027593,"queuedAt":1798840027544,"lastProgressAt":1798840028555}]}"#;
+const FLOW_TOOL_CALLS: &str = r#"{"type":"system","subtype":"task_progress","task_id":"wv9g57s71","tool_use_id":"toolu_01TodDWkR2AZncpncKGUM6Ru","description":"Collect: two","usage":{"total_tokens":22120,"tool_uses":2,"duration_ms":2516},"summary":"Probe","workflow_agent_tool_calls":[{"index":2,"toolCalls":1}]}"#;
+const FLOW_LAST: &str = r#"{"type":"system","subtype":"task_progress","task_id":"wv9g57s71","tool_use_id":"toolu_01TodDWkR2AZncpncKGUM6Ru","description":"Check: check","usage":{"total_tokens":33257,"tool_uses":2,"duration_ms":12842},"summary":"Probe","workflow_progress":[{"type":"workflow_phase","index":1,"title":"Collect"},{"type":"workflow_phase","index":2,"title":"Check"},{"type":"workflow_agent","index":1,"label":"one","phaseIndex":1,"state":"done","startedAt":1798840027557,"queuedAt":1798840027544,"lastToolName":"Bash","lastToolSummary":"sleep 8","lastProgressAt":1798840038047,"tokens":11112,"toolCalls":1,"durationMs":10482},{"type":"workflow_agent","index":2,"label":"two","phaseIndex":1,"state":"done","startedAt":1798840027593,"queuedAt":1798840027544,"lastToolName":"Bash","lastToolSummary":"sleep 8","lastProgressAt":1798840038995,"tokens":11112,"toolCalls":1,"durationMs":10439},{"type":"workflow_agent","index":3,"label":"check","phaseIndex":2,"state":"done","startedAt":1798840039017,"queuedAt":1798840039006,"lastProgressAt":1798840040257,"tokens":11033,"toolCalls":0,"durationMs":1240}]}"#;
+const FLOW_ENDED: &str = r#"{"type":"system","subtype":"task_notification","task_id":"wv9g57s71","tool_use_id":"toolu_01TodDWkR2AZncpncKGUM6Ru","status":"completed","summary":"Dynamic workflow \"Probe\" completed","usage":{"total_tokens":33257,"tool_uses":2,"duration_ms":12784}}"#;
+const FLOW_GONE: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#;
+const STOPPED_LISTED: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"wg2gtpkim","task_type":"local_workflow","description":"Stop probe","start_time":1798840067722}]}"#;
+const STOPPED_STARTED: &str = r#"{"type":"system","subtype":"task_started","task_id":"wg2gtpkim","tool_use_id":"toolu_01HS8LansU9jGH4trduTgsvp","description":"Stop probe","task_type":"local_workflow","workflow_name":"stop-flow"}"#;
+const STOPPED_RUNNING: &str = r#"{"type":"system","subtype":"task_progress","task_id":"wg2gtpkim","usage":{"total_tokens":11057,"tool_uses":1,"duration_ms":1683},"workflow_progress":[{"type":"workflow_phase","index":1,"title":"Work"},{"type":"workflow_phase","index":2,"title":"After"},{"type":"workflow_agent","index":1,"label":"one","phaseIndex":1,"state":"progress","startedAt":1798840067803,"queuedAt":1798840067784,"lastToolName":"Bash","lastToolSummary":"sleep 60","tokens":11057,"toolCalls":1},{"type":"workflow_agent","index":2,"label":"two","phaseIndex":1,"state":"start","queuedAt":1798840067785}]}"#;
+const STOPPED_LAST: &str = r#"{"type":"system","subtype":"task_progress","task_id":"wg2gtpkim","tool_use_id":"toolu_01HS8LansU9jGH4trduTgsvp","description":"Stop probe","usage":{"total_tokens":11057,"tool_uses":1,"duration_ms":1695},"summary":"Stop probe","workflow_progress":[{"type":"workflow_phase","index":1,"title":"Work"},{"type":"workflow_phase","index":2,"title":"After"},{"type":"workflow_agent","index":1,"label":"one","phaseIndex":1,"state":"error","startedAt":1798840067803,"queuedAt":1798840067784,"lastToolName":"Bash","lastToolSummary":"sleep 60","lastProgressAt":1798840069382,"tokens":11057,"toolCalls":1,"error":"Stopped because the workflow was stopped","endedWithRun":"stopped"},{"type":"workflow_agent","index":2,"label":"two","phaseIndex":1,"state":"error","startedAt":1798840067826,"queuedAt":1798840067785,"lastProgressAt":1798840069061,"error":"Stopped because the workflow was stopped","endedWithRun":"stopped"}]}"#;
+const STOPPED_ENDED: &str = r#"{"type":"system","subtype":"task_notification","task_id":"wg2gtpkim","tool_use_id":"toolu_01HS8LansU9jGH4trduTgsvp","status":"stopped","summary":"Stop probe"}"#;
+const ODD_LISTED: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"wzgvq1sa4","task_type":"local_workflow","description":"Odd probe","start_time":1798840549797}]}"#;
+const ODD_STARTED: &str = r#"{"type":"system","subtype":"task_started","task_id":"wzgvq1sa4","tool_use_id":"toolu_018jDsmC4SqgaqQNQA8qP4GA","description":"Odd probe","task_type":"local_workflow","workflow_name":"odd-flow"}"#;
+const ODD_LAST: &str = r#"{"type":"system","subtype":"task_progress","task_id":"wzgvq1sa4","tool_use_id":"toolu_018jDsmC4SqgaqQNQA8qP4GA","description":"bad","usage":{"total_tokens":166553,"tool_uses":14,"duration_ms":8906},"summary":"Odd probe","workflow_progress":[{"type":"workflow_agent","index":1,"label":"Answer with the word one","state":"done","startedAt":1798840549973,"queuedAt":1798840549947,"lastProgressAt":1798840551019,"tokens":11028,"toolCalls":0,"durationMs":1045},{"type":"workflow_phase","index":1,"title":"Extra"},{"type":"workflow_agent","index":2,"label":"n0","phaseIndex":1,"state":"done","startedAt":1798840551051,"queuedAt":1798840551027,"lastToolName":"Bash","lastToolSummary":"sleep 3","lastProgressAt":1798840556781,"tokens":11107,"toolCalls":1,"durationMs":5730},{"type":"workflow_agent","index":16,"label":"bad","state":"error","startedAt":1798840557892,"queuedAt":1798840557886,"lastProgressAt":1798840558690,"error":"There's an issue with the selected model (no-such-model). It may not exist or you may not have access to it.","tokens":0,"toolCalls":0,"durationMs":797}]}"#;
+const ODD_ENDED: &str = r#"{"type":"system","subtype":"task_notification","task_id":"wzgvq1sa4","tool_use_id":"toolu_018jDsmC4SqgaqQNQA8qP4GA","status":"completed","summary":"Dynamic workflow \"Odd probe\" completed","usage":{"total_tokens":166553,"tool_uses":14,"duration_ms":8845}}"#;
+
+/// The rows of the one list `actions` send.
+fn flow_rows(actions: Vec<Action>) -> Vec<LiveSubagent> {
+    let mut lists: Vec<Vec<LiveSubagent>> = emitted(actions)
+        .into_iter()
+        .filter_map(|e| match e {
+            AdapterEvent::LiveSubagents(list) => Some(list),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    lists.remove(0)
+}
+
+/// `usage` and `workflow` of the `task_notification` line among `actions`.
+fn flow_end(actions: Vec<Action>) -> (Option<TaskUsage>, WorkflowProgress) {
+    emitted(actions)
+        .into_iter()
+        .find_map(|e| match e {
+            AdapterEvent::Event(Event {
+                kind:
+                    EventKind::System {
+                        code,
+                        usage,
+                        workflow,
+                        ..
+                    },
+                ..
+            }) if code == "task_notification" => Some((usage, workflow.expect("no workflow"))),
+            _ => None,
+        })
+        .expect("no task_notification line")
+}
+
+/// A Workflow of two phases and three agents: a row from its `task_started`, its state with
+/// every `task_progress` (a frame of tool calls alone moves those of its agent), and its last
+/// state on the line of its end.
+#[test]
+fn a_workflow_is_a_row_with_its_progress() {
+    let mut core = Core::new(Uuid::now_v7());
+    assert!(live_rows(core.on_line(FLOW_LISTED)).is_empty());
+    let rows = flow_rows(core.on_line(FLOW_STARTED));
+    let [row] = &rows[..] else { panic!("{rows:?}") };
+    assert_eq!(row.kind, Some(LiveKind::Workflow));
+    assert_eq!(row.task_id, "wv9g57s71");
+    assert_eq!(row.description, "Probe");
+    assert_eq!(
+        row.call_id.as_deref(),
+        Some("toolu_01TodDWkR2AZncpncKGUM6Ru")
+    );
+    assert!(row.stoppable);
+    assert_eq!(row.long_run_notes, None);
+    assert_eq!(row.workflow, None);
+
+    let rows = flow_rows(core.on_line(FLOW_PHASES));
+    let w = rows[0].workflow.as_ref().unwrap();
+    assert_eq!(w.phases, ["Collect", "Check"]);
+    assert!(w.agents.is_empty());
+
+    let rows = flow_rows(core.on_line(FLOW_RUNNING));
+    let w = rows[0].workflow.as_ref().unwrap();
+    let seen: Vec<_> = w
+        .agents
+        .iter()
+        .map(|a| (a.label.as_str(), a.phase, a.state, a.start_ms))
+        .collect();
+    let running = WorkflowAgentState::Running;
+    assert_eq!(
+        seen,
+        [
+            ("one", Some(0), running, Some(140)),
+            ("two", Some(0), running, Some(176))
+        ]
+    );
+    assert!(w.agents.iter().all(|a| a.duration_ms.is_some()));
+
+    let rows = flow_rows(core.on_line(FLOW_TOOL_CALLS));
+    assert_eq!(rows[0].total_tokens, Some(22120));
+    assert_eq!(rows[0].tool_uses, Some(2));
+    let w = rows[0].workflow.as_ref().unwrap();
+    assert_eq!(w.agents[0].tool_uses, None);
+    assert_eq!(w.agents[1].tool_uses, Some(1));
+
+    let rows = flow_rows(core.on_line(FLOW_LAST));
+    let last = rows[0].workflow.clone().unwrap();
+    let seen: Vec<_> = last
+        .agents
+        .iter()
+        .map(|a| (a.phase, a.state, a.total_tokens, a.duration_ms, &a.activity))
+        .collect();
+    let done = WorkflowAgentState::Done;
+    assert_eq!(
+        seen,
+        [
+            (Some(0), done, Some(11112), Some(10482), &None),
+            (Some(0), done, Some(11112), Some(10439), &None),
+            (Some(1), done, Some(11033), Some(1240), &None),
+        ]
+    );
+
+    let (usage, ended) = flow_end(core.on_line(FLOW_ENDED));
+    assert_eq!(usage.unwrap().total_tokens, 33257);
+    assert_eq!(ended, last);
+    assert!(flow_rows(core.on_line(FLOW_GONE)).is_empty());
+}
+
+/// A queued agent has no times and a running one says its last call; a stopped Workflow's
+/// agents are stopped, not failed, and ran until its end, not until their last progress.
+#[test]
+fn a_stopped_workflow_stops_its_agents() {
+    let mut core = Core::new(Uuid::now_v7());
+    core.on_line(STOPPED_LISTED);
+    core.on_line(STOPPED_STARTED);
+    let rows = flow_rows(core.on_line(STOPPED_RUNNING));
+    let w = rows[0].workflow.as_ref().unwrap();
+    assert_eq!(w.agents[0].state, WorkflowAgentState::Running);
+    assert_eq!(w.agents[0].activity.as_deref(), Some("Bash: sleep 60"));
+    assert_eq!(w.agents[1].state, WorkflowAgentState::Queued);
+    assert_eq!(
+        (w.agents[1].start_ms, w.agents[1].duration_ms),
+        (None, None)
+    );
+    core.on_line(STOPPED_LAST);
+    let (usage, w) = flow_end(core.on_line(STOPPED_ENDED));
+    assert_eq!(usage, None);
+    let seen: Vec<_> = w
+        .agents
+        .iter()
+        .map(|a| (a.state, &a.error, &a.activity))
+        .collect();
+    let stopped = WorkflowAgentState::Stopped;
+    assert_eq!(seen, [(stopped, &None, &None), (stopped, &None, &None)]);
+    let ran = |i: usize| w.agents[i].duration_ms.unwrap();
+    assert!(ran(0) > 1579 && ran(1) > 1235, "{w:?}");
+}
+
+/// An agent before the first phase has none; one that failed says why. Agents go in the order
+/// of their `index`, whatever the order of the entries.
+#[test]
+fn a_workflow_agent_without_a_phase_and_a_failed_one() {
+    let mut core = Core::new(Uuid::now_v7());
+    core.on_line(ODD_LISTED);
+    core.on_line(ODD_STARTED);
+    core.on_line(ODD_LAST);
+    let (_, w) = flow_end(core.on_line(ODD_ENDED));
+    assert_eq!(w.phases, ["Extra"]);
+    let seen: Vec<_> = w
+        .agents
+        .iter()
+        .map(|a| (a.label.as_str(), a.phase, a.state, a.error.is_some()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "Answer with the word one",
+                None,
+                WorkflowAgentState::Done,
+                false
+            ),
+            ("n0", Some(0), WorkflowAgentState::Done, false),
+            ("bad", None, WorkflowAgentState::Failed, true),
+        ]
+    );
+}
+
+/// The largest Workflow the CLI runs, 1000 agents, each failed with a long error, goes whole. What
+/// would make a message over the hub's 1 MiB goes without its progress: a second such Workflow in
+/// the list, and one of thousands of phases, in the list and on the line of its end.
+#[test]
+fn a_workflow_too_large_for_a_message_goes_without_its_progress() {
+    let long = "x".repeat(5000);
+    let agents: Vec<Value> = (1..=1000)
+        .map(|i| {
+            json!({"type": "workflow_agent", "index": i, "label": long, "phaseIndex": 1,
+                "state": "error", "startedAt": 1_798_840_549_973_u64,
+                "lastProgressAt": 1_798_840_551_019_u64, "error": long, "tokens": 1_000_000,
+                "toolCalls": 1000, "durationMs": 10_000_000})
+        })
+        .collect();
+    let phases: Vec<Value> = (1..=4000)
+        .map(|i| json!({"type": "workflow_phase", "index": i, "title": long}))
+        .collect();
+    let tasks: Vec<Value> = [FLOW_LISTED, ODD_LISTED]
+        .iter()
+        .flat_map(|l| {
+            let list: Value = serde_json::from_str(l).unwrap();
+            list["tasks"].as_array().unwrap().clone()
+        })
+        .collect();
+    let mut core = Core::new(Uuid::now_v7());
+    core.on_line(
+        &json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks})
+            .to_string(),
+    );
+    core.on_line(FLOW_STARTED);
+    core.on_line(ODD_STARTED);
+    let mut progress = |task: &str, entries: &[Value]| {
+        let rows = flow_rows(
+            core.on_line(
+                &json!({"type": "system", "subtype": "task_progress", "task_id": task,
+                "workflow_progress": entries})
+                .to_string(),
+            ),
+        );
+        let size = serde_json::to_vec(&rows).unwrap().len();
+        assert!(size < 900_000, "{size}");
+        rows.iter()
+            .map(|r| r.workflow.as_ref().map(|w| w.agents.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(progress("wv9g57s71", &agents), [Some(1000), None]);
+    assert_eq!(progress("wzgvq1sa4", &agents), [Some(1000), None]);
+    assert_eq!(progress("wv9g57s71", &agents[..1]), [Some(1), Some(1000)]);
+    assert_eq!(progress("wzgvq1sa4", &phases), [Some(1), None]);
+    let ended = emitted(core.on_line(ODD_ENDED));
+    assert!(ended.iter().any(|e| matches!(
+        e,
+        AdapterEvent::Event(Event {
+            kind: EventKind::System { code, workflow: None, .. },
+            ..
+        }) if code == "task_notification"
+    )));
 }

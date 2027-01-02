@@ -216,6 +216,7 @@ fn restart_note(l: &LostWork, at: chrono::DateTime<chrono::Utc>) -> String {
                 LiveKind::Monitor => "monitor",
                 LiveKind::Wakeup => "wakeup",
                 LiveKind::Cron => "cron job",
+                LiveKind::Workflow => "workflow",
                 LiveKind::Unknown => "task",
             };
             format!("{what} {}", quoted(d))

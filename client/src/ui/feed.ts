@@ -12,15 +12,16 @@
 // the ask's result, and the final message answering a question with the attachments and sends
 // of its turn. A subagent the agent starts (its `Agent` call) is a block of its own too, with
 // its result and its state, and so is its end: its notification, or its result when it ran in
-// the foreground. Any other task's notification is a "Background task" line, and the output
+// the foreground. A `Workflow` call is a block of its own too, with its result and its state.
+// Any other task's notification, a Workflow's too, is a "Background task" line, and the output
 // file the worker uploads after it folds into that line, not a card of its own. The calls of the
 // agent's task list tools (`TodoWrite`, `TaskCreate`, …) are not tool calls of a group: the ones
 // that follow each other are a block of their own, which says what they did to the list. Pure
 // logic, no DOM.
 
-import type { AgentTask, EventOf, FeedThinking, HqcEvent, LiveSubagent, Patch, ToolResult } from '../proto';
+import type { AgentTask, EventOf, FeedThinking, HqcEvent, LiveSubagent, Patch, ToolResult, WorkflowAgent, WorkflowProgress } from '../proto';
 import { handoverRequest, type Item, type Timeline } from '../timeline';
-import { oneLine } from './labels';
+import { count, oneLine } from './labels';
 
 export type ToolRow =
   /** `unfinished`: a call without a result whose turn ended after it (SPEC §6). */
@@ -49,6 +50,8 @@ export type Block =
   /** A subagent: a call of `Agent` (`Task` in older Claude Code) and its result, or a
    *  `SendMessage` that resumed a stopped one in the background. */
   | { kind: 'subagent'; key: string; call: EventOf<'tool.call'>; result?: EventOf<'tool.result'> }
+  /** A call of `Workflow` and its result; where it ended is its notification's line. */
+  | { kind: 'workflow'; key: string; call: EventOf<'tool.call'>; result?: EventOf<'tool.result'> }
   /** Where a subagent ended: its `task_notification`, or the result of one that ran in the
    *  foreground (`subagentEnd`); `first`: the call's first end, the only one that shows the run
    *  time (a later one, a SendMessage that continued the subagent, would count from the call).
@@ -186,7 +189,7 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
     for (let i = out.length - 1; i >= 0; i--) {
       const b = out[i];
       if (b.kind === 'tools' || b.kind === 'tasks') return b;
-      if (b.kind !== 'subagent' && b.kind !== 'subagent-end') return;
+      if (b.kind !== 'subagent' && b.kind !== 'subagent-end' && b.kind !== 'workflow') return;
     }
   };
   // The run each call stands in, by its `call_id`.
@@ -239,9 +242,10 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
         }
         if (e.type === 'tool.call') {
           const result = timeline.resultFor(e.payload.call_id);
-          if (subagentCall(e, result)) {
+          const own = subagentCall(e, result) ? 'subagent' : e.payload.tool === 'Workflow' ? 'workflow' : undefined;
+          if (own) {
             close();
-            out.push({ kind: 'subagent', key: it.key, call: e, result });
+            out.push({ kind: own, key: it.key, call: e, result });
             continue;
           }
         }
@@ -391,8 +395,9 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
               : launches.get(p.task_id);
         // A subagent's notification carries `usage` (Claude Code 2.1.325: a failed dynamic workflow's
         // too, never a command's), so one that has it and whose call is not loaded at all (it is on
-        // an older page) is taken for a subagent's end.
-        if (!call && byCall === undefined && p.usage && SUBAGENT_ENDS.has(p.status ?? '')) {
+        // an older page) is taken for a subagent's end; not a Workflow's, which says what it is
+        // by its `workflow`.
+        if (!call && byCall === undefined && p.usage && !p.workflow && SUBAGENT_ENDS.has(p.status ?? '')) {
           end(it.key, undefined, e);
           continue;
         }
@@ -538,9 +543,9 @@ export function subagentTask(call: EventOf<'tool.call'>): string {
   return typeof task === 'string' ? task : '';
 }
 
-/** Where a subagent is: `running` (`live`: its row above the input, when the runtime lists
- *  it), `background` (sent or moved to the background, no end seen), `done`, `failed` or
- *  `stopped`; `ms`: how long it ran, when known. */
+/** Where a subagent or a Workflow is: `running` (`live`: its row above the input, when the
+ *  runtime lists it), `background` (sent or moved to the background, no end seen), `done`,
+ *  `failed` or `stopped`; `ms`: how long it ran, when known. */
 export interface SubagentState {
   state: 'running' | 'background' | 'done' | 'failed' | 'stopped';
   live?: LiveSubagent;
@@ -571,12 +576,8 @@ export function subagentState(
   result: EventOf<'tool.result'> | undefined,
   timeline: Timeline,
 ): SubagentState {
-  const id = call.payload.call_id;
-  const live = timeline.liveAgents.find((a) => a.call_id === id);
-  if (live) return { state: 'running', live };
-  const end = timeline.taskEnd(id, startedAgent(call, result), call.seq);
-  const ended = end && SUBAGENT_ENDS.get(end.payload.status ?? '');
-  if (end && ended) return { state: ended, ms: between(call.ts, end.ts) };
+  const seen = taskState(call, startedAgent(call, result), timeline)?.state;
+  if (seen) return seen;
   if (!result) return { state: 'running' };
   const r = result.payload;
   if (r.error) return { state: interrupted(r) ? 'stopped' : 'failed' };
@@ -587,6 +588,131 @@ export function subagentState(
   )
     return { state: 'background' };
   return { state: 'done', ms: between(call.ts, result.ts) ?? r.duration_ms };
+}
+
+/** What the session says of the task `call` started, `taskId` the runtime's id of it when the
+ *  call's result names one: running while `subagents.live` lists the call, else as its
+ *  notification says it ended; undefined when neither says. */
+function taskState(
+  call: EventOf<'tool.call'>,
+  taskId: string | undefined,
+  timeline: Timeline,
+): { state: SubagentState; end?: EventOf<'system'> } | undefined {
+  const id = call.payload.call_id;
+  const live = timeline.liveAgents.find((a) => a.call_id === id);
+  if (live) return { state: { state: 'running', live } };
+  const end = timeline.taskEnd(id, taskId, call.seq);
+  const ended = end && SUBAGENT_ENDS.get(end.payload.status ?? '');
+  return end && ended ? { state: { state: ended, ms: between(call.ts, end.ts) }, end } : undefined;
+}
+
+/** The state of the Workflow of `call`, and the notification that said it ended: as its row or its
+ *  notification says (`taskState`, by the call or by the task id its result names); else by its
+ *  result, failed with an error (refused, or the script did not start) or launched with no end
+ *  seen; else not launched: its turn ended before a result came (stopped; an open request is a
+ *  later call's), it waits for permission (`asks`), or it runs. */
+export function workflowState(
+  call: EventOf<'tool.call'>,
+  result: EventOf<'tool.result'> | undefined,
+  timeline: Timeline,
+): { state: SubagentState; end?: EventOf<'system'>; asks?: boolean } {
+  const task = result && /\bTask ID: (\S+)/.exec(result.payload.result_preview)?.[1];
+  const seen = taskState(call, task, timeline);
+  if (seen) return seen;
+  if (result) return { state: { state: result.payload.error ? 'failed' : 'background' } };
+  if (call.seq! < timeline.lastTurnEnd()) return { state: { state: 'stopped' } };
+  const { call_id, tool } = call.payload;
+  const asks = [...timeline.openRequests(), ...timeline.requestsAtApprover()].some((r) => {
+    if (r.type !== 'approval.request' || r.payload.subagent) return false;
+    // A request that does not name its call is one of the same tool after it.
+    return r.payload.call_id === undefined ? r.payload.tool === tool && r.seq! > call.seq! : r.payload.call_id === call_id;
+  });
+  return asks ? { state: { state: 'background' }, asks } : { state: { state: 'running' } };
+}
+
+/** What a Workflow is called: its row's description; else the `Summary:` of the call's result,
+ *  the call's `name` (a saved one) or the `description` in its script; empty without any. */
+export function workflowTitle(
+  call: EventOf<'tool.call'>,
+  result: EventOf<'tool.result'> | undefined,
+  live: LiveSubagent | undefined,
+): string {
+  const summary = result && /^Summary: (.+)$/m.exec(result.payload.result_preview)?.[1];
+  if (live?.description) return live.description;
+  if (summary) return summary;
+  const { name, script } = callArgs(call.payload.args_preview);
+  if (typeof name === 'string') return name;
+  const said = typeof script === 'string' ? /\bdescription:\s*(['"])((?:\\.|(?!\1)[^\\\n])*)\1/.exec(script) : null;
+  return said ? said[2].replace(/\\(.)/g, '$1') : '';
+}
+
+/** A phase of a Workflow. `done`: how many of its agents ended, failed ones too, cut off ones not.
+ *  `state`: `waiting` while none of its agents started, `running` while one has not ended and the
+ *  Workflow runs, else `stopped` if one was cut off or never came to start, `failed` if they all
+ *  failed, `done`; `ms`: from the first start of its agents to the last end, none before any
+ *  start. */
+export interface WorkflowPhase {
+  name: string;
+  agents: WorkflowAgent[];
+  done: number;
+  state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped';
+  ms?: number;
+}
+
+/** What the card and the row above the input say of a Workflow: its phases, the agents of none
+ *  (`loose`), how many agents ended (as a phase's `done`) of how many, and the phase it is in now:
+ *  that of the running agents (the last such phase), else that of the last started one; none
+ *  without phases. */
+export interface WorkflowSummary {
+  phases: WorkflowPhase[];
+  loose: WorkflowAgent[];
+  done: number;
+  total: number;
+  now?: string;
+}
+
+/** `age`: how long since `w` was sent, which a running agent's run time goes on by; `runs`: the
+ *  Workflow goes on, else an agent `w` leaves running was cut off. */
+export function workflowSummary(w: WorkflowProgress, age: number, runs: boolean): WorkflowSummary {
+  const agents = w.agents.map((a): WorkflowAgent => {
+    if (a.state !== 'running') return a;
+    if (!runs) return { ...a, state: 'stopped', activity: undefined };
+    return a.duration_ms === undefined ? a : { ...a, duration_ms: a.duration_ms + Math.max(0, age) };
+  });
+  const ended = (a: WorkflowAgent) => a.state !== 'running' && a.state !== 'queued' && a.state !== 'stopped';
+  const phases = w.phases.map((name, i): WorkflowPhase => {
+    const own = agents.filter((a) => a.phase === i);
+    const done = own.filter(ended).length;
+    const started = own.filter((a) => a.start_ms !== undefined);
+    const state = (): WorkflowPhase['state'] => {
+      if (!started.length && !done) return 'waiting';
+      if (done < own.length) return runs ? 'running' : 'stopped';
+      return own.every((a) => a.state === 'failed') ? 'failed' : 'done';
+    };
+    const ms = started.length
+      ? Math.max(...started.map((a) => a.start_ms! + (a.duration_ms ?? 0))) - Math.min(...started.map((a) => a.start_ms!))
+      : undefined;
+    return { name, agents: own, done, state: state(), ms };
+  });
+  const running = agents.filter((a) => a.state === 'running' && a.phase !== undefined);
+  const last = agents
+    .filter((a) => a.start_ms !== undefined && a.phase !== undefined)
+    .sort((a, b) => a.start_ms! - b.start_ms!)
+    .at(-1);
+  const at = running.length ? Math.max(...running.map((a) => a.phase!)) : last?.phase;
+  return {
+    phases,
+    loose: agents.filter((a) => a.phase === undefined || !w.phases[a.phase]),
+    done: agents.filter(ended).length,
+    total: agents.length,
+    now: at === undefined ? undefined : w.phases[at],
+  };
+}
+
+/** `Verify · 6 of 9 agents done`; empty before the Workflow has an agent. */
+export function workflowWords(s: WorkflowSummary): string {
+  if (!s.total) return '';
+  return `${s.now ? `${s.now} · ` : ''}${s.done} of ${count(s.total, 'agent')} done`;
 }
 
 /** The start of the CLI's answer for a subagent sent or moved to the background. */

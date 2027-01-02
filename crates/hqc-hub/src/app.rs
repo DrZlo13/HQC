@@ -696,8 +696,8 @@ pub fn no_live_agents(session_id: Uuid) -> Value {
     )
 }
 
-/// `event`, a `subagents.live`, with `age` added to the `duration_ms` of each subagent and
-/// taken off the `due_in_ms` of each timer.
+/// `event`, a `subagents.live`, with `age` added to the `duration_ms` of each subagent and of
+/// each running agent of a Workflow, and taken off the `due_in_ms` of each timer.
 fn aged(mut event: Value, age: std::time::Duration) -> Value {
     let age = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
     let agents = event
@@ -710,6 +710,18 @@ fn aged(mut event: Value, age: std::time::Duration) -> Value {
         }
         if let Some(d) = a.get("due_in_ms").and_then(Value::as_u64) {
             a["due_in_ms"] = d.saturating_sub(age).into();
+        }
+        let running = a
+            .get_mut("workflow")
+            .and_then(|w| w.get_mut("agents"))
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter(|g| g["state"] == "running");
+        for g in running {
+            if let Some(d) = g.get("duration_ms").and_then(Value::as_u64) {
+                g["duration_ms"] = d.saturating_add(age).into();
+            }
         }
     }
     event
@@ -763,6 +775,11 @@ mod tests {
              "due_in_ms": 500_000},
             {"task_id": "c", "description": "C", "duration_ms": 30_000, "kind": "cron",
              "due_in_ms": 100_000},
+            {"task_id": "f", "description": "F", "duration_ms": 30_000, "kind": "workflow",
+             "workflow": {"phases": [], "agents": [
+                {"label": "one", "state": "done", "duration_ms": 1_000},
+                {"label": "two", "state": "running", "duration_ms": 2_000},
+             ]}},
         ]}});
         let got = aged(event, std::time::Duration::from_secs(480));
         assert_eq!(got["payload"]["agents"][0]["duration_ms"], 600_000);
@@ -771,5 +788,8 @@ mod tests {
         assert!(got["payload"]["agents"][0].get("due_in_ms").is_none());
         assert_eq!(got["payload"]["agents"][2]["due_in_ms"], 20_000);
         assert_eq!(got["payload"]["agents"][3]["due_in_ms"], 0);
+        let flow = &got["payload"]["agents"][4]["workflow"]["agents"];
+        assert_eq!(flow[0]["duration_ms"], 1_000);
+        assert_eq!(flow[1]["duration_ms"], 482_000);
     }
 }

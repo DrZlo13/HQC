@@ -499,6 +499,7 @@ impl Shared {
             task_id: None,
             from_session_id: None,
             usage: None,
+            workflow: None,
             fork: None,
             compaction: None,
             model: None,
@@ -943,6 +944,7 @@ impl Shared {
                     task_id: None,
                     from_session_id: None,
                     usage: None,
+                    workflow: None,
                     fork: None,
                     compaction: pre.map(|pre_tokens| ContextCompacted {
                         trigger: "auto".into(),
@@ -1213,6 +1215,7 @@ impl Shared {
             task_id: Some(task_id),
             from_session_id: None,
             usage,
+            workflow: None,
             fork: None,
             compaction: None,
             model: None,
@@ -1240,6 +1243,7 @@ impl Shared {
                 stoppable: true,
                 due_in_ms: None,
                 retry: None,
+                workflow: None,
                 long_run_notes: None,
             })
             .collect();

@@ -125,7 +125,7 @@ use std::time::Duration;
 
 use std::path::{Path, PathBuf};
 
-use hqc_proto::event::{ArtifactKind, EventKind, LiveKind, PeerMode};
+use hqc_proto::event::{ArtifactKind, EventKind, LiveKind, PeerMode, WorkflowAgentState};
 use hqc_proto::frame::{
     error_code, is_slash_command, Ack, ClaudeAuthResult, ClaudeLoginDoneResult, ClaudeLoginResult,
     Envelope, HeldBy, HubFrame, InputNowResult, InputWithdrawnResult, LockedBy, LongRuns,
@@ -2204,14 +2204,19 @@ impl Session {
             Cmd::Resync => {
                 self.send_state();
                 // A list sent while disconnected was lost; the next one may come only with
-                // the subagent's next step. Its age is added to the run times and taken off
-                // the time to a fire.
+                // the subagent's next step. Its age is added to the run times, those of a
+                // Workflow's running agents too, and taken off the time to a fire.
                 if let Some((agents, at)) = &self.live {
                     let age = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let mut agents = agents.clone();
                     for a in &mut agents {
                         a.duration_ms = a.duration_ms.saturating_add(age);
                         a.due_in_ms = a.due_in_ms.map(|d| d.saturating_sub(age));
+                        for g in a.workflow.iter_mut().flat_map(|w| &mut w.agents) {
+                            if g.state == WorkflowAgentState::Running {
+                                g.duration_ms = g.duration_ms.map(|d| d.saturating_add(age));
+                            }
+                        }
                     }
                     self.live_subagents(agents);
                 } else if self.live_cleared {
@@ -4220,6 +4225,7 @@ impl Session {
                 task_id: None,
                 from_session_id: None,
                 usage: None,
+                workflow: None,
                 fork: None,
                 compaction: None,
                 model: None,

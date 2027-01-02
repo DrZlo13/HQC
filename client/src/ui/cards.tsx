@@ -11,7 +11,7 @@ import type { SecretFields } from '../api';
 import type { AppState } from '../app';
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Activity, AgentTask, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, FeedThinking, GoalNote, HqcEvent, ModelProvider, Reaction, SessionState, Usage } from '../proto';
+import type { Activity, AgentTask, ClarifyAction, ClarifyAnswer, ClarifyQuestion, EventOf, FeedThinking, GoalNote, HqcEvent, ModelProvider, Reaction, SessionState, Usage, WorkflowAgent } from '../proto';
 import type { InvalidEvent, Item, PendingMessage, Timeline } from '../timeline';
 import type { ArtifactStore } from '../artifacts';
 import { ModelName, modelMenuItems, type ModelChoice } from './agentSettings';
@@ -44,6 +44,10 @@ import {
   subagentState,
   subagentTask,
   subagentTool,
+  workflowState,
+  workflowSummary,
+  workflowTitle,
+  workflowWords,
   taskEffect,
   taskFolds,
   taskListAfter,
@@ -61,10 +65,12 @@ import {
   type TaskCallRow,
   type TaskEffect,
   type TaskPart,
+  type WorkflowPhase,
 } from './feed';
 import { useAction, useIsPhone, useNow, useRunUp } from './hooks';
 import {
   IconAgent,
+  IconWorkflow,
   IconArrowIn,
   IconArrowOut,
   IconAttach,
@@ -106,7 +112,7 @@ import {
   count,
   thinkingLabel,
 } from './labels';
-import { activityOf, stats, Stats } from './LiveSubagents';
+import { activityOf, stats, Stats, tokens } from './LiveSubagents';
 import { ChipsLine, CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlainRun, markPlain, Plain, safeHref, type TextMark } from './Markdown';
 import { Writing } from './Mermaid';
 import { SharedSecretCard } from './secrets';
@@ -330,8 +336,10 @@ function gutter(b: Block, actions: ChatActions): Gutter {
     }
     case 'tasks':
       return { mark: mark('fold', <IconChevron size={12} />) };
-    case 'subagent': {
-      const { state } = subagentState(b.call, b.result, timeline);
+    case 'subagent':
+    case 'workflow': {
+      const { state } =
+        b.kind === 'subagent' ? subagentState(b.call, b.result, timeline) : workflowState(b.call, b.result, timeline).state;
       if (state === 'running') return { mark: mark('running', <span class="pulse-dot" />) };
       if (state === 'background') return { mark: mark('dot', <span class="feed-dot" />) };
       if (state === 'done') return { mark: mark('ok', <IconCheck size={13} />) };
@@ -403,6 +411,7 @@ export function blockSeq(b: Block): number | undefined {
     case 'reply-from':
       return (b.kind === 'sent' ? b.call : b.result).seq;
     case 'subagent':
+    case 'workflow':
       return b.call.seq;
     case 'subagent-end':
       return b.end.seq;
@@ -437,6 +446,7 @@ export function drawingBlock(blocks: readonly Block[], seq: number, question?: s
         return is(b.event) || is(b.question) || b.files.some(is) || b.sends.some((s) => is(s.call) || is(s.result));
       case 'sent':
       case 'subagent':
+      case 'workflow':
         return is(b.call) || is(b.result);
       case 'reply-from':
         return is(b.call) || is(b.result);
@@ -517,6 +527,8 @@ function BlockView({ block, actions }: { block: Block; actions: ChatActions }) {
       return <TasksBlock block={block} actions={actions} />;
     case 'subagent':
       return <SubagentCard block={block} actions={actions} />;
+    case 'workflow':
+      return <WorkflowCard block={block} actions={actions} />;
     case 'subagent-end':
       return <SubagentEndCard block={block} actions={actions} />;
     case 'task':
@@ -2469,6 +2481,140 @@ function SubagentCard({ block, actions }: { block: Extract<Block, { kind: 'subag
         ))}
     </section>
   );
+}
+
+/** A Workflow the agent started (its `Workflow` call): a card of the subagent's family. The head:
+ *  "Workflow:" and its title; under it its state: running (the phase it is in and how many agents
+ *  ended) with its tokens, tool calls and run time, waiting for permission, in the background, done
+ *  with its run time and what its notification's `usage` says, failed with the error, stopped. Then,
+ *  while its progress
+ *  is known (its row, else its notification), a line for each phase. The head opens each phase's
+ *  agents under it, those of no phase first, and a button for the call's script and result; with
+ *  no progress known it opens those at once. */
+function WorkflowCard({ block, actions }: { block: Extract<Block, { kind: 'workflow' }>; actions: ChatActions }) {
+  const [open, setOpen] = useState(false);
+  const [script, setScript] = useState(false);
+  const { call, result } = block;
+  const { state: s, end, asks } = workflowState(call, result, actions.timeline);
+  const running = s.state === 'running';
+  const t = useNow(1000, running, actions.now);
+  const age = s.live ? Math.max(0, t - actions.timeline.liveAgentsAt) : 0;
+  const progress = s.live ? s.live.workflow : end?.payload.workflow;
+  const summary = progress && workflowSummary(progress, age, running);
+  const title = workflowTitle(call, result, s.live);
+  let status: ComponentChildren;
+  switch (s.state) {
+    case 'running': {
+      const words = summary && workflowWords(summary);
+      status = (
+        <>
+          <span class="pulse-dot" aria-hidden="true" />
+          <span class="subagent-state wf-words">{words || 'Running'}</span>
+          <Stats cls="subagent-stats" a={s.live ?? {}} ms={s.live ? s.live.duration_ms + age : t - Date.parse(call.ts)} />
+        </>
+      );
+      break;
+    }
+    case 'background':
+      status = <span class="subagent-state">{asks ? 'Waiting for permission' : 'In background'}</span>;
+      break;
+    case 'done': {
+      const usage = end?.payload.usage;
+      status = (
+        <>
+          <StateMark state="ok" />
+          <span class="subagent-state">{s.ms !== undefined ? `Done · ${elapsed(s.ms)}` : 'Done'}</span>
+          {usage && <Stats cls="subagent-stats" a={usage} />}
+        </>
+      );
+      break;
+    }
+    case 'failed':
+      status = (
+        <>
+          <StateMark state="error" />
+          <span class="subagent-state">Failed</span>
+          {result?.payload.error_text && <span class="subagent-error">{result.payload.error_text}</span>}
+        </>
+      );
+      break;
+    case 'stopped':
+      status = <span class="subagent-state">Stopped</span>;
+      break;
+  }
+  const agents = (list: WorkflowAgent[]) =>
+    list.map((a, i) => (
+      <li key={i} class="wf-row wf-agent">
+        <WorkflowMark state={a.state === 'queued' || a.state === 'unknown' ? 'waiting' : a.state} />
+        <span class="wf-name">{a.label}</span>
+        <span class="wf-what">{a.error ?? a.activity}</span>
+        <span class="subagent-stats">
+          {[a.total_tokens === undefined ? '' : tokens(a.total_tokens), a.duration_ms === undefined ? '' : elapsed(a.duration_ms)]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+      </li>
+    ));
+  return (
+    <section class={`subagent subagent-${s.state} ${open ? 'is-open' : ''}`} aria-label="Workflow" data-rx-seq={reactable(actions, call.seq)}>
+      <button type="button" class="subagent-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span class="subagent-icon">
+          <IconWorkflow />
+        </span>
+        <span class="subagent-label">Workflow:</span>
+        {title && <span class="subagent-task">{title}</span>}
+        <span class="chevron">
+          <IconChevron />
+        </span>
+      </button>
+      <div class="subagent-status">{status}</div>
+      {summary && (summary.phases.length > 0 || (open && summary.loose.length > 0)) && (
+        <ul class="wf-list">
+          {open && agents(summary.loose)}
+          {summary.phases.map((p, i) => (
+            <Fragment key={`phase-${i}`}>
+              <li class="wf-row wf-phase">
+                <WorkflowMark state={p.state} />
+                <span class="wf-name">{p.name}</span>
+                <span class="wf-count">{p.agents.length > 0 && `${p.done} of ${count(p.agents.length, 'agent')}`}</span>
+                <span class="subagent-stats">{p.ms !== undefined && elapsed(p.ms)}</span>
+              </li>
+              {open && agents(p.agents)}
+            </Fragment>
+          ))}
+        </ul>
+      )}
+      {open &&
+        (progress ? (
+          <>
+            <button type="button" class="wf-script" aria-expanded={script} onClick={() => setScript(!script)}>
+              Script and result
+              <span class="chevron">
+                <IconChevron size={12} />
+              </span>
+            </button>
+            {script && <ToolCallBody call={call} result={result} actions={actions} />}
+          </>
+        ) : (
+          <ToolCallBody call={call} result={result} actions={actions} />
+        ))}
+    </section>
+  );
+}
+
+/** The mark of a phase's or an agent's line: a hollow dot before it starts, the pulse dot while it
+ *  runs, the check, the cross, or the stop sign. */
+function WorkflowMark({ state }: { state: WorkflowPhase['state'] }) {
+  if (state === 'done') return <StateMark state="ok" />;
+  if (state === 'failed') return <StateMark state="error" />;
+  if (state === 'running') return <StateMark state="running" />;
+  if (state === 'stopped')
+    return (
+      <span class="mark mark-no" role="img" aria-label="stopped">
+        <IconStop size={10} />
+      </span>
+    );
+  return <span class="wf-wait" role="img" aria-label="not started" />;
 }
 
 /** A subagent's prompt as Markdown, in the end card's text style; `cut`: the call's preview ended

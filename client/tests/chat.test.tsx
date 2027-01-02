@@ -2304,6 +2304,23 @@ describe('live subagents', () => {
     expect(rows().map((r) => r[0])).toEqual(['Subagent: Review links, part A', 'Subagent: Review links, part B: Reading notes.md']);
   });
 
+  it("says on a Workflow's row the phase it is in and how many agents ended, and stops it", async () => {
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    const e = live((e) => (e.payload.agents = JSON.parse(readFileSync(join(WIRE, 'event.subagents.live.workflow.json'), 'utf8')).payload.agents));
+    const onStop = vi.fn(async () => {});
+    await act(async () =>
+      render(
+        <LiveSubagents agents={(e as EventOf<'subagents.live'>).payload.agents} receivedAt={1000} schedules={[]} schedulesAt={1000} onSchedules={() => {}} onStop={onStop} now={() => 1000} />,
+        root,
+      ),
+    );
+    expect(rows()).toEqual([['Workflow: Review the changed files: Verify · 2 of 4 agents done', '248.4k tokens · 61 tools · 2m 40s']]);
+    expect($('.live-agents-opens')).toBeNull();
+    await act(async () => $('button[aria-label="Stop this task"]')!.click());
+    expect(onStop).toHaveBeenCalledWith('wv9g57s71');
+  });
+
   it('says on its row that a subagent retries a request to the model API (SPEC 0.179)', async () => {
     const { app } = setup('running', { subagents: 1 });
     await mount(app);

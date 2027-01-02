@@ -223,7 +223,8 @@ export interface AgentDelta {
 }
 /** One subagent the agent runs now (SPEC §4, since 0.101), or (since 0.127) one background
  *  shell command of the agent, with only `task_id`, `description`, `duration_ms`, `call_id`,
- *  `kind`, `stoppable` and (since 0.362) `long_run_notes`. */
+ *  `kind`, `stoppable` and (since 0.362) `long_run_notes`; since 0.415 also a Workflow, with its
+ *  `workflow`. */
 export interface LiveSubagent {
   task_id: string;
   /** Its task. */
@@ -252,10 +253,37 @@ export interface LiveSubagent {
   due_in_ms?: number;
   /** Its request to the model API failed and will be retried (since SPEC 0.179). */
   retry?: ApiRetry;
+  /** On a `workflow` row (since 0.415): its phases and agents; absent before the runtime said
+   *  any, or when they are too large for a message. */
+  workflow?: WorkflowProgress;
+}
+/** Where a Workflow is (since 0.415): the titles of its phases and its agents so far. */
+export interface WorkflowProgress {
+  phases: string[];
+  agents: WorkflowAgent[];
+}
+/** `stopped`: the end of the run cut it off. */
+export const WORKFLOW_AGENT_STATES = ['queued', 'running', 'done', 'failed', 'stopped'] as const;
+export type WorkflowAgentState = (typeof WORKFLOW_AGENT_STATES)[number];
+export interface WorkflowAgent {
+  label: string;
+  /** The index of its phase in `phases`; absent: it is in none. */
+  phase?: number;
+  state: WorkflowAgentState | Unknown;
+  /** What it does now; only while it runs. */
+  activity?: string;
+  /** Why it failed. */
+  error?: string;
+  total_tokens?: number;
+  tool_uses?: number;
+  /** From the start of the Workflow to its own; absent while it is queued. */
+  start_ms?: number;
+  /** How long it ran, or had run when this was sent; absent while it is queued. */
+  duration_ms?: number;
 }
 /** `monitor` (a watcher, a command to the client), `wakeup` and `cron` (what the agent armed)
- *  since 0.169. */
-export const LIVE_KINDS = ['agent', 'command', 'monitor', 'wakeup', 'cron'] as const;
+ *  since 0.169, `workflow` since 0.415. */
+export const LIVE_KINDS = ['agent', 'command', 'monitor', 'wakeup', 'cron', 'workflow'] as const;
 export type LiveKind = (typeof LIVE_KINDS)[number];
 /** A request to the model API that failed and will be retried (SPEC 0.179). */
 export interface ApiRetry {
@@ -675,6 +703,9 @@ export interface SystemNote {
   model?: string;
   /** For `code: task_notification` (since 0.181): what the task spent, when the runtime says. */
   usage?: TaskUsage;
+  /** For `code: task_notification` of a Workflow (since 0.415): its last state, absent when it
+   *  is too large for a message. */
+  workflow?: WorkflowProgress;
   /** For `code: goal` (SPEC 0.218): the goal of the session and where its check stands. */
   goal?: GoalNote;
   /** For `code: secret_shared` (SPEC 0.346): a secret the agent made for the owner;
@@ -917,6 +948,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
         long_run_notes: optBool(a, 'long_run_notes'),
         due_in_ms: optNum(a, 'due_in_ms'),
         retry: present(a, 'retry') ? parseApiRetry(obj(a.retry, 'retry')) : undefined,
+        workflow: present(a, 'workflow') ? parseWorkflow(obj(a.workflow, 'workflow')) : undefined,
       };
     }),
   }),
@@ -1098,6 +1130,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     post_tokens: optNum(p, 'post_tokens'),
     model: optStr(p, 'model'),
     usage: present(p, 'usage') ? parseTaskUsage(obj(p.usage, 'usage')) : undefined,
+    workflow: present(p, 'workflow') ? parseWorkflow(obj(p.workflow, 'workflow')) : undefined,
     goal: present(p, 'goal') ? parseGoal(obj(p.goal, 'goal')) : undefined,
     shared_secret: present(p, 'shared_secret') ? parseSharedSecret(obj(p.shared_secret, 'shared_secret')) : undefined,
   }),
@@ -1227,6 +1260,26 @@ function parseSharedSecret(s: Obj): SharedSecretNote {
 
 function parseTaskUsage(u: Obj): TaskUsage {
   return { total_tokens: num(u, 'total_tokens'), tool_uses: num(u, 'tool_uses'), duration_ms: num(u, 'duration_ms') };
+}
+
+function parseWorkflow(w: Obj): WorkflowProgress {
+  return {
+    phases: strArr(w, 'phases'),
+    agents: arr(w, 'agents').map((v, i) => {
+      const a = obj(v, `agents[${i}]`);
+      return {
+        label: str(a, 'label'),
+        phase: optNum(a, 'phase'),
+        state: tolerantEnum(a, 'state', WORKFLOW_AGENT_STATES),
+        activity: optStr(a, 'activity'),
+        error: optStr(a, 'error'),
+        total_tokens: optNum(a, 'total_tokens'),
+        tool_uses: optNum(a, 'tool_uses'),
+        start_ms: optNum(a, 'start_ms'),
+        duration_ms: optNum(a, 'duration_ms'),
+      };
+    }),
+  };
 }
 
 function parseAnswers(p: Obj): Record<string, ClarifyAnswer> {

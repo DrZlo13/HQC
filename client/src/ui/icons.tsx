@@ -419,6 +419,16 @@ export const IconAgent = ({ size = 14 }: { size?: number }) => (
   </Svg>
 );
 
+/** A Workflow, on its card in the feed: two agents joined into a third. */
+export const IconWorkflow = ({ size = 14 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="2.5" y="3" width="6" height="5" rx="1.5" />
+    <rect x="11.5" y="3" width="6" height="5" rx="1.5" />
+    <rect x="7" y="12" width="6" height="5" rx="1.5" />
+    <path d="M5.5 8v2h9V8M10 10v2" />
+  </Svg>
+);
+
 /** A room of several agents talking: two speech bubbles, the back one's tail on the left, the
  *  front one's on the right, the back one drawn only where the front one leaves it. */
 export const IconRoom = ({ size = 16 }: { size?: number }) => (

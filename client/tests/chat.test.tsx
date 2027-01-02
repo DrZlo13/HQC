@@ -3325,7 +3325,7 @@ describe('quick messages', () => {
       area().dispatchEvent(new Event('input', { bubbles: true }));
     });
   /** The user, with `own` as their own quick messages. */
-  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own, reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '', models: [] });
+  const userWith = (own: string[]) => ({ id: 'u', email: 'a@b.c', personal_project_id: 'p1', theme: 'warm' as const, look: 'spacious' as const, thinking: 'separate' as const, project_sort: 'custom' as const, new_session_project_id: null, quick_messages: own, reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, notify_requests: true, notify_questions: true, notify_finished: true, dictation_stop_phrase: '', models: [] });
   /** A chat whose project has `messages` and whose user has `own`; sending reaches the hub as
    *  `api.input`. */
   async function chat(messages: string[], own: string[] = [], phone = false) {

@@ -89,6 +89,9 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
         agent_reactions: user.agent_reactions,
         agent_reactions_enabled: user.agent_reactions_enabled,
         task_tools: user.task_tools,
+        notify_requests: user.notify_requests,
+        notify_questions: user.notify_questions,
+        notify_finished: user.notify_finished,
         dictation_stop_phrase: user.dictation_stop_phrase,
         models: user.models,
         limit_notice_percent: app.config.limits.limit_notice_percent,
@@ -107,7 +110,8 @@ pub async fn me(State(app): State<AppState>, user: CurrentUser) -> Json<api::Me>
 /// (SPEC §3 User); the user's reactions, the whole list replacing the stored one, refused as
 /// [`reactions`] says (`400`) (SPEC 0.306); the agent reactions and whether agents may react,
 /// sent to the running agents when they change (SPEC 0.311); whether Claude Code agents get the
-/// task tools, which an agent takes when it next starts; the phrase that ends a dictation,
+/// task tools, which an agent takes when it next starts; which kinds of notices go out (SPEC
+/// §16); the phrase that ends a dictation,
 /// trimmed, refused over 100 characters (`400`); the user's model names, the whole list replacing
 /// the stored one, refused as [`model_names`] says (`400`).
 pub async fn patch_me(
@@ -244,6 +248,30 @@ pub async fn patch_me(
             .execute(&app.db)
             .await?;
         user.task_tools = on;
+    }
+    if let Some(on) = b.notify_requests {
+        sqlx::query("UPDATE users SET notify_requests = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(on)
+            .execute(&app.db)
+            .await?;
+        user.notify_requests = on;
+    }
+    if let Some(on) = b.notify_questions {
+        sqlx::query("UPDATE users SET notify_questions = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(on)
+            .execute(&app.db)
+            .await?;
+        user.notify_questions = on;
+    }
+    if let Some(on) = b.notify_finished {
+        sqlx::query("UPDATE users SET notify_finished = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id)
+            .bind(on)
+            .execute(&app.db)
+            .await?;
+        user.notify_finished = on;
     }
     if let Some(phrase) = stop_phrase {
         sqlx::query(

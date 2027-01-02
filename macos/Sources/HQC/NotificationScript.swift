@@ -13,9 +13,11 @@
 // requests go to an approver (SPEC 0.300) is quiet about them: a request the approver has, the
 // request the hub gives it as a message and its reply are not posted; an `approval.handover`
 // is the card of the request it hands to the owner, and an approver's stop of a session (an
-// `approval.response` with `stopped`) a notification naming it. On every `requests` frame
-// it posts the tags of all the open requests, `{open: [tag]}`: the app takes away the
-// permission requests not among them.
+// `approval.response` with `stopped`) a notification naming it. Before posting, it reads
+// `GET /api/me` and leaves out the kinds of notices the user turned off, as push.rs does:
+// requests, questions and "the agent finished"; a `system` line has no switch, and a failed read
+// turns nothing off. On every `requests` frame it posts the tags of all the open requests,
+// `{open: [tag]}`: the app takes away the permission requests not among them.
 //
 // The same names make the window bar's breadcrumbs: the script posts `{crumbs}` to the
 // `hqcChrome` handler (ChromeScript) — on `#/s/<id>` the session's project, its title and its
@@ -144,6 +146,20 @@ enum NotificationScript {
             if (e.type === 'peer.message') return rooms.has(id);
             return true;
           };
+
+          // The user's switch for each kind of notice (push.rs Notice), by the type of the event as
+          // posted; a `system` line has none. A failed read turns nothing off.
+          const NOTICE_SWITCH = {
+            'approval.request': 'notify_requests',
+            'approval.response': 'notify_requests',
+            'clarify.request': 'notify_questions',
+            'agent.message': 'notify_finished',
+            'peer.message': 'notify_finished',
+          };
+          const readChoice = () =>
+            fetch('/api/me')
+              .then((res) => (res.ok ? res.json() : {}))
+              .catch(() => ({}));
 
           // The request an `approval.handover` makes the owner's, as the `approval.request` the card
           // is built from: the hub's copy of its fields, by the agent that asked.
@@ -528,8 +544,11 @@ enum NotificationScript {
                 if (pushed(e, id)) fresh.push([e.type === 'approval.handover' ? asRequest(e) : e, [...pending.values()]]);
               }
               if (!fresh.length) return;
+              const choice = await readChoice();
+              const wanted = fresh.filter(([e]) => choice[NOTICE_SWITCH[e.type]] !== false);
+              if (!wanted.length) return;
               const project = await projectOf(projectId);
-              for (const [e, calls] of fresh) post(id, project, title, e, calls);
+              for (const [e, calls] of wanted) post(id, project, title, e, calls);
             } catch {}
           };
 

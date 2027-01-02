@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.418, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.419, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -190,7 +190,8 @@ OIDC sign-in, §6; hub migration `0031_oidc_subject`), `display_name`, `api_keys
 env/file, not in the database), `timezone`, `personal_project_id` (the implicit personal
 project, created on first sign-in; the personal assistant session lives in it), `theme`,
 `look`, `thinking`, `project_sort`, `new_session_project_id`, `quick_messages`, `reactions`,
-`agent_reactions`, `agent_reactions_enabled`, `task_tools`, `dictation_stop_phrase`, `models`.
+`agent_reactions`, `agent_reactions_enabled`, `task_tools`, `notify_requests`, `notify_questions`,
+`notify_finished`, `dictation_stop_phrase`, `models`.
 
 `theme` (since 0.51, T49) — the client's base palette: three dark ones, `warm` (default) |
 `graphite` | `contrast`, and since 0.88 their light counterparts `warm_light` |
@@ -268,6 +269,12 @@ list": the user's Claude Code agents get the task tools (§14 the task list tool
 in `session.start` (§5.3) when it starts an agent, so it applies to an agent when that agent next
 starts, resumes or restarts, and one that runs is not changed. `PATCH /api/me`, the same on every
 device (§6).
+
+`notify_requests`, `notify_questions`, `notify_finished` (since 0.419, hub migration
+`0092_user_notices`, all `true` by default) — which kinds of notices go out: permission requests,
+the agent's questions, "the agent finished" (§16 says which events are of which kind). One choice
+for all the user's devices and channels. `PATCH /api/me` (§6); they can keep from the owner that
+an agent waits for him, so the hub's `hqc_api` asks the owner for them in every mode (§7).
 
 `dictation_stop_phrase` (since 0.355, hub migration `0081_user_dictation_stop_phrase`, empty by
 default) — "Phrase that ends dictation": the words that, said during a dictation, stop it and send
@@ -2304,16 +2311,19 @@ the rest is marked "later"):
 
 - `GET /api/me` → `{id, email, display_name, timezone, personal_project_id, theme, look,
   thinking, project_sort, new_session_project_id, quick_messages, reactions, agent_reactions,
-  agent_reactions_enabled, task_tools, dictation_stop_phrase, models, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
+  agent_reactions_enabled, task_tools, notify_requests, notify_questions, notify_finished,
+  dictation_stop_phrase, models, limit_notice_percent, voice_input?}` (`api.me.json`; `voice_input`
   since 0.318, `{sample_rate}`, present only when the hub has `HQC_ASR_URL`, voice input below;
   `limit_notice_percent` since 0.190: the hub's
   `HQC_LIMIT_NOTICE_PERCENT`, the limit bar's threshold below, 70 from a hub before it; `thinking`
   since 0.295, `separate` from a hub before it; `reactions` since 0.306, the user's list or, until
   one is saved, the defaults, §3 User; `agent_reactions` and `agent_reactions_enabled` since 0.311,
   the same way, `[]` and `true` from a hub before it; `task_tools` since 0.329, `false` from a hub
-  before it; `dictation_stop_phrase` since 0.355, `""` from a hub before it; `models` since 0.358, `[]` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
+  before it; `notify_requests`, `notify_questions` and `notify_finished` since 0.419, `true` from a
+  hub before it; `dictation_stop_phrase` since 0.355, `""` from a hub before it; `models` since 0.358, `[]` from a hub before it); `PATCH /api/me` {timezone?, theme?, look?, thinking?,
   project_sort?, new_session_project_id?, quick_messages?, reactions?, agent_reactions?,
-  agent_reactions_enabled?, task_tools?, dictation_stop_phrase?, models?} (since 0.38, `api.me.patch.request.json`; an unknown
+  agent_reactions_enabled?, task_tools?, notify_requests?, notify_questions?, notify_finished?,
+  dictation_stop_phrase?, models?} (since 0.38, `api.me.patch.request.json`; an unknown
   zone: `400`; `theme` since 0.51, `look` and `project_sort` since 0.114, `thinking` since
   0.295, §3 User, another value: `422`; `new_session_project_id` since 0.188: a project that is not the user's or does not
   exist: `404`, nothing stored; `quick_messages` since 0.255: the whole list, replacing the stored
@@ -2323,6 +2333,8 @@ the rest is marked "later"):
   `agent_reactions` since 0.311 the same by the rules of §3 User `agent_reactions`; a change of it
   or of `agent_reactions_enabled` goes to the running agents as `session.agent_reactions`, §5.3;
   `task_tools` since 0.329 is stored for the next start of an agent and sent to none;
+  `notify_requests`, `notify_questions`, `notify_finished` since 0.419 apply from the next notice,
+  §16;
   `dictation_stop_phrase` since 0.355: trimmed, over 100 characters `400`, nothing stored;
   `models` since 0.358: the whole list in the user's order, replacing the stored one, a name the
   session `model` check refuses, a name twice or more than 50: `400`, nothing stored, not even
@@ -3501,7 +3513,11 @@ with each project's full name on the bar, a line per session. Apart from the loo
 Appearance → "Thinking" (§3 User `thinking`, applied once the hub has stored it) picks how the feed draws the
 agent's thinking (below); under each of the two switches one line says what the choice on does.
 Settings → Sessions → "Task list" (§3 User `task_tools`, since 0.329) is a switch, "Agents keep one, shown above the input", with the line
-"takes effect when an agent starts or restarts" under it, saved with `PATCH /api/me`. Where the hub has voice input, Settings → Messages →
+"takes effect when an agent starts or restarts" under it, saved with `PATCH /api/me`. Under it,
+"Notifications" (since 0.419, §3 User `notify_requests`, `notify_questions`, `notify_finished`) is
+three check boxes in one row, wrapping on a phone: "Permission requests", "Questions", "Agent
+finished", with the line "on every device where they are on", each saved on change. Where the hub
+has voice input, Settings → Messages →
 "Dictation" (since 0.355, §3 User
 `dictation_stop_phrase`) is a text field, "Phrase that ends dictation", up to 100 characters, with
 the line "say it to stop dictating and send what came before it; with no phrase, nothing you say stops it" under it, saved
@@ -3592,7 +3608,7 @@ The sections. Appearance: "Theme", "Look" and "Thinking" (above). Sessions: "New
 button and a wrapper's shortcut (`window.hqc.newSessionInProject()`, below) open a new session in
 (§3 User `new_session_project_id`), the same on every device; it shows the project in use, the
 personal one while none is picked or the picked one has left the bar, and a pick is stored at
-once, no "Save"; then "Task list" (above). Messages: "Dictation" (above) and "Quick messages"
+once, no "Save"; then "Task list" and "Notifications" (above). Messages: "Dictation" (above) and "Quick messages"
 (since 0.255), the user's own quick messages, offered in every project before the project's own
 (below), edited as the project's (below). Reactions: the user's own, "Yours", and the agents'
 (below). Workers: a row per worker, the revoked ones too: its online dot, name, system (macOS,
@@ -6337,11 +6353,13 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   turn's chain, §7.1); a `PATCH /api/sessions/{id}` with any other field
   (`permission_mode`, `auto_approve`, `approver`, `browser`, `agent_config`, an unknown one); a
   `PATCH /api/me` with `reactions`, `agent_reactions`, `agent_reactions_enabled`, `task_tools`,
+  (since 0.419) `notify_requests`, `notify_questions` or `notify_finished`,
   `quick_messages`, (since 0.355) `dictation_stop_phrase` or (since 0.369) `models`, and a
   `PATCH /api/projects/{id}` with `quick_messages`, and (since 0.352) a `PATCH
   /api/schedules/{id}` with `message` (a text that later goes to agents in the user's name, or
   into every agent's `hqc_react` description; `task_tools` gives every agent of the user the task
-  tools; the stop phrase decides which of the owner's dictated words are sent and when; `models`
+  tools; the `notify_` fields decide which notices reach the owner; the stop phrase decides which
+  of the owner's dictated words are sent and when; `models`
   changes what the owner's model menus offer); `POST
   /api/workers/enroll/confirm`, `DELETE /api/workers/{id}`, `POST /api/workers/{id}/claude/login`,
   `POST` and `DELETE /api/workers/{id}/claude/login/{login}`; `POST /api/mcp/servers`, `PATCH` and
@@ -11383,6 +11401,15 @@ pushes nothing; the agent's post in the room, a `peer.message` there, pushes wit
 `session_id`, so the click opens the room, the room's title and the body "<agent's title>:
 <text>".
 
+Since 0.419 the user chooses which kinds of notices go out (§3 User), on every channel: Web Push,
+APNs, FCM and the macOS app's banners. The kinds are: permission requests (`notify_requests`: an
+`approval.request`, an `approval.handover`, an approver's stop), questions (`notify_questions`: a
+`clarify.request`) and "the agent finished" (`notify_finished`: the final `agent.message`, a post
+in a room). A `system` line about input that failed is of no kind and goes as before. The hub reads
+the choice when it sends; the macOS app reads `GET /api/me` when it has new events to show, and
+cards already on screen stay. A failed read turns nothing off. A session's mute still applies, and
+unread counts, badges and the lists are not changed.
+
 Since 0.301 the same notices also go over APNs to the user's Apple devices that a native app
 registered (`/api/push/apns`, §6), when the hub has a token-based APNs key (`HQC_APNS_KEY` or
 `HQC_APNS_KEY_FILE`, `HQC_APNS_KEY_ID`, `HQC_APNS_TEAM_ID`, `HQC_APNS_TOPIC` = the app's bundle
@@ -12513,6 +12540,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.418 → 0.419 (which notifications to send)
+Owner's request: choose what to be notified about, one choice for all devices. §3 User, §6, §16:
+three switches, all on by default (permission requests, questions, "the agent finished"), in
+Settings → Sessions; the hub's Web Push, APNs and FCM and the macOS app's banners leave out a kind
+that is off. Lines about input that failed have no switch. §7: `hqc_api` asks the owner before it
+changes them.
+
 ### 0.417 → 0.418 (a turn waits for a usage limit and goes on)
 Owner's request: an agent's turn should not be lost to a usage limit. Claude Code ended the turn when
 the limit was used up, its subagents with it, and the owner had to come back after the reset and tell

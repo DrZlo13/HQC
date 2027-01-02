@@ -1873,6 +1873,16 @@ pub struct Me {
     /// The user's Claude Code agents get the task tools (SPEC §3 User); false from hubs before it.
     #[serde(default)]
     pub task_tools: bool,
+    /// The user gets notices of permission requests (SPEC §16); true from hubs before it, which
+    /// send them all, as with the two fields below.
+    #[serde(default = "yes")]
+    pub notify_requests: bool,
+    /// The user gets notices of the agent's questions (SPEC §16).
+    #[serde(default = "yes")]
+    pub notify_questions: bool,
+    /// The user gets notices that an agent finished: its final reply, a post in a room (SPEC §16).
+    #[serde(default = "yes")]
+    pub notify_finished: bool,
     /// The phrase that ends a dictation when it is said (SPEC §3 User); empty: off, and from
     /// hubs before it.
     #[serde(default)]
@@ -1947,6 +1957,15 @@ pub struct PatchMe {
     /// Give the user's Claude Code agents the task tools; an agent takes it when it next starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_tools: Option<bool>,
+    /// Send notices of permission requests (SPEC §16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_requests: Option<bool>,
+    /// Send notices of the agent's questions (SPEC §16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_questions: Option<bool>,
+    /// Send notices that an agent finished (SPEC §16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_finished: Option<bool>,
     /// The phrase that ends a dictation when it is said, trimmed by the hub; empty turns it off;
     /// longer than 100 characters `400`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2596,6 +2615,15 @@ mod tests {
             "absent from older hubs: off"
         );
         assert_eq!(m.task_tools, Some(true));
+        assert!(!me.notify_requests && me.notify_questions && !me.notify_finished);
+        assert!(
+            old.notify_requests && old.notify_questions && old.notify_finished,
+            "absent from older hubs: on"
+        );
+        assert_eq!(
+            (m.notify_requests, m.notify_questions, m.notify_finished),
+            (Some(false), Some(true), Some(false))
+        );
         assert_eq!(me.dictation_stop_phrase, "end dictation");
         assert!(
             old.dictation_stop_phrase.is_empty(),

@@ -19,6 +19,9 @@
   ],
   "agent_reactions_enabled": false,
   "task_tools": true,
+  "notify_requests": false,
+  "notify_questions": true,
+  "notify_finished": false,
   "dictation_stop_phrase": "end dictation",
   "models": ["neon", "carbon"]
 }

@@ -21,7 +21,7 @@ afterEach(() => {
   vi.doUnmock('../src/app');
 });
 
-const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '', models: [] };
+const ME: Me = { id: 'u', email: 'me@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, notify_requests: true, notify_questions: true, notify_finished: true, dictation_stop_phrase: '', models: [] };
 const socket = { onState: () => {}, onRequests: () => {}, onCards: () => {}, onCardState: () => {}, onSummary: () => {}, start: () => {} } as unknown as HubSocket;
 const project = (id: string, name: string, more: Partial<Project> = {}): Project => ({
   id,
@@ -74,7 +74,7 @@ it('Settings: the select lists the projects, shows the effective one and a pick 
   root = document.createElement('div');
   document.body.appendChild(root);
   await act(async () => render(<Settings app={app} section="sessions" />, root));
-  expect([...root.querySelectorAll('.setting-label')].map((h) => h.textContent)).toEqual(['New session in', 'Task list']);
+  expect([...root.querySelectorAll('.setting-label')].map((h) => h.textContent)).toEqual(['New session in', 'Task list', 'Notifications']);
   const select = root.querySelector<HTMLSelectElement>('select.settings-new-session')!;
   expect([...select.options].map((o) => o.textContent)).toEqual(['Personal', 'boards', 'kiln']);
   expect(select.value).toBe('p0');

@@ -124,7 +124,6 @@ First:
 - TodoWrite in its opened line as a list with check marks.
 - In the mirror, the interactive CLI's service lines from the transcript: "while you were away",
   "saved to memory", "background agents stopped".
-- Which notifications to send: permission requests, questions, "the agent finished".
 - A message queued for after the turn (⌘Enter): the hub holds it until the turn ends, and it can
   be removed or edited until it is delivered.
 - "Compact now" after a long idle time: a bar above the composer after 70 min idle with the

@@ -145,6 +145,9 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     ],
     agent_reactions_enabled: true,
     task_tools: false,
+    notify_requests: true,
+    notify_questions: true,
+    notify_finished: true,
   };
   const workerId = ex['hub.hello.ack'].payload.worker_id;
   const now = () => new Date().toISOString();
@@ -1144,6 +1147,7 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
     }
     if (typeof body?.agent_reactions_enabled === 'boolean') me.agent_reactions_enabled = body.agent_reactions_enabled;
     if (typeof body?.task_tools === 'boolean') me.task_tools = body.task_tools;
+    for (const k of ['notify_requests', 'notify_questions', 'notify_finished']) if (typeof body?.[k] === 'boolean') me[k] = body[k];
     if (body?.timezone !== undefined) me.timezone = body.timezone;
     return me;
   });

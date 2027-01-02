@@ -19,6 +19,7 @@ import { Fragment, createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { copyText } from '../clipboard';
 import { onMac } from '../keys';
+import type { DiffRow } from './feed';
 import { appOpen, hasAppOpen } from './macapp';
 import { fileUrlPath, localPath, vscodeFileHref } from './vscode';
 import { IconCheck, IconCopy, IconCross } from './icons';
@@ -676,23 +677,31 @@ export function CodeBlock({
   title,
   extra,
   rxText,
+  rows,
+  copy = code,
 }: {
   code: string;
   lang: string;
   title?: string;
   extra?: ComponentChildren;
   rxText?: number;
+  /** The lines of `code`, a diff without file or hunk headers, numbered. */
+  rows?: DiffRow[];
+  /** What Copy gives, when it is not `code`. */
+  copy?: string;
 }) {
   const diff = lang === 'diff' || lang === 'patch';
+  // The numbers' column fits the longest of them.
+  const digits = rows?.reduce((n, r) => Math.max(n, String(r.n ?? '').length), 0);
   return (
-    <div class={diff ? 'md-code md-code-diff' : 'md-code'}>
+    <div class={diff ? `md-code md-code-diff${rows ? ' md-code-numbered' : ''}` : 'md-code'}>
       <div class="md-code-bar">
         <span class="md-code-lang">{title ?? lang}</span>
         {extra}
-        <CopyButton text={code} withText />
+        <CopyButton text={copy} withText />
       </div>
-      <pre data-rx-text={rxText}>
-        <code>{diff ? diffLines(code) : code}</code>
+      <pre data-rx-text={rxText} style={rows && { '--nw': `${digits}ch` }}>
+        <code>{rows ? numberedLines(rows) : diff ? diffLines(code) : code}</code>
       </pre>
     </div>
   );
@@ -724,6 +733,23 @@ function diffLines(code: string): ComponentChildren[] {
       </Fragment>
     ) : (
       `${l}${end}`
+    );
+  });
+}
+
+/** The lines of a patch's diff: every line a box that carries its number for CSS to draw, so the
+ *  number is no text of the page: not selected, copied, quoted or counted by a reaction. */
+function numberedLines(rows: DiffRow[]): ComponentChildren[] {
+  return rows.map(({ text, n, gap }, i) => {
+    const mark = text[0] === '+' ? ' diff-add' : text[0] === '-' ? ' diff-del' : text[0] === '\\' ? ' diff-note' : '';
+    return (
+      <Fragment key={i}>
+        {gap && <span class="diff-gap" />}
+        <span class={`diff-line${mark}`} data-n={n}>
+          {text}
+        </span>
+        {i < rows.length - 1 ? '\n' : ''}
+      </Fragment>
     );
   });
 }

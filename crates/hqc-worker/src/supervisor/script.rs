@@ -228,6 +228,7 @@ impl Session {
             Author::Agent { id: self.id },
             EventKind::ApprovalRequest {
                 request_id: request_id.clone(),
+                call_id: None,
                 tool: tool.clone(),
                 description: format!("A script of this session calls {tool}"),
                 args_preview: Some(crate::adapter::claude_code::engine::args_preview(

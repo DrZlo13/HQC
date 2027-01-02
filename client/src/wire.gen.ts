@@ -520,11 +520,13 @@ export type Event = {
     duration_ms?: number | null,
     artifact_id?: string | null,
     artifact_ids?: Array<string>,
+    patch?: Patch | null,
   },
 } | {
   "type": "approval.request",
   "payload": {
     request_id: string,
+    call_id?: string | null,
     tool: string,
     description: string,
     args_preview?: string | null,
@@ -794,11 +796,13 @@ export type EventKind = {
     duration_ms?: number | null,
     artifact_id?: string | null,
     artifact_ids?: Array<string>,
+    patch?: Patch | null,
   },
 } | {
   "type": "approval.request",
   "payload": {
     request_id: string,
+    call_id?: string | null,
     tool: string,
     description: string,
     args_preview?: string | null,
@@ -1602,6 +1606,19 @@ export type OwnMessage = {
 
 export type OwnMessages = {
   messages: Array<OwnMessage>,
+};
+
+export type Patch = {
+  added: number,
+  removed: number,
+  hunks: Array<PatchHunk>,
+  cut?: boolean,
+};
+
+export type PatchHunk = {
+  old_start: number,
+  new_start: number,
+  lines: Array<string>,
 };
 
 export type PatchMe = {

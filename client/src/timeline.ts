@@ -573,8 +573,8 @@ export class Timeline {
    *  if later the `ts` of the last event after it that it waited for: `inOrder`, the result of a
    *  call made before it (`waitedFor`); the answer to a request of its own, or when the hub took
    *  this client's answer to one whose event has not come yet. A request of a subagent comes
-   *  while the call goes on, and so does one of another tool beside a `SIDE_BY_SIDE` call: a
-   *  request names no call, so the tool's name tells them apart. */
+   *  while the call goes on, and so does one of another tool beside a `SIDE_BY_SIDE` call: not
+   *  every runtime's request names its call, so the tool's name tells them apart. */
   runSince(call: EventOf<"tool.call">, inOrder: boolean): number {
     const evs = this.events();
     let since = Date.parse(call.ts);

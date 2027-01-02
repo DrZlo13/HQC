@@ -67,6 +67,16 @@ describe('the source of a quote', () => {
     expect(eventText(lost, none).text).toBe('A\n[image]\nB');
   });
 
+  it("an edit's result has the lines of its diff, those around the change too", () => {
+    const e = ev(1, 'tool.result', {
+      call_id: 'c',
+      result_preview: 'The file has been updated.',
+      error: false,
+      patch: { added: 1, removed: 1, hunks: [{ old_start: 7, new_start: 7, lines: [' fn main() {', '-    run();', '+    walk();'] }] },
+    });
+    expect(findQuoteSource([e], none, quoteKey(' fn main() {\n-    run();'))).toBe(1);
+  });
+
   it('a call is its string values, not its raw JSON', () => {
     const e = ev(1, 'tool.call', { call_id: 'c', tool: 'Bash', args_preview: '{"command":"echo a\\nb","timeout":5}' });
     expect(eventText(e, none).text).toBe('echo a\nb');

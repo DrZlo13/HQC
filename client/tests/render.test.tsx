@@ -2868,6 +2868,146 @@ describe("tool groups (T26)", () => {
     );
   });
 
+  /** The result of call `call_id` with the `patch` of its change. */
+  const patched = (seq: number, call_id: string, patch: object) => {
+    const e = result(seq, call_id);
+    (e.payload as { patch?: object }).patch = patch;
+    return e;
+  };
+  const openRun = () => act(async () => root.querySelector<HTMLButtonElement>(".tool-group-head")!.click());
+
+  it('says "+N −M" on an edit\'s line and, summed, on its run\'s head', async () => {
+    const t = new Timeline();
+    t.apply(call(1, "a", "Edit", { file_path: "/w/a.rs", old_string: "b", new_string: "c\nd" }));
+    t.apply(patched(2, "a", { added: 2, removed: 1, hunks: [{ old_start: 1, new_start: 1, lines: ["-b", "+c", "+d"] }] }));
+    t.apply(call(3, "b", "Write", { file_path: "/w/new.rs", content: "one\ntwo\n" }));
+    t.apply(patched(4, "b", { added: 2, removed: 0, hunks: [] }));
+    show(t);
+    const head = () => root.querySelector(".tool-group-head")!;
+    expect(head().querySelector(".tool-counts")!.textContent).toBe("+4 \u22121");
+    await openRun();
+    const rows = [...root.querySelectorAll("details.tool-row")];
+    expect(rows.map((r) => r.querySelector(".tool-counts")!.textContent)).toEqual(["+2 \u22121", "+2"]);
+    // After the file, before the time and the state.
+    expect(rows[0].querySelector(".tool-line + .tool-counts")).not.toBeNull();
+    // A new file goes on showing its content.
+    expect(rows[1].querySelector(".tool-change pre")!.textContent).toBe("one\ntwo\n");
+    expect(rows[1].querySelector(".md-code-diff")).toBeNull();
+  });
+
+  it("draws a done edit's diff from its patch, numbered, with hunk headers only for Copy", async () => {
+    const writeText = vi.fn(async (_: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const t = new Timeline();
+    t.apply(
+      call(1, "a", "MultiEdit", { file_path: "/w/a.rs", edits: [{ old_string: "b", new_string: "c" }, { old_string: "y", new_string: "" }] }),
+    );
+    t.apply(
+      patched(2, "a", {
+        added: 1,
+        removed: 2,
+        cut: true,
+        hunks: [
+          { old_start: 8, new_start: 8, lines: [" a", "-b", "+c", " d"] },
+          { old_start: 120, new_start: 120, lines: [" x", "-y", "\\ No newline at end of file"] },
+        ],
+      }),
+    );
+    show(t);
+    await openRun();
+    const row = root.querySelector("details.tool-row")!;
+    const blocks = row.querySelectorAll(".tool-change .md-code");
+    expect(blocks).toHaveLength(1);
+    const pre = blocks[0].querySelector("pre")!;
+    expect(pre.textContent).toBe(" a\n-b\n+c\n d\n x\n-y\n\\ No newline at end of file");
+    const lines = [...pre.querySelectorAll(".diff-line")];
+    // The new file's numbers, the old file's on a removed line, none on a note.
+    expect(lines.map((l) => l.getAttribute("data-n"))).toEqual(["8", "9", "9", "10", "120", "121", null]);
+    expect(pre.style.getPropertyValue("--nw")).toBe("3ch");
+    // One separator, before the second hunk's first line.
+    expect(pre.querySelectorAll(".diff-gap")).toHaveLength(1);
+    expect(pre.querySelector(".diff-gap")!.nextElementSibling).toBe(lines[4]);
+    expect(row.querySelector(".tool-cut")!.textContent).toBe("The preview is cut at 16 KB: the rest of the change is not shown.");
+    await act(async () => blocks[0].querySelector<HTMLButtonElement>(".btn-copy")!.click());
+    expect(writeText).toHaveBeenCalledWith(
+      "@@ -8,3 +8,3 @@\n a\n-b\n+c\n d\n@@ -120,2 +120,1 @@\n x\n-y\n\\ No newline at end of file",
+    );
+  });
+
+  it("numbers a patch's line with a line break inside as one line", async () => {
+    const t = new Timeline();
+    t.apply(call(1, "a", "Edit", { file_path: "/w/a.rs", old_string: "x", new_string: "b" }));
+    t.apply(patched(2, "a", { added: 1, removed: 0, hunks: [{ old_start: 1, new_start: 1, lines: [" a", "+b\nc", " d"] }] }));
+    show(t);
+    await openRun();
+    const pre = root.querySelector(".tool-change pre")!;
+    expect([...pre.querySelectorAll(".diff-line")].map((l) => l.getAttribute("data-n"))).toEqual(["1", "2", "3"]);
+    expect(pre.textContent).toBe(" a\n+b\nc\n d");
+  });
+
+  it("gives each request of a batch of edits its own call and counts", () => {
+    const t = new Timeline();
+    const asks = (seq: number, call_id: string) =>
+      ev("event.approval.request", (e) => {
+        e.seq = seq;
+        Object.assign(e.payload, { request_id: `r-${call_id}`, call_id, tool: "Edit", args_preview: undefined });
+      });
+    const allows = (seq: number, call_id: string) =>
+      ev("event.approval.response", (e) => {
+        e.seq = seq;
+        Object.assign(e.payload, { request_id: `r-${call_id}`, option_id: "once" });
+      });
+    const edit = (seq: number, id: string) => call(seq, id, "Edit", { file_path: `/w/${id}.rs`, old_string: "b", new_string: "c" });
+    t.apply(edit(1, "a"));
+    t.apply(edit(2, "b"));
+    t.apply(asks(3, "a"));
+    t.apply(allows(4, "a"));
+    t.apply(patched(5, "a", { added: 40, removed: 2, hunks: [] }));
+    t.apply(asks(6, "b"));
+    t.apply(allows(7, "b"));
+    t.apply(patched(8, "b", { added: 1, removed: 1, hunks: [] }));
+    // A subagent's: its call is not in the feed.
+    t.apply(asks(9, "other"));
+    const blocks = buildFeed(t.items(), t, "separate");
+    const cards = blocks.flatMap((b) => (b.kind === "approval" ? [[b.call?.payload.call_id, b.result?.seq]] : []));
+    expect(cards).toEqual([["a", 5], ["b", 8], [undefined, undefined]]);
+    expect(blocks.some((b) => b.kind === "tools")).toBe(false);
+    show(t);
+    expect([...root.querySelectorAll(".perm-done .tool-counts")].map((c) => c.textContent)).toEqual(["+40 \u22122", "+1 \u22121"]);
+  });
+
+  it("an edit allowed on its card: the counts on the row of the answer, the numbered diff in the card shown again", async () => {
+    const t = new Timeline();
+    t.apply(call(1, "a", "Edit", { file_path: "/w/a.rs", old_string: "b", new_string: "c" }));
+    t.apply(
+      ev("event.approval.request", (e) => {
+        e.seq = 2;
+        e.payload.tool = "Edit";
+        e.payload.args_preview = undefined;
+      }),
+    );
+    t.apply(ev("event.approval.response", (e) => (e.seq = 3)));
+    const { draw } = show(t);
+    expect(root.querySelector(".perm-done-row .tool-counts")).toBeNull();
+    t.apply(patched(4, "a", { added: 1, removed: 1, hunks: [{ old_start: 7, new_start: 7, lines: [" a", "-b", "+c"] }] }));
+    draw();
+    expect(root.querySelector(".perm-done-row .tool-counts")!.textContent).toBe("+1 \u22121");
+    await act(async () => root.querySelector<HTMLButtonElement>(".perm-done-row .btn-link")!.click());
+    const lines = [...root.querySelectorAll(".perm-change .diff-line")];
+    expect(lines.map((l) => l.getAttribute("data-n"))).toEqual(["7", "8", "8"]);
+  });
+
+  it("shows a done edit without a patch as its arguments ask, with no counts", async () => {
+    const t = new Timeline();
+    t.apply(call(1, "a", "Edit", { file_path: "/w/a.rs", old_string: "b", new_string: "c" }));
+    t.apply(result(2, "a"));
+    show(t);
+    await openRun();
+    expect(root.querySelector(".tool-counts")).toBeNull();
+    expect(root.querySelector(".tool-change pre")!.textContent).toBe("-b\n+c");
+    expect(root.querySelector(".diff-line")).toBeNull();
+  });
+
   it("a result's http and https addresses are links; an Artifact call's page is a line under the run (SPEC 0.180)", async () => {
     const out = (seq: number, call_id: string, result_preview: string) =>
       ev("event.tool.result", (e) => {
@@ -5982,6 +6122,10 @@ describe("the feed like the Claude Code tab", () => {
     expect(drawingBlock(blocks, 5)).toBe(1);
     expect(drawingBlock(blocks, 6)).toBe(2);
     expect(drawingBlock(blocks, 99)).toBeUndefined();
+    // The result of the allowed call, which holds an edit's changed lines, is in the card too.
+    t.apply(mk(7, "approval.response", { request_id: "r1", option_id: "allow_once", by: "user" }));
+    t.apply(mk(8, "tool.result", { call_id: "c3", error: false, result_preview: "ok" }));
+    expect(drawingBlock(buildFeed(t.items(), t, "folded"), 8)).toBe(1);
     // A reply's question is drawn in the reply's block (as well as in its own).
     const r = new Timeline();
     r.apply(mk(10, "peer.message", { from_session_id: "other", text: "what?", mode: "ask", artifact_ids: [] }));

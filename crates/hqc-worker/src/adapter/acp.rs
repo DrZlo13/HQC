@@ -692,6 +692,7 @@ impl Shared {
                 duration_ms: started.map(|s| s.elapsed().as_millis() as u64),
                 artifact_id: None,
                 artifact_ids: vec![],
+                patch: None,
             },
         );
         AdapterEvent::ToolResult {
@@ -1066,6 +1067,7 @@ impl Shared {
         };
         out.push(self.event(EventKind::ApprovalRequest {
             request_id: request_id.clone(),
+            call_id: None,
             tool,
             description: if title.is_empty() {
                 "The agent asks to run a tool".into()

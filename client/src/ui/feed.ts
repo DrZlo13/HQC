@@ -6,8 +6,8 @@
 // texts is one group with its thinking inside, and a group of thinking only is a group too, with
 // the thinking as its head. Nothing drawn moves between a group and a block of its own as the
 // feed grows, in either look. The `usage` after a
-// final answer goes into the answer's meta line; a `tool.call` followed at once by the
-// `approval.request` for it is shown by the request card, not as a row of its own. Messages
+// final answer goes into the answer's meta line; a `tool.call` that an `approval.request` is for
+// is shown by the request card, not as a row of its own. Messages
 // between sessions (T51) are blocks of their own: the agent's `hqc_send` / `hqc_ask` call and
 // the ask's result, and the final message answering a question with the attachments and sends
 // of its turn. A subagent the agent starts (its `Agent` call) is a block of its own too, with
@@ -18,7 +18,7 @@
 // that follow each other are a block of their own, which says what they did to the list. Pure
 // logic, no DOM.
 
-import type { AgentTask, EventOf, FeedThinking, HqcEvent, LiveSubagent, ToolResult } from '../proto';
+import type { AgentTask, EventOf, FeedThinking, HqcEvent, LiveSubagent, Patch, ToolResult } from '../proto';
 import { handoverRequest, type Item, type Timeline } from '../timeline';
 import { oneLine } from './labels';
 
@@ -44,7 +44,8 @@ export type Block =
   /** Calls of the task list tools that follow each other, with only results and hidden events
    *  between them. */
   | { kind: 'tasks'; key: string; rows: TaskCallRow[] }
-  | { kind: 'approval'; key: string; event: EventOf<'approval.request'>; call?: EventOf<'tool.call'> }
+  /** A permission request, with the call it is for and what came of the call once it ran. */
+  | { kind: 'approval'; key: string; event: EventOf<'approval.request'>; call?: EventOf<'tool.call'>; result?: EventOf<'tool.result'> }
   /** A subagent: a call of `Agent` (`Task` in older Claude Code) and its result, or a
    *  `SendMessage` that resumed a stopped one in the background. */
   | { kind: 'subagent'; key: string; call: EventOf<'tool.call'>; result?: EventOf<'tool.result'> }
@@ -146,10 +147,13 @@ function relays(items: Item[], timeline: Timeline): Relays {
   return r;
 }
 
+/** A run of calls: an open one takes the calls that follow. */
+type Run = Extract<Block, { kind: 'tools' | 'tasks' }>;
+
 /** `thinking`: how the agent's thinking is drawn (SPEC 0.295), the user's setting. */
 export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThinking): Block[] {
   const out: Block[] = [];
-  let group: Extract<Block, { kind: 'tools' | 'tasks' }> | null = null;
+  let group: Run | null = null;
   // The `script_call` lines that came while a group of calls was open: an event taken into a line
   // must not split a group, so they stand right after it, where it closes.
   let held: { key: string; event: EventOf<'system'> }[] = [];
@@ -175,33 +179,41 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
     if (call) ended.add(call.payload.call_id);
   };
   const turnEnd = timeline.lastTurnEnd();
-  // A request's card; it takes the call it is for out of the run of calls before it.
-  const card = (key: string, e: EventOf<'approval.request'>) => {
-    let g = group as Extract<Block, { kind: 'tools' | 'tasks' }> | null;
-    // The calls of one batch run together: a subagent's card or the card of a subagent's end
-    // may stand between a call and its request; the group before them.
-    for (let i = out.length - 1; !g && i >= 0; i--) {
+  // The open run, else the one before: the calls of one batch run together, so a subagent's card
+  // or the card of a subagent's end may stand between a call and its request.
+  const runBefore = (): Run | undefined => {
+    if (group) return group;
+    for (let i = out.length - 1; i >= 0; i--) {
       const b = out[i];
-      if (b.kind === 'tools' || b.kind === 'tasks') g = b;
-      else if (b.kind !== 'subagent' && b.kind !== 'subagent-end') break;
+      if (b.kind === 'tools' || b.kind === 'tasks') return b;
+      if (b.kind !== 'subagent' && b.kind !== 'subagent-end') return;
     }
-    const last = g?.rows.at(-1);
+  };
+  // The run each call stands in, by its `call_id`.
+  const runs = new Map<string, Run>();
+  // A request's card; it takes the call it is for out of its run.
+  const card = (key: string, e: EventOf<'approval.request'>) => {
+    const id = e.payload.call_id;
+    const g = id === undefined ? runBefore() : runs.get(id);
+    const row = id === undefined ? g?.rows.at(-1) : g?.rows.find((r) => r.kind === 'call' && r.call?.payload.call_id === id);
     let call: EventOf<'tool.call'> | undefined;
-    // Not a call whose result came before the request: the request is another's, such as
-    // a subagent's (its calls are not in the feed, its requests are).
+    let result: EventOf<'tool.result'> | undefined;
+    // A request that does not name its call: the last one, unless it is of another tool or its
+    // result came before the request, which is another's then, such as a subagent's (its calls are
+    // not in the feed, its requests are).
     const fits =
-      last?.kind === 'call' &&
-      last.call?.payload.tool === e.payload.tool &&
-      !(last.result && last.result.seq! < e.seq!);
-    if (g && last?.kind === 'call' && fits) {
-      call = last.call;
-      g.rows.pop();
+      id !== undefined ||
+      (row?.kind === 'call' && row.call?.payload.tool === e.payload.tool && !(row.result && row.result.seq! < e.seq!));
+    if (g && row?.kind === 'call' && fits) {
+      ({ call, result } = row);
+      const rows: ToolRow[] = g.rows;
+      rows.splice(rows.indexOf(row), 1);
       // A run left with no row at all is no run; one left with thinking stays before the card.
-      const at = out.indexOf(g);
-      if (!g.rows.length && at >= 0) out.splice(at, 1);
+      const empty = out.indexOf(g);
+      if (!g.rows.length && empty >= 0) out.splice(empty, 1);
     }
     close();
-    out.push({ kind: 'approval', key, event: e, call });
+    out.push({ kind: 'approval', key, event: e, call, result });
   };
 
   for (const it of items) {
@@ -257,6 +269,7 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
           }
           const result = timeline.resultFor(e.payload.call_id);
           group.rows.push({ kind: 'call', key: it.key, call: e, result, unfinished: !result && e.seq! < turnEnd });
+          runs.set(e.payload.call_id, group);
           continue;
         }
         if (group?.kind !== 'tools') {
@@ -267,6 +280,7 @@ export function buildFeed(items: Item[], timeline: Timeline, thinking: FeedThink
         if (e.type === 'tool.call') {
           const result = timeline.resultFor(e.payload.call_id);
           group.rows.push({ kind: 'call', key: it.key, call: e, result, unfinished: !result && e.seq! < turnEnd });
+          runs.set(e.payload.call_id, group);
         } else group.rows.push({ kind: 'call', key: it.key, result: e });
         continue;
       }
@@ -724,7 +738,7 @@ export function fieldsLine(v: Record<string, unknown>): string {
  *  shows its change instead). A JSON object as `key: value, …`; a lone `result` field (what an
  *  MCP tool that returns a plain value answers) as that value. Empty: nothing to show. */
 export function resultLine(tool: string, argsPreview: string, r: ToolResult | undefined): string {
-  if (!r || (!r.error && fileChange(tool, argsPreview))) return '';
+  if (!r || (!r.error && callChange(tool, argsPreview, r.patch))) return '';
   // Claude Code wraps a tool's own error in `<tool_use_error>`: on a line the tags are noise. The
   // closing one may be cut off (`error_text` is cut at 300 bytes) or have text after it; a text
   // that does not open with the tag (output that mentions it) stays as it is.
@@ -1112,18 +1126,62 @@ export interface ChangePart {
   title?: string;
   code: string;
   diff: boolean;
+  /** Of a patch's diff: the lines of `code`, numbered. */
+  rows?: DiffRow[];
+  /** What Copy gives, when it is not `code`. */
+  copy?: string;
+}
+
+/** A line of a patch's diff: its text, its number in the new file, of a removed line in the old
+ *  one (none for a note); `gap`: lines of the file are left out before it. */
+export interface DiffRow {
+  text: string;
+  n?: number;
+  gap: boolean;
+}
+
+/** What a call changes in its file. `cut`: the preview it was read from ends early, at this
+ *  many KB, so the last part may end early and later ones are missing. */
+export interface FileChange {
+  parts: ChangePart[];
+  cut?: number;
+}
+
+/** The change a call of `tool` shows: once its result has a `patch` with hunks, the diff of it,
+ *  else what its arguments ask for. Undefined for other tools and for arguments without a
+ *  change. */
+export function callChange(tool: string, argsPreview: string, patch?: Patch): FileChange | undefined {
+  return patch?.hunks.length ? patchChange(patch) : fileChange(tool, argsPreview);
+}
+
+/** The change of a result's `patch` as one diff: its lines on screen, numbered, and for Copy a
+ *  unified diff with the hunk headers. Claude Code writes each leading tab of a line as two
+ *  spaces there, so both have the spaces. */
+function patchChange({ hunks, cut }: Patch): FileChange {
+  const rows: DiffRow[] = [];
+  const copy: string[] = [];
+  hunks.forEach((h, i) => {
+    let [before, after] = [h.old_start, h.new_start];
+    h.lines.forEach((line, j) => {
+      const mark = line[0];
+      rows.push({ text: line, n: mark === '-' ? before : mark === '\\' ? undefined : after, gap: i > 0 && j === 0 });
+      if (mark === '-' || mark === ' ') before++;
+      if (mark === '+' || mark === ' ') after++;
+    });
+    copy.push(`@@ -${h.old_start},${before - h.old_start} +${h.new_start},${after - h.new_start} @@`, ...h.lines);
+  });
+  const code = hunks.flatMap((h) => h.lines).join('\n');
+  return { parts: [{ code, diff: true, rows, copy: copy.join('\n') }], cut: cut ? 16 : undefined };
 }
 
 export const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** Tools whose card and row show what they change (`fileChange`), not their arguments. */
+/** Tools whose card and row show what they change (`callChange`), not their arguments. */
 export const CHANGE_TOOLS = ['Edit', 'MultiEdit', 'Write'];
 
 /** What an Edit, a MultiEdit or a Write changes, from its call's `args_preview`: a diff
- *  per edit (`old_string` → `new_string`), the content of a Write. `cut`: the preview is cut,
- *  so the last part may end early and later ones are missing. Undefined for other tools and
- *  for arguments without a change. */
-export function fileChange(tool: string, argsPreview: string): { parts: ChangePart[]; cut: boolean } | undefined {
+ *  per edit (`old_string` → `new_string`), the content of a Write. */
+function fileChange(tool: string, argsPreview: string): FileChange | undefined {
   if (!CHANGE_TOOLS.includes(tool)) return undefined;
   const read = cutJson(argsPreview);
   if (!read || !isRecord(read.value)) return undefined;
@@ -1149,7 +1207,7 @@ export function fileChange(tool: string, argsPreview: string): { parts: ChangePa
       parts.push({ title, code: editDiff(str(e.old_string) ?? '', str(e.new_string) ?? '', read.cut), diff: true });
     });
   }
-  return parts.length ? { parts, cut: read.cut } : undefined;
+  return parts.length ? { parts, cut: read.cut ? 4 : undefined } : undefined;
 }
 
 /** `send` / `ask` for the hqc tools `hqc_send` / `hqc_ask` (`mcp__hqc__hqc_ask` in Claude

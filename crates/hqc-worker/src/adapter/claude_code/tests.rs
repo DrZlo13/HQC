@@ -10,7 +10,7 @@ use std::time::Duration;
 use hqc_proto::event::{
     AgentTask, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason, ClarifyAction,
     ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind, GrantPlace,
-    LiveKind, LiveSubagent, OptionGrant, SessionState, TaskStatus,
+    LiveKind, LiveSubagent, OptionGrant, Patch, PatchHunk, SessionState, TaskStatus,
 };
 use hqc_proto::frame::{Activity, LeftoverCommand, LongRun, Runtime, SessionInput, SlashCommand};
 use serde_json::{json, Value};
@@ -2907,8 +2907,8 @@ fn approval_errors() {
     assert!(core.answer_approval("r1", "once", None).is_err());
 }
 
-/// A request carries its call's arguments also when a subagent asks (SPEC 0.207), and an
-/// option's grant is the rules the answer acts on.
+/// A request names its call and carries the call's arguments, also when a subagent asks
+/// (SPEC 0.207), and an option's grant is the rules the answer acts on.
 #[test]
 fn a_request_carries_the_call_and_the_grants() {
     let fx = fixture!("permission-allow");
@@ -2921,17 +2921,19 @@ fn a_request_carries_the_call_and_the_grants() {
     let want = args_preview("Bash", &v["request"]["input"]);
     let mut core = Core::new(Uuid::now_v7());
     let a = core.on_line(&v.to_string());
-    let (args, options) = match &a[0] {
+    let (call, args, options) = match &a[0] {
         Action::Emit(AdapterEvent::Event(e)) => match &e.kind {
             EventKind::ApprovalRequest {
+                call_id,
                 args_preview,
                 options,
                 ..
-            } => (args_preview.clone(), options.clone()),
+            } => (call_id.clone(), args_preview.clone(), options.clone()),
             _ => panic!(),
         },
         _ => panic!(),
     };
+    assert_eq!(call.as_deref(), Some("toolu_01VkowPqKRFd3dYT6tKPSUwo"));
     assert_eq!(args, Some(want));
     assert_eq!(
         grant_of(&options, "session").unwrap().rules,
@@ -14049,6 +14051,103 @@ fn tool_result_line(content: Value, tool_use_result: Option<Value>) -> String {
         v["tool_use_result"] = r;
     }
     v.to_string()
+}
+
+/// The `patch` of the one `tool.result` the adapter makes of a result `result` of call `t1`.
+fn patch_of(core: &mut Core, result: Value, error: bool) -> Option<Patch> {
+    let mut line: Value =
+        serde_json::from_str(&tool_result_line(json!("done"), Some(result))).unwrap();
+    line["message"]["content"][0]["is_error"] = json!(error);
+    let got = emitted(core.on_line(&line.to_string()));
+    let [AdapterEvent::Event(event)] = &got[..] else {
+        panic!("{got:?}");
+    };
+    let EventKind::ToolResult { patch, .. } = &event.kind else {
+        panic!("{event:?}");
+    };
+    patch.clone()
+}
+
+/// The result object of an Edit with the hunks `(oldStart, newStart, lines)`.
+fn edit_result(hunks: &[(u64, u64, &[&str])]) -> Value {
+    let hunks: Vec<Value> = hunks
+        .iter()
+        .map(|(old, new, lines)| json!({"oldStart": old, "newStart": new, "lines": lines}))
+        .collect();
+    json!({"filePath": "/w/a.rs", "originalFile": "…", "structuredPatch": hunks})
+}
+
+/// `tool.result.patch` is the result's `structuredPatch` with its lines counted; a new file is
+/// counted by its content; a failed call, an unchanged file and a result without a patch give
+/// none.
+#[test]
+fn a_change_goes_with_its_patch() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let edit = edit_result(&[(3, 3, &[" a", "-b", "+c", "+d", " e"])]);
+    let patch = patch_of(&mut core, edit.clone(), false).unwrap();
+    assert_eq!((patch.added, patch.removed, patch.cut), (2, 1, false));
+    assert_eq!(
+        patch.hunks,
+        [PatchHunk {
+            old_start: 3,
+            new_start: 3,
+            lines: [" a", "-b", "+c", "+d", " e"].map(String::from).to_vec(),
+        }]
+    );
+
+    let two = edit_result(&[(1, 1, &["-x", "+y"]), (40, 40, &[" z", "-w"])]);
+    let patch = patch_of(&mut core, two, false).unwrap();
+    assert_eq!((patch.added, patch.removed), (1, 2));
+    assert_eq!(
+        patch.hunks.iter().map(|h| h.new_start).collect::<Vec<_>>(),
+        [1, 40]
+    );
+
+    let created = json!({"type": "create", "content": "one\ntwo\n", "structuredPatch": []});
+    let patch = patch_of(&mut core, created, false).unwrap();
+    assert_eq!((patch.added, patch.removed, patch.hunks.len()), (2, 0, 0));
+
+    let unchanged = json!({"type": "update", "content": "one", "structuredPatch": []});
+    assert_eq!(patch_of(&mut core, unchanged, false), None);
+    assert_eq!(patch_of(&mut core, edit, true), None);
+    assert_eq!(patch_of(&mut core, json!({"stdout": ""}), false), None);
+}
+
+/// The lines of a patch stop at `PATCH_LIMIT` bytes, at a whole line; its counts are of the
+/// whole change.
+#[test]
+fn a_long_patch_is_cut_at_a_whole_line() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let line = format!("+{}", "x".repeat(999));
+    let lines = vec![line.as_str(); 20];
+    // The short line of the second hunk would fit, but comes after the cut.
+    let result = edit_result(&[(1, 1, &lines), (90, 110, &["-y"])]);
+    let patch = patch_of(&mut core, result, false).unwrap();
+    assert_eq!((patch.added, patch.removed, patch.cut), (20, 1, true));
+    assert_eq!(patch.hunks.len(), 1);
+    assert_eq!(
+        patch.hunks[0].lines.len(),
+        super::engine::PATCH_LIMIT / 1000
+    );
+    assert!(patch.hunks[0].lines.iter().all(|l| *l == line));
+
+    // Many small hunks count with what each takes in the JSON, not their text alone.
+    let result = edit_result(&vec![(1, 1, &["+", ""][..]); 10_000]);
+    let patch = patch_of(&mut core, result, false).unwrap();
+    assert_eq!((patch.added, patch.cut), (10_000, true));
+    let bytes = serde_json::to_string(&patch).unwrap().len();
+    assert!(bytes < 2 * super::engine::PATCH_LIMIT, "{bytes}");
+
+    // Context that leaves no room for the change: no hunk, the counts stay.
+    let context = format!(" {}", "x".repeat(super::engine::PATCH_LIMIT - 10));
+    let result = edit_result(&[(1, 1, &[context.as_str(), "-a long line", "+another"])]);
+    let patch = patch_of(&mut core, result, false).unwrap();
+    assert_eq!((patch.added, patch.removed, patch.cut), (1, 1, true));
+    assert!(patch.hunks.is_empty(), "{patch:?}");
 }
 
 /// SPEC §8.1, 0.180: a result longer than its 4 KB preview goes with its whole text, at most

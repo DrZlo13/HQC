@@ -20,6 +20,8 @@ macro_rules! types {
         let v = $v;
         v.visit::<crate::event::Author>();
         v.visit::<crate::event::Chain>();
+        v.visit::<crate::event::Patch>();
+        v.visit::<crate::event::PatchHunk>();
         v.visit::<crate::event::Delivery>();
         v.visit::<crate::event::SessionState>();
         v.visit::<crate::event::ApprovalCanonical>();

@@ -217,9 +217,9 @@ use hqc_claude_jsonl::{
 use hqc_proto::event::{
     AgentTask, AnswerInput, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason,
     ClarifyAction, ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind,
-    GoalStatus, GrantPlace, LiveKind, LiveSubagent, ModelCost, OptionGrant, RequestSubagent,
-    SessionState, TaskStatus, TaskUsage, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS,
-    OPTION_SERVER_SESSION,
+    GoalStatus, GrantPlace, LiveKind, LiveSubagent, ModelCost, OptionGrant, Patch, PatchHunk,
+    RequestSubagent, SessionState, TaskStatus, TaskUsage, GOAL, MODEL_NOT_SWITCHED,
+    OPTION_SERVER_ALWAYS, OPTION_SERVER_SESSION,
 };
 use hqc_proto::frame::{
     is_slash_command, Activity, LeftoverCommand, LongRun, PermissionMode, SessionInput,
@@ -237,6 +237,12 @@ use crate::permissions::{FolderRules, Policy};
 
 /// `*_preview` limit (SPEC §4).
 pub const PREVIEW_LIMIT: usize = 4096;
+/// The hunks of `tool.result.patch`, together: each line with the quotes and the comma it has in
+/// the event's JSON ([`PATCH_LINE`]), each hunk with its other fields ([`PATCH_HUNK`]), so that
+/// many empty ones count too.
+pub const PATCH_LIMIT: usize = 16 * 1024;
+const PATCH_LINE: usize = 3;
+const PATCH_HUNK: usize = 60;
 
 /// How far past now a cron job's due time may lie for it to be the job a fire belongs to
 /// (`oneShotMaxMs` of the CLI's defaults: it fires a one-shot job that much early at most).
@@ -3518,6 +3524,7 @@ impl Core {
                 duration_ms: None,
                 artifact_id: None,
                 artifact_ids: vec![],
+                patch: (single && !error).then(|| patch(result)).flatten(),
             };
             let files = ResultFiles {
                 text: (whole.len() > PREVIEW_LIMIT).then(|| preview(&whole, FULL_RESULT_LIMIT)),
@@ -3992,6 +3999,7 @@ impl Core {
         );
         vec![self.emit_new(EventKind::ApprovalRequest {
             request_id,
+            call_id: req["tool_use_id"].as_str().map(str::to_owned),
             args_preview: Some(call_args),
             tool,
             description,
@@ -5429,6 +5437,61 @@ pub fn preview(s: &str, limit: usize) -> String {
         end -= 1;
     }
     s[..end].to_owned()
+}
+
+/// `tool.result.patch` from the result object of an Edit, a MultiEdit or a Write
+/// (`tool_use_result`, in the transcript `toolUseResult`): its `structuredPatch`, up to
+/// [`PATCH_LIMIT`] bytes, cut at a whole line. A new file has no hunks there: its
+/// `content` is what was added. `None` for an empty one of a file that was there (nothing
+/// changed, or Claude Code made no diff: the file is too large, the diff took too long) and
+/// for any other object.
+pub fn patch(result: &Value) -> Option<Patch> {
+    let hunks = result["structuredPatch"].as_array()?;
+    let mut out = Patch {
+        added: 0,
+        removed: 0,
+        hunks: vec![],
+        cut: false,
+    };
+    if hunks.is_empty() {
+        if result["type"] != "create" {
+            return None;
+        }
+        out.added = result["content"].as_str()?.lines().count() as u64;
+        return Some(out);
+    }
+    let mut room = PATCH_LIMIT;
+    for h in hunks {
+        let mut lines = vec![];
+        let mut take = |bytes: usize| {
+            out.cut |= bytes > room;
+            if !out.cut {
+                room -= bytes;
+            }
+            !out.cut
+        };
+        take(PATCH_HUNK);
+        for line in h["lines"].as_array()? {
+            let line = line.as_str()?;
+            match line.as_bytes().first() {
+                Some(b'+') => out.added += 1,
+                Some(b'-') => out.removed += 1,
+                _ => {}
+            }
+            if take(line.len() + PATCH_LINE) {
+                lines.push(text(line));
+            }
+        }
+        // A hunk cut before its change shows none: only lines that were there before.
+        if lines.iter().any(|l: &String| l.starts_with(['+', '-'])) {
+            out.hunks.push(PatchHunk {
+                old_start: h["oldStart"].as_u64()?,
+                new_start: h["newStart"].as_u64()?,
+                lines,
+            });
+        }
+    }
+    Some(out)
 }
 
 /// `system goal` for a goal record of the transcript (SPEC 0.218): its id follows the record's

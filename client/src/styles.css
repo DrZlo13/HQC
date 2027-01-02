@@ -4399,6 +4399,19 @@ button.btn-mode-pill.perm-allow-all:hover,
   font-size: 12px;
 }
 
+/* The lines a change added and removed, after its file: it keeps its width, the path gives way. */
+.tool-counts {
+  flex: none;
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+.tool-added {
+  color: var(--online);
+}
+.tool-removed {
+  color: var(--danger);
+}
+
 .mark {
   flex: none;
   display: inline-flex;
@@ -5569,6 +5582,11 @@ a.relay-peer {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A change's file, which "+N −M" after it leaves less room: the button gives way first. */
+.perm-done-what:has(+ .tool-counts) {
+  flex-basis: 10em;
 }
 
 /* Where 4em of the command and the outcome do not fit on one line, the outcome takes a line of
@@ -9515,6 +9533,44 @@ button.ps-look {
 .md-code-diff .diff-file {
   color: var(--muted);
   font-weight: 600;
+}
+
+/* A patch's diff: each line a box with its number in a column of its own at the left, so a
+   wrapped line goes on right of the column. */
+.md-code-numbered .diff-line {
+  display: inline-block;
+  position: relative;
+  box-sizing: border-box;
+  min-width: 100%;
+  padding-left: calc(var(--nw) + 1.5ch);
+}
+.md-code-numbered .diff-line::before {
+  content: attr(data-n);
+  position: absolute;
+  left: 0;
+  width: var(--nw);
+  text-align: right;
+  color: var(--muted);
+}
+.md-code-numbered .diff-note {
+  color: var(--muted);
+}
+/* Between two hunks. */
+.md-code-numbered .diff-gap {
+  display: flex;
+  align-items: center;
+  gap: 1.5ch;
+  color: var(--muted);
+}
+.md-code-numbered .diff-gap::before {
+  content: '⋯';
+  width: var(--nw);
+  text-align: right;
+}
+.md-code-numbered .diff-gap::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border);
 }
 
 .md-path {

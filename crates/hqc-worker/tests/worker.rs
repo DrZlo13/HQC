@@ -4638,6 +4638,7 @@ fn request_event(sid: Uuid, request_id: &str) -> AdapterEvent {
         sid,
         EventKind::ApprovalRequest {
             request_id: request_id.into(),
+            call_id: None,
             tool: "Bash".into(),
             description: "ls".into(),
             args_preview: None,
@@ -6654,6 +6655,7 @@ async fn a_tool_result_goes_after_its_files() {
                 result_preview: preview.into(),
                 error: false,
                 error_text: None,
+                patch: None,
                 duration_ms: None,
                 artifact_id: None,
                 artifact_ids: vec![],

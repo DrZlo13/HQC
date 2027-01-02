@@ -107,9 +107,10 @@ pub enum AdapterEvent {
     /// agent's `stream_event`, SPEC §8.1); sent as `session.state.activity`. Reported when it
     /// changes.
     Activity(Option<hqc_proto::frame::Activity>),
-    /// A long call of the agent is still running (Claude Code: `tool_progress` with
-    /// `heartbeat: true`, every 30 s); `tokens.rate` goes again, which keeps the hub's turn
-    /// watchdog off a silent call (SPEC §17.3).
+    /// A long call of the agent is still running, or a request still waits to be retried (Claude
+    /// Code: `tool_progress` with `heartbeat: true` and `system/api_retry`, each every 30 s);
+    /// `tokens.rate` goes again, which keeps the hub's turn watchdog off a silent call or wait
+    /// (SPEC §17.3).
     Heartbeat,
     /// The runtime refused a model switch and kept this model (Claude Code: the `error`
     /// answer to `set_model`, its `model`): the session's model from now on.

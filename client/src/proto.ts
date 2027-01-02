@@ -293,6 +293,8 @@ export interface ApiRetry {
   retry_delay_ms: number;
   /** The HTTP status of the failed attempt; absent: it got no response. */
   error_status?: number;
+  /** When the usage limit that refused the attempt resets, Unix seconds; absent: not told. */
+  resets_at?: number;
 }
 /** What the agent waits on now, shown in the main agent's row instead of "Working"
  *  (`activity` of the session and its summary, SPEC 0.179, §17.1). */
@@ -1209,6 +1211,7 @@ function parseApiRetry(o: Obj): ApiRetry {
     max_retries: num(o, 'max_retries'),
     retry_delay_ms: num(o, 'retry_delay_ms'),
     error_status: optNum(o, 'error_status'),
+    resets_at: optNum(o, 'resets_at'),
   };
 }
 

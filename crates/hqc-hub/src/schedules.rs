@@ -16,8 +16,8 @@
 //!   crash stores nothing. A paused (`enabled: false`) or deleted schedule never fires; a
 //!   deleted session takes its schedules with it (`ON DELETE CASCADE`).
 //! - A target that is archived, or driven from VS Code, takes no input (SPEC §6, §9.3): the
-//!   run is skipped. So is a `cron` run while the target is paused (§17.3); an `at` run is
-//!   stored and waits for the resume.
+//!   run is skipped. So is a `cron` run while the target is paused (§17.3) or the run before it is
+//!   still `pending` (§16); an `at` run is stored and waits.
 //! - Limits (SPEC §20): `Limits::schedules_per_owner` (the schedules that may still run; counted
 //!   and stored under the owner's lock), `Limits::schedule_min_interval`, [`MAX_MESSAGE`].
 //! - A schedule an agent creates keeps the chain of its call, moved on like a send (SPEC
@@ -943,6 +943,12 @@ async fn send(app: &AppState, r: &ScheduleRow, due: DateTime<Utc>) -> anyhow::Re
         tracing::warn!(id = %r.id, session_id = %s.id, "scheduled run skipped: the session is paused");
         return Ok(None);
     }
+    if r.cron.is_some() && waits(app, r).await? {
+        // A turn that waits for a usage limit takes hours: its runs would go one after another
+        // once it ends (SPEC §16).
+        tracing::warn!(id = %r.id, session_id = %s.id, "scheduled run skipped: the one before it still waits");
+        return Ok(None);
+    }
     db::clear_turn_error(&app.db, s.id).await?;
     let chain = r.chain.clone();
     let payload: Value = json!({"text": r.message, "artifact_ids": [], "schedule_id": r.id});
@@ -961,6 +967,18 @@ async fn send(app: &AppState, r: &ScheduleRow, due: DateTime<Utc>) -> anyhow::Re
         tracing::info!(id = %r.id, session_id = %s.id, %due, "scheduled message sent");
     }
     Ok(Some(s.id))
+}
+
+/// Whether a run of the schedule is stored and not yet taken by the session's agent.
+async fn waits(app: &AppState, r: &ScheduleRow) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = $1 AND delivery = 'pending'
+                          AND payload->>'schedule_id' = $2)",
+    )
+    .bind(r.session_id)
+    .bind(r.id.to_string())
+    .fetch_one(&app.db)
+    .await?)
 }
 
 #[cfg(test)]

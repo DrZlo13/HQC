@@ -117,10 +117,10 @@ Most visible to the user:
 7. **The queue.** In the app Enter sends "at the next step", ⌘Enter — "after the turn"; waiting
    messages are a panel above the composer: Send now, Edit in composer, Remove, drag to reorder. In
    hqc what is typed during a turn always joins the turn.
-8. **A laptop's sleep and a context overflow.** A stream cut mid-answer the CLI in `-p` finishes by
-   itself (live); if the sleep came before the first word of the answer or the context overflowed,
-   the app writes "…Please continue" to the agent by itself, while in hqc the turn ends and the rest
-   is by hand (by the code).
+8. **A laptop's sleep and a context overflow.** The app writes "…Please continue" to the agent by
+   itself. hqc needs nothing for it: in `-p` the CLI itself retries a request the machine slept
+   through, finishes an answer cut mid-stream, and compacts a context that filled up mid-turn and
+   goes on with the same turn (2.1.354, live; the sleep as a jump of the clock).
 9. **The 2.1.325 protocol is a superset of 2.1.312**: nothing is removed, hqc's parsing works by the
    schema as before; of the new things, four are worth taking ("Protocol 2.1.312 → 2.1.325").
 
@@ -670,23 +670,23 @@ matches.
   group.
 
 **A context overflow mid-turn — compaction and continuing by itself.**
-- Seen: in hqc the turn ends with "Turn ended early: …" (`engine.rs:2551–2587`), then by hand —
-  `/compact` and "go on"; the app compacts by itself and writes to the agent "The context window
-  filled up while you were working, so the conversation was compacted. Please continue from where
-  you left off."
+- Seen: the app compacts by itself and writes to the agent "The context window filled up while you
+  were working, so the conversation was compacted. Please continue from where you left off."
+- hqc: the CLI in `-p` does it itself: an answer `prompt is too long` mid-turn gives
+  `compact_boundary` (`auto`) and the same turn goes on to its `success` (2.1.354, live, against an
+  API that answers so). Only when that compaction fails too does the turn end with
+  `prompt_too_long`, and a `/compact` of ours would fail the same way.
 - Claude Desktop: `app:D1yJ0UIX:71440–71600` (the text — `71586`), the reason — by the error's text
   (`prompt_too_long`, `622–636`); only local non-archived sessions (`72315–72330`); it does not go on
   if the session is busy or unwatched (`71571–71580`); on by a flag that defaults to "yes"
   (`app:xV3fJhc7:202573–202575`).
-- Fix: the worker, at the end of a turn with an overflow — `/compact`, then an input "the context
-  overflowed, go on"; one attempt per turn. The overflow was not caused live: whether the CLI goes
-  on by itself in this case, as after a stream cut — not checked.
+- Fix: nothing.
 
 **A laptop's sleep and quitting the app mid-turn.**
-- Seen: the laptop lid was closed while the agent waited for the model's answer. If the answer had
-  already begun, the CLI finishes the turn by itself; if the sleep came before the first word — by
-  the code the turn ends with the error "API Error: Your computer went to sleep before a response was
-  produced. Try again." (`cli325:662277`), and in hqc the rest is by hand. The app in this case
+- Seen: the laptop lid was closed while the agent waited for the model's answer. The CLI finishes the
+  turn by itself: an answer that had begun it continues, a request slept through before the first
+  word it sends again, up to 20 times, and only then ends the turn with the error "API Error: Your
+  computer went to sleep before a response was produced. Try again." (`cli325:662277`). The app then
   writes to the agent by itself "My computer went to sleep while you were working. Please continue
   from where you left off." and shifts the wakeup timers' times by the sleep's length.
 - How the CLI learns about the sleep: the stream watchdog (180 s without bytes or from 300 s of
@@ -700,20 +700,18 @@ matches.
   it stops…" and ends the turn with `result success` (`rec:p7-stop-325:845`, `2653`; 2.1.312 —
   `rec:p7-stop-312:817`, `1457`); by the code `computer_slept` mid-answer takes the same branch
   (`cli325:662196–662290`, the flag `tengu_truncated_response_recovery`, on by default,
-  `989435–989443`). The sleep itself cannot be caused on the test bench: SIGSTOP shifts both counters,
-  faking the monotonic clock (`LD_PRELOAD`) shifts Bun's timers too. On Linux workers it apparently
-  does not happen (a hypothesis: the CLI process reads only `CLOCK_MONOTONIC`, and it stands still
-  during a sleep for the timers too); on the laptop and vvzvladmbpm1 — only with a real sleep, not
-  checked.
-- hqc: the worker knows nothing of the sleep; it does not read the answer's error kind
-  (`computer_slept`, `api_error` — 0 occurrences in `crates/` and `client/src/`).
+  `989435–989443`). A sleep as a jump of the wall clock by 15 minutes in the CLI's process alone
+  (2.1.354 on macOS), before the answer's headers and after them without a word of it: `api_retry`
+  within a second, and the turn ends with `success`; without the jump it kept waiting. A real sleep
+  of the machine — not checked.
+- hqc: shows the retry ("Retrying 1/10 (no response)", `client/src/ui/labels.ts`) and the rest of
+  the turn.
 - Claude Desktop: `powerMonitor` suspend/resume (`app:xV3fJhc7:53118–53126`,
   `app:D1yJ0UIX:86034–86110`), `runSleepAutoResume` — it does not go on in a crash loop or with a full
   context (`86383–86424`, the text — `86409`), shifting `scheduledFor` (`86072–86090`).
 - Claude Code 2.1.325: a new error kind `computer_slept` — "a Claude Code timer found that the
   machine slept through its wait for the response" (`cli325:129155–129197`).
-- Fix: the worker, on a turn that ended with an error with `api_error: "computer_slept"`, continues
-  it with an input "the computer was asleep, go on".
+- Fix: nothing.
 
 **The queue: "at the next step" or "after the turn", the queue panel.**
 - Seen in hqc: what is typed during a turn goes into the turn ("joined the turn"); putting it off to
@@ -840,7 +838,7 @@ types the stdout filter passes is the same; control subtypes 100 → 102; no CLI
 | --- | --- | --- | --- |
 | `system/session_writes_lost` | the transcript was not written: `ENOSPC`/`EDQUOT` (`cli325:132211`); only not under desktop and on an exit with code 0 (live — `rec:p5-325-vscode:30`) | an empty branch (`engine.rs:1162`); the worker takes the process down with SIGTERM — no frame | "Not handled" |
 | `user.retracted_message_uuids` | a thrown-away answer with an unparsed call (`cli325:128597`) | not read; #103 — only for `model_refusal_fallback` | "Not handled" |
-| new values of `assistant.api_error` (the error kind with `is_api_error_message`): `computer_slept`, `connection_failed`, `stream_idle_timeout`, `hook_denied`, `stored_login_refused`, `malformed_tool_use_exhausted`, `network_edge_blocked`; `api_error_params.cut` (`output_limit`/`context_window`) | the answer's error kind, "for consumers that key on the cause instead of the message text" (`cli325:129155–129197`) | the kind is not read, the text is shown | `computer_slept` and `cut: context_window` — continuing after a sleep and compaction ("Only in the app"); the kind — also for the reason in the API error line ("Partly") |
+| new values of `assistant.api_error` (the error kind with `is_api_error_message`): `computer_slept`, `connection_failed`, `stream_idle_timeout`, `hook_denied`, `stored_login_refused`, `malformed_tool_use_exhausted`, `network_edge_blocked`; `api_error_params.cut` (`output_limit`/`context_window`) | the answer's error kind, "for consumers that key on the cause instead of the message text" (`cli325:129155–129197`) | the kind is not read, the text is shown | the kind — for the reason in the API error line ("Partly") |
 | `background_tasks_changed.tasks[].off_host` | work outside the process (`cli325:131273`) | counts as work (`engine.rs:1640–1646`) | "Wrong" |
 | `informational.model_restriction` `{requested_model, effective_model, at}`, `hook_no_verdict` | the model is not the one asked for; a hook without a verdict (`cli325:130549`, `130561`) | not in master; #103 shows the `informational` text (not merged) | after #103 — the model in the header from `effective_model` |
 | `interrupt.spare_background_tasks` | `perTaskStopAffordance` for one request (`cli325:132981`) | the flag in `initialize` (`engine.rs:715–721`) | nothing |
@@ -909,9 +907,7 @@ By the schema, hqc's parsing works on 2.1.325 as on 2.1.312. The hqc worker itse
   CLI 2.1.325: the 2.1.325 runs are with the worker's flags in the probe harness, without a hub.
 - The subscription token leaking to a provider under `claude-desktop` — by the chain of code, not
   run live.
-- Sleep: `computer_slept` cannot be caused on the Linux test bench; on the laptop and vvzvladmbpm1 —
-  only with a real sleep. A context overflow mid-turn was not caused — whether the CLI goes on by
-  itself is unknown.
+- Sleep: only as a jump of the clock, not as a real sleep of the machine.
 - Not caused live: a real model refusal and the `refusal_fallback_prompt` dialog; an MCP task with
   `off_host`; `retracted_message_uuids`; `instruction_size_warning` (the server flag is off for the
   account); announcing a branch's PR at start (needs a `gh` token and a request to GitHub);

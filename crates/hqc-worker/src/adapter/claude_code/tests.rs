@@ -5794,6 +5794,58 @@ environment = "e"
     }
 }
 
+/// SPEC §8.1: a turn at a limit waits for it, unless the environment says otherwise; an approver's
+/// never does.
+#[tokio::test]
+async fn an_agent_waits_out_a_limit_but_an_approver_does_not() {
+    const NAME: &str = "CLAUDE_CODE_RETRY_WATCHDOG";
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonical().unwrap();
+    std::fs::create_dir(root.join("ws")).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    for (decider, set, want) in [
+        (false, "", "1"),
+        (false, r#"CLAUDE_CODE_RETRY_WATCHDOG = "0""#, "0"),
+        // Over its environment the CLI puts the settings files, over them `--settings`.
+        (true, r#"CLAUDE_CODE_RETRY_WATCHDOG = "1""#, "0"),
+    ] {
+        let cfg = crate::config::Config::parse(&format!(
+            r#"hub_url = "https://h"
+allowed_roots = [{root:?}]
+[environments.e]
+env = {{ {set} }}
+[[env_bindings]]
+path = "{}"
+environment = "e"
+"#,
+            root.join("ws").display()
+        ))
+        .unwrap();
+        let claude = ScriptedClaude::new("");
+        let factory = ClaudeCodeAdapters::new(options(config.path()), Arc::new(claude.clone()));
+        let mut s = spec(Uuid::now_v7(), &root.join("ws"), Uuid::new_v4());
+        s.environment = cfg.environment(&s.workspace);
+        s.decider = decider;
+        let (tx, _rx) = mpsc::channel(16);
+        let mut a = factory.create(&s, tx);
+        a.start(&s).await.unwrap();
+        let cmd = claude.commands()[0].clone();
+        let i = cmd.args.iter().position(|a| a == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&cmd.args[i + 1]).unwrap();
+        let env: Vec<&str> = cmd
+            .env
+            .iter()
+            .filter(|(k, _)| k == NAME)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        match settings["env"][NAME].as_str() {
+            Some(v) => assert_eq!((decider, v), (true, want)),
+            None => assert_eq!((decider, env), (false, vec![want])),
+        }
+        a.kill().await.unwrap();
+    }
+}
+
 /// A local slash command (`/name x`): the CLI answers with a `result` and no replay echo.
 /// The input still counts as taken, otherwise the supervisor resends it forever; taken before
 /// the turn's `status idle`, whose `ack` after it would open a turn on the hub (SPEC §5.2).
@@ -7581,6 +7633,7 @@ fn the_activity_follows_the_stream() {
             max_retries: 10,
             retry_delay_ms: 8000,
             error_status,
+            resets_at: None,
         }))
     };
     let thinking = |estimated_tokens| Some(Activity::Thinking { estimated_tokens });
@@ -8639,6 +8692,49 @@ fn a_heartbeat_is_reported() {
     );
 }
 
+/// SPEC §8.1, §17.3: a request that waits for a limit (lines of a live run on 2.1.354 with
+/// `CLAUDE_CODE_RETRY_WATCHDOG=1`) is an activity with the time the limit resets, when the answer
+/// named one, and every line of it a heartbeat: the CLI repeats it every 30 s of the wait.
+#[test]
+fn a_wait_for_a_limit_is_reported_and_keeps_the_turn() {
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let mut wait = |delay: u64, limit: Option<Value>| {
+        let mut v = json!({"type": "system", "subtype": "api_retry", "attempt": 1,
+            "max_retries": 300, "retry_delay_ms": delay, "error_status": 429,
+            "error": "rate_limit"});
+        if let Some(l) = limit {
+            v["usage_limit"] = l;
+        }
+        core.on_line(&v.to_string())
+    };
+    let reported = |delay, resets_at| {
+        vec![
+            Action::Emit(AdapterEvent::Activity(Some(Activity::Retrying(ApiRetry {
+                attempt: 1,
+                max_retries: 300,
+                retry_delay_ms: delay,
+                error_status: Some(429),
+                resets_at,
+            })))),
+            Action::Emit(AdapterEvent::Heartbeat),
+        ]
+    };
+    let limit = json!({"rate_limit_type": "five_hour", "resets_at": 1798840387});
+    assert_eq!(
+        wait(59882, Some(limit.clone())),
+        reported(59882, Some(1798840387))
+    );
+    assert_eq!(wait(29882, Some(limit)), reported(29882, Some(1798840387)));
+    assert_eq!(wait(29882, None), reported(29882, None));
+    assert_eq!(
+        wait(29882, None),
+        [Action::Emit(AdapterEvent::Heartbeat)],
+        "nothing changed: the heartbeat alone"
+    );
+}
+
 /// SPEC §4, §8.1: a subagent's API retry (`tool_progress` with `subagent_retry`, after the
 /// CLI's code, cli:723779: its `agent_id` is the subagent's `task_id`, its `parent_tool_use_id`
 /// the subagent's `Agent` call) is on the subagent's row until a line of the same call without
@@ -8675,6 +8771,7 @@ fn a_subagent_retry_is_on_its_row() {
         max_retries: 10,
         retry_delay_ms: 4000,
         error_status: Some(529),
+        resets_at: None,
     };
     assert_eq!(
         rows(progress(Some("a55949578b136436b"))),
@@ -13065,6 +13162,36 @@ fn a_background_subagent_is_told_every_55_min() {
             "Heightmap: 25 frames, summed match"
         )
     );
+}
+
+/// A mark passed while the main agent waits to retry its request is not told, not later either;
+/// the next one is. Between turns the wait is a subagent's: it is no activity of the main agent
+/// and holds no note.
+#[test]
+fn a_mark_passed_during_a_wait_for_a_limit_is_not_told() {
+    let every = Duration::from_secs(55 * 60);
+    let retry = json!({"type": "system", "subtype": "api_retry", "attempt": 1,
+        "max_retries": 300, "retry_delay_ms": 300000, "error_status": 429})
+    .to_string();
+    let sid = Uuid::now_v7();
+    let mut core = Core::new(sid);
+    started(&mut core, sid);
+    let (mut core, at) = fed_into(core, &LEFT_RUNNING[..2]);
+    assert!(long_runs_of(core.long_runs(at)).is_empty());
+    core.on_line(&retry);
+    assert!(long_runs_of(core.long_runs(at + every)).is_empty());
+    assert!(long_runs_of(core.long_runs(at + 2 * every)).is_empty());
+    core.on_line(r#"{"type":"system","subtype":"status","status":"requesting"}"#);
+    assert!(long_runs_of(core.long_runs(at + 2 * every)).is_empty());
+    assert_eq!(long_runs_of(core.long_runs(at + 3 * every)).len(), 1);
+
+    let (mut core, at) = fed(&LEFT_RUNNING[..2]);
+    assert!(long_runs_of(core.long_runs(at)).is_empty());
+    assert_eq!(
+        core.on_line(&retry),
+        [Action::Emit(AdapterEvent::Heartbeat)]
+    );
+    assert_eq!(long_runs_of(core.long_runs(at + every)).len(), 1);
 }
 
 /// A Monitor of the agent and a command or subagent held on the foreground of its turn are

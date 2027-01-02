@@ -60,8 +60,6 @@ Second:
 - A "Jump to latest" button while the feed is scrolled up (Orca).
 - Link previews on hover: a page, a GitHub issue or PR (Orca).
 - The session's local servers and ports, with Stop (T3 Code, Orca).
-- Going on after a usage limit resets: the session itself tells the agent to continue (T3 Code,
-  Orca).
 - Reasoning effort and Fast in the model picker, the thinking budget (T3 Code, Orca; Claude Code:
   `--max-thinking-tokens`, `set_max_thinking_tokens`, `effort`).
 - The auto-compaction threshold, a compaction before the cache expires (T3 Code), and a manual
@@ -113,11 +111,6 @@ First:
   with the `claude-desktop` entry point, and switching the worker to that entry point breaks
   sessions with a model provider, adds the login shell's variables to the agent's Bash and gives
   the agent `SendUserFile`, which bypasses the chat.
-- Going on after the laptop slept: a turn that ended with `api_error: "computer_slept"` before
-  the answer began is continued by the worker with "the computer was asleep, go on"; macOS
-  workers only.
-- Going on after the context filled up mid-turn: the worker sends `/compact`, then "go on", one
-  attempt per turn.
 - An API error that says why and what to do (529, 429, a full context, the network, the
   sign-in) as one line, with Retry of the same message and the model menu, and a compaction for a
   full context.

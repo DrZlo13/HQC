@@ -4463,6 +4463,7 @@ mod tests {
                 max_retries: 10,
                 retry_delay_ms: 8000,
                 error_status: Some(529),
+                resets_at: None,
             }))
         );
         assert_eq!(activity(&held), None);

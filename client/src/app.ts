@@ -2020,6 +2020,12 @@ export class AppState {
     this.changed();
   }
 
+  /** Which kinds of notices go out, on every channel and device of the user. */
+  async setNotices(choice: Parameters<Api['setNotices']>[0]): Promise<void> {
+    this.me = await this.api.setNotices(choice);
+    this.changed();
+  }
+
   /** The user's model names as the hub has them now, as `refreshUserQuickMessages` reads the
    *  quick messages: what another device changed since `/api/me` was read; the rest of `me`
    *  stays. Returns the hub's list itself. */

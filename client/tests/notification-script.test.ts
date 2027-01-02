@@ -26,8 +26,9 @@ type Posted = Record<string, unknown>;
 type Ev = Record<string, unknown>;
 
 /** The script on a fake page: `events` are what `GET /api/sessions/<id>/events` gives. */
-/** `inRoom`: the session is an agent of a room, whose mute the owner sets, not the agent's. */
-function page(events: Ev[], room = false, muted = false, inRoom?: { muted: boolean }) {
+/** `inRoom`: the session is an agent of a room, whose mute the owner sets, not the agent's.
+ *  `me`: what `GET /api/me` answers; or it fails, with an error status or no answer at all. */
+function page(events: Ev[], room = false, muted = false, inRoom?: { muted: boolean }, me: Ev | 'refused' | 'offline' = {}) {
   const posted: Posted[] = [];
   const badges: number[] = [];
   const handler = { postMessage: (m: Posted) => posted.push(m) };
@@ -45,6 +46,10 @@ function page(events: Ev[], room = false, muted = false, inRoom?: { muted: boole
     Request: class {},
     console,
     fetch: async (url: string) => {
+      if (url === '/api/me') {
+        if (me === 'offline') throw new TypeError('offline');
+        return me === 'refused' ? { ok: false, json: async () => ({ error: 'unavailable' }) } : json(me);
+      }
       if (url.startsWith('/api/sessions/')) return json({ events });
       if (url.startsWith('/api/sessions') && inRoom) return json({ sessions: [{ id: S1, room_id: ROOM }, { id: ROOM, room_mode: 'council' }] });
       if (url.startsWith('/api/sessions')) return json({ sessions: [{ id: S1, ...(room ? { room_mode: 'council' } : {}) }] });
@@ -229,5 +234,30 @@ describe('the notification script of the macOS app', () => {
     const rejected = [event(7, 'system', { code: 'input_rejected', text: 'Not sent' })];
     expect(await page(rejected, false, false, { muted: true }).run()).toEqual([]);
     expect(await page(rejected, false, false, { muted: false }).run()).toHaveLength(1);
+  });
+
+  it('leaves out the kind of notices the user turned off, and shows all when /api/me fails', async () => {
+    const events = [
+      request(5),
+      event(6, 'approval.handover', { request_id: 'req-3', why: 'declined', approver: REVIEWER, request: { tool: 'Bash', description: 'ls', options: OPTIONS } }, { author: { kind: 'system' } }),
+      event(7, 'approval.response', { request_id: 'req-2', option_id: 'deny', by: 'approver', approver: REVIEWER, stopped: true }, { author: { kind: 'system' } }),
+      event(8, 'clarify.request', { request_id: 'req-4', questions: [{ id: 'q', text: 'Which port?' }] }),
+      event(9, 'agent.message', { text: 'Done', final: true }),
+      event(10, 'peer.message', { from_session_id: S1, text: 'Hello', mode: 'send' }),
+      event(11, 'system', { code: 'input_rejected', text: 'Not sent' }),
+    ];
+    // A handover is posted as the request it hands over.
+    const requests = ['approval.request', 'approval.request', 'approval.response'];
+    const questions = ['clarify.request'];
+    const finished = ['agent.message', 'peer.message'];
+    const posted = async (me: Ev | 'refused' | 'offline') => (await page(events, true, false, undefined, me).run()).map((m) => String(m.type)).sort();
+    const on = { notify_requests: true, notify_questions: true, notify_finished: true };
+    const all = [...requests, ...questions, ...finished, 'system'].sort();
+    expect(await posted(on)).toEqual(all);
+    expect(await posted({ ...on, notify_requests: false })).toEqual([...questions, ...finished, 'system'].sort());
+    expect(await posted({ ...on, notify_questions: false })).toEqual([...requests, ...finished, 'system'].sort());
+    expect(await posted({ ...on, notify_finished: false })).toEqual([...requests, ...questions, 'system'].sort());
+    expect(await posted('refused')).toEqual(all);
+    expect(await posted('offline')).toEqual(all);
   });
 });

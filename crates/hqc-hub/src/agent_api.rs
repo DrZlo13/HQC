@@ -354,7 +354,8 @@ const CHANGES: &[(&str, &str, Class, BodyCheck)] = &[
 /// but the title, the model and the provider); a text that reaches agents later in the user's name
 /// or in every agent's tool description (the user's reactions, agent reactions and quick
 /// messages, a project's quick messages, a schedule's text); the switch that gives every
-/// Claude Code agent of the user the task tools (`task_tools`); the phrase that ends the
+/// Claude Code agent of the user the task tools (`task_tools`); the switches that keep notices
+/// from the owner (`notify_requests`, `notify_questions`, `notify_finished`); the phrase that ends the
 /// owner's dictation (`dictation_stop_phrase`), which sends what he said; the model names of
 /// the owner's menus (`models`).
 fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
@@ -372,6 +373,9 @@ fn raised(method: &str, pattern: &str, body: Option<&Value>) -> bool {
             "agent_reactions",
             "agent_reactions_enabled",
             "task_tools",
+            "notify_requests",
+            "notify_questions",
+            "notify_finished",
             "quick_messages",
             "dictation_stop_phrase",
             "models",
@@ -1121,6 +1125,9 @@ mod tests {
             "agent_reactions",
             "agent_reactions_enabled",
             "task_tools",
+            "notify_requests",
+            "notify_questions",
+            "notify_finished",
             "quick_messages",
             "dictation_stop_phrase",
             "models",

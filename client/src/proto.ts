@@ -2157,6 +2157,13 @@ export interface Me {
   agent_reactions_enabled: boolean;
   /** The user's Claude Code agents get the task tools (SPEC §3 User); off from hubs before it. */
   task_tools: boolean;
+  /** The user gets notices of permission requests (SPEC §16); on from hubs before it, as the two
+   *  below. */
+  notify_requests: boolean;
+  /** The user gets notices of the agent's questions. */
+  notify_questions: boolean;
+  /** The user gets notices that an agent finished. */
+  notify_finished: boolean;
   /** The phrase that ends a dictation when it is said (SPEC §3 User); empty: off, and from hubs
    *  before it. */
   dictation_stop_phrase: string;
@@ -2518,6 +2525,9 @@ export function parseMe(v: unknown): Me {
     agent_reactions: (present(o, 'agent_reactions') ? arr(o, 'agent_reactions') : []).flatMap((r) => (isObj(r) && typeof r.emoji === 'string' && typeof r.meaning === 'string' ? [{ emoji: r.emoji, meaning: r.meaning }] : [])),
     agent_reactions_enabled: optBool(o, 'agent_reactions_enabled') ?? true,
     task_tools: optBool(o, 'task_tools') ?? false,
+    notify_requests: optBool(o, 'notify_requests') ?? true,
+    notify_questions: optBool(o, 'notify_questions') ?? true,
+    notify_finished: optBool(o, 'notify_finished') ?? true,
     dictation_stop_phrase: optStr(o, 'dictation_stop_phrase') ?? '',
     models: optStrArr(o, 'models') ?? [],
     limit_notice_percent: optNum(o, 'limit_notice_percent'),

@@ -204,6 +204,9 @@ describe('Settings', () => {
     ],
     agent_reactions_enabled: true,
     task_tools: false,
+    notify_requests: true,
+    notify_questions: true,
+    notify_finished: true,
     dictation_stop_phrase: '',
     models: [],
   };

@@ -1053,12 +1053,13 @@ pub const TOOLS: &[Tool] = &[
             POST /api/sessions/{id}/move\n\
             - PATCH /api/sessions/{id} with any other field (permission mode, auto-approval, \
             approver, browser, agent settings); PATCH /api/me with `reactions`, \
-            `agent_reactions`, `agent_reactions_enabled`, `task_tools`, `dictation_stop_phrase`, \
+            `agent_reactions`, `agent_reactions_enabled`, `task_tools`, `notify_requests`, \
+            `notify_questions`, `notify_finished`, `dictation_stop_phrase`, \
             `models` or `quick_messages`, PATCH \
             /api/projects/{id} with `quick_messages`, PATCH /api/schedules/{id} with `message` \
             (texts that later go to agents in the user's name, or into every agent's hqc_react \
             description; `task_tools` gives the user's Claude Code agents the task tools from \
-            their next start)\n\
+            their next start; the `notify_` fields decide which notices reach the user)\n\
             - workers: POST /api/workers/enroll/confirm; DELETE /api/workers/{id}; their \
             Claude Code sign-in under /api/workers/{id}/claude/login\n\
             - MCP servers, skills and model providers: POST /api/mcp/servers, /api/mcp/probe, \

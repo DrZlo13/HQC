@@ -72,7 +72,7 @@ const PUSH_TEXT: Record<PushStatus, string> = {
   denied: 'Blocked for this site in the browser settings',
   hub_off: 'Off: the hub has no VAPID keys configured.',
   subscribed: 'On for this device.',
-  available: 'About permission requests and agent replies.',
+  available: 'Off for this device.',
 };
 
 /** The same, beside "This device" in the list. */
@@ -84,6 +84,13 @@ const PUSH_SUMMARY: Record<PushStatus, string> = {
   subscribed: 'notifications on',
   available: 'notifications off',
 };
+
+/** The kinds of notices the user turns on and off, and what their boxes say. */
+const NOTICES = [
+  { field: 'notify_requests', label: 'Permission requests' },
+  { field: 'notify_questions', label: 'Questions' },
+  { field: 'notify_finished', label: 'Agent finished' },
+] as const;
 
 /** The hub keeps at most this many agent reactions (SPEC 0.311). */
 const MAX_AGENT_REACTIONS = 8;
@@ -443,10 +450,12 @@ function AppearanceSection({ app }: { app: AppState }) {
   );
 }
 
-/** The project of a new session and the agents' task list, for every device. */
+/** The project of a new session, the agents' task list and the kinds of notices, for every
+ *  device. */
 function SessionsSection({ app }: { app: AppState }) {
   const project = useSaving();
   const tasks = useSaving();
+  const notices = useSaving();
   return (
     <>
       <Setting label="New session in" hint="the + on a phone’s first screen and the desktop app’s shortcut start sessions here">
@@ -475,6 +484,22 @@ function SessionsSection({ app }: { app: AppState }) {
           Agents keep one, shown above the input
         </label>
         {tasks.error && <div class="error-text">{tasks.error}</div>}
+      </Setting>
+      <Setting label="Notifications" hint="on every device where they are on">
+        <div class="settings-notices">
+          {NOTICES.map(({ field, label }) => (
+            <label key={field} class="settings-check">
+              <input
+                type="checkbox"
+                name={field}
+                checked={app.me?.[field] ?? true}
+                onChange={(e) => notices.run(app.setNotices({ [field]: (e.target as HTMLInputElement).checked }))}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        {notices.error && <div class="error-text">{notices.error}</div>}
       </Setting>
     </>
   );

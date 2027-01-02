@@ -311,3 +311,129 @@ async fn a_muted_sessions_system_line_is_quiet_and_its_handover_is_not() {
     assert_eq!(web_pushes(&hub, 1).await, ["approval.handover"]);
     hub.finish().await;
 }
+
+/// SPEC §16: each of the three kinds of notices the user turns off (`PATCH /api/me`) goes on no
+/// channel, the other two and the `system` lines about input that failed still do.
+#[tokio::test]
+async fn a_kind_of_notice_turned_off_is_not_pushed() {
+    let hub = TestHub::start().await;
+    subscribe_web_push(&hub).await;
+    let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+    let (s, _) = hub
+        .post(
+            "/api/push/apns",
+            json!({"token": "cd".repeat(32), "sandbox": true, "key": key}),
+        )
+        .await;
+    assert_eq!(s, 201);
+    let (s, _) = hub
+        .post(
+            "/api/push/fcm",
+            json!({"token": format!("fcm-token:APA91b{}", "x_-".repeat(40)), "key": key}),
+        )
+        .await;
+    assert_eq!(s, 201);
+    let me = hqc_hub::db::ensure_user(&hub.app.db, &hub.email)
+        .await
+        .unwrap();
+    let sid = session_of(&hub, me.id, me.personal_project_id.unwrap()).await;
+    // A room, for a post in it to push.
+    sqlx::query("UPDATE sessions SET room_mode = 'council' WHERE id = $1::uuid")
+        .bind(&sid)
+        .execute(&hub.app.db)
+        .await
+        .unwrap();
+    let s = row(&hub, &sid).await;
+
+    let fields = ["notify_requests", "notify_questions", "notify_finished"];
+    let (_, v) = hub.get("/api/me").await;
+    for f in fields {
+        assert_eq!(v[f], true, "{f}: {v}");
+    }
+
+    let approver = json!({"session_id": uuid::Uuid::new_v4(), "address": "ops/approver"});
+    let events = [
+        (
+            "approval.request",
+            approval_payload("req-n", "2099-01-01T00:00:00Z"),
+        ),
+        (
+            "approval.handover",
+            json!({"request_id": "req-n", "why": "declined", "approver": approver,
+                   "request": {"tool": "Bash", "description": "ls", "options": []}}),
+        ),
+        (
+            "approval.response",
+            json!({"request_id": "req-n", "option_id": "deny", "by": "approver",
+                   "approver": approver, "stopped": true}),
+        ),
+        (
+            "clarify.request",
+            json!({"request_id": "req-q", "questions": [{"id": "q", "text": "Which port?"}],
+                   "expires_at": "2099-01-01T00:00:00Z"}),
+        ),
+        ("agent.message", json!({"text": "Done", "final": true})),
+        (
+            "peer.message",
+            json!({"from_session_id": sid, "text": "Hello", "mode": "send"}),
+        ),
+        (
+            "system",
+            json!({"code": "input_rejected", "text": "It did not go"}),
+        ),
+    ];
+    let requests: &[&str] = &["approval.handover", "approval.request", "approval.response"];
+    let questions: &[&str] = &["clarify.request"];
+    let finished: &[&str] = &["agent.message", "peer.message"];
+    let system: &[&str] = &["system"];
+
+    for (off, left) in [
+        (fields[0], [questions, finished, system]),
+        (fields[1], [requests, finished, system]),
+        (fields[2], [requests, questions, system]),
+    ] {
+        let mut choice = json!({});
+        for f in fields {
+            choice[f] = json!(f != off);
+        }
+        let (status, v) = hub.patch("/api/me", choice.clone()).await;
+        assert_eq!(status, 200, "{v}");
+        let (_, v) = hub.get("/api/me").await;
+        for f in fields {
+            assert_eq!(v[f], choice[f], "{f}: {v}");
+        }
+        hub.push.sent.lock().unwrap().clear();
+        hub.apns.sent.lock().unwrap().clear();
+        hub.fcm.sent.lock().unwrap().clear();
+
+        for (kind, payload) in &events {
+            hqc_hub::events::store_hub_event(
+                &hub.app,
+                &s,
+                json!({"kind": "system"}),
+                kind,
+                payload.clone(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let mut want = left.concat();
+        want.sort_unstable();
+        let fcm = || hub.fcm.sent.lock().unwrap().len();
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while pushed(&hub).0.len() < want.len() || pushed(&hub).1 < want.len() || fcm() < want.len()
+        {
+            assert!(tokio::time::Instant::now() < deadline, "{off}: no push");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // A moment more for one that should not come.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (mut web, apns) = pushed(&hub);
+        web.sort_unstable();
+        assert_eq!(web, want, "{off}");
+        assert_eq!((apns, fcm()), (want.len(), want.len()), "{off}");
+    }
+    hub.finish().await;
+}

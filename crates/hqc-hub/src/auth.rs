@@ -322,6 +322,12 @@ pub struct CurrentUser {
     pub agent_reactions_enabled: bool,
     /// The user's Claude Code agents get the task tools (SPEC §3 User).
     pub task_tools: bool,
+    /// The user gets notices of permission requests (SPEC §16).
+    pub notify_requests: bool,
+    /// The user gets notices of the agent's questions (SPEC §16).
+    pub notify_questions: bool,
+    /// The user gets notices that an agent finished (SPEC §16).
+    pub notify_finished: bool,
     /// The phrase that ends a dictation when said (SPEC §3 User); empty: off.
     pub dictation_stop_phrase: String,
     /// The model names the user keeps in the model menus, in his order (SPEC §3 User).
@@ -357,6 +363,9 @@ impl CurrentUser {
                 .map_or_else(hqc_proto::event::default_agent_reactions, |r| r.0),
             agent_reactions_enabled: u.agent_reactions_enabled,
             task_tools: u.task_tools,
+            notify_requests: u.notify_requests,
+            notify_questions: u.notify_questions,
+            notify_finished: u.notify_finished,
             dictation_stop_phrase: u.dictation_stop_phrase,
             models: u.models,
             personal_project_id: u.personal_project_id.ok_or_else(|| {

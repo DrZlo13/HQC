@@ -37,6 +37,9 @@ const ME: Me = {
   agent_reactions: [],
   agent_reactions_enabled: true,
   task_tools: false,
+  notify_requests: true,
+  notify_questions: true,
+  notify_finished: true,
   dictation_stop_phrase: '',
   models: [],
 };
@@ -333,4 +336,22 @@ it('This device has no keys on a phone', async () => {
   await mount(app, 'device', true);
   expect($('.settings-keys')).toBeNull();
   expect($('.btn-forget-device')).not.toBeNull();
+});
+
+it('the Notifications boxes of Sessions show the choice of `me`, and each change goes to the hub alone', async () => {
+  const { app, sent } = hubApp({ notify_questions: false });
+  await mount(app, 'sessions');
+  const boxes = () => [...root.querySelectorAll<HTMLInputElement>('.settings-notices input')];
+  const setting = boxes()[0].closest('.setting')!;
+  expect(setting.querySelector('.setting-label')!.textContent).toBe('Notifications');
+  expect(setting.querySelector('.setting-hint')!.textContent).toBe('on every device where they are on');
+  expect(boxes().map((b) => b.closest('label')!.textContent)).toEqual(['Permission requests', 'Questions', 'Agent finished']);
+  expect(boxes().map((b) => b.checked)).toEqual([true, false, true]);
+  for (let i = 0; i < 3; i++) {
+    await act(() => boxes()[i].click());
+    await settle();
+  }
+  expect(sent).toEqual([{ notify_requests: false }, { notify_questions: true }, { notify_finished: false }]);
+  expect(boxes().map((b) => b.checked)).toEqual([false, true, false]);
+  expect([app.me!.notify_requests, app.me!.notify_questions, app.me!.notify_finished]).toEqual([false, true, false]);
 });

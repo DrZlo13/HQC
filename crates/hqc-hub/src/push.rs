@@ -3,7 +3,7 @@
 //! unless the user has a live WebSocket subscription to that session. A request given to an
 //! approver session pushes nothing, nor does the approver's own turn on it; the owner hears of the
 //! request when it is handed over (`approval.handover`) and when the approver stopped the session
-//! (SPEC 0.300). The body is
+//! (SPEC 0.300). The user chooses which of the three kinds ([`Notice`]) go out. The body is
 //! [`PushMessage`]; `client/public/sw.js` shows it.
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -133,6 +133,24 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// What a notice tells the user of: each kind can be turned off (`PATCH /api/me`, SPEC §16).
+#[derive(Clone, Copy)]
+enum Notice {
+    Request,
+    Question,
+    Finished,
+}
+
+impl Notice {
+    fn wanted_by(self, u: &db::UserRow) -> bool {
+        match self {
+            Notice::Request => u.notify_requests,
+            Notice::Question => u.notify_questions,
+            Notice::Finished => u.notify_finished,
+        }
+    }
+}
+
 /// Decide whether a stored event is worth a push and to whom; sending is spawned.
 pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind) {
     // Nobody sees a prepared session: a start of it that fails is not the owner's to hear of.
@@ -142,19 +160,24 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
     // The stop an approver made of the session: who, and which request (the body is made with
     // what the request was).
     let mut stopped_by = None;
-    let body = match kind {
+    // No `notice`: a failure, which no switch turns off.
+    let (notice, body) = match kind {
         // Given to an approver: not the owner's until it is handed over (the event's own payload
         // says so; the typed `kind` is what the worker sent).
         EventKind::ApprovalRequest { .. } if row.payload.get("approver").is_some() => return,
         EventKind::ApprovalRequest {
             tool, description, ..
-        } => {
-            format!("Approval needed: {tool} {}", clip(description, 120))
-        }
-        EventKind::ApprovalHandover { request, .. } => format!(
-            "Approval needed: {} {}",
-            request["tool"].as_str().unwrap_or("tool"),
-            clip(request["description"].as_str().unwrap_or_default(), 120)
+        } => (
+            Some(Notice::Request),
+            format!("Approval needed: {tool} {}", clip(description, 120)),
+        ),
+        EventKind::ApprovalHandover { request, .. } => (
+            Some(Notice::Request),
+            format!(
+                "Approval needed: {} {}",
+                request["tool"].as_str().unwrap_or("tool"),
+                clip(request["description"].as_str().unwrap_or_default(), 120)
+            ),
         ),
         // An approver's denial without a text stops the session's turn (SPEC 0.300).
         EventKind::ApprovalResponse {
@@ -170,12 +193,15 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
                     .map_or_else(|| "The approver".to_string(), |a| a.address.clone()),
                 request_id.clone(),
             ));
-            String::new()
+            (Some(Notice::Request), String::new())
         }
-        EventKind::ClarifyRequest { questions, .. } => questions
-            .first()
-            .map(|q| format!("Question: {}", clip(&q.text, 140)))
-            .unwrap_or_else(|| "The agent has a question".into()),
+        EventKind::ClarifyRequest { questions, .. } => (
+            Some(Notice::Question),
+            questions
+                .first()
+                .map(|q| format!("Question: {}", clip(&q.text, 140)))
+                .unwrap_or_else(|| "The agent has a question".into()),
+        ),
         // A room's agent is not shown to the owner: its answer pushes as the post in the room
         // (SPEC §7.1.1).
         EventKind::AgentMessage {
@@ -185,13 +211,15 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
         } if s.room_id.is_none()
             && row.payload.get("approval_turn") != Some(&Value::Bool(true)) =>
         {
-            clip(text, 160)
+            (Some(Notice::Finished), clip(text, 160))
         }
-        EventKind::PeerMessage { text, .. } if s.room_mode.is_some() => clip(text, 160),
+        EventKind::PeerMessage { text, .. } if s.room_mode.is_some() => {
+            (Some(Notice::Finished), clip(text, 160))
+        }
         EventKind::System { code, text, .. }
             if code == "agent_start_failed" || code == "input_rejected" =>
         {
-            clip(text, 160)
+            (None, clip(text, 160))
         }
         _ => return,
     };
@@ -229,6 +257,15 @@ pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind
     // The owner mutes a room, not its agents' sessions: an agent's line follows its room's mute.
     let mute_target = s.room_id.unwrap_or(s.id);
     tokio::spawn(async move {
+        if let Some(notice) = notice {
+            match db::user_by_id(&app.db, session_owner).await {
+                Ok(Some(u)) if !notice.wanted_by(&u) => return,
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::error!(%session_id, error = %e, "push: which notices the user gets")
+                }
+            }
+        }
         if silenced_by_mute {
             match db::is_muted(&app.db, session_owner, mute_target).await {
                 Ok(true) => return,

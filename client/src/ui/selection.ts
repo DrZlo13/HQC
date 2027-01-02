@@ -11,7 +11,7 @@ const MESSAGE = '.msg-agent, .msg-user, .relay, .thinking';
 /** What a selection that runs out of a message leaves out of the message's part (a selection
  *  inside the message is the browser's own text): its time, the head of a message from or to
  *  another session or of a room post, the line between a reply and its sends, the peek of a
- *  reasoning and the "Thinking · " of a run of reasoning only (folded), the caption bar of a code
+ *  reasoning and the label of a run of reasoning only (folded), the caption bar of a code
  *  block, the meta line, the buttons, a file's kind, size and buttons, why a message or a reply's
  *  file was not sent, the chips of the reactions on a text, the line of a reaction and the value
  *  of a secret the agent shared (a quote goes to the agent, the value must not). All but the
@@ -76,7 +76,7 @@ const feedOf = (n: Node) => (n instanceof Element ? n : n.parentElement)?.closes
  *  heads, meta lines, buttons). A range that ends outside the feed it starts in (a triple click
  *  on the last paragraph of the last message ends past the feed) is cut at that feed's end. A
  *  range that starts in the visible line of a folded reasoning begins with its selected part of
- *  that line (without "Thinking · "); one that only passes through a folded reasoning leaves its
+ *  that line (without its label); one that only passes through a folded reasoning leaves its
  *  line out. Undefined when the selection is empty or not inside `scope`. */
 export function selectedText(scope: HTMLElement | null, from?: Range): string | undefined {
   const sel = scope?.ownerDocument.getSelection();
@@ -110,7 +110,10 @@ export function selectedText(scope: HTMLElement | null, from?: Range): string | 
     if (peek && peek.contains(range.startContainer)) {
       const line = range.cloneRange();
       line.setEnd(peek, peek.childNodes.length);
-      head = line.toString().replace(/^Thinking · /, '').trim();
+      const shown = line.cloneContents();
+      // Whole or cut by the range's start, whatever it says.
+      shown.querySelector('.thinking-label')?.remove();
+      head = shown.textContent!.trim();
       rest.setStartAfter(start!);
     }
     const tail = rest.collapsed ? '' : flat(rest.cloneContents()).replace(/\n{3,}/g, '\n\n').trim();

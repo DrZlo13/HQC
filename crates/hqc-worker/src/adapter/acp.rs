@@ -317,6 +317,8 @@ struct Turn {
     /// The text since the last tool call: the final message at the end.
     text: String,
     thinking: String,
+    /// When the thinking being written began: its first chunk.
+    thinking_since: Option<Instant>,
     tools: HashMap<String, Instant>,
     /// The tokens of the answers of earlier prompts of the turn (steering).
     tokens: Tokens,
@@ -417,8 +419,10 @@ impl Shared {
             return;
         };
         let text = std::mem::take(&mut t.thinking);
+        let since = t.thinking_since.take();
         if !text.trim().is_empty() {
-            out.push(self.event(EventKind::AgentThinking { text }));
+            let duration_ms = since.map(|s| s.elapsed().as_millis() as u64);
+            out.push(self.event(EventKind::AgentThinking { text, duration_ms }));
         }
     }
 
@@ -503,6 +507,7 @@ impl Shared {
             "agent_thought_chunk" => {
                 if let Some(text) = chunk_text(&u["content"]) {
                     if let Some(t) = self.turn.as_mut() {
+                        t.thinking_since.get_or_insert_with(Instant::now);
                         t.thinking.push_str(&text);
                     }
                     out.push(self.event(EventKind::AgentDelta {

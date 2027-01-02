@@ -383,6 +383,8 @@ export interface AgentMessage {
 }
 export interface AgentThinking {
   text: string;
+  /** How long the model thought; absent when the runtime gave no time. */
+  duration_ms?: number;
 }
 export interface ToolCall {
   call_id: string;
@@ -909,7 +911,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     refusal: optBool(p, 'refusal'),
     approval_turn: optBool(p, 'approval_turn'),
   }),
-  'agent.thinking': (p) => ({ text: str(p, 'text') }),
+  'agent.thinking': (p) => ({ text: str(p, 'text'), duration_ms: optNum(p, 'duration_ms') }),
   'tool.call': (p) => ({
     call_id: str(p, 'call_id'),
     tool: str(p, 'tool'),

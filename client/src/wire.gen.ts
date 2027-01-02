@@ -501,6 +501,7 @@ export type Event = {
   "type": "agent.thinking",
   "payload": {
     text: string,
+    duration_ms?: number | null,
   },
 } | {
   "type": "tool.call",
@@ -774,6 +775,7 @@ export type EventKind = {
   "type": "agent.thinking",
   "payload": {
     text: string,
+    duration_ms?: number | null,
   },
 } | {
   "type": "tool.call",

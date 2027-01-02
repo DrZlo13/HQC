@@ -321,7 +321,7 @@ describe('the text of a clipped selection', () => {
 
   it("begins with the selected part of the line a folded reasoning shows when the range starts in it, and leaves the line out when it only passes through", async () => {
     const text = 'Idea one.\nIdea two.';
-    // From the middle of the visible line (past its "Thinking · ") to the start of the next message.
+    // From the middle of the visible line (past its label) to the start of the next message.
     const head = await quoted(
       [thinking(text), user(2, 'next')],
       (r) => [r.querySelector('.thinking-peek')!.lastChild!, 5],
@@ -353,7 +353,7 @@ describe('the text of a clipped selection', () => {
     expect(through).toBe('First.\n\nne');
   });
 
-  it('leaves the "Thinking · " of a run of reasoning only (folded) out, as the browser does', async () => {
+  it('leaves the label of a run of reasoning only (folded) out, as the browser does', async () => {
     const got = await quoted(
       [
         agent(1, 'First.', 0),
@@ -361,7 +361,7 @@ describe('the text of a clipped selection', () => {
           e.seq = 2;
           e.event_id = id(2);
           e.ts = at(2);
-          e.payload = { text: 'Idea one.' };
+          e.payload = { text: 'Idea one.', duration_ms: 12_000 };
         }),
         user(3, 'next'),
       ],
@@ -372,7 +372,21 @@ describe('the text of a clipped selection', () => {
     expect(root.querySelector('.tool-group .thinking-label')).not.toBeNull();
     expect(got).toContain('First.');
     expect(got).toContain('Idea one.');
-    expect(got).not.toContain('Thinking');
+    expect(got).not.toContain('Thought for');
+  });
+
+  it("leaves the time of a folded thinking out of a quote, also when the range starts inside it", async () => {
+    const thought = thinking('Idea one.');
+    (thought.payload as { duration_ms?: number }).duration_ms = 65_000;
+    for (const offset of [0, 8]) {
+      const got = await quoted(
+        [thought, user(2, 'next')],
+        (r) => [r.querySelector('.thinking-label')!.firstChild!, offset],
+        (r) => [textOf(r, 'next'), 2],
+      );
+      expect(got).toBe('Idea one.\n\nne');
+      root.remove();
+    }
   });
 
   it("leaves the head of a message from another session out too", async () => {

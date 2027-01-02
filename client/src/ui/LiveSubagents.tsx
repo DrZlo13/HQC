@@ -28,7 +28,7 @@ import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
 import { buildFeed, taskMark, taskStatusWord } from './feed';
 import { useKeptOpen, useNow } from './hooks';
 import { IconBell, IconBellOff, IconChevronDown, IconChevronUp, IconRestart, IconStop, IconTarget, IconTrash } from './icons';
-import { count, formatDay, retryLabel } from './labels';
+import { count, elapsed, formatDay, retryLabel } from './labels';
 import { Loading } from './Loading';
 import { CopyButton } from './Markdown';
 import { toEnd } from './scrollend';
@@ -731,13 +731,4 @@ export function Stats({
 function tokens(n: number): string {
   if (n < 1000) return String(n);
   return n < 1_000_000 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1_000_000).toFixed(1)}M`;
-}
-
-/** `13s`, `4m 13s`, `1h 4m 13s`. */
-export function elapsed(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  if (h) return `${h}h ${m}m ${s % 60}s`;
-  return m ? `${m}m ${s % 60}s` : `${s % 60}s`;
 }

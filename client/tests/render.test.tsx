@@ -277,7 +277,7 @@ describe("the thinking being written (SPEC §6)", () => {
     );
     draw();
     expect(t.thinking).toBeNull();
-    expect(blocks()).toEqual([undefined, "Thinking · Checking the tests first."]);
+    expect(blocks()).toEqual([undefined, "Thought for 12s · Checking the tests first."]);
     // It stays open when the thinking is stored.
     const stored = root.querySelector<HTMLDetailsElement>("details.thinking")!;
     expect(stored.hasAttribute("open")).toBe(true);
@@ -285,14 +285,14 @@ describe("the thinking being written (SPEC §6)", () => {
 
     t.apply(ev("event.agent.delta", (e) => (e.payload.text = "Yes.")));
     draw();
-    expect(blocks()).toEqual([undefined, "Thinking · Checking the tests first."]);
+    expect(blocks()).toEqual([undefined, "Thought for 12s · Checking the tests first."]);
     expect(root.querySelector(".msg-streaming")!.textContent).toBe("Yes.");
   });
 
-  const stored = (seq: number, text: string) =>
+  const stored = (seq: number, text: string, duration_ms?: number) =>
     ev("event.agent.thinking", (e) => {
       e.seq = seq;
-      e.payload.text = text;
+      e.payload = { text, duration_ms };
     });
   const request = (seq: number) =>
     ev("event.approval.request", (e) => {
@@ -481,6 +481,37 @@ describe("the thinking being written (SPEC §6)", () => {
     ]);
     expect(root.querySelectorAll(".tool-group details.thinking")).toHaveLength(0);
     expect(root.querySelectorAll(".tool-group")).toHaveLength(2);
+  });
+
+  it("says how long a stored thinking took, and nothing of one without a time", () => {
+    const t = new Timeline();
+    t.apply(stored(1, "Quick.", 20));
+    t.apply(stored(2, "Planning.", 12_400));
+    t.apply(stored(3, "Long.", 65_000));
+    t.apply(stored(4, "Unknown."));
+    t.apply(thinking("Weighing"));
+    show(t, { thinking: "separate" });
+    expect([...root.querySelectorAll("details.thinking > summary")].map((s) => s.textContent)).toEqual([
+      "Thought for 1s · Quick.",
+      "Thought for 12s · Planning.",
+      "Thought for 1m 5s · Long.",
+      "Thinking · Unknown.",
+      "Thinking · Weighing",
+    ]);
+  });
+
+  it("folded: the head of a run of thinking only has its thinkings' time together, none while one is written", () => {
+    const t = new Timeline();
+    t.applyAll([stored(1, "Planning.", 12_000), stored(2, "Checking."), stored(3, "Weighing.", 3_000)]);
+    const { draw } = show(t, { thinking: "folded" });
+    const head = () => root.querySelector(".tool-group-head")!.textContent;
+    expect(head()).toBe("Thought for 15s · Planning.");
+    t.apply(thinking("Next"));
+    draw();
+    expect(head()).toBe("Thinking · Planning.");
+    t.apply(stored(4, "Next.", 50_000));
+    draw();
+    expect(head()).toBe("Thought for 1m 5s · Planning.");
   });
 
   it("folded: a run of thinking only has the thinking for its head, and the usual head, in the same element, once a call joins", () => {

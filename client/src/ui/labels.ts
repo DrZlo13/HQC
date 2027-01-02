@@ -240,6 +240,22 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
 }
 
+/** What a thinking's line starts with: how long the model thought, at least a second, when that
+ *  is known. */
+export function thinkingLabel(ms: number | undefined): string {
+  if (ms === undefined) return 'Thinking · ';
+  return `Thought for ${elapsed(Math.max(1, Math.round(ms / 1000)) * 1000)} · `;
+}
+
+/** `13s`, `4m 13s`, `1h 4m 13s`. */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h) return `${h}h ${m}m ${s % 60}s`;
+  return m ? `${m}m ${s % 60}s` : `${s % 60}s`;
+}
+
 /** A running timer: `0:42`, `1:24`, `1:02:03`. */
 export function formatTimer(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

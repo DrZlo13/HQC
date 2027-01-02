@@ -429,6 +429,19 @@ export function groupDuration(rows: ToolRow[]): number | undefined {
   return sum || undefined;
 }
 
+/** The time the model thought in a run's thinkings together, of those that have one; none while
+ *  one of them is being written. */
+export function thoughtDuration(rows: ToolRow[]): number | undefined {
+  let sum: number | undefined;
+  for (const r of rows) {
+    if (r.kind !== 'thinking') continue;
+    if (r.event.type === 'agent.delta') return undefined;
+    const ms = r.event.payload.duration_ms;
+    if (ms !== undefined) sum = (sum ?? 0) + ms;
+  }
+  return sum;
+}
+
 /** A result's text as a call's line and its opened row show it beside its thumbnails, and as a
  *  quote of it is looked for: the worker leaves an `[image]` line in place of each image (SPEC
  *  §8.1), and a thumbnail is that image, so as many such lines go as there are thumbnails, from

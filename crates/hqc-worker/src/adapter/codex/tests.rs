@@ -169,10 +169,14 @@ impl Spawner for FakeCodex {
                                         "reason": "write outside the workspace", "grantRoot": "/etc"}})).await;
                             } else if let Some(script) = text.strip_prefix("play ") {
                                 // `play {"frames": [...], "on_answer": {"<id>": [...]}}`: these
-                                // frames now, those once request <id> is answered.
+                                // frames now, those once request <id> is answered. A number
+                                // in `frames` is a wait in milliseconds.
                                 let script: Value = serde_json::from_str(script).unwrap();
                                 for f in script["frames"].as_array().unwrap() {
-                                    send(&mut out, f.clone()).await;
+                                    match f.as_u64() {
+                                        Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                                        None => send(&mut out, f.clone()).await,
+                                    }
                                 }
                                 if let Some(m) = script["on_answer"].as_object() {
                                     for (id, frames) in m {
@@ -523,6 +527,59 @@ async fn a_turn_streams_its_answer_plan_and_usage() {
     // The first turn sends no policy: the thread started in its mode.
     let turn = &fake.calls("turn/start")[0]["params"];
     assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
+    ad.kill().await.unwrap();
+}
+
+/// A reasoning's time runs from its item's start, or from its first summary delta when no start
+/// came; one without a summary leaves nothing to the next.
+#[tokio::test]
+async fn a_reasoning_is_timed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex::default();
+    let s = spec(dir.path());
+    let (mut ad, mut rx) = started(&fake, &s).await;
+    let item = |method: &str, id: &str| {
+        note(
+            method,
+            json!({"threadId": "th1", "turnId": "u1", "item": {"type": "reasoning", "id": id}}),
+        )
+    };
+    let delta = |id: &str, text: &str| {
+        note(
+            "item/reasoning/summaryTextDelta",
+            json!({"threadId": "th1", "turnId": "u1", "itemId": id, "delta": text}),
+        )
+    };
+    const WAIT: u64 = 500;
+    let frames = json!([
+        item("item/started", "r1"),
+        WAIT,
+        delta("r1", "Started."),
+        item("item/completed", "r1"),
+        item("item/started", "r2"),
+        item("item/completed", "r2"),
+        WAIT,
+        delta("r3", "Not started."),
+        item("item/completed", "r3"),
+        note(
+            "turn/completed",
+            json!({"threadId": "th1", "turn": {"id": "u1", "items": [], "status": "completed"}})
+        ),
+    ]);
+    ad.input(&input(&format!("play {}", json!({ "frames": frames }))))
+        .await
+        .unwrap();
+    let seen = until(&mut rx, |e| matches!(e, AdapterEvent::TurnEnded { .. })).await;
+    let thoughts: Vec<_> = kinds(&seen)
+        .into_iter()
+        .filter_map(|k| match k {
+            EventKind::AgentThinking { text, duration_ms } => {
+                Some((text.as_str(), duration_ms.unwrap() >= WAIT / 2))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thoughts, [("Started.", true), ("Not started.", false)]);
     ad.kill().await.unwrap();
 }
 

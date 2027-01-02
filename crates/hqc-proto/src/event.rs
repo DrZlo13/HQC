@@ -729,7 +729,11 @@ pub enum EventKind {
         approval_turn: bool,
     },
     #[serde(rename = "agent.thinking")]
-    AgentThinking { text: String },
+    AgentThinking {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
     #[serde(rename = "tool.call")]
     ToolCall {
         call_id: String,
@@ -1520,6 +1524,26 @@ mod tests {
             EventKind::CardState { .. } => "card.state",
             EventKind::Unknown { .. } => return None,
         })
+    }
+
+    /// A thinking's time round-trips; without it the field is absent.
+    #[test]
+    fn agent_thinking_duration_roundtrips_and_is_absent_without_one() {
+        let mut wire: Value =
+            serde_json::from_str(include_str!("../examples/wire/event.agent.thinking.json"))
+                .unwrap();
+        for ms in [Some(12400), None] {
+            let e: Event = serde_json::from_value(wire.clone()).unwrap();
+            let EventKind::AgentThinking { duration_ms, .. } = e.kind else {
+                panic!("not agent.thinking: {:?}", e.kind);
+            };
+            assert_eq!(duration_ms, ms);
+            assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+            wire["payload"]
+                .as_object_mut()
+                .unwrap()
+                .remove("duration_ms");
+        }
     }
 
     /// T26: a denial with the user's text; without `message` the field is absent.

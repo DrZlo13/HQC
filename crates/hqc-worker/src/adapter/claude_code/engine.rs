@@ -2648,7 +2648,11 @@ impl Core {
                     }
                     out.extend(self.flush(false));
                     self.live_thinking = false;
-                    out.push(self.emit(id, EventKind::AgentThinking { text: text(t) }));
+                    let thought = EventKind::AgentThinking {
+                        text: text(t),
+                        duration_ms: v["thinking_duration_ms"].as_u64(),
+                    };
+                    out.push(self.emit(id, thought));
                 }
                 _ => {}
             }

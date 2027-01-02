@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.412, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.413, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4599,10 +4599,10 @@ images load: only a scroll up lets go of the bottom, and a move up while the fee
 changed is the browser's, not a scroll up (since 0.164), unless it comes in the user's own scroll
 up (since 0.198). A block the user opens while the feed follows its bottom (a thinking, a group of
 calls or one of its calls, a subagent's card, the fold of a line: a background task, a compaction's
-summary; a request's details; since 0.379 a Markdown file's card, when its text has come) keeps its
-head on screen: where following the bottom would take the
-head above the window's top, the feed stops with the head 8 px below it and lets go of the bottom,
-as a scroll up does; else it follows the bottom still. It sets that position also within 400 ms of
+summary; a request's details; since 0.379 a Markdown file's card, when its text has come; since
+0.413 a diagram or its source, by the switch) keeps its head on screen: where following the bottom
+would take the head above the window's top, the feed stops with the head 8 px below it and lets go
+of the bottom, as a scroll up does; else it follows the bottom still. It sets that position also within 400 ms of
 a tap, which counts as the user's scroll but ends it (since 0.276). The user's own
 scroll of the feed is a wheel or trackpad, a finger, or the main button pressed on the feed's own
 element (its scrollbar, its padding and the margins beside the column) while they are down, or a
@@ -4900,6 +4900,25 @@ too opens the file of this Mac, as ⌘-click does), any other failure "Open fail
 nothing changes. Paths in prose and in code blocks stay text. A link of any other scheme than
 http, https and mailto (`javascript:`, `data:`, …) is its text alone, never its URL and never an
 `href`.
+Diagrams (since 0.413): a code block marked `mermaid`, wherever the client draws Markdown, shows
+the diagram it describes in place of its source. The block keeps its bar (`mermaid`, Copy, which
+copies the source) with a switch beside Copy, "Code" or "Diagram", between the two. The block is
+the source alone while its message is being written, while the renderer and the diagram's type
+load (a file each, on the first use) or when they did not, and when the diagram cannot be drawn,
+then with why under it as plain text: a source over 50,000 characters or 500 blank lines, a
+flowchart of over 500 edges and a drawing of over 500,000 characters are refused too.
+The diagram is centred, at its own size; one wider than the block is shrunk to it, but not under
+70 % of its size, and then scrolls inside the block. It is laid out for the block's width as it is
+when drawn (on a phone a wide flowchart may turn vertical) and is not drawn again on a resize. Its
+colors are the theme's and the project's, drawn again when either changes, its font the system's.
+The client's renderer (pele) makes SVG, shown as an `<img>` of a `data:` URL: nothing of it is
+parsed into the page, it runs no script and loads nothing, and it has no links and no images. In a
+chat a press on it opens it in the viewer images open in (§12), named "Diagram", with its zoom and
+Draw; its Download saves `diagram.svg`; elsewhere, also in a Markdown file the viewer shows, it is
+an image alone. The source stays in the block under the diagram, hidden: a reaction's place counts
+its letters and digits as before, and a quote of a selection that runs across the diagram does not
+hold it, nor why a diagram cannot be drawn; a jump to a quote or a reaction whose text is in a
+hidden source marks the block it is in.
 `permission_mode` and `effective_permission_mode` (since 0.42, T38): §3 Session; absent —
 null. The client shows the mode in the chat header as a round pill beside the state:
 `effective_permission_mode`, else `permission_mode`; "Auto" and (since 0.129) "Allow all" in
@@ -12289,6 +12308,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.412 → 0.413 (Mermaid diagrams in Markdown)
+Owner's request (backlog, from T3 Code and Orca): a `mermaid` code block was its source alone. §6: it
+is drawn as its diagram, by pele, loaded on the first one, with a switch to the source; a press opens
+it in the viewer (§12), which shows an image that is no artifact too. Client only: no protocol, hub or
+worker change, no migration.
+
 ### 0.411 → 0.412 (links in the owner's messages)
 Owner's request (backlog, from the Claude app's Code tab): an address in his own message could only
 be copied, and "#123" was text. §6: both are links, the number into the repository of the session's

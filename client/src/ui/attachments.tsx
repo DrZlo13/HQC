@@ -19,18 +19,23 @@ import { IconChevron, IconCross, IconDownload, IconPencil } from './icons';
 import { Loading } from './Loading';
 import { listenForImageGestures, listenForTrackpadPinch } from './viewergesture';
 import { CodeBlock, Markdown } from './Markdown';
+import { OpenDiagram } from './Mermaid';
 import { ownMarks, takesReactions } from './reactions';
 import type { ChatActions } from './cards';
 
-/** What the viewer over the chat shows: an image, or a text rendered as Markdown. */
-export interface ViewedArtifact {
-  id: string;
-  /** Absent: the viewer takes it from the artifact's metadata. */
-  name?: string;
-  kind: 'image' | 'markdown';
-  /** The images the viewer turns through, in order, this one among them. */
-  gallery?: string[];
-}
+/** What the viewer over the chat shows: an artifact, an image or a text rendered as Markdown; or
+ *  an image that is no artifact, by its `data:` URL (a diagram of a message). */
+export type ViewedArtifact =
+  | {
+      id: string;
+      /** Absent: the viewer takes it from the artifact's metadata. */
+      name?: string;
+      kind: 'image' | 'markdown';
+      /** The images the viewer turns through, in order, this one among them. */
+      gallery?: string[];
+      src?: undefined;
+    }
+  | { src: string; name: string; kind: 'image'; id?: undefined; gallery?: undefined };
 
 export interface AttachmentActions {
   /** Absent: the card shows only what the event says and an "open" button. */
@@ -583,18 +588,18 @@ function ImageThumb({ id, gallery, store, actions }: { id: string; gallery: stri
   );
 }
 
-/** The viewer over the chat (SPEC §12): an image fitted to the window, never enlarged past its own
- *  size, or a Markdown text rendered as the feed renders the agent's messages. It closes on
- *  its button, Escape and a click outside it, on a phone an image also on a swipe down; a pinch
- *  zooms the image alone (viewergesture.ts). With a `gallery` of several images its
- *  side buttons and the left and right arrows turn to the one before or after (`onTurn`), with no
+/** The viewer over the chat (SPEC §12): an image (of an artifact, or by its `src`) fitted to the
+ *  window, never enlarged past its own size, or a Markdown text rendered as the feed renders the
+ *  agent's messages. It closes on its button, Escape and a click outside it, on a phone an image
+ *  also on a swipe down; a pinch zooms the image alone (viewergesture.ts). With a `gallery` of
+ *  several images its side buttons and the left and right arrows turn to the one before or after (`onTurn`), with no
  *  wrapping round. While it is open no key reaches the chat behind it (the request card takes
  *  Enter and Escape on `document`). With `onDrawn` an image can be drawn over (`DrawView`, which
  *  takes the viewer's place). */
 export function ArtifactViewer(props: ViewerProps) {
   // The image being drawn over, as it was shown.
-  const [drawing, setDrawing] = useState<{ id: string; src: string; name: string } | null>(null);
-  if (drawing?.id === props.id && props.onDrawn) {
+  const [drawing, setDrawing] = useState<{ of: string; src: string; name: string } | null>(null);
+  if (drawing?.of === (props.id ?? props.src) && props.onDrawn) {
     return (
       <DrawView src={drawing.src} name={drawing.name} phone={props.phone} done="Attach" onDone={props.onDrawn} onClose={() => setDrawing(null)} />
     );
@@ -615,6 +620,7 @@ type ViewerProps = ViewedArtifact & {
 
 function ViewerPanel({
   id,
+  src,
   name,
   kind,
   gallery,
@@ -625,9 +631,11 @@ function ViewerPanel({
   onTurn,
   onDrawn,
   onDraw,
-}: ViewerProps & { onDraw(image: { id: string; src: string; name: string }): void }) {
+}: ViewerProps & { onDraw(image: { of: string; src: string; name: string }): void }) {
+  // What tells one shown thing from another.
+  const of = id ?? src;
   // The image on screen, once it has loaded.
-  const [shown, setShown] = useState<{ id: string; src: string } | null>(null);
+  const [shown, setShown] = useState<{ of: string; src: string } | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const scrim = useRef<HTMLDivElement>(null);
   // The gesture listener closes with the callback of the latest render.
@@ -640,7 +648,7 @@ function ViewerPanel({
   const [lookFailed, setLookFailed] = useState(false);
   const again = useRetry(store, lookFailed);
   useEffect(() => {
-    if (name !== undefined) return;
+    if (name !== undefined || id === undefined) return;
     let live = true;
     store.meta(id).then(
       (m) => {
@@ -654,9 +662,9 @@ function ViewerPanel({
       live = false;
     };
   }, [store, id, name, again]);
-  const shownName = name ?? (looked?.id === id ? looked.name : '');
+  const shownName = name ?? (looked && looked.id === id ? looked.name : '');
   const turns = !!gallery && gallery.length > 1;
-  const at = gallery?.indexOf(id) ?? -1;
+  const at = gallery?.indexOf(of) ?? -1;
   const before = turns ? gallery[at - 1] : undefined;
   const after = turns ? gallery[at + 1] : undefined;
   const turn = (to: string | undefined) => to !== undefined && onTurn?.(to);
@@ -690,14 +698,14 @@ function ViewerPanel({
   useEffect(() => {
     if (!phone || kind !== 'image' || !scrim.current || !body.current) return;
     return listenForImageGestures(scrim.current, body.current, () => onCloseRef.current());
-  }, [phone, kind, id]);
+  }, [phone, kind, of]);
   useEffect(() => {
     // `phone` is a narrow window, on a computer too. On an iPhone WebKit sends its gesture events
     // for two fingers on the screen as well, whose pinch is the one above.
     if (phone && matchMedia('(pointer: coarse)').matches) return;
     if (kind !== 'image' || !scrim.current || !body.current) return;
     return listenForTrackpadPinch(scrim.current, body.current);
-  }, [phone, kind, id]);
+  }, [phone, kind, of]);
   return (
     <div
       ref={scrim}
@@ -714,8 +722,8 @@ function ViewerPanel({
             <button
               type="button"
               class="btn btn-small btn-ghost"
-              disabled={shown?.id !== id}
-              onClick={() => shown && onDraw({ id, src: shown.src, name: shownName })}
+              disabled={shown?.of !== of}
+              onClick={() => shown && onDraw({ of, src: shown.src, name: shownName })}
             >
               <IconPencil size={12} />
               Draw
@@ -731,7 +739,13 @@ function ViewerPanel({
           </button>
         </header>
         <div class="viewer-body" ref={body} tabIndex={-1}>
-          {kind === 'image' ? <ViewerImage key={id} id={id} name={shownName} store={store} onLoad={(src) => setShown({ id, src })} /> : <ViewerMarkdown id={id} store={store} />}
+          {src !== undefined ? (
+            <img key={src} src={src} alt={shownName} onLoad={() => setShown({ of, src })} />
+          ) : kind === 'image' ? (
+            <ViewerImage key={id} id={id} name={shownName} store={store} onLoad={(loaded) => setShown({ of, src: loaded })} />
+          ) : (
+            <ViewerMarkdown id={id} store={store} />
+          )}
         </div>
       </section>
       {turns && (
@@ -795,7 +809,13 @@ function OpenText({ doc, ...markdown }: { doc: OpenedText; file: string } & Omit
 }
 
 function ViewerMarkdown({ id, store }: { id: string; store: ArtifactStore }) {
-  return <OpenText doc={useOpenText(store, id, true)} file={id} />;
+  const doc = useOpenText(store, id, true);
+  return (
+    // The viewer shows one thing: a diagram opened in it would take the file's place.
+    <OpenDiagram.Provider value={undefined}>
+      <OpenText doc={doc} file={id} />
+    </OpenDiagram.Provider>
+  );
 }
 
 function DiffView({ id, name, store, actions }: { id: string; name: string; store: ArtifactStore; actions: AttachmentActions }) {

@@ -108,6 +108,7 @@ import {
 } from './labels';
 import { activityOf, stats, Stats } from './LiveSubagents';
 import { ChipsLine, CodeBlock, CopyButton, Markdown, markChips, markdownLine, markPlainRun, markPlain, Plain, safeHref, type TextMark } from './Markdown';
+import { Writing } from './Mermaid';
 import { SharedSecretCard } from './secrets';
 import { ApproverLink, asker, CallArgs, ChangeCounts, isSecretRequest, PermissionBlock } from './permission';
 import { QUOTE_LINE, selectionIn, withoutQuoteLines } from './selection';
@@ -1745,7 +1746,9 @@ export function StreamingMessage({ text }: { text: string }) {
   return (
     <article class="msg-agent msg-streaming" aria-live="polite">
       {/* The cursor is drawn by CSS after the last block. */}
-      <Markdown class="text" text={text} />
+      <Writing.Provider value={true}>
+        <Markdown class="text" text={text} />
+      </Writing.Provider>
     </article>
   );
 }

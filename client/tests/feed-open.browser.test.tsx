@@ -11,6 +11,7 @@ import { act } from 'preact/test-utils';
 import { memoryArtifactCache } from '../src/artifactcache';
 import { parseEvent, type HqcEvent } from '../src/proto';
 import { applyLook, applyTheme } from '../src/theme';
+import { Markdown } from '../src/ui/Markdown';
 import type { SessionSubscriber } from '../src/ws';
 import { renderChat, setupChat } from './chat-harness';
 import '../src/styles.css';
@@ -108,6 +109,11 @@ const BLOCKS: { name: string; head: string; events: (seq: number, long: boolean)
     head: '.attachment-head',
     events: (_, long) => [['attachment', { artifact_id: long ? 'long' : 'short', kind: 'file', name: 'report.md' }]],
   },
+  {
+    name: "a diagram's source",
+    head: '.md-diagram-switch',
+    events: (_, long) => [['agent.message', { text: `\`\`\`mermaid\nflowchart LR\n  A --> B\n${long ? '  %% a note on the nets\n'.repeat(200) : ''}\`\`\``, final: false }]],
+  },
 ];
 
 /** The files' texts, by id. They come well after the frame that lays out the card opened by a
@@ -121,6 +127,12 @@ let main: HTMLElement | undefined;
 beforeAll(async () => {
   applyTheme(document.documentElement, 'teal', 'warm');
   await Promise.all(['400', '500', '600'].map((w) => document.fonts.load(`${w} 16px Inter`, 'Aя')));
+  // The renderer of diagrams is loaded, as after the first one.
+  const first = document.body.appendChild(document.createElement('div'));
+  render(<Markdown text={'```mermaid\nflowchart LR\n  A --> B\n```'} />, first);
+  await vi.waitFor(() => expect(first.querySelector('.md-diagram')).not.toBeNull(), { timeout: 10_000 });
+  render(null, first);
+  first.remove();
 });
 
 afterEach(() => {
@@ -231,4 +243,23 @@ for (const width of [1280, 390])
         expect(below(feed)).toBeLessThan(2);
       });
     }
+
+    it('a tall diagram shown again in place of its source at the bottom stops with its head at the top', async () => {
+      const history = earlier();
+      const chain = Array.from({ length: 30 }, (_, i) => `N${i}`).join(' --> ');
+      history.push(event(history.length + 1, 'agent.message', { text: `\`\`\`mermaid\nflowchart TD\n  ${chain}\n\`\`\``, final: true }));
+      const feed = await open(history, width);
+      const head = feed.querySelector<HTMLElement>('.md-diagram-switch')!;
+      // Above the window: the owner scrolls up to it.
+      feed.scrollTop += head.getBoundingClientRect().top - feed.getBoundingClientRect().top - 200;
+      await frames();
+      await act(async () => head.click());
+      await frames();
+      expect(below(feed), 'the source is at the bottom').toBeLessThan(2);
+      await act(async () => head.click());
+      await frames();
+      expect(feed.querySelector('.md-diagram'), 'the diagram').not.toBeNull();
+      expect(Math.abs(head.getBoundingClientRect().top - feed.getBoundingClientRect().top - 8), 'its head 8 px below the top').toBeLessThan(1.5);
+      expect(below(feed)).toBeGreaterThan(80);
+    });
   });

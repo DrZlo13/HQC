@@ -272,7 +272,9 @@ function quoteRange(block: HTMLElement, keys: QuoteKeys, seq?: number): Range | 
     roots = [...block.querySelectorAll<HTMLElement>(text)].filter((r) => r.dataset.rxFile === keys.file);
     if (!roots.length) return undefined;
   }
-  const skip = keys.piece ? KEY_LEFT_OUT : `${LEFT_OUT}, .msg-quote`;
+  // The source under a diagram is hidden: a quote is not looked for in it, a reaction's piece
+  // counts its letters and is not shown in it.
+  const skip = keys.piece ? KEY_LEFT_OUT : `${LEFT_OUT}, .msg-quote, [hidden]`;
   // The texts the key is looked for in, and their letters and digits as one run, as
   // `reactionTarget` counts them.
   const texts = roots.map((r) => keyedText(r, (n) => n.matches(skip)));
@@ -291,6 +293,7 @@ function quoteRange(block: HTMLElement, keys: QuoteKeys, seq?: number): Range | 
   if (!found.length) return undefined;
   const [i, end] = found[0];
   const last = chars[end - 1];
+  if (chars[i].node.parentElement?.closest('[hidden]')) return undefined;
   const range = block.ownerDocument.createRange();
   range.setStart(chars[i].node, chars[i].at);
   range.setEnd(last.node, last.at + last.len);

@@ -273,6 +273,7 @@ impl Harness {
                 quiet: false,
                 moved: false,
                 answers_question: false,
+                after_turn: false,
             })
             .await
             .unwrap();
@@ -1997,6 +1998,7 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -2040,6 +2042,7 @@ async fn stop_interrupts_then_falls_back_to_sigint() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .is_err());
@@ -2078,6 +2081,7 @@ async fn stop_escalates_to_sigterm_when_sigint_does_not_end_the_turn() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -2160,6 +2164,7 @@ fn another_input(h: &Harness, event_id: Uuid) -> SessionInput {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     }
 }
 
@@ -2367,6 +2372,7 @@ async fn start_the_turn(h: &mut Harness) {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -4019,6 +4025,7 @@ fn deny_is_the_tabs_no() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     });
     core.on_line(&can_use_tool_line(&fx, "r1", None));
     let w = writes(&core.answer_approval("r1", "deny", None).unwrap());
@@ -4921,6 +4928,7 @@ async fn image_attachments_are_image_blocks() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     };
     let a = core.input_with_images(&input, images);
     assert!(
@@ -4954,6 +4962,7 @@ fn held_text_is_not_final_before_a_tool_call() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     });
     core.on_line(&echo(&Uuid::new_v4().to_string(), "x"));
     let u1 = Uuid::new_v4();
@@ -5013,6 +5022,7 @@ fn nul_never_reaches_an_event() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     });
     let lines = [
         json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta",
@@ -5266,6 +5276,7 @@ async fn takeover_records_are_registered_as_own() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     })
     .await
     .unwrap();
@@ -6885,6 +6896,7 @@ fn written(core: &mut Core, sid: Uuid, text: &str) -> Uuid {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     });
     input
 }
@@ -9197,6 +9209,7 @@ fn a_goal_behind_a_dropped_text_is_still_sent() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     };
     assert_eq!(goal_shape(core.input(&input)), ["goal:met"]);
     assert!(core.on_exit().is_empty(), "nothing left behind");
@@ -9275,6 +9288,7 @@ fn user_input(sid: Uuid, text: &str) -> SessionInput {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     }
 }
 
@@ -9376,6 +9390,7 @@ fn trace(actions: &[Action], names: &[(Uuid, &str)]) -> Vec<String> {
 fn owner_input(sid: Uuid, text: &str) -> SessionInput {
     SessionInput {
         answers_question: true,
+        after_turn: false,
         ..user_input(sid, text)
     }
 }
@@ -11548,6 +11563,7 @@ async fn task_lists_after_input(
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     })
     .await
     .unwrap();
@@ -13769,6 +13785,7 @@ async fn after_clear_the_process_writes_the_new_transcript() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     };
     a.input(&input("x")).await.unwrap();
     let mut titles = Vec::new();
@@ -13865,6 +13882,7 @@ async fn a_cleared_folder_is_marked_until_init() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     })
     .await
     .unwrap();
@@ -14075,6 +14093,7 @@ async fn a_title_written_during_a_turn_is_reported_before_its_end() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();

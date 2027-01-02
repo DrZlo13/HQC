@@ -188,6 +188,7 @@ async fn live_repo_settings_ignored() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -347,6 +348,7 @@ async fn live_environment_ssh() {
                     quiet: false,
                     moved: false,
                     answers_question: false,
+                    after_turn: false,
                 })
                 .await
                 .unwrap();
@@ -593,6 +595,7 @@ async fn live_environment_ssh_keys() {
                     quiet: false,
                     moved: false,
                     answers_question: false,
+                    after_turn: false,
                 })
                 .await
                 .unwrap();
@@ -755,6 +758,7 @@ async fn live_folder_rules() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -886,6 +890,7 @@ async fn live_permission_mode_switch() {
                 quiet: false,
                 moved: false,
                 answers_question: false,
+                after_turn: false,
             })
             .await
             .unwrap();
@@ -1052,6 +1057,7 @@ async fn live_bash_turn_with_approval() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -1315,6 +1321,7 @@ async fn live_permission_policy() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -1466,6 +1473,7 @@ async fn live_ai_title() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();
@@ -1665,6 +1673,7 @@ async fn live_input_joins_turn() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     };
     let first = Uuid::now_v7();
     adapter
@@ -1832,6 +1841,7 @@ async fn live_move_resumes_in_the_new_folder() {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     };
     let (tx, mut rx) = mpsc::channel(4096);
     let mut adapter = factory.create(&spec, tx);
@@ -1988,6 +1998,7 @@ async fn live_hub_skill() {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         })
         .await
         .unwrap();

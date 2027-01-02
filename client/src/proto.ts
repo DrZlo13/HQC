@@ -211,6 +211,9 @@ export interface UserMessage {
   /** The text is a reaction to a piece of an agent's text (SPEC 0.303); absent on any other
    *  message, and when the field is not one this build knows. */
   reaction?: Reaction;
+  /** The owner asked for it after the turn that runs: the agent gets it as a turn of its own
+   *  once that turn is over (SPEC §17.2). Absent = false. */
+  after_turn?: boolean;
 }
 export interface AgentDelta {
   text: string;
@@ -941,6 +944,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     human: optBool(p, 'human'),
     joined_after: optNum(p, 'joined_after'),
     reaction: reactionOf(p.reaction),
+    after_turn: optBool(p, 'after_turn'),
   }),
   'agent.delta': (p) => ({ text: str(p, 'text'), reset: optBool(p, 'reset'), thinking: optBool(p, 'thinking') }),
   'subagents.live': (p) => ({

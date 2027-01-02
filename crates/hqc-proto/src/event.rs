@@ -767,6 +767,10 @@ pub enum EventKind {
         /// and stores it with the owner's input (SPEC §6). Absent on any other message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reaction: Option<Reaction>,
+        /// The owner asked for it after the turn that runs: the agent gets it as a turn of its
+        /// own once that turn is over. Set by the hub; absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        after_turn: bool,
     },
     /// Transport only, never stored (SPEC §4, §5.2).
     #[serde(rename = "agent.delta")]

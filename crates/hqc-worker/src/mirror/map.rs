@@ -503,6 +503,7 @@ fn user_message(t: &str) -> EventKind {
     EventKind::UserMessage {
         human: false,
         reaction: None,
+        after_turn: false,
         joined_after: None,
         text: text(t),
         artifact_ids: vec![],

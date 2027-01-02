@@ -6,7 +6,7 @@ import { appArtifacts, formatSize } from '../artifacts';
 import { copyText } from '../clipboard';
 import { homeScreenApp, saveLink, shareFile } from '../download';
 import { HEIC_NAME, dataUrl, heicToJpeg } from '../heic';
-import { keyMatches, withKey, type Key } from '../keys';
+import { keyMatches, onMac, withKey, type Key } from '../keys';
 import { onBack } from '../nav';
 import { PERMISSION_MODES, type AgentOption, type EventOf, type HqcEvent, type ModelProvider, type PermissionMode, type SessionInfo, type SessionState, type SlashCommand, type VoiceInput } from '../proto';
 import { sideQuestionOf, type OutgoingFile } from '../session';
@@ -199,9 +199,13 @@ export function Chat({
   // The state comes over the socket, late after an answer of this client: the request is
   // closed already, and the agent is not waiting for it.
   const answeredState = state === 'waiting' && t.answeredLocally() && t.openRequests().length === 0 ? 'running' : state;
+  // A turn runs, also while it waits for an answer of the user.
+  const turnRuns = answeredState === 'running' || answeredState === 'waiting';
   // A room's agents: their chats stay open while the room's is, for the running command each one's
   // activity line names.
   const room = info?.room_mode;
+  // A message can be sent for after the turn (Ctrl+Enter); a room's goes to its agents as posts.
+  const holdsAfterTurn = !room && app.holdsAfterTurn(info?.worker_id);
   // It has no pills of its own: its mode stands in the meta row after the folder (on a phone,
   // after the state), and its agents' sessions go under the line.
   const members = room ? app.roomMembers(sessionId) : [];
@@ -408,6 +412,7 @@ export function Chat({
       }
       if (awaitsFile.current) grow((n) => n + 1);
     },
+    turnRuns,
     // Only while a turn runs: with none there is nothing to take the message into.
     sendNow:
       !system && !room && !info?.archived && state !== 'locked_vscode' && answeredState === 'running'
@@ -1868,7 +1873,12 @@ export function Chat({
               onFiles={addFiles}
               onRemove={(i) => setFiles((cur) => cur.filter((_, j) => j !== i))}
               onDraw={setMarking}
-              onSend={(text) => {
+              placeholder={
+                holdsAfterTurn && turnRuns && !phone && !coarse
+                  ? `Message · Enter to send, ${onMac() ? '⌘' : 'Ctrl'}+Enter to send after this turn`
+                  : undefined
+              }
+              onSend={(text, afterTurn) => {
                 stick.current = true;
                 clearNews();
                 // Files cannot go with a side question: such a text goes as any message.
@@ -1880,7 +1890,8 @@ export function Chat({
                     throw e;
                   });
                 }
-                chat.send(text, files);
+                if (afterTurn && holdsAfterTurn) chat.send(text, files, undefined, true);
+                else chat.send(text, files);
                 setFiles([]);
               }}
               onCompactSend={
@@ -2860,8 +2871,9 @@ export function Composer({
   onNotice,
 }: {
   /** What is sent. A promise it returns that is rejected puts the text back into the field (a
-   *  side question the hub refused). */
-  onSend: (text: string) => void | Promise<unknown>;
+   *  side question the hub refused). `afterTurn`: sent with Ctrl+Enter or ⌘Enter, which asks
+   *  for the message after the running turn. */
+  onSend: (text: string, afterTurn?: boolean) => void | Promise<unknown>;
   placeholder?: string;
   phone?: boolean;
   /** The runtime's slash commands: `/` at the start of the text opens a list of them. */
@@ -3212,11 +3224,12 @@ export function Composer({
     setClosedAt(null);
     area.current?.focus();
   };
-  /** `pressed`: sent by the Send button, not by Enter. `compact`: by Compact and send. */
-  const submit = (pressed = false, compact = false) => {
+  /** `pressed`: sent by the Send button, not by Enter. `compact`: by Compact and send.
+   *  `afterTurn`: by Ctrl+Enter or ⌘Enter. */
+  const submit = (pressed = false, compact = false, afterTurn = false) => {
     if (!canSend) return;
     if (secret.open) {
-      void sendSecret(pressed);
+      void sendSecret(pressed, afterTurn);
       return;
     }
     const d = dictation.current;
@@ -3231,24 +3244,24 @@ export function Composer({
       }
       d.stop();
     }
-    deliver(text, pressed, compact);
+    deliver(text, pressed, compact, afterTurn);
   };
   /** Gives the secret, then sends the text with the note of it after: the note stands where the
    *  text ends, on its line. A refused secret stays in the key mode, with its error. */
-  const sendSecret = async (pressed: boolean) => {
+  const sendSecret = async (pressed: boolean, afterTurn: boolean) => {
     refocus.current = !(phone && pressed);
     const note = await secret.give();
     if (note === null) {
       refocus.current = false;
       return;
     }
-    deliver(`${text.trimEnd()}${text.trim() ? ' ' : ''}${note}`, pressed);
+    deliver(`${text.trimEnd()}${text.trim() ? ' ' : ''}${note}`, pressed, false, afterTurn);
   };
   /** Sends `all`, the field's text. */
-  const deliver = (all: string, pressed = false, compact = false) => {
+  const deliver = (all: string, pressed = false, compact = false, afterTurn = false) => {
     const sent = all.trim();
     walk.current = null;
-    const refused = compact ? onCompactSend?.(sent) : onSend(sent);
+    const refused = compact ? onCompactSend?.(sent) : afterTurn ? onSend(sent, true) : onSend(sent);
     setText('');
     // A phone's Send takes the focus from the field, and the keyboard goes down to show the
     // chat; Enter, and Send on a computer, leave the caret for the next message.
@@ -3506,10 +3519,11 @@ export function Composer({
             return;
           }
         }
-        // On a phone Enter is a newline; on desktop Enter sends, Shift+Enter is a newline.
+        // On a phone Enter is a newline; on desktop Enter sends, Shift+Enter is a newline, and
+        // Ctrl+Enter or ⌘Enter sends for after the turn.
         if (e.key === 'Enter' && !e.shiftKey && !coarse && !e.isComposing) {
           e.preventDefault();
-          submit();
+          submit(false, false, e.ctrlKey || e.metaKey);
         }
       }}
     />
@@ -3542,7 +3556,7 @@ export function Composer({
   const keyBox = secret.open && (
     <div key="draft" class="composer-draft">
       {text && <span class="composer-draft-text">{text}</span>}
-      <KeyControl mode={secret} onEnter={() => submit()} />
+      <KeyControl mode={secret} onEnter={(afterTurn) => submit(false, false, afterTurn)} />
     </div>
   );
   return (

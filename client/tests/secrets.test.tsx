@@ -271,6 +271,18 @@ describe('the composer’s key mode', () => {
     expect(sent).toHaveBeenCalledWith(NOTE, []);
   });
 
+  it('Ctrl+Enter gives and sends for after the turn', async () => {
+    const { app, send: sent } = setup();
+    app.afterTurnWorkers = new Set(['wk1']);
+    await mount(app);
+    await act(async () => keyButton().click());
+    const value = $<HTMLInputElement>('.secret-value')!;
+    await typeInto(value, PASSWORD);
+    await press(value, 'Enter', { ctrlKey: true });
+    await flush();
+    expect(sent).toHaveBeenCalledWith(NOTE, [], undefined, true);
+  });
+
   it('leaves on Esc or on the key, wipes what was typed and keeps the draft', async () => {
     const { app, api } = setup();
     await mount(app);

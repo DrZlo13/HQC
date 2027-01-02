@@ -1585,6 +1585,9 @@ pub struct InputRequest {
     /// and stores it in the `user.message` payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<crate::event::Reaction>,
+    /// The message waits for the end of the running turn and then runs as a turn of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_turn: bool,
 }
 
 /// `POST /api/sessions/{id}/side_question` (SPEC 0.232); the reply is an [`InputResponse`] with

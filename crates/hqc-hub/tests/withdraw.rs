@@ -778,3 +778,60 @@ async fn kick_sends_no_input_withdrawn_while_it_marks_it_handed() {
     w.expect_silence(Duration::from_millis(300)).await;
     hub.finish().await;
 }
+
+/// A message for after the turn is refused where the session's worker does not hold one; where
+/// it does, `after_turn` is in the stored event and in the frame, on that message alone.
+#[tokio::test]
+async fn a_message_for_after_the_turn_needs_a_worker_that_holds_it() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("After").await;
+    ack_start(&mut w, &sid).await;
+    let input = format!("/api/sessions/{sid}/input");
+
+    let (s, r) = hub
+        .post(&input, json!({"text": "next", "after_turn": true}))
+        .await;
+    assert_eq!(
+        (s, r["error"].as_str()),
+        (409, Some("no_after_turn")),
+        "{r}"
+    );
+    assert!(shown(&hub, &sid).await.is_empty());
+    w.close().await;
+
+    let mut w = FakeWorker::connect(&hub, &token)
+        .await
+        .expect("worker connect");
+    w.hello_with(
+        WS_PATH,
+        uuid::Uuid::now_v7(),
+        json!({"capabilities": {"claude_code": {"version": "2.1.307"}, "after_turn": true}}),
+    )
+    .await;
+    let (s, r) = hub
+        .post(&input, json!({"text": "next", "after_turn": true}))
+        .await;
+    assert_eq!(s, 201, "{r}");
+    assert_eq!(r["event"]["payload"]["after_turn"], true);
+    ack_start(&mut w, &sid).await;
+    let frame = w.expect("session.input").await;
+    assert_eq!(frame["payload"]["after_turn"], true, "{frame}");
+
+    let plain = post_input(&hub, &sid, "now").await;
+    assert!(plain["payload"].get("after_turn").is_none(), "{plain}");
+    let frame = w.expect("session.input").await;
+    assert!(frame["payload"].get("after_turn").is_none(), "{frame}");
+
+    let (s, r) = hub
+        .post(
+            &input,
+            json!({"text": "x", "after_turn": true,
+                   "reaction": {"emoji": "👍", "meaning": "", "quiet": false, "seq": 1,
+                                "quote": "x", "at": 0, "len": 1}}),
+        )
+        .await;
+    assert_eq!(s, 400, "{r}");
+    hub.finish().await;
+}

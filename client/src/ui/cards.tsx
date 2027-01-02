@@ -238,6 +238,8 @@ export interface ChatActions {
   /** Sends that message into the running turn at once (SPEC 0.219; Claude Code moves the call
    *  the agent is in to the background); says a refusal itself. Absent unless a turn runs. */
   sendNow?(event: EventOf<'user.message'>): Promise<void>;
+  /** A turn of the session runs: a message that waits for its end says so. */
+  turnRuns?: boolean;
   /** Sends the owner's reaction to a piece of a text of the feed (SPEC 0.303); absent where there
    *  is no input (an agent's text then takes no selection for one). */
   react?(reaction: Reaction): void;
@@ -1408,7 +1410,9 @@ function UserMessage({ event, actions, queued }: { event: EventOf<'user.message'
         time={[
           event.payload.schedule_id && <span class="scheduled"> · scheduled</span>,
           event.payload.trigger_id && <span class="scheduled"> · trigger</span>,
-          d === 'pending' && <span class="delivery"> · {queued ? 'queued' : 'awaiting delivery'}</span>,
+          d === 'pending' && (
+            <span class="delivery"> · {event.payload.after_turn && actions.turnRuns ? 'after this turn' : queued ? 'queued' : 'awaiting delivery'}</span>
+          ),
           d === 'failed' && <span class="delivery delivery-failed"> · not delivered</span>,
           forking && (
             <span class="forking" role="status">

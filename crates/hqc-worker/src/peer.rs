@@ -169,6 +169,7 @@ mod tests {
             quiet: false,
             moved: false,
             answers_question: false,
+            after_turn: false,
         }
     }
 

@@ -390,6 +390,7 @@ fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInpu
         quiet: false,
         moved: payload.get("moved").is_some(),
         answers_question: false,
+        after_turn: payload.get("after_turn") == Some(&Value::Bool(true)),
         peer,
     };
     frame.human = payload.get("human") == Some(&Value::Bool(true))

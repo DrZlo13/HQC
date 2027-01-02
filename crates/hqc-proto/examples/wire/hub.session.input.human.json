@@ -8,6 +8,7 @@
     "artifact_ids": [],
     "peer_prefix": [],
     "human": true,
-    "answers_question": true
+    "answers_question": true,
+    "after_turn": true
   }
 }

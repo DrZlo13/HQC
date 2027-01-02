@@ -84,7 +84,7 @@ pub async fn side_question(
     )
     .await?;
     // The start goes first, the frame after it: the worker runs them in this order.
-    delivery::kick_for_side_question(&app, id).await;
+    delivery::kick_no_wait(&app, id).await;
     let sent = match s.worker_id.and_then(|w| app.workers.get(w)) {
         Some(conn) => {
             // Registered before it is sent: an `error` to it answers the question. A connection

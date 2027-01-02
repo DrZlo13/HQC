@@ -600,6 +600,7 @@ pub async fn delete_project(
         if let Some(conn) = app.workers.get(*worker_id) {
             conn.send(HubFrame::SessionKill {
                 session_id: *session_id,
+                forget: true,
             });
         }
         app.drop_live_agents(*session_id);
@@ -609,8 +610,10 @@ pub async fn delete_project(
         app.drop_activity(*session_id);
         app.set_agent_cwd(*session_id, None);
         app.set_agent_options(*session_id, vec![]);
-        // As for one session deleted: its text or thinking being written goes with it.
+        // As for one session deleted: its text or thinking being written goes with it, and so do
+        // the hub's sessions with its MCP servers.
         app.end_live_text(*session_id);
+        crate::mcp_servers::process_stopped(&app, *session_id);
         app.session_changed(*session_id);
     }
     for (worker_id, f) in cleanups {
@@ -1011,6 +1014,7 @@ pub async fn delete_workspace(
     Query(q): Query<DeleteWorkspaceQuery>,
 ) -> ApiResult<StatusCode> {
     let ws = workspace_for(&app, &user, id).await?;
+    crate::prepared::forget(&app, user.id).await?;
     let in_use = |n: i64| {
         ApiError::Conflict(
             "workspace_in_use",
@@ -1544,7 +1548,11 @@ pub async fn create_session(
                 "branch, base and existing_branch go with isolation: worktree".into(),
             ))
         }
-        None => new_session(&app, user.id, &project, &b, None, None).await?,
+        // The session prepared with these choices while the window was open, when there is one.
+        None => match crate::prepared::claim(&app, user.id, project.id, &b).await? {
+            Some(s) => s,
+            None => new_session(&app, user.id, &project, &b, None, None).await?,
+        },
         // SPEC 0.265: in a new ephemeral worktree, as `hqc_spawn` makes one (T47).
         Some("worktree") => crate::spawn::isolated_session(&app, user.id, project, b).await?,
         Some(i) => {
@@ -1587,6 +1595,9 @@ pub(crate) async fn new_idle_session(
     db::session(&app.db, id).await?.ok_or(ApiError::NotFound)
 }
 
+/// What [`session_place`] finds: the workspace, its worker, the `cwd` and the approver.
+pub(crate) type Place<'b> = (db::WorkspaceRow, db::WorkerRow, &'b str, Option<Uuid>);
+
 /// The workspace, worker and folder of a new session (SPEC §6, §13.4): a ready workspace of
 /// the project on a worker of `owner`, `cwd` a relative path inside it (`.` when absent); the
 /// model and the title checked too. A session with isolation (SPEC 0.265) is checked by it
@@ -1596,7 +1607,7 @@ pub(crate) async fn session_place<'b>(
     owner: Uuid,
     project: &db::ProjectRow,
     b: &'b CreateSessionRequest,
-) -> ApiResult<(db::WorkspaceRow, db::WorkerRow, &'b str, Option<Uuid>)> {
+) -> ApiResult<Place<'b>> {
     if let Some(m) = &b.model {
         check_model(m)?;
     }
@@ -1728,7 +1739,54 @@ async fn insert_session(
     member: Option<db::Member<'_>>,
     number: Option<i64>,
 ) -> ApiResult<Uuid> {
-    let (ws, worker, cwd, approver) = session_place(app, owner, project, b).await?;
+    let place = session_place(app, owner, project, b).await?;
+    let naming = number.map_or(db::Naming::Next, db::Naming::Number);
+    let stored = Stored::Session {
+        spawn,
+        member,
+        naming,
+    };
+    let id = store_session(app, owner, project, place, b, stored).await?;
+    announce_session(app, owner, id).await?;
+    Ok(id)
+}
+
+/// What [`store_session`] stores.
+pub(crate) enum Stored<'a> {
+    /// A session to be announced at once.
+    Session {
+        spawn: Option<db::Spawn>,
+        member: Option<db::Member<'a>>,
+        naming: db::Naming,
+    },
+    /// A hidden one ([`crate::prepared`]), announced by its claim.
+    Prepared,
+}
+
+/// The row of a new session at `place`, with its approver, provider and runtime: all that its
+/// first start carries. It becomes visible with [`announce_session`].
+pub(crate) async fn store_session(
+    app: &AppState,
+    owner: Uuid,
+    project: &db::ProjectRow,
+    (ws, worker, cwd, approver): Place<'_>,
+    b: &CreateSessionRequest,
+    stored: Stored<'_>,
+) -> ApiResult<Uuid> {
+    let (spawn, member, naming) = match stored {
+        Stored::Session {
+            spawn,
+            member,
+            naming,
+        } => (spawn, member, naming),
+        Stored::Prepared => (
+            None,
+            None,
+            db::Naming::Prepared {
+                provider_id: b.provider_id,
+            },
+        ),
+    };
     // No title: "Session N" (SPEC §3 Session), which the runtime's title may replace.
     let title = b.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let title = title.map(hqc_proto::replace_nul);
@@ -1752,7 +1810,7 @@ async fn insert_session(
         },
         spawn,
         member,
-        number,
+        naming,
     )
     .await?;
     // Before the first start, which carries it; the approver runs with the decider's tools from
@@ -1762,7 +1820,7 @@ async fn insert_session(
         app.session_changed(a);
         crate::approver::sync_decider(app, a).await;
     }
-    if b.provider_id.is_some() {
+    if b.provider_id.is_some() && !matches!(naming, db::Naming::Prepared { .. }) {
         // Before the first start, which carries it.
         db::set_session_provider(&app.db, id, b.provider_id).await?;
     }
@@ -1775,12 +1833,17 @@ async fn insert_session(
         }
         _ => {}
     }
+    Ok(id)
+}
+
+/// A stored session becomes visible: the owner's input time and its `system session_created`.
+pub(crate) async fn announce_session(app: &AppState, owner: Uuid, id: Uuid) -> ApiResult<()> {
     // A new session counts as the owner's input (SPEC §6), whoever asked for it: the summary its
     // `session_created` brings has the time.
     db::note_input(&app.db, owner, id).await?;
     let s = db::session(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     events::system(app, &s, "session_created", "Session created").await?;
-    Ok(id)
+    Ok(())
 }
 
 /// The longest system prompt of a room's agent, in bytes (SPEC §6).
@@ -2389,11 +2452,18 @@ pub async fn delete_session(
 }
 
 /// Session `s` killed on its worker, its files there cleaned up, and its row deleted.
-async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
+pub(crate) async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     let id = s.id;
     let cleanup = cleanup_frame(app, s).await?;
     let had_cards = crate::cards::session_deleted(app, s).await?;
-    send_to_worker(app, s, HubFrame::SessionKill { session_id: id });
+    send_to_worker(
+        app,
+        s,
+        HubFrame::SessionKill {
+            session_id: id,
+            forget: true,
+        },
+    );
     if let Some(f) = cleanup {
         send_to_worker(app, s, f);
     }
@@ -2413,6 +2483,8 @@ async fn remove_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     app.drop_activity(id);
     app.set_agent_cwd(id, None);
     app.set_agent_options(id, vec![]);
+    // The worker reports the end of a forgotten session's process no more.
+    crate::mcp_servers::process_stopped(app, id);
     // A text or thinking it was writing would otherwise stay in memory.
     app.end_live_text(id);
     app.session_changed(id);
@@ -3547,7 +3619,14 @@ async fn archive_session(app: &AppState, s: &SessionRow) -> ApiResult<()> {
     .bind(id)
     .execute(&app.db)
     .await?;
-    send_to_worker(app, s, HubFrame::SessionKill { session_id: id });
+    send_to_worker(
+        app,
+        s,
+        HubFrame::SessionKill {
+            session_id: id,
+            forget: false,
+        },
+    );
     if let Some(f) = cleanup_frame(app, s).await? {
         send_to_worker(app, s, f);
     }
@@ -4001,6 +4080,7 @@ async fn purge_worker(
             "revoke the worker before deleting it".into(),
         ));
     }
+    crate::prepared::forget(app, user.id).await?;
     match db::purge_worker(&app.db, id).await? {
         db::WorkerPurge::HasSessions(n) => Ok((
             StatusCode::CONFLICT,

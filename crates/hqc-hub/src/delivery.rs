@@ -39,12 +39,37 @@ pub async fn kick(app: &AppState, session_id: Uuid, force_start: bool) {
     }
 }
 
-/// [`kick`] with `force_start`, for a side question (SPEC 0.232): the `session.start` it sends
-/// carries `no_wait`, so a worker with no free slot does not queue the session.
-pub async fn kick_for_side_question(app: &AppState, session_id: Uuid) {
+/// [`kick`] with `force_start`, for a start nothing waits on (a side question, SPEC 0.232; a
+/// prepared session, §6): the `session.start` it sends carries `no_wait`, so a worker with no
+/// free slot does not queue the session.
+pub async fn kick_no_wait(app: &AppState, session_id: Uuid) {
     if let Err(e) = kick_inner(app, session_id, true, true).await {
         tracing::error!(%session_id, error = %e, "delivery failed");
     }
+}
+
+/// A `session.start` the worker took without starting the agent (`no_wait` with no free slot:
+/// it reports no process) is forgotten, so that the next [`kick`] with `force_start` starts it.
+pub async fn forget_untaken_start(app: &AppState, session_id: Uuid) -> anyhow::Result<()> {
+    let Some(conn) = db::session(&app.db, session_id)
+        .await?
+        .and_then(|s| s.worker_id)
+        .and_then(|w| app.workers.get(w))
+    else {
+        return Ok(());
+    };
+    let mut guard = conn.st.lock().await;
+    let Some(sc) = guard.sessions.get_mut(&session_id) else {
+        return Ok(());
+    };
+    // Read under the lock: the `session.state` of a process comes before the `ack` of its start.
+    let stopped = db::session(&app.db, session_id)
+        .await?
+        .is_some_and(|s| s.process_state == "stopped");
+    if sc.start == StartState::Started && stopped {
+        sc.start = StartState::NotStarted;
+    }
+    Ok(())
 }
 
 async fn kick_inner(
@@ -375,6 +400,22 @@ fn input_frame(session_id: Uuid, event_id: Uuid, payload: &Value) -> SessionInpu
 }
 
 async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionStart> {
+    let mut start = start_settings(app, s).await?;
+    // A fresh token per start: the agent's process and the worker's scripts of this session
+    // (SPEC 0.321) hold the latest one; the previous one is accepted until the next start.
+    start.session_token = new_secret("hqcs_");
+    db::set_session_token_hash(&app.db, s.id, &hash_secret(&start.session_token)).await?;
+    start.mode = if db::mark_start_sent(&app.db, s.id).await? {
+        StartMode::Resume
+    } else {
+        StartMode::New
+    };
+    Ok(start)
+}
+
+/// What the next `session.start` of `s` says, but for its mode and its token ([`build_start`]);
+/// read only.
+pub(crate) async fn start_settings(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionStart> {
     let ws = match s.workspace_id {
         Some(id) => db::workspace(&app.db, id).await?,
         None => None,
@@ -384,20 +425,11 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         Some(w) => db::workspace_rule_texts(&app.db, w.id).await?,
         None => vec![],
     };
-    // A fresh token per start: the agent's process and the worker's scripts of this session
-    // (SPEC 0.321) hold the latest one; the previous one is accepted until the next start.
-    let token = new_secret("hqcs_");
-    db::set_session_token_hash(&app.db, s.id, &hash_secret(&token)).await?;
-    let mode = if db::mark_start_sent(&app.db, s.id).await? {
-        StartMode::Resume
-    } else {
-        StartMode::New
-    };
     let hub_skills_go = s.runtime == "claude_code";
     let files = app.config.artifacts.file_limits();
     Ok(SessionStart {
         session_id: s.id,
-        mode,
+        mode: StartMode::New,
         runtime: serde_json::from_value(Value::String(s.runtime.clone()))
             .unwrap_or(Runtime::ClaudeCode),
         acp_agent: s.acp_agent.clone(),
@@ -411,7 +443,7 @@ async fn build_start(app: &AppState, s: &SessionRow) -> anyhow::Result<SessionSt
         // For workers before SPEC 0.337, which require both (§5.1).
         legacy_restricted: false,
         auto_approve: s.auto_approve,
-        session_token: token,
+        session_token: String::new(),
         legacy_owner_is_worker_owner: true,
         ask_timeout_s: app.config.timing.ask_timeout_s,
         max_artifact_bytes: Some(files.max_artifact_bytes),
@@ -501,6 +533,10 @@ pub async fn on_start_failed(
         let sc = st.sessions.entry(session_id).or_default();
         sc.start = StartState::NotStarted;
         sc.inflight.clear();
+    }
+    if Box::pin(crate::prepared::start_failed(app, session_id)).await? {
+        tracing::warn!(%session_id, code = %err.code, "prepared agent start failed");
+        return Ok(());
     }
     let n = db::bump_start_failures(&app.db, session_id).await?;
     tracing::warn!(%session_id, failures = n, code = %err.code, retryable = err.retryable, "agent start failed");

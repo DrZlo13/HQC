@@ -3,7 +3,7 @@
 // the list order (T50) of the projects that have been looked at, a session archived from the
 // list that has not gone to the hub yet, and the archived projects the project search finds.
 
-import { Api, ApiError, type AcpAgentInfo, type CodexInfo, type NewRoom, type NewSessionOptions, type NewWorktree, type ProviderFields, type PutSessionOrder, type SessionPatch } from './api';
+import { Api, ApiError, sessionBody, type AcpAgentInfo, type CodexInfo, type NewRoom, type NewSessionOptions, type NewWorktree, type ProviderFields, type PutSessionOrder, type SessionPatch } from './api';
 import type {
   ClarifyAction,
   ClarifyAnswer,
@@ -14,6 +14,7 @@ import type {
   ModelProvider,
   OpenRequest,
   PermissionMode,
+  PrepareSession,
   Project,
   ProjectColor,
   ProjectSort,
@@ -112,6 +113,8 @@ const DRAFTS_KEY = 'hqc.drafts';
 /** What is picked and typed on a request's card still open, by session and request, on this
  *  device: kept like the drafts. */
 const ANSWERS_KEY = 'hqc.answers';
+/** How long after the last change of a new session's choices its agent is started ahead. */
+const PREPARE_DELAY_MS = 300;
 
 /** What an open request's card holds, as the person has picked and typed it. */
 export interface AnswerDraft {
@@ -318,6 +321,15 @@ export class AppState {
   moving: { session: string; project?: string } | null = null;
   /** The new session open in the main column, one at a time; gone when it is left unsent. */
   newSession: NewSessionDraft | null = null;
+  /** The `prepare_session` last scheduled or sent, as JSON; `''` when none stands, `null` when
+   *  it must be worked out again. */
+  private preparedKey: string | null = '';
+  private prepareTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The creates of a first message on their way. */
+  private creating = 0;
+  /** A menu of the new session's window with a text field is open: what stands in it may be half
+   *  typed. */
+  private typingOptions = false;
   /** The view a phone's first screen shows, picked from its title's menu; kept while the page
    *  is open (a reload is back to Projects), not stored. */
   phoneView: PhoneView = 'projects';
@@ -434,7 +446,40 @@ export class AppState {
   }
 
   private changed(): void {
+    this.syncPrepared();
     for (const fn of this.listeners) fn();
+  }
+
+  /** The window's menu with a text field opened or closed. */
+  setTypingOptions(on: boolean): void {
+    this.typingOptions = on;
+    this.syncPrepared();
+  }
+
+  /** Keeps the hub's prepared session (SPEC §6) in step with the open new session's window. */
+  private syncPrepared(): void {
+    // A create takes the prepared session over: no `unprepare_session` may overtake it. And no
+    // agent is started on a half-typed folder or model name.
+    if (this.creating || this.typingOptions) return;
+    const want = this.preparation();
+    const key = want ? JSON.stringify(want) : '';
+    if (key === this.preparedKey) return;
+    this.preparedKey = key;
+    clearTimeout(this.prepareTimer);
+    if (want) this.prepareTimer = setTimeout(() => this.socket.prepare(want), PREPARE_DELAY_MS);
+    else this.socket.unprepare();
+  }
+
+  /** The `prepare_session` the open window asks for now: none without a window, once its session
+   *  is created, before its workspaces are loaded, or for choices the hub does not start ahead. */
+  private preparation(): PrepareSession | undefined {
+    const d = this.newSession;
+    if (!d || d.started || !this.me) return undefined;
+    const opts = this.draftOptions(d);
+    const worker = this.workspaces.get(d.projectId)?.find((w) => w.id === opts.workspace_id)?.worker_id;
+    if (!worker || this.workerSessions().some((s) => s.worker_id === worker && s.state === 'worker_offline')) return undefined;
+    if (opts.worktree || opts.approver || opts.acp_agent || opts.codex) return undefined;
+    return { type: 'prepare_session', project_id: d.projectId, session: sessionBody(undefined, opts) };
   }
 
   /** `changed` after the user changed a project or a session, from the hub's answer or as a
@@ -1607,13 +1652,8 @@ export class AppState {
     return [d.workspace_id, this.project(d.projectId)?.default_workspace_id].find(usable) ?? list?.find((w) => !w.missing)?.id;
   }
 
-  /** The first message of the open new session: the session is created on the hub with the
-   *  draft's choices, and the draft stands for it in the list until its chat replaces the
-   *  draft. */
-  async startNewSession(): Promise<SessionInfo> {
-    const d = this.newSession;
-    if (!d) throw new Error('no new session open');
-    if (!this.me) throw new Error('not signed in');
+  /** What the open new session's choices ask of the hub. */
+  private draftOptions(d: NewSessionDraft): NewSessionOptions {
     const workspaceId = this.newSessionWorkspace(d);
     const worker = this.workspaces.get(d.projectId)?.find((w) => w.id === workspaceId)?.worker_id;
     // An agent the chosen workspace's worker does not have is left out, as its chip does; an
@@ -1626,7 +1666,7 @@ export class AppState {
     const codex = !acp && !!d.codex && !!codexInfo;
     // Without a workspace's worker, no provider, as its chip shows.
     const provider = acp || codex ? undefined : this.providersFor(worker).find((p) => p.id === d.provider_id)?.id;
-    const s = await this.api.createSession(d.projectId, undefined, {
+    return {
       workspace_id: workspaceId,
       cwd: d.cwd.trim(),
       permission_mode: d.permission_mode,
@@ -1637,14 +1677,35 @@ export class AppState {
       worktree: d.worktree,
       acp_agent: acp,
       codex: codex || undefined,
-    });
-    // The worktree the hub made is a workspace of the project now: the chat's header shows it.
-    if (d.worktree) await this.workspacesChanged(d.projectId).catch(() => {});
-    this.sessions.set(s.id, s);
-    // In the same change: the list never shows both the draft and its session.
-    if (this.newSession === d) this.newSession = { ...d, started: s.id };
-    this.edited();
-    return s;
+    };
+  }
+
+  /** The first message of the open new session: the session is created on the hub with the
+   *  draft's choices, and the draft stands for it in the list until its chat replaces the
+   *  draft. */
+  async startNewSession(): Promise<SessionInfo> {
+    const d = this.newSession;
+    if (!d) throw new Error('no new session open');
+    if (!this.me) throw new Error('not signed in');
+    clearTimeout(this.prepareTimer);
+    this.preparedKey = null;
+    this.creating++;
+    try {
+      const s = await this.api.createSession(d.projectId, undefined, this.draftOptions(d));
+      // Taken over, or of other choices and left behind: either way nothing stands now.
+      this.socket.unprepare();
+      this.preparedKey = '';
+      // The worktree the hub made is a workspace of the project now: the chat's header shows it.
+      if (d.worktree) await this.workspacesChanged(d.projectId).catch(() => {});
+      this.sessions.set(s.id, s);
+      // In the same change: the list never shows both the draft and its session.
+      if (this.newSession === d) this.newSession = { ...d, started: s.id };
+      this.edited();
+      return s;
+    } finally {
+      this.creating--;
+      this.syncPrepared();
+    }
   }
 
   /** Moves the session to folder `path` of its worker, or of the worker `worker_id`, in `project`

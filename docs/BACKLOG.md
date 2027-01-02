@@ -118,8 +118,6 @@ First:
   workers only.
 - Going on after the context filled up mid-turn: the worker sends `/compact`, then "go on", one
   attempt per turn.
-- A spare process started ahead, so the first message of a new session does not wait for the CLI
-  and its MCP servers to start; the price is one more process per worker.
 - An API error that says why and what to do (529, 429, a full context, the network, the
   sign-in) as one line, with Retry of the same message and the model menu, and a compaction for a
   full context.

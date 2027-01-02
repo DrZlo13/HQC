@@ -413,7 +413,8 @@ async fn hits(
                     w.name AS worker_name, s.runtime_session_id
              FROM sessions s JOIN projects p ON p.id = s.project_id
                   LEFT JOIN workers w ON w.id = s.worker_id
-             WHERE s.owner_id = $1 AND NOT s.system AND ($2::uuid IS NULL OR s.project_id = $2)
+             WHERE s.owner_id = $1 AND NOT s.system AND NOT s.prepared
+                 AND ($2::uuid IS NULL OR s.project_id = $2)
                  AND ($7::uuid IS NULL OR s.id = $7)
                  AND ($12::uuid IS NULL OR (s.id <> $12 AND (s.room_id IS DISTINCT FROM $12
                                                               OR s.id = $13::uuid)))
@@ -514,7 +515,8 @@ async fn counts(
     // events); the rows of all and of each kind are summed from it.
     const SQL: &str = r#"WITH s AS (
              SELECT s.id, s.title, s.created_at FROM sessions s
-             WHERE s.owner_id = $1 AND NOT s.system AND ($2::uuid IS NULL OR s.project_id = $2)
+             WHERE s.owner_id = $1 AND NOT s.system AND NOT s.prepared
+                 AND ($2::uuid IS NULL OR s.project_id = $2)
                  AND ($3::uuid IS NULL OR s.id = $3)
                  AND ($8::uuid IS NULL OR (s.id <> $8 AND (s.room_id IS DISTINCT FROM $8
                                                             OR s.id = $9::uuid)))

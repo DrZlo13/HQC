@@ -187,6 +187,12 @@ describe('examples/wire', () => {
     },
     'client.unsubscribe.json': { type: 'unsubscribe', session_id: '0199f3a2-7c10-7000-8000-000000000001' },
     'client.subscribe_summary.json': { type: 'subscribe_summary' },
+    'client.prepare_session.json': {
+      type: 'prepare_session',
+      project_id: '0199f3a2-7c10-7000-8000-000000000002',
+      session: { workspace_id: '0199f3a2-7c10-7000-8000-000000000003', cwd: 'net', model: 'opus', auto_approve: false },
+    },
+    'client.unprepare_session.json': { type: 'unprepare_session' },
     'client.ping.json': { type: 'ping' },
   };
   for (const [f, frame] of Object.entries(CLIENT_TO_HUB)) {

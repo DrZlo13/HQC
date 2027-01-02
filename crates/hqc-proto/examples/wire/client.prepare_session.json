@@ -1,0 +1,1 @@
+{ "type": "prepare_session", "project_id": "0199f3a2-7c10-7000-8000-000000000002", "session": { "workspace_id": "0199f3a2-7c10-7000-8000-000000000003", "cwd": "net", "model": "opus", "auto_approve": false } }

@@ -84,6 +84,8 @@ pub struct Inner {
     /// The moves of sessions to another worker under way or failed, by session
     /// ([`crate::transfers`]); in memory only.
     pub moving: Mutex<HashMap<Uuid, crate::transfers::Slot>>,
+    /// The sessions started ahead for open New session windows, by owner; in memory only.
+    pub prepared: crate::prepared::PreparedSessions,
     /// (Worker, runtime) -> the usage limits of the worker's account on that runtime as it last
     /// reported them (`worker.limits`, SPEC §5.4), and when; in memory: the next turn on the
     /// worker reports them again.
@@ -285,6 +287,7 @@ impl AppState {
             publish_streams: Arc::new(Semaphore::new(crate::publish::MAX_STREAMS)),
             left_moves: Mutex::new(HashMap::new()),
             moving: Mutex::new(HashMap::new()),
+            prepared: Default::default(),
             limits: Mutex::new(HashMap::new()),
             owner_locks: Mutex::new(HashMap::new()),
             live: Mutex::default(),

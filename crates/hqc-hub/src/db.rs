@@ -1808,6 +1808,9 @@ pub struct SessionRow {
     /// The session that decides this one's permission requests (SPEC 0.300); no foreign key: a
     /// deleted approver stays here. The mode is `ask` while it is set.
     pub approver_id: Option<Uuid>,
+    /// Started ahead for an open New session window and hidden until its first message
+    /// ([`crate::prepared`]).
+    pub prepared: bool,
 }
 
 const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.worker_id, s.cwd, \
@@ -1817,7 +1820,7 @@ const SESSION_COLS: &str = "s.id, s.project_id, s.owner_id, s.workspace_id, s.wo
     s.start_sent, s.system, s.vscode_active_at, s.held_by, s.vscode_held_at, s.commands, s.created_at, \
     s.updated_at, s.spawned_by, s.permission_mode, s.effective_permission_mode, \
     s.subagents, s.background_tasks, s.provider_id, s.browser, s.paused_at, \
-    s.room_mode, s.room_id, s.approver_id";
+    s.room_mode, s.room_id, s.approver_id, s.prepared";
 
 pub async fn session<'e>(
     db: impl sqlx::PgExecutor<'e>,
@@ -1865,47 +1868,62 @@ pub struct Member<'a> {
 /// Creates the session with a slug unique in the project (SPEC §3 Session) and a
 /// hub-assigned `runtime_session_id` for Claude Code (SPEC §8.1).
 pub async fn create_session(db: &PgPool, n: NewSession<'_>) -> sqlx::Result<Uuid> {
-    create_spawned_session(db, n, None, None, None).await
+    create_spawned_session(db, n, None, None, Naming::Next).await
+}
+
+/// How a new session is named.
+#[derive(Debug, Clone, Copy)]
+pub enum Naming {
+    /// Its title, or "Session N" with N counted now.
+    Next,
+    /// "Session N" with the N chosen before the session, when its worktree's branch was named
+    /// after the slug (T47, SPEC 0.265), unless it has a title.
+    Number(i64),
+    /// A hidden prepared session: no number yet, and a title and slug that cannot collide,
+    /// its id. [`claim_prepared_session`] names it. Its provider is stored with the row, so
+    /// that no failure after it leaves a session nobody holds.
+    Prepared { provider_id: Option<Uuid> },
+}
+
+/// The title "Session N" and the base of its slug.
+fn numbered_name(num: i64) -> (String, String) {
+    (format!("Session {num}"), format!("session-{num}"))
+}
+
+/// The slugs to try for `base`, in order.
+fn slugs(base: &str) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(base.to_string()).chain((2..).map(move |i| format!("{base}-{i}")))
 }
 
 /// [`create_session`], recording `hqc_spawn`'s [`Spawn`] or a room's [`Member`] when given. A
-/// session with the spawn's id already there is a unique violation. `number`: the N of "Session
-/// N" chosen before the session, when its worktree's branch was named after the slug (T47, SPEC
-/// 0.265); `None`: counted now.
+/// session with the spawn's id already there is a unique violation.
 pub async fn create_spawned_session(
     db: &PgPool,
     n: NewSession<'_>,
     spawn: Option<Spawn>,
     member: Option<Member<'_>>,
-    number: Option<i64>,
+    naming: Naming,
 ) -> sqlx::Result<Uuid> {
-    let (title, source, base) = match n.title {
-        Some(t) => (t.to_string(), TitleSource::User, slugify(t)),
-        None => {
-            let num = match number {
-                Some(num) => num,
-                None => next_session_number(db, n.project_id).await?,
+    let id = spawn.map_or_else(new_id, |s| s.id);
+    let (title, source, base) = match (n.title, naming) {
+        (_, Naming::Prepared { .. }) => (id.to_string(), TitleSource::Default, id.to_string()),
+        (Some(t), _) => (t.to_string(), TitleSource::User, slugify(t)),
+        (None, naming) => {
+            let num = match naming {
+                Naming::Number(num) => num,
+                _ => next_session_number(db, n.project_id).await?,
             };
-            (
-                format!("Session {num}"),
-                TitleSource::Default,
-                format!("session-{num}"),
-            )
+            let (title, base) = numbered_name(num);
+            (title, TitleSource::Default, base)
         }
     };
-    for i in 1.. {
-        let slug = if i == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{i}")
-        };
-        let id = spawn.map_or_else(new_id, |s| s.id);
+    for slug in slugs(&base) {
         let r = sqlx::query(
             "INSERT INTO sessions (id, project_id, owner_id, workspace_id, worker_id, cwd, title, slug,
                 model, auto_approve, runtime, runtime_session_id, title_source, spawned_by,
-                permission_mode, system_prompt, room_id)
+                permission_mode, system_prompt, room_id, prepared, provider_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'claude_code', $11, $12, $13, $14,
-                $15, $16)
+                $15, $16, $17, $18)
              ON CONFLICT (project_id, slug) DO NOTHING",
         )
         .bind(id)
@@ -1924,6 +1942,11 @@ pub async fn create_spawned_session(
         .bind(n.permission_mode.map(PermissionMode::as_str))
         .bind(member.and_then(|m| m.system_prompt))
         .bind(member.map(|m| m.room_id))
+        .bind(matches!(naming, Naming::Prepared { .. }))
+        .bind(match naming {
+            Naming::Prepared { provider_id } => provider_id,
+            _ => None,
+        })
         .execute(db)
         .await?;
         if r.rows_affected() == 1 {
@@ -1931,6 +1954,39 @@ pub async fn create_spawned_session(
         }
     }
     unreachable!()
+}
+
+/// The prepared session `id` becomes a session of the project's lists, created now and named
+/// "Session N" with the next number; `false` when it is gone.
+pub async fn claim_prepared_session(db: &PgPool, id: Uuid, project_id: Uuid) -> sqlx::Result<bool> {
+    let (title, base) = numbered_name(next_session_number(db, project_id).await?);
+    for slug in slugs(&base) {
+        let r = sqlx::query(
+            "UPDATE sessions SET prepared = false, title = $2, title_source = $3, slug = $4,
+                created_at = now(), updated_at = now()
+             WHERE id = $1 AND prepared",
+        )
+        .bind(id)
+        .bind(&title)
+        .bind(TitleSource::Default.as_str())
+        .bind(&slug)
+        .execute(db)
+        .await;
+        match r {
+            Ok(r) => return Ok(r.rows_affected() == 1),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Deletes every prepared session (SPEC §6: at the hub's start).
+pub async fn delete_prepared_sessions(db: &PgPool) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE prepared")
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// Creates a room (SPEC §7.1.1): a session with no workspace, no worker and no agent
@@ -1956,12 +2012,7 @@ pub async fn create_room(
             )
         }
     };
-    for i in 1.. {
-        let slug = if i == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{i}")
-        };
+    for slug in slugs(&base) {
         let id = spawn.map_or_else(new_id, |s| s.id);
         let r = sqlx::query(
             "INSERT INTO sessions (id, project_id, owner_id, title, slug, runtime, title_source,
@@ -2008,12 +2059,15 @@ pub async fn room_agents(db: &PgPool, room: Uuid) -> sqlx::Result<Vec<SessionRow
 }
 
 /// N of the default title "Session N": the session's number in the project, the workers'
-/// service sessions left out (SPEC §3 Session).
+/// service sessions and the prepared ones left out (SPEC §3 Session).
 pub async fn next_session_number(db: &PgPool, project_id: Uuid) -> sqlx::Result<i64> {
-    sqlx::query_scalar("SELECT count(*) + 1 FROM sessions WHERE project_id = $1 AND NOT system")
-        .bind(project_id)
-        .fetch_one(db)
-        .await
+    sqlx::query_scalar(
+        "SELECT count(*) + 1 FROM sessions
+         WHERE project_id = $1 AND NOT system AND NOT prepared",
+    )
+    .bind(project_id)
+    .fetch_one(db)
+    .await
 }
 
 pub async fn sessions_of_owner(db: &PgPool, owner: Uuid) -> sqlx::Result<Vec<SessionRow>> {
@@ -2046,11 +2100,12 @@ pub async fn sessions_of_owned_projects(db: &PgPool, owner: Uuid) -> sqlx::Resul
     .await
 }
 
-/// The sessions a project's list shows (T50): unarchived, not a worker's service session,
-/// the newest first.
+/// The sessions a project's list shows (T50): unarchived, neither a worker's service session
+/// nor a prepared one, the newest first.
 pub async fn live_session_ids(db: &PgPool, project: Uuid) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "SELECT id FROM sessions WHERE project_id = $1 AND NOT archived AND NOT system
+           AND NOT prepared
          ORDER BY created_at DESC, id DESC",
     )
     .bind(project)

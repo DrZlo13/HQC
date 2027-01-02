@@ -9,7 +9,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::event::{Delivery, SessionState};
+use crate::{
+    api::CreateSessionRequest,
+    event::{Delivery, SessionState},
+};
 
 /// Client -> hub.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +29,18 @@ pub enum ClientFrame {
     },
     #[serde(rename = "unsubscribe")]
     Unsubscribe { session_id: Uuid },
+    /// The New session window of `project_id` is open with these choices (since SPEC 0.417):
+    /// the hub starts their agent ahead, hidden, for the create of the same `session` to take
+    /// over. One per user; not answered.
+    #[serde(rename = "prepare_session")]
+    PrepareSession {
+        project_id: Uuid,
+        session: Box<CreateSessionRequest>,
+    },
+    /// The window was left, or its choices cannot be prepared (since SPEC 0.417): what this
+    /// connection prepared is ended. Not answered.
+    #[serde(rename = "unprepare_session")]
+    UnprepareSession {},
     /// `summary` with every session of the user, then `session.summary` on each change.
     #[serde(rename = "subscribe_summary")]
     SubscribeSummary {},
@@ -233,6 +248,14 @@ mod tests {
             "subscribe_summary",
             include_str!("../examples/wire/client.subscribe_summary.json"),
         ),
+        (
+            "prepare_session",
+            include_str!("../examples/wire/client.prepare_session.json"),
+        ),
+        (
+            "unprepare_session",
+            include_str!("../examples/wire/client.unprepare_session.json"),
+        ),
         ("ping", include_str!("../examples/wire/client.ping.json")),
     ];
     const HUB_TO_CLIENT: &[(&str, &str)] = &[
@@ -287,6 +310,8 @@ mod tests {
             ClientFrame::Subscribe { .. } => "subscribe",
             ClientFrame::Unsubscribe { .. } => "unsubscribe",
             ClientFrame::SubscribeSummary {} => "subscribe_summary",
+            ClientFrame::PrepareSession { .. } => "prepare_session",
+            ClientFrame::UnprepareSession {} => "unprepare_session",
             ClientFrame::Ping {} => "ping",
         }
     }

@@ -1350,6 +1350,9 @@ pub struct Event {
 /// besides `text` and `code`, the fields of [`SessionForked`].
 pub const SESSION_FORKED: &str = "session_forked";
 
+/// `system.code` of a session that waits for a slot of its worker (SPEC §17.3).
+pub const WAITING_FOR_SLOT: &str = "waiting_for_slot";
+
 /// `system.code` of a model switch the runtime refused (SPEC §4, since 0.179). The payload
 /// carries `model`, the model the runtime kept, which the hub makes the session's.
 pub const MODEL_NOT_SWITCHED: &str = "model_not_switched";

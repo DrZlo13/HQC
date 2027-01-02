@@ -390,7 +390,7 @@ async fn list_sessions(app: &AppState, caller: &SessionRow, v: Value) -> ToolRes
     .map_err(internal)?;
     let rows: Vec<SessionRow> = rows
         .into_iter()
-        .filter(|s| s.owner_id == owner && !s.system && !s.archived)
+        .filter(|s| s.owner_id == owner && !s.system && !s.archived && !s.prepared)
         .collect();
     // The most recently active first, at most `Limits::list_sessions_max` of them.
     let max_listed = app.config.limits.list_sessions_max;

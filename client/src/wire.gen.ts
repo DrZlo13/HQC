@@ -264,6 +264,12 @@ export type ClientFrame = {
   "type": "unsubscribe",
   session_id: string,
 } | {
+  "type": "prepare_session",
+  project_id: string,
+  session: CreateSessionRequest,
+} | {
+  "type": "unprepare_session",
+} | {
   "type": "subscribe_summary",
 } | {
   "type": "ping",
@@ -1193,6 +1199,7 @@ export type HubFrame = {
   "type": "session.kill",
   "payload": {
     session_id: string,
+    forget?: boolean,
   },
 } | {
   "type": "session.permission_mode",

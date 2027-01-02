@@ -629,6 +629,14 @@ pub(crate) async fn after_store(
             db::set_model(&app.db, s.id, Some(m)).await?;
         }
     }
+    // A session of this worker waits for a slot: a prepared one must not hold it (SPEC §17.3).
+    if source == Source::Worker
+        && matches!(kind, EventKind::System { code, .. } if code == hqc_proto::event::WAITING_FOR_SLOT)
+    {
+        if let Err(e) = Box::pin(crate::prepared::free_slot(app, s)).await {
+            tracing::error!(session_id = %s.id, error = %e, "prepared session not ended");
+        }
+    }
     // Publish first so that clients see events in seq order even when side effects below
     // store further events.
     app.notify(Notice::Event {

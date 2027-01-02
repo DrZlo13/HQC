@@ -10,6 +10,9 @@
 //!   the live stream: stored events, `agent.delta`, `subagents.live` and `schedules.live` (no
 //!   `seq`), `delivery` changes of inputs;
 //! - `unsubscribe {session_id}`;
+//! - `prepare_session {project_id, session}` — the New session window is open with these
+//!   choices: their agent is started ahead ([`crate::prepared`]); `unprepare_session` or the
+//!   end of the connection ends it. Neither frame is answered;
 //! - `subscribe_summary` — `summary {sessions}` for every session of the user, then
 //!   `session.summary {session}` whenever one of them changes; with it `requests {requests}`,
 //!   the user's open requests, sent whole again whenever one opens or closes or an ask
@@ -74,6 +77,8 @@ pub async fn handler(
 struct Client {
     app: AppState,
     user: CurrentUser,
+    /// Names this connection as the one whose window a prepared session is for.
+    id: Uuid,
     socket: WebSocket,
     /// session -> last `seq` sent.
     subs: HashMap<Uuid, i64>,
@@ -127,6 +132,7 @@ async fn run(
     let mut c = Client {
         app: app.clone(),
         user,
+        id: Uuid::new_v4(),
         socket,
         subs: HashMap::new(),
         live_from: HashMap::new(),
@@ -158,6 +164,7 @@ async fn run(
     for sid in c.subs.keys() {
         app.watch(c.user.id, *sid, false, c.native);
     }
+    crate::prepared::leave(&app, c.user.id, c.id).await;
 }
 
 impl Client {
@@ -255,6 +262,18 @@ impl Client {
                 if self.subs.remove(&session_id).is_some() {
                     self.app.watch(self.user.id, session_id, false, self.native);
                 }
+                true
+            }
+            ClientFrame::PrepareSession {
+                project_id,
+                session,
+            } => {
+                crate::prepared::prepare(&self.app, &self.user, self.id, project_id, *session)
+                    .await;
+                true
+            }
+            ClientFrame::UnprepareSession {} => {
+                crate::prepared::leave(&self.app, self.user.id, self.id).await;
                 true
             }
             ClientFrame::SubscribeSummary {} => {

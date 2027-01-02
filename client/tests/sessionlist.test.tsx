@@ -13,7 +13,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Api, ApiError, type PutSessionOrder } from '../src/api';
+import { Api, ApiError, sessionBody, type PutSessionOrder } from '../src/api';
 import { UNDO_MS, AppState } from '../src/app';
 import { tabMark } from '../src/favicon';
 import { parseEvent, type ListMode, type Project, type ProjectSort, type SessionInfo, type SessionSection, type SessionState, type Workspace } from '../src/proto';
@@ -295,7 +295,7 @@ function hubApi(order: { mode: ListMode; session_ids: string[]; sections?: Sessi
 }
 
 function makeApp(list = LIST, api = hubApi()) {
-  const socket = { onState: () => () => {} } as unknown as HubSocket;
+  const socket = { onState: () => () => {}, prepare: vi.fn(), unprepare: vi.fn() } as unknown as HubSocket;
   const app = new AppState(api as unknown as Api, socket);
   app.me = { id: 'u', email: 'who@example.com', personal_project_id: 'p0', theme: 'warm', look: 'spacious', thinking: 'separate', project_sort: 'custom', new_session_project_id: null, quick_messages: [], reactions: [], agent_reactions: [], agent_reactions_enabled: true, task_tools: false, dictation_stop_phrase: '', models: [] };
   app.projects.set('p0', { id: 'p0', name: 'Personal', slug: 'personal', description: '', is_personal: true, color: 'slate', quick_messages: [], created_at: at(100) });
@@ -3994,6 +3994,134 @@ describe('a new session', () => {
     await typeMessage('Go');
     await sendMessage();
     expect(api.createSession).toHaveBeenCalledWith('p1', undefined, expect.objectContaining({ model: 'claude-opus-4-8' }));
+  });
+
+  /** Past the pause after which the choices are prepared. */
+  const paused = () => act(() => new Promise<void>((r) => setTimeout(r, 350)));
+
+  it('has the agent of its choices prepared once they rest, once per set of them, and unprepares on leaving', async () => {
+    const { app, api } = draftApp();
+    const prepare = vi.mocked(app.socket.prepare);
+    const unprepare = vi.mocked(app.socket.unprepare);
+    // Before the workspaces are there, nothing.
+    const workspaces = app.workspaces.get('p1')!;
+    app.workspaces.delete('p1');
+    app.openNewSession('p1');
+    await paused();
+    expect(prepare).not.toHaveBeenCalled();
+    app.workspaces.set('p1', workspaces);
+    // Two choices in a row: only what stands after the pause.
+    app.setNewSession({ model: 'opus' });
+    app.setNewSession({ model: 'haiku' });
+    await paused();
+    // A change of the app that leaves the choices alone sends nothing again.
+    app.setNewSession({});
+    await paused();
+    expect(prepare.mock.calls).toEqual([[{ type: 'prepare_session', project_id: 'p1', session: { workspace_id: 'w1', model: 'haiku' } }]]);
+    expect(unprepare).not.toHaveBeenCalled();
+
+    // The create sends the body that was prepared.
+    await app.startNewSession();
+    const [, title, opts] = api.createSession.mock.calls[0] as unknown as [string, string | undefined, Parameters<typeof sessionBody>[1]];
+    expect(sessionBody(title, opts)).toEqual(prepare.mock.calls[0][0].session);
+    await paused();
+    expect(prepare).toHaveBeenCalledTimes(1);
+
+    app.openNewSession('p1');
+    await paused();
+    unprepare.mockClear();
+    app.closeNewSession();
+    expect(unprepare).toHaveBeenCalledTimes(1);
+  });
+
+  it('prepares nothing for a worktree, an approver, another agent or an offline worker', async () => {
+    const { app } = draftApp();
+    const prepare = vi.mocked(app.socket.prepare);
+    const unprepare = vi.mocked(app.socket.unprepare);
+    app.acpAgents.set('wk1', [{ name: 'agy' }]);
+    app.codexes.set('wk1', {});
+    app.openNewSession('p1');
+    await paused();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    prepare.mockClear();
+    for (const patch of [
+      { worktree: { branch: '', base: '' } },
+      { approver: { id: 'net', title: 'Network sync' } },
+      { acp_agent: 'agy' },
+      { codex: true },
+      // `w2` is on the worker that is offline.
+      { workspace_id: 'w2' },
+    ]) {
+      unprepare.mockClear();
+      app.setNewSession(patch);
+      await paused();
+      expect(unprepare, JSON.stringify(patch)).toHaveBeenCalled();
+      expect(prepare, JSON.stringify(patch)).not.toHaveBeenCalled();
+      // Back to choices that can be prepared: prepared again.
+      app.setNewSession({ worktree: undefined, approver: undefined, acp_agent: undefined, codex: undefined, workspace_id: undefined });
+      await paused();
+      expect(prepare, JSON.stringify(patch)).toHaveBeenCalledTimes(1);
+      prepare.mockClear();
+    }
+  });
+
+  it('sends no prepare while the folder is typed, the whole folder once its menu closes, and unprepares a window closed with the menu open', async () => {
+    const { app } = draftApp();
+    const prepare = vi.mocked(app.socket.prepare);
+    const unprepare = vi.mocked(app.socket.unprepare);
+    location.hash = '#/p/p1/new';
+    await mount(<App app={app} />);
+    await settle();
+    await paused();
+    expect(prepare).toHaveBeenCalledTimes(1);
+
+    const type = (value: string) =>
+      act(async () => {
+        const el = root.querySelector<HTMLInputElement>('.ctx-menu input[name=cwd]')!;
+        el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    await click(root.querySelector('.btn-chip-folder'));
+    await type('packages');
+    await paused();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    await typeInMenu('cwd', 'packages/app');
+    await paused();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare.mock.calls[1][0].session.cwd).toBe('packages/app');
+
+    await click(root.querySelector('.btn-chip-folder'));
+    await type('packages/app/x');
+    unprepare.mockClear();
+    location.hash = '#/p/p1';
+    await settle();
+    expect(win()).toBeNull();
+    expect(unprepare).toHaveBeenCalled();
+    await paused();
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends no unprepare while the create is on its way, also with the window closed, and hands the socket the same choices again after a refused one', async () => {
+    let refuse!: (e: Error) => void;
+    const { app } = draftApp(() => new Promise<SessionInfo>((_, r) => (refuse = r)));
+    const prepare = vi.mocked(app.socket.prepare);
+    const unprepare = vi.mocked(app.socket.unprepare);
+    app.openNewSession('p1');
+    await paused();
+    const first = app.startNewSession().catch(() => {});
+    refuse(new Error('no worker'));
+    await first;
+    await paused();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare.mock.calls[1]).toEqual(prepare.mock.calls[0]);
+
+    const second = app.startNewSession().catch(() => {});
+    app.closeNewSession();
+    await paused();
+    expect(unprepare).not.toHaveBeenCalled();
+    refuse(new Error('no worker'));
+    await second;
+    expect(unprepare).toHaveBeenCalledTimes(1);
   });
 
   it('left unsent, it is gone: another session opened, then "+" again opens a new one with the defaults', async () => {

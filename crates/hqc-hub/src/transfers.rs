@@ -879,6 +879,7 @@ async fn stop_agent(app: &AppState, job: &Arc<MoveJob>, turn_open: bool) -> Resu
         let mut st = conn.st.lock().await;
         let id = conn.send(HubFrame::SessionKill {
             session_id: job.session_id,
+            forget: false,
         });
         st.replies.insert(id, Reply::Kill { done: done.clone() });
         if let Some(sc) = st.sessions.get_mut(&job.session_id) {

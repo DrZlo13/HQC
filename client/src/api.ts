@@ -84,6 +84,7 @@ import {
   type WorkspaceInspection,
   type WorkspacePermissions,
   type WorkspaceRule,
+  type CreateSessionRequest,
 } from './proto';
 
 /** The page of events `raws` (oldest first); `from` is the `maxSeq` of an empty one. */
@@ -436,6 +437,35 @@ export function wireCwd(typed: string): string {
   return t.startsWith('\\') ? s.replace(/^\/+/, '') || '.' : s;
 }
 
+/** The body of `POST /api/projects/{id}/sessions` for `opts`: the create and `prepare_session`
+ *  send the same, which is how the hub tells that the prepared session is the one asked for. */
+export function sessionBody(title: string | undefined, opts: NewSessionOptions): CreateSessionRequest {
+  const body: CreateSessionRequest = {};
+  if (title) body.title = title;
+  if (opts.workspace_id) body.workspace_id = opts.workspace_id;
+  const cwd = opts.cwd ? wireCwd(opts.cwd) : '';
+  if (cwd && cwd !== '.') body.cwd = cwd;
+  if (opts.approver) body.approver = opts.approver;
+  else if (opts.permission_mode) body.permission_mode = opts.permission_mode;
+  if (opts.model) body.model = opts.model;
+  if (opts.provider_id) body.provider_id = opts.provider_id;
+  if (opts.acp_agent) {
+    body.runtime = 'acp';
+    body.acp_agent = opts.acp_agent;
+  } else if (opts.codex) {
+    body.runtime = 'codex';
+  }
+  if (opts.worktree) {
+    body.isolation = 'worktree';
+    const branch = opts.worktree.branch.trim();
+    const base = opts.worktree.base.trim();
+    if (branch) body.branch = branch;
+    if (opts.worktree.existing && branch) body.existing_branch = true;
+    else if (base) body.base = base;
+  }
+  return body;
+}
+
 export class Api {
   constructor(
     private readonly base = '',
@@ -597,30 +627,7 @@ export class Api {
   /** No `title`: the hub's default "Session N", which the runtime's title may replace. No
    *  `workspace_id`: the project's default workspace; `cwd` is relative to it (SPEC §13.4). */
   async createSession(projectId: string, title?: string, opts: NewSessionOptions = {}): Promise<SessionInfo> {
-    const body: Record<string, string | boolean> = {};
-    if (title) body.title = title;
-    if (opts.workspace_id) body.workspace_id = opts.workspace_id;
-    const cwd = opts.cwd ? wireCwd(opts.cwd) : '';
-    if (cwd && cwd !== '.') body.cwd = cwd;
-    if (opts.approver) body.approver = opts.approver;
-    else if (opts.permission_mode) body.permission_mode = opts.permission_mode;
-    if (opts.model) body.model = opts.model;
-    if (opts.provider_id) body.provider_id = opts.provider_id;
-    if (opts.acp_agent) {
-      body.runtime = 'acp';
-      body.acp_agent = opts.acp_agent;
-    } else if (opts.codex) {
-      body.runtime = 'codex';
-    }
-    if (opts.worktree) {
-      body.isolation = 'worktree';
-      const branch = opts.worktree.branch.trim();
-      const base = opts.worktree.base.trim();
-      if (branch) body.branch = branch;
-      if (opts.worktree.existing && branch) body.existing_branch = true;
-      else if (base) body.base = base;
-    }
-    const data = await this.req('POST', `/api/projects/${enc(projectId)}/sessions`, body);
+    const data = await this.req('POST', `/api/projects/${enc(projectId)}/sessions`, sessionBody(title, opts));
     return parseSessionInfo(data);
   }
 

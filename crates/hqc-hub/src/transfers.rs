@@ -1320,6 +1320,9 @@ async fn switch(
                 tracing::warn!(session_id = %s.id, error = %e, "the folder of a moved session not mirrored");
             }
         }
+        if let Err(e) = crate::rules::send_to(app, &conn, &ws).await {
+            tracing::warn!(session_id = %s.id, error = %e, "no workspace.rules for the folder of a moved session");
+        }
     }
     crate::approver::related_changed(app, s.id).await;
     app.requests_changed(s.owner_id);

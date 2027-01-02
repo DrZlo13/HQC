@@ -23,6 +23,11 @@ async fn ready_clone(hub: &TestHub, w: &mut FakeWorker, pid: &str, path: &str) -
     let id = v["id"].as_str().unwrap().to_string();
     create_frame(w, &id).await;
     created(w, json!({"request_id": id, "canonical": path})).await;
+    // A folder that became ready is asked for its rules, ahead of the hub's `ack`.
+    assert!(w
+        .rules
+        .iter()
+        .any(|r| r["payload"]["workspace_path"] == path));
     id
 }
 

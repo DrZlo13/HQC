@@ -2805,6 +2805,44 @@ async fn folder_rules_and_inspect() {
     w.stop().await;
 }
 
+/// The `ack` to `workspace.rules` names the repository page of the folder's `origin`, and none
+/// for a folder without that remote.
+#[tokio::test]
+async fn rules_ack_names_the_repository() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let ws = env.workspace();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let rules = json!({"workspace_path": ws.display().to_string(), "allow_rules": []});
+
+    git(&["init", "-q"]);
+    c.frame("workspace.rules", rules.clone()).await;
+    assert!(c.expect("ack").await["payload"].get("repository").is_none());
+
+    git(&["remote", "add", "origin", "git@github.com:DrZlo13/hqc.git"]);
+    let id = c.frame("workspace.rules", rules).await;
+    let r = c.expect("ack").await;
+    assert_eq!(r["id"], id.as_str());
+    assert_eq!(r["payload"]["repository"], "https://github.com/DrZlo13/hqc");
+    w.stop().await;
+}
+
 // T14: the hub asks the worker about folders (SPEC §5.3): `fs.stat` before a workspace is
 // added, `fs.list_dirs` for the folder picker; answers stay inside allowed_roots.
 #[tokio::test]

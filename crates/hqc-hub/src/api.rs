@@ -820,6 +820,7 @@ pub async fn create_workspace(
             crate::mirror::enable(&app, &conn, &ws).await?;
         }
     }
+    crate::rules::send(&app, &ws).await?;
     tracing::info!(workspace_id = %ws.id, project_id = %ws.project_id, worker_id = %ws.worker_id, path = %ws.path, mirror = ws.mirror_enabled, "workspace added");
     Ok((StatusCode::CREATED, Json(ws.to_api())))
 }

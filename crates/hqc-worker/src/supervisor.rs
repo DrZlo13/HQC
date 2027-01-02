@@ -212,6 +212,7 @@ fn ack(event_id: Option<Uuid>) -> WorkerFrame {
         joined: false,
         quiet: false,
         turn_cut: false,
+        repository: None,
     })
 }
 
@@ -223,6 +224,7 @@ fn joined_ack(event_id: Uuid) -> WorkerFrame {
         joined: true,
         quiet: false,
         turn_cut: false,
+        repository: None,
     })
 }
 
@@ -236,6 +238,7 @@ fn quiet_ack(event_id: Uuid) -> WorkerFrame {
         joined: false,
         quiet: true,
         turn_cut: false,
+        repository: None,
     })
 }
 
@@ -247,6 +250,7 @@ fn turn_cut_ack() -> WorkerFrame {
         joined: false,
         quiet: false,
         turn_cut: true,
+        repository: None,
     })
 }
 
@@ -980,8 +984,23 @@ impl Supervisor {
                 match self.workspace(&w.workspace_path) {
                     Some(path) => {
                         tracing::info!(path = %path.display(), rules = w.allow_rules.len(), "hqc rules of the folder");
-                        self.folders.entry(path).or_default().set(&w.allow_rules);
-                        self.link.reply(&id, ack(None));
+                        self.folders
+                            .entry(path.clone())
+                            .or_default()
+                            .set(&w.allow_rules);
+                        // The ack carries the folder's repository; git runs off the loop.
+                        let (cfg, link) = (self.cfg.clone(), self.link.clone());
+                        tokio::spawn(async move {
+                            let env = cfg.environment(&path);
+                            let repository = crate::workspaces::repository(&env, &path).await;
+                            link.reply(
+                                &id,
+                                WorkerFrame::Ack(Ack {
+                                    repository,
+                                    ..Ack::default()
+                                }),
+                            );
+                        });
                     }
                     // A folder removed outside hqc: the hub marks the workspace missing and stops
                     // sending it rules (SPEC 0.282); not the owner's concern, so not a warning.

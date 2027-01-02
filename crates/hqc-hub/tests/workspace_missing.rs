@@ -159,6 +159,80 @@ async fn missing_folder_is_marked_and_cleared() {
     hub.finish().await;
 }
 
+/// The repository page of the `ack` to `workspace.rules` is served with the workspace; an `ack`
+/// without one clears it, a value that is no web address is refused, and `workspace_missing`
+/// says nothing of it.
+#[tokio::test]
+async fn the_repository_of_an_ack_is_kept_with_the_workspace() {
+    const PAGE: &str = "https://github.com/DrZlo13/hqc";
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("w").await;
+    let (mut w, _) = FakeWorker::online(&hub, &token, ROOT).await;
+    w.see_rules = true;
+    let wid = workspace(&hub).await["id"].as_str().unwrap().to_string();
+    let rules = format!("/api/workspaces/{wid}/rules");
+
+    // Adding the folder asks for it: served without a reconnect or a change of the rules.
+    let f = next_rules(&mut w).await;
+    w.reply(&f["id"], "ack", json!({"repository": PAGE})).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while workspace(&hub).await["repository"] != PAGE {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no repository after the folder was added"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Each change of the rules asks the worker again.
+    let long = format!("https://h.example/{}", "a".repeat(2048));
+    let answers = [
+        (json!({}), None),
+        (json!({"repository": PAGE}), Some(PAGE)),
+        (json!({"repository": "javascript:alert(1)"}), None),
+        (
+            json!({"repository": "http://git.lan/a/b"}),
+            Some("http://git.lan/a/b"),
+        ),
+        (json!({"repository": PAGE}), Some(PAGE)),
+        (
+            json!({"repository": "https://github.com@evil.example/a/b"}),
+            None,
+        ),
+        (json!({"repository": PAGE}), Some(PAGE)),
+        (json!({"repository": long}), None),
+        (json!({"repository": PAGE}), Some(PAGE)),
+    ];
+    for (i, (answer, served)) in answers.into_iter().enumerate() {
+        let (s, v) = hub
+            .post(&rules, json!({"rules": [format!("Bash(ls {i})")]}))
+            .await;
+        assert_eq!(s, 200, "{v}");
+        let f = next_rules(&mut w).await;
+        w.reply(&f["id"], "ack", answer.clone()).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while workspace(&hub).await["repository"].as_str() != served {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timeout waiting for {served:?} after {answer}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let (s, v) = hub.post(&rules, json!({"rules": ["Edit"]})).await;
+    assert_eq!(s, 200, "{v}");
+    let f = next_rules(&mut w).await;
+    w.reply(
+        &f["id"],
+        "error",
+        json!({"code": "workspace_missing", "message": "gone", "retryable": false}),
+    )
+    .await;
+    assert_eq!(wait_missing(&hub, true).await["repository"], PAGE);
+    hub.finish().await;
+}
+
 /// Removing a missing folder hqc made deletes only the record: no `workspace.delete` goes to
 /// the worker, also when `remove_folder` is asked for.
 #[tokio::test]

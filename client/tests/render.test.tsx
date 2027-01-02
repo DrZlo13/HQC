@@ -5949,6 +5949,85 @@ describe("the feed like the Claude Code tab", () => {
     expect(root.querySelector(".msg-user strong, .msg-user em, .msg-user li, .msg-user code")).toBeNull();
   });
 
+  const REPOSITORY = "https://github.com/DrZlo13/hqc";
+  /** The links of the owner's message `text`: what each is labelled and what it opens. */
+  function ownLinks(text: string, repository?: string): [string, string][] {
+    const t = new Timeline();
+    t.apply(
+      ev("event.user.message", (e) => {
+        e.payload.text = text;
+        e.payload.artifact_ids = [];
+      }),
+    );
+    show(t, { repository });
+    const msg = root.querySelector(".msg-user .msg-text")!;
+    expect(msg.textContent).toBe(text);
+    const links = [...msg.querySelectorAll("a")];
+    for (const a of links) {
+      expect([a.target, a.rel, a.title]).toEqual(["_blank", "noopener noreferrer", a.getAttribute("href")]);
+    }
+    return links.map((a) => [a.textContent!, a.getAttribute("href")!]);
+  }
+
+  it("links the addresses of the user's message, labelled as typed, without what closes the sentence", () => {
+    expect(ownLinks("See HTTPS://not.this and https://Example.com/a_(b). Not javascript:alert(1)")).toEqual([
+      ["https://Example.com/a_(b)", "https://example.com/a_(b)"],
+    ]);
+  });
+
+  it("leaves a long run of closing brackets after an address out of it", () => {
+    const tail = ").".repeat(100_000);
+    expect(ownLinks(`https://a.example/b_(c)${tail}`)).toEqual([["https://a.example/b_(c)", "https://a.example/b_(c)"]]);
+  });
+
+  it("links `#123` of the user's message to the issue of the folder's repository", () => {
+    expect(ownLinks("#12, (#3) and #123456\n#7: fix", REPOSITORY)).toEqual([
+      ["#12", `${REPOSITORY}/issues/12`],
+      ["#3", `${REPOSITORY}/issues/3`],
+      ["#123456", `${REPOSITORY}/issues/123456`],
+      ["#7", `${REPOSITORY}/issues/7`],
+    ]);
+  });
+
+  it("leaves the quotes and the dots around an address out of it", () => {
+    expect(ownLinks("см. «https://a.example/x», “https://b.example/y”…")).toEqual([
+      ["https://a.example/x", "https://a.example/x"],
+      ["https://b.example/y", "https://b.example/y"],
+    ]);
+  });
+
+  it("leaves `#` inside a word, a path, an entity or a longer number as text", () => {
+    expect(ownLinks("C#12 a/b#12 #12345678 &#123; ##12 #012 #12a фикс#12", REPOSITORY)).toEqual([]);
+  });
+
+  it("does not link `#12` inside an address, and links addresses and numbers in their order", () => {
+    expect(ownLinks("#1 https://a.example/x?q=(#12 #2", REPOSITORY)).toEqual([
+      ["#1", `${REPOSITORY}/issues/1`],
+      ["https://a.example/x?q=(#12", "https://a.example/x?q=(#12"],
+      ["#2", `${REPOSITORY}/issues/2`],
+    ]);
+  });
+
+  it("leaves `#12` as text without a repository, and inside a quote", () => {
+    expect(ownLinks("look at #12")).toEqual([]);
+    const t = new Timeline();
+    t.apply(
+      ev("event.user.message", (e) => {
+        e.payload.text = "text\n> #12 https://a.example\ntext";
+        e.payload.artifact_ids = [];
+      }),
+    );
+    show(t, { repository: REPOSITORY });
+    expect(root.querySelector(".msg-user .msg-text a")).toBeNull();
+  });
+
+  it("links `#12` in a message being sent", () => {
+    const t = new Timeline();
+    t.addPending("op-2", "merge #12");
+    show(t, { repository: REPOSITORY });
+    expect(root.querySelector(".msg-pending .msg-text a")!.getAttribute("href")).toBe(`${REPOSITORY}/issues/12`);
+  });
+
   it("shows a run of '>' lines in the user's message as one quote block, with one line break around it", () => {
     const t = new Timeline();
     t.apply(

@@ -1185,7 +1185,8 @@ async fn on_ack(app: &AppState, conn: &Arc<WorkerConn>, id: &str, a: Ack) -> any
         }
         Some(Reply::Result { pending_id }) => crate::peers::result_acked(app, pending_id).await,
         Some(Reply::Rules { workspace_id }) => {
-            crate::rules::answered(app, workspace_id, false).await
+            let repository = Some(a.repository.as_deref());
+            crate::rules::answered(app, workspace_id, false, repository).await
         }
         Some(Reply::Kill { done }) => {
             done.notify_one();
@@ -1255,7 +1256,7 @@ async fn on_error(
         }
         Some(Reply::Rules { workspace_id }) if e.code == error_code::WORKSPACE_MISSING => {
             tracing::info!(worker_id = %conn.worker_id, %workspace_id, "workspace folder missing on the worker");
-            crate::rules::answered(app, workspace_id, true).await
+            crate::rules::answered(app, workspace_id, true, None).await
         }
         Some(Reply::Rules { workspace_id }) => {
             tracing::warn!(worker_id = %conn.worker_id, %workspace_id, code = %e.code, message = %e.message, "worker refused workspace.rules");

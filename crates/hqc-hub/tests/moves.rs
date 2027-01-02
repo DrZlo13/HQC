@@ -130,6 +130,11 @@ async fn a_session_moves_to_a_new_project() {
         "{:?}",
         w.mirror_sets
     );
+    // The new folder is asked for its repository at once.
+    assert!(w
+        .rules
+        .iter()
+        .any(|r| r["payload"]["workspace_path"] == "/w/foo"));
 
     let events = hub.events(&sid).await;
     let moved = moved_events(&events);

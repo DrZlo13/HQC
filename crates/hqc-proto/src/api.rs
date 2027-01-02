@@ -1092,6 +1092,10 @@ pub struct Workspace {
     /// until the worker sees the folder again. Absent when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
+    /// The web page of the repository the folder is a clone of, as its worker last reported it
+    /// (`Ack.repository`). Absent when it reported none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

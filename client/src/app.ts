@@ -270,6 +270,10 @@ export class AppState {
   conn: ConnState = 'closed';
   /** The socket's first connect has ended, open or closed: "offline" is not shown before. */
   connTried = false;
+  /** The hub has said on this connection what every session is like (`summary`). Before, `sessions`
+   *  are as an earlier connection or the list kept on the device left them, and so is how far each
+   *  was read on another device. */
+  upToDate = false;
   /** Every open request of the user, oldest first, as the hub last sent it (T37). */
   requests: OpenRequest[] = [];
   /** The user's live cards with their values (SPEC 0.313). */
@@ -352,6 +356,7 @@ export class AppState {
   ) {
     socket.onState((s) => {
       this.conn = s;
+      if (s !== 'open') this.upToDate = false;
       if (s !== 'connecting') this.connTried = true;
       this.changed();
     });
@@ -693,6 +698,7 @@ export class AppState {
 
   /** `whole`: the list is the hub's `summary` of every session, not one changed. */
   mergeSummary(list: SessionSummary[], whole = false): void {
+    if (whole) this.upToDate = true;
     let unknown = false;
     for (const s of list) {
       if (this.refreshing) this.pushedWhileRefreshing.add(s.session_id);

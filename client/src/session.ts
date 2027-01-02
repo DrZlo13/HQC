@@ -58,9 +58,12 @@ export class ChatSession {
   private unkept: unknown[] = [];
   private resent: unknown[] = [];
   private keepTimer: ReturnType<typeof setTimeout> | undefined;
-  /** From the subscribe until the hub's `subscribed` (and again after a socket reset, which
-   *  subscribes with a backfill once more) the events are applied without drawing each. */
-  private catchingUp = false;
+  /** From `open` until the hub's `subscribed` (and again after a socket reset, which subscribes
+   *  with a backfill once more) what comes happened before: the newest page and the backfill,
+   *  whose events are applied without drawing each. */
+  private catchingUp = true;
+  /** The page was shown again and the hub has not answered since (`recheck`). */
+  private asking: object | undefined;
   /** The draw that is due for the events applied quietly; set exactly while one is waiting.
    *  The hub answers every `subscribe` (`subscribed`, or an `error` for a refused one), but a
    *  long backfill shows as it arrives, not only at its end: a draw is due `CATCH_UP_DRAW_MS`
@@ -82,6 +85,9 @@ export class ChatSession {
   onStored?: (text: string) => void;
   /** Called with each event the subscription brings. */
   onEvent?: (ev: HqcEvent) => void;
+  /** Called when a catch-up ends: all that happened while the chat was closed, the page hidden or
+   *  the connection down is in the timeline, and nothing after it yet. */
+  onCaughtUp?: () => void;
 
   constructor(
     private readonly api: Api,
@@ -104,11 +110,7 @@ export class ChatSession {
   private async loadTail(): Promise<void> {
     const t = this.timeline;
     const stored = await this.cache.range(this.id);
-    const shown = stored && (await this.showStored(stored));
-    if (shown) {
-      this.syncing = this.syncTail(stored, shown).finally(() => (this.syncing = null));
-      return;
-    }
+    if (stored && (await this.showStored(stored))) return;
     const page = await this.newestPage();
     this.applyPage(page);
     t.olderFrom = olderFrom(page, TAIL);
@@ -116,12 +118,13 @@ export class ChatSession {
     this.store(page.raw);
   }
 
-  /** Shows the newest events of the range the device holds; their event ids by `seq`, or
-   *  undefined when they cannot be read. */
-  private async showStored(stored: HistoryRange): Promise<Map<number, string> | undefined> {
+  /** Shows the newest events of the range the device holds and asks the hub for its newest page,
+   *  both at once: the first render of the copy knows that the page is on its way (`syncing`).
+   *  False when they cannot be read. */
+  private async showStored(stored: HistoryRange): Promise<boolean> {
     const lo = Math.max(stored.from, stored.to - TAIL + 1);
     const raws = await this.cache.read(this.id, lo, stored.to);
-    if (!raws) return undefined;
+    if (!raws) return false;
     const page = eventPageOf(raws, 0);
     const ids = new Map<number, string>();
     for (const raw of raws) {
@@ -131,7 +134,8 @@ export class ChatSession {
     this.applyPage({ ...page, maxSeq: Math.max(page.maxSeq, stored.to) });
     this.timeline.olderFrom = lo <= 1 ? 0 : lo;
     this.loaded = true;
-    return ids;
+    this.syncing = this.syncTail(stored, ids).finally(() => (this.syncing = null));
+    return true;
   }
 
   /** The hub's newest page after the copy of the device was shown: it goes on from it, or the
@@ -179,6 +183,8 @@ export class ChatSession {
   async open(): Promise<void> {
     const run = ++this.run;
     this.isOpen = true;
+    this.catchingUp = true;
+    this.asking = undefined;
     this.olderFailed = false;
     void this.cache.touch(this.id);
     const kept = this.loaded;
@@ -197,7 +203,6 @@ export class ChatSession {
 
   private subscribe(): void {
     const t = this.timeline;
-    this.catchingUp = true;
     this.unsubscribe = this.socket.subscribe(this.id, {
       afterSeq: () => t.resumeSeq(),
       onEvent: (ev, raw) => {
@@ -226,14 +231,42 @@ export class ChatSession {
       onSubscribed: () => {
         this.drawNow();
         this.catchingUp = false;
+        this.onCaughtUp?.();
       },
       onReset: () => {
         // The events still waiting for a draw are drawn now: `reset` may have nothing to notify.
         this.drawNow();
         this.catchingUp = true;
+        this.asking = undefined;
         t.reset();
       },
     });
+  }
+
+  /** Whether what comes into the open chat comes as it happens; not while the chat catches up. */
+  get live(): boolean {
+    return !this.catchingUp && !this.asking;
+  }
+
+  /** The page is shown again: what came while it was hidden may still be on its way, as a page the
+   *  system froze gets it only now. All of it is in once the hub answers. */
+  recheck(): void {
+    if (this.catchingUp) return;
+    const ask = {};
+    this.asking = ask;
+    const sent = this.socket.ping(() => {
+      if (this.asking !== ask) return;
+      this.asking = undefined;
+      this.onCaughtUp?.();
+    });
+    if (!sent) this.asking = undefined;
+  }
+
+  /** The hub has not said yet what is here: `recheck` waits for it, as what was read on another
+   *  device meanwhile may be on its way too, or the device's copy is shown and the hub's newest
+   *  page, which may be far ahead of it, is not in. */
+  get rechecking(): boolean {
+    return !!this.asking || !!this.syncing;
   }
 
   /** Draws the events applied quietly, if there are any. */

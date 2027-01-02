@@ -3414,6 +3414,35 @@ button.btn-mode-pill.perm-allow-all:hover,
   line-height: 14px;
 }
 
+/* The line above what came while the owner was away (`newFrom`, cards.tsx), over the feed's width:
+   in the middle of the gap between two blocks, which stays as wide as it is without the line (the
+   margins take back the line's height and the second gap). The word is the style's, so it is no text
+   of the feed: nothing selects or copies it. */
+.feed-new {
+  --new-height: 12px;
+  height: var(--new-height);
+  margin-block: calc((var(--feed-gap) + var(--new-height)) / -2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--unread);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: var(--new-height);
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.feed-new::before {
+  content: attr(aria-label);
+}
+.feed-new::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+}
+
 /* "Loading…" (Loading.tsx): a spinner before the word, in a note's muted colour at its parent's
    size; in the middle of its box, the spinner over the word, at 13 px. */
 .loading {

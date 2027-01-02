@@ -243,18 +243,18 @@ export function ChatItems({ items, actions }: { items: Item[]; actions: ChatActi
 }
 
 /** `swipe`: the messages in it are quoted by a swipe to the left (swipequote.ts): the chat's own
- *  feed, not the history of a subagent. */
-export function FeedBlocks({ blocks, actions, swipe: swipeOn }: { blocks: Block[]; actions: ChatActions; swipe?: boolean }) {
+ *  feed, not the history of a subagent. `newFrom`: the block the line "New" stands above. */
+export function FeedBlocks({ blocks, actions, swipe: swipeOn, newFrom }: { blocks: Block[]; actions: ChatActions; swipe?: boolean; newFrom?: Block }) {
   // `data-seq`: the first event of the block, for the jump to a search hit and to the source of a
   // quote (Chat).
   return (
     <>
-      {blocks.map((b) => {
+      {blocks.flatMap((b) => {
         // The request on a phone's bottom sheet is not drawn here, nor its mark.
         const g: Gutter =
           b.kind === 'approval' && b.event.payload.request_id === actions.sheetRequest ? {} : gutter(b, actions);
         const swipe = !!swipeOn && !!actions.quote && swipeable(b);
-        return (
+        const drawn = (
           <div key={b.key} class={`feed-block${g.full ? ' feed-full' : ''}${swipe ? ' feed-swipe' : ''}`} data-seq={blockSeq(b)}>
             <BlockView block={b} actions={actions} />
             {/* After the block, so a fold's open state turns its chevron (styles.css). */}
@@ -267,6 +267,9 @@ export function FeedBlocks({ blocks, actions, swipe: swipeOn }: { blocks: Block[
             )}
           </div>
         );
+        // Its word is the style's (styles.css), not text of the feed: a selection, a copy and the
+        // offsets of a reaction never have it. Beside the block, not in it: a swipe does not move it.
+        return b === newFrom ? [<div key="new" class="feed-new" role="separator" aria-label="New" />, drawn] : [drawn];
       })}
     </>
   );
@@ -453,6 +456,57 @@ export function drawingBlock(blocks: readonly Block[], seq: number, question?: s
   return i < 0 ? undefined : i;
 }
 
+/** What came while the owner was away: the events after `after`, the last one they had read, up to
+ *  `upTo`, the last one before they were back. */
+export interface News {
+  after: number;
+  upTo: number;
+}
+
+/** The index in `blocks` of the block the line "New" stands above: the first that starts in `news`
+ *  and shows something the owner has not written; undefined when none does. The request on a phone's
+ *  bottom sheet (`sheetRequest`) is not drawn in the feed. */
+export function firstNew(blocks: readonly Block[], news: News, timeline: Timeline, sheetRequest?: string): number | undefined {
+  const i = blocks.findIndex((b) => {
+    const seq = blockSeq(b);
+    if (seq === undefined || seq <= news.after || seq > news.upTo) return false;
+    if (b.kind === 'approval' && b.event.payload.request_id === sheetRequest) return false;
+    return b.kind !== 'item' || b.item.kind !== 'event' || !(ownMessage(b.item.event) || onRequestCard(b.item.event, timeline));
+  });
+  return i < 0 ? undefined : i;
+}
+
+/** A message the owner wrote: the text answer to a permission request, or a `user.message` typed in
+ *  the input (`human`) or in VS Code. That one has no mark and is told as the hub's `own_messages`
+ *  tells it (SPEC §6), from what the hub writes itself: an agent's call, a run of a schedule or a
+ *  trigger, a note. */
+function ownMessage(e: HqcEvent): boolean {
+  if (e.type !== 'user.message') return textAnswer(e);
+  const p = e.payload;
+  return !!p.human || !(e.chain || p.schedule_id || p.trigger_id || p.text.startsWith('[hqc'));
+}
+
+/** A text answer to a permission request is the user's message (SPEC §10.1); an approver's is not
+ *  (SPEC 0.300). */
+function textAnswer(e: HqcEvent): boolean {
+  return e.type === 'approval.response' && !!e.payload.message && e.payload.by !== 'approver';
+}
+
+/** An answer to a request or its cancellation that the request's card shows: nothing is drawn in
+ *  its own place. Without the request (not loaded) it is a line. */
+function onRequestCard(e: HqcEvent, timeline: Timeline): boolean {
+  switch (e.type) {
+    case 'approval.response':
+      return !textAnswer(e) && !!timeline.request(e.payload.request_id);
+    case 'approval.cancel':
+    case 'clarify.cancel':
+    case 'clarify.response':
+      return !!timeline.request(e.payload.request_id);
+    default:
+      return false;
+  }
+}
+
 function BlockView({ block, actions }: { block: Block; actions: ChatActions }) {
   switch (block.kind) {
     case 'agent':
@@ -636,6 +690,7 @@ export function ActivityLine({
 
 /** `queued`: an input waiting for a turn of its own (`Item.queued`). */
 export function EventView({ event, actions, queued }: { event: HqcEvent; actions: ChatActions; queued?: boolean }) {
+  if (onRequestCard(event, actions.timeline)) return null;
   switch (event.type) {
     case 'user.message':
       return event.payload.reaction ? (
@@ -671,10 +726,7 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       return <PermissionBlock event={event} actions={actions} />;
     case 'approval.response': {
       const p = event.payload;
-      // A text answer is the user's message (SPEC §10.1); an approver's is not (SPEC 0.300).
-      if (p.message && p.by !== 'approver') return <TextAnswer event={event} actions={actions} />;
-      // Otherwise the request's row says it; alone (its request not loaded) it is a line.
-      if (actions.timeline.request(p.request_id)) return null;
+      if (textAnswer(event)) return <TextAnswer event={event} actions={actions} />;
       if (p.by === 'approver' && p.approver) {
         return (
           <Line kind="approval" rx={reactable(actions, event.seq)}>
@@ -699,7 +751,6 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
       return null;
     case 'approval.cancel':
     case 'clarify.cancel':
-      if (actions.timeline.request(event.payload.request_id)) return null;
       return (
         <Line kind="cancel">
           {event.type === 'approval.cancel' ? 'Permission request' : 'Question'} cancelled:{' '}
@@ -709,7 +760,6 @@ export function EventView({ event, actions, queued }: { event: HqcEvent; actions
     case 'clarify.request':
       return <ClarifyCard event={event} actions={actions} />;
     case 'clarify.response':
-      if (actions.timeline.request(event.payload.request_id)) return null;
       return <Line kind="approval">{event.payload.action === 'decline' ? 'Not answered' : 'Answers sent'}</Line>;
     case 'attachment':
       return (

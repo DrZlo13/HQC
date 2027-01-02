@@ -267,7 +267,11 @@ function nextPlayer(el: HTMLAudioElement): HTMLAudioElement | null {
   if (!next) return null;
   const block = el.closest('.feed-block');
   const nextBlock = next.closest('.feed-block');
-  if (block && nextBlock && block !== nextBlock) return block.nextElementSibling === nextBlock ? next : null;
+  if (block && nextBlock && block !== nextBlock) {
+    const after = block.nextElementSibling;
+    // The line "New" between two blocks does not part them.
+    return (after?.matches('.feed-new') ? after.nextElementSibling : after) === nextBlock ? next : null;
+  }
   return el.closest('.attachment')?.parentElement === next.closest('.attachment')?.parentElement ? next : null;
 }
 

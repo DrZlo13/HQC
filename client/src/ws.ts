@@ -122,6 +122,8 @@ export class HubSocket {
    *  not end the catch-up of the new one. The answer is `subscribed`, or an `error` naming the
    *  session for a refused one (`not_found`, a failed lookup). */
   private readonly unanswered = new Map<string, number>();
+  /** What waits for a `pong`, the oldest `ping` first. */
+  private pings: (() => void)[] = [];
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = true;
@@ -154,6 +156,14 @@ export class HubSocket {
     this.timer = null;
     this.attempt = 0;
     this.open();
+  }
+
+  /** Calls `fn` once the hub answers, after all it had sent before; false when there is no
+   *  connection. One that closes meanwhile never answers. */
+  ping(fn: () => void): boolean {
+    if (!this.send({ type: 'ping' })) return false;
+    this.pings.push(fn);
+    return true;
   }
 
   subscribe(sessionId: string, sub: SessionSubscriber): () => void {
@@ -222,6 +232,7 @@ export class HubSocket {
     const url = inflate ? `${this.opts.url}${this.opts.url.includes('?') ? '&' : '?'}deflate=raw` : this.opts.url;
     const ws = new Ctor(url);
     this.ws = ws;
+    this.pings = [];
     this.unanswered.clear();
     this.inflater?.close();
     this.inflater = null;
@@ -327,7 +338,10 @@ export class HubSocket {
       case 'subscribed':
         this.answered(frame.session_id);
         break;
-      // `pong` and unknown frames need no action.
+      case 'pong':
+        this.pings.shift()?.();
+        break;
+      // Unknown frames need no action.
     }
   }
 }

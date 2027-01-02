@@ -711,6 +711,15 @@ export interface SystemNote {
   /** For `code: secret_shared` (SPEC 0.346): a secret the agent made for the owner;
    *  the value is not in the event. */
   shared_secret?: SharedSecretNote;
+  /** Only with `mcp_not_connected` and `mcp_server_status` (SPEC 0.416): the MCP servers the
+   *  line speaks of. */
+  mcp_servers?: McpServerStatus[];
+}
+/** A server's name and the status the runtime gives it (Claude Code: `connected`, `failed`,
+ *  `needs-auth`, `pending`, `disabled`). */
+export interface McpServerStatus {
+  name: string;
+  status: string;
 }
 export interface SharedSecretNote {
   secret_id: Uuid;
@@ -1133,6 +1142,7 @@ const PAYLOAD_PARSERS: { [T in EventType]: (p: Obj) => PayloadByType[T] } = {
     workflow: present(p, 'workflow') ? parseWorkflow(obj(p.workflow, 'workflow')) : undefined,
     goal: present(p, 'goal') ? parseGoal(obj(p.goal, 'goal')) : undefined,
     shared_secret: present(p, 'shared_secret') ? parseSharedSecret(obj(p.shared_secret, 'shared_secret')) : undefined,
+    mcp_servers: present(p, 'mcp_servers') ? arr(p, 'mcp_servers').map(parseMcpServerStatus) : undefined,
   }),
   retraction: (p) => ({ event_ids: strArr(p, 'event_ids') }),
   'side.question': (p) => ({ text: str(p, 'text'), during_text: optBool(p, 'during_text') }),
@@ -1252,6 +1262,11 @@ function parseGoal(g: Obj): GoalNote {
     duration_ms: optNum(g, 'duration_ms'),
     tokens: optNum(g, 'tokens'),
   };
+}
+
+function parseMcpServerStatus(v: unknown): McpServerStatus {
+  const s = obj(v, 'mcp_servers');
+  return { name: str(s, 'name'), status: str(s, 'status') };
 }
 
 function parseSharedSecret(s: Obj): SharedSecretNote {
@@ -1667,6 +1682,11 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     str(p, 'request_id');
     str(p, 'session_id');
     str(p, 'event_id');
+  },
+  'session.mcp_reconnect': (p) => {
+    str(p, 'request_id');
+    str(p, 'session_id');
+    str(p, 'server');
   },
   'session.side_question': (p) => {
     str(p, 'session_id');

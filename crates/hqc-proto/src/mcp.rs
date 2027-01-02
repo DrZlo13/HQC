@@ -1035,7 +1035,7 @@ pub const TOOLS: &[Tool] = &[
             mode):\n\
             - sessions: POST /api/sessions/{id}/archive, /unarchive, /stop, /pause, /resume, \
             /restart, /fork, /takeover, /background, /retry, \
-            /tasks/{task}/stop, /inputs/{event}/now; PATCH \
+            /tasks/{task}/stop, /inputs/{event}/now, /mcp/reconnect {server}; PATCH \
             /api/sessions/{id} (title, model, provider_id); PUT /api/sessions/{id}/read_cursor; \
             PUT, DELETE /api/sessions/{id}/favorite\n\
             - projects and lists: POST /api/projects; PATCH /api/projects/{id}; POST \

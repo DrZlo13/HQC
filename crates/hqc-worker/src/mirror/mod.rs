@@ -395,6 +395,7 @@ impl Mirror {
                 model: None,
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             },
             chain: None,
             client_op_id: None,

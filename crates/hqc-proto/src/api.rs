@@ -1595,6 +1595,15 @@ pub struct SideQuestionRequest {
     pub text: String,
 }
 
+/// `POST /api/sessions/{id}/mcp/reconnect` (since SPEC 0.416): reconnect MCP server `server` of
+/// the session's running agent; one line of 1 to 200 characters, else `400`. The reply is
+/// `{server, status: "connected"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AgentMcpReconnectRequest {
+    pub server: String,
+}
+
 /// `POST /api/cards/{id}/press` (since SPEC 0.313): the owner pressed the button `id` of a live
 /// card; one line of at most 256 bytes, else `400`. `POST /api/cards/{id}/stop` has no body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2217,6 +2226,9 @@ mod tests {
             "../examples/wire/api.side_question.request.json"
         ));
         roundtrip::<CardPressRequest>(include_str!("../examples/wire/api.card.press.request.json"));
+        roundtrip::<AgentMcpReconnectRequest>(include_str!(
+            "../examples/wire/api.mcp_reconnect.request.json"
+        ));
         let r: InputResponse = roundtrip(include_str!("../examples/wire/api.side_question.json"));
         let ev: crate::event::Event = serde_json::from_value(r.event).unwrap();
         assert!(matches!(

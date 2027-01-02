@@ -72,6 +72,7 @@ fn label(ev: &AdapterEvent) -> String {
         AdapterEvent::Heartbeat => "heartbeat".into(),
         AdapterEvent::ModelKept(m) => format!("model_kept:{m}"),
         AdapterEvent::SideAnswer { event_id, .. } => format!("side_answer:{event_id}"),
+        AdapterEvent::McpReconnected { request_id, .. } => format!("mcp_reconnected:{request_id}"),
     }
 }
 

@@ -309,6 +309,12 @@ export function Chat({
             chat.send(text);
           }
         : undefined,
+    // Not where the hub refuses it: a room, the service session, an archived one, and one VS
+    // Code holds.
+    reconnectMcp:
+      !system && !room && !info?.archived && state !== 'locked_vscode'
+        ? (server) => app.api.mcpReconnect(sessionId, server)
+        : undefined,
     resend: (op) => {
       clearNews();
       chat.resend(op);

@@ -189,3 +189,9 @@ answers with `ack` and the task's row in the next `subagents.live` says `false`.
 SPEC 0.415: `event.subagents.live.workflow.json` — a Workflow's row with its `workflow`, an agent in
 each state of a run that goes on; `event.system.workflow_notification.json` — the end of a stopped
 one with its last state.
+
+SPEC 0.416: `hub.session.mcp_reconnect.json` reconnects an MCP server of the session's agent, and
+`worker.result.mcp_reconnect.json` answers it once the server is connected (`error`
+`mcp_reconnect_failed` with the runtime's text, `not_running` when no agent runs);
+`event.system.mcp_server_status.json` is the line that comes with it, `api.mcp_reconnect.request.json`
+the body of `POST /api/sessions/{id}/mcp/reconnect`.

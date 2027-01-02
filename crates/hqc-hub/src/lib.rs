@@ -138,6 +138,10 @@ pub fn router(app: AppState) -> Router {
         .route("/api/sessions/{id}/input", post(api::input))
         .route("/api/sessions/{id}/stop", post(api::stop))
         .route("/api/sessions/{id}/background", post(api::background))
+        .route(
+            "/api/sessions/{id}/mcp/reconnect",
+            post(api::reconnect_agent_mcp),
+        )
         .route("/api/cards/{id}/press", post(cards::press))
         .route("/api/cards/{id}/stop", post(cards::stop))
         .route(

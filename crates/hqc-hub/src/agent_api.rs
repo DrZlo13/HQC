@@ -31,9 +31,10 @@ use axum::{
 };
 use hqc_proto::{
     api::{
-        AddWorkspaceRules, CreateProject, CreateWorkspaceImport, EnrollConfirmRequest,
-        McpServerRequest, PatchMe, PatchProject, PatchSchedule, PatchWorkspace, ProviderRequest,
-        PutProjectOrder, PutSessionOrder, SkillFromArtifact, SkillRequest,
+        AddWorkspaceRules, AgentMcpReconnectRequest, CreateProject, CreateWorkspaceImport,
+        EnrollConfirmRequest, McpServerRequest, PatchMe, PatchProject, PatchSchedule,
+        PatchWorkspace, ProviderRequest, PutProjectOrder, PutSessionOrder, SkillFromArtifact,
+        SkillRequest,
     },
     event::CancelReason,
     frame::{worker_approval, McpCall, McpError, McpResult, PermissionMode},
@@ -141,6 +142,12 @@ const CHANGES: &[(&str, &str, Class, BodyCheck)] = &[
         "/api/sessions/{id}/tasks/{id}/stop",
         Class::Change,
         None,
+    ),
+    (
+        "POST",
+        "/api/sessions/{id}/mcp/reconnect",
+        Class::Change,
+        Some(body::<AgentMcpReconnectRequest>),
     ),
     ("POST", "/api/sessions/{id}/retry", Class::Change, None),
     (

@@ -4170,6 +4170,11 @@ button.btn-mode-pill.perm-allow-all:hover,
   color: var(--muted);
 }
 
+/* SPEC 0.416: why a "Reconnect" after "MCP servers not connected" did not work. */
+.line-mcp-error {
+  color: var(--danger);
+}
+
 .line-status.state-error,
 .line-cancel,
 .line-system-policy_denied,

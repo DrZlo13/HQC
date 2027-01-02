@@ -370,6 +370,7 @@ fn system_at(uuid: Uuid, ts: DateTime<Utc>, index: usize, code: &str, text: Stri
             model: None,
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         },
     )
 }
@@ -420,6 +421,7 @@ fn notification(uuid: Uuid, ts: DateTime<Utc>, blocks: &[serde_json::Value]) -> 
             model: None,
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         },
     )
 }
@@ -849,6 +851,7 @@ mod tests {
                 model: None,
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             }]
         );
         assert_eq!((&evs[0].author, evs[0].delivery), (&Author::System, None));
@@ -1011,6 +1014,7 @@ mod tests {
                 model: None,
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             }]
         );
     }
@@ -1304,6 +1308,7 @@ mod tests {
                 model: None,
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             }]
         );
         assert_eq!(evs[0].event_id, Event::id_from_claude_block(&uuid, 0));

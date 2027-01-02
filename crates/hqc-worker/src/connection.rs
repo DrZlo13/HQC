@@ -717,6 +717,7 @@ fn frame_type(f: &HubFrame) -> &'static str {
         HubFrame::SessionBackground { .. } => "session.background",
         HubFrame::SessionStopTask { .. } => "session.stop_task",
         HubFrame::SessionLongRunNotes { .. } => "session.long_run_notes",
+        HubFrame::SessionMcpReconnect(_) => "session.mcp_reconnect",
         HubFrame::SessionSideQuestion { .. } => "session.side_question",
         HubFrame::SessionSubagentHistory(_) => "session.subagent_history",
         HubFrame::SessionInputNow(_) => "session.input_now",

@@ -146,6 +146,13 @@ pub enum AdapterEvent {
         text: Option<String>,
         error: Option<String>,
     },
+    /// The runtime answered the reconnect of an MCP server asked for the hub's request
+    /// `request_id` ([`Adapter::mcp_reconnect`]): connected, or in `error` the runtime's reason
+    /// why not.
+    McpReconnected {
+        request_id: String,
+        error: Option<String>,
+    },
     /// The runtime reported its own session id (ACP), or the session goes on under another
     /// one (Claude Code: after `/clear`, the new transcript, SPEC §8.1); sent in
     /// `session.state`, and later starts continue it.
@@ -409,6 +416,13 @@ pub trait Adapter: Send {
     async fn background(&mut self, call_id: &str) -> anyhow::Result<()> {
         let _ = call_id;
         anyhow::bail!("this runtime cannot move a call to the background")
+    }
+    /// Ask the running process to reconnect MCP server `server`, a running turn left going;
+    /// the answer comes as [`AdapterEvent::McpReconnected`] with `request_id`. With no
+    /// process, an error.
+    async fn mcp_reconnect(&mut self, request_id: &str, server: &str) -> anyhow::Result<()> {
+        let _ = (request_id, server);
+        anyhow::bail!("this runtime cannot reconnect an MCP server")
     }
     /// Stop task `task_id` alone, a `stoppable` one of [`AdapterEvent::LiveSubagents`]; the
     /// turn and the other tasks go on. With no process, nothing to do. What the runtime answers

@@ -63,6 +63,12 @@ pub enum FakeCall {
     Model(Uuid, String),
     /// A switch of another setting of the running process (SPEC 0.281): category, value.
     AgentConfig(Uuid, String, String),
+    /// A reconnect of an MCP server asked the running process.
+    McpReconnect {
+        session_id: Uuid,
+        request_id: String,
+        server: String,
+    },
     /// A side question asked the running process.
     SideQuestion {
         session_id: Uuid,
@@ -406,6 +412,15 @@ impl Adapter for FakeAdapter {
             category.into(),
             value.into(),
         ));
+        Ok(())
+    }
+
+    async fn mcp_reconnect(&mut self, request_id: &str, server: &str) -> anyhow::Result<()> {
+        self.record(FakeCall::McpReconnect {
+            session_id: self.session_id,
+            request_id: request_id.into(),
+            server: server.into(),
+        });
         Ok(())
     }
 

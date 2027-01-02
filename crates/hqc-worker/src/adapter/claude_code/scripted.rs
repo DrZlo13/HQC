@@ -6,7 +6,8 @@
 //! `control_request` `initialize` is no prompt or answer, like the real CLI's handshake, and is
 //! recorded apart ([`ScriptedClaude::initialize`]). It answers no `interrupt` unless
 //! [`ScriptedClaude::answering_interrupts`], no `cancel_async_message` unless
-//! [`ScriptedClaude::answering_cancels`], and exits at the end of its stdin only if
+//! [`ScriptedClaude::answering_cancels`], no `mcp_reconnect` unless
+//! [`ScriptedClaude::answering_mcp_reconnects`], and exits at the end of its stdin only if
 //! [`ScriptedClaude::exiting_on_eof`].
 
 use std::io;
@@ -28,15 +29,17 @@ struct State {
 }
 
 /// What the scripted CLI answers on its own: an `interrupt` (`interrupts`), a
-/// `cancel_async_message` with `cancelled` set to the value (`cancels`).
+/// `cancel_async_message` with `cancelled` set to the value (`cancels`), an `mcp_reconnect`
+/// (`mcp_reconnects`).
 #[derive(Clone, Copy, Default)]
 struct Answers {
     interrupts: bool,
     cancels: Option<bool>,
+    mcp_reconnects: bool,
 }
 
 /// Reads stdin up to the next line that is not an `initialize` request and records what it
-/// read, answering an `interrupt` or a `cancel_async_message` on `out` as `answer` says; `None`
+/// read, answering a control request on `out` as `answer` says; `None`
 /// at EOF.
 async fn next_line(
     rd: &mut BufReader<tokio::io::DuplexStream>,
@@ -72,6 +75,16 @@ async fn next_line(
                     "response": {"subtype": "success", "request_id": v["request_id"],
                         "response": {"cancelled": cancelled}},
                 })),
+                (Some("mcp_reconnect"), _) if answer.mcp_reconnects => {
+                    let server = v["request"]["serverName"].as_str().unwrap_or("");
+                    let mut response = serde_json::json!(
+                        {"subtype": "success", "request_id": v["request_id"]});
+                    if server == "nope" {
+                        response["subtype"] = "error".into();
+                        response["error"] = format!("Server not found: {server}").into();
+                    }
+                    Some(serde_json::json!({"type": "control_response", "response": response}))
+                }
                 _ => None,
             };
             if let Some(reply) = reply {
@@ -123,6 +136,13 @@ impl ScriptedClaude {
     /// The same, answering each `cancel_async_message` with `cancelled`.
     pub fn answering_cancels(mut self, cancelled: bool) -> Self {
         self.answers.cancels = Some(cancelled);
+        self
+    }
+
+    /// The same, answering each `mcp_reconnect`: `success`, and for the server `nope` the
+    /// error of the real CLI for a server it does not have.
+    pub fn answering_mcp_reconnects(mut self) -> Self {
+        self.answers.mcp_reconnects = true;
         self
     }
 

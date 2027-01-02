@@ -4821,6 +4821,183 @@ async fn a_side_question_is_not_asked_of_another_runtime_or_owner() {
     hub.finish().await;
 }
 
+/// SPEC §5.3, §6: `POST .../mcp/reconnect` asks the running agent's worker with
+/// `session.mcp_reconnect` and answers with what came of it; with no agent running it says so,
+/// another user's session is not found, and the server's name is one line.
+#[tokio::test]
+async fn an_mcp_server_is_reconnected() {
+    let hub = TestHub::start().await;
+    let (_, token) = hub.enroll("home-mac").await;
+    let (mut w, hello) = FakeWorker::online(&hub, &token, WS_PATH).await;
+    let sid = hub.create_session("Reconnect").await;
+    ack_start(&mut w, &sid).await;
+    let path = |sid: &str| format!("/api/sessions/{sid}/mcp/reconnect");
+    let body = || json!({"server": "gworkspace"});
+    let not_running = (
+        409,
+        json!({
+            "error": "not_running",
+            "message": "the agent is not running: its next message starts it with all its servers",
+        }),
+    );
+
+    // The agent has not reported a running process.
+    assert_eq!(hub.post(&path(&sid), body()).await, not_running);
+
+    let state = json!({"session_id": sid, "process_state": "running", "locked_by": "hqc"});
+    w.send("session.state", state).await;
+    w.expect("ack").await;
+
+    let answer = async {
+        let f = w.expect("session.mcp_reconnect").await;
+        assert_eq!(
+            f["payload"],
+            json!({"request_id": f["id"], "session_id": sid, "server": "gworkspace"})
+        );
+        w.reply(
+            &f["id"],
+            "result",
+            json!({"request_id": f["id"], "mcp_status": "connected"}),
+        )
+        .await;
+        w
+    };
+    let p = path(&sid);
+    let (r, mut w) = tokio::join!(hub.post(&p, body()), answer);
+    assert_eq!(
+        r,
+        (200, json!({"server": "gworkspace", "status": "connected"}))
+    );
+
+    for (code, message, expected) in [
+        (
+            "mcp_reconnect_failed",
+            "Connection closed",
+            (
+                422,
+                json!({"error": "mcp_reconnect_failed", "message": "Connection closed"}),
+            ),
+        ),
+        // The process stopped before the worker got the frame.
+        (
+            "not_running",
+            "the agent is not running",
+            not_running.clone(),
+        ),
+        // A worker from before the frame.
+        (
+            "invalid_frame",
+            "unknown variant",
+            (
+                502,
+                json!({"error": "invalid_frame", "message": "unknown variant"}),
+            ),
+        ),
+    ] {
+        let answer = async {
+            let f = w.expect("session.mcp_reconnect").await;
+            w.reply(
+                &f["id"],
+                "error",
+                json!({"code": code, "message": message, "retryable": false}),
+            )
+            .await;
+            w
+        };
+        let (r, back) = tokio::join!(hub.post(&p, body()), answer);
+        w = back;
+        assert_eq!(r, expected, "{code}");
+    }
+
+    for bad in ["".to_string(), "two\nlines".to_string(), "x".repeat(201)] {
+        let (s, r) = hub.post(&p, json!({"server": bad})).await;
+        assert_eq!(s, 400, "{bad:?} {r}");
+    }
+
+    let db = &hub.app.db;
+    let stranger = hqc_hub::db::ensure_user(db, "stranger-mcp@example.com")
+        .await
+        .unwrap();
+    let project = hqc_hub::db::create_project(db, stranger.id, "Theirs", "")
+        .await
+        .unwrap();
+    let theirs = hqc_hub::db::create_session(
+        db,
+        hqc_hub::db::NewSession {
+            project_id: project.id,
+            owner_id: stranger.id,
+            workspace_id: None,
+            worker_id: None,
+            cwd: ".",
+            title: Some("Theirs"),
+            model: None,
+            auto_approve: false,
+            permission_mode: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (s, _) = hub.post(&path(&theirs.to_string()), body()).await;
+    assert_eq!(s, 404);
+
+    // Where the session takes none.
+    let refused = |sid: String, error: &'static str| {
+        let (hub, path) = (&hub, path(&sid));
+        async move {
+            let (s, r) = hub.post(&path, json!({"server": "gworkspace"})).await;
+            assert_eq!((s, r["error"].as_str()), (409, Some(error)), "{r}");
+        }
+    };
+    refused(
+        hello["payload"]["system_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        "system_session",
+    )
+    .await;
+    let pid = hub.personal_project().await;
+    let (s, room) = hub
+        .post(
+            &format!("/api/projects/{pid}/rooms"),
+            json!({"mode": "council", "agents": [{"model": "opus"}]}),
+        )
+        .await;
+    assert_eq!(s, 201, "{room}");
+    refused(room["id"].as_str().unwrap().to_string(), "room").await;
+    sqlx::query("UPDATE sessions SET locked_by = 'vscode' WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&sid).unwrap())
+        .execute(db)
+        .await
+        .unwrap();
+    refused(sid.clone(), "locked_vscode").await;
+    sqlx::query("UPDATE sessions SET locked_by = 'hqc', archived = true WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&sid).unwrap())
+        .execute(db)
+        .await
+        .unwrap();
+    refused(sid.clone(), "archived").await;
+    sqlx::query("UPDATE sessions SET archived = false WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&sid).unwrap())
+        .execute(db)
+        .await
+        .unwrap();
+
+    w.close().await;
+    // The connection is dropped a moment after the socket closes.
+    let offline = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (s, r) = hub.post(&p, body()).await;
+            if r["error"] == "worker_offline" {
+                return s;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+    assert_eq!(offline.await.expect("worker_offline"), 409);
+    hub.finish().await;
+}
+
 /// SPEC §5.3, §6: `POST .../tasks/{task_id}/stop` reaches the worker as `session.stop_task`; a
 /// `task_id` that is too long or has a NUL is refused, another user's session is not found,
 /// the worker's service session takes none, and with the worker away nothing is sent.

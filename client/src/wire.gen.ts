@@ -45,6 +45,10 @@ export type Agent = {
   browser?: boolean,
 };
 
+export type AgentMcpReconnectRequest = {
+  server: string,
+};
+
 export type AgentOption = {
   id: string,
   category: string,
@@ -663,6 +667,7 @@ export type Event = {
     model?: string | null,
     goal?: GoalStatus | null,
     shared_secret?: SharedSecret | null,
+    mcp_servers?: Array<McpServerStatus> | null,
   },
 } | {
   "type": "retraction",
@@ -940,6 +945,7 @@ export type EventKind = {
     model?: string | null,
     goal?: GoalStatus | null,
     shared_secret?: SharedSecret | null,
+    mcp_servers?: Array<McpServerStatus> | null,
   },
 } | {
   "type": "retraction",
@@ -1152,6 +1158,9 @@ export type HubFrame = {
     task_id: string,
     on: boolean,
   },
+} | {
+  "type": "session.mcp_reconnect",
+  "payload": McpReconnect,
 } | {
   "type": "session.side_question",
   "payload": {
@@ -1465,6 +1474,16 @@ export type McpHeader = {
   value: string,
 };
 
+export type McpReconnect = {
+  request_id: string,
+  session_id: string,
+  server: string,
+};
+
+export type McpReconnectResult = {
+  mcp_status: string,
+};
+
 export type McpResult = {
   request_id: string,
   result?: JsonValue | null,
@@ -1505,6 +1524,11 @@ export type McpServerRequest = {
   oauth_client_id?: string | null,
   oauth_client_secret?: string | null,
   oauth_scope?: string | null,
+};
+
+export type McpServerStatus = {
+  name: string,
+  status: string,
 };
 
 export type McpSignIn = {
@@ -1879,14 +1903,14 @@ export type RequestList = {
 
 export type RequestResult = {
   request_id: string,
-} & (FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | VaultListResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult);
+} & (FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | VaultListResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult | McpReconnectResult);
 
 export type RequestSubagent = {
   task_id: string,
   description: string,
 };
 
-export type ResultBody = FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | VaultListResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult;
+export type ResultBody = FsStatResult | FsListDirsResult | CandidatesResult | TitleResult | InspectResult | WorkspaceInspectResult | WorkspaceDeleteResult | SecretPutResult | WorkspaceKeysResult | WorkspaceKeyDeleteResult | VaultListResult | SubagentHistoryResult | InputNowResult | InputWithdrawnResult | ClaudeAuthResult | ClaudeLoginResult | ClaudeLoginDoneResult | ProviderProbeResult | TranscriptSizeResult | ExportedResult | ImportedResult | DroppedResult | McpReconnectResult;
 
 export type RoomAgent = {
   name?: string | null,

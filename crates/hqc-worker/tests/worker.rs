@@ -1606,6 +1606,69 @@ async fn a_side_question_the_process_leaves_unanswered_gets_an_error() {
     w.stop().await;
 }
 
+// SPEC §17.3: the idle timeout does not unload an agent whose MCP server is being reconnected;
+// it counts again once the answer is in.
+#[tokio::test]
+async fn idle_timeout_waits_for_an_mcp_reconnect() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let mut cfg = env.config(&hub.url());
+    cfg.idle_timeout = Some(Duration::from_millis(300));
+    let w = start_worker_with(&env, cfg, &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let id = c
+        .frame(
+            "session.mcp_reconnect",
+            json!({"request_id": "r", "session_id": sid, "server": "slow"}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        ends(&adapters.calls(), sid),
+        0,
+        "never idle while a reconnect waits"
+    );
+    adapters
+        .emit(
+            sid,
+            AdapterEvent::McpReconnected {
+                request_id: id,
+                error: None,
+            },
+        )
+        .await;
+    adapters.wait_for("idle kill", |c| ends(c, sid) > 0).await;
+    w.stop().await;
+}
+
+// SPEC §5.3: a process that ends with a reconnect unanswered answers it `not_running`.
+#[tokio::test]
+async fn a_reconnect_the_process_leaves_unanswered_gets_not_running() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let id = c
+        .frame(
+            "session.mcp_reconnect",
+            json!({"request_id": "r", "session_id": sid, "server": "slow"}),
+        )
+        .await;
+    c.frame("session.kill", json!({"session_id": sid})).await;
+    let f = c.expect("error").await;
+    assert_eq!(f["id"], id.as_str(), "{f}");
+    assert_eq!(f["payload"]["code"], "not_running", "{f}");
+    w.stop().await;
+}
+
 // idle_timeout (SPEC §17.3): a turn the runtime starts by itself (Claude Code: on the end of a
 // background task) is not idleness, however long it is silent (an approval it waits for); the
 // agent is stopped once that turn ends.

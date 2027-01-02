@@ -26,6 +26,8 @@ export interface ChatSetupOptions {
   held_by?: HeldBy;
   /** The session's events the hub has; none by default. */
   history?: HqcEvent[];
+  /** What the owner has read up to on any device; all of `history` by default. */
+  last_read_seq?: number;
   commands?: string[];
   fetched?: string[];
   fetched_info?: SlashCommand[];
@@ -52,6 +54,7 @@ export interface ChatSetupOptions {
  *  hub sends it over the socket. */
 export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSubscribe?: (sub: SessionSubscriber) => void) {
   const history = opts.history ?? [];
+  const last_seq = Math.max(7, ...history.map((e) => e.seq!));
   const api = {
     // GET /api/sessions/{id}: the session object with the commands the hub has by now, and
     // what the runtime says of each, which a list does not carry.
@@ -137,11 +140,14 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
       sub.onSubscribed?.();
       return () => {};
     },
+    // It answers at once: nothing was on its way.
+    ping: (fn: () => void) => (fn(), true),
   } as unknown as HubSocket;
   // No user signs in to the fake hub: the device keeps no history, as under happy-dom, which has
   // no IndexedDB (a real browser's copy would wait for the user before the chat opens).
   const app = new AppState(api as unknown as Api, socket, noHistoryCache);
   app.conn = 'open';
+  app.upToDate = true;
   const info: SessionInfo = {
     id: 's1',
     project_id: 'p1',
@@ -153,8 +159,8 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     state,
     queue_len: 0,
     unread: 0,
-    last_seq: 7,
-    last_read_seq: 7,
+    last_seq,
+    last_read_seq: opts.last_read_seq ?? last_seq,
     archived: false,
     created_at: '2026-10-24T19:47:00Z',
     updated_at: '2026-10-24T19:47:00Z',
@@ -184,11 +190,15 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
 
 /** Renders the chat of s1 into `root`, in the document already (a test's measures may read it
  *  while the chat opens), and waits for its first page. */
-export async function renderChat(app: AppState, root: HTMLElement, { phone = false, sessions }: { phone?: boolean; sessions?: SessionsToggle } = {}) {
+export async function renderChat(
+  app: AppState,
+  root: HTMLElement,
+  { phone = false, sessions, focusSeq }: { phone?: boolean; sessions?: SessionsToggle; focusSeq?: number } = {},
+) {
   // History over REST and the workspaces load inside act, so the effects of the renders
   // they cause run before the test looks.
   await act(async () => {
-    render(<Chat app={app} sessionId="s1" phone={phone} sessions={sessions} />, root);
+    render(<Chat app={app} sessionId="s1" phone={phone} focusSeq={focusSeq} sessions={sessions} />, root);
     await new Promise((r) => setTimeout(r, 50));
   });
   // On a loaded machine the effect that opens the chat now and then runs only as the act ends,

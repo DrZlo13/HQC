@@ -57,7 +57,6 @@ First:
   waited still runs after Stop.
 
 Second:
-- A "New" mark above what came while the owner was away (Orca).
 - A "Jump to latest" button while the feed is scrolled up (Orca).
 - Link previews on hover: a page, a GitHub issue or PR (Orca).
 - The session's local servers and ports, with Stop (T3 Code, Orca).

@@ -140,3 +140,23 @@ it('tells a summary of every session from one session that changed', async () =>
   ]);
   socket.stop();
 });
+
+it('a ping is answered after what the hub sent before it, and never by another connection', () => {
+  const { ws, socket, titles } = connect();
+  const sent = vi.spyOn(ws, 'send');
+  const said: string[] = [];
+  expect(socket.ping(() => said.push(`first after ${titles}`))).toBe(true);
+  expect(socket.ping(() => said.push('second'))).toBe(true);
+  expect(sent.mock.calls).toEqual([['{"type":"ping"}'], ['{"type":"ping"}']]);
+  ws.onmessage!({ data: JSON.stringify(summary('one')) });
+  ws.onmessage!({ data: '{"type":"pong"}' });
+  expect(said).toEqual(['first after one']);
+  ws.close();
+  expect(socket.ping(() => said.push('closed'))).toBe(false);
+  socket.nudge();
+  const next = FakeWs.all[1];
+  next.onopen!();
+  next.onmessage!({ data: '{"type":"pong"}' });
+  expect(said).toEqual(['first after one']);
+  socket.stop();
+});

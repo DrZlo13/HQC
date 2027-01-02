@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.413, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.414, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -4628,6 +4628,35 @@ scroll settles (a gesture still going may drop the position set in it, as a trac
 since 0.136); a new input up after the press is a scroll of its own.
 Showing, hiding and pressing the button do not render the feed again.
 
+Since 0.414 a thin line with the word "New" at its left, blue as the unread dot, stands over the
+feed's width above the first thing that came without the owner: while the chat was closed, while the
+page was hidden, or while the connection was down, with the backfill. What comes into the open chat
+on a visible page while it is connected gets no line. The owner had read up to the read cursor: the
+later of the last event this chat has shown as it came and the session's `last_read_seq`, which
+another device may have moved. The line is found before the cursor moves, and the cursor moves only
+on a visible page whose chat has caught up (the hub's `subscribed`, below), so a long backfill that
+comes in parts has the line above its first part; nor is there a line before the hub's `summary` of
+this connection, which brings the cursor. A page shown again sends `ping`: one that the system had
+frozen gets only then what came while it was hidden and what was read on another device, so the line
+and the cursor wait for the `pong`, and what comes before it counts as come without the owner. The
+line stands above the first block that begins after the cursor and shows something the owner did not
+write: their own message first is skipped, as is the request on a phone's sheet, which the feed does
+not show, and where nothing else came there is no line, nor in a chat never read (`last_read_seq`
+0). It stays until the owner sends a message in this chat (also again, or as the answer to a request
+or, late, to a question) or leaves the chat; what comes while they are away again moves it. In the
+feed it is a `separator` and no text: it is not selected, copied or counted by a reaction or a
+quote, takes no click, and leaves the gap between its blocks as it was.
+A chat that opens with a line opens at it, the line 8 px below the window's top, and so does a feed
+that followed its bottom when the page was hidden or the connection went down; where all that comes
+after the line fits the window, that is the feed's bottom, and the chat follows it, else the feed
+does not follow its bottom until the owner gets there. In a feed the owner had scrolled up the line
+appears and the position stays. When the cursor is older than what is loaded, the chat loads the
+history down to it and goes to the line then, unless the owner has scrolled or pressed something
+meanwhile. Where more than 5000 events or 500 blocks came, the chat opens at its bottom, as without
+a line, which is drawn where the owner scrolls up to it. Until the owner scrolls, what loads above
+the line (images, older blocks) does not move it. A jump to an event (a search hit, a quote's
+source) goes before the line, which is drawn all the same.
+
 Messages between sessions in the feed (since 0.54, T51; mockups `Session`, `AskingSession`,
 `MSession2`): violet blocks (`--relay`) with an arrow, ↗ for what left this session and ↙
 for what came into it, and the other session's title as a link to it, its address in the
@@ -5080,12 +5109,14 @@ the chat loads the newest 100 events (`before_seq`), shows them and subscribes. 
 loads the older history only where it is needed, newest first: a page of 200 events when the user
 scrolls to the top of what is loaded, while the feed is shorter than its window, and by itself
 while the header's cost has no `usage` within the last 1000 events (not in a room or a worker's
-service session, which may have none); pages of 1000 down to a search hit (§15) and down to the
-event of an open request older than what is loaded (its card comes from that event). An automatic
+service session, which may have none); pages of 1000 down to a search hit (§15), down to the
+event of an open request older than what is loaded (its card comes from that event) and, since
+0.414, down to the read cursor in a chat that goes to the line "New" (above). An automatic
 load that failed is not repeated until the user scrolls, a load succeeds or the chat opens again.
 Before 0.220 it loaded the whole older history behind the newest page. It renders the last 60
 blocks of the feed and 60 more each time the user scrolls to the top, and while the feed is shorter
-than its window (which cannot be scrolled); "Requests only" of a worker's service session, on or
+than its window (which cannot be scrolled); in a chat that goes to the line "New" above them, from
+60 blocks above the line; "Requests only" of a worker's service session, on or
 off, starts it again at the last 60 blocks of the new view. Since 0.220 the client keeps on the
 device what it received of a session's history (IndexedDB `hqc-history-<user id>`: the events as
 the hub sent them and, per session, the one range of `seq` it holds whole; a session's `seq` have
@@ -12308,6 +12339,13 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.413 → 0.414 (a line above what came while the owner was away)
+Owner's request (backlog, from Orca), and his choice that such a chat opens at the line, not at its
+bottom. §6: a line "New" stands above the first thing that came while the chat was closed, the page
+hidden or the connection down; the chat opens at it, and so does a feed that was at its bottom; the
+history loads down to it. The read cursor moves only once the chat has caught up. Client only: no
+protocol, hub or worker change, no migration.
+
 ### 0.412 → 0.413 (Mermaid diagrams in Markdown)
 Owner's request (backlog, from T3 Code and Orca): a `mermaid` code block was its source alone. §6: it
 is drawn as its diagram, by pele, loaded on the first one, with a switch to the source; a press opens

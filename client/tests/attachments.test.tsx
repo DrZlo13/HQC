@@ -14,7 +14,8 @@ import { parseEvent, type Artifact, type ArtifactUrl, type HqcEvent } from '../s
 import { ChatSession, type OutgoingFile } from '../src/session';
 import { Timeline } from '../src/timeline';
 import { ArtifactViewer } from '../src/ui/attachments';
-import { ChatItems, type ChatActions } from '../src/ui/cards';
+import { ChatItems, FeedBlocks, type ChatActions } from '../src/ui/cards';
+import { buildFeed } from '../src/ui/feed';
 import { Composer, toOutgoing } from '../src/ui/Chat';
 import { Markdown, diffClass, filePath } from '../src/ui/Markdown';
 import type { Api } from '../src/api';
@@ -657,6 +658,18 @@ describe('rendering attachments', () => {
       // The last of the run starts nothing.
       await act(async () => void c.dispatchEvent(new Event('ended')));
       expect(played).toEqual([c]);
+    });
+
+    it('the line "New" between two players does not end their run', async () => {
+      const { played } = stubMedia();
+      const { el, actions, players } = audioChat(tracks());
+      await settle();
+      const blocks = buildFeed(actions.timeline.items(), actions.timeline, actions.thinking);
+      await act(async () => render(<FeedBlocks blocks={blocks} actions={actions} newFrom={blocks[1]} />, el));
+      const [a, b] = players();
+      expect(a.compareDocumentPosition(el.querySelector('[role="separator"]')!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      await act(async () => void a.dispatchEvent(new Event('ended')));
+      expect(played).toEqual([b]);
     });
 
     it('a link that fails is renewed once, at the same position; a second failure says so', async () => {

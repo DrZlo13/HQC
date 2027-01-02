@@ -134,6 +134,20 @@ describe('a chat with no copy on the device', () => {
     expect(((await cache.read(SID, 452, 452)) as { payload: unknown }[])[0].payload).toBe('bad');
   });
 
+  it('the first render of the copy knows that the page of the hub is on its way', async () => {
+    const cache = memoryHistoryCache();
+    await cache.put(SID, range(1, 200));
+    const { api } = hub(range(1, 450));
+    const { chat } = session(api, cache);
+    const rendered: [number, boolean][] = [];
+    // Preact renders a change in a microtask of its own.
+    chat.timeline.onChange(() => queueMicrotask(() => rendered.push([chat.timeline.lastSeq, chat.rechecking])));
+    await chat.open();
+    await tick();
+    expect(rendered[0]).toEqual([200, true]);
+    expect([chat.timeline.lastSeq, chat.rechecking]).toEqual([450, false]);
+  });
+
   it('keeps the events that wait for the timer when the chat closes', async () => {
     const cache = memoryHistoryCache();
     const { api } = hub(range(1, 150));

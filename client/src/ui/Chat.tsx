@@ -19,9 +19,9 @@ import { ArtifactViewer, type ViewedArtifact } from './attachments';
 import { DrawView } from './DrawView';
 import { OpenDiagram } from './Mermaid';
 import { LimitBar, Limits } from './limits';
-import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, drawingBlock, onlyRequests, type ChatActions } from './cards';
+import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, drawingBlock, firstNew, onlyRequests, type ChatActions, type News } from './cards';
 import { peerMessages } from './relay';
-import { buildFeed, isSlashCommand } from './feed';
+import { buildFeed, isSlashCommand, type Block } from './feed';
 import { useKeptOpen, useNow, useReached, useSubscription } from './hooks';
 import { ApproverPicker, type ApproverCandidate } from './ApproverPicker';
 import { ContextMenu, type MenuEntry } from './ContextMenu';
@@ -76,7 +76,12 @@ const USAGE_DEPTH = 1000;
  *  scroll event that came while it went: a trackpad's momentum sends wheel events to its end, a
  *  finger's fling and a bounce at an edge move the feed with scroll events only. */
 const SCROLL_SETTLE_MS = 400;
-/** Where an opened block's head stops below the top of the feed's window. */
+/** What came while the owner was away is at most this much, in events and in blocks of the feed, for
+ *  the chat to go to the line above it: it loads and draws all of it, and again with each piece of an
+ *  answer being written. */
+const NEWS_DEPTH = 5000;
+const NEWS_BLOCKS = 500;
+/** Where an opened block's head, or the line "New", stops below the top of the feed's window. */
 const HEAD_GAP = 8;
 /** Keys that scroll the feed when the focus is not in a field. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
@@ -249,18 +254,6 @@ export function Chat({
   // until /api/me is in.
   const limitPercent = app.me?.limit_notice_percent ?? 70;
 
-  // Read cursor: whatever is on screen while the tab is visible counts as read.
-  useEffect(() => {
-    const mark = () => {
-      if (document.visibilityState !== 'visible') return;
-      chat.markRead();
-      app.markRead(sessionId, t.lastSeq);
-    };
-    mark();
-    document.addEventListener('visibilitychange', mark);
-    return () => document.removeEventListener('visibilitychange', mark);
-  }, [chat, t.lastSeq]);
-
   // A message taken back (SPEC 0.219) returns to the input: its text after what is typed there
   // (the draft when the input is not shown, under a request's sheet), its files read again from
   // the device when it holds them, else from the hub, and not kept on the device. Sending waits
@@ -300,6 +293,7 @@ export function Chat({
     collapse: app.device.foldAnswers ? { newest: newestAnswer(t) } : undefined,
     // Answered here: the Requests list drops it now, as when answered there (`App.closing`).
     approve: async (r, o, m) => {
+      if (m) clearNews();
       await chat.approve(r, o, m);
       app.dropRequest({ session_id: sessionId, request_id: r });
     },
@@ -311,10 +305,14 @@ export function Chat({
     send:
       !system && !info?.archived && state !== 'locked_vscode'
         ? (text) => {
+            clearNews();
             chat.send(text);
           }
         : undefined,
-    resend: (op) => chat.resend(op),
+    resend: (op) => {
+      clearNews();
+      chat.resend(op);
+    },
     discard: (op) => chat.discard(op),
     artifacts,
     cardHost,
@@ -491,12 +489,13 @@ export function Chat({
     fn().catch((e: Error) => setNotice(`${failed}: ${e.message}`));
 
   const showRetry = !system && (state === 'error' || t.hasFailedDelivery());
+  const feedItems = () => (requestsOnly ? onlyRequests(t.items()) : t.items());
   // The feed is rebuilt only when what it is built from changed (`Timeline.revision`, which the
   // answer's text and the live lists do not move): a render caused by a summary, a request list
   // or the text being written leaves it as it was. `blocks` below is spliced, so it is a copy of
   // the memoized array.
   const built = useMemo(() => {
-    const items = !loaded ? [] : requestsOnly ? onlyRequests(t.items()) : t.items();
+    const items = loaded ? feedItems() : [];
     return { items, blocks: buildFeed(items, t, thinking) };
   }, [t, t.revision, loaded, requestsOnly, thinking]);
   const items = built.items;
@@ -506,8 +505,6 @@ export function Chat({
   // While the agent's text is being written, the inputs that came meanwhile and the messages
   // not stored yet stand under it (SPEC §6), and so does the thinking being written.
   const under = t.streaming ? blocks.splice(underText(blocks, t)) : [];
-  if (from.current === undefined && blocks.length) from.current = blockSeq(blocks[Math.max(0, blocks.length - SHOWN)]) ?? 0;
-  const start = firstShown(blocks, from.current ?? 0);
   const locked = state === 'locked_vscode';
   // SPEC §9.3: read-only while VS Code has it. Open there right now (`held_by`): it has to be
   // closed there first, the hub refuses takeover (`409 vscode_open`). Written from there
@@ -538,6 +535,102 @@ export function Chat({
   // The block above the feed that keeps its end at the window's end (`toEnd`).
   const trim = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // The jumps to an event (the effect that makes them is below), and the ones made.
+  const [quoteJump, setQuoteJump] = useState<{ seq: number; quote?: QuoteKeys } | null>(null);
+  const focusJump = useMemo(() => (focusSeq === undefined ? undefined : { seq: focusSeq, quote: undefined }), [focusSeq]);
+  const jumped = useRef(new WeakSet<object>());
+  const nextJump = () => [quoteJump, focusJump].find((j) => j && !jumped.current.has(j));
+  // The line "New" stands above the first thing that came while the owner was away (`news`): while
+  // the chat was closed, the page hidden or the connection down. They had read up to what this
+  // chat has shown them as it came (`seenTo`), or further on another device (the hub's
+  // `last_read_seq`). `absent`: something may have come without them since `seenTo` moved.
+  const seenTo = useRef(0);
+  const absent = useRef(true);
+  const news = useRef<News | undefined>(undefined);
+  // The chat stands at the line, which is at the top of the window, until the owner scrolls: the
+  // images and the older blocks that come in above it move it down, and WebKit has no scroll
+  // anchoring to take that back. Where there is less after the line than the window holds, the feed
+  // is at its bottom with the line lower. `placed`: the scroll position, the scroll range and the
+  // window's height the chat left the feed with; none yet while the line's place loads.
+  const atLine = useRef<{ placed?: { top: number; range: number; height: number } } | undefined>(undefined);
+  /** Puts the line above what came after the owner's last read event, if something did while they
+   *  were away; whether it did. The cursor moves only after it, and not while the chat catches up,
+   *  so each part of a long backfill finds the line where the first one put it. */
+  const takeNews = (feed: () => Block[]): boolean => {
+    const hidden = document.visibilityState !== 'visible';
+    if (hidden || !chat.live) absent.current = true;
+    // What was read on another device meanwhile is not new here: not before the hub has said it.
+    if (hidden || !absent.current || !app.upToDate || chat.rechecking) return false;
+    const after = Math.max(seenTo.current, app.sessions.get(sessionId)?.last_read_seq ?? 0);
+    // A chat never read has no line: all of it is new.
+    if (!after || t.lastSeq <= after || news.current?.after === after) return false;
+    const next = { after, upTo: Infinity };
+    // What is not loaded yet may have something to show.
+    if (t.olderFrom <= after && firstNew(feed(), next, t) === undefined) return false;
+    news.current = next;
+    // The place stays in a feed scrolled up, and a jump to an event goes before the line.
+    atLine.current = stick.current && !nextJump() && t.lastSeq - after <= NEWS_DEPTH ? {} : undefined;
+    return true;
+  };
+  const clearNews = () => {
+    news.current = undefined;
+    atLine.current = undefined;
+  };
+  // What the feed says, the text being written included, when the owner was back (`metWith`): once
+  // it says more, something came live.
+  const saying = () => `${t.lastSeq} ${t.streaming.length} ${t.thinking?.payload.text.length ?? 0}`;
+  const metWith = useRef('');
+  // The read cursor: what comes while the page is visible counts as read, and so does what came
+  // before, once the chat has caught up. `back`: the page is shown again.
+  const see = useRef((_back?: boolean) => {});
+  see.current = (back) => {
+    // What came may not be all in, nor what was read on another device: the line and the cursor wait.
+    if (back && document.visibilityState === 'visible') chat.recheck();
+    // Built anew: what came last is in the timeline before it is rendered.
+    if (takeNews(() => buildFeed(feedItems(), t, thinking))) grow((n) => n + 1);
+    if (document.visibilityState !== 'visible') {
+      // A feed at its bottom follows it while hidden, past the line too: what comes now gets a line
+      // of its own.
+      if (stick.current && atLine.current?.placed) atLine.current = undefined;
+      return;
+    }
+    if (!chat.live) return;
+    if (absent.current) {
+      absent.current = false;
+      if (news.current?.upTo === Infinity) news.current.upTo = t.lastSeq;
+      metWith.current = saying();
+    }
+    seenTo.current = t.lastSeq;
+    chat.markRead();
+    app.markRead(sessionId, t.lastSeq);
+  };
+  useEffect(() => see.current(), [chat, t.lastSeq]);
+  useEffect(() => {
+    const look = () => see.current(true);
+    chat.onCaughtUp = () => {
+      // The whole of it may have come since the last render.
+      absent.current = true;
+      see.current();
+    };
+    document.addEventListener('visibilitychange', look);
+    return () => {
+      chat.onCaughtUp = undefined;
+      document.removeEventListener('visibilitychange', look);
+    };
+  }, [chat]);
+  takeNews(() => built.blocks);
+  // Drawn once the history is loaded down to it: above the oldest block loaded it would be false.
+  const lineAt = news.current && t.olderFrom <= news.current.after ? firstNew(built.blocks, news.current, t, sheetRequest) : undefined;
+  const newFrom = lineAt === undefined ? undefined : built.blocks[lineAt];
+  if (lineAt !== undefined && built.blocks.length - lineAt > NEWS_BLOCKS) atLine.current = undefined;
+  // One taken from the device's copy, which was dropped since for a hub far ahead of it, is older than
+  // all that is loaded: the whole feed would be drawn from it.
+  if (from.current && from.current < t.olderFrom) from.current = undefined;
+  if (from.current === undefined && blocks.length) from.current = blockSeq(blocks[Math.max(0, blocks.length - SHOWN)]) ?? 0;
+  // A chat that goes to its line draws it, and above it what a scroll to the top would add.
+  if (atLine.current && lineAt !== undefined && lineAt < firstShown(blocks, from.current ?? 0))
+    from.current = blockSeq(blocks[Math.max(0, lineAt - SHOWN)]) ?? blockSeq(blocks[lineAt]);
+  const start = firstShown(blocks, from.current ?? 0);
   // The button to the bottom: shown while the feed does not follow its bottom (a scroll up or a
   // jump to an event let go of it) and the bottom is more than two screens down; a press goes to
   // the bottom and follows it again. Its state is the button's own (ToBottom): shown or hidden, it
@@ -588,7 +681,10 @@ export function Chat({
   const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** `goesUp`: the input's direction; a scroll event without an input keeps the last one. */
   const userScrolled = (goesUp?: boolean) => {
-    if (goesUp !== undefined) upward.current = goesUp;
+    if (goesUp !== undefined) {
+      upward.current = goesUp;
+      atLine.current = undefined;
+    }
     // An input up is a scroll of its own, not the rest of the one the button to the bottom was
     // pressed in (a touch that only stops a fling gives no direction).
     if (goesUp) goingDown.current = false;
@@ -624,6 +720,7 @@ export function Chat({
     const el = scroller.current;
     if (!el) return;
     stick.current = true;
+    atLine.current = undefined;
     setAway.current(false);
     if (userScrolling()) goingDown.current = true;
     toEnd(el, trim.current);
@@ -660,6 +757,7 @@ export function Chat({
   };
   const keepHead = (head: Element) => {
     opening.current = head;
+    atLine.current = undefined;
     // A block that did not grow leaves nothing to follow: the press is forgotten after that frame.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
@@ -686,6 +784,41 @@ export function Chat({
     if (userScrolling()) heldBack.current = true;
     else toEnd(el, trim.current);
   };
+  /** Keeps the line "New" at the top of the window, or a feed with little after the line at its
+   *  bottom, while the chat stands there (`atLine`); whether it does. */
+  const toLine = (el: HTMLDivElement): boolean => {
+    const line = atLine.current && el.querySelector('.feed-new');
+    if (!atLine.current || !line) return false;
+    if (userScrolling()) {
+      heldBack.current = true;
+      return true;
+    }
+    const was = atLine.current.placed;
+    // At the bottom the images still loading after the line may take it past the window, and the
+    // line then stays at the top; what comes live, and the keyboard or the composer growing over the
+    // feed, are followed as in any feed at its bottom.
+    if (was && stick.current && !absent.current && (saying() !== metWith.current || el.clientHeight !== was.height)) {
+      atLine.current = undefined;
+      return false;
+    }
+    const over = line.getBoundingClientRect().top - el.getBoundingClientRect().top - HEAD_GAP;
+    // Less than a pixel is the browser's rounding of the scroll position.
+    stick.current = over > el.scrollHeight - el.clientHeight - el.scrollTop - 1;
+    if (stick.current) toEnd(el, trim.current);
+    else {
+      if (Math.abs(over) >= 1) el.scrollTop += over;
+      // The line near the top of what is drawn asks for more above it as a scroll there does: at
+      // the very top no scroll event would.
+      if (el.scrollTop < 400) asked.current = true;
+    }
+    setAway.current(awayNow());
+    atLine.current.placed = { top: el.scrollTop, range: el.scrollHeight - el.clientHeight, height: el.clientHeight };
+    return true;
+  };
+  /** Puts a feed that changed where it stands: at the line, or at the bottom it follows. */
+  const stand = (el: HTMLDivElement) => {
+    if (!toLine(el) && stick.current) follow(el);
+  };
   // Blocks added above keep what is on screen in place: the distance to the bottom stays.
   const keep = useRef<number | undefined>(undefined);
   const showMore = (seq: number | undefined) => {
@@ -707,7 +840,7 @@ export function Chat({
       heldBack.current = true;
       return;
     }
-    if (stick.current) follow(el);
+    stand(el);
     const wanted = more.current;
     more.current = false;
     // A feed shorter than its window cannot be scrolled to the top, so the scroll below never
@@ -740,15 +873,17 @@ export function Chat({
     !t.events().some((e) => e.type === 'usage');
   // Whatever its kind (`publish`, `move`, `worker_approval`…), the request's own event stands
   // in the session, and its card comes from there: the pages go down to the oldest of them.
-  const requestSeqs = loaded
+  const neededSeqs = loaded
     ? app.requests
         .filter((r) => r.session_id === sessionId && (r.event.seq ?? 0) < t.olderFrom)
         .map((r) => r.event.seq ?? 0)
     : [];
-  const requestsDownTo = requestSeqs.length ? Math.min(...requestSeqs) : undefined;
+  // A chat that goes to the line "New" needs all that came after the last read event.
+  if (atLine.current && news.current && news.current.after < t.olderFrom) neededSeqs.push(news.current.after);
+  const downTo = neededSeqs.length ? Math.min(...neededSeqs) : undefined;
   useEffect(() => {
     // The page that was missing may have landed since the render.
-    if ((needsUsage || requestsDownTo !== undefined) && t.olderFrom > 0) void chat.loadOlder(requestsDownTo, true);
+    if ((needsUsage || downTo !== undefined) && t.olderFrom > 0) void chat.loadOlder(downTo, true);
   });
   useEffect(() => {
     const el = scroller.current;
@@ -824,7 +959,7 @@ export function Chat({
     const o = new ResizeObserver(() => {
       // Grown while scrolled up, the feed may put its bottom past two screens: the button shows.
       setAway.current(awayNow());
-      if (stick.current) follow(el);
+      stand(el);
     });
     o.observe(feed.current);
     o.observe(el);
@@ -843,6 +978,10 @@ export function Chat({
   const section = useRef<HTMLElement>(null);
   const quoteSelection = useQuoteSelection(section, !!actions.quote);
   const pressed = useRef<Range | null>(null);
+  // A press while the history down to the line "New" loads: the chat stays where it is then.
+  const pressedSomething = () => {
+    if (!atLine.current?.placed) atLine.current = undefined;
+  };
   // A right click on selected text (a computer's; a phone has its own menu for it): Quote, Copy
   // and Search in one place.
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; text: string } | null>(null);
@@ -875,6 +1014,8 @@ export function Chat({
   }, [app]);
   const insertQuote = useRef<((text: string) => void) | null>(null);
   const insertText = useRef<((text: string) => void) | null>(null);
+  // The jump waits for the file it goes into (`fileReady`).
+  const awaitsFile = useRef(false);
   // The jump to an event: a search hit (`focusSeq`, SPEC §15) or the source of a quote the owner
   // clicked (`quoteJump`, SPEC §6), or a message picked in the map of the owner's (`quoteJump`
   // without a `quote`). The event is there once `lastSeq` reaches it and the older
@@ -883,15 +1024,10 @@ export function Chat({
   // starts at or before it (a hidden event's neighbour; an answer may stand above an earlier
   // input, SPEC §6); the feed renders from there if it did not. A
   // jump is done once, by its identity: a new click on the same quote jumps again.
-  const [quoteJump, setQuoteJump] = useState<{ seq: number; quote?: QuoteKeys } | null>(null);
-  const focusJump = useMemo(() => (focusSeq === undefined ? undefined : { seq: focusSeq, quote: undefined }), [focusSeq]);
-  const jumped = useRef(new WeakSet<object>());
-  // The jump waits for the file it goes into (`fileReady`).
-  const awaitsFile = useRef(false);
   useLayoutEffect(() => {
     awaitsFile.current = false;
     const el = scroller.current;
-    const jump = [quoteJump, focusJump].find((j) => j && !jumped.current.has(j));
+    const jump = nextJump();
     if (!el || !jump || t.lastSeq < jump.seq) return;
     if (t.olderFrom > jump.seq) {
       void chat.loadOlder(jump.seq, true);
@@ -925,6 +1061,7 @@ export function Chat({
     const target = el.querySelector<HTMLElement>(`.feed-block[data-seq="${seq}"]`);
     if (!target) return;
     stick.current = false;
+    atLine.current = undefined;
     // A quote in a folded answer: opened, the effect runs again for the jump.
     const more = jump.quote && target.querySelector<HTMLElement>('.msg-more[aria-expanded="false"]');
     if (more) {
@@ -1332,6 +1469,7 @@ export function Chat({
             // The other view has blocks of its own: its window starts again at its newest ones.
             from.current = undefined;
             stick.current = true;
+            atLine.current = undefined;
             setRequestsOnly(!requestsOnly);
           }}
         >
@@ -1420,9 +1558,11 @@ export function Chat({
       // before `contextmenu`: the selection as it was at the press tells whether the click is on
       // selected text.
       onPointerDownCapture={() => {
+        pressedSomething();
         const sel = document.getSelection();
         pressed.current = sel && !sel.isCollapsed && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
       }}
+      onKeyDownCapture={pressedSomething}
       onContextMenu={(e) => {
         // Our menu is the feed's and a subagent's history's, on a click on text selected before
         // it (still selected, or cleared by the press and selected again); elsewhere (the head,
@@ -1523,7 +1663,13 @@ export function Chat({
                 if (user) userScrolled();
                 const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
                 const range = el.scrollHeight - el.clientHeight;
-                if (!goingDown.current && (near || (el.scrollTop < lastTop.current && ((user && upward.current) || range === lastRange.current))))
+                // At the line, where the chat put the feed, the bottom is not followed however near
+                // it is. A scroll away from there that no input told of (the browser's search in
+                // the page) is the owner's too, unless the feed changed under it.
+                const placed = atLine.current?.placed;
+                const ours = !!placed && Math.abs(el.scrollTop - placed.top) < 1;
+                if (placed && !ours && range === placed.range) atLine.current = undefined;
+                if (!goingDown.current && !ours && (near || (el.scrollTop < lastTop.current && ((user && upward.current) || range === lastRange.current))))
                   stick.current = near;
                 setAway.current(awayNow());
                 lastTop.current = el.scrollTop;
@@ -1559,10 +1705,10 @@ export function Chat({
                     <Loading />
                   </div>
                 )}
-                <FeedBlocks blocks={start ? blocks.slice(start) : blocks} actions={actions} swipe />
+                <FeedBlocks blocks={start ? blocks.slice(start) : blocks} actions={actions} swipe newFrom={newFrom} />
                 {requestsOnly && loaded && items.length === 0 && <div class="feed-note">No requests</div>}
                 {t.streaming && <StreamingMessage text={t.streaming} />}
-                <FeedBlocks blocks={under} actions={actions} swipe />
+                <FeedBlocks blocks={under} actions={actions} swipe newFrom={newFrom} />
                 {!system && <WaitedRequests app={app} sessionId={sessionId} />}
               </div>
             </div>
@@ -1718,6 +1864,7 @@ export function Chat({
               onDraw={setMarking}
               onSend={(text) => {
                 stick.current = true;
+                clearNews();
                 // Files cannot go with a side question: such a text goes as any message.
                 const side = files.length === 0 && (!info?.runtime || info.runtime === 'claude_code') ? sideQuestionOf(text) : undefined;
                 if (side !== undefined) {
@@ -1734,6 +1881,7 @@ export function Chat({
                 compactSend
                   ? (text) => {
                       stick.current = true;
+                      clearNews();
                       chat.sendAfterCompact(text, files);
                       setFiles([]);
                     }
@@ -1750,6 +1898,7 @@ export function Chat({
                   refresh: () => void Promise.all([app.refreshUserQuickMessages(), app.refreshProject(project.id)]).catch(() => {}),
                   send: (text) => {
                     stick.current = true;
+                    clearNews();
                     chat.send(text, []);
                   },
                   settingsHref: '#/settings/messages',

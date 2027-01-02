@@ -157,8 +157,8 @@ impl MoveJob {
         self.st.lock().unwrap()
     }
 
-    /// The session is held in its move until the switch: a pause, a resume, a restart, a fork and
-    /// another move would meet an agent that is not where they think.
+    /// The session is held in its move until the move comes to the start of its agent: a pause, a
+    /// resume, a restart, a fork and another move would meet an agent that is not where they think.
     fn blocks(&self) -> bool {
         matches!(self.state().step, MoveStep::Waiting | MoveStep::Copying)
     }
@@ -235,7 +235,13 @@ pub fn moves(app: &AppState) -> crate::state::Moves {
         .collect()
 }
 
-/// `409 moving` while the session is in a move that has not switched it yet.
+/// Whether a move holds the session and has not come to the start of its agent yet. Asked after the
+/// session's row was read: a row of the new worker with no move holding it is past that point.
+pub fn switching(app: &AppState, session_id: Uuid) -> bool {
+    matches!(app.moving.lock().unwrap().get(&session_id), Some(Slot::Job(j)) if j.blocks())
+}
+
+/// `409 moving` while the session is in a move that has not come to the start of its agent yet.
 pub fn refuse_if_moving(app: &AppState, session_id: Uuid) -> ApiResult<()> {
     let busy = match app.moving.lock().unwrap().get(&session_id) {
         Some(Slot::Reserved) => true,
@@ -266,8 +272,8 @@ struct Reservation<'a> {
 }
 
 impl<'a> Reservation<'a> {
-    /// `409 moving` when the session is in a move that has not switched it yet. A failed move
-    /// and one that has switched do not hold it.
+    /// `409 moving` when the session is in a move that has not come to the start of its agent yet.
+    /// A failed move and one that starts the agent do not hold it.
     fn new(app: &'a AppState, id: Uuid) -> ApiResult<Self> {
         let mut m = app.moving.lock().unwrap();
         match m.get(&id) {
@@ -1331,9 +1337,8 @@ async fn switch(
         tracing::error!(session_id = %s.id, error = %e, "the live cards of a moved session not ended");
     }
     job.set_step(app, MoveStep::Starting);
-    if !idle {
-        crate::delivery::kick(app, s.id, true).await;
-    }
+    // Also when idle: a delivery that came since the commit left its input to this one.
+    crate::delivery::kick(app, s.id, !idle).await;
     Ok(Switched {
         from: job.from_worker,
         idle,

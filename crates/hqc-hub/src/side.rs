@@ -33,8 +33,9 @@ pub const HISTORY_LIMIT: i64 = 10;
 /// `POST /api/sessions/{id}/side_question` {text}: stores `side.question` and sends the worker
 /// `session.side_question`, starting the agent first when its process does not run. `409 room`
 /// (a room has no agent of its own), `409 archived` and `409 locked_vscode` as for input, `409
-/// paused` (a paused agent is not started), `409 not_askable` (a runtime other than Claude
-/// Code has no side question) and `409 worker_offline`; an empty text is `400`.
+/// paused` (a paused agent is not started), `409 moving` (a move has not started it on the new
+/// worker yet), `409 not_askable` (a runtime other than Claude Code has no side question) and `409
+/// worker_offline`; an empty text is `400`.
 pub async fn side_question(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -62,6 +63,9 @@ pub async fn side_question(
             "the session is paused: resume it to ask its agent".into(),
         ));
     }
+    // A move being set up is about to stop the agent, and one past its switch has not started it
+    // yet: the frame below must come after the start.
+    crate::transfers::refuse_if_moving(&app, id)?;
     if s.worker_id.and_then(|w| app.workers.get(w)).is_none() {
         return Err(ApiError::Conflict(
             "worker_offline",

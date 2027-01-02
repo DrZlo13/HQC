@@ -377,6 +377,22 @@ impl Fleet {
         assert!(v["move"].is_null(), "{v}");
         v
     }
+
+    /// The texts of the `n` inputs `node-b` gets; the pause shows one too many.
+    async fn inputs_of_b(&mut self, hub: &TestHub, n: usize) -> Vec<String> {
+        self.pump(hub, tokio::time::sleep(Duration::from_millis(700)))
+            .await;
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while self.s.got('b', "session.input").len() < n && tokio::time::Instant::now() < deadline {
+            self.pump(hub, tokio::time::sleep(Duration::from_millis(20)))
+                .await;
+        }
+        let got = self.s.got('b', "session.input");
+        assert_eq!(got.len(), n, "{:?}", self.s.log);
+        got.iter()
+            .map(|i| i["payload"]["text"].as_str().unwrap().to_string())
+            .collect()
+    }
 }
 
 /// Both workers connected, the session on `node-a` (running, with a conversation), `node-b`
@@ -514,8 +530,7 @@ async fn a_session_moves_to_another_worker() {
     let sid = f.sid.clone();
     let done = f.drive_to_end(&hub).await;
     // The note goes to the agent once it started.
-    f.pump(&hub, tokio::time::sleep(Duration::from_millis(700)))
-        .await;
+    f.inputs_of_b(&hub, 1).await;
     assert_eq!(done["worker_id"], f.b.as_ref().unwrap().worker_id.as_str());
     assert!(done["paused_at"].is_null(), "{done}");
     assert_eq!(done["slug"], "moving");
@@ -613,8 +628,7 @@ async fn a_move_that_cut_a_turn_wakes_the_agent() {
     };
     let (_, v) = tokio::join!(ended, f.drive_to_end(&hub));
     assert!(v["paused_at"].is_null(), "{v}");
-    f.pump(&hub, tokio::time::sleep(Duration::from_millis(700)))
-        .await;
+    f.inputs_of_b(&hub, 1).await;
     let s = &f.s;
     assert!(s.at('a', "session.stop") < s.at('a', "session.kill"));
     let events = hub.events(&sid).await;
@@ -1315,8 +1329,7 @@ async fn the_agent_moves_itself_to_another_worker() {
     let v = f.drive_to_end(&hub).await;
     assert_eq!(v["worker_id"], f.b.as_ref().unwrap().worker_id.as_str());
     assert!(f.s.got('a', "session.stop").is_empty());
-    f.pump(&hub, tokio::time::sleep(Duration::from_millis(700)))
-        .await;
+    f.inputs_of_b(&hub, 1).await;
     let events = hub.events(&sid).await;
     let n = note(&events);
     assert_eq!(n["payload"]["moved"]["wake"], true);
@@ -1732,8 +1745,7 @@ async fn background_work_stopped_by_a_move_is_told_and_wakes_the_agent() {
     let (st, v) = f.start(&hub, DEST).await;
     assert_eq!(st, 202, "{v}");
     f.drive_to_end(&hub).await;
-    f.pump(&hub, tokio::time::sleep(Duration::from_millis(700)))
-        .await;
+    f.inputs_of_b(&hub, 1).await;
     let events = hub.events(&sid).await;
     let n = note(&events);
     assert_eq!(n["payload"]["moved"]["wake"], true);
@@ -2081,6 +2093,85 @@ async fn nothing_after_the_commit_of_the_switch_has_the_new_worker_drop_its_copy
     hub.finish().await;
 }
 
+/// A message that comes once the session is the new worker's, but before the move is at the start
+/// of the agent, starts nothing by itself: the new worker gets one `session.start`, the move sees
+/// its answer, and the note still goes before the message. Held at both ends of that stretch: by
+/// the old worker's connection right after the switch, by the cards right before the start.
+#[tokio::test]
+async fn a_message_right_after_the_switch_waits_for_the_start_of_the_move() {
+    for end in ["the switch", "the start"] {
+        let hub = TestHub::start().await;
+        let mut f = fleet(&hub, |_| {}).await;
+        let sid = f.sid.clone();
+        let old = hub.app.workers.get(f.a.worker_id.parse().unwrap()).unwrap();
+        let (st, v) = f.start(&hub, DEST).await;
+        assert_eq!(st, 202, "{v}");
+        let mut cards = hub.app.db.begin().await.unwrap();
+        let mut conn = None;
+        if end == "the start" {
+            sqlx::query("LOCK TABLE cards IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *cards)
+                .await
+                .unwrap();
+        } else {
+            // Once the old worker has nothing more to answer before the switch.
+            let seen = f.s.import_seen.clone();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                f.pump(&hub, async {
+                    while !seen.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }),
+            )
+            .await
+            .expect("the new worker was not asked to take the file");
+            conn = Some(old.st.lock().await);
+        }
+        let b = f.worker_b(&hub).await;
+        let v = f
+            .until(&hub, "the session on node-b", |v| {
+                v["worker_id"] == b.as_str()
+            })
+            .await;
+        assert_eq!(v["move"]["step"], "copying", "{end}: {v}");
+        let (st, v) = f
+            .pump(
+                &hub,
+                hub.post(
+                    &format!("/api/sessions/{sid}/input"),
+                    json!({"text": "typed at the switch"}),
+                ),
+            )
+            .await;
+        assert_eq!(st, 201, "{v}");
+        // Long enough for a start sent now to be answered.
+        f.pump(&hub, tokio::time::sleep(Duration::from_millis(500)))
+            .await;
+        assert!(
+            f.s.got('b', "session.start").is_empty(),
+            "{end}: {:?}",
+            f.s.log
+        );
+        // A side question would reach the worker ahead of the start.
+        let (st, v) = hub
+            .post(
+                &format!("/api/sessions/{sid}/side_question"),
+                json!({"text": "what is it about?"}),
+            )
+            .await;
+        assert_eq!((st, v["error"].as_str()), (409, Some("moving")), "{v}");
+        drop(conn);
+        cards.rollback().await.unwrap();
+        f.drive_to_end(&hub).await;
+        let texts = f.inputs_of_b(&hub, 2).await;
+        assert!(texts[0].contains("was moved"), "{end}: {texts:?}");
+        assert_eq!(texts[1], "typed at the switch");
+        assert_eq!(f.s.got('b', "session.start").len(), 1, "{end}");
+        hub.finish().await;
+    }
+}
+
 /// The note to the agent goes before what the owner typed during the move, whatever its place in
 /// the history: the first input the new worker gets is the note. Moved while paused and resumed,
 /// the note goes before the resume note too.
@@ -2100,14 +2191,7 @@ async fn the_move_note_goes_first() {
         .await;
     assert_eq!(st, 201, "{v}");
     f.drive_to_end(&hub).await;
-    f.pump(&hub, tokio::time::sleep(Duration::from_millis(900)))
-        .await;
-    let texts: Vec<String> =
-        f.s.got('b', "session.input")
-            .iter()
-            .map(|i| i["payload"]["text"].as_str().unwrap().to_string())
-            .collect();
-    assert_eq!(texts.len(), 2, "{texts:?}");
+    let texts = f.inputs_of_b(&hub, 2).await;
     assert!(texts[0].contains("was moved"), "{texts:?}");
     assert_eq!(texts[1], "typed during the copy");
     hub.finish().await;
@@ -2133,14 +2217,7 @@ async fn the_move_note_goes_first() {
         )
         .await;
     assert_eq!(st, 200, "{v}");
-    f.pump(&hub, tokio::time::sleep(Duration::from_millis(900)))
-        .await;
-    let texts: Vec<String> =
-        f.s.got('b', "session.input")
-            .iter()
-            .map(|i| i["payload"]["text"].as_str().unwrap().to_string())
-            .collect();
-    assert_eq!(texts.len(), 2, "{texts:?}");
+    let texts = f.inputs_of_b(&hub, 2).await;
     assert!(texts[0].contains("was moved"), "{texts:?}");
     assert!(texts[1].contains("You were paused"), "{texts:?}");
     hub.finish().await;

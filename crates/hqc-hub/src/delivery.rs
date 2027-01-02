@@ -98,6 +98,12 @@ async fn kick_inner(
         }
         return Ok(());
     }
+    // The row is the new worker's as soon as the switch of a move commits, and the move starts the
+    // agent there once it is done with the old one; it looks for the answer only from then on. What
+    // this delivery would have sent goes with that start.
+    if crate::transfers::switching(app, session_id) {
+        return Ok(());
+    }
     let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) else {
         return Ok(());
     };

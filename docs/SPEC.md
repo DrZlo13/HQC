@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.420, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.421, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -2953,7 +2953,8 @@ the rest is marked "later"):
   questions, after sending `session.start` (with `no_wait`) when the session's agent is not
   started on this connection, so that a side question works for an unloaded agent (§17.5). `400` for a text
   that is empty or only blank; `409 room` (a room has no agent of its own), `409 archived`,
-  `409 locked_vscode` (as `/input`), `409 paused` (a paused agent is not started), `409
+  `409 locked_vscode` (as `/input`), `409 paused` (a paused agent is not started), `409 moving`
+  (since 0.421: a move has not started the agent on the new worker yet, §8.1), `409
   not_askable` (a runtime other than Claude Code), `409 worker_offline`, `409 system_session`;
   the hub also stores `side.answer {error}` at once when the worker goes away between its check
   and the send. A text with U+0000 is stored and sent with it replaced, as any text. The client sends it for a composer text `/btw
@@ -3105,7 +3106,7 @@ the rest is marked "later"):
   `capabilities.claude_code.moves` (§5.4). These refusals are checked before `fs.stat` and again
   after it, on the session read anew: it may change meanwhile. Since 0.340 a session in a move to
   another worker is `409 moving` here, as for `/pause`, `/resume`, `/restart`, `/fork` and
-  `hqc_move`, until the move has switched it or failed. With `worker_id` of another worker
+  `hqc_move`, until the move starts its agent there or fails. With `worker_id` of another worker
   (since 0.340) the session moves to that machine as §8.1 "Move to another worker" says: the hub
   answers `202` with the session object, its `move` at `waiting`, once the checks have passed and
   the move has begun, and the move goes on by itself; its steps, its end and a failure reach the
@@ -7383,7 +7384,8 @@ carries at most 10 GB (`MAX_TRANSFER_BYTES`). The hub keeps the move in memory, 
 
    After the commit the hub forgets what it kept of the old process, sends the workspace's
    `mirror.set`, ends the session's live cards (`stopped`, their ■ to the old worker) and
-   delivers.
+   delivers. Since 0.421 nothing else starts the agent on the new worker before that: input that
+   comes meanwhile goes with this delivery, after the note.
 6. `session.drop_transcript` to the old worker. It deletes the file it handed over, with
    `<uuid>/` and its mirror row, only when the file is unchanged since (size, inode,
    modification time) and nothing holds it. Otherwise, or with no answer in 30 s, the feed gets
@@ -7411,10 +7413,10 @@ Then it also says that a step cut short was the move, not the user. Otherwise it
 (§5.3) into the history without a turn, so the new machine does not pay for a turn on a cold
 cache. For the agent's own move it carries the chain of its turn (§7.1).
 
-Until the switch `POST /pause`, `/resume`, `/restart`, `/fork` and another move answer `409
-moving`; after it everything works as usual. A move that fails before the switch leaves the
-session on the old worker, paused: the owner continues it with Resume, or moves it again. It
-fails on:
+Until the move starts the agent on the new worker `POST /pause`, `/resume`, `/restart`, `/fork`
+and another move answer `409 moving`; after that everything works as usual. A move that fails
+before the switch leaves the session on the old worker, paused: the owner continues it with
+Resume, or moves it again. It fails on:
 - a refusal of either worker;
 - the hub's own disk without room for the file (`no_space` on the first part);
 - the old worker's connection closing in steps 2 and 3;
@@ -12148,10 +12150,11 @@ is not asked, does not see the question or the answer, and does not work on it.
   `waiting_for_slot` line, the question is answered with the error "All the agent slots of this
   worker are in use" and no agent starts later with nobody to answer; the settings of that start
   are kept for the agent's next start, as those of any start. Refused, with nothing stored: a
-  room, an archived or paused session, one VS Code holds, a session of a runtime other than
-  Claude Code, a worker that is offline. `history` of the frame is the earlier side questions of
-  the session whose answer (the first stored, by `seq`) is a `text`, not an error one, after the
-  owner's last `user.message`, the last 10, oldest first.
+  room, an archived or paused session, one VS Code holds, one whose move to another worker has not
+  started its agent there yet (§8.1), a session of a runtime other than Claude Code, a worker that
+  is offline. `history` of the frame is the earlier side questions of the session whose answer
+  (the first stored, by `seq`) is a `text`, not an error one, after the owner's last
+  `user.message`, the last 10, oldest first.
 - The worker starts the agent's process when none runs, as for an input (resuming; no input is
   written), asks the runtime (§8.1) and stores the answer as `side.answer {question, text}`.
   The runtime's notice of its own (`synthetic: true`) and its errors go as `error`, a `null`
@@ -12575,6 +12578,12 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.420 → 0.421 (input at the switch of a move to another machine)
+§8.1: between the commit of the switch and the start of the agent on the new worker nothing but the
+move starts it. An input that came then started it at once; the move did not look for the answer yet
+and ended `failed` after 60 s with the agent at work, or the worker got a second `session.start`. §6:
+a side question then is `409 moving`. Hub only: no protocol, worker or client change, no migration.
+
 ### 0.419 → 0.420 (a message for after the turn)
 Owner's request: a message that waits for the end of the running turn, and can be taken back until
 then. Ctrl+Enter or ⌘Enter sends it; the hub stores it pending and the worker holds it as it holds

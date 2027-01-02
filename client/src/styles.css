@@ -3678,8 +3678,8 @@ button.btn-mode-pill.perm-allow-all:hover,
    session and of a room post, the line between a reply and the sends that went with it, a side
    question's caption and wait, a reasoning's label, the usage line, the buttons, a file's
    kind and size and its buttons, why a message or a reply's file was not sent, the notes of a
-   subagent's history, the chips of the reactions on a text and the line of a reaction. A drag
-   that starts just above a message's first line selects from the message's start, before the time (first in the markup, floated right), and WebKit took the time
+   subagent's history, why a diagram cannot be drawn, the chips of the reactions on a text and the
+   line of a reaction. A drag that starts just above a message's first line selects from the message's start, before the time (first in the markup, floated right), and WebKit took the time
    into the selection and the clipboard; a drag across messages took the heads and usage lines
    between them. */
 .msg-time,
@@ -3697,7 +3697,8 @@ button.btn-mode-pill.perm-allow-all:hover,
 .send-alert,
 .rx-chips,
 .rx-line,
-.live-agents-feed .live-agents-note {
+.live-agents-feed .live-agents-note,
+.md-diagram-error {
   -webkit-user-select: none;
   user-select: none;
 }
@@ -9415,6 +9416,50 @@ button.ps-look {
 
 .md-code pre code {
   font-size: inherit;
+}
+
+/* A `mermaid` block's diagram (Mermaid.tsx): at its own size (`--width`), centred; one wider than
+   the block is shrunk to it, but not under 70%, where its text is still read, and then scrolls
+   inside itself. */
+.md-diagram {
+  overflow-x: auto;
+  padding: 12px 14px;
+}
+
+.md-diagram-open,
+.md-diagram img {
+  display: block;
+  min-width: calc(var(--width) * 0.7px);
+}
+
+.md-diagram-open {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.md-diagram img {
+  margin: 0 auto;
+  width: calc(var(--width) * 1px);
+  max-width: 100%;
+  height: auto;
+}
+
+.md-diagram-switch {
+  margin-left: auto;
+}
+
+.md-diagram-error {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  /* A parse error points at its place in the line above with a caret. */
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* A wide table scrolls inside itself: its cells keep words whole (the message's

@@ -37,6 +37,9 @@ URL, which the CSP does not allow). It runs in a Web Worker (`src/heic.worker.ts
 file of its own, about 3.2 MB, loaded only when a HEIC needs it; the main bundle does not grow by it.
 A 12-megapixel photo takes about a second. libheif is LGPL-3.0; its license is in
 `public/licenses/libheif-LICENSE.txt`.
+A `mermaid` code block is drawn by [pele](https://pele.run) (`src/ui/Mermaid.tsx`), whose core and each
+diagram type Vite emits as chunks of their own, loaded on first use. pele is MIT; its license is in
+`public/licenses/pele-LICENSE.txt`.
 
 ## Scripts
 
@@ -132,8 +135,8 @@ A 12-megapixel photo takes about a second. libheif is LGPL-3.0; its license is i
   (http in a LAN).
 - `public/` — `manifest.webmanifest`, `sw.js`, icons, `fonts/` — Inter and JetBrains Mono
   (woff2 400/500/600, Latin and Cyrillic, from `@fontsource/*` 5.3.0, OFL licenses alongside): the hub
-  serves them itself, CSP `font-src 'self'` lets no external fonts in; `licenses/` — the license of
-  libheif, which the HEIC worker carries.
+  serves them itself, CSP `font-src 'self'` lets no external fonts in; `licenses/` — the licenses of
+  libheif, which the HEIC worker carries, and of pele, which draws the diagrams.
 - `mock/` — the mock hub for development and tests.
 
 Routes are in the hash, so the hub can serve the client as static files: `#/` — the list, `#/p/<id>` —

@@ -22,6 +22,7 @@
   "dependencies": {
     "libheif-js": "1.23.5",
     "marked": "^18.1.1",
+    "pele": "1.13.0",
     "preact": "^11.0.1",
     "temml": "0.14.0"
   },

@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError, type SecretFields, type SecretGiven, type SessionPatch, type VaultEntry, type WorkerLimits } from '../api';
 import type { AppState } from '../app';
 import { appArtifacts, formatSize } from '../artifacts';
@@ -17,6 +17,7 @@ import { Dictation, STOP_PHRASE_SETTLE_MS, canDictate, cutStopPhrase, findStopPh
 import { ModelName, isTypedModel, type ModelChoice, modelMenuItems } from './agentSettings';
 import { ArtifactViewer, type ViewedArtifact } from './attachments';
 import { DrawView } from './DrawView';
+import { OpenDiagram } from './Mermaid';
 import { LimitBar, Limits } from './limits';
 import { ActivityLine, FeedBlocks, activityShown, StreamingMessage, blockSeq, drawingBlock, onlyRequests, type ChatActions } from './cards';
 import { peerMessages } from './relay';
@@ -126,6 +127,7 @@ export function Chat({
   const artifacts = useMemo(() => appArtifacts(app), [app]);
   // The image or Markdown text shown in the viewer over the chat.
   const [viewing, setViewing] = useState<ViewedArtifact | null>(null);
+  const openDiagram = useCallback((src: string) => setViewing({ src, name: 'Diagram', kind: 'image' }), []);
   const peerMessage = useMemo(() => peerMessages(app.api), [app]);
   // A new session's window that just became this chat hands over, once, the files attached
   // there and not sent, and whether its input held the caret.
@@ -475,6 +477,16 @@ export function Chat({
     viewArtifact: setViewing,
   };
 
+  // A diagram is no artifact: its Download saves the SVG its `data:` URL holds.
+  const downloadDiagram = (src: string) => {
+    const name = 'diagram.svg';
+    if (!homeScreenApp()) return saveLink(src, name);
+    const file = new File([decodeURIComponent(src.slice(src.indexOf(',') + 1))], name, { type: 'image/svg+xml' });
+    shareFile(file)
+      .then((shared) => (shared === 'late' ? putSaving({ id: src, name, file }) : dropSaving(src)))
+      .catch((e: Error) => setNotice(`Diagram not saved: ${e.message}`));
+  };
+
   const act = (fn: () => Promise<void>, failed: string) =>
     fn().catch((e: Error) => setNotice(`${failed}: ${e.message}`));
 
@@ -617,12 +629,12 @@ export function Chat({
     toEnd(el, trim.current);
   };
   // A block opened while the feed follows its bottom (a thinking, a group of calls or one call, a
-  // subagent's card, the fold of a line, a request's details) keeps its head on screen: where
-  // following the bottom would take the head above the top of the window, to the end of what it
-  // opened, the feed stops with the head at the top and lets go of the bottom. `opening` is the
-  // pressed head, for the first time the feed would follow its bottom after the press, in the frame
-  // that lays the opened block out; a file's card has its height only once its text has come, so
-  // its head is kept until then (`fileReady`).
+  // subagent's card, the fold of a line, a request's details, a diagram or its source) keeps its
+  // head on screen: where following the bottom would take the head above the top of the window, to
+  // the end of what it opened, the feed stops with the head at the top and lets go of the bottom.
+  // `opening` is the pressed head, for the first time the feed would follow its bottom after the
+  // press, in the frame that lays the opened block out; a file's card has its height only once its
+  // text has come, so its head is kept until then (`fileReady`).
   const opening = useRef<Element | undefined>(undefined);
   const loads = (head: Element) => head.closest('[data-file]')?.getAttribute('aria-busy') === 'true';
   const pressOpens = (e: MouseEvent) => {
@@ -642,7 +654,8 @@ export function Chat({
     const opens =
       head.tagName === 'SUMMARY'
         ? (head.parentElement as HTMLDetailsElement | null)?.open === false
-        : head.getAttribute('aria-expanded') === 'false';
+        : // A diagram and its source: either may be the taller one.
+          head.getAttribute('aria-expanded') === 'false' || head.classList.contains('md-diagram-switch');
     if (opens) keepHead(head);
   };
   const keepHead = (head: Element) => {
@@ -1400,6 +1413,7 @@ export function Chat({
   return (
     // `~/…` paths in its messages open in VS Code with its home (SPEC 0.281).
     <PathHome.Provider value={homeOf(path ?? workspace?.path)}>
+    <OpenDiagram.Provider value={openDiagram}>
     <section
       ref={section}
       // On a Mac a right click outside the selection selects the word or link under the pointer
@@ -1755,7 +1769,7 @@ export function Chat({
           store={artifacts}
           phone={phone}
           onClose={() => setViewing(null)}
-          onDownload={() => actions.openArtifact(viewing.id, true)}
+          onDownload={() => (viewing.src !== undefined ? downloadDiagram(viewing.src) : actions.openArtifact(viewing.id, true))}
           onTurn={(id) => setViewing({ id, kind: 'image', gallery: viewing.gallery })}
           onDrawn={
             // Only where the input is.
@@ -1824,6 +1838,7 @@ export function Chat({
         />
       )}
     </section>
+    </OpenDiagram.Provider>
     </PathHome.Provider>
   );
 }

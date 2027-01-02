@@ -5,7 +5,8 @@
 // Paths of files in the working copy (a relative link, or inline code like
 // `src/main.rs:42`) are buttons that copy the path (T16); an absolute one (also `~/…` when the
 // session's home is known, and a `file://` link) opens in VS Code with ⌘/Ctrl (SPEC 0.281).
-// Code blocks marked `diff` or `patch` colour added and removed lines.
+// Code blocks marked `diff` or `patch` colour added and removed lines; one marked `mermaid` is
+// drawn as its diagram (Mermaid.tsx).
 // TeX between `$$…$$`, `\[…\]` (display) or `$…$`, `\(…\)` (inline) becomes MathML by
 // Temml, loaded on the first formula; until then, and if it fails, the source is shown.
 // Marks (SPEC 0.303): pieces of the text the owner reacted to are tinted, and a chip per
@@ -15,7 +16,7 @@
 // not tinted.
 
 import { Marked, type MarkedToken, type Token, type TokenizerExtension, type Tokens } from 'marked';
-import { Fragment, createContext, type ComponentChildren } from 'preact';
+import { Fragment, createContext, type ComponentChildren, type Ref } from 'preact';
 import { useContext, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { copyText } from '../clipboard';
 import { onMac } from '../keys';
@@ -24,6 +25,7 @@ import { appOpen, hasAppOpen } from './macapp';
 import { fileUrlPath, localPath, vscodeFileHref } from './vscode';
 import { IconCheck, IconCopy, IconCross } from './icons';
 import { keyChars, placePiece } from './keychars';
+import { Mermaid } from './Mermaid';
 
 interface MathToken {
   type: 'math';
@@ -467,7 +469,8 @@ function block(t: MarkedToken, key: number, w: Walk | undefined, tail?: Componen
         </span>
       );
     case 'code': {
-      const code = <CodeBlock key={key} code={t.text} lang={t.lang?.trim().split(/\s+/)[0] ?? ''} />;
+      const lang = t.lang?.trim().split(/\s+/)[0] ?? '';
+      const code = lang === 'mermaid' ? <Mermaid key={key} code={t.text} /> : <CodeBlock key={key} code={t.text} lang={lang} />;
       // What is in a code block is counted, not tinted; a chip of a piece that ends in it stands after it.
       const ends = w?.skip(t.text) ?? [];
       return ends.length ? (
@@ -670,7 +673,9 @@ export function decodeEntities(s: string): string {
 
 /** A code block; `diff`/`patch` get coloured lines. `title` replaces the language label
  *  (an attached diff shows its file name), `extra` goes into the bar. `rxText`: the code is a text
- *  of the event at that `seq` that takes reactions (`data-rx-text`). */
+ *  of the event at that `seq` that takes reactions (`data-rx-text`). `children` stand under the
+ *  code; with `hideCode` they are shown instead of it, the code staying in the DOM (a diagram's
+ *  source). `blockRef`: the block's element. */
 export function CodeBlock({
   code,
   lang,
@@ -679,6 +684,9 @@ export function CodeBlock({
   rxText,
   rows,
   copy = code,
+  hideCode,
+  blockRef,
+  children,
 }: {
   code: string;
   lang: string;
@@ -689,20 +697,24 @@ export function CodeBlock({
   rows?: DiffRow[];
   /** What Copy gives, when it is not `code`. */
   copy?: string;
+  hideCode?: boolean;
+  blockRef?: Ref<HTMLDivElement>;
+  children?: ComponentChildren;
 }) {
   const diff = lang === 'diff' || lang === 'patch';
   // The numbers' column fits the longest of them.
   const digits = rows?.reduce((n, r) => Math.max(n, String(r.n ?? '').length), 0);
   return (
-    <div class={diff ? `md-code md-code-diff${rows ? ' md-code-numbered' : ''}` : 'md-code'}>
+    <div ref={blockRef} class={diff ? `md-code md-code-diff${rows ? ' md-code-numbered' : ''}` : 'md-code'}>
       <div class="md-code-bar">
         <span class="md-code-lang">{title ?? lang}</span>
         {extra}
         <CopyButton text={copy} withText />
       </div>
-      <pre data-rx-text={rxText} style={rows && { '--nw': `${digits}ch` }}>
+      <pre data-rx-text={rxText} hidden={hideCode} style={rows && { '--nw': `${digits}ch` }}>
         <code>{rows ? numberedLines(rows) : diff ? diffLines(code) : code}</code>
       </pre>
+      {children}
     </div>
   );
 }
